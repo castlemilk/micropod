@@ -29,14 +29,8 @@ final class MicropodAPITests: XCTestCase {
             .deletingLastPathComponent()  // Tests/
             .deletingLastPathComponent()  // repo root
         let binary = root.appendingPathComponent(".build/debug/MicropodAPI")
-        guard FileManager.default.isExecutableFile(atPath: binary.path) else {
-            // CI builds it (swift build --build-tests) before any test runs:
-            // there a missing binary is a broken build, not a reason to skip.
-            if ProcessInfo.processInfo.environment["CI"] != nil {
-                throw APIServerNotBuilt(path: binary.path)
-            }
-            throw XCTSkip("MicropodAPI binary not built")
-        }
+        try requireFixtureExecutable(binary, name: "MicropodAPI")
+        try requireFixtureExecutable(MockContainerCLI.scriptURL, name: "mock container CLI")
 
         // The port is drawn from a range another process can hold: a server
         // that another run of this suite left behind answers /health just as
@@ -112,15 +106,32 @@ final class MicropodAPITests: XCTestCase {
     /// tests a quarter of a second; the bound (60 s, for a loaded machine)
     /// only ends the wait for a server that never comes up.
     private func awaitHealth(port: UInt16) async throws -> Health {
+        let healthConfiguration = URLSessionConfiguration.ephemeral
+        healthConfiguration.timeoutIntervalForRequest = 0.5
+        healthConfiguration.timeoutIntervalForResource = 0.5
+        let healthSession = URLSession(configuration: healthConfiguration)
+        defer { healthSession.invalidateAndCancel() }
+
+        let request = URLRequest(url: baseURL.appendingPathComponent("health"), timeoutInterval: 0.5)
         let deadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < deadline {
-            if let data = try? await URLSession.shared.data(from: baseURL.appendingPathComponent("health")).0,
+            if let (data, response) = try? await healthSession.data(for: request),
+                (response as? HTTPURLResponse)?.statusCode == 200,
                 String(data: data, encoding: .utf8)?.contains("ok") == true
             {
                 // Whoever listens on the port answered. When that is not
-                // this server, another process holds the port, which this
-                // server could not bind and never will.
-                return ListeningSockets.listens(pid: server.processIdentifier, port: port) ? .ours : .taken
+                // this server (or our server already exited), another process
+                // holds the port, which this server could not bind and never will.
+                if server.isRunning, ListeningSockets.listens(pid: server.processIdentifier, port: port) {
+                    return .ours
+                }
+                return .taken
+            }
+            guard server.isRunning else {
+                throw MandatoryFixtureError(
+                    description:
+                        "MicropodAPI exited during readiness: status=\(server.terminationStatus), reason=\(server.terminationReason)"
+                )
             }
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -2517,10 +2528,4 @@ enum ListeningSockets {
         }
         return false
     }
-}
-
-/// CI's build left no MicropodAPI binary for these tests to start.
-private struct APIServerNotBuilt: Error, CustomStringConvertible {
-    let path: String
-    var description: String { "\(path) is not built: CI runs swift build --build-tests before the tests" }
 }
