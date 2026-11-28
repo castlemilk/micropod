@@ -1218,164 +1218,15 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 	if err != nil {
 		return err
 	}
-	// Before s.mu (a check waits up to proxyProbeTimeout): the proxies the
-	// create injected that do not answer now are left out of this start. The
-	// plan's proxy fields are written only at create.
-	proxyDown := c.Cache.unreachableProxies(dependencyProxies.up)
-	s.mu.Lock()
-	if c.removed || c.Phase == "removing" {
-		s.mu.Unlock()
-		lease.Close()
-		return fail(404, "container removed")
-	}
-	if c.busy() {
-		s.mu.Unlock()
-		lease.Close()
-		return fail(304, "already started")
-	}
-	if c.RootFSBinding != nil {
-		s.mu.Unlock()
-		lease.Close()
-		return fail(409, "previous writable rootfs attachment needs worker recovery")
-	}
-	if c.BridgeGeneration != nil {
-		s.mu.Unlock()
-		lease.Close()
-		return fail(409, "previous named network sandbox needs worker recovery")
-	}
-	namedPrimary := c.NetworkID != ""
-	bridgeEnabled := s.namedNetworks[c.NetworkID].secondaryBridge()
-	jobParent, err := s.requestedJobParent(c.Config, c.NetworkID)
+	p, err := s.prepareStart(c, viewer)
 	if err != nil {
-		s.mu.Unlock()
 		lease.Close()
 		return err
 	}
-	// A persisted container may be restarted on a differently sized worker.
-	if err := validateDockerCPUSet(c.Config.HostConfig.CpusetCpus); err != nil {
-		grouped := c.CPUGrouped
-		s.mu.Unlock()
-		lease.Close()
-		if grouped {
-			return fail(409, "CPU group placement is unavailable. Restart the worker to reconcile the group. "+err.Error())
-		}
-		return fail(400, err.Error())
-	}
-	socket, closeSocket, err := s.openCleanupSocket(c)
-	if err != nil {
-		s.mu.Unlock()
-		lease.Close()
-		return err
-	}
-	engineSocket, closeEngineSocket, err := s.openEngineSocket(c)
-	if err != nil {
-		s.mu.Unlock()
-		closeSocket()
-		lease.Close()
-		return err
-	}
-	// From here every path that closes the cleanup socket closes both.
-	if closeCleanup := closeSocket; engineSocket != "" {
-		closeSocket = func() { closeEngineSocket(); closeCleanup() }
-	}
-	pol := s.cachePolicy.get()
-	// A plan an older engine made has no tier of its own yet, or an older
-	// table's exclusive kinds.
-	c.Cache.applyCurrentRules(pol)
-	creator, err := s.creatorHoldLocked(c.CreatedBy, viewer, c.BindRoots)
-	if err != nil {
-		s.mu.Unlock()
-		closeSocket()
-		lease.Close()
-		return err
-	}
-	files, mounts, aliasPins, err := s.openMountsWith(c.Config, containerVolumeRules(pol, c.Config, c.Cache, c.CreatedBy), false,
-		mountSockets{cleanup: socket, engine: engineSocket, bindRoots: c.delegatedBindRoots(), creator: creator}, filepath.Join(c.dir(), "shim"))
-	if err != nil {
-		s.mu.Unlock()
-		closeSocket()
-		lease.Close()
-		return err
-	}
-	held := &heldBinds{byTarget: mountFiles(files, mounts)}
-	// Replay the create-time decision; never recompute it. The unit locks and
-	// pinned store directories stay open until the container exits.
-	caches := openCacheMounts(c.Cache, filepath.Join(c.dir(), "shim"))
-	caches.env = withoutProxies(caches.env, proxyDown)
-	// The attachment's descriptors close with the start's own; release()
-	// (on every failure below and after the container exits) first tears
-	// down its copy-on-write views, then drops its holds and pins.
-	caches.adopt(aliasPins)
-	files = append(files, caches.files...)
-	mounts = append(mounts, caches.mounts...)
-	if m := dockerEnvMount(c.Config); m != nil {
-		mounts = append(mounts, m)
-	}
-	for kind, reason := range caches.skipped {
-		s.metrics.cache.skip(c.Cache.storeScope(kind), reason)
-	}
-	f, err := os.OpenFile(c.logPath(), os.O_APPEND|os.O_WRONLY, 0)
-	if err == nil && c.LogError != "" {
-		// A previous failed write may have left bytes beyond the last complete
-		// frame. Remove that suffix before this generation can append.
-		err = f.Truncate(c.outputBytes)
-		if err != nil {
-			f.Close()
-		}
-	}
-	if err != nil {
-		s.mu.Unlock()
-		closeSocket()
-		caches.release()
-		closeMounts(files)
-		lease.Close()
-		return err
-	}
-	var console *dockerPID1
-	if c.Config.captureRawOutput() {
-		console, err = newDockerPID1(s.execPipeDir, c.Config)
-		if err != nil {
-			s.mu.Unlock()
-			closeSocket()
-			f.Close()
-			caches.release()
-			closeMounts(files)
-			lease.Close()
-			return err
-		}
-	}
-	previous := c.dockerRecord
-	c.CacheSkipped = caches.skipped
-	c.CacheAccess = caches.access
-	c.CacheProxy = proxyDown
-	c.Phase = "starting"
-	c.OOMKilled = false
-	c.Failure = ""
-	c.RuntimeID = ""
-	c.Finished = time.Time{}
-	c.Started = time.Time{}
-	c.Exit = 0
-	if err = c.saveStartIntent(); err != nil {
-		c.dockerRecord = previous
-		s.mu.Unlock()
-		closeSocket()
-		f.Close()
-		caches.release()
-		closeMounts(files)
-		lease.Close()
-		if console != nil {
-			_ = console.finish(context.Background())
-		}
-		return err
-	}
-	c.console = console
-	c.binds = held // until the exit below, before its files close
-	c.generationLogError = ""
-	write, sealLog := s.appendDockerOutput(c, f, c.outputBytes)
-	ctx, cancel := context.WithCancel(context.Background())
-	c.signal()
+	closeSocket, caches, files, mounts, f, console := p.closeSocket, p.caches, p.files, p.mounts, p.log, p.console
+	jobParent, namedPrimary, bridgeEnabled, held := p.jobParent, p.namedPrimary, p.bridgeEnabled, p.held
+	write, sealLog, ctx, cancel := p.write, p.sealLog, p.ctx, p.cancel
 	started := make(chan error, 1)
-	s.mu.Unlock()
 	go func() {
 		defer lease.Close()
 		defer closeSocket()
@@ -1624,6 +1475,184 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		}
 	}()
 	return <-started
+}
+
+// preparedStart is what prepareStart opened for one start of a container:
+// what the goroutine that runs it uses and closes.
+type preparedStart struct {
+	closeSocket   func()
+	caches        cacheAttachment
+	files         []*os.File
+	mounts        []*cri.Mount
+	log           *os.File
+	console       *dockerPID1
+	jobParent     string
+	namedPrimary  bool
+	bridgeEnabled bool
+	held          *heldBinds
+	write         outputSink
+	sealLog       func() (int64, bool)
+	ctx           context.Context
+	cancel        context.CancelFunc
+}
+
+// startCacheMounts is openCacheMounts as a start calls it; a variable only so
+// tests can hold a start there.
+var startCacheMounts = openCacheMounts
+
+// prepareStart is a start up to its run, everything that needs no runtime:
+// it checks c, opens the start's sockets, mounts, cache mounts and log, and
+// saves the start intent. On an error it has closed what it opened.
+func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*preparedStart, error) {
+	// Before s.mu (a check waits up to proxyProbeTimeout): the proxies the
+	// create injected that do not answer now are left out of this start. The
+	// plan's proxy fields are written only at create.
+	proxyDown := c.Cache.unreachableProxies(dependencyProxies.up)
+	s.mu.Lock()
+	if c.removed || c.Phase == "removing" {
+		s.mu.Unlock()
+		return nil, fail(404, "container removed")
+	}
+	if c.busy() {
+		s.mu.Unlock()
+		return nil, fail(304, "already started")
+	}
+	if c.RootFSBinding != nil {
+		s.mu.Unlock()
+		return nil, fail(409, "previous writable rootfs attachment needs worker recovery")
+	}
+	if c.BridgeGeneration != nil {
+		s.mu.Unlock()
+		return nil, fail(409, "previous named network sandbox needs worker recovery")
+	}
+	namedPrimary := c.NetworkID != ""
+	bridgeEnabled := s.namedNetworks[c.NetworkID].secondaryBridge()
+	jobParent, err := s.requestedJobParent(c.Config, c.NetworkID)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	// A persisted container may be restarted on a differently sized worker.
+	if err := validateDockerCPUSet(c.Config.HostConfig.CpusetCpus); err != nil {
+		grouped := c.CPUGrouped
+		s.mu.Unlock()
+		if grouped {
+			return nil, fail(409, "CPU group placement is unavailable. Restart the worker to reconcile the group. "+err.Error())
+		}
+		return nil, fail(400, err.Error())
+	}
+	socket, closeSocket, err := s.openCleanupSocket(c)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	engineSocket, closeEngineSocket, err := s.openEngineSocket(c)
+	if err != nil {
+		s.mu.Unlock()
+		closeSocket()
+		return nil, err
+	}
+	// From here every path that closes the cleanup socket closes both.
+	if closeCleanup := closeSocket; engineSocket != "" {
+		closeSocket = func() { closeEngineSocket(); closeCleanup() }
+	}
+	pol := s.cachePolicy.get()
+	// A plan an older engine made has no tier of its own yet, or an older
+	// table's exclusive kinds.
+	c.Cache.applyCurrentRules(pol)
+	creator, err := s.creatorHoldLocked(c.CreatedBy, viewer, c.BindRoots)
+	if err != nil {
+		s.mu.Unlock()
+		closeSocket()
+		return nil, err
+	}
+	files, mounts, aliasPins, err := s.openMountsWith(c.Config, containerVolumeRules(pol, c.Config, c.Cache, c.CreatedBy), false,
+		mountSockets{cleanup: socket, engine: engineSocket, bindRoots: c.delegatedBindRoots(), creator: creator}, filepath.Join(c.dir(), "shim"))
+	if err != nil {
+		s.mu.Unlock()
+		closeSocket()
+		return nil, err
+	}
+	held := &heldBinds{byTarget: mountFiles(files, mounts)}
+	// Replay the create-time decision; never recompute it. The unit locks and
+	// pinned store directories stay open until the container exits.
+	caches := startCacheMounts(c.Cache, filepath.Join(c.dir(), "shim"))
+	caches.env = withoutProxies(caches.env, proxyDown)
+	// The attachment's descriptors close with the start's own; release()
+	// (on every failure below and after the container exits) first tears
+	// down its copy-on-write views, then drops its holds and pins.
+	caches.adopt(aliasPins)
+	files = append(files, caches.files...)
+	mounts = append(mounts, caches.mounts...)
+	if m := dockerEnvMount(c.Config); m != nil {
+		mounts = append(mounts, m)
+	}
+	for kind, reason := range caches.skipped {
+		s.metrics.cache.skip(c.Cache.storeScope(kind), reason)
+	}
+	f, err := os.OpenFile(c.logPath(), os.O_APPEND|os.O_WRONLY, 0)
+	if err == nil && c.LogError != "" {
+		// A previous failed write may have left bytes beyond the last complete
+		// frame. Remove that suffix before this generation can append.
+		err = f.Truncate(c.outputBytes)
+		if err != nil {
+			f.Close()
+		}
+	}
+	if err != nil {
+		s.mu.Unlock()
+		closeSocket()
+		caches.release()
+		closeMounts(files)
+		return nil, err
+	}
+	var console *dockerPID1
+	if c.Config.captureRawOutput() {
+		console, err = newDockerPID1(s.execPipeDir, c.Config)
+		if err != nil {
+			s.mu.Unlock()
+			closeSocket()
+			f.Close()
+			caches.release()
+			closeMounts(files)
+			return nil, err
+		}
+	}
+	previous := c.dockerRecord
+	c.CacheSkipped = caches.skipped
+	c.CacheAccess = caches.access
+	c.CacheProxy = proxyDown
+	c.Phase = "starting"
+	c.OOMKilled = false
+	c.Failure = ""
+	c.RuntimeID = ""
+	c.Finished = time.Time{}
+	c.Started = time.Time{}
+	c.Exit = 0
+	if err = c.saveStartIntent(); err != nil {
+		c.dockerRecord = previous
+		s.mu.Unlock()
+		closeSocket()
+		f.Close()
+		caches.release()
+		closeMounts(files)
+		if console != nil {
+			_ = console.finish(context.Background())
+		}
+		return nil, err
+	}
+	c.console = console
+	c.binds = held // until the exit below, before its files close
+	c.generationLogError = ""
+	write, sealLog := s.appendDockerOutput(c, f, c.outputBytes)
+	ctx, cancel := context.WithCancel(context.Background())
+	c.signal()
+	s.mu.Unlock()
+	return &preparedStart{
+		closeSocket: closeSocket, caches: caches, files: files, mounts: mounts, log: f, console: console,
+		jobParent: jobParent, namedPrimary: namedPrimary, bridgeEnabled: bridgeEnabled, held: held,
+		write: write, sealLog: sealLog, ctx: ctx, cancel: cancel,
+	}, nil
 }
 
 func (n node) installDockerOCI(ctx context.Context, podID, id string, config dockerConfig, jobParent string, console *dockerPID1) error {
