@@ -793,7 +793,7 @@ type cacheAttachment struct {
 	files     []*os.File // pinned bind sources and unit locks; closed when the container exits
 	mounts    []*cri.Mount
 	overlays  []string   // merged mount points of this start's copy-on-write views; release tears them down
-	detached  bool       // the views are out of the mount table already (detach)
+	detached  bool       // detach has run; release still unmounts each view
 	viewFiles []*os.File // descriptors opened in those views, closed before the views go
 	scratch   []string   // private read-only fallback sources (ro-file-*, ro-empty-*), removed by release
 	env       []string
@@ -952,12 +952,13 @@ func holdUnit(scope, unit string) (cachePin, error) {
 func (a *cacheAttachment) release() {
 	closeMounts(a.viewFiles)
 	a.viewFiles = nil
+	// Detached or not, each view is unmounted here: one whose detach failed
+	// is still in the mount table, and removing its directory alone would
+	// walk into the mounted view and leave it mounted. For a view that is out
+	// already the unmount is EINVAL, which the kernel answers from the path
+	// before it takes the namespace lock.
 	for i := len(a.overlays) - 1; i >= 0; i-- {
-		if a.detached {
-			removeCacheViewDir(a.overlays[i])
-		} else {
-			removeCacheOverlay(a.overlays[i])
-		}
+		removeCacheOverlay(a.overlays[i])
 	}
 	a.overlays = nil
 	a.detached = false
@@ -984,13 +985,14 @@ func (a *cacheAttachment) release() {
 // release removes its directories. Nothing may bind a view afresh after
 // this: a bind source whose mount is detached is not in the binder's mount
 // namespace, and crun then binds what the descriptor's path names instead.
-// Only this start binds its views, before the container starts.
+// Only this start binds its views, before the container starts. A view
+// whose unmount fails here stays in the table until release.
 func (a *cacheAttachment) detach() {
 	if a.detached {
 		return
 	}
 	for _, merged := range a.overlays {
-		if err := unix.Unmount(merged, unix.MNT_DETACH); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+		if err := unmountCacheView(merged); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
 			log.Printf("cache view %s: detach: %v", merged, err)
 		}
 	}
@@ -1111,19 +1113,17 @@ func mountCacheOverlay(lowerDir, baseDir string) (string, error) {
 // (merged's parent): upper, work, an empty lower. Nothing below it is a store;
 // a removal through a still-attached overlay would only whiteout in the upper.
 func removeCacheOverlay(merged string) {
-	if err := unix.Unmount(merged, unix.MNT_DETACH); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+	if err := unmountCacheView(merged); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
 		log.Printf("cache view %s: unmount: %v", merged, err)
 	}
-	removeCacheViewDir(merged)
-}
-
-// removeCacheViewDir removes a view's directory (merged's parent) once the
-// view is out of the mount table.
-func removeCacheViewDir(merged string) {
 	if err := os.RemoveAll(filepath.Dir(merged)); err != nil {
 		log.Printf("cache view %s: remove: %v", filepath.Dir(merged), err)
 	}
 }
+
+// unmountCacheView takes a view out of the mount table (MNT_DETACH), by its
+// path; a variable only so tests can fail or hold it.
+var unmountCacheView = func(merged string) error { return unix.Unmount(merged, unix.MNT_DETACH) }
 
 // copyEphemeralCacheFile gives a read-only start a private writable copy of a
 // store file (cargo's lock files), read through its descriptor (never by

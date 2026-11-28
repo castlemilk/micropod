@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // The overlay tier (B11) on a real overlayfs where the kernel and the
@@ -215,7 +217,7 @@ func TestCacheUntrustedWritesLeaveWithTheContainer(t *testing.T) {
 // Once its container has started, a start's views leave the machine's mount
 // table (detach): each stays readable and writable through the descriptor
 // the start bound it from, its store stays held and unchanged, and release
-// removes its directory without unmounting it again.
+// removes its directory.
 func TestCacheViewLeavesTheMountTableOnceDetachedAndStaysUsable(t *testing.T) {
 	useFence(t, "boot-a")
 	real := useOverlay(t)
@@ -267,6 +269,52 @@ func TestCacheViewLeavesTheMountTableOnceDetachedAndStaysUsable(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stores, "gomod/after-detach")); !os.IsNotExist(err) {
 		t.Fatalf("the reader's write reached the store (%v)", err)
+	}
+}
+
+// A view whose detach failed (an unmount error other than EINVAL or ENOENT)
+// is still in the mount table: release unmounts it before it removes its
+// directory, so the view does not outlive the container there, and a view
+// that did leave is unmounted again harmlessly.
+func TestCacheViewWhoseDetachFailedIsUnmountedAtRelease(t *testing.T) {
+	useFence(t, "boot-a")
+	real := useOverlay(t)
+	fillStore(t, "marker", "trusted")
+	plan := untrustedGoPlan(t, "default")
+	a := openCacheMounts(&plan, filepath.Join(filepath.Dir(cacheRoot), "c6", "shim"))
+	defer a.close()
+	views := append([]string(nil), a.overlays...)
+	if len(views) == 0 {
+		t.Fatal("the reader got no copy-on-write view")
+	}
+	failing := views[0]
+	prev := unmountCacheView
+	unmounts := map[string]int{}
+	detaching := true
+	unmountCacheView = func(merged string) error {
+		unmounts[merged]++
+		if detaching && merged == failing {
+			return unix.ENOMEM
+		}
+		return prev(merged)
+	}
+	t.Cleanup(func() { unmountCacheView = prev })
+	a.detach()
+	detaching = false
+	if real && !isMountPoint(t, failing) {
+		t.Fatalf("%s left the mount table although its detach failed", failing)
+	}
+	a.release()
+	for _, v := range views {
+		if unmounts[v] != 2 {
+			t.Fatalf("%s was unmounted %d times (its detach and its release), want 2", v, unmounts[v])
+		}
+		if isMountPoint(t, v) {
+			t.Fatalf("%s is still in the mount table after release", v)
+		}
+		if _, err := os.Stat(filepath.Dir(v)); !os.IsNotExist(err) {
+			t.Fatalf("%s's directory is left after release (%v)", v, err)
+		}
 	}
 }
 
