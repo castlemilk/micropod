@@ -158,6 +158,17 @@ a 60 s stall (below).
 
 What that says:
 
+- The gain is shown for one workload only: beside 16 long-lived readers,
+  where the detach build started more containers per second than master in
+  every round (1.47, 1.55, 1.30), with start p95 260 ms against 731 and run
+  p95 550 ms against 1168. Without long-lived readers no gain is shown. At
+  16 at a time the per-round ratios (1.05, 1.23, 1.04) are inside the spread
+  master alone shows in the no-cache control (61.8–95.9 starts/s). At 32 at
+  a time throughput is not shown to differ from master (49.9 against 51.7
+  starts/s on the medians, ratios 1.19, 0.93, 1.19, ranges 48.3–74.3
+  against 41.9–62.2), and start p95 (1466 ms against 924) and run p95 (2299
+  ms against 1429) were higher on the medians: three runs each, inside the
+  spread (start p95 306–1744 ms against 319–1872).
 - Taking the cache mounts out of the engine lock removed the lock as a
   factor: at 32 at a time the lock wait per start fell from 68 to 10 ms and
   start's section stopped being the lock's main holder (11.8 of 13.0 ms held
@@ -190,6 +201,27 @@ What that says:
   per container are host fsyncs, and runs whose flushes cost 0.10–0.13 ms
   were 20–60 % faster than runs at 0.25–0.35 ms (other work on the Mac).
   The medians above are 0.21–0.32 ms per flush.
+
+The lock-wait and mount timers were added for the measurement only and are
+not in the tree, so those columns cannot be read again on the rig. What the
+shipped engine reports on `GET /micropod/metrics` (totals and histograms
+since boot: take the difference between two reads), and what to watch after
+a rollout:
+
+- `start_ms_histogram` (request to process running): its upper buckets and
+  `max_ms` against the p95 and p99 above, at the rig's concurrency, with and
+  without long-lived readers running.
+- `teardown_ms_histogram` (exit to pod removed): containerd and the shim
+  read the whole mount table here, so it should not grow with the number of
+  readers alive.
+- `setup_wait_usec_total` over `containers_created`, with
+  `setup_slots_in_use` and `start_parallelism_limit`: the time starts wait
+  for a setup slot, which grows when the starts holding the slots are
+  slower.
+- In the guest, `grep -c /shim/cow- /proc/self/mountinfo`: the views in the
+  mount table. With the views detached it counts only starts still in their
+  setup, not the readers running. A view left there is the engine log's
+  `cache view …: detach:` line; its container's exit unmounts it.
 
 Tried and not kept: a gate letting one view mount or umount run at a time
 (slower in 4 of 4 paired runs); mounting the views on their mount points
