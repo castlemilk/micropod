@@ -8,7 +8,8 @@ import XCTest
 /// The guest watchdog without a VM: its config, the round classes, the
 /// state machine on an injected clock, the fixed cadence with a probe that
 /// takes its full timeout, the live probe against Unix listeners that
-/// accept and never answer, and the records the watchdog keeps.
+/// accept and never answer, and the supervisor over a scripted probe and
+/// the fake VMM of `HVFMachineTests`.
 final class HVFGuestWatchdogTests: XCTestCase {
     private var root: URL!
 
@@ -511,6 +512,236 @@ final class HVFGuestWatchdogTests: XCTestCase {
             HVFGuestWatchdog.statusLine(state: state, supervisorAlive: false),
             "restart; 1 watchdog restart, last 2026-11-28T21:07:40Z")
     }
+
+    // MARK: Supervisor
+
+    private func supervisor(
+        _ launcher: FakeLauncher, probe: ScriptedGuestProbe, override: HVFGuestWatchdogMode? = nil,
+        watchdog: HVFGuestWatchdogConfig? = nil, policy: HVFSupervisorPolicy = .fast,
+        log: LogRecorder = LogRecorder()
+    ) -> HVFMachineSupervisor {
+        HVFMachineSupervisor(
+            layout: layout, config: HVFMachineConfig(watchdog: watchdog), policy: policy, launcher: launcher,
+            inspector: FakeInspector(), readiness: { _ in launcher.currentIsReady }, log: { log.append($0) },
+            pid: 4242, guestProbe: probe, watchdogClock: VirtualWatchdogClock(realSleep: .milliseconds(1)),
+            watchdogOverride: override)
+    }
+
+    private func state() throws -> HVFMachineState { try XCTUnwrap(try HVFMachineState.load(from: layout.state)) }
+
+    private func incidents() -> [[String: Any]] {
+        guard let text = try? String(contentsOf: layout.incidentsLog, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n").compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }
+    }
+
+    private func incidentEvents() -> [String] { incidents().compactMap { $0["event"] as? String } }
+
+    private func waitFor(_ what: String, timeout: Duration = .seconds(10), _ condition: () throws -> Bool) async throws
+    {
+        let deadline = ContinuousClock.now + timeout
+        while !(try condition()) {
+            guard ContinuousClock.now < deadline else { return XCTFail("timed out waiting for \(what)") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func testADeadGuestIsRestartedOnceAndTheRelaunchRuns() async throws {
+        let launcher = FakeLauncher([.healthy, .healthy])
+        let probe = ScriptedGuestProbe { $0 == 9000 ? .deadRound : .ok }
+        let log = LogRecorder()
+        let supervisor = supervisor(launcher, probe: probe, override: .restart, log: log)
+        let run = Task { try await supervisor.run() }
+        try await waitFor("the relaunch to run") {
+            launcher.launchCount == 2 && (try? HVFMachineState.load(from: layout.state))?.phase == .running
+        }
+        XCTAssertEqual(launcher.processes.first?.signals, [SIGTERM], "one SIGTERM; the VMM powers off on it")
+        let restarted = try state()
+        XCTAssertTrue(
+            restarted.lastExitReason?.hasPrefix("guest watchdog: no _ping and no guest activity for") ?? false,
+            "\(restarted)")
+        XCTAssertEqual(restarted.restartCount, 1)
+        XCTAssertEqual(restarted.watchdogRestarts, 1)
+        XCTAssertNotNil(restarted.lastWatchdogRestartAt)
+        XCTAssertEqual(restarted.watchdogMode, "restart")
+        XCTAssertEqual(probe.pings, 1, "one more _ping before the kill")
+        XCTAssertEqual(probe.evidenceCalls, 1)
+        XCTAssertEqual(incidentEvents(), ["restart"])
+        XCTAssertEqual(incidents().first?["vmmPID"] as? Int, 9000)
+        XCTAssertTrue(log.lines.contains { $0.contains("first failed round: dead") }, "\(log.lines)")
+        try await waitFor("the new VMM's first round") {
+            (try? HVFMachineState.load(from: layout.state))?.health == "ok"
+        }
+
+        supervisor.requestStop()
+        let outcome = try await run.value
+        XCTAssertEqual(outcome, .stopped)
+        XCTAssertEqual(launcher.processes.last?.signals, [SIGTERM])
+        XCTAssertEqual(launcher.launchCount, 2)
+    }
+
+    func testReportModeNeverSignalsTheVMM() async throws {
+        let launcher = FakeLauncher([.healthy])
+        let probe = ScriptedGuestProbe { _ in .deadRound }
+        let supervisor = supervisor(launcher, probe: probe)  // the shipped default
+        let run = Task { try await supervisor.run() }
+        try await waitFor("two would-restart lines") { incidentEvents().count >= 2 }
+        XCTAssertEqual(Set(incidentEvents()), ["would-restart"])
+        XCTAssertEqual(launcher.processes.first?.signals, [])
+        XCTAssertEqual(launcher.launchCount, 1)
+        let reported = try state()
+        XCTAssertEqual(reported.watchdogMode, "report")
+        XCTAssertEqual(reported.health, "hung")
+        XCTAssertEqual(reported.watchdogRestarts ?? 0, 0)
+        XCTAssertNil(reported.lastExitReason)
+        supervisor.requestStop()
+        _ = try await run.value
+        XCTAssertEqual(launcher.processes.first?.signals, [SIGTERM], "only the requested stop")
+    }
+
+    func testAnAnswerOnTheFinalPingCancelsTheRestart() async throws {
+        let launcher = FakeLauncher([.healthy])
+        let probe = ScriptedGuestProbe { _ in .deadRound }
+        probe.finalPingAnswers = true
+        let log = LogRecorder()
+        let supervisor = supervisor(launcher, probe: probe, override: .restart, log: log)
+        let run = Task { try await supervisor.run() }
+        try await waitFor("two final checks") { probe.pings >= 2 && incidentEvents().count >= 2 }
+        XCTAssertEqual(launcher.processes.first?.signals, [])
+        XCTAssertEqual(launcher.launchCount, 1)
+        XCTAssertEqual(Set(incidentEvents()), ["recovered-before-restart"])
+        XCTAssertTrue(log.lines.contains { $0.contains("recovered before restart") }, "\(log.lines)")
+        supervisor.requestStop()
+        _ = try await run.value
+    }
+
+    func testAStopRequestedDuringTheHangCheckSendsNoSecondSIGTERM() async throws {
+        let launcher = FakeLauncher([.healthy])
+        let probe = ScriptedGuestProbe { _ in .deadRound }
+        probe.holdEvidence = true
+        defer { probe.releaseEvidence() }
+        var policy = HVFSupervisorPolicy.fast
+        policy.watchdogEvidenceLimit = .seconds(60)
+        let supervisor = supervisor(launcher, probe: probe, override: .restart, policy: policy)
+        let run = Task { try await supervisor.run() }
+        try await waitFor("the evidence step") { probe.evidenceCalls == 1 }
+        supervisor.requestStop()
+        let outcome = try await run.value
+        XCTAssertEqual(outcome, .stopped)
+        XCTAssertEqual(launcher.processes.first?.signals, [SIGTERM])
+        let stopped = try state()
+        XCTAssertEqual(stopped.phase, .stopped)
+        XCTAssertTrue(stopped.lastExitReason?.hasPrefix("stopped on request") ?? false, "\(stopped)")
+        XCTAssertEqual(stopped.watchdogRestarts ?? 0, 0)
+        XCTAssertEqual(launcher.launchCount, 1)
+    }
+
+    func testAVMMExitDuringTheHangCheckIsAnOrdinaryExitAndTheStaleCheckIsIgnored() async throws {
+        let launcher = FakeLauncher([.healthy, .healthy])
+        let probe = ScriptedGuestProbe { $0 == 9000 ? .deadRound : .ok }
+        probe.holdEvidence = true
+        defer { probe.releaseEvidence() }
+        var policy = HVFSupervisorPolicy.fast
+        policy.watchdogEvidenceLimit = .seconds(60)
+        let supervisor = supervisor(launcher, probe: probe, override: .restart, policy: policy)
+        let run = Task { try await supervisor.run() }
+        try await waitFor("the evidence step") { probe.evidenceCalls == 1 }
+        launcher.processes.first?.finish(HVFVMMExit(signal: SIGKILL))
+        try await waitFor("the relaunch to run") {
+            launcher.launchCount == 2 && (try? HVFMachineState.load(from: layout.state))?.phase == .running
+        }
+        // The first VMM's check comes back after its VMM is gone.
+        probe.releaseEvidence()
+        try await waitFor("the stale check's final ping") { probe.pings == 1 }
+        try await waitFor("a few rounds of the new VMM") { probe.rounds(of: 9001) >= 3 }
+        XCTAssertEqual(launcher.processes.first?.signals, [])
+        XCTAssertEqual(launcher.processes.last?.signals, [], "the stale check never reaches the new VMM")
+        let relaunched = try state()
+        XCTAssertTrue(relaunched.lastExitReason?.contains("killed by signal 9") ?? false, "\(relaunched)")
+        XCTAssertFalse(relaunched.lastExitReason?.contains("guest watchdog") ?? true)
+        XCTAssertEqual(relaunched.watchdogRestarts ?? 0, 0)
+        XCTAssertTrue(incidentEvents().isEmpty, "\(incidentEvents())")
+        supervisor.requestStop()
+        _ = try await run.value
+    }
+
+    func testEvidenceThatNeverReturnsIsCutOffAndTheRestartGoesAhead() async throws {
+        let launcher = FakeLauncher([.healthy, .healthy])
+        let probe = ScriptedGuestProbe { $0 == 9000 ? .deadRound : .ok }
+        probe.holdEvidence = true
+        probe.evidenceIgnoresCancellation = true
+        defer { probe.releaseEvidence() }
+        var policy = HVFSupervisorPolicy.fast
+        policy.watchdogEvidenceLimit = .milliseconds(50)
+        let supervisor = supervisor(launcher, probe: probe, override: .restart, policy: policy)
+        let run = Task { try await supervisor.run() }
+        try await waitFor("the relaunch to run") {
+            launcher.launchCount == 2 && (try? HVFMachineState.load(from: layout.state))?.phase == .running
+        }
+        XCTAssertEqual(launcher.processes.first?.signals, [SIGTERM])
+        XCTAssertEqual(probe.evidenceCalls, 1)
+        XCTAssertEqual(incidentEvents(), ["restart"])
+        XCTAssertNil(incidents().first?["evidence"], "no evidence directory to name")
+        supervisor.requestStop()
+        _ = try await run.value
+    }
+
+    func testAtTheCapTheWatchdogOnlyReports() async throws {
+        let launcher = FakeLauncher([.healthy, .healthy, .healthy])
+        let probe = ScriptedGuestProbe { _ in .deadRound }
+        let supervisor = supervisor(
+            launcher, probe: probe, watchdog: HVFGuestWatchdogConfig(mode: .restart, maxRestartsPerHour: 1))
+        let run = Task { try await supervisor.run() }
+        try await waitFor("a suppressed decision") { incidentEvents().contains("suppressed") }
+        XCTAssertEqual(launcher.launchCount, 2)
+        XCTAssertEqual(launcher.processes.first?.signals, [SIGTERM])
+        XCTAssertEqual(launcher.processes.last?.signals, [], "the second hang in the hour is left running")
+        XCTAssertEqual(incidentEvents().first, "restart")
+        XCTAssertEqual(try state().watchdogRestarts, 1)
+        XCTAssertEqual(try state().phase, .running)
+        supervisor.requestStop()
+        _ = try await run.value
+    }
+
+    func testSwitchingMachineJSONToOffStopsDecisionsWithoutARelaunch() async throws {
+        try HVFMachineConfig(watchdog: HVFGuestWatchdogConfig(mode: .report)).save(to: layout.config)
+        let launcher = FakeLauncher([.healthy])
+        let probe = ScriptedGuestProbe { _ in .deadRound }
+        let supervisor = supervisor(launcher, probe: probe, watchdog: HVFGuestWatchdogConfig(mode: .report))
+        let run = Task { try await supervisor.run() }
+        try await waitFor("a would-restart line") { incidentEvents().contains("would-restart") }
+
+        try HVFMachineConfig(watchdog: HVFGuestWatchdogConfig(mode: .off)).save(to: layout.config)
+        try await waitFor("mode off") { (try? HVFMachineState.load(from: layout.state))?.watchdogMode == "off" }
+        let (rounds, decisions) = (probe.totalRounds, incidentEvents().count)
+        try await Task.sleep(for: .milliseconds(100))  // about 100 slots of the virtual clock
+        XCTAssertLessThanOrEqual(probe.totalRounds, rounds + 1, "at most the round already under way")
+        XCTAssertEqual(incidentEvents().count, decisions)
+        XCTAssertNil(try state().health)
+        XCTAssertEqual(launcher.launchCount, 1)
+        XCTAssertEqual(launcher.processes.first?.signals, [])
+
+        try HVFMachineConfig(watchdog: HVFGuestWatchdogConfig(mode: .report)).save(to: layout.config)
+        try await waitFor("rounds again") { probe.totalRounds > rounds + 6 }
+        supervisor.requestStop()
+        _ = try await run.value
+    }
+
+    func testTheEnvironmentOverrideOffNeverProbes() async throws {
+        let launcher = FakeLauncher([.healthy])
+        let probe = ScriptedGuestProbe { _ in .deadRound }
+        let supervisor = supervisor(
+            launcher, probe: probe, override: .off, watchdog: HVFGuestWatchdogConfig(mode: .restart))
+        let run = Task { try await supervisor.run() }
+        try await waitFor("running") { (try? HVFMachineState.load(from: layout.state))?.phase == .running }
+        XCTAssertEqual(try state().watchdogMode, "off")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(probe.totalRounds, 0)
+        supervisor.requestStop()
+        _ = try await run.value
+        XCTAssertEqual(launcher.processes.first?.signals, [SIGTERM])
+    }
 }
 
 // MARK: - Fakes
@@ -554,6 +785,81 @@ final class VirtualWatchdogClock: HVFWatchdogClock, @unchecked Sendable {
         if realSleep > .zero { try await Task.sleep(for: realSleep) } else { await Task.yield() }
         lock.withLock { offset = max(offset, deadline - base) }
         try Task.checkCancellation()
+    }
+}
+
+/// A probe whose rounds and final ping are scripted per VMM pid.
+final class ScriptedGuestProbe: HVFGuestProbing, @unchecked Sendable {
+    private let lock = NSLock()
+    private let script: @Sendable (Int32) -> HVFGuestObservation
+    private var roundsByPID: [Int32: Int] = [:]
+    private var pinged = 0
+    private var evidence = 0
+    private var answers = false
+    private var hold = false
+    private var ignoreCancellation = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    init(_ script: @escaping @Sendable (Int32) -> HVFGuestObservation) { self.script = script }
+
+    var finalPingAnswers: Bool {
+        get { lock.withLock { answers } }
+        set { lock.withLock { answers = newValue } }
+    }
+    /// The evidence step waits until `releaseEvidence`, or its cancellation.
+    var holdEvidence: Bool {
+        get { lock.withLock { hold } }
+        set { lock.withLock { hold = newValue } }
+    }
+    var evidenceIgnoresCancellation: Bool {
+        get { lock.withLock { ignoreCancellation } }
+        set { lock.withLock { ignoreCancellation = newValue } }
+    }
+    var pings: Int { lock.withLock { pinged } }
+    var evidenceCalls: Int { lock.withLock { evidence } }
+    var totalRounds: Int { lock.withLock { roundsByPID.values.reduce(0, +) } }
+    func rounds(of pid: Int32) -> Int { lock.withLock { roundsByPID[pid] ?? 0 } }
+
+    func releaseEvidence() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            hold = false
+            defer { held = [] }
+            return held
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+
+    func round(vmmPID: Int32) async -> HVFGuestObservation {
+        lock.withLock { roundsByPID[vmmPID, default: 0] += 1 }
+        return script(vmmPID)
+    }
+
+    func ping() async -> Bool {
+        lock.withLock {
+            pinged += 1
+            return answers
+        }
+    }
+
+    func saveEvidence(at date: Date, note: String) async -> URL? {
+        let (holding, ignoring) = lock.withLock { () -> (Bool, Bool) in
+            evidence += 1
+            return (hold, ignoreCancellation)
+        }
+        guard holding else { return nil }
+        if ignoring {
+            await withCheckedContinuation { continuation in
+                let release = lock.withLock { () -> Bool in
+                    guard hold else { return true }
+                    held.append(continuation)
+                    return false
+                }
+                if release { continuation.resume() }
+            }
+            return nil
+        }
+        while holdEvidence, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(2)) }
+        return nil
     }
 }
 

@@ -71,6 +71,12 @@ public protocol HVFVMMProcess: Sendable {
     /// never signalled after it could have been recycled). A stopped process
     /// has not exited: SIGTERM also continues it, so it can act on it.
     func signal(_ signal: Int32)
+    /// The process is stopped (SIGSTOP, a debugger), not ended.
+    var isStopped: Bool { get }
+}
+
+extension HVFVMMProcess {
+    public var isStopped: Bool { false }
 }
 
 public protocol HVFVMMLaunching: Sendable {
@@ -93,11 +99,16 @@ public struct HVFSupervisorPolicy: Sendable, Equatable {
     public var maxRapidFailures: Int
     /// How long to retry the supervisor lock (readers probe it briefly).
     public var lockWait: Duration
+    /// How long the guest watchdog's evidence step may take before its
+    /// decision goes ahead without it: `/metrics` has 2 s and the console
+    /// tail is a local read.
+    public var watchdogEvidenceLimit: Duration
 
     public init(
         readinessTimeout: Duration = .seconds(120), readinessInterval: Duration = .milliseconds(100),
         stopTimeout: Duration = .seconds(15), backoffBase: Duration = .seconds(1), backoffMax: Duration = .seconds(30),
-        rapidFailureWindow: Duration = .seconds(60), maxRapidFailures: Int = 5, lockWait: Duration = .milliseconds(500)
+        rapidFailureWindow: Duration = .seconds(60), maxRapidFailures: Int = 5, lockWait: Duration = .milliseconds(500),
+        watchdogEvidenceLimit: Duration = .seconds(3)
     ) {
         self.readinessTimeout = readinessTimeout
         self.readinessInterval = readinessInterval
@@ -107,6 +118,7 @@ public struct HVFSupervisorPolicy: Sendable, Equatable {
         self.rapidFailureWindow = rapidFailureWindow
         self.maxRapidFailures = maxRapidFailures
         self.lockWait = lockWait
+        self.watchdogEvidenceLimit = watchdogEvidenceLimit
     }
 
     /// Delay before relaunch number `failures` (1-based): base·2ⁿ⁻¹, capped.
@@ -151,6 +163,10 @@ public actor HVFMachineSupervisor {
     let osDiskFlushSupport: @Sendable (URL) -> HVFVMMFlagSupport
     let log: @Sendable (String) -> Void
     let pid: Int32
+    /// The guest watchdog's probe, clock and config (`HVFGuestWatchdog`).
+    let guestProbe: any HVFGuestProbing
+    let watchdogClock: any HVFWatchdogClock
+    nonisolated let watchdogSettings: HVFGuestWatchdogSettings
 
     enum Event: Sendable {
         case exited(generation: Int, HVFVMMExit)
@@ -159,6 +175,12 @@ public actor HVFMachineSupervisor {
         case backoffElapsed(generation: Int)
         case stopTimeout(generation: Int)
         case stopRequested
+        /// One watchdog round (nil while the mode is `off`) and the config
+        /// it ran under.
+        case guestProbe(generation: Int, HVFGuestRound?, HVFGuestWatchdogConfig)
+        /// A restart decision's evidence step and final `_ping` are done.
+        case guestHangChecked(
+            generation: Int, HVFGuestWatchdog.Decision, answered: Bool, mode: HVFGuestWatchdogMode, evidence: String?)
     }
 
     private let events: AsyncStream<Event>
@@ -186,13 +208,23 @@ public actor HVFMachineSupervisor {
     private var rapidFailures = 0
     private var tasks: [Task<Void, Never>] = []
     private var readinessTask: Task<Void, Never>?
+    /// Kept for the supervisor's life: its hourly cap spans relaunches.
+    private var watchdog: HVFGuestWatchdog
+    /// The running VMM's rounds, and the check of a decision (evidence,
+    /// then one more `_ping`). Both run off the actor: a check takes
+    /// seconds, and a stop or an exit must not wait for it.
+    private var watchdogTask: Task<Void, Never>?
+    private var hangCheckTask: Task<Void, Never>?
+    private var hangCheckGeneration: Int?
 
     public init(
         layout: HVFMachineLayout, config: HVFMachineConfig, policy: HVFSupervisorPolicy = HVFSupervisorPolicy(),
         launcher: any HVFVMMLaunching, inspector: any HVFProcessInspecting = HVFDarwinProcessInspector(),
         readiness: @escaping @Sendable (URL) async -> Bool,
         osDiskFlushSupport: @escaping @Sendable (URL) -> HVFVMMFlagSupport = { HVFVMMFeatures.osDiskFlush(vmm: $0) },
-        log: @escaping @Sendable (String) -> Void, pid: Int32 = getpid()
+        log: @escaping @Sendable (String) -> Void, pid: Int32 = getpid(),
+        guestProbe: (any HVFGuestProbing)? = nil, watchdogClock: any HVFWatchdogClock = HVFContinuousWatchdogClock(),
+        watchdogOverride: HVFGuestWatchdogMode? = nil
     ) {
         self.layout = layout
         self.config = config
@@ -203,6 +235,14 @@ public actor HVFMachineSupervisor {
         self.osDiskFlushSupport = osDiskFlushSupport
         self.log = log
         self.pid = pid
+        self.guestProbe = guestProbe ?? HVFLiveGuestProbe(layout: layout)
+        self.watchdogClock = watchdogClock
+        watchdogSettings = HVFGuestWatchdogSettings(
+            file: layout.config, initial: config.watchdog ?? HVFGuestWatchdogConfig(), override: watchdogOverride,
+            log: log)
+        var initial = config.watchdog ?? HVFGuestWatchdogConfig()
+        if let watchdogOverride { initial.mode = watchdogOverride }
+        watchdog = HVFGuestWatchdog(config: initial)
         let (events, continuation) = AsyncStream.makeStream(of: Event.self)
         self.events = events
         self.continuation = continuation
@@ -228,6 +268,7 @@ public actor HVFMachineSupervisor {
         defer {
             for task in tasks { task.cancel() }
             readinessTask?.cancel()
+            stopWatchdog()
             continuation.finish()
             // Released last: a reader that sees the lock free reads the
             // final state.
@@ -283,8 +324,9 @@ public actor HVFMachineSupervisor {
             ready = true
             state.phase = .running
             state.readyAt = Date()
-            persist()
             log("ready: Docker API answering on \(layout.dockerSocket.path)")
+            armWatchdog(generation: g)
+            persist()
         case .notReady(let g):
             guard g == generation, let process, !stopping, !ready else { return nil }
             let failure = "the Docker API did not answer within \(policy.readinessTimeout)"
@@ -304,6 +346,7 @@ public actor HVFMachineSupervisor {
         case .stopRequested:
             guard !stopping else { return nil }
             stopping = true
+            stopWatchdog()
             state.phase = .stopping
             persist()
             guard let process else {
@@ -318,6 +361,19 @@ public actor HVFMachineSupervisor {
                 log("stop requested: SIGTERM to micropod-vmm pid \(process.pid) for a graceful guest poweroff")
                 terminate(process)
             }
+        case .guestProbe(let g, let round, let config):
+            guard g == generation, process != nil, ready, !stopping, terminatedGeneration != generation else {
+                return nil
+            }
+            observe(round, config: config, generation: g)
+        case .guestHangChecked(let g, let decision, let answered, let mode, let evidence):
+            guard g == generation else { return nil }
+            if hangCheckGeneration == g {
+                hangCheckGeneration = nil
+                hangCheckTask = nil
+            }
+            guard let process, ready, !stopping, terminatedGeneration != generation else { return nil }
+            hangChecked(decision, process: process, answered: answered, mode: mode, evidence: evidence)
         }
         return nil
     }
@@ -327,6 +383,9 @@ public actor HVFMachineSupervisor {
         process = nil
         readinessTask?.cancel()
         readinessTask = nil
+        stopWatchdog()
+        state.health = nil
+        state.healthSince = nil
         state.vmmPID = nil
         state.vmmStartSeconds = nil
         state.lastExitCode = exit.code
@@ -471,6 +530,7 @@ public actor HVFMachineSupervisor {
     /// SIGTERM now, SIGKILL if the process outlives `stopTimeout`.
     private func terminate(_ process: any HVFVMMProcess) {
         terminatedGeneration = generation
+        stopWatchdog()
         process.signal(SIGTERM)
         schedule(.stopTimeout(generation: generation), after: policy.stopTimeout)
     }
@@ -502,6 +562,170 @@ public actor HVFMachineSupervisor {
     private func removeSocket() {
         for socket in [layout.dockerSocket, layout.buildkitSocket] where unlink(socket.path) != 0 && errno != ENOENT {
             log("ERROR: could not remove stale socket \(socket.path): \(String(cString: strerror(errno)))")
+        }
+    }
+
+    // MARK: Guest watchdog
+
+    /// Starts the ready VMM's rounds (`HVFGuestProbeLoop`), off the actor,
+    /// one task per VMM. Each round comes back as `.guestProbe` with its
+    /// generation, so a round about an earlier VMM is ignored.
+    private func armWatchdog(generation g: Int) {
+        guard let process else { return }
+        stopWatchdog()
+        watchdog.rearm()
+        let config = watchdogSettings.current()
+        if state.watchdogMode == nil {
+            let pinned = watchdogSettings.override.map { " (MICROPOD_HVF_WATCHDOG=\($0.rawValue))" } ?? ""
+            log("guest watchdog: \(config.summary)\(pinned)")
+            state.watchdogRestarts = state.watchdogRestarts ?? 0
+        }
+        _ = applyWatchdogConfig(config)
+        let (probe, clock, settings, continuation) = (guestProbe, watchdogClock, watchdogSettings, self.continuation)
+        let pid = process.pid
+        watchdogTask = Task {
+            await HVFGuestProbeLoop.run(clock: clock, settings: { settings.current() }) { slot, config in
+                guard config.mode != .off else {
+                    continuation.yield(.guestProbe(generation: g, nil, config))
+                    return true
+                }
+                let observation = process.isStopped ? HVFGuestObservation.paused : await probe.round(vmmPID: pid)
+                let round = HVFGuestRound(slot: slot, finished: clock.now, observation: observation)
+                continuation.yield(.guestProbe(generation: g, round, config))
+                return true
+            }
+        }
+    }
+
+    /// Ends the rounds and any check in flight.
+    private func stopWatchdog() {
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        hangCheckTask?.cancel()
+        hangCheckTask = nil
+        hangCheckGeneration = nil
+    }
+
+    /// Takes the config a round ran under; true when state.json changed.
+    private func applyWatchdogConfig(_ config: HVFGuestWatchdogConfig) -> Bool {
+        if config != watchdog.config {
+            log("guest watchdog: now \(config.summary)")
+            watchdog.reconfigure(config)
+        }
+        guard state.watchdogMode != config.mode.rawValue else { return false }
+        state.watchdogMode = config.mode.rawValue
+        return true
+    }
+
+    private func observe(_ round: HVFGuestRound?, config: HVFGuestWatchdogConfig, generation g: Int) {
+        var changed = applyWatchdogConfig(config)
+        guard let round else {
+            // Off: nothing is known about the guest, and no streak carries over.
+            watchdog.rearm()
+            if state.health != nil {
+                state.health = nil
+                state.healthSince = nil
+                changed = true
+            }
+            if changed { persist() }
+            return
+        }
+        let step = watchdog.observe(round)
+        for note in step.notes { log("guest watchdog: \(note)") }
+        if step.healthChanged {
+            state.health = step.health.rawValue
+            state.healthSince = Date()
+            changed = true
+        }
+        if changed { persist() }
+        guard let decision = step.decision, let process else { return }
+        switch decision.kind {
+        case .suppressed:
+            log(
+                "guest watchdog: \(decision.summary); not restarting micropod-vmm pid \(process.pid): "
+                    + "\(decision.restartsInLastHour) watchdog restarts in the last hour, the most allowed "
+                    + "(maxRestartsPerHour \(config.maxRestartsPerHour)); reporting only")
+            incident("suppressed", decision, pid: process.pid, mode: config.mode)
+        case .restart, .wouldRestart:
+            guard hangCheckGeneration == nil else { return }
+            let then = decision.kind == .restart ? "restarting" : "reporting (mode \(config.mode.rawValue))"
+            log(
+                "guest watchdog: \(decision.summary); saving /metrics and the console tail and asking _ping once "
+                    + "more before \(then)")
+            startHangCheck(decision, pid: process.pid, generation: g)
+        }
+    }
+
+    /// Evidence (cut off at `watchdogEvidenceLimit`), then the last `_ping`,
+    /// then the mode as it is now, so a switch to `off` or `report` during
+    /// the check still holds the restart back.
+    private func startHangCheck(_ decision: HVFGuestWatchdog.Decision, pid: Int32, generation g: Int) {
+        hangCheckGeneration = g
+        let (probe, settings, continuation) = (guestProbe, watchdogSettings, self.continuation)
+        let limit = policy.watchdogEvidenceLimit
+        let note = "guest watchdog decision (\(decision.kind.rawValue)) on micropod-vmm pid \(pid): \(decision.summary)"
+        hangCheckTask = Task {
+            let saved = await HVFDeadline.first(within: limit) { await probe.saveEvidence(at: Date(), note: note) }
+            let answered = await probe.ping()
+            continuation.yield(
+                .guestHangChecked(
+                    generation: g, decision, answered: answered, mode: settings.current().mode,
+                    evidence: saved??.path))
+        }
+    }
+
+    private func hangChecked(
+        _ decision: HVFGuestWatchdog.Decision, process: any HVFVMMProcess, answered: Bool,
+        mode: HVFGuestWatchdogMode, evidence: String?
+    ) {
+        let saved = evidence.map { "; evidence in \($0)" } ?? ""
+        if answered {
+            log(
+                "guest watchdog: the final _ping answered; not restarting micropod-vmm pid \(process.pid) "
+                    + "(recovered before restart)\(saved)")
+            incident("recovered-before-restart", decision, pid: process.pid, mode: mode, evidence: evidence)
+            return
+        }
+        let reason = "guest watchdog: no _ping and no guest activity for \(decision.seconds) s"
+        guard decision.kind == .restart, mode == .restart else {
+            guard mode != .off else {
+                log("guest watchdog: switched off during the final check; micropod-vmm pid \(process.pid) left as is")
+                return
+            }
+            log(
+                "guest watchdog: would restart micropod-vmm pid \(process.pid) (mode \(mode.rawValue)): \(reason)\(saved)"
+            )
+            incident("would-restart", decision, pid: process.pid, mode: mode, evidence: evidence)
+            return
+        }
+        pendingFailure = reason
+        watchdog.recordRestart(at: watchdogClock.now)
+        state.watchdogRestarts = (state.watchdogRestarts ?? 0) + 1
+        state.lastWatchdogRestartAt = Date()
+        persist()
+        // One SIGTERM: the VMM spends its --shutdown-timeout (10.27 s on the
+        // rig on 28 Nov) asking the hung guest to power off, then exits; a
+        // second SIGTERM would skip that for a guest that is in fact alive.
+        log(
+            "\(reason); stopping micropod-vmm pid \(process.pid) (SIGTERM, SIGKILL after \(policy.stopTimeout))\(saved)"
+        )
+        incident("restart", decision, pid: process.pid, mode: mode, evidence: evidence)
+        terminate(process)
+    }
+
+    /// One line of `logs/incidents.log`.
+    private func incident(
+        _ event: String, _ decision: HVFGuestWatchdog.Decision, pid: Int32, mode: HVFGuestWatchdogMode,
+        evidence: String? = nil
+    ) {
+        var fields: [String: any Sendable] = [
+            "at": ISO8601DateFormatter().string(from: Date()), "event": event, "mode": mode.rawValue,
+            "vmmPID": Int(pid), "rounds": decision.rounds, "seconds": decision.seconds, "classes": decision.classes,
+            "deltas": decision.deltas, "restartsInLastHour": decision.restartsInLastHour,
+        ]
+        if let evidence { fields["evidence"] = evidence }
+        if !HVFGuestIncidents.append(fields, to: layout.incidentsLog) {
+            log("WARNING: could not append to \(layout.incidentsLog.path)")
         }
     }
 
@@ -626,12 +850,21 @@ extension HVFMachineSupervisor {
         childEnvironment[ParentDeathWatch.parentPIDEnv] = nil
         var policy = HVFSupervisorPolicy()
         policy.stopTimeout = config.stopGrace
+        // Pins the watchdog mode for this supervisor's life, whatever
+        // machine.json says: throwaway machines and tests.
+        var watchdogOverride: HVFGuestWatchdogMode?
+        if let raw = environment["MICROPOD_HVF_WATCHDOG"], !raw.isEmpty {
+            watchdogOverride = HVFGuestWatchdogMode(rawValue: raw)
+            if watchdogOverride == nil {
+                log("WARNING: MICROPOD_HVF_WATCHDOG=\(raw) is not off, report or restart; ignored")
+            }
+        }
         let supervisor = HVFMachineSupervisor(
             layout: layout, config: config, policy: policy,
             launcher: HVFDarwinLauncher(
                 consoleLog: layout.consoleLog, maxBytes: consoleLogMaxBytes, environment: childEnvironment,
                 report: log),
-            readiness: { await HVFMachineClient.ping($0) }, log: log)
+            readiness: { await HVFMachineClient.ping($0) }, log: log, watchdogOverride: watchdogOverride)
         signal(SIGPIPE, SIG_IGN)
         var sources: [any DispatchSourceSignal] = []
         for number in [SIGTERM, SIGINT] {
@@ -712,6 +945,7 @@ final class HVFDarwinVMMProcess: HVFVMMProcess, @unchecked Sendable {
     let pid: Int32
     private let lock = NSLock()
     private var exited = false
+    private var stopped = false
     private var result: HVFVMMExit?
     private var waiters: [CheckedContinuation<HVFVMMExit, Never>] = []
     private var summary: String?
@@ -734,6 +968,8 @@ final class HVFDarwinVMMProcess: HVFVMMProcess, @unchecked Sendable {
             if let ready { continuation.resume(returning: ready) }
         }
     }
+
+    var isStopped: Bool { lock.withLock { stopped && !exited } }
 
     func signal(_ signal: Int32) {
         lock.withLock {
@@ -816,7 +1052,8 @@ final class HVFDarwinVMMProcess: HVFVMMProcess, @unchecked Sendable {
     /// `stoppedPollMicroseconds` instead of spun on until the child runs
     /// again or ends.
     static func awaitTermination(
-        of pid: pid_t, stoppedPollMicroseconds: useconds_t = 20_000, report: @Sendable (String) -> Void
+        of pid: pid_t, stoppedPollMicroseconds: useconds_t = 20_000, report: @Sendable (String) -> Void,
+        stoppedChanged: (Bool) -> Void = { _ in }
     ) {
         var stopped = false
         while true {
@@ -829,10 +1066,12 @@ final class HVFDarwinVMMProcess: HVFVMMProcess, @unchecked Sendable {
             if info.si_pid == 0 || info.si_code == CLD_CONTINUED {
                 // Nothing to report (WNOHANG): it runs again.
                 stopped = false
+                stoppedChanged(false)
                 report("micropod-vmm pid \(pid) was continued")
                 continue
             }
             if !stopped {
+                stoppedChanged(true)
                 report(
                     "micropod-vmm pid \(pid) is stopped (signal \(info.si_status)): the guest is frozen until it is "
                         + "continued; a stop request still ends it")
@@ -843,7 +1082,8 @@ final class HVFDarwinVMMProcess: HVFVMMProcess, @unchecked Sendable {
     }
 
     private func awaitExit(report: @Sendable (String) -> Void) {
-        Self.awaitTermination(of: pid, report: report)
+        // The guest watchdog reads a stopped VMM as `paused`, never as dead.
+        Self.awaitTermination(of: pid, report: report) { [self] now in lock.withLock { stopped = now } }
         // Still a zombie: the pid cannot be reused until the waitpid below.
         lock.withLock { exited = true }
         var status: Int32 = 0
