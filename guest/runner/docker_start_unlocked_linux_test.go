@@ -1,0 +1,576 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// A start opens its cache mounts (overlay mounts and mkdirs of reader views,
+// a writer's dirty-mark fsync, up to sharedPinWait per busy unit lock) with
+// s.mu free; everything before and after them stays under it.
+
+// startFixture is an engine with one stopped container c in phase: its record
+// directory under engineRoot, an empty log and a saved record, and the fakes
+// a create of another container needs.
+func startFixture(t *testing.T, id byte, phase string) (*dockerEngine, *dockerContainer) {
+	t.Helper()
+	needRoot(t)
+	for _, d := range []string{"containers", "retired"} {
+		if err := os.MkdirAll(filepath.Join(engineRoot, d), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldEnv := dockerEnvPath
+	dockerEnvPath, dockerEnvOnce = filepath.Join(t.TempDir(), "dockerenv"), sync.Once{}
+	t.Cleanup(func() { dockerEnvPath, dockerEnvOnce = oldEnv, sync.Once{} })
+	imageID := healthConfigDigest([]byte("{}"))
+	s := engineForPolicy(t, "")
+	s.node = node{images: dockerHealthTestImages{id: imageID}, imageStore: dockerHealthTestImageStore{}}
+	s.healthImages = dockerImageHealthCache{byID: map[string]dockerImageHealth{imageID: {}}}
+	s.namedNetworks = map[string]*workerNetwork{}
+	s.execPipeDir = t.TempDir()
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat(string(id), 64), Name: "start-" + string(id), ImageID: imageID,
+		Phase: phase, Created: time.Now().UTC(), Config: dockerConfig{Image: "alpine:3.23", HostConfig: dockerHost{NetworkMode: "bridge"}}},
+		changed: make(chan struct{})}
+	if err := os.Mkdir(c.dir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		os.RemoveAll(c.dir())
+		os.RemoveAll(filepath.Join(engineRoot, "retired", c.ID))
+	})
+	if err := os.WriteFile(c.logPath(), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+	s.containers[c.ID] = c
+	return s, c
+}
+
+// heldCacheMounts holds every start where it opens its cache mounts until
+// release; entered receives once for each start that got there.
+type heldCacheMounts struct {
+	entered chan struct{}
+	release func()
+	calls   atomic.Int32
+}
+
+func holdStartCacheMounts(t *testing.T) *heldCacheMounts {
+	t.Helper()
+	h := &heldCacheMounts{entered: make(chan struct{}, 16)}
+	gate := make(chan struct{})
+	var once sync.Once
+	h.release = func() { once.Do(func() { close(gate) }) }
+	old := startCacheMounts
+	startCacheMounts = func(plan *cachePlan, shimRoot string) cacheAttachment {
+		h.calls.Add(1)
+		h.entered <- struct{}{}
+		<-gate
+		return old(plan, shimRoot)
+	}
+	t.Cleanup(func() { h.release(); startCacheMounts = old })
+	return h
+}
+
+// countStartCacheMounts counts the starts that open their cache mounts.
+func countStartCacheMounts(t *testing.T, wait time.Duration) *atomic.Int32 {
+	t.Helper()
+	var calls atomic.Int32
+	old := startCacheMounts
+	startCacheMounts = func(plan *cachePlan, shimRoot string) cacheAttachment {
+		calls.Add(1)
+		time.Sleep(wait)
+		return old(plan, shimRoot)
+	}
+	t.Cleanup(func() { startCacheMounts = old })
+	return &calls
+}
+
+func (h *heldCacheMounts) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-h.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the start never reached its cache mounts")
+	}
+}
+
+// within fails the test when fn has not returned after 5 s.
+func within(t *testing.T, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); fn() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not return in 5 s", what)
+	}
+}
+
+// closePrepared closes what a successful prepareStart opened, as the run's
+// goroutine would after an exit.
+func closePrepared(p *preparedStart) {
+	p.cancel()
+	p.closeSocket()
+	p.log.Close()
+	p.caches.release()
+	closeMounts(p.files)
+	if p.console != nil {
+		_ = p.console.finish(context.Background())
+	}
+}
+
+func apiCode(err error) int {
+	var api apiError
+	if errors.As(err, &api) {
+		return api.code
+	}
+	return 0
+}
+
+type preparedResult struct {
+	p   *preparedStart
+	err error
+}
+
+// goPrepare runs prepareStart in a goroutine. The test's cleanup releases a
+// held start and waits for it, so a failed test leaves no start running
+// into the next test's fixture.
+func goPrepare(t *testing.T, s *dockerEngine, c *dockerContainer, viewer string, held *heldCacheMounts) <-chan preparedResult {
+	t.Helper()
+	out := make(chan preparedResult, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p, err := s.prepareStart(c, viewer)
+		out <- preparedResult{p, err}
+	}()
+	t.Cleanup(func() { held.release(); <-done })
+	return out
+}
+
+// While a start opens its cache mounts the engine answers other requests,
+// and the container is fenced as starting: no second start, no remove, no
+// network change.
+func TestAStartOpensItsCacheMountsWithoutTheEngineLock(t *testing.T) {
+	s, c := startFixture(t, 'e', "exited")
+	held := holdStartCacheMounts(t)
+	prepared := goPrepare(t, s, c, "", held)
+	held.wait(t)
+
+	var phase string
+	within(t, "s.mu.Lock while a start opens its cache mounts", func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		phase = c.Phase
+	})
+	if phase != "starting" {
+		t.Fatalf("phase %q while the start opens its cache mounts, want starting", phase)
+	}
+	var other *dockerContainer
+	var err error
+	within(t, "a create of another container", func() {
+		other, err = s.create(context.Background(), dockerConfig{Image: "alpine:3.23", Labels: map[string]string{"io.micropod.cache": "off"},
+			HostConfig: dockerHost{NetworkMode: "bridge"}}, "")
+	})
+	if err != nil {
+		t.Fatalf("create while a start opens its cache mounts: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(other.dir()) })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	within(t, "a remove without force", func() { err = s.remove(ctx, c, false) })
+	if apiCode(err) != http.StatusConflict {
+		t.Fatalf("remove of a starting container: %v, want 409", err)
+	}
+	forced := make(chan error, 1)
+	go func() { forced <- s.remove(ctx, c, true) }()
+	parked(t, "select", "(*dockerEngine).stop")
+	within(t, "a second start", func() { _, err = s.prepareStart(c, "") })
+	if apiCode(err) != http.StatusNotModified {
+		t.Fatalf("second start of a starting container: %v, want 304", err)
+	}
+	within(t, "a network change", func() {
+		err = s.changeDockerNetwork(ctx, c, c.dir(), "elsewhere", dockerEndpointOptions{}, true)
+	})
+	if apiCode(err) != http.StatusConflict {
+		t.Fatalf("network change of a starting container: %v, want 409", err)
+	}
+	select {
+	case err := <-forced:
+		t.Fatalf("a forced remove of a starting container returned: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	held.release()
+	var r preparedResult
+	select {
+	case r = <-prepared:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the start did not finish once its cache mounts were open")
+	}
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	defer closePrepared(r.p)
+	s.mu.Lock()
+	phase, binds := c.Phase, c.binds
+	s.mu.Unlock()
+	if phase != "starting" || binds != r.p.held {
+		t.Fatalf("after the start: phase %q, binds %p (want starting, %p)", phase, binds, r.p.held)
+	}
+	if rec, err := loadDockerRecord(filepath.Dir(c.dir()), c.ID); err != nil || rec.Phase != "starting" {
+		t.Fatalf("start intent on disk: %+v %v", rec, err)
+	}
+	select {
+	case err := <-forced:
+		t.Fatalf("a forced remove of a started container returned before its exit: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	if err := <-forced; !errors.Is(err, context.Canceled) {
+		t.Fatalf("forced remove after its context ended: %v", err)
+	}
+	if n := held.calls.Load(); n != 1 {
+		t.Fatalf("the start opened its cache mounts %d times, want 1", n)
+	}
+}
+
+// A start that fails after its cache mounts (the log, the console or the
+// start intent) gives c back its phase and keeps what another path saved
+// while s.mu was free: here docker cp's rootfs record, which that save also
+// put on the disk with Phase starting. The disk then says what memory says,
+// a stop that saw c busy returns, and the next start succeeds.
+func TestAStartThatFailsAfterItsCacheMountsKeepsWhatWasSavedMeanwhile(t *testing.T) {
+	errIntent := errors.New("start intent not written")
+	for _, tc := range []struct {
+		name  string
+		fail  func(t *testing.T, c *dockerContainer) (ran func() bool, undo func())
+		isErr func(error) bool
+	}{
+		{"the start intent's save fails", func(t *testing.T, c *dockerContainer) (func() bool, func()) {
+			old := writeRecord
+			var failed atomic.Bool
+			writeRecord = func(r dockerRecord, dir string, durable bool) (bool, error) {
+				if r.ID == c.ID && r.Phase == "starting" && failed.CompareAndSwap(false, true) {
+					return false, errIntent
+				}
+				return old(r, dir, durable)
+			}
+			t.Cleanup(func() { writeRecord = old })
+			return failed.Load, func() { writeRecord = old }
+		}, func(err error) bool { return errors.Is(err, errIntent) }},
+		{"the log is gone", func(t *testing.T, c *dockerContainer) (func() bool, func()) {
+			if err := os.Remove(c.logPath()); err != nil {
+				t.Fatal(err)
+			}
+			return func() bool { return true }, func() {
+				if err := os.WriteFile(c.logPath(), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, func(err error) bool { return errors.Is(err, os.ErrNotExist) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c := startFixture(t, 'f', "exited")
+			held := holdStartCacheMounts(t)
+			prepared := goPrepare(t, s, c, "", held)
+			held.wait(t)
+			root := dockerRootFS{Parent: "sha256:" + strings.Repeat("9", 64), Ready: true}
+			var err error
+			within(t, "docker cp's rootfs save while a start opens its cache mounts", func() { err = s.saveArchiveRootFS(c, root) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec, err := loadDockerRecord(filepath.Dir(c.dir()), c.ID); err != nil || rec.Phase != "starting" {
+				t.Fatalf("the save meanwhile wrote %+v %v, want Phase starting", rec, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			stopped := make(chan error, 1)
+			go func() { stopped <- s.stop(ctx, c, 0, "") }()
+			parked(t, "select", "(*dockerEngine).stop")
+			ran, undo := tc.fail(t, c)
+
+			held.release()
+			select {
+			case r := <-prepared:
+				err = r.err
+			case <-time.After(10 * time.Second):
+				t.Fatal("the start did not finish once its cache mounts were open")
+			}
+			if !tc.isErr(err) || !ran() {
+				t.Fatalf("start: %v (the failure ran: %v)", err, ran())
+			}
+			s.mu.Lock()
+			memRoot, phase, binds, console := c.RootFS, c.Phase, c.binds, c.console
+			s.mu.Unlock()
+			if memRoot == nil || *memRoot != root || phase != "exited" || binds != nil || console != nil {
+				t.Fatalf("after the failed start: rootfs %+v, phase %q, binds %v, console %v; want %+v and exited", memRoot, phase, binds, console, root)
+			}
+			rec, err := loadDockerRecord(filepath.Dir(c.dir()), c.ID)
+			if err != nil || rec.Phase != "exited" || rec.RootFS == nil || *rec.RootFS != root {
+				t.Fatalf("on disk after the failed start: %+v %v; want phase exited with rootfs %+v", rec, err, root)
+			}
+			select {
+			case err := <-stopped:
+				if err != nil {
+					t.Fatalf("stop: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("a stop that saw the start was not woken by its failure")
+			}
+
+			undo()
+			p, err := s.prepareStart(c, "")
+			if err != nil {
+				t.Fatalf("the next start: %v", err)
+			}
+			closePrepared(p)
+			if n := held.calls.Load(); n != 2 {
+				t.Fatalf("cache mounts opened %d times, want once per start", n)
+			}
+		})
+	}
+}
+
+// Record saves stay one at a time with a start's cache mounts outside s.mu:
+// docker cp's saves racing starts that fail after their cache mounts never
+// leave a record that recovery cannot read (recover treats one as fatal), nor
+// one that says starting.
+func TestTheRecordStaysWholeWhileSavesRaceAStartWithoutTheLock(t *testing.T) {
+	s, c := startFixture(t, '7', "exited")
+	calls := countStartCacheMounts(t, 100*time.Microsecond)
+	// Every start fails once its cache mounts are open.
+	if err := os.Remove(c.logPath()); err != nil {
+		t.Fatal(err)
+	}
+	const rounds = 200
+	for i := range rounds {
+		root := dockerRootFS{Parent: fmt.Sprintf("sha256:%064x", i), Ready: true}
+		var wg sync.WaitGroup
+		var saveErr, startErr error
+		wg.Go(func() { saveErr = s.saveArchiveRootFS(c, root) })
+		wg.Go(func() { _, startErr = s.prepareStart(c, "") })
+		wg.Wait()
+		if saveErr != nil || !errors.Is(startErr, os.ErrNotExist) {
+			t.Fatalf("round %d: save %v, start %v", i, saveErr, startErr)
+		}
+		rec, err := loadDockerRecord(filepath.Dir(c.dir()), c.ID)
+		if err != nil {
+			t.Fatalf("round %d: the record does not load: %v", i, err)
+		}
+		if rec.Phase != "exited" || rec.RootFS == nil || *rec.RootFS != root {
+			t.Fatalf("round %d: record phase %q rootfs %+v, want exited with %+v", i, rec.Phase, rec.RootFS, root)
+		}
+	}
+	if n := calls.Load(); n != rounds {
+		t.Fatalf("cache mounts opened %d times in %d starts", n, rounds)
+	}
+}
+
+// useEngineGate makes the engine lease's file when the test machine has none.
+func useEngineGate(t *testing.T) {
+	t.Helper()
+	if _, err := os.Stat(engineGate); err == nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(engineGate), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(engineGate, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	t.Cleanup(func() { os.Remove(engineGate) })
+}
+
+// A created container whose start fails after its cache mounts ends dead
+// with one save, start's deferred handler's: the failed start saves nothing
+// of its own for it.
+func TestACreatedContainerWhoseStartFailsAfterItsCacheMountsEndsDeadWithOneSave(t *testing.T) {
+	errIntent := errors.New("start intent not written")
+	for _, tc := range []struct {
+		name      string
+		failsWith error
+		saves     []string
+	}{
+		{"the log is gone", os.ErrNotExist, []string{"dead"}},
+		{"the start intent's save fails", errIntent, []string{"starting (failed)", "dead"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c := startFixture(t, '8', "created")
+			useEngineGate(t)
+			calls := countStartCacheMounts(t, 0)
+			if tc.failsWith == os.ErrNotExist {
+				if err := os.Remove(c.logPath()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var saves []string
+			old := writeRecord
+			t.Cleanup(func() { writeRecord = old })
+			writeRecord = func(r dockerRecord, _ string, durable bool) (bool, error) {
+				if r.Phase == "starting" && tc.failsWith == errIntent {
+					saves = append(saves, "starting (failed)")
+					return false, errIntent
+				}
+				if !durable {
+					t.Errorf("a whole-only save of a retained %s record", r.Phase)
+				}
+				saves = append(saves, r.Phase)
+				return true, nil
+			}
+			s.mu.Lock()
+			changed := c.changed
+			s.mu.Unlock()
+			err := s.start(c, false, "")
+			if !errors.Is(err, tc.failsWith) {
+				t.Fatalf("start: %v, want %v", err, tc.failsWith)
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if c.Phase != "dead" || c.Exit != -1 || !strings.Contains(c.Failure, err.Error()) {
+				t.Fatalf("after the failed start: phase %q exit %d failure %q", c.Phase, c.Exit, c.Failure)
+			}
+			if strings.Join(saves, ",") != strings.Join(tc.saves, ",") {
+				t.Fatalf("saves %q, want %q", saves, tc.saves)
+			}
+			select {
+			case <-changed:
+			default:
+				t.Fatal("waiters were not woken")
+			}
+			if n := calls.Load(); n != 1 {
+				t.Fatalf("cache mounts opened %d times, want 1", n)
+			}
+		})
+	}
+}
+
+// parked waits until a goroutine whose stack names frame is parked in state
+// (the wait reason runtime.Stack prints: "sync.Mutex.Lock", "select").
+func parked(t *testing.T, state, frame string) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			header, _, _ := strings.Cut(g, "\n")
+			if strings.Contains(header, "["+state) && strings.Contains(g, frame) {
+				return
+			}
+		}
+	}
+	t.Fatalf("no goroutine in %s parked in %s", frame, state)
+}
+
+// runCreatorExit is a delegated socket's owner's exit as the start's
+// goroutine makes it: under s.mu its held binds go, then their descriptors
+// close. A named function, so parked can find it waiting for s.mu.
+func runCreatorExit(s *dockerEngine, owner *dockerContainer, files []*os.File, seen func()) {
+	s.mu.Lock()
+	seen()
+	owner.binds = nil
+	owner.Phase = "exited"
+	s.mu.Unlock()
+	closeMounts(files)
+}
+
+// A child of a delegated socket is held to what its running creator holds,
+// by the creator's descriptors (creatorHoldLocked), which stay open only
+// while s.mu is held. The child's start keeps s.mu from that hold until its
+// own mounts are open: a creator's exit already waiting for s.mu runs only
+// once the start has claimed the child, and the start's mounts are still
+// good after it. The exit does run while the start opens its cache mounts.
+func TestADelegatedChildsStartKeepsItsCreatorsHoldUntilItsMountsAreOpen(t *testing.T) {
+	s, c := startFixture(t, '9', "created")
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, "job", "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	s.workspace = ws
+	owner := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("a", 64), Name: "job", Phase: "running",
+		Config: dockerConfig{Image: "golang:1", HostConfig: dockerHost{Binds: []string{ws + ":/h"}}}}, changed: make(chan struct{})}
+	s.containers[owner.ID] = owner
+	ownerFiles, ownerMounts, _, err := s.openMountsWith(owner.Config, cacheVolumeRules{}, false, mountSockets{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.binds = &heldBinds{byTarget: mountFiles(ownerFiles, ownerMounts)}
+	c.CreatedBy = owner.ID
+	c.Config.HostConfig.Binds = []string{ws + "/job:/x"}
+	if c.BindRoots, err = delegatedBinds(owner, &c.Config); err != nil || c.BindRoots["/x"] == "" {
+		t.Fatalf("bind roots %v: %v", c.BindRoots, err)
+	}
+	held := holdStartCacheMounts(t)
+
+	var exitSawPhase string
+	exited := make(chan struct{})
+	s.mu.Lock()
+	// Through the owner's socket: a start that found no hold is refused.
+	prepared := goPrepare(t, s, c, owner.ID, held)
+	locked := true
+	t.Cleanup(func() {
+		if locked {
+			s.mu.Unlock()
+		}
+	})
+	parked(t, "sync.Mutex.Lock", "(*dockerEngine).prepareStart")
+	go func() {
+		defer close(exited)
+		runCreatorExit(s, owner, ownerFiles, func() { exitSawPhase = c.Phase })
+	}()
+	parked(t, "sync.Mutex.Lock", "runCreatorExit")
+	locked = false
+	s.mu.Unlock()
+
+	select {
+	case <-held.entered:
+	case r := <-prepared:
+		t.Fatalf("the child's start ended before its cache mounts: %v", r.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the start never reached its cache mounts")
+	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the creator's exit could not take s.mu while the child's start opened its cache mounts")
+	}
+	if exitSawPhase != "starting" {
+		t.Fatalf("the creator's exit ran with the child %q: s.mu was free before the child's start claimed it", exitSawPhase)
+	}
+	held.release()
+	var r preparedResult
+	select {
+	case r = <-prepared:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the start did not finish once its cache mounts were open")
+	}
+	if r.err != nil {
+		t.Fatalf("the child's start after its creator's exit: %v", r.err)
+	}
+	defer closePrepared(r.p)
+	bind := r.p.held.byTarget["/x"]
+	var st unix.Stat_t
+	if bind == nil || unix.Fstat(int(bind.Fd()), &st) != nil {
+		t.Fatalf("the child's bind is not held open: %v", bind)
+	}
+	if n := held.calls.Load(); n != 1 {
+		t.Fatalf("cache mounts opened %d times, want 1", n)
+	}
+}

@@ -1496,13 +1496,15 @@ type preparedStart struct {
 	cancel        context.CancelFunc
 }
 
-// startCacheMounts is openCacheMounts as a start calls it; a variable only so
-// tests can hold a start there.
+// startCacheMounts is openCacheMounts as a start calls it, without s.mu; a
+// variable only so tests can hold a start there.
 var startCacheMounts = openCacheMounts
 
-// prepareStart is a start up to its run, everything that needs no runtime:
-// it checks c, opens the start's sockets, mounts, cache mounts and log, and
-// saves the start intent. On an error it has closed what it opened.
+// prepareStart is a start up to its run, everything that needs no runtime.
+// Under s.mu it checks c, opens the start's sockets and mounts and claims c
+// (Phase starting); without s.mu it opens c's cache mounts; under s.mu again
+// it opens the log and console and saves the start intent. On an error it
+// has closed what it opened and given c back its phase.
 func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*preparedStart, error) {
 	// Before s.mu (a check waits up to proxyProbeTimeout): the proxies the
 	// create injected that do not answer now are left out of this start. The
@@ -1574,9 +1576,44 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 		return nil, err
 	}
 	held := &heldBinds{byTarget: mountFiles(files, mounts)}
+	// The claim. From here c is busy, so nothing changes what this start
+	// uses while s.mu is free below: stop, remove and prune wait or refuse, a
+	// second start is 304, a network change 409, a new docker cp pin is
+	// refused. Only in memory (the start intent below is its record), and no
+	// signal: nothing a waiter waits for has happened yet. The sockets, the
+	// creator's hold and the mounts above stay in the one section, as the
+	// creator's descriptors stay open only while s.mu is held.
+	prevPhase := c.Phase
+	c.Phase = "starting"
+	plan, shimRoot := c.Cache, filepath.Join(c.dir(), "shim")
+	s.mu.Unlock()
 	// Replay the create-time decision; never recompute it. The unit locks and
-	// pinned store directories stay open until the container exits.
-	caches := startCacheMounts(c.Cache, filepath.Join(c.dir(), "shim"))
+	// pinned store directories stay open until the container exits. Without
+	// s.mu: in the churn2000 profiles it was 3.81 s of the 4.18 s of CPU that
+	// start spent under the lock (reader views' overlay mounts and mkdirs),
+	// and start's unlock was 87 % of all the engine's mutex wait. It also
+	// waits up to sharedPinWait for each busy unit lock and makes a writer's
+	// dirty-mark fsync. It cannot fail: what it cannot attach it skips.
+	caches := startCacheMounts(plan, shimRoot)
+	s.mu.Lock()
+	// unclaim gives c back the phase it had before the claim, after a failure
+	// below, and nothing else of the record from before it: another path may
+	// have saved c while s.mu was free (docker cp's saveArchiveRootFS), from
+	// the live record, so with Phase starting. A retained container that was
+	// not created is saved again, or the next boot would report a run that
+	// never happened as dead (recover); a created one is saved or removed by
+	// start's deferred handler. Whoever saw c busy (a stop, a forced remove,
+	// a wait) is woken.
+	unclaim := func(err error) error {
+		c.Phase = prevPhase
+		if prevPhase != "created" && !c.Config.HostConfig.AutoRemove {
+			if saveErr := c.save(); saveErr != nil {
+				err = errors.Join(err, saveErr)
+			}
+		}
+		c.signal()
+		return err
+	}
 	caches.env = withoutProxies(caches.env, proxyDown)
 	// The attachment's descriptors close with the start's own; release()
 	// (on every failure below and after the container exits) first tears
@@ -1600,6 +1637,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 		}
 	}
 	if err != nil {
+		err = unclaim(err)
 		s.mu.Unlock()
 		closeSocket()
 		caches.release()
@@ -1610,6 +1648,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	if c.Config.captureRawOutput() {
 		console, err = newDockerPID1(s.execPipeDir, c.Config)
 		if err != nil {
+			err = unclaim(err)
 			s.mu.Unlock()
 			closeSocket()
 			f.Close()
@@ -1618,11 +1657,12 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 			return nil, err
 		}
 	}
+	// Taken now, after s.mu was free, so that restoring it keeps what was
+	// saved meanwhile. Phase is starting since the claim.
 	previous := c.dockerRecord
 	c.CacheSkipped = caches.skipped
 	c.CacheAccess = caches.access
 	c.CacheProxy = proxyDown
-	c.Phase = "starting"
 	c.OOMKilled = false
 	c.Failure = ""
 	c.RuntimeID = ""
@@ -1631,6 +1671,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	c.Exit = 0
 	if err = c.saveStartIntent(); err != nil {
 		c.dockerRecord = previous
+		err = unclaim(err)
 		s.mu.Unlock()
 		closeSocket()
 		f.Close()
