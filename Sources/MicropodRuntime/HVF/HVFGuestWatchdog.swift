@@ -168,7 +168,9 @@ public enum HVFGuestRoundClass: String, Sendable, CaseIterable {
     /// `_ping` answered.
     case ok
     /// `_ping` failed, and no device activity between two valid readings
-    /// from the VMM this supervisor launched. The only class that restarts.
+    /// from the VMM this supervisor launched. The live probe counts only a
+    /// ping left unanswered for at least half its timeout; one that fails
+    /// sooner is `blind`. The only class that restarts.
     case dead
     /// `_ping` failed, with device activity: a busy or starved engine.
     case silent
@@ -564,7 +566,23 @@ public struct HVFLiveGuestProbe: HVFGuestProbing {
 
     public func round(vmmPID: Int32) async -> HVFGuestObservation {
         let before = await reading()
+        let asked = ContinuousClock.now
         if await ping() { return .ok }
+        // The rule rests on a ping the VMM accepted and the guest left
+        // unanswered: its vsock connect wakes a live guest, and the readings
+        // are seconds apart. A ping that fails sooner (no docker.sock, a
+        // refused connect, a dropped connection) may never have reached the
+        // guest, and its readings are milliseconds apart, so no change
+        // between them says nothing. Half the timeout, not all of it: the
+        // client's read timeout is whole seconds, and the VMM drops a
+        // connect the guest never takes after 5 s.
+        let waited = ContinuousClock.now - asked
+        guard waited >= pingTimeout / 2 else {
+            return HVFGuestObservation(
+                kind: .blind,
+                detail: "_ping failed after \(Int((waited / .milliseconds(1)).rounded())) ms, before half its "
+                    + "\(HVFGuestWatchdog.seconds(pingTimeout)) s timeout: it may never have reached the guest")
+        }
         let after = await reading()
         return .classify(pingAnswered: false, before: before, after: after, vmmPID: vmmPID)
     }

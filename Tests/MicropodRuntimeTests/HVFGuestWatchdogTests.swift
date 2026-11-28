@@ -426,6 +426,47 @@ final class HVFGuestWatchdogTests: XCTestCase {
         XCTAssertFalse(answered)
     }
 
+    func testAPingThatFailsAtOnceIsBlindNotDead() async throws {
+        let (docker, telemetry) = try socketPaths()
+        // A busy guest at the rig's lowest rate under load, 15 MMIO exits a
+        // second: two readings a millisecond apart still show no change.
+        let begun = ContinuousClock.now
+        let vmm = try UnixStubServer(
+            path: telemetry.path,
+            behavior: .http { _ in
+                (200, Self.healthz(pid: 4321, mmio: 1000 + UInt64(15 * ((ContinuousClock.now - begun) / .seconds(1)))))
+            })
+        defer { vmm.stop() }
+        let probe = liveProbe(docker, telemetry)
+
+        // No docker.sock: the ping fails before it connects.
+        var started = ContinuousClock.now
+        let missing = await probe.round(vmmPID: 4321)
+        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(500), "nothing waits on a missing socket")
+        XCTAssertEqual(missing.kind, .blind, "\(missing)")
+        XCTAssertTrue(missing.detail?.contains("before half its") ?? false, "\(missing)")
+
+        // A socket file nobody listens on: the connect is refused.
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { Darwin.close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.copyBytes(from: docker.path.utf8)
+            raw[docker.path.utf8.count] = 0
+        }
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(bound, 0)
+        started = ContinuousClock.now
+        let refused = await probe.round(vmmPID: 4321)
+        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(500))
+        XCTAssertEqual(refused.kind, .blind, "\(refused)")
+    }
+
     func testTheLiveProbeSeesAnAnsweringEngine() async throws {
         let (docker, telemetry) = try socketPaths()
         let engine = try UnixStubServer(path: docker.path, behavior: .http { _ in (200, "OK") })
