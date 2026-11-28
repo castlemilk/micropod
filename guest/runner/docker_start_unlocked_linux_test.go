@@ -911,3 +911,148 @@ func TestADelegatedChildsStartKeepsItsCreatorsHoldUntilItsMountsAreOpen(t *testi
 		t.Fatalf("cache mounts opened %d times, want 1", n)
 	}
 }
+
+// A start that fails after its cache mounts tears its views down before it
+// gives c back. A view's release unmounts and removes it by its path
+// (shim/cow-<scope>-<unit>), and the next start of c mounts its own view at
+// that same path: a second start that claimed c while the failed one was
+// still releasing (two starts of an AutoRemove container skip the lifecycle
+// lock) would lose its view to that release, and bind what the detached
+// view's descriptor names. Nor may a forced remove move c's directory, views
+// and all, before they are gone. Each start here gets one view at the same
+// path; the failed start's release is held at its unmount.
+func TestAStartThatFailsAfterItsCacheMountsReleasesItsViewsBeforeItGivesCBack(t *testing.T) {
+	for _, tc := range []string{"a second start", "a forced remove"} {
+		t.Run(tc, func(t *testing.T) {
+			s, c := startFixture(t, 'v', "created")
+			c.Config.HostConfig.AutoRemove = true
+			real := useOverlay(t)
+			view := filepath.Join(c.dir(), "shim", "cow-default-gomod", "merged")
+			retiredView := filepath.Join(engineRoot, "retired", c.ID, "shim", "cow-default-gomod", "merged")
+			t.Cleanup(func() {
+				unix.Unmount(view, unix.MNT_DETACH)
+				unix.Unmount(retiredView, unix.MNT_DETACH)
+			})
+			var starts atomic.Int32
+			var armed atomic.Bool // the failed start's next unmount is its release's
+			oldMounts := startCacheMounts
+			startCacheMounts = func(plan *cachePlan, shimRoot string) cacheAttachment {
+				a := oldMounts(plan, shimRoot)
+				merged, err := cacheOverlayMount("", filepath.Join(shimRoot, "cow-default-gomod"))
+				if err != nil {
+					t.Errorf("view: %v", err)
+					return a
+				}
+				a.overlays = append(a.overlays, merged)
+				if starts.Add(1) == 1 {
+					armed.Store(true)
+				}
+				return a
+			}
+			t.Cleanup(func() { startCacheMounts = oldMounts })
+			releasing, gate := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			let := func() { once.Do(func() { close(gate) }) }
+			oldUnmount := unmountCacheView
+			unmountCacheView = func(merged string) error {
+				if armed.CompareAndSwap(true, false) {
+					close(releasing)
+					<-gate
+				}
+				return oldUnmount(merged)
+			}
+			t.Cleanup(func() { unmountCacheView = oldUnmount })
+			// The first start fails at its log, after its cache mounts.
+			if err := os.Remove(c.logPath()); err != nil {
+				t.Fatal(err)
+			}
+			failed := make(chan error, 1)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				p, err := s.prepareStart(c, "")
+				if err == nil {
+					closePrepared(p)
+				}
+				failed <- err
+			}()
+			t.Cleanup(func() { let(); <-done })
+			select {
+			case <-releasing:
+			case err := <-failed:
+				t.Fatalf("the first start ended without releasing its view: %v", err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the first start never released its view")
+			}
+			if err := os.WriteFile(c.logPath(), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			phase := c.Phase
+			s.mu.Unlock()
+			if phase != "starting" {
+				t.Errorf("c is %q while the failed start releases its views, want starting (still claimed)", phase)
+			}
+
+			switch tc {
+			case "a second start":
+				var second *preparedStart
+				var err error
+				within(t, "a second start while the failed start releases its views", func() { second, err = s.prepareStart(c, "") })
+				if err == nil {
+					t.Cleanup(func() { closePrepared(second) })
+					t.Errorf("a second start claimed c while the failed start was still releasing its views")
+				} else if apiCode(err) != http.StatusNotModified {
+					t.Fatalf("second start: %v, want 304", err)
+				}
+				let()
+				if err := <-failed; !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the first start: %v, want the missing log", err)
+				}
+				if second != nil {
+					if _, statErr := os.Stat(filepath.Dir(view)); statErr != nil || (real && !isMountPoint(t, view)) {
+						t.Fatalf("the first start's release took the second start's view (%v, mounted %v)", statErr, real && isMountPoint(t, view))
+					}
+					return
+				}
+				next, err := s.prepareStart(c, "")
+				if err != nil {
+					t.Fatalf("the next start: %v", err)
+				}
+				if _, err := os.Stat(view); err != nil || (real && !isMountPoint(t, view)) {
+					t.Fatalf("the next start's view: %v, mounted %v", err, isMountPoint(t, view))
+				}
+				closePrepared(next)
+				if _, err := os.Stat(filepath.Dir(view)); !os.IsNotExist(err) || isMountPoint(t, view) {
+					t.Fatalf("the next start's view is left after its release (%v, mounted %v)", err, isMountPoint(t, view))
+				}
+			case "a forced remove":
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				removed := make(chan error, 1)
+				go func() { removed <- s.remove(ctx, c, true) }()
+				select {
+				case err := <-removed:
+					t.Fatalf("a forced remove returned while the failed start was still releasing its views: %v", err)
+				case <-time.After(100 * time.Millisecond):
+				}
+				if _, err := os.Stat(filepath.Dir(view)); err != nil {
+					t.Fatalf("c's directory moved while the failed start released its views: %v", err)
+				}
+				let()
+				if err := <-failed; !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the first start: %v, want the missing log", err)
+				}
+				if err := <-removed; err != nil {
+					t.Fatalf("the forced remove after the failed start: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(engineRoot, "retired", c.ID)); !os.IsNotExist(err) || isMountPoint(t, retiredView) {
+					t.Fatalf("the removed container left retired/%s (%v, mounted %v)", c.ID, err, isMountPoint(t, retiredView))
+				}
+			}
+			if n := starts.Load(); n > 2 {
+				t.Fatalf("views mounted by %d starts", n)
+			}
+		})
+	}
+}

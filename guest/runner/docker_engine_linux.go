@@ -1646,10 +1646,31 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 		c.signal()
 		return err
 	}
+	// abandon ends the start after a failure below: called with s.mu held, it
+	// returns with s.mu free. The cache views go while c is still claimed, and
+	// only then is c given back (unclaim). Their release unmounts and removes
+	// by path (shim/cow-<scope>-<unit>), so once c is free a second start of
+	// it (an AutoRemove container takes no lifecycle lock) could mount its own
+	// views at the same paths, and this release would detach them and delete
+	// their upper directories under that start, whose binds would then name
+	// what a detached view's descriptor names: the guest's root. A forced
+	// remove woken by the unclaim could also move c's directory, views and
+	// all, to retired/ before they were unmounted. s.mu is free while they go,
+	// as it is while they are mounted: each umount waits for the kernel's
+	// namespace lock.
+	abandon := func(err error) error {
+		s.mu.Unlock()
+		caches.release()
+		s.mu.Lock()
+		err = unclaim(err)
+		s.mu.Unlock()
+		return err
+	}
 	caches.env = withoutProxies(caches.env, proxyDown)
 	// The attachment's descriptors close with the start's own; release()
-	// (on every failure below and after the container exits) first tears
-	// down its copy-on-write views, then drops its holds and pins.
+	// (on every failure below, before c is given back, and after the
+	// container exits) first tears down its copy-on-write views, then drops
+	// its holds and pins.
 	caches.adopt(aliasPins)
 	files = append(files, caches.files...)
 	mounts = append(mounts, caches.mounts...)
@@ -1669,10 +1690,8 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 		}
 	}
 	if err != nil {
-		err = unclaim(err)
-		s.mu.Unlock()
+		err = abandon(err)
 		closeSocket()
-		caches.release()
 		closeMounts(files)
 		return nil, err
 	}
@@ -1680,11 +1699,9 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	if c.Config.captureRawOutput() {
 		console, err = newDockerPID1(s.execPipeDir, c.Config)
 		if err != nil {
-			err = unclaim(err)
-			s.mu.Unlock()
+			err = abandon(err)
 			closeSocket()
 			f.Close()
-			caches.release()
 			closeMounts(files)
 			return nil, err
 		}
@@ -1703,11 +1720,9 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	c.Exit = 0
 	if err = c.saveStartIntent(); err != nil {
 		c.dockerRecord = previous
-		err = unclaim(err)
-		s.mu.Unlock()
+		err = abandon(err)
 		closeSocket()
 		f.Close()
-		caches.release()
 		closeMounts(files)
 		if console != nil {
 			_ = console.finish(context.Background())
