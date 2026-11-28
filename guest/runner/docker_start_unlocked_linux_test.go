@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -345,6 +347,156 @@ func TestAStartThatFailsAfterItsCacheMountsKeepsWhatWasSavedMeanwhile(t *testing
 				t.Fatalf("cache mounts opened %d times, want once per start", n)
 			}
 		})
+	}
+}
+
+// waitOn runs a wait for condition on c as its HTTP handler does; the
+// channel gets the body it answered. The test's end cancels it.
+func waitOn(t *testing.T, s *dockerEngine, c *dockerContainer, condition string) <-chan string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/containers/"+c.ID+"/wait?condition="+condition, nil).WithContext(ctx)
+	out := make(chan string, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = s.wait(rec, req, c)
+		out <- rec.Body.String()
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return out
+}
+
+// A wait and a `docker logs -f` that see c starting while its start opens
+// its cache mounts take an exit receipt. When the start then fails, no exit
+// is coming: they answer with the exit c had before, as they would have had
+// they come before the start or after its failure.
+func TestAWaitThatSawAStartFailAfterItsCacheMountsGetsThePreviousExit(t *testing.T) {
+	errIntent := errors.New("start intent not written")
+	for _, tc := range []struct {
+		name string
+		fail func(t *testing.T, c *dockerContainer)
+	}{
+		{"the start intent's save fails", func(t *testing.T, c *dockerContainer) {
+			old := writeRecord
+			var failed atomic.Bool
+			writeRecord = func(r dockerRecord, dir string, durable bool) (bool, error) {
+				if r.ID == c.ID && r.Phase == "starting" && failed.CompareAndSwap(false, true) {
+					return false, errIntent
+				}
+				return old(r, dir, durable)
+			}
+			t.Cleanup(func() { writeRecord = old })
+		}},
+		{"the log is gone", func(t *testing.T, c *dockerContainer) {
+			if err := os.Remove(c.logPath()); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c := startFixture(t, '4', "exited")
+			c.Exits, c.Exit = 1, 3
+			if err := c.save(); err != nil {
+				t.Fatal(err)
+			}
+			held := holdStartCacheMounts(t)
+			prepared := goPrepare(t, s, c, "", held)
+			held.wait(t)
+			waited := waitOn(t, s, c, "not-running")
+			parked(t, "select", "(*dockerEngine).wait")
+			ctx, cancel := context.WithCancel(context.Background())
+			followed := make(chan error, 1)
+			go func() {
+				req := httptest.NewRequest("GET", "/containers/"+c.ID+"/logs?follow=1&stdout=1&stderr=1", nil).WithContext(ctx)
+				followed <- s.stream(httptest.NewRecorder(), req, c, false)
+			}()
+			t.Cleanup(func() { cancel(); <-followed })
+			parked(t, "select", "(*dockerEngine).stream")
+			s.mu.Lock()
+			receipt := c.exitReceipt
+			s.mu.Unlock()
+			if receipt == nil {
+				t.Fatal("the wait during the start took no exit receipt")
+			}
+			tc.fail(t, c)
+
+			held.release()
+			select {
+			case r := <-prepared:
+				if r.err == nil {
+					closePrepared(r.p)
+					t.Fatal("the start succeeded")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the start did not finish once its cache mounts were open")
+			}
+			select {
+			case body := <-waited:
+				var got struct{ StatusCode int32 }
+				if err := json.Unmarshal([]byte(body), &got); err != nil || got.StatusCode != 3 {
+					t.Fatalf("the wait answered %q (%v), want StatusCode 3", body, err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("a wait that saw the start was not answered after its failure")
+			}
+			select {
+			case <-followed:
+				followed <- nil // for the cleanup
+			case <-time.After(5 * time.Second):
+				t.Fatal("a docker logs -f that saw the start did not end after its failure")
+			}
+			s.mu.Lock()
+			phase, left := c.Phase, c.exitReceipt
+			s.mu.Unlock()
+			if phase != "exited" || left != nil {
+				t.Fatalf("after the failed start: phase %q, receipt %p; want exited and none", phase, left)
+			}
+			if n := held.calls.Load(); n != 1 {
+				t.Fatalf("cache mounts opened %d times, want 1", n)
+			}
+		})
+	}
+}
+
+// A next-exit wait from before a start (`docker start -a` makes one) waits
+// for an exit, and a start that fails after its cache mounts is none.
+func TestANextExitWaitFromBeforeAStartThatFailsWaitsOn(t *testing.T) {
+	s, c := startFixture(t, '5', "exited")
+	waited := waitOn(t, s, c, "next-exit")
+	parked(t, "select", "(*dockerEngine).wait")
+	s.mu.Lock()
+	receipt := c.exitReceipt
+	s.mu.Unlock()
+	if receipt == nil {
+		t.Fatal("the next-exit wait took no exit receipt")
+	}
+	held := holdStartCacheMounts(t)
+	prepared := goPrepare(t, s, c, "", held)
+	held.wait(t)
+	if err := os.Remove(c.logPath()); err != nil {
+		t.Fatal(err)
+	}
+	held.release()
+	select {
+	case r := <-prepared:
+		if !errors.Is(r.err, os.ErrNotExist) {
+			t.Fatalf("start: %v, want the missing log", r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the start did not finish once its cache mounts were open")
+	}
+	select {
+	case body := <-waited:
+		t.Fatalf("a next-exit wait answered %q after a start that failed", body)
+	case <-time.After(200 * time.Millisecond):
+	}
+	s.mu.Lock()
+	left := c.exitReceipt
+	s.mu.Unlock()
+	if left != receipt {
+		t.Fatalf("the next-exit wait's receipt is %p after the failed start, want %p", left, receipt)
 	}
 }
 

@@ -1583,7 +1583,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	// signal: nothing a waiter waits for has happened yet. The sockets, the
 	// creator's hold and the mounts above stay in the one section, as the
 	// creator's descriptors stay open only while s.mu is held.
-	prevPhase := c.Phase
+	prevPhase, prevReceipt := c.Phase, c.exitReceipt
 	c.Phase = "starting"
 	plan, shimRoot := c.Cache, filepath.Join(c.dir(), "shim")
 	s.mu.Unlock()
@@ -1602,14 +1602,23 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	// the live record, so with Phase starting. A retained container that was
 	// not created is saved again, or the next boot would report a run that
 	// never happened as dead (recover); a created one is saved or removed by
-	// start's deferred handler. Whoever saw c busy (a stop, a forced remove,
-	// a wait) is woken.
+	// start's deferred handler, which ends it dead. Whoever saw c busy is
+	// woken: a stop or a forced remove by the signal. A wait or a follower
+	// took an exit receipt, and no exit is coming: unless c was created, the
+	// receipt taken while s.mu was free answers with the exit c had. One from
+	// before the claim (`docker start -a`, a next-exit wait) is left for the
+	// next exit, and so is a wait that joined it while s.mu was free.
 	unclaim := func(err error) error {
 		c.Phase = prevPhase
 		if prevPhase != "created" && !c.Config.HostConfig.AutoRemove {
 			if saveErr := c.save(); saveErr != nil {
 				err = errors.Join(err, saveErr)
 			}
+		}
+		if r := c.exitReceipt; r != nil && r != prevReceipt && prevPhase != "created" {
+			r.result = c.waitStatus()
+			close(r.done)
+			c.exitReceipt = nil
 		}
 		c.signal()
 		return err
