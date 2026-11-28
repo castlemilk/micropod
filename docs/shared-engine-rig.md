@@ -160,9 +160,9 @@ Once the machine is ready, the supervisor runs a round every 10 s on a fixed cad
 | round | what it saw | what follows |
 | --- | --- | --- |
 | `ok` | `_ping` answered | nothing |
-| `dead` | no answer, and none of `mmio_exits`, `blk_read_ops`, `blk_write_ops`, `net_tx_packets`, `net_rx_packets`, `fs_requests` moved between the two readings, both from the VMM this supervisor launched and in state `running` | counts toward a restart |
+| `dead` | no answer for at least 2.5 s (half the ping's timeout), and none of `mmio_exits`, `blk_read_ops`, `blk_write_ops`, `net_tx_packets`, `net_rx_packets`, `fs_requests` moved between the two readings, both from the VMM this supervisor launched and in state `running` | counts toward a restart |
 | `silent` | no answer, and the counters moved: a busy or starved engine | reported only |
-| `blind` | no answer, and a reading is missing, unreadable or from another pid (a telemetry socket left by a killed VMM, another `--telemetry-socket` in `extraArguments`) | reported only |
+| `blind` | no answer, and a reading is missing, unreadable or from another pid (a telemetry socket left by a killed VMM, another `--telemetry-socket` in `extraArguments`), or the ping failed before 2.5 s (no `run/docker.sock`, a refused connect), so it may never have reached the guest | reported only |
 | `paused` | the VMM process is stopped (SIGSTOP, a debugger) | reported only |
 
 Six `dead` rounds in a row, covering 60 s, are a hang. Any other round, or more than 30 s between two rounds (the Mac slept), starts the count again. Every guest device request reaches the VMM as an MMIO access, and a live guest takes the ping's own vsock connection with one, so a guest that is alive but slow shows activity around a ping it does not answer. `silent`, `blind` and `paused` never restart the machine, however long they last.
