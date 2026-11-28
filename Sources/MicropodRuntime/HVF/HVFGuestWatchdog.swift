@@ -501,6 +501,15 @@ public enum HVFGuestProbeLoop {
             } catch {
                 return
             }
+            // A sleep that came back an interval or more late (the Mac
+            // slept, the supervisor was starved) skips to the next slot, as
+            // an overrun does: the round's slot is then when it started, and
+            // the gap rule sees the time that went by.
+            let late = clock.now - slot
+            if late >= interval {
+                n += Int((late / interval).rounded(.up))
+                continue
+            }
             let config = settings()
             guard await round(slot, config) else { return }
             if config.interval != interval {

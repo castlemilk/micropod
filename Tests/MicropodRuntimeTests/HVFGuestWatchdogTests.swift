@@ -310,6 +310,45 @@ final class HVFGuestWatchdogTests: XCTestCase {
         XCTAssertEqual(starts.value, [10, 20, 30, 34], "the old interval set the slot at 30 s; then every 4 s")
     }
 
+    func testARoundAfterALateWakeStartsOnItsOwnSlotAndTheGapStartsTheStreakOver() async {
+        // The Mac slept through the sixth slot: that sleep comes back an hour late.
+        let clock = VirtualWatchdogClock()
+        clock.oversleep(call: 6, by: .seconds(3600))
+        let watchdog = Locked(HVFGuestWatchdog(config: HVFGuestWatchdogConfig(mode: .restart)))
+        let rounds = Locked<[[Int]]>([])
+        let decisions = Locked<[Int: HVFGuestWatchdog.Decision]>([:])
+        let notes = Locked<[String]>([])
+        await HVFGuestProbeLoop.run(
+            clock: clock, settings: { HVFGuestWatchdogConfig(mode: .restart) },
+            round: { slot, _ in
+                let start = clock.now
+                var step: HVFGuestWatchdog.Step?
+                watchdog.mutate {
+                    step = $0.observe(HVFGuestRound(slot: slot, finished: start, observation: .deadRound))
+                }
+                let index =
+                    rounds.mutate {
+                        $0.append([
+                            HVFGuestWatchdog.seconds(slot - clock.base), HVFGuestWatchdog.seconds(start - clock.base),
+                        ])
+                    }.count - 1
+                if let decision = step?.decision { decisions.mutate { $0[index] = decision } }
+                notes.mutate { $0 += step?.notes ?? [] }
+                return index < 10
+            })
+        XCTAssertEqual(
+            rounds.value,
+            [[10, 10], [20, 20], [30, 30], [40, 40], [50, 50]]
+                + stride(from: 3660, through: 3710, by: 10).map { [$0, $0] },
+            "the round after the wake waits for the next slot, so its slot is when it started")
+        XCTAssertEqual(Array(decisions.value.keys), [10], "5 dead rounds, an hour asleep and 1 more are no hang")
+        XCTAssertEqual(decisions.value[10]?.rounds, 6)
+        XCTAssertEqual(decisions.value[10]?.seconds, 50)
+        XCTAssertTrue(
+            notes.value.contains { $0.hasPrefix("3610 s between two rounds") && $0.contains("the 5 dead rounds") },
+            "\(notes.value)")
+    }
+
     /// Round start times (seconds on a virtual clock) of a probe that takes `takes`.
     private func rounds(taking takes: Duration, until end: Duration) async -> [Int] {
         let clock = VirtualWatchdogClock()
@@ -814,17 +853,24 @@ final class VirtualWatchdogClock: HVFWatchdogClock, @unchecked Sendable {
     let base = ContinuousClock.now
     private let lock = NSLock()
     private var offset: Duration = .zero
+    private var sleeps = 0
+    private var late: [Int: Duration] = [:]
     let realSleep: Duration
 
     init(realSleep: Duration = .zero) { self.realSleep = realSleep }
 
     var now: ContinuousClock.Instant { lock.withLock { base + offset } }
     func advance(_ duration: Duration) { lock.withLock { offset += duration } }
+    /// The `call`th sleep (from 1) comes back `by` past its deadline.
+    func oversleep(call: Int, by: Duration) { lock.withLock { late[call] = by } }
 
     func sleep(until deadline: ContinuousClock.Instant) async throws {
         try Task.checkCancellation()
         if realSleep > .zero { try await Task.sleep(for: realSleep) } else { await Task.yield() }
-        lock.withLock { offset = max(offset, deadline - base) }
+        lock.withLock {
+            sleeps += 1
+            offset = max(offset, deadline - base + (late[sleeps] ?? .zero))
+        }
         try Task.checkCancellation()
     }
 }
