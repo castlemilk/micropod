@@ -1623,7 +1623,9 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	// took an exit receipt, and no exit is coming: unless c was created, the
 	// receipt taken while s.mu was free answers with the exit c had. One from
 	// before the claim (`docker start -a`, a next-exit wait) is left for the
-	// next exit, and so is a wait that joined it while s.mu was free.
+	// next exit; a not-running wait or a follower that joined it while s.mu
+	// was free sees c no longer busy at the signal and answers with the exit
+	// c had (awaitExit).
 	unclaim := func(err error) error {
 		c.Phase = prevPhase
 		if prevPhase != "created" && !c.Config.HostConfig.AutoRemove {

@@ -501,6 +501,88 @@ func TestANextExitWaitFromBeforeAStartThatFailsWaitsOn(t *testing.T) {
 	}
 }
 
+// A not-running wait and a `docker logs -f` that see c starting while its
+// start opens its cache mounts join the receipt a next-exit wait from before
+// the start made. When the start then fails they answer with the exit c had,
+// as they would have had they come before the start or after its failure,
+// and the next-exit wait still waits for an exit.
+func TestAWaitThatJoinsANextExitWaitDuringAStartThatFailsGetsThePreviousExit(t *testing.T) {
+	s, c := startFixture(t, '3', "exited")
+	c.Exits, c.Exit = 1, 3
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+	next := waitOn(t, s, c, "next-exit")
+	parked(t, "select", "(*dockerEngine).wait")
+	s.mu.Lock()
+	receipt := c.exitReceipt
+	s.mu.Unlock()
+	if receipt == nil {
+		t.Fatal("the next-exit wait took no exit receipt")
+	}
+	held := holdStartCacheMounts(t)
+	prepared := goPrepare(t, s, c, "", held)
+	held.wait(t)
+	waited := waitOn(t, s, c, "not-running")
+	ctx, cancel := context.WithCancel(context.Background())
+	followed := make(chan error, 1)
+	go func() {
+		req := httptest.NewRequest("GET", "/containers/"+c.ID+"/logs?follow=1&stdout=1&stderr=1", nil).WithContext(ctx)
+		followed <- s.stream(httptest.NewRecorder(), req, c, false)
+	}()
+	t.Cleanup(func() { cancel(); <-followed })
+	parked(t, "select", "(*dockerEngine).stream")
+	// Both joined the next-exit wait's receipt (pendingExitReceipt makes no
+	// second one), so the start's failure does not complete it.
+	s.mu.Lock()
+	joined := c.exitReceipt
+	s.mu.Unlock()
+	if joined != receipt {
+		t.Fatalf("the waits during the start hold receipt %p, want the next-exit wait's %p", joined, receipt)
+	}
+	if err := os.Remove(c.logPath()); err != nil {
+		t.Fatal(err)
+	}
+	held.release()
+	select {
+	case r := <-prepared:
+		if !errors.Is(r.err, os.ErrNotExist) {
+			if r.err == nil {
+				closePrepared(r.p)
+			}
+			t.Fatalf("start: %v, want the missing log", r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the start did not finish once its cache mounts were open")
+	}
+	select {
+	case body := <-waited:
+		var got struct{ StatusCode int32 }
+		if err := json.Unmarshal([]byte(body), &got); err != nil || got.StatusCode != 3 {
+			t.Fatalf("the not-running wait answered %q (%v), want StatusCode 3", body, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a not-running wait that joined a next-exit wait during the start was not answered after its failure")
+	}
+	select {
+	case <-followed:
+		followed <- nil // for the cleanup
+	case <-time.After(5 * time.Second):
+		t.Fatal("a docker logs -f that joined a next-exit wait during the start did not end after its failure")
+	}
+	select {
+	case body := <-next:
+		t.Fatalf("the next-exit wait answered %q after a start that failed", body)
+	case <-time.After(200 * time.Millisecond):
+	}
+	s.mu.Lock()
+	phase, left := c.Phase, c.exitReceipt
+	s.mu.Unlock()
+	if phase != "exited" || left != receipt {
+		t.Fatalf("after the failed start: phase %q, receipt %p; want exited and the next-exit wait's %p", phase, left, receipt)
+	}
+}
+
 // Record saves stay one at a time with a start's cache mounts outside s.mu:
 // docker cp's saves racing starts that fail after their cache mounts never
 // leave a record that recovery cannot read (recover treats one as fatal), nor
