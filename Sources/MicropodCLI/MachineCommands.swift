@@ -397,6 +397,11 @@ enum MachineCommands {
             }
             print("restarts:   \(state.restartCount)")
             if let reason = state.lastExitReason { print("last exit:  \(reason)") }
+            // The guest watchdog (machine.json `watchdog`): its mode, the
+            // guest's last reading and the restarts it made.
+            if let watchdog = HVFGuestWatchdog.statusLine(state: state, supervisorAlive: status.supervisorAlive) {
+                print("watchdog:   \(watchdog)")
+            }
         }
         return ExitCode.ok
     }
