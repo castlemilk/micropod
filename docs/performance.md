@@ -101,6 +101,114 @@ max 0.49–0.50 s and p95 0.45 s.
 `xctrace record --template "os_signpost"` splits CLI spawn+XPC+run time from
 caller overhead. The MicropodAPI serves its own `/metrics` on :45454.
 
+## Starts under churn with cache reader views (2026-11-29)
+
+The 2026-11-28 profile found 87 % of the engine lock's wait in churn behind a
+start's cache-view mounts. A start now opens its cache mounts without the
+engine lock (`prepareStart`, guest/runner `docker_engine_linux.go`), and its
+copy-on-write views leave the guest's mount table once the container has
+started (`cacheAttachment.detach`, `docker_config_linux.go`).
+
+How it was measured: a throwaway machine (8 vCPU, 16 GiB, OS disk flush
+`fsync` as the rig, the rig's payload with only the engine replaced; default
+trust untrusted, `dockerSocket: any`, `defaultLimits: none`, shared L0 on).
+Trusted writers first made the stores of four project scopes (gobuild, pip,
+uv, corepack) and the shared ones (gomod, npm, pnpm). Each run is 2000
+`docker run --rm`-shaped containers (`alpine:3.20 true`; create, wait for
+removal, start) through the engine API, labelled as a Cuttlefish untrusted
+attempt is (`io.micropod.cache=auto`, `trust=untrusted`, `readonly=true`, one
+of the four scopes), so each start gets seven copy-on-write views; the
+control labels `io.micropod.cache=off`. `a16` runs the churn beside 16
+long-lived readers (a CI step that keeps running). Every run is on a fresh
+boot; for each workload the three engines ran back to back, in an order that
+rotated each round, three rounds. Start is the `POST /start` call, run is
+create to removal. Engines: master 2fdda7d27; the cache mounts without the
+lock (488831c83); and with the views detached (2837009c9). Lock times come
+from a timing wrapper on the engine lock, mount times from timers around the
+views' mount(2) and umount(2), both added for the measurement only.
+
+Median [min–max] of three runs (starts/s; ms):
+
+| workload | engine | starts/s | start p50 | start p95 | start p99 | run p50 | run p95 | lock wait per start |
+|---|---|---|---|---|---|---|---|---|
+| 16 at a time, cache | master | 50.8 [50.7–81.0] | 104 | 695 [134–884] | 1378 | 204 | 1194 | 12.0 |
+| | unlocked | 51.6 [51.5–80.2] | 105 | 746 [137–904] | 1249 | 203 | 1164 | 4.4 |
+| | + detach | 62.3 [52.9–85.2] | 104 | 299 [135–815] | 1203 | 188 | 832 | 4.1 |
+| 32 at a time, cache | master | 51.7 [41.9–62.2] | 232 | 924 [319–1872] | 2253 | 514 | 1429 | 68.0 |
+| | unlocked | 40.2 [33.8–42.6] | 238 | 1799 [325–2011] | 2282 | 534 | 2317 | 10.2 |
+| | + detach | 49.9 [48.3–74.3] | 236 | 1466 [306–1744] | 2357 | 458 | 2299 | 13.2 |
+| 16 at a time, cache, beside 16 readers | master | 41.9 [37.5–60.6] | 126 | 731 [163–1003] | 1634 | 268 | 1168 | 19.0 |
+| | unlocked | 44.1 [43.5–49.4] | 124 | 532 [253–632] | 1432 | 267 | 1087 | 3.8 |
+| | + detach | 61.4 [58.0–78.7] | 110 | 260 [145–333] | 1032 | 204 | 550 | 3.5 |
+| 16 at a time, no cache | master | 69.3 [61.8–95.9] | 93 | 319 | 944 | 168 | 761 | 2.8 |
+| | unlocked | 62.2 [57.2–98.6] | 92 | 709 | 1036 | 168 | 1049 | 3.5 |
+| | + detach | 69.6 [66.1–84.3] | 92 | 400 | 921 | 166 | 770 | 2.8 |
+| 32 at a time, no cache | master | 73.1 [63.5–100.1] | 195 | 611 | 2186 | 328 | 1445 | 5.4 |
+| | unlocked | 70.8 [65.5–99.2] | 196 | 917 | 1727 | 329 | 1287 | 9.1 |
+| | + detach | 61.4 [24.9–77.3] | 190 | 409 | 1934 | 319 | 1302 | 8.0 |
+
+Each round's runs were minutes apart, so the ratio within a round is the
+figure drift affects least. Starts per second, detach against master, per
+round: 1.05 1.23 1.04 at 16 at a time, 1.19 0.93 1.19 at 32, 1.47 1.55 1.30
+beside 16 readers; against the unlocked build 1.06 1.21 1.03, 2.20 1.13 1.24
+and 1.39 1.33 1.59. The unlocked build alone against master: 0.99 1.01 1.02,
+0.54 0.82 0.96 and 1.05 1.16 0.81. Without cache views (the control, where
+detach does nothing) the three are within the noise, apart from one run with
+a 60 s stall (below).
+
+What that says:
+
+- Taking the cache mounts out of the engine lock removed the lock as a
+  factor: at 32 at a time the lock wait per start fell from 68 to 10 ms and
+  start's section stopped being the lock's main holder (11.8 of 13.0 ms held
+  per start on master, 1.3 of 3.1 ms after). It did not make starts faster:
+  the wait moved into the kernel. With the mounts no longer one at a time,
+  more of them ran at once against the guest's single mount-namespace lock,
+  and at 32 at a time the unlocked build was slower than master in all
+  three rounds.
+- Guest threads in uninterruptible sleep, sampled at 50 Hz for 5 s at 32 at
+  a time: 50, 65 and 61 thread-seconds (master, unlocked, detach), of which
+  readers of `/proc/*/mountinfo` (containerd, its shims, crun and the CNI
+  plugins, waiting for the namespace lock) 16, 27 and 15, crun's statmount 11,
+  13 and 12, and mount and umount calls 15, 18.5 and 20 (a run each, with
+  the Mac's disk quiet: 61, 60 and 72 starts/s). With no cache views at
+  all the mountinfo readers wait under 1 thread-second. Per container started
+  that is 0.17, 0.22 and 0.17 thread-seconds asleep. Beside 16 readers, the
+  mountinfo wait is 2.4, 3.9 and 0.7 thread-seconds.
+- Every reader's seven views sat in the machine's mount table until the
+  container exited, and every container set up or torn down read the whole
+  table: 16 readers alive held 206 mounts and 77 KiB of mountinfo, against 94
+  and 22 KiB with their views detached (the same as no cache). Detached, a
+  view lives on in the container's binds and the start's descriptors;
+  `docker cp` and `docker exec` of a running reader still read and write it,
+  and its store is unchanged (checked on the machine).
+- The views' own kernel work per container, as the engine timed it: mount(2)
+  2.5–3.3 ms at 16 at a time and 9.8–11.3 ms at 32, umount(2) 3.8–5.5 and
+  8.0–8.6 ms; detached, the exit's teardown of the views takes 3.3–3.6 ms
+  where it took 6.6–10.2 ms.
+- The spread between runs is mostly the Mac's disk: the guest's ~38 flushes
+  per container are host fsyncs, and runs whose flushes cost 0.10–0.13 ms
+  were 20–60 % faster than runs at 0.25–0.35 ms (other work on the Mac).
+  The medians above are 0.21–0.32 ms per flush.
+
+Tried and not kept: a gate letting one view mount or umount run at a time
+(slower in 4 of 4 paired runs); mounting the views on their mount points
+inside the reader's scope directory so the scope's recursive bind carries
+them (crun's mount work did not drop: 10.5–10.9 thread-seconds either way);
+detached views made with fsmount(2) (crun binds what a detached mount's
+descriptor path names, which was the guest's root: never use one as a bind
+source). One view per scope instead of per store was not built: it would
+resolve a store by name inside the view instead of by the descriptor the
+start pinned.
+
+Seen on master and the branch alike and not explained: about one start in
+30,000 takes 30 s (1 of 57,400 on master, 6 of 147,600 on the branch builds,
+spent in the pod's setup going by the engine's RunPodSandbox total), and two
+of the 205,000 (one on each) failed with exit status 125 from the
+container's console launcher. Once, in a run without cache views, 21
+starts took 60 s together while containerd's periodic log lines stopped for
+49 s: the whole guest stalled.
+
 ## Execution options (2026-09-30)
 
 `task bench-runtimes` (`scripts/bench_runtimes.py`) runs the same CI-shaped
