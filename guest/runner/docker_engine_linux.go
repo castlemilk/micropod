@@ -1369,6 +1369,11 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 				s.mu.Unlock()
 				launched = true
 				started <- nil
+				// The runtime has bound the views into the container: they
+				// leave the machine's mount table now, not at the exit, and
+				// after the start has answered (each umount waits for the
+				// kernel's namespace lock and an RCU grace period).
+				caches.detach()
 			},
 		}
 		if console != nil {

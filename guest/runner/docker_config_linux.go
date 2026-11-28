@@ -793,6 +793,7 @@ type cacheAttachment struct {
 	files     []*os.File // pinned bind sources and unit locks; closed when the container exits
 	mounts    []*cri.Mount
 	overlays  []string   // merged mount points of this start's copy-on-write views; release tears them down
+	detached  bool       // the views are out of the mount table already (detach)
 	viewFiles []*os.File // descriptors opened in those views, closed before the views go
 	scratch   []string   // private read-only fallback sources (ro-file-*, ro-empty-*), removed by release
 	env       []string
@@ -952,9 +953,14 @@ func (a *cacheAttachment) release() {
 	closeMounts(a.viewFiles)
 	a.viewFiles = nil
 	for i := len(a.overlays) - 1; i >= 0; i-- {
-		removeCacheOverlay(a.overlays[i])
+		if a.detached {
+			removeCacheViewDir(a.overlays[i])
+		} else {
+			removeCacheOverlay(a.overlays[i])
+		}
 	}
 	a.overlays = nil
+	a.detached = false
 	for _, p := range a.scratch {
 		os.RemoveAll(p)
 	}
@@ -963,6 +969,32 @@ func (a *cacheAttachment) release() {
 	a.pins = nil
 	a.units = nil
 	a.stamped = nil
+}
+
+// detach takes this start's copy-on-write views out of the machine's mount
+// table once the runtime has bound each into the container (call it only
+// after the container started). Every mount(2) and umount(2) on the machine
+// waits for the kernel's one namespace lock, and containerd, its shims, crun
+// and the CNI plugins read the whole table (mountinfo) under it for every
+// container they set up or tear down, so a reader's views left there for the
+// container's life (seven for a Cuttlefish attempt) made every other start
+// and teardown read and wait longer. Detached, a view lives on in the
+// container's own binds of it and in this attachment's descriptors (docker cp
+// of the running container goes through those), its store stays held, and
+// release removes its directories. Nothing may bind a view afresh after
+// this: a bind source whose mount is detached is not in the binder's mount
+// namespace, and crun then binds what the descriptor's path names instead.
+// Only this start binds its views, before the container starts.
+func (a *cacheAttachment) detach() {
+	if a.detached {
+		return
+	}
+	for _, merged := range a.overlays {
+		if err := unix.Unmount(merged, unix.MNT_DETACH); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+			log.Printf("cache view %s: detach: %v", merged, err)
+		}
+	}
+	a.detached = true
 }
 
 // close releases the attachment and closes every descriptor it still holds
@@ -1082,6 +1114,12 @@ func removeCacheOverlay(merged string) {
 	if err := unix.Unmount(merged, unix.MNT_DETACH); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
 		log.Printf("cache view %s: unmount: %v", merged, err)
 	}
+	removeCacheViewDir(merged)
+}
+
+// removeCacheViewDir removes a view's directory (merged's parent) once the
+// view is out of the mount table.
+func removeCacheViewDir(merged string) {
 	if err := os.RemoveAll(filepath.Dir(merged)); err != nil {
 		log.Printf("cache view %s: remove: %v", filepath.Dir(merged), err)
 	}
