@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -612,6 +613,108 @@ func TestACreatedContainerWhoseStartFailsAfterItsCacheMountsEndsDeadWithOneSave(
 				t.Fatalf("cache mounts opened %d times, want 1", n)
 			}
 		})
+	}
+}
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+// Two starts of an AutoRemove container can overlap (they skip the lifecycle
+// lock). One refused with 304 while the other opens its cache mounts leaves
+// c to that start, even when it fails after them and gives c back created
+// before the refused start's deferred handler runs: c ends dead and removed
+// with that start's failure, not with "already started".
+func TestAStartRefusedWhileAnotherOpensItsCacheMountsLeavesCToIt(t *testing.T) {
+	s, c := startFixture(t, '6', "created")
+	c.Config.HostConfig.AutoRemove = true
+	held := holdStartCacheMounts(t)
+	// Each start, in the order they take it, gives its lease back (between
+	// prepareStart and its deferred handler) only when the test lets it.
+	type gap struct {
+		entered, release chan struct{}
+		once             sync.Once
+	}
+	gaps := []*gap{{entered: make(chan struct{}), release: make(chan struct{})}, {entered: make(chan struct{}), release: make(chan struct{})}}
+	let := func(g *gap) { g.once.Do(func() { close(g.release) }) }
+	var leases atomic.Int32
+	old := startLease
+	startLease = func() (io.Closer, error) {
+		g := gaps[leases.Add(1)-1]
+		return closerFunc(func() error { close(g.entered); <-g.release; return nil }), nil
+	}
+	t.Cleanup(func() { startLease = old })
+	entered := func(g *gap, what string) {
+		t.Helper()
+		select {
+		case <-g.entered:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s never gave its lease back", what)
+		}
+	}
+	var wg sync.WaitGroup
+	t.Cleanup(func() { held.release(); let(gaps[0]); let(gaps[1]); wg.Wait() })
+	// The first start fails after its cache mounts.
+	if err := os.Remove(c.logPath()); err != nil {
+		t.Fatal(err)
+	}
+	var firstErr, secondErr error
+	wg.Go(func() { firstErr = s.start(c, false, "") })
+	held.wait(t)
+	// A wait that sees the first start gets its failure, once c is dead.
+	waited := waitOn(t, s, c, "not-running")
+	parked(t, "select", "(*dockerEngine).wait")
+	second := make(chan struct{})
+	wg.Go(func() { defer close(second); secondErr = s.start(c, false, "") })
+	entered(gaps[1], "the second start")
+	held.release()
+	entered(gaps[0], "the first start")
+	s.mu.Lock()
+	phase := c.Phase
+	s.mu.Unlock()
+	if phase != "created" {
+		t.Fatalf("after the first start failed: phase %q, want created", phase)
+	}
+
+	let(gaps[1])
+	select {
+	case <-second:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second start did not return")
+	}
+	if apiCode(secondErr) != http.StatusNotModified {
+		t.Fatalf("second start: %v, want 304", secondErr)
+	}
+	s.mu.Lock()
+	phase, removed, failure := c.Phase, c.removed, c.Failure
+	s.mu.Unlock()
+	if phase != "created" || removed {
+		t.Fatalf("the refused start's handler left c %q (removed %v, failure %q), want it created for the first start", phase, removed, failure)
+	}
+	let(gaps[0])
+	wg.Wait()
+	if !errors.Is(firstErr, os.ErrNotExist) {
+		t.Fatalf("first start: %v, want the missing log", firstErr)
+	}
+	select {
+	case body := <-waited:
+		var got struct {
+			StatusCode int32
+			Error      struct{ Message string }
+		}
+		if err := json.Unmarshal([]byte(body), &got); err != nil || got.StatusCode != -1 || got.Error.Message != firstErr.Error() {
+			t.Fatalf("the wait answered %q (%v), want StatusCode -1 and %q", body, err, firstErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a wait that saw the first start was not answered once c was dead")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !c.removed || c.Exit != -1 || c.Failure != firstErr.Error() {
+		t.Fatalf("after both starts: removed %v, exit %d, failure %q; want removed, -1, %q", c.removed, c.Exit, c.Failure, firstErr)
+	}
+	if n := held.calls.Load(); n != 1 {
+		t.Fatalf("cache mounts opened %d times, want 1", n)
 	}
 }
 

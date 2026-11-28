@@ -1197,6 +1197,12 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			s.metrics.startPhase.observe(time.Since(begun))
 			return
 		}
+		// Refused because another start has c (304): that start ends c, even
+		// one that gives c back created after its cache mounts (unclaim).
+		var api apiError
+		if errors.As(startErr, &api) && api.code == 304 {
+			return
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if c.removed || c.Phase != "created" {
@@ -1214,7 +1220,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		}
 		c.signal()
 	}()
-	lease, err := engineLease()
+	lease, err := startLease()
 	if err != nil {
 		return err
 	}
@@ -1499,6 +1505,16 @@ type preparedStart struct {
 // startCacheMounts is openCacheMounts as a start calls it, without s.mu; a
 // variable only so tests can hold a start there.
 var startCacheMounts = openCacheMounts
+
+// startLease is engineLease as a start takes it; a variable only so tests
+// can hold a start where it gives the lease back.
+var startLease = func() (io.Closer, error) {
+	f, err := engineLease()
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
 
 // prepareStart is a start up to its run, everything that needs no runtime.
 // Under s.mu it checks c, opens the start's sockets and mounts and claims c
