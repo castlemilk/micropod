@@ -720,30 +720,88 @@ final class HVFGuestWatchdogTests: XCTestCase {
     func testAVMMExitDuringTheHangCheckIsAnOrdinaryExitAndTheStaleCheckIsIgnored() async throws {
         let launcher = FakeLauncher([.healthy, .healthy])
         let probe = ScriptedGuestProbe { $0 == 9000 ? .deadRound : .ok }
-        probe.holdEvidence = true
-        defer { probe.releaseEvidence() }
-        var policy = HVFSupervisorPolicy.fast
-        policy.watchdogEvidenceLimit = .seconds(60)
-        let supervisor = supervisor(launcher, probe: probe, override: .restart, policy: policy)
+        // The first VMM's final _ping and its seventh round are still under
+        // way when it dies, ignore the cancellation, and come back only once
+        // the relaunched VMM is ready.
+        probe.holdPing = true
+        probe.holdRounds(of: 9000, after: 6)
+        defer { probe.releaseHeld() }
+        let log = LogRecorder()
+        let supervisor = supervisor(launcher, probe: probe, override: .restart, log: log)
         let run = Task { try await supervisor.run() }
-        try await waitFor("the evidence step") { probe.evidenceCalls == 1 }
+        try await waitFor("the final ping and the seventh round to hang") { probe.parkedCalls == 2 }
         launcher.processes.first?.finish(HVFVMMExit(signal: SIGKILL))
         try await waitFor("the relaunch to run") {
             launcher.launchCount == 2 && (try? HVFMachineState.load(from: layout.state))?.phase == .running
         }
-        // The first VMM's check comes back after its VMM is gone.
-        probe.releaseEvidence()
-        try await waitFor("the stale check's final ping") { probe.pings == 1 }
-        try await waitFor("a few rounds of the new VMM") { probe.rounds(of: 9001) >= 3 }
+        try await waitFor("the new VMM's first rounds") { probe.rounds(of: 9001) >= 2 }
+        let mark = log.lines.count
+        probe.releaseHeld()
+        try await waitFor("the stale ping and round to come back") { probe.returnedFromHold == 2 }
+        let rounds = probe.rounds(of: 9001)
+        try await waitFor("a few more rounds of the new VMM") { probe.rounds(of: 9001) >= rounds + 3 }
         XCTAssertEqual(launcher.processes.first?.signals, [])
         XCTAssertEqual(launcher.processes.last?.signals, [], "the stale check never reaches the new VMM")
         let relaunched = try state()
         XCTAssertTrue(relaunched.lastExitReason?.contains("killed by signal 9") ?? false, "\(relaunched)")
         XCTAssertFalse(relaunched.lastExitReason?.contains("guest watchdog") ?? true)
         XCTAssertEqual(relaunched.watchdogRestarts ?? 0, 0)
-        XCTAssertTrue(incidentEvents().isEmpty, "\(incidentEvents())")
+        XCTAssertEqual(relaunched.health, "ok", "the stale dead round is not the new guest's")
         supervisor.requestStop()
         _ = try await run.value
+        XCTAssertEqual(launcher.launchCount, 2)
+        XCTAssertEqual(launcher.processes.last?.signals, [SIGTERM], "only the requested stop")
+        XCTAssertEqual(probe.pings, 1)
+        XCTAssertEqual(try state().watchdogRestarts ?? 0, 0)
+        XCTAssertTrue(incidentEvents().isEmpty, "\(incidentEvents())")
+        let after = Array(log.lines.dropFirst(mark)).filter { $0.contains("guest watchdog") }
+        XCTAssertEqual(after, [], "neither stale event was taken for the new VMM's")
+    }
+
+    /// Mode restart from machine.json; a decision; machine.json switched to
+    /// `mode` while the check saves evidence. Returns once the check is over.
+    private func switchMode(duringTheFinalCheckTo mode: HVFGuestWatchdogMode) async throws -> LogRecorder {
+        try HVFMachineConfig(watchdog: HVFGuestWatchdogConfig(mode: .restart)).save(to: layout.config)
+        let launcher = FakeLauncher([.healthy, .healthy])
+        let probe = ScriptedGuestProbe { _ in .deadRound }
+        probe.holdEvidence = true
+        defer { probe.releaseEvidence() }
+        var policy = HVFSupervisorPolicy.fast
+        policy.watchdogEvidenceLimit = .seconds(60)
+        let log = LogRecorder()
+        let supervisor = supervisor(
+            launcher, probe: probe, watchdog: HVFGuestWatchdogConfig(mode: .restart), policy: policy, log: log)
+        let run = Task { try await supervisor.run() }
+        try await waitFor("the evidence step") { probe.evidenceCalls == 1 }
+        XCTAssertEqual(try state().watchdogMode, "restart")
+        try HVFMachineConfig(watchdog: HVFGuestWatchdogConfig(mode: mode)).save(to: layout.config)
+        probe.releaseEvidence()
+        try await waitFor("the check's outcome") {
+            log.lines.contains { $0.contains("switched off during the final check") } || !incidentEvents().isEmpty
+                || !(launcher.processes.first?.signals.isEmpty ?? true)
+        }
+        // In report the rounds go on, and a later decision may ping again.
+        XCTAssertGreaterThanOrEqual(probe.pings, 1)
+        XCTAssertEqual(launcher.processes.first?.signals, [], "mode \(mode.rawValue) holds the restart back")
+        XCTAssertEqual(launcher.launchCount, 1)
+        XCTAssertEqual(try state().watchdogRestarts ?? 0, 0)
+        supervisor.requestStop()
+        _ = try await run.value
+        XCTAssertEqual(launcher.launchCount, 1)
+        return log
+    }
+
+    func testSwitchingToOffDuringTheFinalCheckHoldsTheRestartBack() async throws {
+        let log = try await switchMode(duringTheFinalCheckTo: .off)
+        XCTAssertTrue(log.lines.contains { $0.contains("switched off during the final check") }, "\(log.lines)")
+        XCTAssertTrue(incidentEvents().isEmpty, "\(incidentEvents())")
+    }
+
+    func testSwitchingToReportDuringTheFinalCheckOnlyReports() async throws {
+        _ = try await switchMode(duringTheFinalCheckTo: .report)
+        XCTAssertEqual(incidentEvents().first, "would-restart")
+        XCTAssertEqual(incidents().first?["mode"] as? String, "report")
+        XCTAssertFalse(incidentEvents().contains("restart"), "\(incidentEvents())")
     }
 
     func testEvidenceThatNeverReturnsIsCutOffAndTheRestartGoesAhead() async throws {
@@ -886,8 +944,49 @@ final class ScriptedGuestProbe: HVFGuestProbing, @unchecked Sendable {
     private var hold = false
     private var ignoreCancellation = false
     private var held: [CheckedContinuation<Void, Never>] = []
+    private var pingHeld = false
+    private var roundHolds: [Int32: Int] = [:]
+    private var parked: [CheckedContinuation<Void, Never>] = []
+    private var parkedCount = 0
+    private var unparked = 0
+    private var parkingOver = false
 
     init(_ script: @escaping @Sendable (Int32) -> HVFGuestObservation) { self.script = script }
+
+    /// Every `ping()` waits until `releaseHeld`, whatever its cancellation.
+    var holdPing: Bool {
+        get { lock.withLock { pingHeld } }
+        set { lock.withLock { pingHeld = newValue } }
+    }
+    /// The rounds of `pid` after its first `count` wait until `releaseHeld`,
+    /// whatever their cancellation.
+    func holdRounds(of pid: Int32, after count: Int) { lock.withLock { roundHolds[pid] = count } }
+    /// Calls that waited in a hold, and those that came back from one.
+    var parkedCalls: Int { lock.withLock { parkedCount } }
+    var returnedFromHold: Int { lock.withLock { unparked } }
+
+    /// Lets every held ping and round go; nothing is held after it.
+    func releaseHeld() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            parkingOver = true
+            defer { parked = [] }
+            return parked
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+
+    private func park() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let wait = lock.withLock { () -> Bool in
+                guard !parkingOver else { return false }
+                parked.append(continuation)
+                parkedCount += 1
+                return true
+            }
+            if !wait { continuation.resume() }
+        }
+        lock.withLock { unparked += 1 }
+    }
 
     var finalPingAnswers: Bool {
         get { lock.withLock { answers } }
@@ -917,15 +1016,21 @@ final class ScriptedGuestProbe: HVFGuestProbing, @unchecked Sendable {
     }
 
     func round(vmmPID: Int32) async -> HVFGuestObservation {
-        lock.withLock { roundsByPID[vmmPID, default: 0] += 1 }
+        let hold = lock.withLock { () -> Bool in
+            roundsByPID[vmmPID, default: 0] += 1
+            return roundHolds[vmmPID].map { roundsByPID[vmmPID, default: 0] > $0 } ?? false
+        }
+        if hold { await park() }
         return script(vmmPID)
     }
 
     func ping() async -> Bool {
-        lock.withLock {
+        let (answer, hold) = lock.withLock { () -> (Bool, Bool) in
             pinged += 1
-            return answers
+            return (answers, pingHeld)
         }
+        if hold { await park() }
+        return answer
     }
 
     func saveEvidence(at date: Date, note: String) async -> URL? {
