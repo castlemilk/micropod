@@ -384,9 +384,10 @@ func validateSealedStaging(upper *os.File, lowers []*os.File, shadow ...*os.File
 				return out, refuse("%s/%s is %d bytes", name, e, est.Size)
 			}
 			var holder *os.File
-			for _, l := range append(append([]*os.File{}, lowers...), shadow...) {
+			own := false
+			for i, l := range append(append([]*os.File{}, lowers...), shadow...) {
 				if _, ok := statInLower(l, name, e); ok {
-					holder = l
+					holder, own = l, i < len(lowers)
 					break
 				}
 			}
@@ -394,9 +395,15 @@ func validateSealedStaging(upper *os.File, lowers []*os.File, shadow ...*os.File
 				// A name a generation the batch builds on (or one above it
 				// in every view) already holds: Go wrote it again (it
 				// re-puts the cached identity of the C compiler on every
-				// build that runs it, measured). The same entry again is
-				// dropped; anything else would replace what every view
-				// reads, and refuses the batch.
+				// build that runs it, measured). Anything but the same
+				// entry would replace what every view reads, and refuses
+				// the batch. The same entry again is dropped when the
+				// batch's own key holds it; another toolchain's (outputs
+				// are content-addressed, and a patch release compiles most
+				// of the standard library to the same bytes: 773 of them
+				// for go1.27.3 beside go1.27.4, measured) is kept, as the
+				// batch's actions name it and that generation goes with
+				// its own key.
 				same, err := sameAsLower(shard, holder, name, e)
 				if err != nil {
 					shard.Close()
@@ -406,8 +413,10 @@ func validateSealedStaging(upper *os.File, lowers []*os.File, shadow ...*os.File
 					shard.Close()
 					return out, refuse("%s/%s would replace an entry of a lower generation", name, e)
 				}
-				out.drop("unchanged-rewrite")
-				continue
+				if own {
+					out.drop("unchanged-rewrite")
+					continue
+				}
 			}
 			if err := checkNoOverlayXattrs(int(shard.Fd()), e); err != nil {
 				shard.Close()

@@ -535,6 +535,25 @@ func TestSealedEveryStdIsAboveEveryMod(t *testing.T) {
 	if cur, _ := os.Readlink(filepath.Join(sealedRoot(), "gobuild", testKey, sealedSeriesStd, "current")); cur != "gen-000001" {
 		t.Fatalf("current %s after a refused batch", cur)
 	}
+	// The same output another toolchain's std holds (a patch release
+	// compiles most packages to the same bytes), under this toolchain's own
+	// action: published in this key with its action, not dropped.
+	shared := goEntry{action: hexOf("crypto/tls of toolchain 1"), output: theirs.output, body: theirs.body}
+	q.runner = func(_ context.Context, spec seedPodSpec, _ *seedMonitor) (seedPodResult, error) {
+		return seedWriting(shared)(spec)
+	}
+	j2 := stdJob("notrimpath")
+	q.execute(context.Background(), j2, set)
+	b2 := loadSealedState(testKey).Batches[j2.id]
+	if b2 == nil || b2.Status != "published" || b2.Files != 2 {
+		t.Fatalf("a batch sharing an output with another toolchain: %+v", b2)
+	}
+	gen := filepath.Join(sealedRoot(), "gobuild", testKey, sealedSeriesStd, b2.Gen)
+	for _, name := range []string{shared.action + "-a", shared.output + "-d"} {
+		if _, err := os.Stat(filepath.Join(gen, name[:2], name)); err != nil {
+			t.Fatalf("%s not in this key's generation: %v", name, err)
+		}
+	}
 }
 
 // Eviction leaves a batch's entries out of the next generation, and every
