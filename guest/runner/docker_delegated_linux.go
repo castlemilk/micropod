@@ -146,6 +146,9 @@ func (d delegatedAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// that probes (docker inspect walks plugins, swarm objects) behaves
 		// as on the host's socket; the engine's own routes say why.
 		code, msg := http.StatusNotImplemented, "operation is unavailable on the Micropod native engine"
+		if strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/commit") {
+			msg = dockerCommitUnavailable
+		}
 		if engineOwnRoute(r.URL.Path) {
 			code, msg = http.StatusForbidden, "the engine's own routes are unavailable on a container's Docker socket"
 		}
@@ -188,9 +191,6 @@ func delegatedRoute(method, raw string) bool {
 		// only their counts on the machine's images (systemDiskUsage).
 		return method == http.MethodGet
 	case "auth", "grpc", "session":
-		return method == http.MethodPost
-	case "commit":
-		// Answered as on the host's socket: not available, by name.
 		return method == http.MethodPost
 	case "build/prune":
 		// Scopes itself: BuildKit's records are the machine's, so a

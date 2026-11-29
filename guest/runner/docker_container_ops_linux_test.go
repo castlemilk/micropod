@@ -334,8 +334,14 @@ func TestUnavailableContainerRoutesNameThemselves(t *testing.T) {
 			t.Errorf("%s %s: %d %s", tc.method, tc.path, rec.Code, rec.Body)
 		}
 	}
-	// A container never started has no changes.
+	// A family socket does not serve commit, and says why as the host's does.
 	rec := httptest.NewRecorder()
+	delegatedAPI{s}.ServeHTTP(rec, httptest.NewRequest("POST", "/v1.47/commit?container=x", nil).WithContext(withViewer(context.Background(), c.ID)))
+	if rec.Code != 501 || !strings.Contains(rec.Body.String(), "docker commit is not available") {
+		t.Errorf("commit on a family socket: %d %s", rec.Code, rec.Body)
+	}
+	// A container never started has no changes.
+	rec = httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest("GET", "/containers/"+c.Name+"/changes", nil))
 	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "[]" {
 		t.Errorf("changes of a container never started: %d %s", rec.Code, rec.Body)

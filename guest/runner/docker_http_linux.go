@@ -28,6 +28,9 @@ import (
 // engineLease for the handler's lifetime (a hijacked connection included).
 var extraRoutes []func(s *dockerEngine, w http.ResponseWriter, r *http.Request, method, path string) (handled bool, err error)
 
+// dockerCommitUnavailable is the answer to POST /commit on either socket.
+const dockerCommitUnavailable = "docker commit is not available on this engine: build the image with docker build instead"
+
 // engineCommit is set at link time by ci/build-runner-tools.sh to the commit
 // recorded in the bundle's runner/manifest.json, and reported as GitCommit.
 var engineCommit = "unknown"
@@ -231,7 +234,7 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 			return fail(501, "unsupported container operation: "+op)
 		}
 	case path == "commit" && method == "POST":
-		return fail(501, "docker commit is not available on this engine: build the image with docker build instead")
+		return fail(501, dockerCommitUnavailable)
 	default:
 		for _, route := range extraRoutes {
 			// An error counts as handled: the route recognised the request.
