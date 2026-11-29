@@ -56,15 +56,29 @@ func imageName(s string) (string, error) {
 	return s, nil
 }
 
-func importImages(w http.ResponseWriter, r *http.Request) error {
-	cmd := imageCommand(r.Context(), "import", "--local", "--digests", "--skip-digest-for-named", "--platform", "linux/arm64", "-")
-	var out toolTail
-	cmd.Stdin = r.Body
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		return fail(400, fmt.Sprintf("image import: %s: %v", out, err))
+func (s *dockerEngine) importImages(w http.ResponseWriter, r *http.Request) error {
+	var body io.Reader = r.Body
+	// An archive of linux/amd64 images alone is imported again for it
+	// (docker_image_load_emulated_linux.go).
+	var spool *loadSpool
+	if currentEmulation().available() {
+		if spool = newLoadSpool(); spool != nil {
+			defer spool.close()
+			body = io.TeeReader(r.Body, spool)
+		}
 	}
+	var out toolTail
+	err := importForPlatform(r.Context(), enginePlatform, body, &out)
+	text := string(out)
+	if err != nil && spool != nil && filteredOutLoad(text) {
+		if again, handled, againErr := s.importEmulated(r.Context(), spool, r.Body); handled {
+			text, err = again, againErr
+		}
+	}
+	if err != nil {
+		return fail(400, fmt.Sprintf("image import: %s: %v", text, err))
+	}
+	out = toolTail(text)
 	// ctr unpacked what it imported: on the disk before the load answers
 	// (image_durability_linux.go).
 	if err := imageSync.Sync(); err != nil {
