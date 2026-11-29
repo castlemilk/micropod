@@ -29,11 +29,18 @@ type dockerImageHistoryEntry struct {
 }
 
 func (s *dockerEngine) imageHistory(w http.ResponseWriter, r *http.Request, ref string) error {
+	ref, sc, err := s.resolveImageRef(r.Context(), ref)
+	if err != nil {
+		return err
+	}
 	status, err := s.node.dockerImageStatus(r.Context(), ref, true)
 	if err != nil {
 		return err
 	}
-	image := status.GetImage()
+	image, err := s.viewOneImage(r.Context(), sc, status.GetImage())
+	if err != nil {
+		return err
+	}
 	if image == nil {
 		return fail(http.StatusNotFound, "No such image")
 	}

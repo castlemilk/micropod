@@ -119,6 +119,12 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 	}
 	s.imageMu.Lock()
 	defer s.imageMu.Unlock()
+	// A job family removes its own name of a tag when it has one; another
+	// family's names are not there for it (docker_image_scope_linux.go).
+	name, sc, err := s.resolveImageRef(r.Context(), name)
+	if err != nil {
+		return err
+	}
 	if ref, err := reference.ParseNormalizedNamed(name); err == nil {
 		if canonical, ok := ref.(reference.Canonical); ok {
 			removed, err := s.removeImageDigest(r.Context(), canonical, force)
@@ -142,7 +148,7 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, []map[string]string{{"Untagged": untagged}})
+	writeJSON(w, 200, []map[string]string{{"Untagged": sc.familiarImageName(untagged)}})
 	return nil
 }
 

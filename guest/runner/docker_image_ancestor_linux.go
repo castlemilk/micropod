@@ -32,6 +32,15 @@ func (s *dockerEngine) matchContainerAncestorImages(ctx context.Context, refs []
 		if _, err := reference.ParseAnyReference(ref); err != nil && !possibleImageID.MatchString(ref) {
 			continue
 		}
+		// The image the request's own name of ref means
+		// (docker_image_scope_linux.go).
+		ref, _, err := s.resolveImageRef(ctx, ref)
+		if err != nil {
+			if unresolvedAncestorImage(err) {
+				continue // another family's name: nothing of this socket's runs it
+			}
+			return nil, fmt.Errorf("resolve container ancestor: %w", err)
+		}
 		resolved, err := s.node.dockerImageStatus(ctx, ref, false)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

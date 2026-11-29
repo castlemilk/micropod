@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/distribution/reference"
 	"golang.org/x/sys/unix"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
@@ -560,7 +561,7 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 	case path == "load" && r.Method == "POST":
 		s.imageMu.RLock()
 		defer s.imageMu.RUnlock()
-		return importImages(w, r)
+		return importImages(w, r, s.imageScopeOf(r.Context()))
 	case path == "get" && r.Method == "GET":
 		return s.exportImages(w, r, q["names"])
 	case strings.HasSuffix(path, "/get") && r.Method == "GET":
@@ -570,7 +571,11 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 	case strings.HasSuffix(path, "/json") && r.Method == "GET":
 		s.imageMu.RLock()
 		defer s.imageMu.RUnlock()
-		i, err := s.node.dockerImageStatus(r.Context(), strings.TrimSuffix(path, "/json"), true)
+		ref, sc, err := s.resolveImageRef(r.Context(), strings.TrimSuffix(path, "/json"))
+		if err != nil {
+			return err
+		}
+		i, err := s.node.dockerImageStatus(r.Context(), ref, true)
 		if err != nil {
 			return err
 		}
@@ -581,8 +586,12 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		if err != nil {
 			return err
 		}
-		v := imgMap(i.Image)
-		v["RepoDigests"] = digests
+		view, err := s.viewOneImage(r.Context(), sc, i.Image)
+		if err != nil {
+			return err
+		}
+		v := imgMap(view)
+		v["RepoDigests"], _ = sc.viewImageNames(digests, nil)
 		if p, ok := imagePlatform(i); ok {
 			v["Os"], v["Architecture"] = p.OS, p.Architecture
 			if p.Variant != "" {
@@ -648,6 +657,13 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		}
 		if !isNativePlatform(platform) {
 			return s.pullEmulatedImage(w, r, ref, *platform, auth)
+		}
+		if sc := s.imageScopeOf(r.Context()); sc.own {
+			if named, err := reference.ParseNormalizedNamed(ref); err == nil {
+				if _, digested := named.(reference.Digested); !digested {
+					return s.pullFamilyImage(w, r, sc, reference.TagNameOnly(named).(reference.NamedTagged), auth)
+				}
+			}
 		}
 		// An explicit Docker pull refreshes a tag. Credentials are scoped to this call.
 		s.imageMu.RLock()

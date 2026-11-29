@@ -49,6 +49,16 @@ func (s *dockerEngine) tagImage(w http.ResponseWriter, r *http.Request, source s
 	defer s.imageMu.Unlock()
 
 	ctx := r.Context()
+	// A job family tags its own names, from the image its own name of the
+	// source means (docker_image_scope_linux.go).
+	source, sc, err := s.resolveImageRef(ctx, source)
+	if err != nil {
+		return err
+	}
+	destName, err := sc.imageWriteName(dest)
+	if err != nil {
+		return err
+	}
 	sourceStatus, err := s.node.dockerImageStatus(ctx, source, true)
 	if err != nil {
 		return err
@@ -71,10 +81,10 @@ func (s *dockerEngine) tagImage(w http.ResponseWriter, r *http.Request, source s
 	}
 	store := s.node.imageStore
 	storeCtx := imageMetadataContext(ctx)
-	newImage := &images.Image{Name: dest.String(), Target: target, Labels: map[string]string{criManagedImage: "managed"}}
+	newImage := &images.Image{Name: destName, Target: target, Labels: map[string]string{criManagedImage: "managed"}}
 	_, err = store.Create(storeCtx, &images.CreateImageRequest{Image: newImage})
 	if status.Code(err) == codes.AlreadyExists {
-		existing, err := store.Get(storeCtx, &images.GetImageRequest{Name: dest.String()})
+		existing, err := store.Get(storeCtx, &images.GetImageRequest{Name: destName})
 		if err != nil {
 			return fmt.Errorf("read existing image tag: %w", err)
 		}
@@ -96,7 +106,7 @@ func (s *dockerEngine) tagImage(w http.ResponseWriter, r *http.Request, source s
 		return fmt.Errorf("create image tag: %w", err)
 	}
 
-	if err := s.node.waitForDockerImageTag(ctx, dest.String(), id); err != nil {
+	if err := s.node.waitForDockerImageTag(ctx, destName, id); err != nil {
 		return err
 	}
 	name := reference.FamiliarString(dest)

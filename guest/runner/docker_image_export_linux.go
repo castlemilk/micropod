@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"net/http"
@@ -27,7 +28,7 @@ import (
 // request lifetime without imposing a maximum transfer duration.
 const dockerImageExportLeaseLifetime = 8 * time.Hour
 
-func (s *dockerEngine) exportDigestImages(w http.ResponseWriter, r *http.Request, refs []string) error {
+func (s *dockerEngine) exportDigestImages(w http.ResponseWriter, r *http.Request, refs []string, sc imageScope) error {
 	if s.node.content == nil || s.node.leases == nil {
 		return fail(http.StatusServiceUnavailable, "containerd image export is unavailable")
 	}
@@ -60,7 +61,12 @@ func (s *dockerEngine) exportDigestImages(w http.ResponseWriter, r *http.Request
 	// The archive library skips roots on Info errors when copying source
 	// labels. Pass only the read interface so missing content fails the save.
 	store := struct{ content.Provider }{proxy.NewContentStore(s.node.content)}
-	if err := archive.Export(storeCtx, store, response, options...); err != nil {
+	var out io.Writer = response
+	finish := func(cause error) error { return cause }
+	if sc.family() {
+		out, finish = renamedArchive(response, sc.saveName)
+	}
+	if err := finish(archive.Export(storeCtx, store, out, options...)); err != nil {
 		if response.started {
 			panic(http.ErrAbortHandler)
 		}
