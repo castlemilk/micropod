@@ -96,9 +96,23 @@ public struct HVFEngine: RuntimeEngine, ContainerServing, LogStreaming, StatsSam
     /// hvf container answered "The container runtime is not running" (Gamma,
     /// 28 Nov 2026: seven attempts lost their exit codes and their deletes).
     public func owns(_ id: String) async -> Bool {
-        guard machine.isServing else { return index.load().entry(for: id) != nil }
-        if let answer = await docker.ownership(id) { return answer }
-        return index.load().entry(for: id) != nil
+        await ownership(id) == .holds
+    }
+
+    /// `owns` with its third answer. A serving guest that gave no answer and
+    /// an index without the id is `unknown`, not a no: the index is
+    /// best-effort (a create the host gave up on can still complete in the
+    /// guest, and an update that cannot take the index lock within 1 s is
+    /// skipped), so the container may be running in the guest. The router
+    /// then keeps a delete that falls through to a stopped Apple runtime
+    /// retryable instead of not found. A machine that does not serve is
+    /// answered from the index alone, as before: there is no guest to ask.
+    public func ownership(_ id: String) async -> ContainerOwnership {
+        let indexed = { index.load().entry(for: id) != nil }
+        guard machine.isServing else { return indexed() ? .holds : .doesNotHold }
+        let said = await docker.answer(id)
+        guard said == .unknown else { return said }
+        return indexed() ? .holds : .unknown
     }
 
     /// `id` names the container the failing call was about.

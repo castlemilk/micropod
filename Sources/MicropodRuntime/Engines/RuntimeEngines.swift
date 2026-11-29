@@ -27,6 +27,11 @@ public protocol RuntimeEngine: Sendable {
     func probe() async -> EngineProbe
     /// Cheap ownership test used to route id-based calls.
     func owns(_ id: String) async -> Bool
+    /// `owns` with a third answer, for an engine that can fail to answer
+    /// (hvf: a serving guest that did not answer and an index without the
+    /// id). The router routes on `holds` only; `unknown` keeps another
+    /// engine's "not running" from becoming "not found".
+    func ownership(_ id: String) async -> ContainerOwnership
     /// Park until container `id` may have changed state (it exited) or
     /// `timeout` passes; false when the engine has no such signal and the
     /// caller should poll instead.
@@ -36,7 +41,20 @@ public protocol RuntimeEngine: Sendable {
     func exitCode(_ id: String) async -> Int32?
 }
 
+/// What an engine says when asked whether it holds a container.
+public enum ContainerOwnership: Sendable, Equatable {
+    /// It holds the container.
+    case holds
+    /// It said it does not.
+    case doesNotHold
+    /// It gave no answer: the container may be on it.
+    case unknown
+}
+
 extension RuntimeEngine {
+    public func ownership(_ id: String) async -> ContainerOwnership {
+        await owns(id) ? .holds : .doesNotHold
+    }
     public func awaitStateChange(_ id: String, timeout: Duration) async -> Bool { false }
     public func exitCode(_ id: String) async -> Int32? { nil }
     public var volumeStore: (any EngineVolumeServing)? { nil }
@@ -496,10 +514,13 @@ public struct AppleEngine: RuntimeEngine {
 }
 
 /// What an id-based call reaches when no enabled engine owns the id and
-/// the Apple runtime is not asked: every call says it is not found.
+/// the Apple runtime is not asked: every call says it is not found, or,
+/// when an engine gave no answer about it (`unanswered`), that it is
+/// unavailable, so the caller tries again instead of forgetting it.
 struct UnownedContainer: RuntimeEngine, ContainerServing, LogStreaming {
     let id: String
     let searched: [String]
+    var unanswered: [String] = []
 
     var name: String { "none" }
     var kind: String { "none" }
@@ -512,6 +533,9 @@ struct UnownedContainer: RuntimeEngine, ContainerServing, LogStreaming {
     func owns(_ id: String) async -> Bool { false }
 
     var notFound: MicropodError {
+        guard unanswered.isEmpty else {
+            return RuntimeRouter.noAnswer(about: id, from: unanswered, apple: "the Apple runtime is not enabled")
+        }
         let where_ = searched.isEmpty ? "no runtime is enabled" : "not on \(searched.joined(separator: ", "))"
         return .message(
             "notFound: no such container '\(id)' (\(where_); the Apple runtime is not enabled: "
@@ -621,17 +645,38 @@ public struct RuntimeRouter: ContainerServing, LogStreaming, StatsSampling {
     /// enabled engines (a guest round trip for hvf); a caller that observes
     /// one container repeatedly resolves it once.
     public func owner(_ id: String) async -> any RuntimeEngine {
+        await resolve(id).engine
+    }
+
+    /// `owner`, with the engines asked before it that gave no answer about
+    /// `id` (`ContainerOwnership.unknown`).
+    func resolve(_ id: String) async -> (engine: any RuntimeEngine, unanswered: [String]) {
         let engines = registry.extraEngines()
-        for engine in engines where await engine.owns(id) {
-            return engine
+        var unanswered: [String] = []
+        for engine in engines {
+            switch await engine.ownership(id) {
+            case .holds: return (engine, unanswered)
+            case .unknown: unanswered.append(engine.name)
+            case .doesNotHold: continue
+            }
         }
         // Apple's runtime is the fallback only when it may be asked: with it
         // disabled (a fresh install) an id no engine owns is not found,
         // rather than a `container` command against a runtime that is off.
         if registry.skipsApple(installed: apple.isInstalled) {
-            return UnownedContainer(id: id, searched: engines.map(\.name))
+            return (UnownedContainer(id: id, searched: engines.map(\.name), unanswered: unanswered), unanswered)
         }
-        return apple
+        return (apple, unanswered)
+    }
+
+    /// An id no engine claimed while `engines` gave no answer about it and
+    /// Apple's runtime cannot be asked (`apple` says why): `unavailable`, so
+    /// a client tries again rather than forgetting a container that may be
+    /// running on an engine that is slow to answer.
+    static func noAnswer(about id: String, from engines: [String], apple: String) -> MicropodError {
+        .message(
+            "unavailable: \(engines.joined(separator: ", ")) gave no answer about container '\(id)' and \(apple): "
+                + "try again once \(engines.count == 1 ? "it answers" : "they answer")")
     }
 
     /// The Apple runtime is not running or cannot be reached: the errors
@@ -748,13 +793,23 @@ public struct RuntimeRouter: ContainerServing, LogStreaming, StatsSampling {
     /// forever. A Cuttlefish agent on an hvf machine whose Apple runtime is
     /// stopped retried seven such names every few minutes for a day
     /// (Gamma, 28-29 Nov 2026, 1,700 warnings).
+    ///
+    /// Only when every other engine said no: an engine that gave no answer
+    /// (a serving hvf guest that did not answer, with the id not in its
+    /// index) may hold the container, so the delete stays `unavailable` and
+    /// is retried. Not found there let a Cuttlefish agent release the
+    /// workspace of an attempt whose container was still running.
     public func delete(_ id: String, force: Bool) async throws {
-        let engine = await owner(id)
+        let (engine, unanswered) = await resolve(id)
         do {
             try await engine.containers.delete(id, force: force)
         } catch {
             guard engine.name == apple.name, registry.defaultName != apple.name, Self.appleRuntimeIsDown(error) else {
                 throw error
+            }
+            guard unanswered.isEmpty else {
+                throw Self.noAnswer(
+                    about: id, from: unanswered, apple: "the Apple runtime, not the default here, is not running")
             }
             let searched = registry.extraEngines().map(\.name)
             let where_ = searched.isEmpty ? "no other runtime is enabled" : "not on \(searched.joined(separator: ", "))"

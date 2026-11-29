@@ -97,24 +97,25 @@ public struct DockerEngine: RuntimeEngine, ContainerServing, LogStreaming, Stats
         }
     }
 
+    /// A stopped CI worker, a missing socket and an engine that gives no
+    /// answer all read as no; `ownership` keeps the protocol's two answers
+    /// for docker and ci. hvf reads the guest's `answer` itself.
     public func owns(_ id: String) async -> Bool {
-        await ownership(id) == true
+        if let ciWorker, (try? await ciWorker.dockerStatus()) == nil { return false }
+        return await answer(id) == .holds
     }
 
-    /// What the engine says of `id`: true for a container it holds, false
-    /// for one it answered it does not hold (404), nil when it gave no answer
-    /// (no socket, a timeout, a transport error, any other status). `owns`
-    /// reads nil as no; an engine with an ownership record of its own (hvf's
-    /// host-side index) consults that instead of taking silence for a no.
-    func ownership(_ id: String) async -> Bool? {
-        if let ciWorker, (try? await ciWorker.dockerStatus()) == nil { return false }
+    /// What the engine itself says of `id`: `holds` for 200, `doesNotHold`
+    /// for 404, `unknown` when it gave no answer (no socket, a timeout, a
+    /// transport error, any other status).
+    func answer(_ id: String) async -> ContainerOwnership {
         guard let client, client.reachable,
             let response = try? await client.request("GET", "/containers/\(Self.escape(id))/json", timeout: .seconds(3))
-        else { return nil }
+        else { return .unknown }
         switch response.status {
-        case 200: return true
-        case 404: return false
-        default: return nil
+        case 200: return .holds
+        case 404: return .doesNotHold
+        default: return .unknown
         }
     }
 
