@@ -174,6 +174,45 @@ enum CacheCommands {
         if let line = recoveryLine(inspection) {
             print("RECOVERY:    \(line)")
         }
+        for line in sealedLines(inspection.sealed) {
+            print("SEALED GO:   \(line)")
+        }
+    }
+
+    /// The sealed Go build store: its mode and budget, then one line per
+    /// toolchain key. Nothing for a guest that predates it.
+    static func sealedLines(_ sealed: HVFSealedGoReport?) -> [String] {
+        guard let sealed else { return [] }
+        var head = sealed.mode
+        if let why = sealed.modulesWhyNot, !why.isEmpty { head += " (runs as std: \(why))" }
+        if let used = sealed.usedBytes, let max = sealed.maxBytes {
+            head += ", \(formatBytes(used)) of \(formatBytes(max))"
+            if let held = sealed.heldBytes, held > 0 { head += " (\(formatBytes(held)) held by running views)" }
+        }
+        head += ", queue \(sealed.queueDepth ?? 0)"
+        if let running = sealed.running { head += ", seeding \(running)" }
+        if let metacopy = sealed.overlay?["metacopy"] { head += ", overlay metacopy=\(metacopy)" }
+        var lines = [head]
+        for key in sealed.keys ?? [] {
+            var parts = [String(key.key.prefix(12)) + (key.pinned ? "" : " (not pinned)")]
+            if let go = key.goVersion { parts.append(go) }
+            for name in ["std", "mod"] {
+                guard let series = key.series?[name], let current = series.current, !current.isEmpty else { continue }
+                var p = "\(name) \(current)"
+                if let files = series.files, let bytes = series.bytes {
+                    p += " (\(files) files, \(formatBytes(bytes)))"
+                }
+                let held = (series.held ?? []).filter { $0 != current }
+                if !held.isEmpty { p += " + held \(held.joined(separator: ","))" }
+                parts.append(p)
+            }
+            let batches = key.batches ?? []
+            let published = batches.filter { $0.status == "published" }.count
+            let failed = batches.filter { $0.status == "failed" }.count
+            parts.append("\(batches.count) batch(es): \(published) published, \(failed) failed")
+            lines.append(parts.joined(separator: "; "))
+        }
+        return lines
     }
 
     /// The persistent cache disk's state, or nil when the guest reports none

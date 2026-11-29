@@ -71,6 +71,166 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         case none
     }
 
+    /// `sealedGo`: the sealed rig-wide Go build store the guest engine's own
+    /// seeder fills with compiled standard-library and public third-party
+    /// packages, and every Go build-cache view of every tier reads as its top
+    /// lower (guest/runner `caches_sealed_linux.go`). Host-owned: nothing a
+    /// container or a Docker API call does can turn it on or put anything in
+    /// it.
+    ///
+    /// ```json
+    /// "sealedGo": {"mode": "std", "toolchains": ["docker.io/library/golang@sha256:<64 hex>"]}
+    /// ```
+    public struct SealedGo: Codable, Sendable, Equatable {
+        public enum Mode: String, Codable, Sendable, Equatable, CaseIterable {
+            /// Nothing seeded, no view takes it: the default.
+            case off
+            /// The standard library of each pinned toolchain, per build
+            /// configuration (`configs`).
+            case std
+            /// Also the public third-party packages readers compiled
+            /// themselves, from checksum-verified module source the rig's
+            /// dependency proxy holds (needs `goProxy`, `proxyUntrusted`, and
+            /// a depproxy that answers only-if-cached; runs as std otherwise).
+            case modules
+        }
+
+        /// The build configurations a std batch can be made in.
+        public static let configNames = ["cgo1", "cgo0", "notrimpath", "race"]
+        public static let maxToolchains = 4
+
+        public var mode: Mode
+        /// The toolchain images, each named by its digest only
+        /// (`repository@sha256:<64 hex>`): a tag can be moved by any job
+        /// with the machine's Docker socket, a digest cannot.
+        public var toolchains: [String]
+        /// nil: cgo1, cgo0 and notrimpath.
+        public var configs: [String]?
+        /// The store's bytes on the cache disk (default 8 GiB), counted
+        /// apart from the scopes' `maxBytes`.
+        public var maxBytes: UInt64?
+        /// Each requesting scope's share of `maxBytes` (default 2 GiB).
+        public var scopeQuotaBytes: UInt64?
+        public var seedCPUs: Int?
+        public var seedIdleBusyCPUs: Int?
+        public var seedFreezeBusyCPUs: Int?
+        public var seedsPerHour: Int?
+        public var seedsPerScopeHour: Int?
+        /// Unknown keys, passed through.
+        public var extra: [String: JSONValue]
+
+        static let knownKeys: Set<String> = [
+            "mode", "toolchains", "configs", "maxBytes", "scopeQuotaBytes", "seedCPUs", "seedIdleBusyCPUs",
+            "seedFreezeBusyCPUs", "seedsPerHour", "seedsPerScopeHour",
+        ]
+
+        public init(
+            mode: Mode = .off, toolchains: [String] = [], configs: [String]? = nil, maxBytes: UInt64? = nil,
+            scopeQuotaBytes: UInt64? = nil, seedCPUs: Int? = nil, seedIdleBusyCPUs: Int? = nil,
+            seedFreezeBusyCPUs: Int? = nil, seedsPerHour: Int? = nil, seedsPerScopeHour: Int? = nil,
+            extra: [String: JSONValue] = [:]
+        ) {
+            self.mode = mode
+            self.toolchains = toolchains
+            self.configs = configs
+            self.maxBytes = maxBytes
+            self.scopeQuotaBytes = scopeQuotaBytes
+            self.seedCPUs = seedCPUs
+            self.seedIdleBusyCPUs = seedIdleBusyCPUs
+            self.seedFreezeBusyCPUs = seedFreezeBusyCPUs
+            self.seedsPerHour = seedsPerHour
+            self.seedsPerScopeHour = seedsPerScopeHour
+            self.extra = extra
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: HVFJSONKey.self)
+            func key(_ name: String) -> HVFJSONKey { HVFJSONKey(name) }
+            if let raw = try c.decodeIfPresent(String.self, forKey: key("mode")) {
+                guard let mode = Mode(rawValue: raw) else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: key("mode"), in: c,
+                        debugDescription: "sealedGo mode must be off, std or modules, got '\(raw)'")
+                }
+                self.mode = mode
+            } else {
+                mode = .off
+            }
+            toolchains = try c.decodeIfPresent([String].self, forKey: key("toolchains")) ?? []
+            configs = try c.decodeIfPresent([String].self, forKey: key("configs"))
+            maxBytes = try c.decodeIfPresent(UInt64.self, forKey: key("maxBytes"))
+            scopeQuotaBytes = try c.decodeIfPresent(UInt64.self, forKey: key("scopeQuotaBytes"))
+            seedCPUs = try c.decodeIfPresent(Int.self, forKey: key("seedCPUs"))
+            seedIdleBusyCPUs = try c.decodeIfPresent(Int.self, forKey: key("seedIdleBusyCPUs"))
+            seedFreezeBusyCPUs = try c.decodeIfPresent(Int.self, forKey: key("seedFreezeBusyCPUs"))
+            seedsPerHour = try c.decodeIfPresent(Int.self, forKey: key("seedsPerHour"))
+            seedsPerScopeHour = try c.decodeIfPresent(Int.self, forKey: key("seedsPerScopeHour"))
+            extra = try HVFJSONKey.unknown(in: c, known: Self.knownKeys)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: HVFJSONKey.self)
+            try c.encode(mode.rawValue, forKey: HVFJSONKey("mode"))
+            if !toolchains.isEmpty { try c.encode(toolchains, forKey: HVFJSONKey("toolchains")) }
+            try c.encodeIfPresent(configs, forKey: HVFJSONKey("configs"))
+            try c.encodeIfPresent(maxBytes, forKey: HVFJSONKey("maxBytes"))
+            try c.encodeIfPresent(scopeQuotaBytes, forKey: HVFJSONKey("scopeQuotaBytes"))
+            try c.encodeIfPresent(seedCPUs, forKey: HVFJSONKey("seedCPUs"))
+            try c.encodeIfPresent(seedIdleBusyCPUs, forKey: HVFJSONKey("seedIdleBusyCPUs"))
+            try c.encodeIfPresent(seedFreezeBusyCPUs, forKey: HVFJSONKey("seedFreezeBusyCPUs"))
+            try c.encodeIfPresent(seedsPerHour, forKey: HVFJSONKey("seedsPerHour"))
+            try c.encodeIfPresent(seedsPerScopeHour, forKey: HVFJSONKey("seedsPerScopeHour"))
+            for (name, value) in extra where !Self.knownKeys.contains(name) {
+                try c.encode(value, forKey: HVFJSONKey(name))
+            }
+        }
+
+        /// `repository@sha256:<64 lowercase hex>`, with no tag: what the
+        /// guest accepts as a pinned toolchain.
+        public static func isDigestReference(_ ref: String) -> Bool {
+            guard let at = ref.lastIndex(of: "@"), !ref.contains(where: { $0.isWhitespace }) else { return false }
+            let name = ref[..<at]
+            let digest = ref[ref.index(after: at)...]
+            guard !name.isEmpty, !name.contains("@"), digest.hasPrefix("sha256:") else { return false }
+            let hex = digest.dropFirst("sha256:".count)
+            guard hex.count == 64, hex.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }) else {
+                return false
+            }
+            // A tag before the digest (name:tag@sha256:...) is refused: the
+            // last path component may not carry a colon.
+            let last = name.split(separator: "/").last.map(String.init) ?? ""
+            return !last.contains(":")
+        }
+
+        public func validate() throws {
+            func invalid(_ detail: String) -> MicropodError {
+                .message("invalidArgument: hvf cache policy: sealedGo \(detail)")
+            }
+            guard toolchains.count <= Self.maxToolchains else {
+                throw invalid("names \(toolchains.count) toolchains (at most \(Self.maxToolchains))")
+            }
+            for ref in toolchains where !Self.isDigestReference(ref) {
+                throw invalid("toolchain '\(ref)' must be an image named by its sha256 digest (repository@sha256:...)")
+            }
+            guard Set(toolchains).count == toolchains.count else { throw invalid("names a toolchain twice") }
+            for config in configs ?? [] where !Self.configNames.contains(config) {
+                throw invalid("config '\(config)' must be one of \(Self.configNames.joined(separator: ", "))")
+            }
+            func range(_ name: String, _ value: Int?, _ low: Int, _ high: Int) throws {
+                if let value, !(low...high).contains(value) {
+                    throw invalid("\(name) \(value) is outside \(low)...\(high)")
+                }
+            }
+            try range("seedCPUs", seedCPUs, 1, 64)
+            try range("seedIdleBusyCPUs", seedIdleBusyCPUs, 1, 1024)
+            try range("seedFreezeBusyCPUs", seedFreezeBusyCPUs, 1, 1024)
+            try range("seedsPerHour", seedsPerHour, 1, 1000)
+            try range("seedsPerScopeHour", seedsPerScopeHour, 1, 1000)
+            if let maxBytes, maxBytes != 0, maxBytes < 1 << 30 { throw invalid("maxBytes \(maxBytes) is below 1 GiB") }
+            if mode != .off, toolchains.isEmpty { throw invalid("mode \(mode.rawValue) names no toolchain") }
+        }
+    }
+
     /// `buildkit` settings: what `machine start` does about BuildKit.
     public struct BuildKit: Codable, Sendable, Equatable {
         /// `machine start` installs the fallback buildx builder
@@ -165,6 +325,11 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     /// pressure-responsive LRU eviction.
     public var minFreeBytes: UInt64?
     public var buildkit: BuildKit
+    /// The sealed rig-wide Go build store (`SealedGo`); nil is off.
+    public var sealedGo: SealedGo?
+    /// A Go build-cache view's private upper gets a fresh `trim.txt`, so Go
+    /// does not scan and white out an aged store in every view. nil is on.
+    public var goViewTrimStamp: Bool?
     /// Unknown keys, passed through to machine.json and the guest.
     public var extra: [String: JSONValue]
 
@@ -175,7 +340,8 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         maxBytes: UInt64? = nil, maxAgeDays: Int? = nil, minFreeBytes: UInt64? = nil,
         defaultTrust: Trust? = nil, proxyUntrusted: Bool = false, dockerSocket: DockerSocket? = nil,
         defaultLimits: DefaultLimits? = nil,
-        buildkit: BuildKit = BuildKit(), extra: [String: JSONValue] = [:]
+        buildkit: BuildKit = BuildKit(), sealedGo: SealedGo? = nil, goViewTrimStamp: Bool? = nil,
+        extra: [String: JSONValue] = [:]
     ) {
         self.version = version
         self.mode = mode
@@ -195,6 +361,8 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         self.dockerSocket = dockerSocket
         self.defaultLimits = defaultLimits
         self.buildkit = buildkit
+        self.sealedGo = sealedGo
+        self.goViewTrimStamp = goViewTrimStamp
         self.extra = extra
     }
 
@@ -210,7 +378,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     static let knownKeys: Set<String> = [
         "version", "mode", "defaultScope", "allowedScopes", "tools", "goTrimpath", "pnpmLegacyEnv",
         "sharedL0", "goProxy", "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "defaultTrust",
-        "proxyUntrusted", "dockerSocket", "defaultLimits", "buildkit",
+        "proxyUntrusted", "dockerSocket", "defaultLimits", "buildkit", "sealedGo", "goViewTrimStamp",
     ]
 
     /// Missing keys take their defaults, like the rest of machine.json.
@@ -271,6 +439,8 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
             defaultLimits = nil
         }
         buildkit = try c.decodeIfPresent(BuildKit.self, forKey: key("buildkit")) ?? defaults.buildkit
+        sealedGo = try c.decodeIfPresent(SealedGo.self, forKey: key("sealedGo"))
+        goViewTrimStamp = try c.decodeIfPresent(Bool.self, forKey: key("goViewTrimStamp"))
         extra = try HVFJSONKey.unknown(in: c, known: Self.knownKeys)
     }
 
@@ -299,6 +469,8 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         if let dockerSocket { try c.encode(dockerSocket.rawValue, forKey: HVFJSONKey("dockerSocket")) }
         if let defaultLimits { try c.encode(defaultLimits.rawValue, forKey: HVFJSONKey("defaultLimits")) }
         try c.encode(buildkit, forKey: HVFJSONKey("buildkit"))
+        try c.encodeIfPresent(sealedGo, forKey: HVFJSONKey("sealedGo"))
+        try c.encodeIfPresent(goViewTrimStamp, forKey: HVFJSONKey("goViewTrimStamp"))
         for (name, value) in extra where !Self.knownKeys.contains(name) {
             try c.encode(value, forKey: HVFJSONKey(name))
         }
@@ -414,6 +586,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         if let maxAgeDays, maxAgeDays < 0 {
             throw invalid("maxAgeDays must be non-negative")
         }
+        try sealedGo?.validate()
     }
 
     // MARK: Rendering
@@ -449,7 +622,8 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
             let kinds = (try? Self.normalizedTools(tools)) ?? tools
             let which = kinds == Self.toolKinds ? "" : ", tools \(kinds.joined(separator: ","))"
             let trust = effectiveDefaultTrust == .untrusted ? ", untrusted by default" : ""
-            return "auto, \(scope)\(which)\(trust)\(socket)"
+            let sealed = sealedGo.map { $0.mode == .off ? "" : ", sealed Go store \($0.mode.rawValue)" } ?? ""
+            return "auto, \(scope)\(which)\(trust)\(sealed)\(socket)"
         }
     }
 
