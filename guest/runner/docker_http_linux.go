@@ -211,6 +211,8 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 			return s.stream(w, r, c, op == "attach")
 		case "POST resize":
 			return s.resizeContainer(w, r, c)
+		case "POST rename":
+			return s.renameContainer(w, r, c)
 		case "POST exec":
 			return s.createExec(w, r, c)
 		default:
