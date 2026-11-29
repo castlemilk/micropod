@@ -365,8 +365,12 @@ func (n node) labelEmulatedImage(ctx context.Context, name string, labels map[st
 	if len(paths) == 0 {
 		return nil
 	}
+	// The record's own target goes with the labels: containerd decodes the
+	// whole image before it applies the mask, and an update without a target
+	// panics containerd 2 (a nil descriptor in imageFromProto; seen on a
+	// throwaway machine, where it restarted the guest at every boot).
 	_, err = n.imageStore.Update(storeCtx, &images.UpdateImageRequest{
-		Image:      &images.Image{Name: name, Labels: labels},
+		Image:      &images.Image{Name: name, Target: record.GetTarget(), Labels: labels},
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: paths},
 	})
 	if err != nil {
