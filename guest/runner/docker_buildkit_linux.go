@@ -108,7 +108,7 @@ func (s *dockerEngine) serveDockerBuildControl(ctx context.Context, conn net.Con
 	viewer := viewerOf(ctx)
 	cacheNS := s.buildCacheNamespace(viewer)
 	solver := grpc.NewServer(grpc.MaxRecvMsgSize(buildkitMaxMessage), grpc.MaxSendMsgSize(buildkitMaxMessage))
-	control.RegisterControlServer(solver, dockerBuildSolver{backend: bk, node: s.node, viewer: viewer, builds: &s.builds, cacheNS: cacheNS})
+	control.RegisterControlServer(solver, dockerBuildSolver{backend: bk, node: s.node, viewer: viewer, builds: &s.builds, cacheNS: cacheNS, scope: s.imageScopeOf(ctx)})
 	if cacheNS != "" {
 		gwpb.RegisterLLBBridgeServer(solver, dockerBuildGateway{backend: gwpb.NewLLBBridgeClient(cc), cacheNS: cacheNS})
 	}
@@ -289,6 +289,9 @@ type dockerBuildSolver struct {
 	builds *dockerBuildRefs
 	// cacheNS: see buildCacheNamespace; "" leaves the request as it is.
 	cacheNS string
+	// scope is whose image names the build's image exporters write
+	// (scopeBuildExports).
+	scope imageScope
 }
 
 // untrustedBuildCaches is the BuildKit cache-mount namespace of every build
@@ -454,6 +457,11 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 	}
 	// What the proxy refuses, it refuses before it records the build, so a
 	// refused Solve holds no ref: every claimed one reaches buildkitd.
+	if s.scope.family() {
+		if err := refuseFamilySolve(req); err != nil {
+			return nil, err
+		}
+	}
 	tags, err := dockerImageExporter(&req.ExporterDeprecated, &req.ExporterAttrsDeprecated)
 	if err != nil {
 		return nil, err
@@ -472,6 +480,13 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 				tags = current
 			}
 		}
+	}
+	// A job family's build names its images with its own names
+	// (docker_image_scope_linux.go).
+	platform := req.FrontendAttrs["platform"]
+	local := platform == "" || platform == runtime.GOOS+"/"+runtime.GOARCH
+	if tags, err = s.scopeBuildExports(ctx, req, tags, local); err != nil {
+		return nil, err
 	}
 	if s.builds != nil && ref != "" {
 		if s.viewer != "" {
@@ -495,10 +510,11 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 		grpc.Header(&header), grpc.Trailer(&trailer))
 	_ = grpc.SetHeader(ctx, buildkitMetadata(header))
 	grpc.SetTrailer(ctx, buildkitMetadata(trailer))
+	if err == nil && s.scope.family() {
+		s.scope.publicExporterResponse(result.GetExporterResponse())
+	}
 	// A successful native single-platform load is immediately usable by the next
 	// Docker request, including when the same tag previously named another image.
-	platform := req.FrontendAttrs["platform"]
-	local := platform == "" || platform == runtime.GOOS+"/"+runtime.GOARCH
 	if err == nil && local && tags != nil {
 		if err := s.finishLocalLoad(ctx, tags, result.GetExporterResponse()); err != nil {
 			return nil, status.Error(codes.Unavailable, err.Error())

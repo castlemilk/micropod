@@ -841,7 +841,23 @@ type cachePolicy struct {
 	// unlimitedPids processes: what a Docker daemon gives, for a machine
 	// whose scheduler admits work by the machine's real load). Host-owned.
 	DefaultLimits string `json:"defaultLimits,omitempty"`
+	// ImageNames says whose image names a job's tag, build, load and pull
+	// write, and which names a job's references resolve to: "" (the
+	// machine's one set of names, the shipped default) or imageNamesFamily
+	// (a job family's own names first, then the machine's, and a family
+	// never writes the machine's; docker_image_scope_linux.go). Host-owned;
+	// the host passes it from machine.json `cache` as a key it does not know.
+	ImageNames string `json:"imageNames,omitempty"`
 }
+
+// The values of cachePolicy.ImageNames; imageNamesShared is recorded as "".
+const (
+	imageNamesShared = "shared"
+	imageNamesFamily = "family"
+)
+
+// familyImageNames reports whether a job family's image names are its own.
+func (p cachePolicy) familyImageNames() bool { return p.ImageNames == imageNamesFamily }
 
 // The values of cachePolicy.DefaultLimits as the host writes them;
 // defaultLimitsJob is recorded as "".
@@ -873,6 +889,7 @@ func (p cachePolicy) untrustedByDefault() bool { return p.DefaultTrust == trustU
 func failClosedCachePolicy() cachePolicy {
 	pol := defaultCachePolicy()
 	pol.DefaultTrust = trustUntrusted
+	pol.ImageNames = imageNamesFamily
 	return pol
 }
 
@@ -930,9 +947,22 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 		ProxyUntrust  *bool     `json:"proxyUntrusted"`
 		DockerSocket  *string   `json:"dockerSocket"`
 		DefaultLimits *string   `json:"defaultLimits"`
+		ImageNames    *string   `json:"imageNames"`
 	}
 	if err := json.Unmarshal(b, &wire); err != nil {
 		return pol, err
+	}
+	if wire.ImageNames != nil {
+		switch *wire.ImageNames {
+		case "", imageNamesShared:
+		case imageNamesFamily:
+			pol.ImageNames = imageNamesFamily
+		default:
+			// The stricter reading: a job's names stay its own. Failing the
+			// whole policy closed would turn every cache off for a typo here.
+			log.Printf("cache policy: unknown imageNames %q (expected shared or family): using family", *wire.ImageNames)
+			pol.ImageNames = imageNamesFamily
+		}
 	}
 	if wire.DockerSocket != nil {
 		switch *wire.DockerSocket {

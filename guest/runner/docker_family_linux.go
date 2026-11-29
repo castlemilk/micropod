@@ -110,6 +110,10 @@ func (s *dockerEngine) reapFamily(ctx context.Context, owner string) error {
 			errs = append(errs, fmt.Errorf("volume %s: %w", name, err))
 		}
 	}
+	// And the image names the family gave (docker_image_scope_linux.go).
+	if _, err := s.removeScopeImages(ctx, socketImageKey(owner), false); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -202,6 +206,8 @@ func (s *dockerEngine) reapOrphanFamilies(ctx context.Context) {
 	if err != nil {
 		log.Printf("find the volumes of removed Docker sockets: %v", err)
 	}
+	// Image names alone outlive nothing else of a family: their own sweep.
+	s.reapOrphanScopeImages(ctx)
 	var first sync.WaitGroup
 	for owner := range orphans {
 		first.Add(1)

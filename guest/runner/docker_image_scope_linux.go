@@ -1,0 +1,642 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	images "github.com/containerd/containerd/api/services/images/v1"
+	"github.com/containerd/containerd/api/types"
+	"github.com/containerd/platforms"
+	"github.com/distribution/reference"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
+)
+
+// Image names by job family.
+//
+// The machine has one image store, and as shipped one set of names in it:
+// a job that tags, builds, loads or pulls an image under a name changes what
+// that name means for every job, and a later job that runs the name gets
+// it. On a rig that hands untrusted jobs a Docker socket (dockerSocket: any)
+// or the machine's socket through a per-job proxy (X-Micropod-Family), an
+// untrusted job could put its own image under golang:1, or under a pipeline
+// image the rig runs, and a trusted job that runs that tag next would run it
+// with its secrets.
+//
+// With imageNames: family in the policy, a job family's names are its own:
+//
+//   - A request has the image names of its family: a delegated socket's
+//     (viewerOf), or on the machine's socket the X-Micropod-Family header's.
+//     A request on the machine's socket with no header (the operator, the
+//     Cuttlefish agent, Micropod's own API) has the machine's names.
+//   - What a family writes under a tag (docker tag, a build's names, docker
+//     load, docker pull) is a record of its own, privateImageName: the same
+//     name under micropod.invalid/<family key>/. A family never writes a tag
+//     of the machine's, so the machine's tags are only what the machine's
+//     own socket wrote: the agent's and the operator's pulls, and the images
+//     an operator loaded, built or tagged there.
+//   - A family's reference to a tag resolves to its own record when it has
+//     one, else to the machine's (resolveImageRef). Another family's records
+//     are not there: never listed, never resolved by any name, never
+//     removed, and a family that names one directly is answered as for an
+//     image that does not exist.
+//   - A digest reference or an image ID names its own content, so it
+//     resolves as before for every family: what a family pulls by digest is
+//     the machine's, and anyone who names that digest gets those bytes.
+//   - A family's names go with the family: when a delegated socket's owner
+//     is removed, an engine start finds its owner gone, or the host prunes a
+//     header family (POST /micropod/families/prune).
+//
+// So the image a job runs for a tag is the one its registry published, as
+// the machine's socket pulled it, or one its own family put there; never
+// one another job, family or tier did. Jobs that push and pull through a
+// registry keep sharing images exactly as before.
+
+// privateImageDomain is the registry part of every family's own names: a
+// name no registry has (RFC 2606), so a family name is never pulled or
+// pushed, and BuildKit's registry lookup of one fails at once.
+const privateImageDomain = "micropod.invalid"
+
+// imageScope is whose image names a request has.
+type imageScope struct {
+	// key names a family's records: "s" and 32 hex digits for a delegated
+	// socket's family, "h" and 32 hex digits for a header family; "" for a
+	// request with the machine's names.
+	key string
+	// own: the policy says the family's writes are its own and its tags
+	// resolve to its own records first. A family request without it
+	// (imageNames shared) still never sees or names another family's.
+	own bool
+}
+
+// family reports whether the request is a job family's.
+func (sc imageScope) family() bool { return sc.key != "" }
+
+// prefix is the repository prefix of every record the family owns.
+func (sc imageScope) prefix() string { return privateImageDomain + "/" + sc.key }
+
+// imageScopeOf is the request's image names.
+func (s *dockerEngine) imageScopeOf(ctx context.Context) imageScope {
+	var sc imageScope
+	if viewer := viewerOf(ctx); viewer != "" {
+		sc.key = socketImageKey(viewer)
+	} else if name, _ := ctx.Value(requestFamilyKey{}).(string); name != "" {
+		sc.key = headerImageKey(name)
+	} else {
+		return sc
+	}
+	sc.own = s.cachePolicy.get().familyImageNames()
+	return sc
+}
+
+var lowerHex = regexp.MustCompile(`^[0-9a-f]+$`)
+
+// socketImageKey is a delegated socket family's key: its owner's ID, whose
+// first 128 bits are random and seen by no other family.
+func socketImageKey(owner string) string {
+	if len(owner) >= 32 && lowerHex.MatchString(owner[:32]) {
+		return "s" + owner[:32]
+	}
+	sum := sha256.Sum256([]byte("socket\x00" + owner))
+	return "s" + hex.EncodeToString(sum[:16])
+}
+
+// headerImageKey is a header family's key. A header family's name is often
+// guessable (a runner and a job number), so the key is keyed by a secret of
+// the engine's: no other family can name the records it holds.
+func headerImageKey(name string) string {
+	mac := hmac.New(sha256.New, imageScopeSecret())
+	mac.Write([]byte(name))
+	return "h" + hex.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// imageScopeSecretPath keeps headerImageKey's secret across engine starts,
+// so a header family's records keep their key. A variable for tests.
+var imageScopeSecretPath = filepath.Join(engineRoot, "image-scope.key")
+
+var imageScopeSecretCache struct {
+	sync.Mutex
+	path string
+	key  []byte
+}
+
+func imageScopeSecret() []byte {
+	imageScopeSecretCache.Lock()
+	defer imageScopeSecretCache.Unlock()
+	path := imageScopeSecretPath
+	if imageScopeSecretCache.path == path && imageScopeSecretCache.key != nil {
+		return imageScopeSecretCache.key
+	}
+	key, err := os.ReadFile(path)
+	if err != nil || len(key) != 32 {
+		key = make([]byte, 32)
+		rand.Read(key)
+		if err := writeImageScopeSecret(path, key); err != nil {
+			if existing, readErr := os.ReadFile(path); readErr == nil && len(existing) == 32 {
+				key = existing // another request wrote it first
+			} else {
+				// The key lives as long as this engine: a header family's
+				// records outlive it under a key nothing derives again, and
+				// the host's prune of the family misses them.
+				log.Printf("image names: keep the header family key: %v (it lasts until the engine stops)", err)
+			}
+		}
+	}
+	imageScopeSecretCache.path, imageScopeSecretCache.key = path, key
+	return key
+}
+
+func writeImageScopeSecret(path string, key []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(key); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// pathComponent is a repository path component (distribution/reference).
+var pathComponent = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*$`)
+
+// encodeImageDomain is a registry as one repository path component: as it
+// is when it is one (docker.io, ghcr.io, localhost), else "x-" and its hex
+// (a port, an upper-case or IPv6 host). A registry that is a component and
+// starts with "x-" has a dot (only localhost has none), and the hex has
+// none, so the two never meet.
+func encodeImageDomain(domain string) string {
+	if pathComponent.MatchString(domain) && (strings.Contains(domain, ".") || !strings.HasPrefix(domain, "x-")) {
+		return domain
+	}
+	return "x-" + hex.EncodeToString([]byte(domain))
+}
+
+func decodeImageDomain(component string) (string, bool) {
+	if h, ok := strings.CutPrefix(component, "x-"); ok && !strings.Contains(component, ".") {
+		b, err := hex.DecodeString(h)
+		return string(b), err == nil && len(b) > 0
+	}
+	return component, component != ""
+}
+
+// privateImageName is the record name ref has in sc's own names: the same
+// repository, tag and digest under sc.prefix().
+func (sc imageScope) privateImageName(ref reference.Named) (string, error) {
+	name := sc.prefix() + "/" + encodeImageDomain(reference.Domain(ref)) + "/" + reference.Path(ref)
+	if tagged, ok := ref.(reference.Tagged); ok {
+		name += ":" + tagged.Tag()
+	}
+	if digested, ok := ref.(reference.Digested); ok {
+		name += "@" + digested.Digest().String()
+	}
+	// The family key and the registry join the repository path, which may
+	// hold 255 characters: a path near that limit has no own form.
+	parsed, err := reference.ParseNormalizedNamed(name)
+	if err != nil {
+		return "", fail(http.StatusBadRequest, "the image name "+reference.FamiliarString(ref)+" is too long to keep as this job's own")
+	}
+	return parsed.String(), nil
+}
+
+// The kinds of record name publicImageName tells apart.
+type imageNameKind int
+
+const (
+	machineImageName imageNameKind = iota // the machine's own name
+	ownImageName                          // the request's family's, under its original name
+	hiddenImageName                       // another family's, or the family's with no original (a digest-only load)
+)
+
+// publicImageName is what a record name is to sc: the machine's (as it is),
+// its family's own (the original name), or nothing it may see.
+func (sc imageScope) publicImageName(record string) (string, imageNameKind) {
+	rest, private := strings.CutPrefix(record, privateImageDomain+"/")
+	if !private {
+		return record, machineImageName
+	}
+	if !sc.family() {
+		return record, machineImageName // the host sees every record as it is
+	}
+	key, rest, _ := strings.Cut(rest, "/")
+	if key != sc.key {
+		return "", hiddenImageName
+	}
+	encoded, path, ok := strings.Cut(rest, "/")
+	if !ok {
+		return "", hiddenImageName
+	}
+	domain, ok := decodeImageDomain(encoded)
+	if !ok {
+		return "", hiddenImageName
+	}
+	named, err := reference.ParseNormalizedNamed(domain + "/" + path)
+	if err != nil {
+		return "", hiddenImageName
+	}
+	return named.String(), ownImageName
+}
+
+// refuseForeignImageName answers a family's reference to a name of the
+// engine's (micropod.invalid) that is not its own, as Docker answers an
+// image that does not exist: a family cannot tell another's names exist.
+func (sc imageScope) refuseForeignImageName(raw string) error {
+	if !sc.family() || !strings.Contains(raw, privateImageDomain) {
+		return nil
+	}
+	named, err := reference.ParseNormalizedNamed(raw)
+	if err != nil || reference.Domain(named) != privateImageDomain {
+		return nil
+	}
+	if _, kind := sc.publicImageName(named.String()); kind == ownImageName {
+		return nil
+	}
+	return fail(http.StatusNotFound, "No such image: "+raw)
+}
+
+// resolveImageRef is the record name raw means to the request: for a tag,
+// its family's own record when it has one, else the machine's name; an ID
+// or a digest as it is. A family's reference to another family's name is
+// refused (refuseForeignImageName).
+func (s *dockerEngine) resolveImageRef(ctx context.Context, raw string) (string, imageScope, error) {
+	sc := s.imageScopeOf(ctx)
+	if !sc.family() {
+		return raw, sc, nil
+	}
+	if err := sc.refuseForeignImageName(raw); err != nil {
+		return "", sc, err
+	}
+	if !sc.own || fullDockerImageID(raw) || possibleImageID.MatchString(raw) && bareHexImageTag(raw) == nil {
+		return raw, sc, nil
+	}
+	named, err := reference.ParseNormalizedNamed(raw)
+	if err != nil {
+		return raw, sc, nil // the caller reports it
+	}
+	if _, digested := named.(reference.Digested); digested || reference.Domain(named) == privateImageDomain {
+		return raw, sc, nil
+	}
+	private, err := sc.privateImageName(reference.TagNameOnly(named))
+	if err != nil {
+		return raw, sc, nil // never written: the machine's name is all there is
+	}
+	if s.node.imageStore == nil {
+		return raw, sc, nil
+	}
+	_, err = s.node.imageStore.Get(imageMetadataContext(ctx), &images.GetImageRequest{Name: private})
+	switch {
+	case err == nil:
+		return private, sc, nil
+	case status.Code(err) == codes.NotFound:
+		return raw, sc, nil
+	default:
+		return "", sc, fmt.Errorf("look up this job's image %s: %w", reference.FamiliarString(named), err)
+	}
+}
+
+// createImage is the image a create of ref for platform runs: the one the
+// request's own name of ref means (resolveImageRef).
+func (s *dockerEngine) createImage(ctx context.Context, ref string, platform *ocispec.Platform) (*cri.ImageStatusResponse, error) {
+	resolved, _, err := s.resolveImageRef(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return s.node.dockerPlatformImageStatus(ctx, resolved, platform)
+}
+
+// imageWriteName is the record name a write by sc of the tag raw goes to:
+// its own when the family's names are its own, else raw normalized. A family
+// never writes a name of the engine's.
+func (sc imageScope) imageWriteName(named reference.Named) (string, error) {
+	if sc.family() && reference.Domain(named) == privateImageDomain {
+		return "", fail(http.StatusBadRequest, "names under "+privateImageDomain+" are the engine's own: give the image a name of yours")
+	}
+	if !sc.own {
+		return named.String(), nil
+	}
+	return sc.privateImageName(named)
+}
+
+// familiarImageName is name as a Docker client of sc writes it.
+func (sc imageScope) familiarImageName(record string) string {
+	name, kind := sc.publicImageName(record)
+	if kind == hiddenImageName {
+		name = record
+	}
+	if named, err := reference.ParseNormalizedNamed(name); err == nil {
+		return reference.FamiliarString(named)
+	}
+	return name
+}
+
+// ownImageTags is every tag record sc owns, by the original name it stands
+// for; nil for the machine's names.
+func (n node) ownImageTags(ctx context.Context, sc imageScope) (map[string]string, error) {
+	if !sc.family() || n.imageStore == nil {
+		return nil, nil
+	}
+	records, err := n.scopeImageRecords(ctx, sc.key)
+	if err != nil {
+		return nil, err
+	}
+	own := map[string]string{}
+	for _, record := range records {
+		name, kind := sc.publicImageName(record.GetName())
+		if kind != ownImageName {
+			continue
+		}
+		if named, err := reference.ParseNormalizedNamed(name); err == nil {
+			if _, digested := named.(reference.Digested); !digested {
+				own[name] = record.GetName()
+			}
+		}
+	}
+	return own, nil
+}
+
+// scopeImageRecords are the records of the family with key.
+func (n node) scopeImageRecords(ctx context.Context, key string) ([]*images.Image, error) {
+	listed, err := n.imageStore.List(imageMetadataContext(ctx), &images.ListImagesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("list image records: %w", err)
+	}
+	var out []*images.Image
+	for _, record := range listed.GetImages() {
+		if imageRecordKey(record.GetName()) == key {
+			out = append(out, record)
+		}
+	}
+	return out, nil
+}
+
+// imageRecordKey is the family key of a record of the engine's names ("" for
+// a name of the machine's).
+func imageRecordKey(name string) string {
+	rest, private := strings.CutPrefix(name, privateImageDomain+"/")
+	if !private {
+		return ""
+	}
+	end := strings.IndexAny(rest, "/:@")
+	if end < 0 {
+		end = len(rest)
+	}
+	return rest[:end]
+}
+
+// viewImageNames is names as sc sees them: its own under their original
+// names, the machine's unless the family has a name of its own for one
+// (own, by original name), and nothing of another family's. foreign reports
+// that there were names and every one was another family's: an image the
+// family has no name for, which a listing leaves out.
+func (sc imageScope) viewImageNames(names []string, own map[string]string) (view []string, foreign bool) {
+	if !sc.family() || len(names) == 0 {
+		return names, false
+	}
+	view = make([]string, 0, len(names))
+	foreign = true
+	for _, raw := range names {
+		name, kind := sc.publicImageName(raw)
+		switch kind {
+		case hiddenImageName:
+			continue
+		case machineImageName:
+			foreign = false
+			if _, shadowed := own[name]; shadowed {
+				continue // the family's own name of this tag is its own image
+			}
+		default:
+			foreign = false
+		}
+		if !slices.Contains(view, name) {
+			view = append(view, name)
+		}
+	}
+	return view, foreign
+}
+
+// viewImage is img as sc sees it (viewImageNames on its tags and digests).
+func (sc imageScope) viewImage(img *cri.Image, own map[string]string) *cri.Image {
+	if !sc.family() || img == nil {
+		return img
+	}
+	view := proto.Clone(img).(*cri.Image)
+	view.RepoTags, _ = sc.viewImageNames(img.GetRepoTags(), own)
+	view.RepoDigests, _ = sc.viewImageNames(img.GetRepoDigests(), nil)
+	return view
+}
+
+// viewOneImage is img as the request's family sees it.
+func (s *dockerEngine) viewOneImage(ctx context.Context, sc imageScope, img *cri.Image) (*cri.Image, error) {
+	if !sc.family() {
+		return img, nil
+	}
+	own, err := s.node.ownImageTags(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	return sc.viewImage(img, own), nil
+}
+
+// viewImageRows is a listing as sc sees it: each image under the names the
+// family has for it, and without the images only other families name.
+// pulled (by image ID, pulledAs) is translated the same way.
+func (s *dockerEngine) viewImageRows(ctx context.Context, sc imageScope, rows []*cri.Image, pulled map[string][]string) ([]*cri.Image, map[string][]string, error) {
+	if !sc.family() {
+		return rows, pulled, nil
+	}
+	own, err := s.node.ownImageTags(ctx, sc)
+	if err != nil {
+		return nil, nil, err
+	}
+	// none: a kind of name the image has none of, or only other families'.
+	none := func(names []string, foreign bool) bool { return len(names) == 0 || foreign }
+	out := make([]*cri.Image, 0, len(rows))
+	views := make(map[string][]string, len(pulled))
+	for _, row := range rows {
+		tags, foreignTags := sc.viewImageNames(row.GetRepoTags(), own)
+		digests, foreignDigests := sc.viewImageNames(row.GetRepoDigests(), nil)
+		as, foreignPulls := sc.viewImageNames(pulled[row.GetId()], nil)
+		named := len(row.GetRepoTags())+len(row.GetRepoDigests())+len(pulled[row.GetId()]) > 0
+		if named && none(row.GetRepoTags(), foreignTags) && none(row.GetRepoDigests(), foreignDigests) && none(pulled[row.GetId()], foreignPulls) {
+			continue // only other families name it
+		}
+		view := proto.Clone(row).(*cri.Image)
+		view.RepoTags, view.RepoDigests = tags, digests
+		out = append(out, view)
+		if len(as) > 0 {
+			views[row.GetId()] = as
+		}
+	}
+	return out, views, nil
+}
+
+// pullFamilyImage serves a job family's `docker pull` of a tag when its
+// names are its own. The tag is resolved at its registry, and what it names
+// (an index, or one manifest) is pulled by that digest straight into the
+// family's own record of the tag, unpacked for this engine: containerd's
+// transfer service, as for a linux/amd64 pull. Nothing of the machine's is
+// written, so no registry a family reaches (one it runs itself, on
+// localhost:5000) names anything for another job, and an image a family
+// pulled with its own credentials gets no name another family sees.
+func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, sc imageScope, tag reference.NamedTagged, auth *cri.AuthConfig) error {
+	if s.node.registry == nil || s.node.platformPull == nil {
+		return fail(http.StatusServiceUnavailable, "the engine cannot pull an image under this job's own name: containerd's transfer service is unavailable")
+	}
+	name, err := sc.imageWriteName(tag)
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	familiar := reference.FamiliarString(tag)
+	root, fetch, err := s.node.registry.resolve(ctx, tag.String(), auth)
+	if err != nil {
+		return registryPullError(familiar, err)
+	}
+	// Docker's answer for an image without this engine's platform, before
+	// anything is stored. What the tag names is read from the store when
+	// the store has it, and from the registry only when not: a registry
+	// counts each manifest it serves (Docker Hub's pull limit), and a rig's
+	// jobs each pull their service images. The transfer pull below fetches
+	// nothing the store has either, so a pull of an image the machine has
+	// costs the registry the two lookups (HEAD) of the tag and the digest.
+	native := platforms.Normalize(platforms.MustParse(enginePlatform))
+	if _, err := selectPlatformManifest(ctx, familiar, root, native, s.node.storedFirst(fetch)); err != nil {
+		return err
+	}
+	source := tag.Name() + "@" + root.Digest.String()
+	s.imageMu.RLock()
+	defer s.imageMu.RUnlock()
+	if err := s.node.platformPull.pullPlatform(ctx, source, name, native, auth, map[string]string{criManagedImage: "managed"}); err != nil {
+		return registryPullError(familiar, err)
+	}
+	if err := s.node.awaitEmulatedImage(ctx, name); err != nil {
+		return err
+	}
+	// The unpacked files are on the disk before the pull answers
+	// (image_durability_linux.go).
+	if err := imageSync.Sync(); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "Downloaded " + familiar})
+	return nil
+}
+
+// storedFirst is fetch that reads a blob from the content store when it is
+// there (verified against its digest), and from the registry when not.
+func (n node) storedFirst(fetch registryFetch) registryFetch {
+	if n.content == nil {
+		return fetch
+	}
+	return func(ctx context.Context, desc ocispec.Descriptor) ([]byte, error) {
+		stored := &types.Descriptor{MediaType: desc.MediaType, Digest: desc.Digest.String(), Size: desc.Size}
+		if data, err := n.readVerifiedImageBlob(imageMetadataContext(ctx), stored, "image blob"); err == nil {
+			return data, nil
+		}
+		return fetch(ctx, desc)
+	}
+}
+
+// removeScopeImages removes every record of the family with key: its names
+// go with it. The images stay while another name or a container holds them.
+func (s *dockerEngine) removeScopeImages(ctx context.Context, key string, dryRun bool) ([]string, error) {
+	if key == "" || s.node.imageStore == nil {
+		return nil, nil
+	}
+	s.imageMu.Lock()
+	defer s.imageMu.Unlock()
+	records, err := s.node.scopeImageRecords(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	var errs []error
+	for _, record := range records {
+		if !dryRun {
+			_, err := s.node.imageStore.Delete(imageMetadataContext(ctx), &images.DeleteImageRequest{Name: record.GetName()})
+			if err != nil && status.Code(err) != codes.NotFound {
+				errs = append(errs, fmt.Errorf("image %s: %w", record.GetName(), err))
+				continue
+			}
+		}
+		removed = append(removed, record.GetName())
+	}
+	slices.Sort(removed)
+	return removed, errors.Join(errs...)
+}
+
+// removeHeaderScopeImages is removeScopeImages for the header family name.
+func (s *dockerEngine) removeHeaderScopeImages(ctx context.Context, name string, dryRun bool) ([]string, error) {
+	if s.node.imageStore == nil {
+		return []string{}, nil
+	}
+	removed, err := s.removeScopeImages(ctx, headerImageKey(name), dryRun)
+	if removed == nil {
+		removed = []string{}
+	}
+	return removed, err
+}
+
+// reapOrphanScopeImages removes the records of every delegated socket
+// family whose owner the engine does not have (one removed by an engine
+// that stopped before it reaped). A header family's records go with the
+// host's prune of it.
+func (s *dockerEngine) reapOrphanScopeImages(ctx context.Context) {
+	if s.node.imageStore == nil {
+		return
+	}
+	listed, err := s.node.imageStore.List(imageMetadataContext(ctx), &images.ListImagesRequest{})
+	if err != nil {
+		log.Printf("image names of removed Docker sockets: %v", err)
+		return
+	}
+	s.mu.Lock()
+	live := map[string]bool{}
+	for id, c := range s.containers {
+		if c.ownsFamily() {
+			live[socketImageKey(id)] = true
+		}
+	}
+	s.mu.Unlock()
+	orphans := map[string]bool{}
+	for _, record := range listed.GetImages() {
+		if key := imageRecordKey(record.GetName()); strings.HasPrefix(key, "s") && !live[key] {
+			orphans[key] = true
+		}
+	}
+	for key := range orphans {
+		if removed, err := s.removeScopeImages(ctx, key, false); err != nil {
+			log.Printf("image names of a removed Docker socket (%s): %v", key, err)
+		} else if len(removed) > 0 {
+			log.Printf("removed %d image names of a removed Docker socket (%s)", len(removed), key)
+		}
+	}
+}

@@ -5,12 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
 	"net/http"
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 
+	images "github.com/containerd/containerd/api/services/images/v1"
+	"github.com/containerd/containerd/api/types"
 	"github.com/distribution/reference"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // ctrPath is the bundle's ctr (a variable only so tests can stand one in).
@@ -56,33 +63,196 @@ func imageName(s string) (string, error) {
 	return s, nil
 }
 
-func importImages(w http.ResponseWriter, r *http.Request) error {
-	cmd := imageCommand(r.Context(), "import", "--local", "--digests", "--skip-digest-for-named", "--platform", "linux/arm64", "-")
+// runImageImport runs ctr's import with args of the archive on stdin, its
+// output to out (a variable for tests).
+var runImageImport = func(ctx context.Context, args []string, stdin io.Reader, out io.Writer) error {
+	cmd := imageCommand(ctx, append(args, "-")...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, out, out
+	return cmd.Run()
+}
+
+// importImages serves docker load. A job family whose names are its own
+// (docker_image_scope_linux.go) loads under its own names: every name the
+// archive gives is renamed on the way in (renameImageArchive), and the
+// importer keeps only names under the family's prefix, so an image the
+// archive leaves unnamed, or names by a bare tag, is the family's too.
+//
+// Behind the rename, the load checks what the importer wrote: a name of the
+// machine's that the load gave an image of the archive is put back as it was
+// (undoMachineNamesOfLoad), and the load fails. A name the rename did not see
+// (a new place an importer reads names from) cannot then become the
+// machine's beyond the moment the load runs.
+func (s *dockerEngine) importImages(w http.ResponseWriter, r *http.Request, sc imageScope) error {
+	ctx := r.Context()
+	args := []string{"import", "--local", "--digests", "--skip-digest-for-named", "--platform", "linux/arm64"}
+	var body io.Reader = r.Body
+	var renamed chan error
+	var archive *io.PipeReader
+	var machine map[string]*images.Image
+	loaded := map[string]bool{}
+	if sc.own {
+		var err error
+		if machine, err = s.node.machineImageNames(ctx); err != nil {
+			return err
+		}
+		args = append(args, "--base-name", sc.prefix())
+		reader, writer := io.Pipe()
+		archive, body, renamed = reader, reader, make(chan error, 1)
+		go func() {
+			err := renameImageArchiveDigests(writer, r.Body, sc.loadName, loaded)
+			writer.CloseWithError(err)
+			renamed <- err
+		}()
+	}
 	var out toolTail
-	cmd.Stdin = r.Body
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		return fail(400, fmt.Sprintf("image import: %s: %v", out, err))
+	err := runImageImport(ctx, args, body, &out)
+	if archive != nil {
+		// ctr may stop reading early: let the rename finish either way.
+		archive.CloseWithError(io.ErrClosedPipe)
+		renameErr := <-renamed // loaded is complete
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		undone, undoErr := s.undoMachineNamesOfLoad(check, machine, loaded)
+		cancel()
+		if undoErr != nil {
+			return fmt.Errorf("check the names this job's load wrote: %w", undoErr)
+		}
+		if len(undone) > 0 {
+			return fail(http.StatusBadRequest, "image archive: the importer wrote names of the machine's ("+strings.Join(undone, ", ")+
+				"), which a job's load never writes; they are as they were, and the load failed")
+		}
+		if renameErr != nil && !errors.Is(renameErr, io.ErrClosedPipe) {
+			return renameErr
+		}
+	}
+	if err != nil {
+		return fail(400, fmt.Sprintf("image import: %s: %v", sc.publicText(string(out)), err))
 	}
 	// ctr unpacked what it imported: on the disk before the load answers
 	// (image_durability_linux.go).
 	if err := imageSync.Sync(); err != nil {
 		return err
 	}
-	writeJSON(w, 200, map[string]string{"stream": string(out)})
+	writeJSON(w, 200, map[string]string{"stream": sc.publicText(string(out))})
 	return nil
 }
+
+// machineImageNames are the records under the machine's names, by name: every
+// record but a family's (micropod.invalid) and CRI's config-ID records, which
+// CRI writes for every image it indexes, a family's own included.
+func (n node) machineImageNames(ctx context.Context) (map[string]*images.Image, error) {
+	listed, err := n.imageStore.List(imageMetadataContext(ctx), &images.ListImagesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("list image records: %w", err)
+	}
+	out := make(map[string]*images.Image, len(listed.GetImages()))
+	for _, record := range listed.GetImages() {
+		if name := record.GetName(); imageRecordKey(name) == "" && !fullDockerImageID(name) {
+			out[name] = record
+		}
+	}
+	return out, nil
+}
+
+// undoMachineNamesOfLoad puts back each name of the machine's that a family's
+// load wrote: one that is new or names another image than before (before)
+// and now names an image of the archive (loadedImage). A new name is removed,
+// a changed one names its image again. Each removal names the image the load
+// gave it, so a write by the machine's own socket meanwhile stays; one that
+// stored the same image as the archive at the same moment is put back too.
+func (s *dockerEngine) undoMachineNamesOfLoad(ctx context.Context, before map[string]*images.Image, loaded map[string]bool) ([]string, error) {
+	after, err := s.node.machineImageNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	storeCtx := imageMetadataContext(ctx)
+	var undone []string
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(after)) {
+		target := after[name].GetTarget()
+		prev := before[name]
+		if prev != nil && prev.GetTarget().GetDigest() == target.GetDigest() || !s.node.loadedImage(ctx, target, loaded) {
+			continue
+		}
+		log.Printf("image names: a job family's load wrote the machine's %s (%s); putting it back", name, target.GetDigest())
+		if _, err := s.node.imageStore.Delete(storeCtx, &images.DeleteImageRequest{Name: name, Target: target}); err != nil && status.Code(err) != codes.NotFound {
+			errs = append(errs, fmt.Errorf("remove %s: %w", name, err))
+			continue
+		}
+		if prev != nil {
+			restored := &images.Image{Name: name, Target: prev.GetTarget(), Labels: prev.GetLabels()}
+			if _, err := s.node.imageStore.Create(storeCtx, &images.CreateImageRequest{Image: restored}); err != nil && status.Code(err) != codes.AlreadyExists {
+				errs = append(errs, fmt.Errorf("put back %s: %w", name, err))
+				continue
+			}
+		}
+		familiar := name
+		if named, err := reference.ParseNormalizedNamed(name); err == nil {
+			familiar = reference.FamiliarString(named)
+		}
+		undone = append(undone, familiar)
+	}
+	return undone, errors.Join(errs...)
+}
+
+// loadedImage reports whether target is an image of the archive a load read
+// (renameImageArchiveDigests): a manifest or index of it, or a manifest the
+// importer made (Docker's format) whose config is the archive's.
+func (n node) loadedImage(ctx context.Context, target *types.Descriptor, loaded map[string]bool) bool {
+	if loaded[target.GetDigest()] {
+		return true
+	}
+	if n.content == nil || !isManifestDescriptor(target.GetMediaType()) {
+		return false
+	}
+	config, err := n.manifestConfigID(imageMetadataContext(ctx), target)
+	return err == nil && loaded[config]
+}
+
+// renamedArchive is a writer whose bytes, an image archive, reach dst with
+// their names renamed (renameImageArchive); wait closes it and returns the
+// rename's error once every byte is out.
+func renamedArchive(dst io.Writer, rename func(string) (string, error)) (io.Writer, func(error) error) {
+	reader, writer := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := renameImageArchive(dst, reader, rename)
+		reader.CloseWithError(err)
+		done <- err
+	}()
+	return writer, func(cause error) error {
+		writer.CloseWithError(cause)
+		err := <-done
+		if cause != nil {
+			return cause
+		}
+		return err
+	}
+}
+
 func (s *dockerEngine) exportImages(w http.ResponseWriter, r *http.Request, refs []string) error {
 	if len(refs) == 0 {
 		return fail(400, "an image name is required")
+	}
+	// A family saves its own image of a tag it has one of, under the name
+	// it knows (renamedArchive with saveName).
+	sc := s.imageScopeOf(r.Context())
+	if sc.family() {
+		resolved := make([]string, len(refs))
+		for i, ref := range refs {
+			name, _, err := s.resolveImageRef(r.Context(), ref)
+			if err != nil {
+				return err
+			}
+			resolved[i] = name
+		}
+		refs = resolved
 	}
 	if slices.ContainsFunc(refs, func(raw string) bool {
 		ref, err := reference.ParseNormalizedNamed(raw)
 		_, canonical := ref.(reference.Canonical)
 		return err == nil && canonical
 	}) {
-		return s.exportDigestImages(w, r, refs)
+		return s.exportDigestImages(w, r, refs, sc)
 	}
 	args := []string{"export", "--local", "--platform", "linux/arm64", "-"}
 	for _, ref := range refs {
@@ -107,14 +277,20 @@ func (s *dockerEngine) exportImages(w http.ResponseWriter, r *http.Request, refs
 	if err != nil {
 		p.Close()
 		_ = cmd.Wait()
-		return fail(404, "image export: "+string(diag))
+		return fail(404, "image export: "+sc.publicText(string(diag)))
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
-	_, err = w.Write(first[:n])
+	var out io.Writer = w
+	finish := func(cause error) error { return cause }
+	if sc.family() {
+		out, finish = renamedArchive(w, sc.saveName)
+	}
+	_, err = out.Write(first[:n])
 	if err == nil {
-		_, err = io.Copy(w, p)
+		_, err = io.Copy(out, p)
 	}
 	p.Close()
+	err = finish(err)
 	if wait := cmd.Wait(); wait != nil || err != nil {
 		panic(http.ErrAbortHandler)
 	}

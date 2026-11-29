@@ -4,7 +4,7 @@ One hvf machine can run every job of a CI rig: Cuttlefish attempts, the containe
 
 ## What the opt-in is
 
-Two settings in the machine's policy (`machine.json` `cache`, where `defaultTrust` lives). Only the machine's owner changes them: the `micropod` CLI, or `SetCachePolicy` / `PUT /v1/caches/policy` on the owner's private API socket (`~/.micropod/api.sock`). The same call over loopback TCP is refused with `permission_denied`, and nothing is written.
+Settings in the machine's policy (`machine.json` `cache`, where `defaultTrust` lives). Only the machine's owner changes them: the `micropod` CLI, or `SetCachePolicy` / `PUT /v1/caches/policy` on the owner's private API socket (`~/.micropod/api.sock`). The same call over loopback TCP is refused with `permission_denied`, and nothing is written. The third, `imageNames`, has no CLI flag yet and is set in machine.json ([below](#imagenames-family-default-shared)).
 
 ```
 micropod machine cache policy --docker-socket any --default-limits none
@@ -19,7 +19,7 @@ The supervisor logs the same line at every start (`logs/supervisor.log`), and a 
 As shipped, only a trusted container may bind `/var/run/docker.sock`. With `any`, a container of any tier that binds it gets the same socket a trusted one gets: a socket of its own, on which it sees and acts on only itself and what it created there (its family: containers, networks, volumes), binds only paths inside its own binds, and reaches none of the engine's own routes (`/micropod/*` is refused). What this relaxes, plainly:
 
 - Jobs share one kernel. There is no VM between two jobs, only namespaces and cgroups.
-- Jobs share one image store. A job can pull, build, tag and remove images, and another job that runs an image by tag gets whatever the tag points at then. Refer to images by digest where that matters.
+- Jobs share one image store. As shipped, a job can pull, build, tag and remove images, and another job that runs an image by tag gets whatever the tag points at then. [`imageNames: family`](#imagenames-family-default-shared) gives each job family names of its own, so a tag one job writes is never what another job runs.
 - Jobs share one BuildKit and its layer cache. A build step whose inputs are identical to another job's reuses that job's layer.
 
 What it does not relax:
@@ -35,6 +35,53 @@ A container made on such a socket that binds `docker.sock` in turn (a GitHub Act
 As shipped, a container that names no limit gets one CPU, 1 GiB and 512 processes. With `none` it gets no CPU quota, the machine's memory and 65536 processes, which is what a Docker daemon gives and what a GitHub Actions runner, a compose file or Testcontainers assume (none of them names a limit). A limit a create names is always kept, and a container made on a delegated socket still gets at most its family owner's limits. The values are written into the container at create, so `docker inspect` shows them and a later policy change leaves running containers alone.
 
 With no per-container ceiling, what protects the machine is admission: send it work by its capacity report, below.
+
+### `imageNames: family` (default `shared`)
+
+The image store has one set of names. As shipped, a `docker tag`, `docker build -t`, `docker load` or `docker pull` on any socket changes what that name means for every job. On a rig that gives untrusted jobs a socket, an untrusted job can put its own image under `golang:1` or under a pipeline image (`cuttlefish-registry.benebsworth.com/pipeline/checkout:0.6.1`), and the next trusted job that runs that tag runs it, with its secrets and a writable cache. The Cuttlefish agent creates by tag and pulls only a tag the machine does not have (`RUNNER_DOCKER_PULL` unset, as on the rig), so it would not replace such a tag either: on the rig, 45 pulls of a missing image in 2689 attempts from 18 to 29 Nov, and no refresh pull.
+
+With `imageNames: family`, a job family's names are its own:
+
+- A request's family is its delegated socket's (a Cuttlefish attempt, a GitHub Actions runner container and its `container:` jobs), or on the machine's socket its `X-Micropod-Family` header's (a macOS runner's job, through `cuttle rig gha-docker`). A request on the machine's socket with no header (the agent, Micropod's API, an operator) has the machine's names.
+- What a family writes under a tag is a record of its own: the same name under `micropod.invalid/<family key>/`, a registry name nothing serves. That holds for `docker tag`, a build's names (the default builder's `moby` exporter and a raw `image` exporter), `docker load` (every name the archive gives, read from `index.json` and `manifest.json` into the same types and with the same JSON decoding as containerd's importer, so a name under `repotags`, `Manifests` or `Annotations` is renamed like any other; what the archive leaves unnamed is under the family's prefix too; and should the importer still write a name of the machine's, the load puts that name back as it was and fails with 400) and `docker pull` (the tag is resolved at its registry and what it names is pulled by that digest straight into the family's record, by containerd's transfer service as a linux/amd64 pull already was; a linux/amd64 pull by tag stores its image under the family's names too). A family never writes a tag of the machine's, so those are only what the machine's own socket pulled, loaded, built or tagged.
+- A family's tag resolves to its own record when it has one, else to the machine's: for `create` and `run`, `inspect`, `history`, `tag`, `push`, `save`, `rmi` and `ps --filter ancestor`. Another family's records are not there: not listed, not resolved by any name, not removed. A family that names one by its `micropod.invalid` name is answered as for a missing image (404), and such a name is refused as a destination (400).
+- A digest or an image ID names its own content, so it resolves as before for every family, and a pull by digest stores the machine's `repo@digest` record, as before.
+- `docker images` in a family lists its own records under the names it gave, the machine's names it has not shadowed with its own, and no image only other families name. The machine's socket lists every record under its real name.
+- A family cannot remove the machine's images: `docker rmi` of a tag of the machine's, of the machine's image by digest, or by ID while the machine names it answers 409 and removes nothing. (A removal would have the agent's next create miss the name and pull it from its registry, whoever owns that repository; for an image only an operator loaded, that is a registry the rig never chose.) It removes the names it gave, after which its tag resolves to the machine's again.
+- A family's build that pushes (`--push` with the default builder, or `docker buildx build --push` as `docker/build-push-action` runs it, which sends its exporter both in the list and in the deprecated field) runs two exporters: one pushes under the names the build gave and stores nothing, one stores the family's copy. The request's own exporters are all a family's build runs: BuildKit's session exporter (`EnableSessionExporter`, which has buildkitd ask the client's session for exporters the engine never sees; only Docker Build Cloud's driver sets it) is refused, and of the request fields the engine's BuildKit API does not know, only the two buildkitd v0.34 reads that name no image (`CompatibilityVersion`, `ProxyNetwork`) reach buildkitd. A native build of the family gets each tag the family has as a named context (`context:<name>=docker-image://<own record>`, unless the build names that context), so `FROM app:ci` after the family built `app:ci` is its own. BuildKit looks any other FROM up at the registry and, only when that fails, by name in the store, where the family's records have other names. A build for another platform gets no such contexts.
+- A family's names go with it: when a delegated socket's owner is removed (and at an engine start that finds the owner gone), and with `POST /micropod/families/prune?family=<name>` for a header family, whose report lists them under `images`. A header family's key is derived with a secret the engine keeps in `/var/lib/micropod/engine/image-scope.key`, so no other family can name its records.
+
+So the image a job runs for a tag is the one its registry publishes, as the machine's socket pulled it, or one its own family put there, never one another job, family or tier put in the store. Workflows refer to images by tag as before, and images still reach other jobs through a registry.
+
+What a workflow sees change: a job no longer runs an image another job built, loaded, tagged or pulled on the machine (two jobs at once that each build `app:ci` now each run their own; before, one could run the other's). A job's own `docker pull` of a tag still asks the registry what the tag names (a HEAD, which Docker Hub does not count as a pull); the index, manifest, config and layers the store already has are read from the store, so a pull of an image the machine has fetches nothing from the registry. A tag the store does not have costs what any first pull costs: on Docker Hub without credentials, 100 manifest fetches per 6 hours for the machine's address; a create of a tag the job never pulled runs the machine's, as before. A build's progress says `naming to micropod.invalid/<key>/…`; its result (`image.name`, the Buildx metadata file) carries the names the job gave.
+
+What it does not cover:
+
+- BuildKit's layer cache is still the machine's. A step's cache key covers its inputs, not what a `RUN` reads from a secret mount, an SSH agent or the network, so an untrusted job can store a layer that a trusted build with the same inputs reuses. That is another mechanism than names, and it is open. The `RUN --mount=type=cache` directories are already apart by tier.
+- A process that reaches the machine's socket directly without the header has the machine's names: anything that runs as the rig's macOS user can, a macOS runner's job included. The header attributes; it is no boundary.
+- A tag of the machine's is as fresh as the machine's last pull of it: a tag the registry moved is picked up when the agent pulls it again (after its image prune).
+
+The key lives in machine.json `cache` and the host passes it to the guest as a key it does not know (no CLI flag yet). Any `machine cache policy` edit renders the guest's copy again, which the guest reads within 2 s:
+
+```
+f=~/.micropod/hvf/machine.json
+jq '.cache.imageNames = "family"' "$f" > "$f.new" && mv "$f.new" "$f"
+micropod machine cache policy --docker-socket any                    # re-renders run/guest-config/cache-policy.json
+jq .imageNames ~/.micropod/hvf/run/guest-config/cache-policy.json    # "family"
+```
+
+`jq 'del(.cache.imageNames)'` and the same re-render turn it off. Records a family wrote while it was on stay until the family goes, and nothing resolves them meanwhile. An engine without this change ignores the key. A policy file the guest cannot parse fails closed, which includes `imageNames: family`; an unknown value of the key reads as `family`.
+
+Turning the key on leaves the machine's tags as they are, and until then any job could write them: the store keeps no record of who did. Once it is on, pull every tag the machine has again from the machine's own socket, so that each names what its registry publishes now. The docker CLI sends the operator's registry credentials:
+
+```
+sock=unix://$HOME/.micropod/hvf/run/docker.sock
+DOCKER_HOST=$sock docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | grep -v '<none>' | sort > /tmp/machine-tags.before
+for t in $(cut -d' ' -f1 /tmp/machine-tags.before); do DOCKER_HOST=$sock docker pull -q "$t" || echo "NOT PULLED: $t"; done
+DOCKER_HOST=$sock docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | grep -v '<none>' | sort | diff /tmp/machine-tags.before - && echo "every tag already named its registry's image"
+```
+
+A line `diff` prints is a tag that named another image than its registry's: look at what ran it. A tag that prints `NOT PULLED` is in no registry the machine reaches: load it again from its source, or remove it (`docker rmi`). Nothing needs undoing: a pull only makes a tag name its registry's image.
 
 ## Admission: the capacity report
 
@@ -112,11 +159,11 @@ A family is the unit the report counts by and cleanup works on.
   curl --unix-socket ~/.micropod/hvf/run/docker.sock -X POST 'http://d/micropod/families/prune?family=<name>'
   ```
 
-  It stops and removes the host-made containers carrying exactly that label (32 at a time), then the label's networks and volumes that nothing uses, and answers with what it removed, any errors, and whether anything remains. `&dry-run=1` only lists. It never takes an unlabelled object, another family's, or a container made on a delegated socket.
+  It stops and removes the host-made containers carrying exactly that label (32 at a time), then the label's networks and volumes that nothing uses, then the image names the family wrote as its own (`imageNames: family`), and answers with what it removed (`containers`, `networks`, `volumes`, `images`), any errors, and whether anything remains. `&dry-run=1` only lists. It never takes an unlabelled object, another family's, or a container made on a delegated socket.
 
 The label attributes and cleans up; it grants nothing. The header is read only on the machine's own socket.
 
-Docker's own prunes (`docker system prune`, `docker container|image|volume|builder prune`) are scoped the same way. On a delegated socket they take only what that family created; on the machine's socket with `X-Micropod-Family`, only that family's host-made containers, networks and volumes. Images and the build cache belong to no family, so those two requests remove nothing from them and report 0. A plain request on the machine's socket, with no header, prunes only host-made objects, never a delegated socket's, but its image and build-cache prunes are machine-wide, as on any Docker daemon: `docker system prune -af` from a host job that sends no header removes every image no container uses, and every job then pulls again. A host-side Docker proxy for CI jobs should send the header on every request.
+Docker's own prunes (`docker system prune`, `docker container|image|volume|builder prune`) are scoped the same way. On a delegated socket they take only what that family created; on the machine's socket with `X-Micropod-Family`, only that family's host-made containers, networks and volumes. Images and the build cache belong to no family, so those two requests remove nothing from them and report 0; under `imageNames: family` a family's own image names go with the family instead. A plain request on the machine's socket, with no header, prunes only host-made objects, never a delegated socket's, but its image and build-cache prunes are machine-wide, as on any Docker daemon: `docker system prune -af` from a host job that sends no header removes every image no container uses, and every job then pulls again. A host-side Docker proxy for CI jobs should send the header on every request.
 
 ## A GitHub Actions runner on the machine
 

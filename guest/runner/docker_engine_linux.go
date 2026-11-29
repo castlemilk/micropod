@@ -762,7 +762,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	spec.HostConfig.applyDefaultLimits(s.cachePolicy.get())
 	s.imageMu.RLock()
 	defer s.imageMu.RUnlock()
-	img, err := s.node.dockerPlatformImageStatus(ctx, spec.Image, platform)
+	img, err := s.createImage(ctx, spec.Image, platform)
 	if err != nil {
 		return nil, err
 	}

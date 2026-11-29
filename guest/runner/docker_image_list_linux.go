@@ -366,6 +366,11 @@ func (s *dockerEngine) listDockerImages(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return err
 	}
+	// A job family sees its own names under the names it gave, and none of
+	// another family's (docker_image_scope_linux.go).
+	if all, pulled, err = s.viewImageRows(ctx, s.imageScopeOf(ctx), all, pulled); err != nil {
+		return err
+	}
 	// MicropodPulledAs (not Docker's) names the repo:tag@digest references
 	// the image was pulled as (pulledTagLabel); Docker clients ignore it.
 	withPulled := func(image *cri.Image, row map[string]any) map[string]any {

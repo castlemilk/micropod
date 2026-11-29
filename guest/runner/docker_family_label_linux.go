@@ -74,7 +74,10 @@ type familyPruneReport struct {
 	Containers []string `json:"containers"`
 	Networks   []string `json:"networks"`
 	Volumes    []string `json:"volumes"`
-	Errors     []string `json:"errors"`
+	// Images are the image names the family's requests gave as its own
+	// (imageNames family; docker_image_scope_linux.go).
+	Images []string `json:"images"`
+	Errors []string `json:"errors"`
 	// Remaining is true when something carrying the label is still there:
 	// an error above, or more than one call takes on.
 	Remaining bool `json:"remaining"`
@@ -100,7 +103,7 @@ func (s *dockerEngine) pruneFamilyRoute(w http.ResponseWriter, r *http.Request) 
 // through a delegated socket (its owner's removal takes it) and never
 // anything unlabelled.
 func (s *dockerEngine) pruneFamily(ctx context.Context, name string, dryRun bool) familyPruneReport {
-	report := familyPruneReport{Family: name, DryRun: dryRun, Containers: []string{}, Networks: []string{}, Volumes: []string{}, Errors: []string{}}
+	report := familyPruneReport{Family: name, DryRun: dryRun, Containers: []string{}, Networks: []string{}, Volumes: []string{}, Images: []string{}, Errors: []string{}}
 	s.mu.Lock()
 	var containers []*dockerContainer
 	for _, c := range s.containers {
@@ -128,6 +131,10 @@ func (s *dockerEngine) pruneFamily(ctx context.Context, name string, dryRun bool
 			report.Containers = append(report.Containers, c.ID)
 		}
 		report.Networks, report.Volumes = append(report.Networks, networks...), append(report.Volumes, volumes...)
+		report.Images, err = s.removeHeaderScopeImages(ctx, name, true)
+		if err != nil {
+			report.Errors = append(report.Errors, "images: "+err.Error())
+		}
 		return report
 	}
 	var mu sync.Mutex
@@ -180,6 +187,12 @@ func (s *dockerEngine) pruneFamily(ctx context.Context, name string, dryRun bool
 			continue
 		}
 		report.Volumes = append(report.Volumes, volume)
+	}
+	// The family's own image names go last: nothing of it runs them now.
+	images, err := s.removeHeaderScopeImages(ctx, name, false)
+	report.Images = append(report.Images, images...)
+	if err != nil {
+		report.Errors = append(report.Errors, "images: "+err.Error())
 	}
 	report.Remaining = report.Remaining || len(report.Errors) > 0
 	return report

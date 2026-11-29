@@ -203,12 +203,16 @@ type fakePuller struct {
 	err    error
 }
 
-func (p *fakePuller) pullPlatform(_ context.Context, name string, platform ocispec.Platform, _ *cri.AuthConfig, labels map[string]string) error {
-	p.pulls = append(p.pulls, name+" "+platform.OS+"/"+platform.Architecture)
+func (p *fakePuller) pullPlatform(_ context.Context, source, name string, platform ocispec.Platform, _ *cri.AuthConfig, labels map[string]string) error {
+	pull := name
+	if source != name {
+		pull = source + " as " + name
+	}
+	p.pulls = append(p.pulls, pull+" "+platform.OS+"/"+platform.Architecture)
 	if p.err != nil {
 		return p.err
 	}
-	d := p.target[name]
+	d := p.target[source]
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
 	stored := maps.Clone(labels)
