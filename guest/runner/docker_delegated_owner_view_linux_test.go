@@ -354,3 +354,83 @@ func TestDelegatedInfoSaysWhereBindsAndPortsAre(t *testing.T) {
 		t.Fatalf("the machine's socket says its binds are a container's: %s", rec.Body)
 	}
 }
+
+// The config probes a create runs (a project's .npmrc registry, a bound go
+// env GOPROXY) read a child's binds as its create holds them: a bind of a
+// path in the job's workspace volume is that volume's directory there, so a
+// checkout's own registry is the child's and the policy's npm proxy does not
+// override it, as it does not on the host's socket. Below the directory
+// only: a .npmrc at the volume's root, or one a symlink in the checkout
+// points at there, is no file the child sees, and the proxy stays.
+func TestOwnerViewConfigProbesReadTheJobsCheckout(t *testing.T) {
+	useVolumeStore(t)
+	oldVolumes, oldFacts, oldProxies := configVolumesDir, imageFactsDir, dependencyProxies
+	configVolumesDir, imageFactsDir = filepath.Join(volumeStore, "volumes"), t.TempDir()
+	dependencyProxies = &proxyHealth{probe: func(string) bool { return true }}
+	t.Cleanup(func() { configVolumesDir, imageFactsDir, dependencyProxies = oldVolumes, oldFacts, oldProxies })
+	ws := t.TempDir()
+	owner := ownerViewOwner(t, ws)
+	for name, body := range map[string]string{
+		"_work/repo/repo/.npmrc":   "registry=https://npm.project.example/\n",
+		"_work/repo/repo/ci/goenv": "GOPROXY=https://goproxy.project.example\n",
+		".npmrc":                   "registry=https://npm.volume-root.example/\n",
+	} {
+		p := volumeDir("cf-ws-run1", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(volumeDir("cf-ws-run1", "_work/other/other"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(volumeDir("cf-ws-run1", "_work/linked/linked"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../../.npmrc", volumeDir("cf-ws-run1", "_work/linked/linked/.npmrc")); err != nil {
+		t.Fatal(err)
+	}
+	policy := filepath.Join(t.TempDir(), "cache-policy.json")
+	if err := os.WriteFile(policy, []byte(`{"npmRegistry":"http://10.42.0.1:7677/npm","goProxy":"http://10.42.0.1:7677/go"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	facts := nodeGoFacts()
+	facts.Version, facts.ImageID = factsVersion, "sha256:"+strings.Repeat("ab", 32)
+	if err := writeCachedFacts(facts); err != nil {
+		t.Fatal(err)
+	}
+	s := &dockerEngine{workspace: ws, containers: map[string]*dockerContainer{owner.ID: owner}, cachePolicy: policyLoader{path: policy}}
+	ctx := withViewer(withCacheOrigin(context.Background(), cacheOrigin{creator: owner.ID}), owner.ID)
+	decide := func(binds ...string) cachePlan {
+		t.Helper()
+		spec := dockerConfig{Image: "node:20", WorkingDir: "/app", HostConfig: dockerHost{Binds: binds}}
+		plan, _, err := s.cacheDecisionFor(ctx, spec, facts.ImageID, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *plan
+	}
+	// docker run -v "$PWD:/app" -w /app node:20 npm ci, in the checkout.
+	p := decide("/workspace/_work/repo/repo:/app", "/workspace/_work/repo/repo/ci/goenv:/root/.config/go/env:ro")
+	if v, set := envOf(p, "npm_config_registry"); set || p.Proxy["npm"] != proxySkipNpmrc {
+		t.Errorf("the checkout's own .npmrc registry: npm %q (npm_config_registry %q), want %s", p.Proxy["npm"], v, proxySkipNpmrc)
+	}
+	if v, set := envOf(p, "GOPROXY"); set || p.Proxy["gomod"] != proxySkipGoEnv {
+		t.Errorf("the bound go env file's GOPROXY: gomod %q (GOPROXY %q), want %s", p.Proxy["gomod"], v, proxySkipGoEnv)
+	}
+	// A checkout with no .npmrc of its own: the volume's root is not in the
+	// child, nor is what a symlink in the checkout points at there.
+	for _, dir := range []string{"other/other", "linked/linked"} {
+		p := decide("/workspace/_work/" + dir + ":/app")
+		if v, _ := envOf(p, "npm_config_registry"); v != "http://10.42.0.1:7677/npm" || p.Proxy["npm"] != proxyInjected {
+			t.Errorf("%s: npm %q (npm_config_registry %q), want the policy's proxy: the probe read a file the child does not see", dir, p.Proxy["npm"], v)
+		}
+	}
+	// The probe made nothing: a missing -v source is the create's to make.
+	decide("/workspace/_work/repo/repo/not/yet:/app")
+	if _, err := os.Stat(volumeDir("cf-ws-run1", "_work/repo/repo/not")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a config probe made a missing bind source: %v", err)
+	}
+}

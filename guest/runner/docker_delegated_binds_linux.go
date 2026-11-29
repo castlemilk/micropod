@@ -122,6 +122,13 @@ func delegatedBinds(owner *dockerContainer, spec *dockerConfig) (map[string]stri
 // source in a volume the owner writes is created, as Docker creates one.
 // Call with s.mu held.
 func ownerViewBinds(owner *dockerContainer, spec *dockerConfig) error {
+	return ownerView(owner, spec, true)
+}
+
+// ownerView is ownerViewBinds; makeMissing false creates no missing -v
+// source, for the config probes a create runs on a copy of its request
+// before it holds the engine's lock (probeRoots).
+func ownerView(owner *dockerContainer, spec *dockerConfig, makeMissing bool) error {
 	ownMounts, err := owner.Config.mounts()
 	if err != nil {
 		return err
@@ -184,7 +191,7 @@ func ownerViewBinds(owner *dockerContainer, spec *dockerConfig) error {
 		out := m
 		out.ReadOnly = m.ReadOnly || own.ReadOnly
 		if own.Type == "volume" {
-			if fromBinds && rel != "" && !own.ReadOnly {
+			if makeMissing && fromBinds && rel != "" && !own.ReadOnly {
 				if err := makeVolumeSubdirs(volumes, own.Source, rel); err != nil {
 					return m, false, fail(400, err.Error())
 				}
