@@ -15,11 +15,13 @@ import (
 )
 
 // What a container created through a delegated Docker socket may bind: only
-// paths inside the binds of the container that socket belongs to, read-only
+// paths of the mounts of the container that socket belongs to, read-only
 // where the owner reaches them only read-only, resolved below them at every
-// open (create, start and a docker cp into it stopped). The workspace is the
-// Mac user's home directory, so without this a trusted job could hand a child
-// any of it.
+// open (create, start and a docker cp into it stopped). A path is named as
+// the owner sees it, in one of its binds or volumes (ownerViewBinds: the job's
+// workspace volume at /workspace), or by its spelling in the workspace inside
+// one of the owner's bind sources. The workspace is the Mac user's home
+// directory, so without this a trusted job could hand a child any of it.
 //
 // The create decides by spelling (delegatedBinds), so docker inspect shows
 // what the child gets; every open then decides again by identity, against
@@ -61,7 +63,7 @@ func delegatedBinds(owner *dockerContainer, spec *dockerConfig) (map[string]stri
 		}
 		root, writable := ownerReach(ownMounts, ownBinds, m.Source)
 		if root == "" {
-			return nil, fail(http.StatusForbidden, fmt.Sprintf("a container created through a container's Docker socket may bind only paths inside that container's own binds; %s is not inside any of them", m.Source))
+			return nil, fail(http.StatusForbidden, fmt.Sprintf("a container created through a container's Docker socket may bind only paths in that container's own binds and volumes (as it sees them, or inside its bind sources); %s is in none of them", m.Source))
 		}
 		roots[m.Target] = root
 		if !writable {
@@ -92,6 +94,181 @@ func delegatedBinds(owner *dockerContainer, spec *dockerConfig) (map[string]stri
 	}
 	spec.HostConfig.Mounts = append(spec.HostConfig.Mounts, nested...)
 	return roots, nil
+}
+
+// ownerViewBinds makes each of spec's binds that names a path in one of its
+// creator's (owner's) own mounts, as the owner sees it, bind what the owner
+// has there. A job's workspace is a volume (Cuttlefish mounts cf-ws-<run> at
+// /workspace), so `docker run -v "$PWD/sub:/data"`, a compose bind and a
+// container action's -v /workspace/_work:... name paths of the job, as they
+// did on the job's own engine. The owner's mount that shows the path decides
+// (the one with the longest target at or above it):
+//   - a bind: the child binds that bind's source below it, which the
+//     host-spelling rule (delegatedBinds) then holds as it holds any other;
+//   - a volume: the child mounts that volume at the path (a subpath mount),
+//     which resolves beneath the volume, at every open, through no link out
+//     of it (openVolumeSubpath);
+//   - a tmpfs or a cache volume, which has no storage of the job's to share:
+//     refused (403).
+//
+// It is read-only where that mount is. The owner's mounts below the path are
+// mounted at the same place below the child's target, as Docker's recursive
+// bind shows them there, unless the child mounts something of its own at or
+// above that place. A source is cleaned first, as Docker cleans it
+// ("/w/a/../b" is "/w/b"), so ".." never climbs out of a mount by spelling.
+// A path no mount of the owner shows is left for the host-spelling rule,
+// which refuses it unless it lies in one of the owner's bind sources: never
+// the owner's root filesystem, the machine's or another job's. A missing -v
+// source in a volume the owner writes is created, as Docker creates one.
+// Call with s.mu held.
+func ownerViewBinds(owner *dockerContainer, spec *dockerConfig) error {
+	ownMounts, err := owner.Config.mounts()
+	if err != nil {
+		return err
+	}
+	// The owner's mount that shows p: nil for none.
+	showing := func(p string) *dockerMount {
+		var best *dockerMount
+		for i, own := range ownMounts {
+			if own.Type == "bind" && (dockerSocketMount(own) || owner.Config.cleanupMount(own)) {
+				continue // a socket, not storage; docker.sock is engineSocketGrant's
+			}
+			if pathWithin(own.Target, p) && (best == nil || len(own.Target) > len(best.Target)) {
+				best = &ownMounts[i]
+			}
+		}
+		return best
+	}
+	// Every target the child mounts at itself: the owner's nested mounts do
+	// not land on or below one of them (taken: nor on one already placed).
+	targets, taken := map[string]bool{}, map[string]bool{}
+	for _, b := range spec.HostConfig.Binds {
+		if p := strings.Split(b, ":"); len(p) >= 2 {
+			targets[p[1]] = true
+		}
+	}
+	for _, m := range spec.HostConfig.Mounts {
+		targets[m.Target] = true
+	}
+	for t := range spec.HostConfig.Tmpfs {
+		targets[t] = true
+	}
+	childCovers := func(top, at string) bool {
+		for t := range targets {
+			if t != top && pathWithin(top, t) && pathWithin(t, at) {
+				return true
+			}
+		}
+		return taken[at]
+	}
+	volumes := filepath.Join(volumeStore, "volumes")
+	var nested []dockerMount
+	// view decides the child's bind m (from -v when fromBinds): ok false
+	// leaves it to the host-spelling rule.
+	view := func(m dockerMount, fromBinds bool) (dockerMount, bool, error) {
+		own := showing(m.Source)
+		if own == nil {
+			return m, false, nil
+		}
+		rel, _ := filepath.Rel(own.Target, m.Source)
+		if rel == "." {
+			rel = ""
+		}
+		_, _, alias := legacyCacheVolume(own.Source)
+		switch {
+		case own.Type == "tmpfs" || own.tmpfs != nil:
+			return m, false, fail(http.StatusForbidden, fmt.Sprintf("bind source %s is in the creating container's tmpfs at %s, which a container created through its Docker socket cannot share", m.Source, own.Target))
+		case own.Type == "volume" && alias:
+			return m, false, fail(http.StatusForbidden, fmt.Sprintf("bind source %s is in the cache volume the creating container mounts at %s; mount that volume instead", m.Source, own.Target))
+		}
+		out := m
+		out.ReadOnly = m.ReadOnly || own.ReadOnly
+		if own.Type == "volume" {
+			if fromBinds && rel != "" && !own.ReadOnly {
+				if err := makeVolumeSubdirs(volumes, own.Source, rel); err != nil {
+					return m, false, fail(400, err.Error())
+				}
+			}
+			out.Type, out.Source, out.VolumeOptions = "volume", own.Source, nil
+			if rel != "" {
+				out.VolumeOptions = &dockerVolumeOptions{Subpath: rel}
+			}
+		} else {
+			out.Source = path.Join(own.Source, rel)
+		}
+		// The owner's own mounts below the path, at the same place below
+		// the child's target.
+		for _, below := range ownMounts {
+			if below.Target == m.Source || !pathWithin(m.Source, below.Target) || below.tmpfs != nil || below.Type == "tmpfs" {
+				continue
+			}
+			if below.Type == "bind" && (dockerSocketMount(below) || owner.Config.cleanupMount(below)) {
+				continue
+			}
+			if _, _, alias := legacyCacheVolume(below.Source); below.Type == "volume" && alias {
+				continue
+			}
+			sub, _ := filepath.Rel(m.Source, below.Target)
+			at := path.Join(m.Target, sub)
+			if childCovers(m.Target, at) {
+				continue
+			}
+			taken[at] = true
+			nested = append(nested, dockerMount{Type: below.Type, Source: below.Source, Target: at, ReadOnly: below.ReadOnly || out.ReadOnly})
+		}
+		return out, true, nil
+	}
+	var binds []string
+	var converted []dockerMount
+	for _, b := range spec.HostConfig.Binds {
+		p := strings.Split(b, ":")
+		if len(p) < 2 || len(p) > 3 || !path.IsAbs(p[0]) || len(p) == 3 && p[2] != "ro" && p[2] != "rw" {
+			binds = append(binds, b) // a named volume, or one mounts() reports
+			continue
+		}
+		m := dockerMount{Type: "bind", Source: path.Clean(p[0]), Target: p[1], ReadOnly: len(p) == 3 && p[2] == "ro"}
+		if dockerSocketMount(m) || spec.cleanupMount(m) {
+			binds = append(binds, b)
+			continue
+		}
+		out, ok, err := view(m, true)
+		switch {
+		case err != nil:
+			return err
+		case !ok:
+			p[0] = m.Source
+			binds = append(binds, strings.Join(p, ":"))
+		case out.Type == "volume":
+			converted = append(converted, out)
+		default:
+			s := out.Source + ":" + out.Target
+			if out.ReadOnly {
+				s += ":ro"
+			}
+			binds = append(binds, s)
+		}
+	}
+	for i, m := range spec.HostConfig.Mounts {
+		if m.Type != "bind" || !path.IsAbs(m.Source) {
+			continue
+		}
+		m.Source = path.Clean(m.Source)
+		if dockerSocketMount(m) || spec.cleanupMount(m) {
+			spec.HostConfig.Mounts[i] = m
+			continue
+		}
+		out, ok, err := view(m, false)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			out = m
+		}
+		spec.HostConfig.Mounts[i] = out
+	}
+	spec.HostConfig.Binds = binds
+	spec.HostConfig.Mounts = append(append(spec.HostConfig.Mounts, converted...), nested...)
+	return nil
 }
 
 // pathBinds are the binds among mounts (c's own) that are workspace paths:

@@ -25,7 +25,9 @@ import (
 // other route this file does not name is answered as one the engine does not
 // implement (501). What the owner creates is capped at its tier
 // (cacheOrigin), stays in its cache scope (decideCachesFor) and binds only
-// paths inside the owner's own binds (delegatedBinds).
+// paths of the owner's own mounts: a path as the owner sees it in one of
+// its binds or volumes (ownerViewBinds), or inside one of its bind sources
+// (delegatedBinds).
 //
 // Images and the BuildKit cache are the machine's: a pull, build, load, tag
 // or image removal through the socket changes them for every job, as a
@@ -207,8 +209,10 @@ func delegatedRoute(method, raw string) bool {
 // delegatedCreateLocked holds a create through viewer's socket to what the
 // owner may hand its children: volumes it sees (a new one becomes its own;
 // one it sees only because it mounts it is read-only unless it mounts it
-// writable) and binds inside its own (delegatedBinds, whose roots it returns
-// and which it may make read-only in spec). The networks are the ones it
+// writable) and binds of its own mounts (ownerViewBinds, then
+// delegatedBinds, whose roots it returns; both may make a bind read-only in
+// spec, and a bind of a path in the owner's volume becomes that volume's
+// mount at the path). The networks are the ones it
 // sees: selectNetworkFor found no other. A child gets at most the owner's
 // own CPU, memory and process limits (clampTo), and the owner's family at
 // most delegatedFamilyContainers containers, so the host's limits on the
@@ -228,6 +232,9 @@ func (s *dockerEngine) delegatedCreateLocked(viewer string, spec *dockerConfig) 
 		return nil, fail(http.StatusConflict, fmt.Sprintf("this Docker socket has created %d containers, as many as it may hold at once; remove one first", family))
 	}
 	spec.HostConfig.clampTo(owner.Config.HostConfig.limits())
+	if err := ownerViewBinds(owner, spec); err != nil {
+		return nil, err
+	}
 	roots, err := delegatedBinds(owner, spec)
 	if err != nil {
 		return nil, err

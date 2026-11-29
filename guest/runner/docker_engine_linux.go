@@ -2120,6 +2120,9 @@ func (c *dockerContainer) mountList() []map[string]any {
 		e := map[string]any{"Type": m.Type, "Source": m.Source, "Destination": m.Target, "RW": !m.ReadOnly, "Mode": "", "Propagation": "rprivate"}
 		if m.Type == "volume" {
 			e["Name"], e["Driver"], e["Source"] = m.Source, "local", volumePath(m.Source)
+			if sub := m.subpath(); sub != "" {
+				e["Source"] = filepath.Join(volumePath(m.Source), sub)
+			}
 			if p, ok := sharedCachePath(m.Source); ok {
 				e["Source"] = p
 			}
