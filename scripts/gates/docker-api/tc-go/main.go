@@ -51,12 +51,12 @@ func main() {
 	logs := &consumer{}
 	redis, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "redis:7-alpine",
-			ExposedPorts: []string{"6379/tcp"},
-			Labels:       map[string]string{"sweep": "tc-go"},
-			WaitingFor:   wait.ForAll(wait.ForLog("Ready to accept connections"), wait.ForExposedPort().SkipInternalCheck()),
+			Image:          "redis:7-alpine",
+			ExposedPorts:   []string{"6379/tcp"},
+			Labels:         map[string]string{"sweep": "tc-go"},
+			WaitingFor:     wait.ForAll(wait.ForLog("Ready to accept connections"), wait.ForExposedPort().SkipInternalCheck()),
 			LogConsumerCfg: &testcontainers.LogConsumerConfig{Consumers: []testcontainers.LogConsumer{logs}},
-			Files: []testcontainers.ContainerFile{{Reader: strings.NewReader("copied-in\n"), ContainerFilePath: "/tmp/in.txt", FileMode: 0o644}},
+			Files:          []testcontainers.ContainerFile{{Reader: strings.NewReader("copied-in\n"), ContainerFilePath: "/tmp/in.txt", FileMode: 0o644}},
 		},
 		Started: true,
 	})
@@ -141,8 +141,8 @@ func main() {
 	_ = hc
 	health, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:      "redis:7-alpine",
-			Labels:     map[string]string{"sweep": "tc-go"},
+			Image:  "redis:7-alpine",
+			Labels: map[string]string{"sweep": "tc-go"},
 			ConfigModifier: func(c *containerConfig) {
 				c.Healthcheck = &healthConfig{Test: []string{"CMD", "redis-cli", "ping"}, Interval: time.Second, Retries: 10}
 			},
