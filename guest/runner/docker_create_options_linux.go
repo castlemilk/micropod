@@ -482,7 +482,7 @@ func (s *dockerEngine) resolveVolumesFrom(ctx context.Context, spec *dockerConfi
 				copied := *m.VolumeOptions
 				options = &copied
 			}
-			spec.HostConfig.Mounts = append(spec.HostConfig.Mounts, dockerMount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly, VolumeOptions: options})
+			spec.HostConfig.Mounts = append(spec.HostConfig.Mounts, dockerMount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly, VolumeOptions: options, copied: true})
 		}
 	}
 	return nil

@@ -256,7 +256,11 @@ func ownerView(owner *dockerContainer, spec *dockerConfig, makeMissing bool) err
 		}
 	}
 	for i, m := range spec.HostConfig.Mounts {
-		if m.Type != "bind" || !path.IsAbs(m.Source) {
+		// A bind --volumes-from copied is its source's as that container's
+		// record holds it (the host's spelling, already its creator's view
+		// when the source is a child): read as a path the owner sees, it
+		// would name whatever the owner mounts there instead.
+		if m.Type != "bind" || !path.IsAbs(m.Source) || m.copied {
 			continue
 		}
 		m.Source = path.Clean(m.Source)

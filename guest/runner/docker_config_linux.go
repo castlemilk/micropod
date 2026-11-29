@@ -42,6 +42,10 @@ type dockerMount struct {
 	// this child's bind lies in (dockerRecord.BindRoots): the bind resolves
 	// below it (openMountWithin), never from the workspace.
 	root string
+	// copied: --volumes-from copied the mount from another container's
+	// record (resolveVolumesFrom), so a bind's source is already the host's
+	// spelling, which ownerView leaves as it is. Only a create sets it.
+	copied bool
 }
 
 type dockerVolumeOptions struct {
