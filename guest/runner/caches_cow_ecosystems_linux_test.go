@@ -76,7 +76,7 @@ func TestOpenCacheMounts_UntrustedCoWOverlayAndFailClosedReadOnly(t *testing.T) 
 	// 1. When overlay mount succeeds (simulated in unprivileged test via hook),
 	//    untrusted container mounts ephemeral merged dir and never writes lower.
 	overlayCalls := 0
-	cacheOverlayMount = func(lowerDir, baseDir string) (string, error) {
+	cacheOverlayMount = func(lowers []string, baseDir string, o cacheViewOptions) (string, error) {
 		overlayCalls++
 		merged := filepath.Join(baseDir, "merged")
 		if err := os.MkdirAll(merged, 0777); err != nil {
@@ -101,7 +101,7 @@ func TestOpenCacheMounts_UntrustedCoWOverlayAndFailClosedReadOnly(t *testing.T) 
 	}
 
 	// 2. When overlayfs is unavailable, untrusted containers fail closed to Readonly=true!
-	cacheOverlayMount = func(lowerDir, baseDir string) (string, error) {
+	cacheOverlayMount = func(lowers []string, baseDir string, o cacheViewOptions) (string, error) {
 		return "", os.ErrPermission
 	}
 	attRO := openCacheMounts(&plan, filepath.Join(base, "shim-ro"))
@@ -140,7 +140,7 @@ func TestOpenCacheMounts_ConcurrentYarnCoWOverlayFallback(t *testing.T) {
 	}
 
 	// Second concurrent container gets CoW overlayfs over the warm yarn store!
-	cacheOverlayMount = func(lowerDir, baseDir string) (string, error) {
+	cacheOverlayMount = func(lowers []string, baseDir string, o cacheViewOptions) (string, error) {
 		merged := filepath.Join(baseDir, "merged")
 		if err := os.MkdirAll(merged, 0777); err != nil {
 			return "", err

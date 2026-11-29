@@ -676,6 +676,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == dockerPID1Command {
 		os.Exit(launchDockerPID1(os.Args[2:]))
 	}
+	// Inside a sealed Go store seed pod (caches_seed_helper_linux.go): no
+	// containerd, no engine.
+	if len(os.Args) > 1 && os.Args[1] == seedHelperCommand {
+		os.Exit(runSeedHelper(os.Args[2:]))
+	}
 	if err := run(); err != nil {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": err.Error()})
 		os.Exit(1)

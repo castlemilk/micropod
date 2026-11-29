@@ -63,6 +63,11 @@ type dockerRecord struct {
 	// an untrusted or read-only plan, or an exclusive kind another container
 	// writes.
 	CacheAccess map[string]string `json:",omitempty"`
+	// CacheGoView is the latest start's Go build-cache view: its lowers (the
+	// sealed store's generations, the project's store), or why it has no
+	// sealed lower, and, once the container exited, what its upper held and
+	// what the sealed store's harvest made of it (caches_sealed_view_linux.go).
+	CacheGoView *goViewState `json:",omitempty"`
 	// CacheProxy lists the dependency proxies the latest start left out
 	// although the create injected them, because they did not answer then
 	// (tool kind -> proxySkipUnreachable; cachePlan.unreachableProxies).
@@ -598,6 +603,16 @@ func serveEngine(ctx context.Context, n node) error {
 		// scheduler job still holds is left alone).
 		sweepProbes(ctx, n.probeKeys, unmountProbe)
 		sweepCacheViews()
+		if cacheDiskUnavailable() == "" {
+			// A seed or a trusted writer's view a crash left; the sealed
+			// store's own recovery (caches_sealed_linux.go). The seed pods
+			// themselves went with the jobs' recovery (n.recover).
+			sweepWriterViews()
+			if removed := sweepSealedStore(); len(removed) > 0 {
+				log.Printf("sealed gobuild: start-up removed %s", strings.Join(removed, ", "))
+			}
+		}
+		os.RemoveAll(filepath.Join(engineRoot, "sealed-harvest"))
 		// The crash fence's recovery completes before the janitor exists:
 		// it discards what an unclean stop left marked, then empties .trash
 		// (earlier boots' and its own) in the background. Recovery and every
@@ -613,6 +628,8 @@ func serveEngine(ctx context.Context, n node) error {
 		discardDirtyCaches()
 		go cacheDirty.run(ctx)
 		go s.runCacheJanitor(ctx)
+		sealedSeed = newSealedSeeder(s)
+		go sealedSeed.run(ctx)
 	}
 	raiseFileLimit()
 	s.capacity.proc = "/proc"
@@ -1413,11 +1430,21 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			runErr = errors.Join(runErr, s.jobParents.release(dockerRuntimeCgroupRoot, jobParent))
 		}
 		// Stamp the units in their own scopes while still held, then unpin
-		// them and queue their marks for a clear.
+		// them and queue their marks for a clear. The Go build-cache view
+		// first: what it left is counted, a writer's entries go into its
+		// store (still held), a reader's may be harvested by the sealed
+		// store's seeder.
 		caches.touchAll()
+		goView := caches.closeGoView(s.goViewExit(c, res.ExitKnown))
 		caches.release()
+		if goView != nil {
+			s.recordGoViewExit(c, goView)
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if goView != nil {
+			c.CacheGoView = goView
+		}
 		if c.binds == held {
 			c.binds = nil // its files close as this goroutine returns
 		}
@@ -1711,6 +1738,12 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	previous := c.dockerRecord
 	c.CacheSkipped = caches.skipped
 	c.CacheAccess = caches.access
+	c.CacheGoView = nil
+	if caches.goView != nil {
+		v := *caches.goView
+		v.store = nil
+		c.CacheGoView = &v
+	}
 	c.CacheProxy = proxyDown
 	c.OOMKilled = false
 	c.Failure = ""
@@ -2105,6 +2138,9 @@ func (c *dockerContainer) cacheToolStates() map[string]cacheToolState {
 			st = cacheToolState{Mode: "skipped", Path: st.Path, Reason: reason}
 		} else if how := c.CacheAccess[k]; how != "" && st.Mode != "skipped" {
 			st.Access = how
+		}
+		if k == "gobuild" && st.Mode != "skipped" {
+			st.View = c.CacheGoView
 		}
 		tools[k] = st
 	}

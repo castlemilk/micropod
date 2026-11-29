@@ -150,6 +150,10 @@ type cacheInspection struct {
 	// disk should be mounted but is not; then Units is empty). Absent while
 	// shared caches work.
 	Unavailable string `json:"unavailable,omitempty"`
+	// Sealed is the sealed rig-wide Go build store (caches_sealed_linux.go):
+	// its toolchains, generations, batches and queue, and the guest's
+	// overlayfs defaults every view gets.
+	Sealed *sealedReport `json:"sealed,omitempty"`
 }
 
 // lockCacheMaintenance takes the cache maintenance lock, waiting for its
@@ -407,7 +411,13 @@ func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
 		budget.UtilizationPct = &pct
 	}
 	discarded, kept := cacheRecoveryReport()
+	var sealed *sealedReport
+	if why == "" {
+		r := sealedSeed.report(pol, includeStats)
+		sealed = &r
+	}
 	return cacheInspection{
+		Sealed:           sealed,
 		Root:             cacheRoot,
 		MountPoint:       cacheMountRoot,
 		MountL0Point:     cacheMountL0Root,

@@ -938,7 +938,7 @@ func TestAStartThatFailsAfterItsCacheMountsReleasesItsViewsBeforeItGivesCBack(t 
 			oldMounts := startCacheMounts
 			startCacheMounts = func(plan *cachePlan, shimRoot string) cacheAttachment {
 				a := oldMounts(plan, shimRoot)
-				merged, err := cacheOverlayMount("", filepath.Join(shimRoot, "cow-default-gomod"))
+				merged, err := cacheOverlayMount(nil, filepath.Join(shimRoot, "cow-default-gomod"), cacheViewOptions{})
 				if err != nil {
 					t.Errorf("view: %v", err)
 					return a

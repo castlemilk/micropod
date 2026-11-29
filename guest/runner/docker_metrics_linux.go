@@ -220,6 +220,11 @@ func (m *dockerMetrics) snapshot() map[string]any {
 	for k, v := range m.startBoost.snapshot() {
 		out[k] = v
 	}
+	if sealedSeed != nil {
+		for k, v := range sealedSeed.metrics.snapshot() {
+			out[k] = v
+		}
+	}
 	out["start_ms_histogram"] = m.startPhase.snapshot()
 	out["teardown_ms_histogram"] = m.teardownPhase.snapshot()
 	return out

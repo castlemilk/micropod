@@ -1022,7 +1022,7 @@ func TestOpenCacheMountsReplaysPlan(t *testing.T) {
 	// and leaves yarn out (TestCacheYarnV1ConcurrencyUnderOneLockScheme has
 	// the copy-on-write view).
 	prevOverlay := cacheOverlayMount
-	cacheOverlayMount = func(string, string) (string, error) { return "", unix.EPERM }
+	cacheOverlayMount = func([]string, string, cacheViewOptions) (string, error) { return "", unix.EPERM }
 	b := openCacheMounts(&plan, filepath.Join(base, "container2", "shim"))
 	cacheOverlayMount = prevOverlay
 	defer closeMounts(b.files)
