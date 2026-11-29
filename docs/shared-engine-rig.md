@@ -408,6 +408,28 @@ Three gates, in order:
 
 Then `"watchdog": {"mode": "restart"}` in `~/.micropod/hvf/machine.json` turns it on; a supervisor that has the watchdog needs no restart for it. Activating the payload or CLI build that brings the watchdog is one machine restart.
 
+## Rolling the payload back
+
+`micropod update hvf apply` boots the staged payload, probes it, and makes it both current and known-good. After a successful apply, `micropod update hvf rollback` (return to known-good) is therefore already where it would go: it prints `noop: already on known-good …` and changes nothing. The revert of an applied payload is
+
+```
+micropod update hvf rollback --previous --force
+```
+
+which stages the payload before the current one again and activates it through the same probe as `apply` (one machine restart, about 3 s on a throwaway machine). Without `--force` it defers with exit 75 while any container runs, as `apply` does. Plain `rollback` is for a payload that is current but not known-good: an apply that failed half way, or one the probe never passed.
+
+What an older engine does with this one's records. The previous rig engine (`master-1adfee9e`) reads every container record leniently, so it starts all of them, and ignores what it does not know:
+
+- `VolumeOptions.Subpath`: a job's child that bound a directory of its job's workspace volume mounts the whole volume.
+- `HostConfig.CapAdd`: a `--cap-drop ALL --cap-add CHOWN` container gets no capability at all.
+- `StandIn`: a buildx builder stand-in is an ordinary container, which runs the image's real buildkitd, unprivileged; its builds fail with EPERM.
+- the container's hostname (back to `mp-<id>`) and `/etc/hosts`; a job's child's published port moves back to the Mac; anonymous-volume records, `output.times`, `CacheGoView`.
+- image names per family: the records under `micropod.invalid` stay as names nothing resolves, so a job sees none of its own images (the machine's socket lists them under those names).
+- the policy's `imageNames`, `sealedGo` and `goViewTrimStamp` keys; image facts are probed once more per image after each switch (facts version 4 against 5).
+- the sealed Go store: it never reads `sealed/`, `.views/` or the harvest directory on the cache disk. They stay there, up to `sealedGo.maxBytes` (8 GiB by default, which the scopes' `maxBytes` does not count, though the old engine's free-space checks see it), and the next engine's start-up sweep takes them back as they are.
+
+Rolling forward again does not bring those fields back. Whatever record the old engine started or changed, it wrote again without them, so on the new engine a child the old one started still mounts the whole volume, a container still lacks the capability it asked for, and a builder record still runs buildkitd until `docker buildx rm` and a new `docker buildx create` (or its family's prune). Records the old engine never saved keep everything. A container that has to have them back is removed and created again on the new engine (a Cuttlefish attempt's containers go with the attempt, so new jobs get new ones); find the others with `docker ps -a --filter label=io.micropod.stand-in=buildkitd` for builders, and `docker inspect` of a job's children (`Mounts[].Source` naming the whole volume, `HostConfig.CapAdd` empty) for the rest.
+
 ## Measured
 
 `scripts/gates/scale.sh --engine-from-tree` on a throwaway machine of 16 vCPUs and 48 GiB (OS disk flush `fsync`, as the rig), on an M-series Mac with 128 GB:

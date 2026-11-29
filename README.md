@@ -497,7 +497,7 @@ the next start uses.
 
 `machine.json` outlives a payload, and a micropod-vmm built before `--disk-flush-os` exits 2 on it. So before each
 launch the supervisor asks the payload's own binary (`micropod-vmm --help`, which names every flag; the answer is kept
-per file). A VMM that does not name the flag, after `micropod update hvf rollback` to an older payload say, or one
+per file). A VMM that does not name the flag, after `micropod update hvf rollback --previous --force` to an older payload say, or one
 that does not answer, is started without it: the OS disk keeps the ordering both disks have (barrier unless
 `extraArguments` carry `--disk-flush`), the supervisor log has a `WARNING: osDiskFlush fsync is not in effect: …`
 line, and `machine status` says the same after the modes (`notInEffect` in `--json`, beside `configured`, what
