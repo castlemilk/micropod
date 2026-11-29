@@ -207,6 +207,100 @@ func TestCapDropAllKeepsTheCapabilitiesCapAddNames(t *testing.T) {
 	}
 }
 
+// Two jobs that run at once name their builders alike (a workflow's own
+// builder name: setup-buildx-action's name with cleanup false), and buildx
+// uses the container its inspect finds by that name, or after a create's
+// conflict, as its own: each job's create of buildx_buildkit_<name>0 makes
+// the job's own builder, which its own socket alone finds by that name; the
+// host's socket finds only its own builder by it, and a job's by its ID.
+// Within a socket, and for any other container, a name is still taken once.
+func TestEachJobsBuilderNameIsItsOwn(t *testing.T) {
+	needRoot(t)
+	if err := os.MkdirAll(filepath.Join(engineRoot, "containers"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, owner, _, other, _ := delegatedFixture(t)
+	imageID := healthConfigDigest([]byte("{}"))
+	s.node = node{images: dockerHealthTestImages{id: imageID}, imageStore: dockerHealthTestImageStore{}}
+	s.healthImages = dockerImageHealthCache{byID: map[string]dockerImageHealth{imageID: {}}}
+	const name = "buildx_buildkit_shorted-builder0"
+	// As the create route makes it (docker_http_linux.go).
+	create := func(ctx context.Context, name, body string) (*dockerContainer, error) {
+		t.Helper()
+		b, kind := standInCreate(name, []byte(body))
+		spec, err := parseDockerConfig(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec.standIn = kind
+		c, err := s.createFor(ctx, spec, name, nil)
+		if c != nil {
+			t.Cleanup(func() { os.RemoveAll(c.dir()) })
+		}
+		return c, err
+	}
+	jobA := withViewer(withCacheOrigin(context.Background(), cacheOrigin{creator: owner.ID}), owner.ID)
+	jobB := withViewer(withCacheOrigin(context.Background(), cacheOrigin{creator: other.ID}), other.ID)
+	host := context.Background()
+	a, err := create(jobA, name, buildxBuilderCreate(name))
+	if err != nil {
+		t.Fatalf("job A's builder: %v", err)
+	}
+	b, err := create(jobB, name, buildxBuilderCreate(name))
+	if err != nil {
+		t.Fatalf("job B's builder of the same name: %v", err)
+	}
+	if a.StandIn != standInBuildkitd || b.StandIn != standInBuildkitd || a.ID == b.ID {
+		t.Fatalf("builders %+v %+v", a.dockerRecord, b.dockerRecord)
+	}
+	for _, by := range []struct {
+		ctx  context.Context
+		want *dockerContainer
+	}{{jobA, a}, {jobB, b}} {
+		if got, err := s.lookupFor(by.ctx, name); err != nil || got != by.want {
+			t.Errorf("%s by name on its job's socket: %v %v", name, got, err)
+		}
+	}
+	// The host's socket names the jobs' builders by their IDs: by the name, a
+	// buildx on the host finds none, and makes its own.
+	if got, err := s.lookupFor(host, name); apiCode(err) != http.StatusNotFound {
+		t.Errorf("%s by name on the host's socket: %v %v, want 404", name, got, err)
+	}
+	for _, c := range []*dockerContainer{a, b} {
+		if got, err := s.lookupFor(host, c.ID[:12]); err != nil || got != c {
+			t.Errorf("a job's builder by its ID on the host's socket: %v %v", got, err)
+		}
+	}
+	if _, err := create(jobA, name, buildxBuilderCreate(name)); apiCode(err) != http.StatusConflict || !strings.Contains(err.Error(), a.ID) {
+		t.Errorf("job A's second builder of its name: %v, want 409 naming its own", err)
+	}
+	if _, err := create(host, name, `{"Image":"alpine","Labels":{"io.micropod.cache":"off"}}`); apiCode(err) != http.StatusConflict {
+		t.Errorf("the host's container of a job's builder name: %v, want 409", err)
+	}
+	mine, err := create(host, name, buildxBuilderCreate(name))
+	if err != nil {
+		t.Fatalf("the host's builder of the same name: %v", err)
+	}
+	if got, err := s.lookupFor(host, name); err != nil || got != mine {
+		t.Errorf("%s by name on the host's socket: %v %v, want its own", name, got, err)
+	}
+	if _, err := create(host, name, buildxBuilderCreate(name)); apiCode(err) != http.StatusConflict || !strings.Contains(err.Error(), mine.ID) {
+		t.Errorf("the host's second builder of its name: %v, want 409 naming its own", err)
+	}
+	if got, err := s.lookupFor(jobA, name); err != nil || got != a {
+		t.Errorf("%s by name on job A's socket: %v %v", name, got, err)
+	}
+	// Any other container's name is the machine's.
+	const plain = "buildx_buildkit_plain0"
+	if _, err := create(jobA, plain, buildxBuilderCreate(plain)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create(jobB, plain, `{"Image":"alpine","Labels":{"io.micropod.cache":"off"}}`); apiCode(err) != http.StatusConflict ||
+		!strings.Contains(err.Error(), "another job's") {
+		t.Errorf("job B's ordinary container of job A's builder name: %v, want 409", err)
+	}
+}
+
 // binfmt's answers on a machine that runs linux/arm64 and, through its own
 // emulator, linux/amd64: nothing is registered or removed; a platform the
 // machine runs installs as OK, one it cannot run fails naming it, and

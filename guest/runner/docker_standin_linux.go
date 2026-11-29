@@ -131,6 +131,22 @@ func standInCreate(name string, body []byte) ([]byte, string) {
 	return rewritten, kind
 }
 
+// builderOfAnotherSocket reports whether existing, a container of the name a
+// create asks for, leaves that name free for it: both are buildx builders
+// (standIn is the create's), made through different sockets (createdBy is
+// the create's dockerRecord.CreatedBy). A builder's name is its socket's, as
+// it was with an engine for each job: buildx names it after the builder
+// (buildx_buildkit_<name>0), a workflow that names its builder
+// (setup-buildx-action's name, with cleanup false) gives it the same name in
+// every run, and buildx uses the container its inspect finds by that name, or
+// after a create's conflict, as its own. Two sockets' builders of one name
+// never meet: each socket finds only its own by that name (lookupFor; the
+// host's socket names a job's builder by its ID, lookup), and a builder is on
+// no network, so its name is no DNS name.
+func builderOfAnotherSocket(standIn, createdBy string, existing *dockerContainer) bool {
+	return standIn == standInBuildkitd && existing.StandIn == standInBuildkitd && existing.CreatedBy != createdBy
+}
+
 // binfmtImage reports whether image is tonistiigi/binfmt, from any registry
 // or mirror (mirror.gcr.io/tonistiigi/binfmt), by tag or digest.
 func binfmtImage(image string) bool {

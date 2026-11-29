@@ -717,7 +717,9 @@ func (s *dockerEngine) lookup(key string) (*dockerContainer, error) {
 	}
 	var found *dockerContainer
 	for _, c := range s.containers {
-		if c.Name == key {
+		// A buildx builder made through a job's socket is that job's by its
+		// name (builderOfAnotherSocket): this socket names it by its ID.
+		if c.Name == key && (c.StandIn != standInBuildkitd || c.CreatedBy == "") {
 			return c, nil
 		}
 		if len(key) >= 4 && strings.HasPrefix(c.ID, key) {
@@ -787,10 +789,16 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if name == "" {
 		name = "mp-" + id[:12]
 	}
+	// A create through a container's delegated socket: its child sees only
+	// what that container may hand it (docker_delegated_linux.go).
+	var createdBy string
+	if viewer := viewerOf(ctx); viewer != "" && !privateRootless() {
+		createdBy = viewer
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.containers {
-		if c.Name != name {
+		if c.Name != name || builderOfAnotherSocket(spec.standIn, createdBy, c) {
 			continue
 		}
 		if !seesContainer(viewerOf(ctx), c) {
@@ -803,12 +811,8 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err != nil {
 		return nil, err
 	}
-	// A create through a container's delegated socket: its child sees only
-	// what that container may hand it (docker_delegated_linux.go).
-	var createdBy string
 	var bindRoots map[string]string
-	if viewer := viewerOf(ctx); viewer != "" && !privateRootless() {
-		createdBy = viewer
+	if viewer := viewerOf(ctx); createdBy != "" {
 		if bindRoots, err = s.delegatedCreateLocked(viewer, &spec); err != nil {
 			return nil, err
 		}
