@@ -524,7 +524,8 @@ func (n node) resolvePinnedToolchain(ctx context.Context, ref string, pull bool)
 	// one that digest's own content runs (an index's linux/arm64 manifest's
 	// config), not CRI's index of the name, which may lag a record that just
 	// moved.
-	record, err := n.imageStore.Get(imageMetadataContext(ctx), &images.GetImageRequest{Name: canonical.String()})
+	storeCtx := imageMetadataContext(ctx)
+	record, err := n.imageStore.Get(storeCtx, &images.GetImageRequest{Name: canonical.String()})
 	if err != nil {
 		return "", fmt.Errorf("read the pinned image record: %w", err)
 	}
@@ -533,7 +534,7 @@ func (n node) resolvePinnedToolchain(ctx context.Context, ref string, pull bool)
 		return "", fmt.Errorf("the image record %s points at %s, not at its own digest", canonical, target.GetDigest())
 	}
 	if n.content != nil {
-		id, err := n.targetConfigID(ctx, target)
+		id, err := n.targetConfigID(storeCtx, target)
 		if err != nil {
 			return "", fmt.Errorf("read the pinned image's config: %w", err)
 		}
