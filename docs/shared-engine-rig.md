@@ -133,6 +133,28 @@ A runner that runs as a macOS process uses the machine's own socket (`DOCKER_HOS
 
 A job pinned to `linux/amd64`, which is how the control plane sends GitHub-compatibility Linux jobs, runs through x86-64 emulation when the payload's tool bundle ships `runner/emulators/qemu-x86_64` ([amd64-emulation.md](amd64-emulation.md)). `docker pull --platform linux/amd64` and `docker create --platform linux/amd64` then work for the job image, and its steps' own `docker` commands with no platform still get linux/arm64 images. The engine's `/version` lists `platform-linux-amd64` among `MicropodCapabilities` while emulation is on. A scheduler can gate a job kind that asks for linux/amd64 (Cuttlefish's `docker-in-vm`) on that capability. Expect such a job's CPU-bound steps to take 5 to 15 times as long as on the job's linux/arm64 form. `micropod machine install --amd64 off` turns emulation off at the next boot, and the capability goes with it.
 
+## The Mac's own services
+
+A container's outbound connections leave the machine through micropod-vmm's own sockets on the Mac, so whatever a container connects to, the Mac connects to as a local client. micropod-vmm therefore refuses guest TCP, UDP and ICMP to every address of the Mac's interfaces (en0, bridges such as bridge100, a VPN's utun, aliases on lo0) and to their broadcast addresses, as well as loopback, link-local and multicast, as before. A TCP connect gets a reset (`curl: (7)`), a datagram or a ping is dropped. The one way to the Mac is the host gateway `10.42.0.1` (`host.micropod.internal`), which forwards DNS and each port in `allowHostPorts` (and the cache policy's depproxy port) to the Mac's loopback, and refuses every other port.
+
+- **When the Mac's addresses change** (a laptop moves networks, a VPN comes up, an address is added after boot): the VMM reads them again on every routing-socket address or interface message, and every 5 s. Behind that list, a connection whose source address the kernel chose equal to its destination (which it does for every local address) is refused before the guest's handshake completes or a datagram is sent, so an address added since the last read is refused too.
+- **DNS names** resolve in the guest and are refused by address: `192.168.0.66.nip.io` is refused like `192.168.0.66`.
+- **IPv6** is not forwarded at all: the guest has no IPv6 route out, so the Mac's IPv6 addresses (and every other) are unreachable.
+- **Other hosts on the LAN stay reachable**, on purpose: jobs reach LAN registries, caches and package mirrors. This is not the vmnet guard's policy for a Cuttlefish VM on a vmnet bridge, which blocks the private ranges too. A rig that must keep jobs off its LAN needs a firewall on the LAN side.
+- **The Mac's public address reached back through the LAN router** (NAT hairpin) cannot be told apart from another host: a service the router forwards to the Mac is reachable from a container exactly as from the internet.
+- **DNS upstream**: the gateway's port 53 goes to the Mac's resolver (`/etc/resolv.conf`), whatever address that is.
+
+`machine.json` `hostReach: "allow"` turns the refusal off (micropod-vmm `--host-reach allow`), for a development machine whose containers must reach a service on the Mac by its LAN address; prefer `allowHostPorts`. A payload whose micropod-vmm predates the refusal reaches the Mac whatever `hostReach` says. `machine status` says which on its `host reach:` line, and the supervisor logs it at each start (a warning when the Mac is reachable).
+
+Refusals are counted on the VMM's telemetry socket, `micropod_vmm_egress_refused_total{target="host_address"}` (the Mac's addresses) and `{target="gateway_port"}` (the gateway on a port it does not forward):
+
+```
+curl -s --unix-socket ~/.micropod/hvf/run/vmm-telemetry.sock http://t/metrics | grep egress_refused
+grep 'egress: refused' ~/.micropod/hvf/logs/console.log    # at most one line per 10 s, with the count since the last
+```
+
+Cuttlefish's GitHub runner pool and a shared-engine Cuttlefish rig both run a canary before running pull-request code here: a listener on a random port on every Mac interface, and a container that tries it at every one of the Mac's addresses. It passes only when every address refuses. Measured on a throwaway machine (4 vCPU) on Gamma, 29 Nov 2026: with the payload 1adfee9e VMM a container fetched a page from a listener at en0 192.168.0.66 and bridge100 192.168.139.3 and through `192.168.0.66.nip.io`, connected to `cf-runner-machine` on :5560, ControlCenter on :5000 and a node server on :3000, delivered UDP to both addresses and got ping replies from them; with this VMM every one of those was refused, while the gateway's allowed ports, the depproxy (`10.42.0.1:7677/healthz`), DNS, HTTPS to the internet by name and by address, the LAN router (HTTP, TCP 53, ping) and a published port worked as before. The check costs about 10 ns a connection for the address list and 0.2 µs for the source-address check; a guest SYN's whole path in the VMM took 31.8 µs refusing and 30.9 µs allowing (median of 10 batches of 400, ranges overlapping).
+
 ## Limits that scale with the machine
 
 The guest raises these at boot, since each one stops containers well before CPU or memory does:

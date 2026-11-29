@@ -2624,6 +2624,39 @@ mod tests {
         );
     }
 
+    /// The whole TX path of a guest SYN to a remote address (socket, options,
+    /// non-blocking connect, flow entry, kqueue registration), refusing this
+    /// Mac's addresses or not, in alternating batches. Sends real SYNs to
+    /// TEST-NET-1, so it is not run by default:
+    /// `cargo test -p vmm-net --release egress_syn_path_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn egress_syn_path_cost() {
+        let batch = 400u16;
+        let mut per = [Vec::new(), Vec::new()];
+        for round in 0..10 {
+            for (i, allow) in [false, true].into_iter().enumerate() {
+                let mut tx = Tx::new(NetConfig::primary_egress().with_host_reach_allowed(allow));
+                let frames: Vec<Vec<u8>> = (0..batch)
+                    .map(|p| syn(Ipv4Addr::new(192, 0, 2, 1 + (p % 200) as u8), 20000 + p, 9))
+                    .collect();
+                let t = Instant::now();
+                for f in &frames {
+                    tx.send(f);
+                }
+                per[i].push(t.elapsed() / u32::from(batch));
+                assert_eq!(tx.refused(), (0, 0), "round {round}");
+            }
+        }
+        for v in &mut per {
+            v.sort();
+        }
+        eprintln!(
+            "guest SYN to a remote address, median of 10 batches of {batch}: refuse {:?}, allow {:?} (refuse: {:?}, allow: {:?})",
+            per[0][5], per[1][5], per[0], per[1]
+        );
+    }
+
     #[test]
     fn egress_udp_checksum_validates() {
         let cfg = NetConfig::primary_egress();
