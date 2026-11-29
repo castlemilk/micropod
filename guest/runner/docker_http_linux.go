@@ -641,7 +641,7 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 			return err
 		}
 		v := imgMap(view)
-		v["RepoDigests"], _ = sc.viewImageNames(digests, nil)
+		v["RepoDigests"] = sc.viewImageNames(digests, nil)
 		if p, ok := imagePlatform(i); ok {
 			v["Os"], v["Architecture"] = p.OS, p.Architecture
 			if p.Variant != "" {

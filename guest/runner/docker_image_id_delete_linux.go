@@ -43,6 +43,22 @@ func (n node) findDockerImageID(ctx context.Context, raw string) (*images.Image,
 		}
 		return result.GetImage(), nil
 	}
+	records, err := n.imageIDRecordsWithPrefix(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	switch len(records) {
+	case 0:
+		return nil, nil
+	case 1:
+		return records[0], nil
+	}
+	return nil, fail(http.StatusConflict, "ambiguous image ID")
+}
+
+// imageIDRecordsWithPrefix are the config-ID records whose name starts with
+// prefix ("sha256:" and fewer than 64 hex digits).
+func (n node) imageIDRecordsWithPrefix(ctx context.Context, prefix string) ([]*images.Image, error) {
 	// The trailing digits restrict the search to config-ID records. Digest
 	// aliases and named tags must never match an explicit short-ID request.
 	pattern := fmt.Sprintf(`^%s[0-9a-f]{%d}$`, prefix, len("sha256:")+64-len(prefix))
@@ -50,16 +66,11 @@ func (n node) findDockerImageID(ctx context.Context, raw string) (*images.Image,
 	if err != nil {
 		return nil, fmt.Errorf("list image IDs: %w", err)
 	}
-	var found *images.Image
+	var found []*images.Image
 	for _, record := range result.GetImages() {
-		name := record.GetName()
-		if !fullDockerImageID(name) || !strings.HasPrefix(name, prefix) {
-			continue
+		if name := record.GetName(); fullDockerImageID(name) && strings.HasPrefix(name, prefix) {
+			found = append(found, record)
 		}
-		if found != nil {
-			return nil, fail(http.StatusConflict, "ambiguous image ID")
-		}
-		found = record
 	}
 	return found, nil
 }

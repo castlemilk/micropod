@@ -56,12 +56,25 @@ import (
 //     are not there: never listed, never resolved by any name, never
 //     removed, and a family that names one directly is answered as for an
 //     image that does not exist.
-//   - A digest reference or an image ID names its own content, so it
-//     resolves as before for every family: what a family pulls by digest is
-//     the machine's, and anyone who names that digest gets those bytes.
+//   - A digest reference names its own content, so it resolves as before for
+//     every family: what a family pulls by digest is the machine's, and
+//     anyone who names that digest gets those bytes.
+//   - An image ID, or a prefix of one, resolves only among the images the
+//     family may list (seesImageIDs): those a name of its own or of the
+//     machine's names, and those a container of its own holds. CRI writes a
+//     config-ID record (sha256:<id>) for every image it indexes, a family's
+//     pull, build or load included, so without this a family that walked ID
+//     prefixes (404 for none, 200 for one, 409 for several) found, ran and
+//     tagged what another family pulled with its own registry credentials.
+//     An image only another family names, or one nothing names, is not there
+//     by its ID (404), and is never one of the candidates that make a prefix
+//     ambiguous (409).
 //   - A family's names go with the family: when a delegated socket's owner
 //     is removed, an engine start finds its owner gone, or the host prunes a
-//     header family (POST /micropod/families/prune).
+//     header family (POST /micropod/families/prune). When the family's
+//     names were the last to name an image, its config-ID record goes too
+//     (dropUnnamedImageID), unless a container holds it, so the image does
+//     not stay behind as an untagged one.
 //
 // So the image a job runs for a tag is the one its registry published, as
 // the machine's socket pulled it, or one its own family put there; never
@@ -284,9 +297,10 @@ func (sc imageScope) refuseForeignImageName(raw string) error {
 }
 
 // resolveImageRef is the record name raw means to the request: for a tag,
-// its family's own record when it has one, else the machine's name; an ID
-// or a digest as it is. A family's reference to another family's name is
-// refused (refuseForeignImageName).
+// its family's own record when it has one, else the machine's name; a digest
+// as it is; for a family, an image ID or a prefix of one only among the
+// images it may see (familyImageID). A family's reference to another
+// family's name is refused (refuseForeignImageName).
 func (s *dockerEngine) resolveImageRef(ctx context.Context, raw string) (string, imageScope, error) {
 	sc := s.imageScopeOf(ctx)
 	if !sc.family() {
@@ -295,7 +309,25 @@ func (s *dockerEngine) resolveImageRef(ctx context.Context, raw string) (string,
 	if err := sc.refuseForeignImageName(raw); err != nil {
 		return "", sc, err
 	}
-	if !sc.own || fullDockerImageID(raw) || possibleImageID.MatchString(raw) && bareHexImageTag(raw) == nil {
+	if possibleImageID.MatchString(raw) {
+		// A short bare hex string is a tag first, as dockerImageStatus reads
+		// it (the family's own, else the machine's), and an ID only when no
+		// such tag is there. The tag comes back by its full name, so that no
+		// later lookup reads the string as an ID again.
+		if tag := bareHexImageTag(raw); tag != nil {
+			if sc.own {
+				if private, ok, err := s.ownTagRecord(ctx, sc, tag); err != nil || ok {
+					return private, sc, err
+				}
+			}
+			if ok, err := s.node.imageRecordExists(ctx, tag.String()); err != nil || ok {
+				return tag.String(), sc, err
+			}
+		}
+		id, err := s.familyImageID(ctx, sc, raw)
+		return id, sc, err
+	}
+	if !sc.own {
 		return raw, sc, nil
 	}
 	named, err := reference.ParseNormalizedNamed(raw)
@@ -305,22 +337,184 @@ func (s *dockerEngine) resolveImageRef(ctx context.Context, raw string) (string,
 	if _, digested := named.(reference.Digested); digested || reference.Domain(named) == privateImageDomain {
 		return raw, sc, nil
 	}
-	private, err := sc.privateImageName(reference.TagNameOnly(named))
-	if err != nil {
-		return raw, sc, nil // never written: the machine's name is all there is
+	if private, ok, err := s.ownTagRecord(ctx, sc, named); err != nil || ok {
+		return private, sc, err
 	}
-	if s.node.imageStore == nil {
-		return raw, sc, nil
+	return raw, sc, nil
+}
+
+// ownTagRecord is the family's own record of the tag named, when it has one.
+func (s *dockerEngine) ownTagRecord(ctx context.Context, sc imageScope, named reference.Named) (string, bool, error) {
+	private, err := sc.privateImageName(reference.TagNameOnly(named))
+	if err != nil || s.node.imageStore == nil {
+		return "", false, nil // never written: the machine's name is all there is
 	}
 	_, err = s.node.imageStore.Get(imageMetadataContext(ctx), &images.GetImageRequest{Name: private})
 	switch {
 	case err == nil:
-		return private, sc, nil
+		return private, true, nil
 	case status.Code(err) == codes.NotFound:
-		return raw, sc, nil
+		return "", false, nil
 	default:
-		return "", sc, fmt.Errorf("look up this job's image %s: %w", reference.FamiliarString(named), err)
+		return "", false, fmt.Errorf("look up this job's image %s: %w", reference.FamiliarString(named), err)
 	}
+}
+
+// imageRecordExists reports whether the image store has a record of name.
+func (n node) imageRecordExists(ctx context.Context, name string) (bool, error) {
+	if n.imageStore == nil {
+		return false, nil
+	}
+	_, err := n.imageStore.Get(imageMetadataContext(ctx), &images.GetImageRequest{Name: name})
+	switch {
+	case err == nil:
+		return true, nil
+	case status.Code(err) == codes.NotFound:
+		return false, nil
+	default:
+		return false, fmt.Errorf("read image %s: %w", name, err)
+	}
+}
+
+// familyImageID is the image an image ID, or a prefix of one, names for the
+// family sc, among the images it may see (seesImageIDs) only: 404 when it
+// sees none, 409 only when it sees several. A full ID comes back as it was
+// asked, a prefix as the full ID it names, so no lookup after this one meets
+// an image the family cannot see.
+func (s *dockerEngine) familyImageID(ctx context.Context, sc imageScope, raw string) (string, error) {
+	missing := fail(http.StatusNotFound, "No such image: "+raw)
+	if s.node.imageStore == nil {
+		return "", missing
+	}
+	storeCtx := imageMetadataContext(ctx)
+	prefix := "sha256:" + strings.TrimPrefix(raw, "sha256:")
+	var candidates []string
+	if fullDockerImageID(prefix) {
+		record, err := s.node.findDockerImageID(storeCtx, prefix)
+		if err != nil {
+			return "", err
+		}
+		if record == nil {
+			// A manifest or index digest (buildx's --iidfile) names the image
+			// whose config-ID record targets it, as dockerImageIDStatus reads it.
+			record, err = s.node.dockerConfigRecordForTarget(storeCtx, prefix)
+			var problem apiError
+			if errors.As(err, &problem) && problem.code == http.StatusConflict {
+				return "", missing
+			}
+			if err != nil {
+				return "", err
+			}
+		}
+		if record != nil {
+			candidates = append(candidates, record.GetName())
+		}
+	} else {
+		records, err := s.node.imageIDRecordsWithPrefix(storeCtx, prefix)
+		if err != nil {
+			return "", err
+		}
+		for _, record := range records {
+			candidates = append(candidates, record.GetName())
+		}
+	}
+	seen, err := s.seesImageIDs(ctx, sc, candidates)
+	if err != nil {
+		return "", err
+	}
+	visible := slices.DeleteFunc(candidates, func(id string) bool { return !seen[id] })
+	switch {
+	case len(visible) == 0:
+		return "", missing
+	case len(visible) > 1:
+		return "", fail(http.StatusConflict, "ambiguous image ID")
+	case fullDockerImageID(prefix):
+		return raw, nil
+	}
+	return visible[0], nil
+}
+
+// seesImageIDs reports which of the images ids (config IDs) the family sc may
+// see, and so list and name by its ID: those a name of its own or of the
+// machine's names, read as the listing reads them (visibleDockerImageNames),
+// and those a container of its own holds (familyHeldImages).
+func (s *dockerEngine) seesImageIDs(ctx context.Context, sc imageScope, ids []string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(ids))
+	if !sc.family() {
+		for _, id := range ids {
+			seen[id] = true
+		}
+		return seen, nil
+	}
+	held := s.familyHeldImages(ctx)
+	var rows []*cri.Image
+	for _, id := range ids {
+		if held[id] {
+			seen[id] = true
+			continue
+		}
+		st, err := s.node.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: id}})
+		if err != nil {
+			return nil, fmt.Errorf("read image %s: %w", id, err)
+		}
+		if img := st.GetImage(); img.GetId() == id {
+			rows = append(rows, img)
+		}
+	}
+	if len(rows) == 0 {
+		return seen, nil
+	}
+	named, pulled, err := s.node.visibleDockerImageNames(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range named {
+		if sc.namesImage(row.GetRepoTags(), row.GetRepoDigests(), pulled[row.GetId()]) {
+			seen[row.GetId()] = true
+		}
+	}
+	return seen, nil
+}
+
+// familyHeldImages are the images (config IDs) the request's family's own
+// containers hold: on a delegated socket the containers it sees (its owner
+// and what it created), for a header family those the host created with its
+// label. The machine's socket has no family, and holds none this way.
+func (s *dockerEngine) familyHeldImages(ctx context.Context) map[string]bool {
+	viewer, header := viewerOf(ctx), requestFamilyOf(ctx)
+	held := map[string]bool{}
+	if viewer == "" && header == "" {
+		return held
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.containers {
+		if viewer != "" && seesContainer(viewer, c) || viewer == "" && c.CreatedBy == "" && c.Config.Labels[familyLabel] == header {
+			held[c.ImageID] = true
+		}
+	}
+	return held
+}
+
+// namesImage reports whether one of names (an image's tags, its repo digests
+// and the names it was pulled as) is the machine's or sc's own: an image sc
+// may list and name by its ID. Any record under sc's key is its own, one
+// with no original name (a digest-only load) included.
+func (sc imageScope) namesImage(lists ...[]string) bool {
+	if !sc.family() {
+		return true
+	}
+	for _, names := range lists {
+		for _, name := range names {
+			if fullDockerImageID(name) {
+				continue
+			}
+			if key := imageRecordKey(name); key == "" || key == sc.key {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // createImage is the image a create of ref for platform runs: the one the
@@ -414,33 +608,25 @@ func imageRecordKey(name string) string {
 
 // viewImageNames is names as sc sees them: its own under their original
 // names, the machine's unless the family has a name of its own for one
-// (own, by original name), and nothing of another family's. foreign reports
-// that there were names and every one was another family's: an image the
-// family has no name for, which a listing leaves out.
-func (sc imageScope) viewImageNames(names []string, own map[string]string) (view []string, foreign bool) {
+// (own, by original name), and nothing of another family's.
+func (sc imageScope) viewImageNames(names []string, own map[string]string) []string {
 	if !sc.family() || len(names) == 0 {
-		return names, false
+		return names
 	}
-	view = make([]string, 0, len(names))
-	foreign = true
+	view := make([]string, 0, len(names))
 	for _, raw := range names {
 		name, kind := sc.publicImageName(raw)
-		switch kind {
-		case hiddenImageName:
+		if kind == hiddenImageName {
 			continue
-		case machineImageName:
-			foreign = false
-			if _, shadowed := own[name]; shadowed {
-				continue // the family's own name of this tag is its own image
-			}
-		default:
-			foreign = false
+		}
+		if _, shadowed := own[name]; shadowed && kind == machineImageName {
+			continue // the family's own name of this tag is its own image
 		}
 		if !slices.Contains(view, name) {
 			view = append(view, name)
 		}
 	}
-	return view, foreign
+	return view
 }
 
 // viewImage is img as sc sees it (viewImageNames on its tags and digests).
@@ -449,8 +635,8 @@ func (sc imageScope) viewImage(img *cri.Image, own map[string]string) *cri.Image
 		return img
 	}
 	view := proto.Clone(img).(*cri.Image)
-	view.RepoTags, _ = sc.viewImageNames(img.GetRepoTags(), own)
-	view.RepoDigests, _ = sc.viewImageNames(img.GetRepoDigests(), nil)
+	view.RepoTags = sc.viewImageNames(img.GetRepoTags(), own)
+	view.RepoDigests = sc.viewImageNames(img.GetRepoDigests(), nil)
 	return view
 }
 
@@ -467,7 +653,9 @@ func (s *dockerEngine) viewOneImage(ctx context.Context, sc imageScope, img *cri
 }
 
 // viewImageRows is a listing as sc sees it: each image under the names the
-// family has for it, and without the images only other families name.
+// family has for it, and only the images it may see (as seesImageIDs): one
+// a name of its own or of the machine's names, or one a container of its
+// own holds. Not an image only other families name, nor one nothing names.
 // pulled (by image ID, pulledAs) is translated the same way.
 func (s *dockerEngine) viewImageRows(ctx context.Context, sc imageScope, rows []*cri.Image, pulled map[string][]string) ([]*cri.Image, map[string][]string, error) {
 	if !sc.family() {
@@ -477,22 +665,18 @@ func (s *dockerEngine) viewImageRows(ctx context.Context, sc imageScope, rows []
 	if err != nil {
 		return nil, nil, err
 	}
-	// none: a kind of name the image has none of, or only other families'.
-	none := func(names []string, foreign bool) bool { return len(names) == 0 || foreign }
+	held := s.familyHeldImages(ctx)
 	out := make([]*cri.Image, 0, len(rows))
 	views := make(map[string][]string, len(pulled))
 	for _, row := range rows {
-		tags, foreignTags := sc.viewImageNames(row.GetRepoTags(), own)
-		digests, foreignDigests := sc.viewImageNames(row.GetRepoDigests(), nil)
-		as, foreignPulls := sc.viewImageNames(pulled[row.GetId()], nil)
-		named := len(row.GetRepoTags())+len(row.GetRepoDigests())+len(pulled[row.GetId()]) > 0
-		if named && none(row.GetRepoTags(), foreignTags) && none(row.GetRepoDigests(), foreignDigests) && none(pulled[row.GetId()], foreignPulls) {
-			continue // only other families name it
+		if !held[row.GetId()] && !sc.namesImage(row.GetRepoTags(), row.GetRepoDigests(), pulled[row.GetId()]) {
+			continue
 		}
 		view := proto.Clone(row).(*cri.Image)
-		view.RepoTags, view.RepoDigests = tags, digests
+		view.RepoTags = sc.viewImageNames(row.GetRepoTags(), own)
+		view.RepoDigests = sc.viewImageNames(row.GetRepoDigests(), nil)
 		out = append(out, view)
-		if len(as) > 0 {
+		if as := sc.viewImageNames(pulled[row.GetId()], nil); len(as) > 0 {
 			views[row.GetId()] = as
 		}
 	}

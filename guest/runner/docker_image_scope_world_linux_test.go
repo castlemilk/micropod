@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -206,14 +207,20 @@ func (w *imageWorld) List(_ context.Context, req *images.ListImagesRequest, _ ..
 	return out, nil
 }
 
-// matchesWorldFilters knows the filters the engine sends: target.digest==
-// and labels."k" (present) or labels."k"=="v". Filters are alternatives.
+// matchesWorldFilters knows the filters the engine sends: target.digest==,
+// name~= (a regular expression, as containerd matches it: an image ID
+// prefix's lookup) and labels."k" (present) or labels."k"=="v". Filters are
+// alternatives.
 func matchesWorldFilters(r *images.Image, filters []string) bool {
 	if len(filters) == 0 {
 		return true
 	}
 	for _, f := range filters {
 		switch {
+		case strings.HasPrefix(f, "name~="):
+			if v, err := strconv.Unquote(strings.TrimPrefix(f, "name~=")); err == nil && regexp.MustCompile(v).MatchString(r.GetName()) {
+				return true
+			}
 		case strings.HasPrefix(f, "target.digest=="):
 			if v, err := strconv.Unquote(strings.TrimPrefix(f, "target.digest==")); err == nil && r.GetTarget().GetDigest() == v {
 				return true
