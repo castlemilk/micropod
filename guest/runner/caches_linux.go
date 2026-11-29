@@ -437,6 +437,14 @@ type cachePlan struct {
 func (p *cachePlan) attached() bool { return p != nil && len(p.Mounts) > 0 }
 
 // env returns the plan's variables with the tools skipped at start removed.
+// A skipped tool keeps the dependency proxy its create injected (GOPROXY for
+// gomod, npm's registry for npm and pnpm): the proxy is the rig's, on the
+// Mac, not anything the start left out on the cache disk, so a reader with
+// no store to read yet (a fresh cache disk: on the rig only a trusted job
+// writes the module store) still fetches through it. Before, the proxy went
+// with the store, every such reader fetched from the public proxies, and the
+// depproxy held none of what they fetched. A proxy down at the start goes
+// as before (unreachableProxies, withoutProxies).
 func (p *cachePlan) env(skipped map[string]string) []string {
 	if p == nil {
 		return nil
@@ -448,6 +456,14 @@ func (p *cachePlan) env(skipped map[string]string) []string {
 	for _, t := range cacheTable {
 		if _, gone := skipped[t.Kind]; !gone {
 			out = append(out, p.ToolEnv[t.Kind]...)
+			continue
+		}
+		if key := proxyKey(t.Kind); key != "" && p.Proxy[t.Kind] == proxyInjected {
+			for _, kv := range p.ToolEnv[t.Kind] {
+				if k, _, _ := strings.Cut(kv, "="); k == key {
+					out = append(out, kv)
+				}
+			}
 		}
 	}
 	return out

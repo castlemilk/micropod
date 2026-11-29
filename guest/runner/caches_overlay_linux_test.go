@@ -513,3 +513,55 @@ func TestCacheReaderDoesNotKeepAWritersMark(t *testing.T) {
 		t.Fatal("not cleared once the last writer exited")
 	}
 }
+
+// An untrusted reader on a fresh cache disk (no writer made the module store
+// yet, which on the rig only a trusted job does) still gets the dependency
+// proxy its create decided: GOPROXY names the rig's proxy, not anything on
+// the cache disk, so it goes with the plan, not with the store the start
+// left out. Before, it went with the gomod unit, so every such reader fetched
+// from proxy.golang.org until a trusted job made the store, the depproxy held
+// none of what they fetched, and the sealed store's modules seeds failed
+// ("proxy: holds none"). The store's own variable (GOMODCACHE) still goes.
+func TestCacheReaderOfAMissingModuleStoreKeepsTheProxy(t *testing.T) {
+	useFence(t, "boot-a")
+	useOverlay(t)
+	pol := proxyPolicy()
+	pol.ProxyUntrusted = true
+	pol.SharedL0 = true
+	spec := dockerConfig{Image: "qa", Labels: map[string]string{"io.micropod.cache": "gomod,npm", "io.micropod.cache.trust": "untrusted", "io.micropod.cache.scope": "fresh"}}
+	plan := decideFor(t, pol, spec, nodeGoFacts(), cacheRequest{origin: cacheOrigin{hostFacing: true}, proxyUp: func(string) bool { return true }})
+	if plan.Proxy["gomod"] != proxyInjected || plan.Proxy["npm"] != proxyInjected {
+		t.Fatalf("the create left the proxies out: %v", plan.Proxy)
+	}
+	a := openCacheMounts(&plan, filepath.Join(filepath.Dir(cacheRoot), "c6", "shim"))
+	defer a.close()
+	if a.skipped["gomod"] != skipNoStore || a.skipped["npm"] != skipNoStore {
+		t.Fatalf("skipped %v, want gomod and npm without a store", a.skipped)
+	}
+	if v, _ := envLookup(a.env, "GOPROXY", false); v != "http://10.42.0.1:7677/go|direct" {
+		t.Errorf("GOPROXY %q without the module store, want the rig's proxy (env %v)", v, a.env)
+	}
+	if v, _ := envLookup(a.env, "npm_config_registry", false); v != "http://10.42.0.1:7677/npm" {
+		t.Errorf("npm_config_registry %q without the npm store, want the rig's registry", v)
+	}
+	if _, set := envLookup(a.env, "GOMODCACHE", false); set {
+		t.Errorf("GOMODCACHE kept without its store: %v", a.env)
+	}
+	// What inspect shows is the same environment.
+	if v, _ := envLookup(plan.env(a.skipped), "GOPROXY", false); v == "" {
+		t.Errorf("inspect's environment has no GOPROXY")
+	}
+	// A proxy that does not answer at the start still goes (unreachableProxies).
+	if env := withoutProxies(a.env, plan.unreachableProxies(func(string) bool { return false })); envSet(env, "GOPROXY", false) || envSet(env, "npm_config_registry", true) {
+		t.Errorf("a proxy down at the start was kept: %v", env)
+	}
+	// And a container the create gave no proxy (a reader tier without
+	// proxyUntrusted) gets none from a skipped store.
+	pol.ProxyUntrusted = false
+	plain := decideFor(t, pol, spec, nodeGoFacts(), cacheRequest{origin: cacheOrigin{hostFacing: true}, proxyUp: func(string) bool { return true }})
+	b := openCacheMounts(&plain, filepath.Join(filepath.Dir(cacheRoot), "c7", "shim"))
+	defer b.close()
+	if envSet(b.env, "GOPROXY", false) || envSet(b.env, "npm_config_registry", true) {
+		t.Errorf("a reader tier without proxyUntrusted got a proxy: %v", b.env)
+	}
+}
