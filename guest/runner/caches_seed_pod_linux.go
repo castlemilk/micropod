@@ -491,40 +491,84 @@ func (n node) resolvePinnedToolchain(ctx context.Context, ref string, pull bool)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	st, err := n.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: canonical.String()}})
+	carrying := func() (*cri.Image, error) {
+		st, err := n.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: canonical.String()}})
+		if err != nil {
+			return nil, err
+		}
+		if img := st.GetImage(); img.GetId() != "" && slices.Contains(img.GetRepoDigests(), canonical.String()) {
+			return img, nil
+		}
+		return nil, nil
+	}
+	pullByDigest := func() error {
+		if _, err := n.images.PullImage(ctx, &cri.PullImageRequest{Image: &cri.ImageSpec{Image: canonical.String()}}); err != nil {
+			return fmt.Errorf("pull by digest: %w", err)
+		}
+		return imageSync.Sync()
+	}
+	img, err := carrying()
 	if err != nil {
 		return "", err
 	}
-	img := st.GetImage()
-	if img.GetId() == "" || !slices.Contains(img.GetRepoDigests(), canonical.String()) {
+	if img == nil {
 		if !pull {
 			return "", errors.New("not on the machine")
 		}
-		if _, err := n.images.PullImage(ctx, &cri.PullImageRequest{Image: &cri.ImageSpec{Image: canonical.String()}}); err != nil {
-			return "", fmt.Errorf("pull by digest: %w", err)
-		}
-		if err := imageSync.Sync(); err != nil {
+		if err := pullByDigest(); err != nil {
 			return "", err
 		}
-		if st, err = n.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: canonical.String()}}); err != nil {
+		if img, err = carrying(); err != nil {
 			return "", err
 		}
-		img = st.GetImage()
 	}
-	if img.GetId() == "" || !slices.Contains(img.GetRepoDigests(), canonical.String()) {
+	if img == nil {
 		return "", errors.New("the image found does not carry the pinned digest")
 	}
-	// A record's name is only a name: the one CRI found must point at the
-	// pinned digest itself. Under imageNames shared a job's docker load
-	// writes whatever record names its archive gives (ctr's import takes
-	// io.containerd.image.name as it is), this one included, so a record
-	// named golang@sha256:<pin> could point at the job's own image, and
-	// every Go view of every container would read what that image's
-	// compiler seeded. With the content store at hand the image ID is the
-	// one that digest's own content runs (an index's linux/arm64 manifest's
-	// config), not CRI's index of the name, which may lag a record that just
-	// moved.
 	storeCtx := imageMetadataContext(ctx)
+	id, err := n.pinnedToolchainID(storeCtx, canonical, img)
+	if err != nil && pull {
+		// A job's docker load under imageNames shared can write the record
+		// of the pinned name over the machine's (the pinned label stops a
+		// removal, not a load), and CRI's index then says the name carries
+		// the digest, so nothing above pulls. CRI's pull by digest writes
+		// the record again at the digest's own content
+		// (createOrUpdateImageReference) and indexes it: pull once, and
+		// check again. A refusal is the caller's to report.
+		moved := err
+		if perr := pullByDigest(); perr != nil {
+			return "", fmt.Errorf("%w (%v)", moved, perr)
+		}
+		if img, err = carrying(); err != nil {
+			return "", err
+		}
+		if img == nil {
+			return "", fmt.Errorf("%w, and after a pull by digest the image found does not carry the pinned digest", moved)
+		}
+		if id, err = n.pinnedToolchainID(storeCtx, canonical, img); err == nil {
+			log.Printf("sealed gobuild: toolchain %s: %v; pulled it again by digest, and it is the pinned toolchain", canonical, moved)
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := n.labelEmulatedImage(ctx, canonical.String(), map[string]string{"io.cri-containerd.pinned": "pinned"}); err != nil {
+		return id, fmt.Errorf("hold the image against removal: %w", err)
+	}
+	return id, nil
+}
+
+// pinnedToolchainID is the image the pinned reference canonical runs, img
+// being CRI's image for it. A record's name is only a name: the one CRI found
+// must point at the pinned digest itself. Under imageNames shared a job's
+// docker load writes whatever record names its archive gives (ctr's import
+// takes io.containerd.image.name as it is), this one included, so a record
+// named golang@sha256:<pin> could point at the job's own image, and every Go
+// view of every container would read what that image's compiler seeded. With
+// the content store at hand the image ID is the one that digest's own content
+// runs (an index's linux/arm64 manifest's config), not CRI's index of the
+// name, which may lag a record that just moved.
+func (n node) pinnedToolchainID(storeCtx context.Context, canonical reference.Canonical, img *cri.Image) (string, error) {
 	record, err := n.imageStore.Get(storeCtx, &images.GetImageRequest{Name: canonical.String()})
 	if err != nil {
 		return "", fmt.Errorf("read the pinned image record: %w", err)
@@ -541,9 +585,6 @@ func (n node) resolvePinnedToolchain(ctx context.Context, ref string, pull bool)
 		if id != img.GetId() {
 			return "", fmt.Errorf("the pinned digest runs image %s here, not %s", id, img.GetId())
 		}
-	}
-	if err := n.labelEmulatedImage(ctx, canonical.String(), map[string]string{"io.cri-containerd.pinned": "pinned"}); err != nil {
-		return img.GetId(), fmt.Errorf("hold the image against removal: %w", err)
 	}
 	return img.GetId(), nil
 }

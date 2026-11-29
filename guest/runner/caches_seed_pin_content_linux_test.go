@@ -97,3 +97,84 @@ func TestSealedToolchainIDIsTheOneItsDigestsContentRuns(t *testing.T) {
 		t.Fatalf("CRI's other image for the pinned name resolved %q (%v), held %d", id, err, len(records.updated))
 	}
 }
+
+// repairingImages is CRI's image service whose pull by digest writes the
+// record of that reference again at the digest's own content, and indexes
+// it (CRI's createOrUpdateImageReference), as a pull of golang@sha256:<pin>
+// does over a record a load moved.
+type repairingImages struct {
+	pinImages
+	records *descStore
+	real    *types.Descriptor
+	realID  string
+}
+
+func (r *repairingImages) PullImage(_ context.Context, req *cri.PullImageRequest, _ ...grpc.CallOption) (*cri.PullImageResponse, error) {
+	ref := req.GetImage().GetImage()
+	r.pulled = append(r.pulled, ref)
+	if r.offline {
+		return nil, status.Error(codes.Unavailable, "offline")
+	}
+	r.records.records[ref] = r.real
+	r.images[ref] = &cri.Image{Id: r.realID, RepoDigests: []string{ref}}
+	return &cri.PullImageResponse{ImageRef: r.realID}, nil
+}
+
+// A job's docker load under imageNames shared wrote the record of the pinned
+// name (golang@sha256:<pin>) over the machine's, pointing at its own image:
+// the pinned label stops a removal, not a load, and CRI's index then says the
+// name carries the digest, so the seeder never pulled and only refused, and
+// the key stayed unpinned until its store went. With pulls on, the seeder
+// pulls the pin by digest again, which writes the record back at the pinned
+// content, checks it again and holds it.
+func TestSealedToolchainRecordAJobsLoadMovedIsPulledBackByDigest(t *testing.T) {
+	store := &namespacedContent{blobs: map[string][]byte{}}
+	image := func(what string) (*types.Descriptor, string) {
+		config := store.put(t, ocispec.MediaTypeImageConfig, ocispec.Image{Author: what, Platform: ocispec.Platform{OS: "linux", Architecture: "arm64"}})
+		manifest := store.put(t, ocispec.MediaTypeImageManifest, ocispec.Manifest{Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: ocispec.MediaTypeImageManifest,
+			Config: ocispec.Descriptor{MediaType: config.MediaType, Digest: digest.Digest(config.Digest), Size: config.Size}})
+		index := store.put(t, ocispec.MediaTypeImageIndex, ocispec.Index{Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: ocispec.MediaTypeImageIndex,
+			Manifests: []ocispec.Descriptor{{MediaType: manifest.MediaType, Digest: digest.Digest(manifest.Digest), Size: manifest.Size, Platform: &ocispec.Platform{OS: "linux", Architecture: "arm64"}}}})
+		return index, config.Digest
+	}
+	toolchain, toolchainID := image("the pinned go toolchain")
+	forged, forgedID := image("a job's busybox")
+	ref := "docker.io/library/golang@" + toolchain.Digest
+	records := &descStore{records: map[string]*types.Descriptor{ref: forged}}
+	imgs := &repairingImages{
+		pinImages: pinImages{images: map[string]*cri.Image{ref: {Id: forgedID, RepoDigests: []string{ref}}}},
+		records:   records, real: toolchain, realID: toolchainID,
+	}
+	n := node{images: imgs, imageStore: records, content: store}
+	ctx := context.Background()
+
+	// Pulls off (sealedGo off): refused, nothing pulled or held.
+	if id, err := n.resolvePinnedToolchain(ctx, ref, false); err == nil || id != "" || len(imgs.pulled) != 0 || len(records.updated) != 0 {
+		t.Fatalf("without pulls the moved record resolved %q (%v), pulled %v, held %d", id, err, imgs.pulled, len(records.updated))
+	}
+	// The registry unreachable: refused after one pull.
+	imgs.offline = true
+	if id, err := n.resolvePinnedToolchain(ctx, ref, true); err == nil || id != "" || len(imgs.pulled) != 1 || len(records.updated) != 0 {
+		t.Fatalf("with the registry down the moved record resolved %q (%v), pulled %v, held %d", id, err, imgs.pulled, len(records.updated))
+	}
+	// Pulled back by digest: the pinned toolchain, held.
+	imgs.offline, imgs.pulled = false, nil
+	id, err := n.resolvePinnedToolchain(ctx, ref, true)
+	if err != nil || id != toolchainID {
+		t.Fatalf("after a pull by digest the toolchain resolved %q (%v), want %s", id, err, toolchainID)
+	}
+	if len(imgs.pulled) != 1 || imgs.pulled[0] != ref {
+		t.Errorf("pulled %v, want %s once", imgs.pulled, ref)
+	}
+	if records.records[ref].Digest != toolchain.Digest {
+		t.Errorf("the record of %s points at %s, want its own digest", ref, records.records[ref].Digest)
+	}
+	if len(records.updated) != 1 || records.updated[0].Image.Labels["io.cri-containerd.pinned"] != "pinned" {
+		t.Errorf("the toolchain is not held again: %+v", records.updated)
+	}
+	// The next pass finds it in place and pulls nothing.
+	imgs.pulled = nil
+	if id, err := n.resolvePinnedToolchain(ctx, ref, true); err != nil || id != toolchainID || len(imgs.pulled) != 0 {
+		t.Errorf("the next pass resolved %q (%v) and pulled %v", id, err, imgs.pulled)
+	}
+}
