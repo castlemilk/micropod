@@ -32,9 +32,11 @@ final class RuntimeEngineTests: XCTestCase {
         )
     }
 
+    /// `bundles` are the ids the runtime keeps on disk (never the real app
+    /// root's).
     private func apple(
         _ containers: any ContainerServing = RecordingContainers(ids: ["web"]), stats: any StatsSampling = NoStats(),
-        installed: Bool = true
+        installed: Bool = true, bundles: Set<String> = []
     ) -> AppleEngine {
         AppleEngine(
             services: RuntimeServices(
@@ -42,7 +44,7 @@ final class RuntimeEngineTests: XCTestCase {
                 volumes: VolumeService(
                     client: ContainerCLIClient(executableURL: URL(fileURLWithPath: "/usr/bin/true"))),
                 api: nil, health: nil, exitCodes: nil),
-            cliInstalled: { installed })
+            cliInstalled: { installed }, bundleOnDisk: { bundles.contains($0) })
     }
 
     // MARK: Config
@@ -236,6 +238,34 @@ final class RuntimeEngineTests: XCTestCase {
         }
         let running = RecordingContainers(ids: ["web"])
         try await RuntimeRouter(apple: apple(running), registry: others).delete("web", force: true)
+    }
+
+    /// A container the stopped Apple runtime still keeps on disk is not
+    /// "not found": the runtime's own `unavailable` stands, so a reaper keeps
+    /// the name until that runtime runs. On Gamma one name in the runner
+    /// pool's queue from before the move to hvf still had its bundle.
+    func testDeletingAContainerTheStoppedAppleRuntimeKeepsOnDiskStaysUnavailable() async throws {
+        let others = registry(["MICROPOD_DEFAULT_RUNTIME": "sandbox"])
+        for (name, down) in Self.runtimeDown {
+            let router = RuntimeRouter(
+                apple: apple(FailingContainers(error: down), bundles: ["cf-attempt-apple"]), registry: others)
+            do {
+                try await router.delete("cf-attempt-apple", force: true)
+                XCTFail("\(name): a delete on a stopped runtime succeeded")
+            } catch {
+                XCTAssertEqual(ConnectCodeMapping.code(for: error), "unavailable", name)
+                XCTAssertEqual(error.localizedDescription, down.localizedDescription, "its own answer, \(name)")
+            }
+            do {
+                try await router.delete("cf-attempt-gone", force: true)
+                XCTFail("\(name): a delete of a gone container succeeded")
+            } catch {
+                XCTAssertEqual(ConnectCodeMapping.code(for: error), "not_found", "no bundle: not found, \(name)")
+            }
+        }
+        for id in ["", ".", "..", "../containers", "a/b"] {
+            XCTAssertFalse(AppleEngine.bundleIsOnDisk(id), "never a path outside the app root: '\(id)'")
+        }
     }
 
     /// Another engine the default and Apple's runtime disabled or without

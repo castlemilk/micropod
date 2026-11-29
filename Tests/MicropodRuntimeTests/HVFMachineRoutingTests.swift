@@ -312,7 +312,7 @@ final class HVFMachineRoutingTests: XCTestCase {
                     volumes: VolumeService(
                         client: ContainerCLIClient(executableURL: URL(fileURLWithPath: "/usr/bin/true"))),
                     api: nil, health: nil, exitCodes: nil),
-                cliInstalled: { appleInstalled }),
+                cliInstalled: { appleInstalled }, bundleOnDisk: { _ in false }),
             registry: registry)
     }
 

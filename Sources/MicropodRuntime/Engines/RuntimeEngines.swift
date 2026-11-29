@@ -472,15 +472,38 @@ public struct AppleEngine: RuntimeEngine {
 
     /// The `container` CLI a CLI-backed probe looks for; injectable for tests.
     private let cliPath: String
+    /// Whether the runtime keeps a bundle for a container id on disk,
+    /// answered without the runtime; injectable for tests.
+    private let bundleOnDisk: @Sendable (String) -> Bool
 
     public init(
         services: RuntimeServices, cliInstalled: @escaping @Sendable () -> Bool = AppleEngine.cliIsInstalled,
-        cliPath: String = AppleEngine.defaultCLIPath()
+        cliPath: String = AppleEngine.defaultCLIPath(),
+        bundleOnDisk: @escaping @Sendable (String) -> Bool = AppleEngine.bundleIsOnDisk
     ) {
         self.services = services
         self.cliInstalled = cliInstalled
         self.cliPath = cliPath
+        self.bundleOnDisk = bundleOnDisk
     }
+
+    /// The runtime's default app root; it keeps each container as a bundle
+    /// under `containers/<id>` there, while it runs and while it is stopped.
+    public static let defaultAppRoot = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/com.apple.container")
+
+    /// A bundle for `id` under the default app root (a runtime started with
+    /// another `--app-root` is not seen). Never a path outside it.
+    @Sendable public static func bundleIsOnDisk(_ id: String) -> Bool {
+        guard !id.isEmpty, id != ".", id != "..", !id.contains("/") else { return false }
+        var isDirectory: ObjCBool = false
+        let bundle = defaultAppRoot.appendingPathComponent("containers").appendingPathComponent(id)
+        return FileManager.default.fileExists(atPath: bundle.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// The runtime holds container `id` (it has its bundle), whether or not
+    /// it is running.
+    func keepsBundle(_ id: String) -> Bool { bundleOnDisk(id) }
 
     /// `MICROPOD_CONTAINER_CLI_PATH`, else `/usr/local/bin/container`.
     public static func defaultCLIPath() -> String {
@@ -798,7 +821,9 @@ public struct RuntimeRouter: ContainerServing, LogStreaming, StatsSampling {
     /// (a serving hvf guest that did not answer, with the id not in its
     /// index) may hold the container, so the delete stays `unavailable` and
     /// is retried. Not found there let a Cuttlefish agent release the
-    /// workspace of an attempt whose container was still running.
+    /// workspace of an attempt whose container was still running. Nor when
+    /// the Apple runtime keeps a bundle for the id on disk: that container
+    /// is Apple's, and the runtime's "not running" is still the answer.
     public func delete(_ id: String, force: Bool) async throws {
         let (engine, unanswered) = await resolve(id)
         do {
@@ -811,6 +836,11 @@ public struct RuntimeRouter: ContainerServing, LogStreaming, StatsSampling {
                 throw Self.noAnswer(
                     about: id, from: unanswered, apple: "the Apple runtime, not the default here, is not running")
             }
+            // A bundle on disk is a container the stopped runtime still
+            // holds: its own answer stands (start it, then delete). Gamma's
+            // runner-pool queue kept one such name from before its move to
+            // hvf; not found would have dropped it.
+            guard !apple.keepsBundle(id) else { throw error }
             let searched = registry.extraEngines().map(\.name)
             let where_ = searched.isEmpty ? "no other runtime is enabled" : "not on \(searched.joined(separator: ", "))"
             throw MicropodError.message(
