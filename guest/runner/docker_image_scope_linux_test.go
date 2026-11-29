@@ -844,8 +844,8 @@ cat "$(dirname "$0")/saved"
 	if !strings.Contains(string(args), own) {
 		t.Errorf("ctr exported %q, want the job's own record %s", args, own)
 	}
-	if got := archiveNames(t, []byte(body)); !slices.Equal(got, []string{"RepoTags=app:ci", annotationImageName + "=app:ci", annotationRefName + "=ci"}) {
-		t.Errorf("the saved archive names %v, want app:ci", got)
+	if got := archiveNames(t, []byte(body)); !slices.Equal(got, []string{"RepoTags=app:ci", annotationImageName + "=docker.io/library/app:ci", annotationRefName + "=ci"}) {
+		t.Errorf("the saved archive names %v, want app:ci (docker.io/library/app:ci in index.json, as ctr's export writes it)", got)
 	}
 }
 

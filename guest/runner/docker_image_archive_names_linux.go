@@ -164,7 +164,9 @@ func renameIndexJSON(raw []byte, rename func(string) (string, error), digests ma
 
 // renameManifestJSON renames the RepoTags of Docker's manifest.json, read as
 // containerd's import reads it: the file's first JSON value, decoded into
-// dockerArchiveManifest entries.
+// dockerArchiveManifest entries. A renamed tag is written in its familiar
+// form, as containerd's export writes RepoTags (and the importer normalizes
+// them again); a family's own name has no shorter form.
 func renameManifestJSON(raw []byte, rename func(string) (string, error)) ([]byte, error) {
 	var entries []dockerArchiveManifest
 	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&entries); err != nil {
@@ -178,6 +180,9 @@ func renameManifestJSON(raw []byte, rename func(string) (string, error)) ([]byte
 				return nil, err
 			}
 			if renamed != "" {
+				if named, err := reference.ParseNormalizedNamed(renamed); err == nil {
+					renamed = reference.FamiliarString(named)
+				}
 				out = append(out, renamed)
 			}
 		}
@@ -199,14 +204,21 @@ func (sc imageScope) loadName(name string) (string, error) {
 }
 
 // saveName is the name a family's save writes for a record: the original
-// name of its own, the machine's as it is.
+// name of its own, the machine's as it is, both in full. containerd's
+// importer takes io.containerd.image.name as it is (no normalizing), so a
+// save names an image in full, as ctr's export does for the machine's
+// socket: a familiar "app:1" there would load as a record named "app:1",
+// which no reference to app:1 finds. The load reads that name back on any
+// socket: as it is when the family's names are shared, renamed into the
+// family's own when they are its own (loadName), so save and load are one
+// round trip in either mode.
 func (sc imageScope) saveName(name string) (string, error) {
 	public, kind := sc.publicImageName(name)
 	if kind == hiddenImageName {
 		return "", nil
 	}
 	if named, err := reference.ParseNormalizedNamed(public); err == nil {
-		return reference.FamiliarString(named), nil
+		return named.String(), nil
 	}
 	return public, nil
 }
