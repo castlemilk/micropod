@@ -40,7 +40,7 @@ type dockerRunningBridge struct {
 const dockerEndpointTimeout = 10 * time.Second
 
 func unsupportedDockerSecondaryNetwork() error {
-	return fail(http.StatusNotImplemented, "secondary attachments require named IPv4 bridge networks on a native worker")
+	return fail(http.StatusNotImplemented, "a container on the default bridge network cannot join another network on this engine (secondary attachments are between user-defined IPv4 bridge networks): create it with --network on a network of your own, then connect that one")
 }
 
 func (s *dockerEngine) mutateDockerNetwork(w http.ResponseWriter, r *http.Request, key string, connect bool) error {
@@ -133,7 +133,7 @@ func (s *dockerEngine) changeDockerNetwork(ctx context.Context, c *dockerContain
 	}
 	index := c.secondaryEndpoint(n.ID)
 	if connect {
-		return s.connectDockerSecondaryLocked(ctx, c, b, dir, n, options.Aliases, index)
+		return s.connectDockerSecondaryLocked(ctx, c, b, dir, n, options.Aliases, options.IPv4, index)
 	}
 	if index < 0 {
 		return fail(http.StatusConflict, "container is not connected to network "+n.Name)
@@ -180,7 +180,7 @@ func (c *dockerContainer) recoverDockerNetworkPod(ctx context.Context, dir strin
 	return err
 }
 
-func (s *dockerEngine) connectDockerSecondaryLocked(ctx context.Context, c *dockerContainer, bridge *dockerRunningBridge, dir string, n *workerNetwork, aliases []string, index int) error {
+func (s *dockerEngine) connectDockerSecondaryLocked(ctx context.Context, c *dockerContainer, bridge *dockerRunningBridge, dir string, n *workerNetwork, aliases []string, want string, index int) error {
 	next := slices.Clone(c.SecondaryNetworks)
 	if index >= 0 {
 		if bridge != nil {
@@ -192,7 +192,7 @@ func (s *dockerEngine) connectDockerSecondaryLocked(ctx context.Context, c *dock
 		_, err := c.commitDockerBridge(dir, nil, next)
 		return err
 	}
-	endpoint, err := s.allocateDockerEndpoint(n, aliases)
+	endpoint, err := s.allocateDockerEndpoint(n, aliases, want)
 	if err != nil {
 		return err
 	}
