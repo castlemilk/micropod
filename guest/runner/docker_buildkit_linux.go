@@ -457,6 +457,11 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 	}
 	// What the proxy refuses, it refuses before it records the build, so a
 	// refused Solve holds no ref: every claimed one reaches buildkitd.
+	if s.scope.family() {
+		if err := refuseFamilySolve(req); err != nil {
+			return nil, err
+		}
+	}
 	tags, err := dockerImageExporter(&req.ExporterDeprecated, &req.ExporterAttrsDeprecated)
 	if err != nil {
 		return nil, err

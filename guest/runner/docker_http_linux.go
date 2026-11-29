@@ -561,7 +561,7 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 	case path == "load" && r.Method == "POST":
 		s.imageMu.RLock()
 		defer s.imageMu.RUnlock()
-		return importImages(w, r, s.imageScopeOf(r.Context()))
+		return s.importImages(w, r, s.imageScopeOf(r.Context()))
 	case path == "get" && r.Method == "GET":
 		return s.exportImages(w, r, q["names"])
 	case strings.HasSuffix(path, "/get") && r.Method == "GET":

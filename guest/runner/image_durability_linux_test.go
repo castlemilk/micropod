@@ -214,7 +214,7 @@ func TestLoadAnswersAfterTheImageStoreSync(t *testing.T) {
 		return nil
 	})
 	w := httptest.NewRecorder()
-	if err := importImages(w, httptest.NewRequest(http.MethodPost, "/images/load", strings.NewReader("archive")), imageScope{}); err != nil {
+	if err := (&dockerEngine{}).importImages(w, httptest.NewRequest(http.MethodPost, "/images/load", strings.NewReader("archive")), imageScope{}); err != nil {
 		t.Fatal(err)
 	}
 	if w.Code != 200 || !slices.Equal(steps, []string{"sync (imported: true)"}) {
@@ -222,7 +222,7 @@ func TestLoadAnswersAfterTheImageStoreSync(t *testing.T) {
 	}
 	imageSync = newImageSyncer(func() error { return errors.New("EIO") })
 	w = httptest.NewRecorder()
-	if err := importImages(w, httptest.NewRequest(http.MethodPost, "/images/load", strings.NewReader("archive")), imageScope{}); err == nil || w.Body.Len() != 0 {
+	if err := (&dockerEngine{}).importImages(w, httptest.NewRequest(http.MethodPost, "/images/load", strings.NewReader("archive")), imageScope{}); err == nil || w.Body.Len() != 0 {
 		t.Fatalf("a load whose sync failed answered %d %q (%v)", w.Code, w.Body.String(), err)
 	}
 }

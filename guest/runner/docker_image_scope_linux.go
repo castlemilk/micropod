@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	images "github.com/containerd/containerd/api/services/images/v1"
+	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -521,9 +522,14 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 		return registryPullError(familiar, err)
 	}
 	// Docker's answer for an image without this engine's platform, before
-	// anything is stored.
+	// anything is stored. What the tag names is read from the store when
+	// the store has it, and from the registry only when not: a registry
+	// counts each manifest it serves (Docker Hub's pull limit), and a rig's
+	// jobs each pull their service images. The transfer pull below fetches
+	// nothing the store has either, so a pull of an image the machine has
+	// costs the registry the two lookups (HEAD) of the tag and the digest.
 	native := platforms.Normalize(platforms.MustParse(enginePlatform))
-	if _, err := selectPlatformManifest(ctx, familiar, root, native, fetch); err != nil {
+	if _, err := selectPlatformManifest(ctx, familiar, root, native, s.node.storedFirst(fetch)); err != nil {
 		return err
 	}
 	source := tag.Name() + "@" + root.Digest.String()
@@ -542,6 +548,21 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "Downloaded " + familiar})
 	return nil
+}
+
+// storedFirst is fetch that reads a blob from the content store when it is
+// there (verified against its digest), and from the registry when not.
+func (n node) storedFirst(fetch registryFetch) registryFetch {
+	if n.content == nil {
+		return fetch
+	}
+	return func(ctx context.Context, desc ocispec.Descriptor) ([]byte, error) {
+		stored := &types.Descriptor{MediaType: desc.MediaType, Digest: desc.Digest.String(), Size: desc.Size}
+		if data, err := n.readVerifiedImageBlob(imageMetadataContext(ctx), stored, "image blob"); err == nil {
+			return data, nil
+		}
+		return fetch(ctx, desc)
+	}
 }
 
 // removeScopeImages removes every record of the family with key: its names

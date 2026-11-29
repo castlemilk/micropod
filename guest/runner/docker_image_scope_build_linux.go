@@ -12,6 +12,7 @@ import (
 	control "github.com/moby/buildkit/api/services/control"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // A job family's builds (docker_image_scope_linux.go).
@@ -22,7 +23,10 @@ import (
 // (moby, as dockerImageExporter made it, or image) becomes the family's
 // record name. A pushing exporter is split in two: one that only pushes,
 // under the names the build gave (the registry's names), and one that only
-// stores, under the family's own.
+// stores, under the family's own. Those exporters are all a family's build
+// runs: buildkitd's other way to an exporter, the client's session
+// (EnableSessionExporter), is refused (refuseFamilySolve), and an image
+// exporter named "*" (the build result's names) is no image name.
 //
 // BuildKit resolves a FROM at the registry and, when the registry has no
 // such image, by the same name in the machine's store. A family's own
@@ -47,20 +51,14 @@ func (s dockerBuildSolver) scopeBuildExports(ctx context.Context, req *control.S
 	if !sc.family() {
 		return tags, nil
 	}
-	if req.ExporterDeprecated == "image" {
-		push, err := sc.scopeImageExporter(req.ExporterAttrsDeprecated)
-		if err != nil {
-			return nil, err
-		}
-		if push != nil {
-			// BuildKit takes a list (since v0.13): the stored copy first.
-			req.Exporters = []*control.Exporter{
-				{Type: "image", Attrs: req.ExporterAttrsDeprecated},
-				{Type: "image", Attrs: push},
-			}
-			req.ExporterDeprecated, req.ExporterAttrsDeprecated = "", nil
-		}
+	// BuildKit's client (v0.13 on) sends its first exporter twice, in the
+	// list and in the deprecated pair, and buildkitd reads the pair only
+	// when the list is empty. A family's exporters are the list: the pair
+	// joins it when the list is empty, and goes.
+	if len(req.Exporters) == 0 && req.ExporterDeprecated != "" {
+		req.Exporters = []*control.Exporter{{Type: req.ExporterDeprecated, Attrs: req.ExporterAttrsDeprecated}}
 	}
+	req.ExporterDeprecated, req.ExporterAttrsDeprecated = "", nil
 	var pushes []*control.Exporter
 	for _, exporter := range req.Exporters {
 		if exporter == nil || exporter.Type != "image" {
@@ -96,6 +94,58 @@ func (s dockerBuildSolver) scopeBuildExports(ctx context.Context, req *control.S
 		}
 	}
 	return tags, nil
+}
+
+// refuseFamilySolve refuses what a family's Solve may not ask of buildkitd,
+// and drops the fields of it the engine does not know.
+//
+// With EnableSessionExporter, buildkitd asks the client's session which
+// exporters to run (FindExporters) and runs them: names the engine never
+// sees, since the session passes through it as bytes. Only Docker Build
+// Cloud's driver sets it.
+//
+// A field this engine's BuildKit API (v0.26) does not know passes through
+// gRPC as it came, so a later buildkitd would act on it unseen: of those, a
+// family's request keeps only the ones buildkitd v0.34 reads that name no
+// image (buildkitdSolveFields), and its exporters keep none.
+func refuseFamilySolve(req *control.SolveRequest) error {
+	if req.GetEnableSessionExporter() {
+		return status.Error(codes.InvalidArgument, "a build on a job's Docker socket names its images in its request: "+
+			"BuildKit's session exporter (EnableSessionExporter) is unavailable here")
+	}
+	req.ProtoReflect().SetUnknown(keepProtoFields(req.ProtoReflect().GetUnknown(), buildkitdSolveFields))
+	for _, exporter := range req.GetExporters() {
+		if exporter != nil {
+			exporter.ProtoReflect().SetUnknown(nil)
+		}
+	}
+	return nil
+}
+
+// buildkitdSolveFields are the SolveRequest fields buildkitd v0.34 reads and
+// this engine's BuildKit API does not know: CompatibilityVersion (16, the
+// cache export's format) and ProxyNetwork (17, a network policy).
+var buildkitdSolveFields = map[protowire.Number]bool{16: true, 17: true}
+
+// keepProtoFields is the encoded fields raw holds whose number keep has; a
+// field that does not parse ends it.
+func keepProtoFields(raw []byte, keep map[protowire.Number]bool) []byte {
+	var kept []byte
+	for len(raw) > 0 {
+		num, typ, n := protowire.ConsumeTag(raw)
+		if n < 0 {
+			break
+		}
+		m := protowire.ConsumeFieldValue(num, typ, raw[n:])
+		if m < 0 {
+			break
+		}
+		if keep[num] {
+			kept = append(kept, raw[:n+m]...)
+		}
+		raw = raw[n+m:]
+	}
+	return kept
 }
 
 // scopeImageExporter renames the images one image exporter stores to the

@@ -2,9 +2,13 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"path"
@@ -12,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/distribution/reference"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 // The names inside an image archive (docker save, docker load).
@@ -24,6 +29,14 @@ import (
 // renameImageArchive copies an archive with every name in those two files
 // passed through rename; the blobs are copied byte for byte, and neither
 // file is content-addressed, so the images are the same images.
+//
+// The rename reads each file exactly as containerd's importer does, into
+// the same Go types with encoding/json (which matches a key to its field in
+// any case, takes the last of two keys that match, and for a map merges
+// them), and writes back only what those types hold. So the importer reads
+// back exactly the names the rename wrote: a name under "repotags",
+// "Manifests" or "Annotations", or in a second key of the same field, is
+// renamed like any other.
 
 // imageArchiveIndexLimit bounds index.json and manifest.json, which list
 // images and never hold their content.
@@ -35,10 +48,26 @@ const (
 	annotationRefName   = "org.opencontainers.image.ref.name"
 )
 
+// dockerArchiveManifest is an entry of Docker's manifest.json, as
+// containerd's importer reads it (images/archive ImportIndex).
+type dockerArchiveManifest struct {
+	Config   string
+	RepoTags []string
+	Layers   []string
+}
+
 // renameImageArchive copies the tar archive src to dst with every image name
 // in its index.json and manifest.json replaced by rename's answer; "" drops
 // the name. A rename error ends the copy with it.
 func renameImageArchive(dst io.Writer, src io.Reader, rename func(name string) (string, error)) error {
+	return renameImageArchiveDigests(dst, src, rename, nil)
+}
+
+// renameImageArchiveDigests is renameImageArchive that also records in
+// digests (when not nil) what an image the archive holds can be stored as:
+// the digest of every file small enough to be an image index, manifest or
+// config, and of every manifest index.json lists (loadedImage).
+func renameImageArchiveDigests(dst io.Writer, src io.Reader, rename func(name string) (string, error), digests map[string]bool) error {
 	tr := tar.NewReader(src)
 	tw := tar.NewWriter(dst)
 	for {
@@ -65,7 +94,7 @@ func renameImageArchive(dst io.Writer, src io.Reader, rename func(name string) (
 				return fmt.Errorf("read the image archive's %s: %w", name, err)
 			}
 			if name == "index.json" {
-				raw, err = renameIndexJSON(raw, rename)
+				raw, err = renameIndexJSON(raw, rename, digests)
 			} else {
 				raw, err = renameManifestJSON(raw, rename)
 			}
@@ -85,37 +114,35 @@ func renameImageArchive(dst io.Writer, src io.Reader, rename func(name string) (
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}
-		if _, err := io.Copy(tw, tr); err != nil {
+		var sum hash.Hash
+		var out io.Writer = tw
+		if digests != nil && regular && hdr.Size <= registryManifestLimit {
+			sum = sha256.New()
+			out = io.MultiWriter(tw, sum)
+		}
+		if _, err := io.Copy(out, tr); err != nil {
 			return err
+		}
+		if sum != nil {
+			digests["sha256:"+hex.EncodeToString(sum.Sum(nil))] = true
 		}
 	}
 }
 
-// renameIndexJSON renames the images an OCI index.json names. Its other
-// fields, and each manifest's, are kept as they are.
-func renameIndexJSON(raw []byte, rename func(string) (string, error)) ([]byte, error) {
-	var index map[string]json.RawMessage
+// renameIndexJSON renames the images an OCI index.json names, read as
+// containerd's import reads it (an ocispec.Index, client decodeIndex).
+func renameIndexJSON(raw []byte, rename func(string) (string, error), digests map[string]bool) ([]byte, error) {
+	var index ocispec.Index
 	if err := json.Unmarshal(raw, &index); err != nil {
 		return nil, fail(http.StatusBadRequest, "image archive: index.json is not an image index")
 	}
-	var manifests []map[string]json.RawMessage
-	if m, ok := index["manifests"]; ok {
-		if err := json.Unmarshal(m, &manifests); err != nil {
-			return nil, fail(http.StatusBadRequest, "image archive: index.json lists no manifests")
-		}
-	}
-	for _, manifest := range manifests {
-		var annotations map[string]string
-		if a, ok := manifest["annotations"]; ok {
-			if err := json.Unmarshal(a, &annotations); err != nil {
-				return nil, fail(http.StatusBadRequest, "image archive: index.json has invalid annotations")
-			}
-		}
-		if len(annotations) == 0 {
-			continue
+	for i := range index.Manifests {
+		manifest := &index.Manifests[i]
+		if digests != nil {
+			digests[manifest.Digest.String()] = true
 		}
 		for _, key := range []string{annotationImageName, annotationRefName} {
-			value, ok := annotations[key]
+			value, ok := manifest.Annotations[key]
 			// A ref name that is only a tag ("1.0") names no repository:
 			// the importer's own prefix gives it one.
 			if !ok || key == annotationRefName && !strings.ContainsAny(value, "/:@") {
@@ -126,45 +153,26 @@ func renameIndexJSON(raw []byte, rename func(string) (string, error)) ([]byte, e
 				return nil, err
 			}
 			if renamed == "" {
-				delete(annotations, key)
+				delete(manifest.Annotations, key)
 			} else {
-				annotations[key] = renamed
+				manifest.Annotations[key] = renamed
 			}
 		}
-		b, err := json.Marshal(annotations)
-		if err != nil {
-			return nil, err
-		}
-		manifest["annotations"] = b
-	}
-	if manifests != nil {
-		b, err := json.Marshal(manifests)
-		if err != nil {
-			return nil, err
-		}
-		index["manifests"] = b
 	}
 	return json.Marshal(index)
 }
 
-// renameManifestJSON renames the RepoTags of Docker's manifest.json.
+// renameManifestJSON renames the RepoTags of Docker's manifest.json, read as
+// containerd's import reads it: the file's first JSON value, decoded into
+// dockerArchiveManifest entries.
 func renameManifestJSON(raw []byte, rename func(string) (string, error)) ([]byte, error) {
-	var entries []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &entries); err != nil {
+	var entries []dockerArchiveManifest
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&entries); err != nil {
 		return nil, fail(http.StatusBadRequest, "image archive: manifest.json is not a list of images")
 	}
-	for _, entry := range entries {
-		var tags []string
-		if t, ok := entry["RepoTags"]; ok && string(t) != "null" {
-			if err := json.Unmarshal(t, &tags); err != nil {
-				return nil, fail(http.StatusBadRequest, "image archive: manifest.json has invalid RepoTags")
-			}
-		}
-		if len(tags) == 0 {
-			continue
-		}
-		out := make([]string, 0, len(tags))
-		for _, tag := range tags {
+	for i := range entries {
+		var out []string
+		for _, tag := range entries[i].RepoTags {
 			renamed, err := rename(tag)
 			if err != nil {
 				return nil, err
@@ -173,11 +181,7 @@ func renameManifestJSON(raw []byte, rename func(string) (string, error)) ([]byte
 				out = append(out, renamed)
 			}
 		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, err
-		}
-		entry["RepoTags"] = b
+		entries[i].RepoTags = out
 	}
 	return json.Marshal(entries)
 }
