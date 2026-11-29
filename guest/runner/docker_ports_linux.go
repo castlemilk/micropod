@@ -509,9 +509,12 @@ func openGatewayRelayWith(ctx context.Context, gateway string, port uint16, targ
 // to at its gateway relay: the peer shares a network with target (it could
 // dial target's own address anyway) or is of target's family (the delegated
 // socket's owner and what it created there: a Testcontainers job and its
-// siblings, on whatever networks). A peer address that is no container's is
-// refused. An admitted peer counts against its own family's share of the
-// relays (relayFamilySlots).
+// siblings, on whatever networks). A job's published port (familyPorts) is
+// the job's: the default network, which every container is on, does not
+// count, so another job's client that dials the gateway for a fixed port
+// the first job took there is refused, not handed that job's service. A
+// peer address that is no container's is refused. An admitted peer counts
+// against its own family's share of the relays (relayFamilySlots).
 func (s *dockerEngine) relayAdmits(target *dockerContainer) func(netip.Addr) (string, bool) {
 	return func(peer netip.Addr) (string, bool) {
 		s.mu.Lock()
@@ -523,7 +526,14 @@ func (s *dockerEngine) relayAdmits(target *dockerContainer) func(netip.Addr) (st
 // relayAdmitsLocked is relayAdmits with s.mu held.
 func (s *dockerEngine) relayAdmitsLocked(target *dockerContainer, peer netip.Addr) (string, bool) {
 	from := s.containerAtLocked(peer)
-	if from == nil || from.family() != target.family() && !sharesNetwork(from, target) {
+	if from == nil {
+		return "", false
+	}
+	shares := sharesNetwork
+	if target.familyPorts {
+		shares = sharesNamedNetwork
+	}
+	if from.family() != target.family() && !shares(from, target) {
 		return "", false
 	}
 	return from.family(), true
@@ -669,6 +679,17 @@ func sharesNetwork(a, b *dockerContainer) bool {
 	}
 	return slices.ContainsFunc(a.SecondaryNetworks, func(e dockerSecondaryEndpoint) bool { return on(b, e.NetworkID) })
 }
+
+// sharesNamedNetwork is sharesNetwork without the default network.
+func sharesNamedNetwork(a, b *dockerContainer) bool {
+	on := func(c *dockerContainer, id string) bool {
+		return id != "" && (c.NetworkID == id || c.secondaryEndpoint(id) >= 0)
+	}
+	if on(b, a.NetworkID) {
+		return true
+	}
+	return slices.ContainsFunc(a.SecondaryNetworks, func(e dockerSecondaryEndpoint) bool { return on(b, e.NetworkID) })
+}
 func guestIPv4() (string, error) {
 	dev := "eth0"
 	if os.Getenv("MICROPOD_CI_PUBLISH_IPV4") != "" {
@@ -695,6 +716,10 @@ func (s *dockerEngine) publish(ctx context.Context, c *dockerContainer, podID st
 	if err != nil {
 		return nil, err
 	}
+	family := s.portsOnOwnerLoopback(c)
+	s.mu.Lock()
+	c.pod, c.familyPorts, c.gatewayPorts = podID, family, nil
+	s.mu.Unlock()
 	if c.Config.HostConfig.NetworkMode == "none" {
 		_, err := configurePodNetwork(ctx, s.node, podID, nil, "")
 		return nil, err
@@ -731,6 +756,14 @@ func (s *dockerEngine) publish(ctx context.Context, c *dockerContainer, podID st
 	s.mu.Unlock()
 	if len(ports) == 0 {
 		return nil, nil
+	}
+	if family {
+		// A job's child: its ports are the job's (docker_ports_family_linux.go).
+		open, actual, held, err := s.publishFamilyPorts(ctx, c, ports, target, network)
+		s.mu.Lock()
+		c.Ports, c.gatewayPorts = actual, held
+		s.mu.Unlock()
+		return open, err
 	}
 	var ip string
 	var direct *directEndpoint

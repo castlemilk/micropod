@@ -435,9 +435,10 @@ func (s *dockerEngine) dropAnonymousVolumesLocked(c *dockerContainer) {
 
 // resolveVolumesFrom gives spec the mounts of each container its
 // --volumes-from names (NAME or NAME:ro|rw), among the containers its socket
-// sees, as dockerd does: their volumes and binds at the same targets, read
-// only with :ro, writable with :rw, as the source has them otherwise. A
-// mount at a target spec names itself is its own.
+// sees, as dockerd does: their volumes and binds at the same targets (a
+// volume's directory as that directory), read only with :ro, writable with
+// :rw, as the source has them otherwise. A mount at a target spec names
+// itself is its own.
 func (s *dockerEngine) resolveVolumesFrom(ctx context.Context, spec *dockerConfig) error {
 	own, err := spec.mounts()
 	if err != nil {
@@ -473,7 +474,15 @@ func (s *dockerEngine) resolveVolumesFrom(ctx context.Context, spec *dockerConfi
 			case "rw":
 				m.ReadOnly = false
 			}
-			spec.HostConfig.Mounts = append(spec.HostConfig.Mounts, dockerMount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly})
+			// A mount of a volume's directory (VolumeOptions.Subpath, which
+			// the engine set on the source: ownerViewBinds) stays that
+			// directory, never the whole volume.
+			var options *dockerVolumeOptions
+			if m.VolumeOptions != nil {
+				copied := *m.VolumeOptions
+				options = &copied
+			}
+			spec.HostConfig.Mounts = append(spec.HostConfig.Mounts, dockerMount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly, VolumeOptions: options})
 		}
 	}
 	return nil

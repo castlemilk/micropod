@@ -32,12 +32,30 @@ var dockerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 type dockerMount struct {
 	Type, Source, Target string
 	ReadOnly             bool
-	tmpfs                *dockerTmpfsOptions
+	// VolumeOptions.Subpath mounts a volume's directory or file below its
+	// root. Only the engine sets it: a child of a delegated socket that binds
+	// a path in a volume its creator mounts gets that volume's mount at the
+	// path (ownerViewBinds); a request that names one is refused at parse.
+	VolumeOptions *dockerVolumeOptions `json:",omitempty"`
+	tmpfs         *dockerTmpfsOptions
 	// root, when set, is the bind source of a delegated socket's owner that
 	// this child's bind lies in (dockerRecord.BindRoots): the bind resolves
 	// below it (openMountWithin), never from the workspace.
 	root string
 }
+
+type dockerVolumeOptions struct {
+	Subpath string `json:",omitempty"`
+}
+
+// subpath is the path below the volume's root m mounts ("" for the root).
+func (m dockerMount) subpath() string {
+	if m.Type != "volume" || m.VolumeOptions == nil {
+		return ""
+	}
+	return m.VolumeOptions.Subpath
+}
+
 type dockerHost struct {
 	PortBindings                          portMap
 	PublishAllPorts                       bool
@@ -89,13 +107,19 @@ type dockerConfig struct {
 
 // clearEngineFields drops what a create body said for the fields that are the
 // engine's record of a container rather than Docker options (those tagged
-// Micropod...): the engine sets them itself, from what the create asks for.
-// Taken from a body, MicropodAnonymousVolumes would name a volume, another
-// job's or a path outside the volume store, for the engine to remove with
-// the container or when its create fails.
+// Micropod..., and a mount's VolumeOptions): the engine sets them itself, from
+// what the create asks for. Taken from a body, MicropodAnonymousVolumes would
+// name a volume, another job's or a path outside the volume store, for the
+// engine to remove with the container or when its create fails. What a
+// client may send in VolumeOptions (NoCopy) changes nothing here; a subpath
+// only the engine sets (dockerMount.VolumeOptions, ownerViewBinds), and one a
+// body names is refused with the rest of the mount's options.
 func (c *dockerConfig) clearEngineFields() {
 	c.Aliases = nil
 	c.AnonymousVolumes = nil
+	for i := range c.HostConfig.Mounts {
+		c.HostConfig.Mounts[i].VolumeOptions = nil
+	}
 }
 
 // The CLI sends many empty defaults even for a plain "docker run". A meaningful
@@ -657,6 +681,11 @@ func (c dockerConfig) mounts() ([]dockerMount, error) {
 			return nil, errors.New("invalid or duplicate mount target")
 		}
 		seen[m.Target] = true
+		if sub := m.subpath(); sub != "" {
+			if _, _, alias := legacyCacheVolume(m.Source); alias || !filepath.IsLocal(sub) || filepath.Clean(sub) != sub || strings.ContainsRune(sub, 0) {
+				return nil, errors.New("invalid volume subpath")
+			}
+		}
 		if m.Type == "volume" && dockerName.MatchString(m.Source) {
 			continue
 		}
@@ -863,6 +892,78 @@ func openMount(root, path string) (*os.File, error) {
 		return nil, errors.New("bind source must be a directory or regular file")
 	}
 	return f, nil
+}
+
+// openVolumeSubpath opens sub, a path below the volume name's root (in the
+// volumes directory root), as an O_PATH bind source. It resolves beneath the
+// volume through no magic link and into no other mount: a symlink that
+// leaves the volume (absolute, or one whose ".." climbs above its root) is
+// refused, so a job that plants one in its workspace reaches nothing of
+// another volume's or of the machine's.
+func openVolumeSubpath(root, name, sub string) (*os.File, error) {
+	vol, err := openMount(root, filepath.Join(root, name))
+	if err != nil {
+		return nil, err
+	}
+	defer vol.Close()
+	fd, err := unix.Openat2(int(vol.Fd()), sub, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV})
+	if err != nil {
+		return nil, fmt.Errorf("bind source %s in volume %s: %w", sub, name, err)
+	}
+	f := os.NewFile(uintptr(fd), filepath.Join(name, sub))
+	st, err := f.Stat()
+	if err != nil || (!st.IsDir() && !st.Mode().IsRegular()) {
+		f.Close()
+		return nil, errors.New("bind source must be a directory or regular file")
+	}
+	return f, nil
+}
+
+// makeVolumeSubdirs creates, as Docker creates a missing -v source, the
+// directories of sub below the volume name's root that are not there yet.
+// Each is made and opened beneath the one before it through no symlink, so
+// a symlink planted in the path makes nothing anywhere.
+func makeVolumeSubdirs(root, name, sub string) error {
+	vol, err := openMount(root, filepath.Join(root, name))
+	if err != nil {
+		return err
+	}
+	resolve := unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV
+	if fd, err := unix.Openat2(int(vol.Fd()), sub, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: uint64(resolve)}); err == nil {
+		unix.Close(fd)
+		vol.Close()
+		return nil
+	} else if !errors.Is(err, unix.ENOENT) {
+		vol.Close()
+		return fmt.Errorf("bind source %s in volume %s: %w", sub, name, err)
+	}
+	dir := int(vol.Fd())
+	owned := false
+	defer func() {
+		if owned {
+			unix.Close(dir)
+		}
+		vol.Close()
+	}()
+	for _, part := range strings.Split(sub, "/") {
+		how := &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: uint64(resolve | unix.RESOLVE_NO_SYMLINKS)}
+		next, err := unix.Openat2(dir, part, how)
+		if errors.Is(err, unix.ENOENT) {
+			if err := unix.Mkdirat(dir, part, 0o755); err != nil && !errors.Is(err, unix.EEXIST) {
+				return fmt.Errorf("create bind source %s in volume %s: %w", sub, name, err)
+			}
+			next, err = unix.Openat2(dir, part, how)
+		}
+		if err != nil {
+			return fmt.Errorf("create bind source %s in volume %s: %w", sub, name, err)
+		}
+		if owned {
+			unix.Close(dir)
+		}
+		dir, owned = next, true
+	}
+	return nil
 }
 
 // A volume named micropod-ci-scoped-<scope>-<kind> (any table kind) is an
@@ -2005,8 +2106,12 @@ func (s *dockerEngine) openDockerMount(m dockerMount, createVolume bool, access 
 				return nil, nil, err
 			}
 		}
-		root = filepath.Join(engineRoot, "volumes")
+		root = filepath.Join(volumeStore, "volumes")
 		source = filepath.Join(root, m.Source)
+		if sub := m.subpath(); sub != "" {
+			f, err := openVolumeSubpath(root, m.Source, sub)
+			return f, nil, err
+		}
 		if scope, kind, shared := legacyCacheVolume(m.Source); shared {
 			f, pins, err := openAliasStore(scope, kind, access, privateRoot)
 			if !errors.Is(err, errNoCacheDisk) {

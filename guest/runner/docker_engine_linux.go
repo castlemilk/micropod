@@ -95,7 +95,17 @@ type dockerContainer struct {
 	outputBytes int64
 	IP          string
 	primaryMAC  string
-	Ports       portMap
+	// pod is the running start's pod sandbox ("" when not running): whose
+	// network namespace its family's published ports listen in
+	// (publishFamilyPorts).
+	pod string
+	// familyPorts: the running start published its ports as its job's
+	// (portsOnOwnerLoopback), and gatewayPorts are the ones of them it
+	// holds at the default network's gateway, which another job's fixed
+	// port then is not (familyPortWarnings).
+	familyPorts  bool
+	gatewayPorts []uint16
+	Ports        portMap
 	dockerRecord
 	changed            chan struct{}
 	lifecycle          chan struct{}
@@ -987,9 +997,16 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 		user = facts.User
 	}
 	var roots *childProbeRoots
+	probed := spec
 	if (pol.NpmRegistry != "" || pol.GoProxy != "") && !off {
 		roots = s.probeRoots(ctx, spec)
 		defer roots.close()
+		if roots != nil && roots.spec != nil {
+			// A child's mounts as its create will hold them: a bind of a
+			// path in its creator's workspace volume is that volume's
+			// mount there (ownerViewBinds).
+			probed = *roots.spec
+		}
 	}
 	if pol.NpmRegistry != "" && !off {
 		wd := spec.WorkingDir
@@ -998,11 +1015,11 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 		}
 		// The working directory and every one above it, as the project's
 		// own .npmrc, wherever a bind or a volume puts them.
-		req.projectNpmRegistry = s.projectNpmRegistry(spec, facts.WorkingDir, roots) ||
-			s.mountedConfigSets(spec, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
+		req.projectNpmRegistry = s.projectNpmRegistry(probed, facts.WorkingDir, roots) ||
+			s.mountedConfigSets(probed, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
 	}
 	if pol.GoProxy != "" && !off {
-		req.projectGoProxy = s.mountedConfigSets(spec, goEnvCandidates(env, facts.Passwd, user), goEnvSetsProxy, roots)
+		req.projectGoProxy = s.mountedConfigSets(probed, goEnvCandidates(env, facts.Passwd, user), goEnvSetsProxy, roots)
 	}
 	plan, err := decideCachesFor(pol, spec, facts, req)
 	if err != nil {
@@ -1013,13 +1030,15 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 
 // childProbeRoots holds the config probes of a create through a delegated
 // socket (projectNpmRegistry, mountedConfigSets) to what its child may bind:
-// each bind's root (delegatedBinds on a copy of the request; empty when its
-// binds are not inside its creator's, so no probe reads outside them:
-// whether a probe found a setting shows in the child's environment), and a
+// each bind's root (ownerViewBinds, then delegatedBinds, on a copy of the
+// request; empty when its binds are not inside its creator's mounts, so no
+// probe reads outside them: whether a probe found a setting shows in the
+// child's environment), that copy (spec, nil when it was refused), and a
 // copy of the descriptor the running creator binds each root from, so a
 // probe resolves a root as the creator binds it (openMountWithin).
 type childProbeRoots struct {
 	roots map[string]string
+	spec  *dockerConfig
 	held  map[string]*os.File
 }
 
@@ -1048,11 +1067,15 @@ func (s *dockerEngine) probeRoots(ctx context.Context, spec dockerConfig) *child
 	if owner == nil {
 		return probe
 	}
+	// As delegatedCreateLocked will hold the request, making nothing.
+	if err := ownerView(owner, &spec, false); err != nil {
+		return probe
+	}
 	roots, err := delegatedBinds(owner, &spec)
 	if err != nil {
 		return probe
 	}
-	probe.roots = roots
+	probe.roots, probe.spec = roots, &spec
 	creator, err := s.creatorHoldLocked(viewer, viewer, roots)
 	if err != nil {
 		return probe
@@ -1070,8 +1093,10 @@ func (s *dockerEngine) probeRoots(ctx context.Context, spec dockerConfig) *child
 // openConfigFile opens the file at p, which the request mount m covers, for a
 // config probe: below m's root for a child of a delegated socket (roots, nil
 // for the host's), else below the workspace for a bind, and below the volume
-// itself for a named one, so a symlink a mount carries cannot lead a probe
-// into another job's files.
+// itself for a named one (p is in the volume's directory as if the mount
+// showed its root), below the mount's subpath for a mount of a volume's
+// directory, so a symlink a mount carries cannot lead a probe into another
+// job's files, nor into a part of the volume the mount does not show.
 func (s *dockerEngine) openConfigFile(m dockerMount, p string, roots *childProbeRoots) (*os.File, error) {
 	switch {
 	case m.Type == "bind" && roots != nil:
@@ -1082,6 +1107,22 @@ func (s *dockerEngine) openConfigFile(m dockerMount, p string, roots *childProbe
 		return openMountWithin(s.workspace, root, p, roots.held[root])
 	case m.Type == "bind":
 		return openMount(s.workspace, p)
+	case m.Type == "volume" && dockerName.MatchString(m.Source) && m.subpath() != "":
+		rel, err := filepath.Rel(filepath.Join(configVolumesDir, m.Source), p)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+			return nil, errors.New("config file is outside the volume")
+		}
+		dir, err := openVolumeSubpath(configVolumesDir, m.Source, m.subpath())
+		if err != nil || rel == "." {
+			return dir, err // the mount's own file (a bound go env file)
+		}
+		defer dir.Close()
+		fd, err := unix.Openat2(int(dir.Fd()), rel, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC,
+			Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV})
+		if err != nil {
+			return nil, err
+		}
+		return os.NewFile(uintptr(fd), p), nil
 	case m.Type == "volume" && dockerName.MatchString(m.Source):
 		return openMount(filepath.Join(configVolumesDir, m.Source), p)
 	}
@@ -1464,6 +1505,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		s.publishDockerBridgeNames(c, false)
 		c.IP = ""
 		c.primaryMAC = ""
+		c.pod = ""
 		c.Ports = nil
 		c.Finished = time.Now().UTC()
 		c.RuntimeID = ""
@@ -2193,6 +2235,9 @@ func (c *dockerContainer) mountList() []map[string]any {
 		e := map[string]any{"Type": m.Type, "Source": m.Source, "Destination": m.Target, "RW": !m.ReadOnly, "Mode": "", "Propagation": "rprivate"}
 		if m.Type == "volume" {
 			e["Name"], e["Driver"], e["Source"] = m.Source, "local", volumePath(m.Source)
+			if sub := m.subpath(); sub != "" {
+				e["Source"] = filepath.Join(volumePath(m.Source), sub)
+			}
 			if p, ok := sharedCachePath(m.Source); ok {
 				e["Source"] = p
 			}

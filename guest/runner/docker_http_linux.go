@@ -144,6 +144,17 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		return s.containersSummary(w, r)
 	case path == "info" && method == "GET":
 		info := s.info()
+		if viewerOf(r.Context()) != "" && !privateRootless() {
+			// A container's socket: a bind names a path as that container
+			// sees it, in its own mounts (ownerViewBinds), and, on a
+			// shared-engine rig (portsOnOwnerLoopback), a published port is
+			// on its own loopback. A client that binds its own files
+			// (cf-steps) keeps them in its mounts on such an engine.
+			info["Labels"] = append(info["Labels"].([]string), delegatedBindsLabel)
+			if s.cachePolicy.get().socketForAnyTier() {
+				info["Labels"] = append(info["Labels"].([]string), delegatedPortsLabel)
+			}
+		}
 		info["MicropodCapabilities"] = []string{"restart"}
 		info["NEventsListener"] = s.events.subscribers()
 		writeJSON(w, 200, info)
@@ -182,7 +193,11 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
+		warnings := s.familyPortWarnings(c)
+		if warnings == nil {
+			warnings = []string{}
+		}
+		writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": warnings})
 		return nil
 	case path == "containers/json" && method == "GET":
 		return s.list(w, r)
