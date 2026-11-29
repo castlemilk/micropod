@@ -105,7 +105,7 @@ caller overhead. The MicropodAPI serves its own `/metrics` on :45454.
 
 A project with no trusted writer compiles every Go step cold. The sealed store (guest/runner `caches_sealed_linux.go`, runbook in [shared-engine-rig.md](shared-engine-rig.md#the-sealed-go-build-store)) is a Go build cache the engine seeds itself and every Go view reads as its top lowers; each view's upper also gets a fresh `trim.txt`.
 
-How it was measured: a throwaway machine (8 vCPU, 16 GiB, 24 GiB cache disk, OS disk flush `fsync` as the rig, the rig's payload `master-1adfee9e` with only the engine replaced; default trust untrusted, `dockerSocket: any`, `defaultLimits: none`, shared L0 on, `proxyUntrusted` on). The pinned toolchain is the rig's `golang:1` (`golang@sha256:5f1b98fa…`, go1.27.4, image `9bbd1b0e…`). The fixture is the gate's (`scripts/gates/phase-a/fixture` without `web/`), its modules already in the shared module store; the job is the burst go step, `go test -x -count=1 -run '^$' ./...` then `go build .`, compiles counted from `-x` by `-std` and `-p`, CPU from the container's `cpu.stat`. Each reader is `docker run` labelled as a Cuttlefish untrusted attempt (`trust=untrusted`, `readonly=true`), in a project scope nobody has written. The depproxy's cache-only mode does not exist yet, so `goProxy` pointed at a stand-in on the Mac that implements the contract the seeder asks for (only-if-cached answered from its store or 504, with `X-Micropod-Depproxy: only-if-cached`; filled once by a trusted `go mod download` through it). The seed's numbers are the engine's own log lines.
+How it was measured: a throwaway machine (8 vCPU, 16 GiB, 24 GiB cache disk, OS disk flush `fsync` as the rig, the rig's payload `master-1adfee9e` with only the engine replaced; default trust untrusted, `dockerSocket: any`, `defaultLimits: none`, shared L0 on, `proxyUntrusted` on). The pinned toolchain is the rig's `golang:1` (`golang@sha256:5f1b98fa…`, go1.27.4, image `9bbd1b0e…`). The fixture is the gate's (`scripts/gates/phase-a/fixture` without `web/`), its modules already in the shared module store; the job is the burst go step, `go test -x -count=1 -run '^$' ./...` then `go build .`, compiles counted from `-x` by `-std` and `-p`, CPU from the container's `cpu.stat`. Each reader is `docker run` labelled as a Cuttlefish untrusted attempt (`trust=untrusted`, `readonly=true`), in a project scope nobody has written. The depproxy's cache-only mode did not exist yet, so `goProxy` pointed at a stand-in on the Mac that implemented the contract the seeder then asked for (only-if-cached answered from its store or 504, with `X-Micropod-Depproxy: only-if-cached`; filled once by a trusted `go mod download` through it). That contract was never Cuttlefish's: the seeder now speaks the depproxy's cache-only path, and the third-party slice was measured again against the real depproxy (below, "After the review fixes"). The seed's numbers are the engine's own log lines.
 
 ### A fresh project's reader, before and after each slice
 
@@ -209,6 +209,47 @@ Every burst's 32 readers exited 0 with 3 compiles each. With the monitor checkin
 
 - Four untrusted readers of toolchain A mounted A's `std@gen-000003` and `mod@gen-000001` (and B's `std@gen-000004`), then waited. Meanwhile A's race batch published A's `std@gen-000004`, and a third toolchain's four std batches published its generations 1-4. The four then ran the job: all exited 0, each with 0 / 0 / 3 compiles, 0.45-0.47 s (an undisturbed reader beforehand: 0 / 0 / 3, 0.40 s). The inventory showed A's `gen-000003` held while they ran; the generations they had held were gone 301 s after they exited (the next collection: one runs after every seed and every 5 minutes).
 - A reader of toolchain A was started; A was then unpinned (only B pinned). It exited 0 with 0 / 0 / 3 compiles on the generations it had mounted. A's generations and its key were gone 40 s after it exited (the collection after the next seed).
+
+### After the review fixes: the real depproxy, a setup-go job, writers' trims
+
+Measured again on a throwaway machine with the engine of `claude/sealed-go-store` after the review fixes (3c27f0e29), the same way (8 vCPU, 16 GiB, 24 GiB cache disk, the rig's payload `master-1adfee9e` with only the engine replaced, `defaultTrust: untrusted`, `dockerSocket: any`, `defaultLimits: none`, `sharedL0`, `proxyUntrusted`, `sealedGo.mode: modules` pinning the rig's `golang:1`), except: the disks flushed with `barrier` (not the OS disk `fsync`), and `goProxy` was Cuttlefish's own depproxy, built from its `claude/sealed-go-store` branch (bd191239) and run on the Mac at `127.0.0.1:17677` with a store of its own (`-allow-loopback`), reached as `http://10.42.0.1:17677/go`. The image store started empty; `golang:1` was pulled by digest. Readers are `docker run` labelled as Cuttlefish untrusted attempts in scopes nobody had written, running the burst go step (the gate's fixture, `go test -x -count=1 -run '^$' ./...` then `go build .`).
+
+The std seeds, at `seedCPUs` 4 (CPU now recorded for every batch):
+
+| batch | entries added | bytes | CPU-s | seconds |
+|---|---|---|---|---|
+| std `cgo1` | 3,827 | 158.0 MB | 29.9 | 8.8 |
+| std `cgo0` | 232 | 31.3 MB | 6.8 | 2.7 |
+| std `notrimpath` | 2,663 | 157.0 MB | 27.9 | 8.1 |
+
+The third-party slice against the real depproxy:
+
+- The first reader (u0) compiled 0 std, 125 third-party and 3 own packages (11.8 CPU-s). It got no `GOPROXY`: on a fresh cache disk the shared module store does not exist yet, so the engine leaves the gomod unit out of a reader's start, and the proxy setting goes with it; it fetched from proxy.golang.org. Its exit harvested 125 packages and queued a batch.
+- The seed probed `/cache-only/healthz` (200, `X-Cuttle-Depproxy-Cache-Only: go`), then asked the proxy for the go.mod of the 50 requirements under `/cache-only/go/`: 50 misses (404 naming `go`), no upstream request, and the batch failed as transient (`proxy: the dependency proxy holds none of the 50 required modules`), as designed.
+- A trusted container in another scope ran `go mod download` through the proxy's ordinary `/go/` path, as jobs on the rig fill it: 149 upstream fetches, 63 MB stored. After `POST /micropod/caches/sealed/retry`, the batch published 48 s later (30 s of that the idle window): 97 packages selected, 0 failed, 1,236 entries, 75.0 MB, 11.5 CPU-s, 17.0 s including its downloads through the relay. The proxy counted 192 cache-only hits, 64 cache-only misses (modules of the graph no job had fetched, which drop out) and 180 checksum database requests, and its `upstream_requests` stayed at 149: no seed request reached an upstream.
+- Three untrusted readers of three more fresh scopes: 0 / 0 / 3 compiles, vet 0 / 0 / 2, 0.8 CPU-s, 0.42-0.43 s, 107 upper entries each, `harvest=known`. The design's targets for `sealed_modules_reader` (compiles at most 4, vet at most 2, upper entries at most 120, go step at most 1.0 s and 1.5 CPU-s) all hold. Cuttlefish's gate summary (`scripts/gates/phase-a/sealed_summary.py`) sets `MODULES_UPPER_ENTRIES_MAX = 50` ("measured 20"); this fixture's warm reader leaves 107, so that line of the gate would fail as written. The gate script itself was not run here: it drives the rig's agent against the rig's machine.
+- 32 readers at once in one fresh scope: burst 5.06 s, go step p50 3.34 s (max 3.82), CPU-s p50 0.80, 26.0 in all, 0 / 0 / 3 compiles each (earlier: 3.82-5.29 s, 2.94-4.24 s, 0.80, 25.1-26.6).
+
+A GitHub Actions style job: `buildpack-deps:noble` (Ubuntu 24.04, gcc 13.3, no `go`), which installs the official go1.27.4 release into `/opt/hostedtoolcache/go/1.27.4/arm64` as `actions/setup-go` does (its `compile` is byte-identical to `golang:1`'s), then runs the same go step, untrusted, each run in a fresh scope:
+
+| sealed store | runs | compiles std / third-party / own | vet std / tp / own | cgo runs | CPU-s | go step s |
+|---|---|---|---|---|---|---|
+| off (what such a job got before: no Go view at all) | 2 | 229 / 125 / 3 | 219 / 125 / 2 | 6 | 28.8, 29.2 | 5.14, 5.09 |
+| on | 4 | 14 / 11 / 3 | 14 / 11 / 2 | 6 | 8.6-9.4 | 2.38-2.61 |
+
+The 14 standard packages and 11 third-party ones it still compiles are those whose action names the C compiler (gcc 13.3 against the toolchain image's), and what depends on them. Its upper held 739 entries, 60 MB; its harvest is `not-pinned` (nothing is seeded for an image no key pins).
+
+What the extra view costs a container that runs no Go: 12 sequential untrusted `docker run --rm alpine:3.20 true`, each in a fresh scope, alternating the store on and off in two rounds: medians 94 and 84 ms with the store on, 89.5 and 81 ms off (each round's spread 78-108 ms).
+
+A reader with the trim stamp off and no project store (no `trim.txt` in any lower now, so Go runs its trim over the generations on every run): 0.39-0.45 s and 0.8-0.9 CPU-s, against 0.36-0.43 s and 0.7-0.9 CPU-s with the stamp on, 0 whiteouts either way, three runs each.
+
+A trusted writer and its store's `trim.txt`, five writers in one scope, each printing the `trim.txt` its view shows before and after `go build`: the first saw none (no generation has one now) and its trim's stamp went into the store; the second saw that stamp and left it; a third set it two days back; the fourth saw the aged stamp, trimmed and wrote a fresh one; the fifth saw that and left it. So a writer trims when its own store is a day overdue, and not otherwise.
+
+Seeds beside bursts, with the seed running beside the seeder's loop: a second toolchain (go1.27.3) was pinned, and a 32-wide warm burst started 1 s after one of its std seeds began, followed at once by a control burst. Burst s seeded / control: 4.50 / 4.42 (`cgo1`), 4.42 / 4.42 (`cgo0`), 4.32 / 4.38 (`notrimpath`); go step p50 3.08 / 2.91, 2.98 / 2.96, 2.82 / 2.89; 0 / 0 / 3 compiles throughout. Two further pairs ran beside the same `cgo1` seed, frozen through both: 4.47 / 4.44 and 4.32 / 4.43. The seeds were frozen 53, 30 and 29 s and completed. A modules seed running when the store was switched off (`mode: off`) was stopped (`reason=off`, 4.2 s after it began, 2 s of it before the switch: the policy is read every 2 s) and published nothing; the store and its generations stayed.
+
+This run found a regression in the first round of fixes, fixed in 3c27f0e29: with every std above every mod, validation also checked a batch against other toolchains' generations, and dropped an output another toolchain held with the same bytes, and with it every action that named it. go1.27.3's `cgo1` batch beside go1.27.4 published 668 entries (773 identical outputs dropped, 2,386 actions with them), and its readers then ran 219 std vet steps and 6 cgo steps (13.6 CPU-s against 9.6). With the fix, go1.27.2's batches published whole: 3,827, 232 and 2,663 entries, and its reader vetted 0 std packages.
+
+Not measured: eviction under the cap (the new stamping and the cascade are unit-tested only), the budget check before a pod at a real cap, the output meter on a real large seed, state.json over a long life, and a real GitHub Actions job through the control plane.
 
 ## Starts under churn with cache reader views (2026-11-29)
 
