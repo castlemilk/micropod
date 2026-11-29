@@ -423,8 +423,10 @@ final class HVFMachineTests: XCTestCase {
         let log = LogRecorder()
         let (process, resume) = try await stoppedSleep(log)
         defer { resume.cancel() }
+        XCTAssertTrue(process.isStopped, "the guest watchdog reads it as paused")
         XCTAssertEqual(kill(process.pid, SIGCONT), 0)
         try await waitFor("the waiter to see it run again") { log.lines.contains { $0.contains("was continued") } }
+        XCTAssertFalse(process.isStopped)
         process.signal(SIGTERM)
         let exit = await process.waitForExit()
         XCTAssertEqual(exit.signal, SIGTERM, "a stop and continue is not an exit: \(exit)")

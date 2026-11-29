@@ -149,6 +149,82 @@ The guest raises these at boot, since each one stops containers well before CPU 
 | containers per delegated socket | 64 | 256 |
 | gateway relay connections | 128 a port, 128 a family, 512 in all | 512 a port, 512 a family, 4096 in all |
 
+## When the guest hangs: the watchdog
+
+On 28 Nov the rig's guest hung for 10 min 13 s: every vCPU spun in `Hv::Vcpu::run` (about 1575 % CPU on the Mac), the VMM counted 0 MMIO exits and 0 disk, network and virtio-fs requests over 3 s, the console was silent and `_ping` went unanswered. The machine stayed `running` until a person stopped it. The supervisor now watches for that signature.
+
+### The rule
+
+Once the machine is ready, the supervisor runs a round every 10 s on a fixed cadence (a slow round skips to the next slot; rounds never pile up). A round reads the VMM's `/healthz` on `run/vmm-telemetry.sock`, asks the guest engine for `_ping` with a 5 s timeout, and, only when that fails, reads `/healthz` again.
+
+| round | what it saw | what follows |
+| --- | --- | --- |
+| `ok` | `_ping` answered | nothing |
+| `dead` | no answer for at least 2.5 s (half the ping's timeout), and none of `mmio_exits`, `blk_read_ops`, `blk_write_ops`, `net_tx_packets`, `net_rx_packets`, `fs_requests` moved between the two readings, both from the VMM this supervisor launched and in state `running` | counts toward a restart |
+| `silent` | no answer, and the counters moved: a busy or starved engine | reported only |
+| `blind` | no answer, and a reading is missing, unreadable or from another pid (a telemetry socket left by a killed VMM, another `--telemetry-socket` in `extraArguments`), or the ping failed before 2.5 s (no `run/docker.sock`, a refused connect), so it may never have reached the guest | reported only |
+| `paused` | the VMM process is stopped (SIGSTOP, a debugger) | reported only |
+
+Six `dead` rounds in a row, covering 60 s, are a hang. Any other round, or more than 30 s between two rounds (the Mac slept), starts the count again. Every guest device request reaches the VMM as an MMIO access, and a live guest takes the ping's own vsock connection with one, so a guest that is alive but slow shows activity around a ping it does not answer. `silent`, `blind` and `paused` never restart the machine, however long they last.
+
+In mode `restart`, at a hang the supervisor saves `/metrics` and the last 20 kB of `logs/console.log` in `logs/hang-<UTC>/` (owner-only, the newest 5 kept; at most 3 s), asks `_ping` once more, and if the guest is still silent sends the VMM one SIGTERM, records `guest watchdog: no _ping and no guest activity for N s` as the last exit, and relaunches it as after any unexpected exit. An answer on that last ping cancels the restart. At most 4 watchdog restarts in any hour; past that a hang is only reported and the VMM is left running. The count lives in the supervisor's memory: `machine restart` or an update switchover starts it at 0.
+
+### Modes
+
+machine.json, every key optional:
+
+```json
+"watchdog": {"mode": "report", "intervalSeconds": 10, "hungAfterSeconds": 60, "maxRestartsPerHour": 4}
+```
+
+| mode | does |
+| --- | --- |
+| `off` | no rounds |
+| `report` (the default) | rounds, records and evidence; a hang is recorded as `would-restart`. Never signals the VMM and never runs a profiler |
+| `restart` | as `report`, and a hang is restarted |
+
+What it records: in `logs/supervisor.log`, the first failed round, one line a minute while rounds fail, each decision with the failed rounds by class and the counters' change, and what followed; in `logs/incidents.log`, one JSON line per decision (`restart`, `would-restart`, `recovered-before-restart`, `suppressed` at the cap); in `run/state.json`, `health` (`ok`, `unresponsive`, `hung`, `frozen`) and since when, the mode and the watchdog's restarts. `micropod machine status` prints them as one line:
+
+```
+watchdog:   report; guest ok since 2026-11-29T03:20:11Z; 0 watchdog restarts
+```
+
+### Switching it off on a running machine
+
+The supervisor reads machine.json again whenever the file changes, so a new mode takes effect within one round, with no restart:
+
+```
+f=~/.micropod/hvf/machine.json
+jq '.watchdog.mode = "off"' "$f" > "$f.new" && mv "$f.new" "$f"
+```
+
+A machine.json that does not load keeps the last good mode (logged once), and, as for any key, keeps the next `machine start` from starting. `MICROPOD_HVF_WATCHDOG=off|report|restart` in the supervisor's environment pins the mode for that supervisor's life, whatever the file says (throwaway machines, tests); it needs a new supervisor to change. Set the mode to `off` or `report` before attaching lldb, `sample` or xctrace to the VMM: the 28 Nov hang began 0-2 s after xctrace attached.
+
+### Expected recovery
+
+On the 28 Nov timeline, in mode `restart`:
+
+| step | time |
+| --- | --- |
+| the first `dead` round ends | 5-15 s after the hang (it starts within 10 s; its `_ping` takes 5 s) |
+| the sixth | 55-65 s |
+| evidence | at most 3 s (milliseconds when `/metrics` answers) |
+| the last `_ping` | 5 s |
+| the VMM asks the hung guest to power off, then exits | 10.27 s (its `--shutdown-timeout` of 10 s, measured on 28 Nov) |
+| relaunch backoff, then boot to ready | 1 s, then about 0.8 s |
+
+Plan on 85-100 s from the hang to `ready`, the figure that also leaves 10 s for a profiler sample in the evidence step; without one the sum is 72-85 s. The Cuttlefish agent's docker gate re-probes every 30 s, so leasing resumes 1.5-2 minutes after the hang, against 10 min 13 s on 28 Nov. Work in flight is lost either way: on 28 Nov all 7 running attempts were reported failed about 33 s into the hang, before any threshold.
+
+### Before `restart` is set on a rig
+
+Three gates, in order:
+
+1. On a throwaway idle machine, with the guest engine stopped (SIGSTOP from a privileged `--pid=host` container), at least 30 rounds in a row classify `silent`, with activity above 0, and none `dead`. The rule's claim that a live guest always shows activity around a ping was read from the VMM's vsock code, not measured. The VMM does not trap WFI (0 WFI exits in every sample), so an idle guest can sit in `hv_vcpu_run` with no exits: the counters alone cannot tell it from a dead one, and the ping, which an idle guest answers, has to.
+2. Several days of `report` on the rig, through CI bursts, with no `would-restart` line in `logs/incidents.log`.
+3. One watchdog restart on a throwaway machine while a local Cuttlefish agent runs a build against it, to see how the attempts it kills count toward the agent's infrastructure breaker (5 failures in 10 minutes, 15 minutes of cooldown) before that happens on the rig.
+
+Then `"watchdog": {"mode": "restart"}` in `~/.micropod/hvf/machine.json` turns it on; a supervisor that has the watchdog needs no restart for it. Activating the payload or CLI build that brings the watchdog is one machine restart.
+
 ## Measured
 
 `scripts/gates/scale.sh --engine-from-tree` on a throwaway machine of 16 vCPUs and 48 GiB (OS disk flush `fsync`, as the rig), on an M-series Mac with 128 GB:
