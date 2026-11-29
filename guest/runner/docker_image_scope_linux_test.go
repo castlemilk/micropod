@@ -179,7 +179,9 @@ func TestImageNamesAreTheMachinesByDefault(t *testing.T) {
 }
 
 // storingBuildkit stores what an image exporter names, as BuildKit's
-// containerd exporter does, and records each request.
+// containerd exporter does (an exporter that names nothing stores the image
+// as <dangling-name-prefix>@<manifest digest>, as with
+// danging-name-empty-only), and records each request.
 type storingBuildkit struct {
 	control.ControlClient
 	w        *imageWorld
@@ -199,11 +201,16 @@ func (b *storingBuildkit) Solve(_ context.Context, req *control.SolveRequest, _ 
 		if e.GetType() != "image" || e.GetAttrs()["store"] == "false" {
 			continue
 		}
+		stored := false
 		for name := range strings.SplitSeq(e.GetAttrs()["name"], ",") {
 			if name != "" {
 				b.w.put(name, b.built)
 				names = append(names, name)
+				stored = true
 			}
+		}
+		if prefix := e.GetAttrs()["dangling-name-prefix"]; !stored && prefix != "" {
+			b.w.put(prefix+"@"+b.built.GetDigest(), b.built)
 		}
 	}
 	return &control.SolveResponse{ExporterResponse: map[string]string{"containerimage.config.digest": b.builtID, "image.name": strings.Join(names, ",")}}, nil

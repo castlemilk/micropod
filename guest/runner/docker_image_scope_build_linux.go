@@ -156,6 +156,9 @@ func (sc imageScope) scopeImageExporter(attrs map[string]string) (map[string]str
 	if strings.Contains(attrs["dangling-name-prefix"], privateImageDomain) {
 		return nil, status.Error(codes.InvalidArgument, "names under "+privateImageDomain+" are the engine's own: give the image a name of yours")
 	}
+	if err := sc.ownDanglingName(attrs); err != nil {
+		return nil, err
+	}
 	raw := attrs[buildExporterImageNames]
 	if raw == "" {
 		return nil, nil
@@ -200,6 +203,31 @@ func (sc imageScope) scopeImageExporter(attrs map[string]string) (map[string]str
 	push["store"], push["unpack"] = "false", "false"
 	attrs["push"] = "false"
 	return push, nil
+}
+
+// ownDanglingName makes the name an image exporter that stores gives an
+// image it names nothing for (<dangling-name-prefix>@<digest>: the default
+// builder's moby-dangling, what `docker build` with no -t stores) the
+// family's own, as its tags are. As the machine's name, a family's untagged
+// build was listed to every family and found by its ID.
+func (sc imageScope) ownDanglingName(attrs map[string]string) error {
+	prefix := attrs["dangling-name-prefix"]
+	if !sc.own || prefix == "" {
+		return nil
+	}
+	if stored, err := strconv.ParseBool(attrs["store"]); err == nil && !stored {
+		return nil
+	}
+	named, err := reference.ParseNormalizedNamed(prefix)
+	if err != nil || !reference.IsNameOnly(named) {
+		return status.Errorf(codes.InvalidArgument, "invalid dangling-name-prefix %q: give a repository name", prefix)
+	}
+	own, err := sc.privateImageName(named)
+	if err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	attrs["dangling-name-prefix"] = own
+	return nil
 }
 
 // ownBuildContexts gives a native build of the family a named context for
