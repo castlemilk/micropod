@@ -116,15 +116,32 @@ func importForPlatform(ctx context.Context, platform string, body io.Reader, out
 	return cmd.Run()
 }
 
+// archiveMetadataLimit is how much of an archive's JSON archivePlatforms
+// keeps at most. An image archive's own is kilobytes, a few MiB for one of
+// many images with their attestations; an archive with more is not one this
+// engine imports again (the job's load fails as it did).
+const archiveMetadataLimit = 32 << 20
+
+// imageMetadataEntry reports whether an archive entry is one archivePlatforms
+// may need: manifest.json and index.json, a blob of an OCI layout (a
+// manifest, an index, a config), or a config of docker save's older format
+// (<id>.json beside manifest.json).
+func imageMetadataEntry(name string) bool {
+	return name == "manifest.json" || name == "index.json" || strings.HasPrefix(name, "blobs/") ||
+		!strings.Contains(name, "/") && strings.HasSuffix(name, ".json")
+}
+
 // archivePlatforms reads an image archive (docker save's format, with
 // manifest.json, or an OCI layout's index.json) for the names it gives and
 // whether it holds an image of the engine's platform or of the emulated one.
-// Only its small JSON entries are read.
+// Only the small JSON entries where those are (imageMetadataEntry) are read,
+// at most archiveMetadataLimit of them.
 func archivePlatforms(f *os.File) (names []string, native, emulated bool, err error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, false, false, err
 	}
 	files := map[string][]byte{}
+	kept := int64(0)
 	tr := tar.NewReader(bufio.NewReader(f))
 	for {
 		h, err := tr.Next()
@@ -134,16 +151,23 @@ func archivePlatforms(f *os.File) (names []string, native, emulated bool, err er
 		if err != nil {
 			return nil, false, false, err
 		}
-		if h.Typeflag != tar.TypeReg || h.Size > 1<<20 {
+		name := path.Clean(strings.TrimPrefix(h.Name, "./"))
+		if h.Typeflag != tar.TypeReg || h.Size > 1<<20 || !imageMetadataEntry(name) {
 			continue
 		}
-		b, err := io.ReadAll(tr)
+		// A layer's first byte is not JSON's: it is skipped unread.
+		var first [1]byte
+		if n, _ := io.ReadFull(tr, first[:]); n == 0 || first[0] != '{' && first[0] != '[' {
+			continue
+		}
+		if kept += h.Size; kept > archiveMetadataLimit {
+			return nil, false, false, fmt.Errorf("an image archive with over %d MiB of image metadata", archiveMetadataLimit>>20)
+		}
+		rest, err := io.ReadAll(tr)
 		if err != nil {
 			return nil, false, false, err
 		}
-		if len(b) > 0 && b[0] == '{' || len(b) > 0 && b[0] == '[' {
-			files[path.Clean(strings.TrimPrefix(h.Name, "./"))] = b
-		}
+		files[name] = append(first[:], rest...)
 	}
 	note := func(platform string) {
 		switch platform {

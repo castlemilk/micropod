@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -116,6 +117,42 @@ func TestArchivePlatforms(t *testing.T) {
 	}
 	if !filteredOutLoad("ctr: image might be filtered out\n") || filteredOutLoad("ctr: unexpected EOF") {
 		t.Error("filteredOutLoad")
+	}
+}
+
+// archivePlatforms keeps only the entries an archive's names and platforms
+// are in (docker save's older <id>.json configs among them), at most
+// archiveMetadataLimit of them: JSON anywhere else in an archive is skipped
+// unread, and an archive of more image metadata than that is not one the
+// engine imports again.
+func TestArchivePlatformsKeepsItsMetadataBounded(t *testing.T) {
+	amdConfig := `{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}`
+	dockerManifest := func(config string) string {
+		b, _ := json.Marshal([]map[string]any{{"Config": config, "RepoTags": []string{"bxb/app:amd64"}, "Layers": []string{}}})
+		return string(b)
+	}
+	legacyConfig := digest.FromString(amdConfig).Encoded() + ".json"
+	names, native, emulated, err := archivePlatforms(archiveFile(t, [][2]string{
+		{"0123abcd/json", `{"id":"0123abcd"}`}, {"0123abcd/layer.tar", "layer"}, {legacyConfig, amdConfig}, {"manifest.json", dockerManifest(legacyConfig)},
+	}))
+	if err != nil || !slices.Equal(names, []string{"docker.io/bxb/app:amd64"}) || native || !emulated {
+		t.Errorf("docker save's older format: names %v native %v emulated %v: %v", names, native, emulated, err)
+	}
+
+	configPath, _ := blobOf(amdConfig)
+	image := [][2]string{{configPath, amdConfig}, {"manifest.json", dockerManifest(configPath)}}
+	big := `{"x":"` + strings.Repeat("a", 1<<20-16) + `"}` // under the 1 MiB an entry is read at most
+	var elsewhere, blobs [][2]string
+	for i := range archiveMetadataLimit/len(big) + 2 {
+		elsewhere = append(elsewhere, [2]string{fmt.Sprintf("extra/%d.json", i), big})
+		blobs = append(blobs, [2]string{fmt.Sprintf("blobs/sha256/%064x", i), big})
+	}
+	names, native, emulated, err = archivePlatforms(archiveFile(t, append(slices.Clone(image), elsewhere...)))
+	if err != nil || !slices.Equal(names, []string{"docker.io/bxb/app:amd64"}) || native || !emulated {
+		t.Errorf("an image beside %d MiB of other JSON: names %v native %v emulated %v: %v", len(elsewhere), names, native, emulated, err)
+	}
+	if _, _, _, err := archivePlatforms(archiveFile(t, append(slices.Clone(image), blobs...))); err == nil || !strings.Contains(err.Error(), "image metadata") {
+		t.Errorf("an image beside %d MiB of JSON blobs was read whole: %v", len(blobs), err)
 	}
 }
 
