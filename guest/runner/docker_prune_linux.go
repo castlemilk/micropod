@@ -449,10 +449,14 @@ var buildCacheFields = []string{"id", "parent", "type", "description", "inuse", 
 // nothing: BuildKit's records are the machine's.
 func (s *dockerEngine) pruneBuildCache(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
-	values, err := dockerFilterValues(q.Get("filters"), nil, append([]string{"until", "unused-for"}, buildCacheFields...))
+	values, err := dockerFilterValues(q.Get("filters"), []string{"label", "label!"}, append([]string{"until", "unused-for", "label", "label!"}, buildCacheFields...))
 	if err != nil {
 		return err
 	}
+	// dockerd accepts label filters here (`docker system prune --filter
+	// label=...` sends them) and does not apply them. No build record has a
+	// label: label= keeps every record, label!= keeps none of them.
+	_, labelled := values["label"]
 	req := &control.PruneRequest{}
 	if raw := q.Get("all"); raw != "" {
 		if req.All, err = strconv.ParseBool(raw); err != nil {
@@ -501,7 +505,7 @@ func (s *dockerEngine) pruneBuildCache(w http.ResponseWriter, r *http.Request) e
 	if len(fields) != 0 {
 		req.Filter = []string{strings.Join(fields, ",")}
 	}
-	if familyScoped(r.Context()) {
+	if familyScoped(r.Context()) || labelled {
 		writeJSON(w, http.StatusOK, map[string]any{"CachesDeleted": []string{}, "SpaceReclaimed": 0})
 		return nil
 	}

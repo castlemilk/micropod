@@ -146,6 +146,9 @@ func (d delegatedAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// that probes (docker inspect walks plugins, swarm objects) behaves
 		// as on the host's socket; the engine's own routes say why.
 		code, msg := http.StatusNotImplemented, "operation is unavailable on the Micropod native engine"
+		if strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/commit") {
+			msg = dockerCommitUnavailable
+		}
 		if engineOwnRoute(r.URL.Path) {
 			code, msg = http.StatusForbidden, "the engine's own routes are unavailable on a container's Docker socket"
 		}

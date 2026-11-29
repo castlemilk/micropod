@@ -95,8 +95,8 @@ func TestDockerBridgeCreateSelectsExplicitPrimaryAndDistinctEndpoints(t *testing
 			t.Fatalf("duplicate primary/secondary identity returned %v", err)
 		}
 	})
-	t.Run("static IP and malformed fields are rejected", func(t *testing.T) {
-		for _, endpoint := range []string{`{"IPAMConfig":{"IPv4Address":"10.90.2.6"}}`, `{"Aliases":"invalid"}`, `{"NetworkID":7}`, `[]`} {
+	t.Run("malformed fields are rejected", func(t *testing.T) {
+		for _, endpoint := range []string{`{"IPAMConfig":{"IPv4Address":"10.90.2.x"}}`, `{"IPAMConfig":{"IPv6Address":"fd00::6"}}`, `{"Aliases":"invalid"}`, `{"NetworkID":7}`, `[]`} {
 			body := fmt.Sprintf(`{"Image":"alpine","HostConfig":{"NetworkMode":"primary"},"NetworkingConfig":{"EndpointsConfig":{"secondary":%s}}}`, endpoint)
 			if _, err := parseDockerConfig([]byte(body)); err == nil {
 				t.Fatalf("accepted endpoint %s", endpoint)

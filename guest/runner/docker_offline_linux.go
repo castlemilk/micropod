@@ -20,6 +20,12 @@ import (
 // Open the pause process's namespace before it can be reused. Never modify the
 // worker network namespace, even if CRI returns an unexpected process.
 func (n node) podNetwork(ctx context.Context, id string) (*os.File, error) {
+	return n.podNamespace(ctx, id, "net")
+}
+
+// podNamespace opens the pod's namespace kind (net, uts) through its pause
+// process, refusing one that is the engine's own.
+func (n node) podNamespace(ctx context.Context, id, kind string) (*os.File, error) {
 	r, err := n.runtime.PodSandboxStatus(ctx, &cri.PodSandboxStatusRequest{PodSandboxId: id, Verbose: true})
 	if err != nil {
 		return nil, err
@@ -46,11 +52,11 @@ func (n node) podNetwork(ctx context.Context, id string) (*os.File, error) {
 	if !ok || !filepath.IsAbs(cgroup) || filepath.Clean(cgroup) != cgroup || filepath.Base(cgroup) != id {
 		return nil, errors.New("pause process no longer belongs to the requested pod")
 	}
-	f, err := os.Open(filepath.Join(pinned, "ns/net"))
+	f, err := os.Open(filepath.Join(pinned, "ns", kind))
 	if err != nil {
 		return nil, err
 	}
-	ours, err := os.Stat("/proc/self/ns/net")
+	ours, err := os.Stat(filepath.Join("/proc/self/ns", kind))
 	if err == nil {
 		var theirs os.FileInfo
 		theirs, err = f.Stat()

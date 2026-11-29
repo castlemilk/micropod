@@ -1,0 +1,480 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+// What a container create may carry, beside what docker_config_linux.go
+// parses: the fields dockerd knows, those this engine refuses on a shared
+// kernel (each with its reason), and the options CI jobs pass that it
+// implements here (restart policy, stop signal and timeout, --init,
+// --shm-size, --add-host, --dns, --group-add, --link, --volumes-from,
+// anonymous volumes, tmpfs mounts).
+
+// dockerConfigFields and dockerHostFields are every field of a create's
+// Config and HostConfig that dockerd reads (API 1.44 to 1.47). A key outside
+// them is no Docker option, and dockerd ignores it (as Go's JSON decoder
+// does); one inside them that this engine does not implement is refused when
+// it is set, so that no option meant to change the container is lost.
+const dockerConfigFields = "Hostname Domainname User AttachStdin AttachStdout AttachStderr ExposedPorts Tty OpenStdin StdinOnce Env Cmd Healthcheck ArgsEscaped Image Volumes WorkingDir Entrypoint NetworkDisabled MacAddress OnBuild Labels StopSignal StopTimeout Shell HostConfig NetworkingConfig"
+
+const dockerHostFields = "Binds ContainerIDFile LogConfig NetworkMode PortBindings RestartPolicy AutoRemove VolumeDriver VolumesFrom ConsoleSize Annotations CapAdd CapDrop CgroupnsMode Dns DnsOptions DnsSearch ExtraHosts GroupAdd IpcMode Cgroup Links OomScoreAdj PidMode Privileged PublishAllPorts ReadonlyRootfs SecurityOpt StorageOpt Tmpfs UTSMode UsernsMode ShmSize Sysctls Runtime Isolation CpuShares Memory NanoCpus CgroupParent BlkioWeight BlkioWeightDevice BlkioDeviceReadBps BlkioDeviceWriteBps BlkioDeviceReadIOps BlkioDeviceWriteIOps CpuPeriod CpuQuota CpuRealtimePeriod CpuRealtimeRuntime CpusetCpus CpusetMems Devices DeviceCgroupRules DeviceRequests KernelMemory KernelMemoryTCP MemoryReservation MemorySwap MemorySwappiness OomKillDisable PidsLimit Ulimits CpuCount CpuPercent IOMaximumIOps IOMaximumBandwidth Mounts MaskedPaths ReadonlyPaths Init"
+
+// dockerKnownField reports whether key names one of fields, as Go's JSON
+// decoder matches it (case-insensitively).
+func dockerKnownField(fields, key string) bool {
+	for f := range strings.FieldsSeq(fields) {
+		if strings.EqualFold(f, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// dropUnknownDockerFields removes from m the keys that name no Docker field:
+// dockerd ignores them (testcontainers-node sends the container's name in the
+// body as "name", beside the query parameter).
+func dropUnknownDockerFields(m map[string]any, fields string) {
+	for k := range m {
+		if !dockerKnownField(fields, k) {
+			delete(m, k)
+		}
+	}
+}
+
+// dockerSharedKernelRefusals are the create options this engine refuses
+// whatever their value, because each would reach past the container into the
+// machine's kernel, which every job on the machine shares, or into another
+// job's: the reason is the refusal's message.
+var dockerSharedKernelRefusals = map[string]string{
+	"Privileged":         "--privileged is not available on a shared engine: a privileged container has every capability and device of the machine's kernel, which every job on the machine shares (build images with the default builder, or run the job on a machine of its own)",
+	"CapAdd":             "--cap-add is not available on a shared engine: the added capabilities act on the machine's kernel, which every job on the machine shares",
+	"Devices":            "--device is not available on a shared engine: a host device is the machine's, shared by every job on it",
+	"DeviceCgroupRules":  "--device-cgroup-rule is not available on a shared engine: device access is the machine's, shared by every job on it",
+	"DeviceRequests":     "--gpus is not available: the machine has no GPU to share",
+	"SecurityOpt":        "--security-opt is not available on a shared engine: every container keeps the machine's seccomp, no-new-privileges and LSM profile, which keep it from reaching the kernel every job shares",
+	"CgroupParent":       "--cgroup-parent is not available on a shared engine: a container's cgroup is placed by the engine, beside other jobs' and never inside them",
+	"Cgroup":             "--cgroup is not available on a shared engine: a container's cgroup is its own",
+	"MaskedPaths":        "masked paths cannot be changed on a shared engine: the kernel's /proc and /sys files they hide are the machine's",
+	"ReadonlyPaths":      "read-only paths cannot be changed on a shared engine: the kernel's /proc and /sys files they protect are the machine's",
+	"OomKillDisable":     "--oom-kill-disable is not available on a shared engine: a container that cannot be killed when out of memory would take the machine's memory from every job",
+	"Runtime":            "--runtime is not available: this engine runs every container with its own runtime",
+	"Isolation":          "--isolation is not available: this engine runs Linux containers only",
+	"StorageOpt":         "--storage-opt is not available: this engine's storage takes no per-container options",
+	"VolumeDriver":       "--volume-driver is not available: this engine's volumes are local only",
+	"CpuRealtimePeriod":  "real-time CPU scheduling is not available on a shared engine: it would preempt every job's processes",
+	"CpuRealtimeRuntime": "real-time CPU scheduling is not available on a shared engine: it would preempt every job's processes",
+	"KernelMemory":       "--kernel-memory is not available: the kernel no longer accounts it separately",
+	"KernelMemoryTCP":    "kernel TCP memory limits are not available: the kernel no longer accounts them separately",
+	"MacAddress":         "--mac-address is not available: the engine assigns each endpoint its address",
+	"NetworkDisabled":    "--network-disabled is not available: use --network none",
+}
+
+// dockerNamespaceRefusals are the namespace modes a container may not ask
+// for: each joins a namespace another container or the machine owns.
+func dockerNamespaceRefusal(field, mode string) error {
+	switch {
+	case mode == "" || mode == "private" && (field == "IpcMode" || field == "CgroupnsMode") || mode == "shareable" && field == "IpcMode" || mode == "none" && field == "IpcMode":
+		return nil
+	case mode == "host":
+		return fmt.Errorf("%s=host is not available on a shared engine: the machine's %s namespace is shared by every job on it", dockerNamespaceFlag(field), dockerNamespaceName(field))
+	case strings.HasPrefix(mode, "container:"):
+		return fmt.Errorf("%s=%s is not available: a container's %s namespace is its own, never another container's", dockerNamespaceFlag(field), mode, dockerNamespaceName(field))
+	}
+	return fmt.Errorf("unsupported %s %q", dockerNamespaceFlag(field), mode)
+}
+
+func dockerNamespaceFlag(field string) string {
+	switch field {
+	case "IpcMode":
+		return "--ipc"
+	case "UTSMode":
+		return "--uts"
+	case "UsernsMode":
+		return "--userns"
+	case "CgroupnsMode":
+		return "--cgroupns"
+	}
+	return field
+}
+
+func dockerNamespaceName(field string) string {
+	switch field {
+	case "IpcMode":
+		return "IPC"
+	case "UTSMode":
+		return "UTS"
+	case "UsernsMode":
+		return "user"
+	case "CgroupnsMode":
+		return "cgroup"
+	}
+	return field
+}
+
+// refuseSharedKernelOptions answers the named refusal of the first set
+// option h holds that the engine refuses on a shared kernel; nil when none.
+func refuseSharedKernelOptions(h map[string]any) error {
+	for k, v := range h {
+		if emptyOption(v) {
+			continue
+		}
+		for field, why := range dockerSharedKernelRefusals {
+			if strings.EqualFold(field, k) {
+				return fmt.Errorf("%s", why)
+			}
+		}
+	}
+	for _, field := range []string{"IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode"} {
+		for k, v := range h {
+			if strings.EqualFold(field, k) {
+				mode, _ := v.(string)
+				if err := dockerNamespaceRefusal(field, mode); err != nil {
+					return err
+				}
+				delete(h, k)
+			}
+		}
+	}
+	return nil
+}
+
+// dockerRestartPolicy is HostConfig.RestartPolicy (docker_restart_linux.go).
+type dockerRestartPolicy struct {
+	Name              string
+	MaximumRetryCount int
+}
+
+func (p dockerRestartPolicy) none() bool { return p.Name == "" || p.Name == "no" }
+
+func (p dockerRestartPolicy) validate(autoRemove bool) error {
+	switch p.Name {
+	case "", "no", "always", "unless-stopped":
+		if p.MaximumRetryCount != 0 {
+			return fmt.Errorf("invalid restart policy: maximum retry count can only be used with 'on-failure'")
+		}
+	case "on-failure":
+		if p.MaximumRetryCount < 0 {
+			return fmt.Errorf("invalid restart policy: maximum retry count cannot be negative")
+		}
+	default:
+		return fmt.Errorf("invalid restart policy: unknown policy '%s'; use one of 'no', 'always', 'on-failure', or 'unless-stopped'", p.Name)
+	}
+	if autoRemove && !p.none() {
+		return fmt.Errorf("can't create 'AutoRemove' container with restart policy")
+	}
+	return nil
+}
+
+// dockerStopSignal is a stop signal as Docker names one: SIGTERM, TERM or 15.
+func dockerStopSignal(raw string) (unix.Signal, error) {
+	if raw == "" {
+		return unix.SIGTERM, nil
+	}
+	if n, err := strconv.Atoi(raw); err == nil {
+		if n <= 0 || n > 64 {
+			return 0, fmt.Errorf("invalid stop signal %q", raw)
+		}
+		return unix.Signal(n), nil
+	}
+	if sig := unix.SignalNum("SIG" + strings.TrimPrefix(strings.ToUpper(raw), "SIG")); sig != 0 {
+		return sig, nil
+	}
+	return 0, fmt.Errorf("invalid stop signal %q", raw)
+}
+
+// validateDockerExtraHosts checks --add-host entries: NAME:ADDRESS or
+// NAME=ADDRESS (the CLI sends either), the address an IP or host-gateway.
+func validateDockerExtraHosts(hosts []string) error {
+	for _, entry := range hosts {
+		name, address, ok := dockerExtraHost(entry)
+		if !ok || name == "" || strings.ContainsAny(name, " \t\n#") {
+			return fmt.Errorf("invalid extra host %q: expected NAME:ADDRESS", entry)
+		}
+		if address == "host-gateway" {
+			continue
+		}
+		if _, err := netip.ParseAddr(strings.Trim(address, "[]")); err != nil {
+			return fmt.Errorf("invalid IP address in extra host %q", entry)
+		}
+	}
+	return nil
+}
+
+func dockerExtraHost(entry string) (string, string, bool) {
+	if name, address, ok := strings.Cut(entry, "="); ok {
+		return name, address, true
+	}
+	return strings.Cut(entry, ":")
+}
+
+func validateDockerDNS(servers, search, options []string) error {
+	for _, s := range servers {
+		if _, err := netip.ParseAddr(s); err != nil {
+			return fmt.Errorf("invalid DNS server %q: expected an IP address", s)
+		}
+	}
+	for _, s := range append(append([]string(nil), search...), options...) {
+		if s == "" || strings.ContainsAny(s, " \t\n#;") {
+			return fmt.Errorf("invalid DNS search domain or option %q", s)
+		}
+	}
+	return nil
+}
+
+// validateDockerGroups checks --group-add: numeric groups, as a name would be
+// resolved against the image's /etc/group, which the engine does not read.
+func validateDockerGroups(groups []string) error {
+	for _, g := range groups {
+		if _, err := strconv.ParseUint(g, 10, 32); err != nil {
+			return fmt.Errorf("--group-add %q: this engine adds groups by number (a GID); a group name is not resolved", g)
+		}
+	}
+	return nil
+}
+
+// dockerShmDefault is the size of /dev/shm dockerd gives a container that
+// names none.
+const dockerShmDefault = 64 << 20
+
+func validateDockerShmSize(size int64) error {
+	if size < 0 || size > maxDockerTmpfsBytes {
+		return fmt.Errorf("invalid --shm-size %d: expected a positive size of at most 256 GiB", size)
+	}
+	return nil
+}
+
+// normalizeDockerMounts turns the mounts a create names that the engine
+// keeps in another form into that form: a tmpfs mount (--mount type=tmpfs,
+// compose's long syntax) into a Tmpfs entry, and an anonymous volume (-v
+// /data, Config.Volumes, a volume mount that names no source) into a volume
+// of its own, named as dockerd names one (64 hex digits) and removed with
+// the container on `rm -v` or an AutoRemove exit. An anonymous volume starts
+// empty: the engine does not copy the image's files at its path into it.
+func (c *dockerConfig) normalizeDockerMounts(body []byte) error {
+	var wire struct {
+		HostConfig struct {
+			Mounts []struct {
+				Type, Target string
+				TmpfsOptions *struct {
+					SizeBytes int64
+					Mode      uint32
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		return err
+	}
+	kept := c.HostConfig.Mounts[:0]
+	for i, m := range c.HostConfig.Mounts {
+		switch {
+		case m.Type == "tmpfs":
+			var opts []string
+			if i < len(wire.HostConfig.Mounts) && wire.HostConfig.Mounts[i].TmpfsOptions != nil {
+				o := wire.HostConfig.Mounts[i].TmpfsOptions
+				if o.SizeBytes > 0 {
+					opts = append(opts, "size="+strconv.FormatInt(o.SizeBytes, 10))
+				}
+				if o.Mode != 0 {
+					opts = append(opts, "mode="+strconv.FormatUint(uint64(o.Mode), 8))
+				}
+			}
+			if m.ReadOnly {
+				opts = append(opts, "ro")
+			}
+			if _, dup := c.HostConfig.Tmpfs[m.Target]; dup {
+				return fmt.Errorf("duplicate mount point: %s", m.Target)
+			}
+			if c.HostConfig.Tmpfs == nil {
+				c.HostConfig.Tmpfs = map[string]string{}
+			}
+			c.HostConfig.Tmpfs[m.Target] = strings.Join(opts, ",")
+			continue
+		case m.Type == "volume" && m.Source == "":
+			m.Source = engineID()
+			c.AnonymousVolumes = append(c.AnonymousVolumes, m.Source)
+		}
+		kept = append(kept, m)
+	}
+	c.HostConfig.Mounts = kept
+	if len(c.Volumes) > 0 {
+		targets := map[string]bool{}
+		for _, b := range c.HostConfig.Binds {
+			if parts := strings.Split(b, ":"); len(parts) >= 2 {
+				targets[filepath.Clean(parts[1])] = true
+			}
+		}
+		for _, m := range c.HostConfig.Mounts {
+			targets[filepath.Clean(m.Target)] = true
+		}
+		for target := range c.HostConfig.Tmpfs {
+			targets[filepath.Clean(target)] = true
+		}
+		for _, target := range slices.Sorted(maps.Keys(c.Volumes)) {
+			if targets[filepath.Clean(target)] {
+				continue
+			}
+			name := engineID()
+			c.AnonymousVolumes = append(c.AnonymousVolumes, name)
+			c.HostConfig.Mounts = append(c.HostConfig.Mounts, dockerMount{Type: "volume", Source: name, Target: filepath.Clean(target)})
+		}
+	}
+	return nil
+}
+
+// dockerAnonymousVolumeLabel marks a volume dockerd made for a container
+// rather than one a client named.
+const dockerAnonymousVolumeLabel = "com.docker.volume.anonymous"
+
+// anonymousVolumeName reports whether name is one normalizeDockerMounts gives
+// an anonymous volume (engineID: 64 hex digits). No other name is ever made,
+// or removed, as one: a path ("../x") or another job's named volume is not.
+func anonymousVolumeName(name string) bool { return fullContainerID.MatchString(name) }
+
+// makeAnonymousVolumesLocked makes a create's anonymous volumes before its
+// mounts are opened: created by its socket's owner, as any volume a create
+// names, and labelled anonymous. Each is new: a name that is not an
+// anonymous volume's, or that a volume already has, fails the create rather
+// than adopt that volume. It returns the volumes it made, those too when it
+// fails, for the create to discard if it does not go through. Call with s.mu
+// held.
+func (s *dockerEngine) makeAnonymousVolumesLocked(ctx context.Context, spec dockerConfig) ([]string, error) {
+	createdBy := viewerOf(ctx)
+	if privateRootless() {
+		createdBy = ""
+	}
+	var made []string
+	for _, name := range spec.AnonymousVolumes {
+		if !anonymousVolumeName(name) {
+			return made, fmt.Errorf("invalid anonymous volume name %q", name)
+		}
+		switch _, err := os.Lstat(volumePath(name)); {
+		case err == nil:
+			return made, fmt.Errorf("anonymous volume %s already exists", name)
+		case !errors.Is(err, os.ErrNotExist):
+			return made, err
+		}
+		labels := map[string]string{dockerAnonymousVolumeLabel: ""}
+		if createdBy == "" {
+			labels = stampFamily(ctx, labels)
+		}
+		if err := ensureVolumeBy(name, labels, createdBy); err != nil {
+			return made, err
+		}
+		made = append(made, name)
+	}
+	return made, nil
+}
+
+// discardAnonymousVolumesLocked removes the anonymous volumes a create that
+// failed made (makeAnonymousVolumesLocked). Call with s.mu held.
+func (s *dockerEngine) discardAnonymousVolumesLocked(made []string) {
+	for _, name := range made {
+		if !anonymousVolumeName(name) {
+			continue
+		}
+		if data, err := s.removeVolumeLocked(name); err == nil {
+			go discardVolumeData(data)
+		}
+	}
+}
+
+// ownAnonymousVolume reports whether name is an anonymous volume c's create
+// made: named as one, labelled anonymous, and created by c's socket's owner
+// (makeAnonymousVolumesLocked). Only such a volume goes with c.
+func ownAnonymousVolume(c *dockerContainer, name string) bool {
+	if !anonymousVolumeName(name) {
+		return false
+	}
+	v, err := inspectVolume(name)
+	if err != nil {
+		return false
+	}
+	_, anonymous := v.Labels[dockerAnonymousVolumeLabel]
+	return anonymous && v.createdBy == c.CreatedBy
+}
+
+// dropAnonymousVolumesLocked removes c's anonymous volumes as c goes, when
+// its removal asks for that (`rm -v`, compose down -v) or c was AutoRemove:
+// those no other container mounts (--volumes-from). Their data is deleted
+// in the background. Call with s.mu held, c already out of s.containers.
+func (s *dockerEngine) dropAnonymousVolumesLocked(c *dockerContainer) {
+	if !c.dropVolumes && !c.Config.HostConfig.AutoRemove {
+		return
+	}
+	for _, name := range c.Config.AnonymousVolumes {
+		if !ownAnonymousVolume(c, name) {
+			continue
+		}
+		data, err := s.removeVolumeLocked(name)
+		if err != nil {
+			continue
+		}
+		go func() {
+			if err := discardVolumeData(data); err != nil {
+				log.Printf("remove anonymous volume %s of %s: %v", name, c.ID, err)
+			}
+		}()
+	}
+}
+
+// resolveVolumesFrom gives spec the mounts of each container its
+// --volumes-from names (NAME or NAME:ro|rw), among the containers its socket
+// sees, as dockerd does: their volumes and binds at the same targets, read
+// only with :ro, writable with :rw, as the source has them otherwise. A
+// mount at a target spec names itself is its own.
+func (s *dockerEngine) resolveVolumesFrom(ctx context.Context, spec *dockerConfig) error {
+	own, err := spec.mounts()
+	if err != nil {
+		return err
+	}
+	taken := map[string]bool{}
+	for _, m := range own {
+		taken[m.Target] = true
+	}
+	for _, entry := range spec.HostConfig.VolumesFrom {
+		name, mode, _ := strings.Cut(entry, ":")
+		if mode != "" && mode != "ro" && mode != "rw" && mode != "z" && mode != "Z" {
+			return fail(http.StatusBadRequest, fmt.Sprintf("invalid --volumes-from mode %q: expected ro or rw", mode))
+		}
+		source, err := s.lookupFor(ctx, name)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		mounts, err := source.Config.mounts()
+		s.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		for _, m := range mounts {
+			if m.tmpfs != nil || taken[m.Target] {
+				continue
+			}
+			taken[m.Target] = true
+			switch mode {
+			case "ro":
+				m.ReadOnly = true
+			case "rw":
+				m.ReadOnly = false
+			}
+			spec.HostConfig.Mounts = append(spec.HostConfig.Mounts, dockerMount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly})
+		}
+	}
+	return nil
+}

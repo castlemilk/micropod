@@ -525,7 +525,7 @@ func TestDockerOptionsAndMounts(t *testing.T) {
 	if err != nil || len(mounts) != 1 || mounts[0].Source != "cache" {
 		t.Fatalf("mounts %v %v", mounts, err)
 	}
-	for _, v := range []string{`{"Image":"a","HostConfig":{"Privileged":true}}`, `{"Image":"a","HostConfig":{"RestartPolicy":{"Name":"always"}}}`, `{"Image":"a","HostConfig":{"NetworkMode":"bridge"},"NetworkingConfig":{"EndpointsConfig":{"other":{}}}}`, `{"Image":"a","HostConfig":{"NetworkMode":"none","PortBindings":{"80/tcp":[{}]}}}`} {
+	for _, v := range []string{`{"Image":"a","HostConfig":{"Privileged":true}}`, `{"Image":"a","HostConfig":{"RestartPolicy":{"Name":"always"},"AutoRemove":true}}`, `{"Image":"a","HostConfig":{"NetworkMode":"bridge"},"NetworkingConfig":{"EndpointsConfig":{"other":{}}}}`, `{"Image":"a","HostConfig":{"NetworkMode":"none","PortBindings":{"80/tcp":[{}]}}}`} {
 		if _, err := parseDockerConfig([]byte(v)); err == nil {
 			t.Fatalf("accepted unsupported configuration %s", v)
 		}

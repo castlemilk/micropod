@@ -87,6 +87,9 @@ type dockerRecord struct {
 	// ImagePlatform is the image's platform ("linux/amd64" for an emulated
 	// container); "" for a record an older engine wrote, which is linux/arm64.
 	ImagePlatform string `json:",omitempty"`
+	// RestartCount is how many times the restart policy has started c again
+	// (docker_restart_linux.go).
+	RestartCount int `json:",omitempty"`
 }
 type dockerContainer struct {
 	outputBytes int64
@@ -114,6 +117,16 @@ type dockerContainer struct {
 	// reaped closes once what c's delegated socket created is gone, after
 	// c's removal (reapFamily); nil for a container that owns no family.
 	reaped chan struct{}
+	// The restart policy's state (docker_restart_linux.go): a stop asked for
+	// (no restart follows the exit it causes), the pending restart and its
+	// backoff.
+	manualStop     bool
+	restartPending *time.Timer
+	restartDelay   time.Duration
+	// paused: the container's processes are frozen (docker_pause_linux.go).
+	paused bool
+	// dropVolumes: its removal takes its anonymous volumes (`rm -v`).
+	dropVolumes bool
 }
 type dockerEngine struct {
 	buildkitSocket string
@@ -741,6 +754,11 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	s.capacity.creating.Add(1)
 	defer s.capacity.creating.Add(-1)
 	spec.Labels = stampFamily(ctx, spec.Labels)
+	if len(spec.HostConfig.VolumesFrom) > 0 {
+		if err := s.resolveVolumesFrom(ctx, &spec); err != nil {
+			return nil, err
+		}
+	}
 	spec.HostConfig.applyDefaultLimits(s.cachePolicy.get())
 	s.imageMu.RLock()
 	defer s.imageMu.RUnlock()
@@ -803,6 +821,16 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	// what that container may hand it (docker_delegated_linux.go).
 	var createdBy string
 	var bindRoots map[string]string
+	anonymous, err := s.makeAnonymousVolumesLocked(ctx, spec)
+	created := false
+	defer func() {
+		if !created {
+			s.discardAnonymousVolumesLocked(anonymous)
+		}
+	}()
+	if err != nil {
+		return nil, err
+	}
 	if viewer := viewerOf(ctx); viewer != "" && !privateRootless() {
 		createdBy = viewer
 		if bindRoots, err = s.delegatedCreateLocked(viewer, &spec); err != nil {
@@ -869,6 +897,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		}
 	}
 	s.metrics.cache.recordPlan(plan)
+	created = true
 	return c, nil
 }
 
@@ -1260,7 +1289,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		var bridgeRetireErr error
 		hooks := processHooks{
 			created: func(ctx context.Context, podID, id string) error {
-				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 {
+				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 && !c.Config.needsOCISpec() {
 					return nil
 				}
 				if jobParent != "" {
@@ -1328,9 +1357,12 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 				if err != nil {
 					return err
 				}
-				if resolver != "" {
-					mounts = append(mounts, &cri.Mount{HostPath: resolver, ContainerPath: "/etc/resolv.conf", Readonly: true})
+				// Its hostname, hosts and resolver (docker_etc_files_linux.go).
+				etc, err := s.dockerEtcFiles(startCtx, c, pod.pod, resolver)
+				if err != nil {
+					return err
 				}
+				mounts = append(mounts, etc...)
 				if err := c.Config.configure(cfg, mounts, containerExtras{Env: caches.env, RunAs: c.RunAs}); err != nil {
 					return err
 				}
@@ -1435,6 +1467,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		c.Ports = nil
 		c.Finished = time.Now().UTC()
 		c.RuntimeID = ""
+		c.paused = false
 		c.console = nil
 		if logPersisted {
 			c.LogOffset = logOffset
@@ -1479,6 +1512,8 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			}
 			log.Printf("save Docker container %s after exit %d: %v", c.ID, c.Exit, err)
 			runErr = errors.Join(runErr, err)
+		} else if res.ExitKnown {
+			s.scheduleRestartLocked(c, c.Exit)
 		}
 		c.signal()
 		if !launched {
@@ -1768,6 +1803,14 @@ func (n node) installDockerOCI(ctx context.Context, podID, id string, config doc
 			return fmt.Errorf("configure OCI rlimits: %w", err)
 		}
 	}
+	// --shm-size and --init (docker_init_linux.go), before the console
+	// wraps the process.
+	if config.needsOCISpec() {
+		record.Spec.Value, err = config.specWithShmAndInit(record.Spec.Value)
+		if err != nil {
+			return fmt.Errorf("configure OCI shm and init: %w", err)
+		}
+	}
 	if jobParent != "" {
 		record.Spec.Value, err = specWithJobParent(record.Spec.Value, jobParent, id)
 		if err != nil {
@@ -1811,6 +1854,8 @@ func (s *dockerEngine) removeLocked(c *dockerContainer) (err error) {
 	c.Phase = "removing"
 	delete(s.containers, c.ID)
 	c.removed = true
+	c.cancelRestartLocked()
+	s.dropAnonymousVolumesLocked(c)
 	for id, e := range s.execs {
 		if e.container == c {
 			delete(s.execs, id)
@@ -1840,7 +1885,11 @@ func (s *dockerEngine) removeLocked(c *dockerContainer) (err error) {
 	return errors.Join(syncDir(filepath.Dir(c.dir())), os.RemoveAll(retired))
 }
 func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int64, action string) error {
+	s.thawForStop(ctx, c)
 	s.mu.Lock()
+	// Asked for: no restart policy starts c again after this exit.
+	c.manualStop = true
+	c.cancelRestartLocked()
 	// Starting and running share the same exit count. A replacement can start
 	// before this waiter observes the original runtime's exit notification.
 	exits := c.Exits
@@ -1890,6 +1939,14 @@ func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContai
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
+	}
+	// A stop signal of c's own (--stop-signal, compose's stop_signal) goes
+	// first; CRI's stop sends the image's.
+	if sig := c.stopSignal(); sig != 0 && killDone == nil && timeout > 0 {
+		if s.stopWithSignal(ctx, c, id, sig, timeout) {
+			return nil
+		}
+		timeout = 0
 	}
 	_, err := s.node.runtime.StopContainer(ctx, &cri.StopContainerRequest{ContainerId: id, Timeout: timeout})
 	if killDone != nil {
@@ -2003,6 +2060,10 @@ func (c *dockerContainer) dockerListStatus(now time.Time) string {
 			return fmt.Sprintf("Exited (%d)", c.Exit)
 		}
 		return fmt.Sprintf("Exited (%d) %s ago", c.Exit, dockerHumanDuration(now.Sub(c.Finished)))
+	case "paused":
+		return "Up " + dockerHumanDuration(now.Sub(c.Started)) + " (Paused)"
+	case "restarting":
+		return fmt.Sprintf("Restarting (%d) %s ago", c.Exit, dockerHumanDuration(now.Sub(c.Finished)))
 	case "created":
 		return "Created"
 	case "dead":
@@ -2041,11 +2102,16 @@ func dockerHumanDuration(d time.Duration) string {
 }
 
 func (c *dockerContainer) dockerStatus() string {
-	if c.Phase == "starting" {
+	switch {
+	case c.Phase == "starting":
 		if c.Exits > 0 {
 			return "exited"
 		}
 		return "created"
+	case c.Phase == "running" && c.paused:
+		return "paused"
+	case c.Phase == "exited" && c.restartPending != nil:
+		return "restarting"
 	}
 	return c.Phase
 }
@@ -2055,11 +2121,18 @@ func (c *dockerContainer) inspect() map[string]any {
 	config := c.Config
 	config.Env = mergeEnv(mergeEnv(c.ImageEnv, c.Config.Env), withoutProxies(c.Cache.env(c.CacheSkipped), c.CacheProxy))
 	config.HostConfig.LogConfig = config.HostConfig.LogConfig.withDefault()
-	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running", "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.Failure, "LogError": c.LogError}
+	config.Hostname = c.hostname()
+	if config.HostConfig.RestartPolicy.Name == "" {
+		config.HostConfig.RestartPolicy.Name = "no"
+	}
+	if config.HostConfig.ShmSize == 0 {
+		config.HostConfig.ShmSize = dockerShmDefault
+	}
+	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running", "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.Failure, "LogError": c.LogError}
 	if c.Health != nil {
 		state["Health"] = c.Health.snapshot()
 	}
-	v := map[string]any{"Id": c.ID, "Name": "/" + c.Name, "Created": formatTime(c.Created), "Image": c.ImageID, "Config": config, "HostConfig": config.HostConfig, "Driver": "overlayfs", "Platform": "linux",
+	v := map[string]any{"Id": c.ID, "Name": "/" + c.Name, "Created": formatTime(c.Created), "Image": c.ImageID, "Config": config, "HostConfig": config.HostConfig, "Driver": "overlayfs", "Platform": "linux", "RestartCount": c.RestartCount,
 		"State":           state,
 		"NetworkSettings": map[string]any{"Ports": c.effectivePorts(), "IPAddress": c.IP, "Networks": map[string]any{network: map[string]any{"IPAddress": c.IP, "NetworkID": c.NetworkID, "Aliases": c.Config.Aliases}}},
 		"Mounts":          c.mountList()}
@@ -2202,7 +2275,13 @@ func (s *dockerEngine) info() map[string]any {
 	}
 	if privateRootless() {
 		info["SecurityOptions"] = []string{"name=rootless", "name=no-new-privileges", "name=seccomp,profile=builtin"}
+	} else {
+		// Every container runs with no_new_privs and the runtime's default
+		// seccomp profile, in a cgroup namespace of its own.
+		info["SecurityOptions"] = []string{"name=seccomp,profile=builtin", "name=no-new-privileges", "name=cgroupns"}
 	}
+	info["OperatingSystem"] = "Micropod"
+	info["OSVersion"] = ""
 	var sys unix.Sysinfo_t
 	if unix.Sysinfo(&sys) == nil {
 		info["MemTotal"] = sys.Totalram * uint64(sys.Unit)

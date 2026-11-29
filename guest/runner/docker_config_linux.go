@@ -55,19 +55,47 @@ type dockerHost struct {
 	CapDrop                               []string
 	Sysctls                               map[string]string `json:",omitempty"`
 	Ulimits                               []dockerUlimit    `json:",omitempty"`
+	RestartPolicy                         dockerRestartPolicy
+	ShmSize                               int64    `json:",omitempty"`
+	Init                                  *bool    `json:",omitempty"`
+	ExtraHosts                            []string `json:",omitempty"`
+	Dns, DnsSearch, DnsOptions            []string `json:",omitempty"`
+	GroupAdd                              []string `json:",omitempty"`
+	Links                                 []string `json:",omitempty"`
+	VolumesFrom                           []string `json:",omitempty"`
+	OomScoreAdj                           int64    `json:",omitempty"`
 }
 type dockerConfig struct {
-	Aliases                                 []string                         `json:"MicropodAliases,omitempty"`
-	Endpoints                               map[string]dockerEndpointOptions `json:"-"`
-	ExposedPorts                            map[string]struct{}
-	Image, WorkingDir, User, Hostname       string
-	Entrypoint, Cmd, Env                    []string
+	Aliases                           []string                         `json:"MicropodAliases,omitempty"`
+	Endpoints                         map[string]dockerEndpointOptions `json:"-"`
+	ExposedPorts                      map[string]struct{}
+	Image, WorkingDir, User, Hostname string
+	Entrypoint, Cmd, Env              []string
+	Domainname                        string              `json:",omitempty"`
+	StopSignal                        string              `json:",omitempty"`
+	StopTimeout                       *int                `json:",omitempty"`
+	Volumes                           map[string]struct{} `json:",omitempty"`
+	// AnonymousVolumes are the volumes the create made for Volumes and for
+	// mounts that name no volume (docker_create_options_linux.go): they go
+	// with the container on `rm -v` and on an AutoRemove exit.
+	AnonymousVolumes                        []string            `json:"MicropodAnonymousVolumes,omitempty"`
 	Healthcheck                             *dockerHealthConfig `json:",omitempty"`
 	Shell                                   []string            `json:",omitempty"`
 	Labels                                  map[string]string
 	HostConfig                              dockerHost
 	AttachStdin, AttachStdout, AttachStderr bool
 	Tty, OpenStdin, StdinOnce               bool
+}
+
+// clearEngineFields drops what a create body said for the fields that are the
+// engine's record of a container rather than Docker options (those tagged
+// Micropod...): the engine sets them itself, from what the create asks for.
+// Taken from a body, MicropodAnonymousVolumes would name a volume, another
+// job's or a path outside the volume store, for the engine to remove with
+// the container or when its create fails.
+func (c *dockerConfig) clearEngineFields() {
+	c.Aliases = nil
+	c.AnonymousVolumes = nil
 }
 
 // The CLI sends many empty defaults even for a plain "docker run". A meaningful
@@ -113,7 +141,15 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return spec, err
 	}
-	if err := supportedOptions(raw, "ExposedPorts Image WorkingDir User Entrypoint Cmd Env Labels HostConfig AttachStdin AttachStdout AttachStderr Tty OpenStdin StdinOnce Hostname NetworkingConfig Healthcheck Shell"); err != nil {
+	// No Docker field, so ignored, as dockerd ignores one (and raw drops it).
+	spec.clearEngineFields()
+	dropUnknownDockerFields(raw, dockerConfigFields)
+	delete(raw, "ArgsEscaped") // Windows only
+	delete(raw, "OnBuild")     // an image's, kept by dockerd and never run
+	if err := refuseSharedKernelOptions(raw); err != nil {
+		return spec, err
+	}
+	if err := supportedOptions(raw, "ExposedPorts Image WorkingDir User Entrypoint Cmd Env Labels HostConfig AttachStdin AttachStdout AttachStderr Tty OpenStdin StdinOnce Hostname Domainname NetworkingConfig Healthcheck Shell StopSignal StopTimeout Volumes"); err != nil {
 		return spec, err
 	}
 	if err := supportedOptions(obj(raw["Healthcheck"]), "Test Interval Timeout StartPeriod StartInterval Retries"); err != nil {
@@ -152,7 +188,23 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 			return spec, fmt.Errorf("unsupported PID mode %q: a container has its own process namespace", mode)
 		}
 		delete(h, "PidMode")
-		if err := supportedOptions(h, "PortBindings PublishAllPorts Binds Mounts Tmpfs AutoRemove ReadonlyRootfs ConsoleSize Memory NanoCpus CpuQuota CpuPeriod CpuShares CpusetCpus PidsLimit NetworkMode LogConfig CapDrop Sysctls Ulimits"); err != nil {
+		dropUnknownDockerFields(h, dockerHostFields)
+		// The CLI writes the file itself; Windows-only resources.
+		for _, k := range []string{"ContainerIDFile", "CpuCount", "CpuPercent", "IOMaximumIOps", "IOMaximumBandwidth"} {
+			delete(h, k)
+		}
+		if err := refuseSharedKernelOptions(h); err != nil {
+			return spec, err
+		}
+		// Accepted, with no effect of their own here: the guest has no swap,
+		// and one memory node.
+		for _, k := range []string{"MemoryReservation", "MemorySwap", "MemorySwappiness"} {
+			delete(h, k)
+		}
+		if mems, _ := h["CpusetMems"].(string); mems == "" || mems == "0" {
+			delete(h, "CpusetMems")
+		}
+		if err := supportedOptions(h, "PortBindings PublishAllPorts Binds Mounts Tmpfs AutoRemove ReadonlyRootfs ConsoleSize Memory NanoCpus CpuQuota CpuPeriod CpuShares CpusetCpus PidsLimit NetworkMode LogConfig CapDrop Sysctls Ulimits RestartPolicy ShmSize Init ExtraHosts Dns DnsSearch DnsOptions GroupAdd Links VolumesFrom OomScoreAdj"); err != nil {
 			return spec, err
 		}
 		if raw, ok := h["Ulimits"].([]any); ok {
@@ -171,10 +223,28 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 			for _, v := range mounts {
 				if obj, ok := v.(map[string]any); ok {
 					if vo, ok := obj["VolumeOptions"].(map[string]any); ok && obj["Type"] == "volume" {
+						delete(vo, "Labels") // a new volume's; the engine keeps none for it
 						if err := supportedOptions(vo, "NoCopy"); err != nil {
 							return spec, err
 						}
 						delete(obj, "VolumeOptions")
+					}
+					if bo, ok := obj["BindOptions"].(map[string]any); ok && obj["Type"] == "bind" {
+						if p, _ := bo["Propagation"].(string); p == "rprivate" || p == "private" {
+							delete(bo, "Propagation")
+						}
+						delete(bo, "CreateMountpoint")
+						if err := supportedOptions(bo, ""); err != nil {
+							return spec, fmt.Errorf("bind option %w", err)
+						}
+						delete(obj, "BindOptions")
+					}
+					delete(obj, "Consistency") // macOS file sharing only
+					if to, ok := obj["TmpfsOptions"].(map[string]any); ok && obj["Type"] == "tmpfs" {
+						if err := supportedOptions(to, "SizeBytes Mode"); err != nil {
+							return spec, fmt.Errorf("tmpfs option %w", err)
+						}
+						delete(obj, "TmpfsOptions")
 					}
 					if err := supportedOptions(obj, "Type Source Target ReadOnly"); err != nil {
 						return spec, err
@@ -183,6 +253,12 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 			}
 		}
 	}
+	if err := spec.normalizeDockerMounts(body); err != nil {
+		return spec, err
+	}
+	// "NAME" with no value is one the client's environment does not set:
+	// dockerd sets nothing for it.
+	spec.Env = slices.DeleteFunc(spec.Env, func(kv string) bool { return !strings.Contains(kv, "=") })
 	if _, err := spec.requestedPorts(); err != nil {
 		return spec, err
 	}
@@ -221,8 +297,46 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 		}
 		h.Sysctls[key] = strconv.FormatUint(value, 10)
 	}
-	if !dockerName.MatchString(networkName(h.NetworkMode)) || h.NetworkMode == "host" {
+	switch {
+	case h.NetworkMode == "host":
+		return spec, errors.New("--network host is not available on a shared engine: the machine's network namespace, and every port on it, is shared by every job on it (publish a port with -p instead)")
+	case strings.HasPrefix(h.NetworkMode, "container:"):
+		return spec, errors.New("--network container:NAME is not available: a container's network namespace is its own (put both containers on one network and reach the other by name)")
+	case !dockerName.MatchString(networkName(h.NetworkMode)):
 		return spec, errors.New("invalid network mode")
+	}
+	if err := h.RestartPolicy.validate(h.AutoRemove); err != nil {
+		return spec, err
+	}
+	if h.RestartPolicy.Name == "no" {
+		spec.HostConfig.RestartPolicy.Name = ""
+	}
+	if _, err := dockerStopSignal(spec.StopSignal); err != nil {
+		return spec, err
+	}
+	if spec.StopTimeout != nil && (*spec.StopTimeout < -1 || *spec.StopTimeout > 65535) {
+		return spec, errors.New("invalid stop timeout: expected -1 or 0 to 65535 seconds")
+	}
+	if err := validateDockerExtraHosts(h.ExtraHosts); err != nil {
+		return spec, err
+	}
+	if err := validateDockerDNS(h.Dns, h.DnsSearch, h.DnsOptions); err != nil {
+		return spec, err
+	}
+	if err := validateDockerGroups(h.GroupAdd); err != nil {
+		return spec, err
+	}
+	if err := validateDockerShmSize(h.ShmSize); err != nil {
+		return spec, err
+	}
+	if h.OomScoreAdj < 0 || h.OomScoreAdj > 1000 {
+		return spec, errors.New("--oom-score-adj: a container may only raise its score (0 to 1000): a lower one would make the kernel kill another job's processes first")
+	}
+	if spec.Domainname != "" && !dockerName.MatchString(spec.Domainname) {
+		return spec, errors.New("invalid domain name")
+	}
+	if spec.Hostname != "" && (len(spec.Hostname) > 63 || !dockerName.MatchString(spec.Hostname)) {
+		return spec, errors.New("invalid hostname: expected 1 to 63 of [A-Za-z0-9_.-]")
 	}
 	for _, cap := range h.CapDrop {
 		if !strings.EqualFold(cap, "all") {
@@ -2101,6 +2215,14 @@ func (s dockerConfig) configure(c *cri.ContainerConfig, mounts []*cri.Mount, ext
 	r.CpuQuota, r.CpuPeriod = h.cpuBandwidth(r.CpuQuota, r.CpuPeriod)
 	if h.PidsLimit != nil && *h.PidsLimit > 0 {
 		r.Unified["pids.max"] = strconv.FormatInt(*h.PidsLimit, 10)
+	}
+	if h.OomScoreAdj > 0 {
+		r.OomScoreAdj = h.OomScoreAdj
+	}
+	for _, g := range h.GroupAdd {
+		if gid, err := strconv.ParseInt(g, 10, 64); err == nil {
+			sec.SupplementalGroups = append(sec.SupplementalGroups, gid)
+		}
 	}
 	return nil
 }

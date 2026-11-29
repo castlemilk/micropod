@@ -220,7 +220,13 @@ func (s *dockerEngine) containerLifecycle(w http.ResponseWriter, r *http.Request
 	var mutate func() error
 	switch op {
 	case "start":
-		mutate = func() error { return s.start(c, false, viewerOf(ctx)) }
+		mutate = func() error {
+			s.mu.Lock()
+			c.manualStop = false
+			c.cancelRestartLocked()
+			s.mu.Unlock()
+			return s.start(c, false, viewerOf(ctx))
+		}
 	case "kill":
 		signal, err := dockerPID1Signal(q.Get("signal"))
 		if err != nil {
@@ -239,15 +245,29 @@ func (s *dockerEngine) containerLifecycle(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return err
 		}
+		if op == "stop" {
+			timeout = c.dockerDefaultStopTimeout(q, timeout)
+		}
 		mutate = func() error { return s.stop(ctx, c, timeout, op) }
 	case "restart":
 		timeout, err := dockerRestartTimeout(q)
 		if err != nil {
 			return err
 		}
+		if q.Get("signal") == "" {
+			timeout = c.dockerDefaultStopTimeout(q, timeout)
+		}
 		mutate = func() error { return s.restart(ctx, c, timeout) }
 	case "":
-		mutate = func() error { return s.remove(ctx, c, truth(q.Get("force"))) }
+		dropVolumes := truth(q.Get("v"))
+		mutate = func() error {
+			if dropVolumes {
+				s.mu.Lock()
+				c.dropVolumes = true
+				s.mu.Unlock()
+			}
+			return s.remove(ctx, c, truth(q.Get("force")))
+		}
 	default:
 		return fail(501, "unsupported container operation: "+op)
 	}
@@ -294,5 +314,8 @@ func (s *dockerEngine) restart(ctx context.Context, c *dockerContainer, timeout 
 	if err := s.restartable(c); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	c.manualStop = false
+	s.mu.Unlock()
 	return s.start(c, true, viewerOf(ctx))
 }

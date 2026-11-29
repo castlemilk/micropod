@@ -127,6 +127,8 @@ A runner that runs as a container on the machine, with `-v /var/run/docker.sock:
 
 A runner that runs as a macOS process uses the machine's own socket (`DOCKER_HOST`); the runner itself supports `container:` jobs only on Linux, so on such a runner only the docker commands of its steps reach the machine. Attribute them with a per-job `DOCKER_CONFIG` as above.
 
+What the engine answers for each Docker CLI, compose and Testcontainers operation, measured against dockerd, and what it refuses on a shared kernel with the reason, is in [docker-api-coverage.md](docker-api-coverage.md); `scripts/gates/docker-api.sh` measures it again on a throwaway machine.
+
 `cache-to`/`cache-from` `type=gha` and `type=registry` are BuildKit's own and reach their service from the machine, not from the job's network. They are not exercised by the gate.
 
 ### linux/amd64 jobs

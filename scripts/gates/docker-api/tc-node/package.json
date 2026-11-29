@@ -1,0 +1,1 @@
+{"name": "tc-node-flows", "private": true, "type": "module", "dependencies": {"testcontainers": "11.7.1"}}
