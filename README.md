@@ -401,7 +401,7 @@ binds, so a bind of a renamed parent of one of its read-only binds, or of a syml
 on its socket that needs this check while the container is not running is refused, HTTP 409; such a bind resolves
 below what the running container binds, whatever symlink the path of its own bind runs through, and the host's own
 start of the child while the container is stopped refuses one whose path does, HTTP 403), mounts a volume
-the container was given read-only only read-only, publishes its ports on the container's own loopback (127.0.0.1 in its network namespace, never on the Mac), and cannot be given a socket in turn. What it created there goes
+the container was given read-only only read-only, publishes its ports on the container's own loopback under `dockerSocket: any` (127.0.0.1 in its network namespace, never on the Mac; under the default policy, on the Mac as before), and cannot be given a socket in turn. What it created there goes
 with the container: its removal stops and removes those containers, then the networks and volumes it created there
 (data included) once nothing uses them, so the next job of the same compose project finds the names free (an engine
 start does the same for anything whose creator is gone; what cannot be removed at once, such as a container a `docker

@@ -339,14 +339,23 @@ func TestDelegatedCreateBindsTheJobsWorkspace(t *testing.T) {
 	}
 }
 
-// GET /info on a container's socket says where its binds resolve and where
-// its ports listen; the machine's own socket does not.
+// GET /info on a container's socket says where its binds resolve and, on a
+// shared-engine rig (dockerSocket: any), that its ports listen on its own
+// loopback; the machine's own socket says neither. Under the default
+// policy a child's ports are the machine's (portsOnOwnerLoopback).
 func TestDelegatedInfoSaysWhereBindsAndPortsAre(t *testing.T) {
-	s, owner, _, _, _ := delegatedFixture(t)
-	var info struct{ Labels []string }
-	if code := getJSON(t, delegatedClient(t, s, owner.ID), "/info", &info); code != 200 ||
-		!slices.Contains(info.Labels, delegatedBindsLabel) || !slices.Contains(info.Labels, delegatedPortsLabel) {
-		t.Fatalf("delegated /info: %d %v", code, info.Labels)
+	s, owner, child, _, _ := delegatedFixture(t)
+	for _, policy := range []string{"", `{"dockerSocket":"trusted"}`, `{"dockerSocket":"any"}`} {
+		s.cachePolicy = policyLoader{path: engineForPolicy(t, policy).cachePolicy.path}
+		rig := strings.Contains(policy, "any")
+		var info struct{ Labels []string }
+		if code := getJSON(t, delegatedClient(t, s, owner.ID), "/info", &info); code != 200 ||
+			!slices.Contains(info.Labels, delegatedBindsLabel) || slices.Contains(info.Labels, delegatedPortsLabel) != rig {
+			t.Fatalf("policy %q: delegated /info: %d %v", policy, code, info.Labels)
+		}
+		if s.portsOnOwnerLoopback(child) != rig || s.portsOnOwnerLoopback(owner) {
+			t.Fatalf("policy %q: the child's ports on its job's loopback %v, the host-created owner's %v", policy, s.portsOnOwnerLoopback(child), s.portsOnOwnerLoopback(owner))
+		}
 	}
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest("GET", "/info", nil))

@@ -81,10 +81,11 @@ func serveWord(t *testing.T, word string) string {
 	return l.Addr().String()
 }
 
-// dialIn dials addr from inside ns and returns what it reads.
+// dialIn dials addr from inside ns (nil: the test's own, the engine's) and
+// returns what it reads.
 func dialIn(ns *os.File, network, addr string) (string, error) {
 	var got string
-	err := inDockerNetworkNamespace(ns, func() error {
+	dial := func() error {
 		c, err := net.DialTimeout(network, addr, 2*time.Second)
 		if err != nil {
 			return err
@@ -94,7 +95,13 @@ func dialIn(ns *os.File, network, addr string) (string, error) {
 		b, err := io.ReadAll(c)
 		got = string(b)
 		return err
-	})
+	}
+	var err error
+	if ns == nil {
+		err = dial()
+	} else {
+		err = inDockerNetworkNamespace(ns, dial)
+	}
 	return got, err
 }
 
@@ -116,12 +123,12 @@ func TestFamilyPortsAreEachJobsOwnLoopback(t *testing.T) {
 	childA := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("b", 64), CreatedBy: strings.Repeat("a", 64)}}
 	childB := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("d", 64), CreatedBy: strings.Repeat("c", 64)}}
 	ctx := context.Background()
-	a, n, err := s.openFamilyPort(ctx, childA, nsA, nil, 5432, serveWord(t, "postgres of job A"))
+	a, n, _, err := s.openFamilyPort(ctx, childA, nsA, nil, "", 5432, serveWord(t, "postgres of job A"))
 	if err != nil || n != 5432 {
 		t.Fatalf("job A: %d %v", n, err)
 	}
 	defer closePorts(a)
-	b, n, err := s.openFamilyPort(ctx, childB, nsB, nil, 5432, serveWord(t, "postgres of job B"))
+	b, n, _, err := s.openFamilyPort(ctx, childB, nsB, nil, "", 5432, serveWord(t, "postgres of job B"))
 	if err != nil || n != 5432 {
 		t.Fatalf("job B publishing the same port: %d %v", n, err)
 	}
@@ -151,12 +158,12 @@ func TestFamilyPortsAreEachJobsOwnLoopback(t *testing.T) {
 		t.Fatal("a job's published port listens in the engine's namespace")
 	}
 	// The job's own listener has it: refused, as Docker refuses a taken port.
-	_, _, err = s.openFamilyPort(ctx, childA, nsA, nil, 5432, serveWord(t, "second"))
+	_, _, _, err = s.openFamilyPort(ctx, childA, nsA, nil, "", 5432, serveWord(t, "second"))
 	var api apiError
 	if !errors.As(err, &api) || api.code != 500 || !strings.Contains(api.message, "already allocated") {
 		t.Fatalf("publishing a port taken in the job: %v", err)
 	}
-	picked, n, err := s.openFamilyPort(ctx, childA, nsA, nil, 0, serveWord(t, "picked"))
+	picked, n, _, err := s.openFamilyPort(ctx, childA, nsA, nil, "", 0, serveWord(t, "picked"))
 	if err != nil || n == 0 {
 		t.Fatalf("a picked port: %d %v", n, err)
 	}
@@ -190,5 +197,62 @@ func TestFamilyPortListenerIsOnTheLoopbackDevice(t *testing.T) {
 	raw.Control(func(fd uintptr) { dev, serr = unix.GetsockoptString(int(fd), unix.SOL_SOCKET, unix.SO_BINDTODEVICE) })
 	if serr != nil || strings.TrimRight(dev, "\x00") != "lo" {
 		t.Fatalf("bound to %q: %v", dev, serr)
+	}
+}
+
+// A fixed port the first job took at the gateway is that job's there: a
+// second job publishing the same port has it on its own loopback, its
+// create says the gateway's is another job's, and its client that dials the
+// gateway is refused by the first job's relay, not handed the first job's
+// service (both are on the flat default network). The first job's own
+// client is still served there.
+func TestAFixedPortAtTheGatewayIsNeverAnotherJobsService(t *testing.T) {
+	nsA, nsB := jobNamespace(t), jobNamespace(t)
+	old := defaultGateway
+	defaultGateway = func() string { return "127.0.0.1" } // the engine's namespace, as 10.88.0.1 is
+	t.Cleanup(func() { defaultGateway = old })
+	s := engineForPolicy(t, `{"dockerSocket":"any"}`)
+	id := func(c byte) string { return strings.Repeat(string(c), 64) }
+	mk := func(c byte, createdBy, ip string) *dockerContainer {
+		k := &dockerContainer{IP: ip, dockerRecord: dockerRecord{ID: id(c), Phase: "running", CreatedBy: createdBy,
+			Config: dockerConfig{Image: "postgres", HostConfig: dockerHost{PortBindings: portMap{"5432/tcp": {{HostPort: "5432"}}}}}}, changed: make(chan struct{})}
+		s.containers[k.ID] = k
+		return k
+	}
+	jobA, jobB := mk('a', "", "10.88.0.10"), mk('c', "", "127.0.0.1") // job B's client dials from the gateway's own address here
+	childA, childB := mk('b', jobA.ID, "10.88.0.11"), mk('d', jobB.ID, "10.88.0.13")
+	childA.familyPorts, childB.familyPorts = true, true
+	ctx := context.Background()
+	gateways := []string{"127.0.0.1"}
+	a, n, atDefault, err := s.openFamilyPort(ctx, childA, nsA, gateways, "127.0.0.1", 5432, serveWord(t, "postgres of job A"))
+	if err != nil || n != 5432 || !atDefault {
+		t.Fatalf("job A: %d at the gateway %v: %v", n, atDefault, err)
+	}
+	defer closePorts(a)
+	childA.gatewayPorts = []uint16{n}
+	if w := s.familyPortWarnings(childB); len(w) != 1 || !strings.Contains(w[0], "127.0.0.1:5432") || !strings.Contains(w[0], "another job's") {
+		t.Fatalf("job B's create warnings: %q", w)
+	}
+	if w := s.familyPortWarnings(mk('e', jobA.ID, "10.88.0.14")); len(w) != 0 {
+		t.Fatalf("job A's own second container warned of its own port: %q", w)
+	}
+	b, n, atDefault, err := s.openFamilyPort(ctx, childB, nsB, gateways, "127.0.0.1", 5432, serveWord(t, "postgres of job B"))
+	if err != nil || n != 5432 || atDefault {
+		t.Fatalf("job B: %d at the gateway %v: %v", n, atDefault, err)
+	}
+	defer closePorts(b)
+	if got, err := dialIn(nsB, "tcp4", "127.0.0.1:5432"); err != nil || got != "postgres of job B" {
+		t.Fatalf("job B at its own loopback: %q %v", got, err)
+	}
+	// Job B's client at the gateway: job A's relay refuses it.
+	if got, _ := dialIn(nil, "tcp4", "127.0.0.1:5432"); got != "" {
+		t.Fatalf("job B's client at the gateway was handed %q", got)
+	}
+	// Job A's own client there is served.
+	s.mu.Lock()
+	jobB.IP, jobA.IP = "10.88.0.12", "127.0.0.1"
+	s.mu.Unlock()
+	if got, err := dialIn(nil, "tcp4", "127.0.0.1:5432"); err != nil || got != "postgres of job A" {
+		t.Fatalf("job A's client at the gateway: %q %v", got, err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 
 	"golang.org/x/sys/unix"
@@ -44,22 +45,41 @@ import (
 // every job, and what a job's service listens on is the job's. It is still
 // relayed at the container networks' gateways (openGatewayRelay), where a
 // client in a container that reads /.dockerenv dials a sibling's mapped port
-// (Testcontainers, its Ryuk reaper), with the same rule: only the child's
-// family or a container on its network. The gateways are the machine's, so
-// a fixed port there is the first job's that takes it; a port the engine
-// picks (-p 5432, -P, Testcontainers) is one free at the owner's loopback and
-// at every gateway, so it is reachable at both.
+// (Testcontainers, its Ryuk reaper), for the child's family alone or a
+// container on a network of the child's other than the default one, which
+// every container is on (relayAdmitsLocked). The gateways are the
+// machine's, so a fixed port there is the first job's that takes it: a
+// second job's client that dials the gateway for its own is refused there,
+// never handed the first job's service, and the second job's create says so
+// (familyPortWarnings). A port the engine picks (-p 5432, -P,
+// Testcontainers) is one free at the owner's loopback and at every gateway,
+// so it is reachable at both.
+//
+// This is the shared-engine rig's rule, where the policy gives a delegated
+// socket to a container of any tier (`dockerSocket: any`) and untrusted jobs
+// publish side by side (portsOnOwnerLoopback). Under the default policy only
+// a trusted container, which may do anything the host can, has a socket (a
+// devcontainer that runs compose), and its children's ports are the
+// machine's, on the Mac's loopback, as Docker Desktop publishes them.
 
 // familyPortTries bounds how many ports the engine picks before it gives up
 // finding one free at the owner's loopback and at every gateway.
 const familyPortTries = 32
 
+// portsOnOwnerLoopback reports whether c's published ports are its job's
+// (this file): c was created through a delegated socket, and the policy
+// gives one to a container of any tier.
+func (s *dockerEngine) portsOnOwnerLoopback(c *dockerContainer) bool {
+	return c.CreatedBy != "" && !privateRootless() && s.cachePolicy.get().socketForAnyTier()
+}
+
 // publishFamilyPorts publishes ports (container port -> requested bindings)
 // of c, a child of a delegated socket at target on network (nil for the
 // default one), in its family owner's network namespace and at the gateways.
-// It returns what it opened (also on an error, for the caller to close) and
-// the bindings as Docker reports them (127.0.0.1:<port>).
-func (s *dockerEngine) publishFamilyPorts(ctx context.Context, c *dockerContainer, ports portMap, target string, network *workerNetwork) ([]*publishedPort, portMap, error) {
+// It returns what it opened (also on an error, for the caller to close), the
+// bindings as Docker reports them (127.0.0.1:<port>), and the ports it holds
+// at the default network's gateway.
+func (s *dockerEngine) publishFamilyPorts(ctx context.Context, c *dockerContainer, ports portMap, target string, network *workerNetwork) ([]*publishedPort, portMap, []uint16, error) {
 	s.mu.Lock()
 	owner, pod := s.containers[c.CreatedBy], ""
 	if owner != nil && owner.busy() {
@@ -70,7 +90,7 @@ func (s *dockerEngine) publishFamilyPorts(ctx context.Context, c *dockerContaine
 	if pod != "" {
 		var err error
 		if ns, err = s.node.podNetwork(ctx, pod); err != nil {
-			return nil, nil, fmt.Errorf("the network namespace of the container this Docker socket belongs to: %w", err)
+			return nil, nil, nil, fmt.Errorf("the network namespace of the container this Docker socket belongs to: %w", err)
 		}
 		defer ns.Close()
 	} else {
@@ -79,29 +99,35 @@ func (s *dockerEngine) publishFamilyPorts(ctx context.Context, c *dockerContaine
 		log.Printf("published ports of %.12s: the container whose Docker socket created it is not running; only the gateway relays serve them", c.ID)
 	}
 	gateways := relayGateways(network)
+	dflt := defaultGateway()
 	var open []*publishedPort
+	var held []uint16
 	actual := portMap{}
 	for key, bindings := range ports {
 		port, _ := tcpPort(key)
 		dst := net.JoinHostPort(target, strconv.Itoa(int(port)))
 		for _, b := range bindings {
 			request, _ := requestedPort(b)
-			p, n, err := s.openFamilyPort(ctx, c, ns, gateways, request, dst)
+			p, n, atDefault, err := s.openFamilyPort(ctx, c, ns, gateways, dflt, request, dst)
 			open = append(open, p...)
 			if err != nil {
-				return open, actual, err
+				return open, actual, held, err
+			}
+			if atDefault {
+				held = append(held, n)
 			}
 			s.metrics.networks.relayPorts.Add(1)
 			actual[key] = append(actual[key], portBinding{HostIP: "127.0.0.1", HostPort: strconv.Itoa(int(n))})
 		}
 	}
-	return open, actual, nil
+	return open, actual, held, nil
 }
 
 // openFamilyPort opens one published port of c: listeners on the owner's
 // loopback in ns (nil: none) at request, or a port the engine picks free
-// there and at every gateway when request is 0, and the gateway relays.
-func (s *dockerEngine) openFamilyPort(ctx context.Context, c *dockerContainer, ns *os.File, gateways []string, request uint16, dst string) ([]*publishedPort, uint16, error) {
+// there and at every gateway when request is 0, and the gateway relays. It
+// reports whether it holds the port at the default network's gateway dflt.
+func (s *dockerEngine) openFamilyPort(ctx context.Context, c *dockerContainer, ns *os.File, gateways []string, dflt string, request uint16, dst string) ([]*publishedPort, uint16, bool, error) {
 	family := c.family()
 	guard := func(slots chan struct{}) relayGuard {
 		return relayGuard{admit: func(netip.Addr) (string, bool) { return family, true }, pending: make(chan struct{}, relayPendingAdmissions),
@@ -124,7 +150,7 @@ func (s *dockerEngine) openFamilyPort(ctx context.Context, c *dockerContainer, n
 					lastErr = err
 					continue
 				}
-				return nil, 0, familyPortRefusal(request, err)
+				return nil, 0, false, familyPortRefusal(request, err)
 			}
 			n = uint16(l.Addr().(*net.TCPAddr).Port)
 			open = append(open, s.serveFamilyRelay(ctx, l, dst, guard(slots)))
@@ -138,7 +164,7 @@ func (s *dockerEngine) openFamilyPort(ctx context.Context, c *dockerContainer, n
 				continue
 			}
 		}
-		retry := false
+		retry, atDefault := false, false
 		for _, gateway := range gateways {
 			if n == 0 {
 				// No owner loopback: the first gateway picks the port.
@@ -153,6 +179,7 @@ func (s *dockerEngine) openFamilyPort(ctx context.Context, c *dockerContainer, n
 			p, err := openGatewayRelayWith(ctx, gateway, n, dst, s.relayAdmits(c), s.trackRelay(c), slots)
 			if err == nil {
 				open = append(open, p)
+				atDefault = atDefault || gateway == dflt
 				continue
 			}
 			if request == 0 && errors.Is(err, unix.EADDRINUSE) {
@@ -161,8 +188,9 @@ func (s *dockerEngine) openFamilyPort(ctx context.Context, c *dockerContainer, n
 				break
 			}
 			// A fixed port another job holds at the gateway: the owner's
-			// loopback still serves it.
-			log.Printf("published port %d of %.12s: gateway %s: %v", n, c.ID, gateway, err)
+			// loopback still serves it, and that job's relay refuses this
+			// one's clients (relayAdmitsLocked).
+			log.Printf("published port %d of %.12s: only on its job's loopback: gateway %s: %v", n, c.ID, gateway, err)
 		}
 		if retry {
 			closeAll()
@@ -170,11 +198,77 @@ func (s *dockerEngine) openFamilyPort(ctx context.Context, c *dockerContainer, n
 		}
 		if n == 0 {
 			closeAll()
-			return nil, 0, fmt.Errorf("published port of %.12s: no job loopback and no gateway to publish it on: %v", c.ID, lastErr)
+			return nil, 0, false, fmt.Errorf("published port of %.12s: no job loopback and no gateway to publish it on: %v", c.ID, lastErr)
 		}
-		return open, n, nil
+		return open, n, atDefault, nil
 	}
-	return nil, 0, fmt.Errorf("published port of %.12s: no port free at the job's loopback and every gateway after %d tries: %v", c.ID, familyPortTries, lastErr)
+	return nil, 0, false, fmt.Errorf("published port of %.12s: no port free at the job's loopback and every gateway after %d tries: %v", c.ID, familyPortTries, lastErr)
+}
+
+// familyPortWarnings are the create's warnings for c, a child whose ports
+// will be its job's (portsOnOwnerLoopback): one for each fixed port it asks
+// for that a running container of another family holds at the default
+// network's gateway now. Docker's start answers with no warnings, so the
+// create, which docker run and compose print, is where a client hears it.
+// Another job's relay there refuses this job's clients; a container the
+// machine's own socket made keeps the machine's rule, so they reach it.
+func (s *dockerEngine) familyPortWarnings(c *dockerContainer) []string {
+	if !s.portsOnOwnerLoopback(c) {
+		return nil
+	}
+	ports, err := c.Config.requestedPorts()
+	if err != nil {
+		return nil
+	}
+	var fixed []uint16
+	for _, bindings := range ports {
+		for _, b := range bindings {
+			if n, _ := requestedPort(b); n != 0 && !slices.Contains(fixed, n) {
+				fixed = append(fixed, n)
+			}
+		}
+	}
+	slices.Sort(fixed)
+	gateway := defaultGateway()
+	if gateway == "" {
+		gateway = "the default network's gateway"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, n := range fixed {
+		for _, o := range s.containers {
+			if o == c || !o.busy() || o.family() == c.family() || !o.holdsGatewayPortLocked(n) {
+				continue
+			}
+			held := fmt.Sprintf("host port %d at %s is another job's, so this container publishes it only at 127.0.0.1:%d in this job, and a client that dials %s:%d is refused there", n, gateway, n, gateway, n)
+			if !o.familyPorts {
+				held = fmt.Sprintf("host port %d at %s is a container's of the machine's own socket, so this container publishes it only at 127.0.0.1:%d in this job, and a client that dials %s:%d reaches that container, not this one", n, gateway, n, gateway, n)
+			}
+			out = append(out, held+"; leave the host port out (the engine then picks one that is free at the gateway too) to be reachable there")
+			break
+		}
+	}
+	return out
+}
+
+// holdsGatewayPortLocked reports whether c's running start holds port n at
+// the default network's gateway: a job's published port that took it there
+// (gatewayPorts), or a host-created container's port, relayed there at the
+// port it has on the Mac. Call with s.mu held.
+func (c *dockerContainer) holdsGatewayPortLocked(n uint16) bool {
+	if c.familyPorts {
+		return slices.Contains(c.gatewayPorts, n)
+	}
+	want := strconv.Itoa(int(n))
+	for _, bindings := range c.Ports {
+		for _, b := range bindings {
+			if b.HostPort == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // familyPortRefusal is Docker's answer when a published port's host side is

@@ -95,8 +95,14 @@ type dockerContainer struct {
 	// pod is the running start's pod sandbox ("" when not running): whose
 	// network namespace its family's published ports listen in
 	// (publishFamilyPorts).
-	pod   string
-	Ports portMap
+	pod string
+	// familyPorts: the running start published its ports as its job's
+	// (portsOnOwnerLoopback), and gatewayPorts are the ones of them it
+	// holds at the default network's gateway, which another job's fixed
+	// port then is not (familyPortWarnings).
+	familyPorts  bool
+	gatewayPorts []uint16
+	Ports        portMap
 	dockerRecord
 	changed            chan struct{}
 	lifecycle          chan struct{}

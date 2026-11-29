@@ -150,6 +150,108 @@ func TestRelayAdmitsTheTargetsNetworkAndJob(t *testing.T) {
 	}
 }
 
+// A job's published port (a child of its delegated socket on a
+// shared-engine rig, familyPorts) is the job's at the gateways too: the
+// default network, which every container is on, admits no other job's
+// container there, so no job is handed another's service for a fixed port;
+// a network the child is on other than the default one still does, as its
+// members could dial it there anyway.
+func TestAJobsGatewayRelayAdmitsOnlyItsJobAndItsNetworks(t *testing.T) {
+	id := func(c byte) string { return strings.Repeat(string(c), 64) }
+	jobNet := id('1')
+	mk := func(id, createdBy, network, ip string) *dockerContainer {
+		return &dockerContainer{IP: ip, dockerRecord: dockerRecord{ID: id, Phase: "running", CreatedBy: createdBy, NetworkID: network}}
+	}
+	job := mk(id('a'), "", "", "10.88.0.10")
+	postgres := mk(id('b'), job.ID, "", "10.88.0.11")     // -p 5432:5432 on the default network
+	service := mk(id('c'), job.ID, jobNet, "10.90.2.2")   // a services: container on the job's network
+	sibling := mk(id('d'), job.ID, "", "10.88.0.12")      // the job's Testcontainers client
+	other := mk(id('e'), "", "", "10.88.0.13")            // another job
+	otherChild := mk(id('f'), other.ID, "", "10.88.0.14") // its child
+	member := mk(id('9'), "", jobNet, "10.90.2.3")        // a host container on the job's network
+	s := &dockerEngine{containers: map[string]*dockerContainer{}}
+	for _, c := range []*dockerContainer{job, postgres, service, sibling, other, otherChild, member} {
+		s.containers[c.ID] = c
+	}
+	postgres.familyPorts, service.familyPorts = true, true
+	for _, tc := range []struct {
+		name   string
+		target *dockerContainer
+		peer   string
+		want   bool
+	}{
+		{"the job reaches its child", postgres, job.IP, true},
+		{"the job's other child reaches it", postgres, sibling.IP, true},
+		{"another job on the default network", postgres, other.IP, false},
+		{"another job's child on the default network", postgres, otherChild.IP, false},
+		{"the job reaches its service on its own network", service, job.IP, true},
+		{"a host container on the job's network", service, member.IP, true},
+		{"another job at the service", service, other.IP, false},
+	} {
+		if _, got := s.relayAdmits(tc.target)(netip.MustParseAddr(tc.peer)); got != tc.want {
+			t.Errorf("%s: admitted %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// A port that is the machine's (the default policy: a trusted
+	// devcontainer's compose child) keeps the machine's rule.
+	postgres.familyPorts = false
+	if _, got := s.relayAdmits(postgres)(netip.MustParseAddr(other.IP)); !got {
+		t.Error("the machine's rule: a container on the target's network is not admitted")
+	}
+}
+
+// A child's create names a fixed port another family holds at the default
+// gateway, and who holds it: another job, whose relay refuses this job's
+// clients, or a container of the machine's own socket, which keeps the
+// machine's rule. Its own family's port, a picked port, a stopped holder and
+// the default policy (its ports are the machine's) warn of nothing.
+func TestFamilyPortWarningsNameWhoHoldsTheGatewayPort(t *testing.T) {
+	old := defaultGateway
+	defaultGateway = func() string { return "10.88.0.1" }
+	t.Cleanup(func() { defaultGateway = old })
+	id := func(c byte) string { return strings.Repeat(string(c), 64) }
+	fixed := func(port string) dockerConfig {
+		return dockerConfig{HostConfig: dockerHost{PortBindings: portMap{"5432/tcp": {{HostPort: port}}}}}
+	}
+	for _, policy := range []string{`{"dockerSocket":"any"}`, ""} {
+		s := engineForPolicy(t, policy)
+		add := func(c byte, createdBy string, cfg dockerConfig) *dockerContainer {
+			k := &dockerContainer{dockerRecord: dockerRecord{ID: id(c), Phase: "running", CreatedBy: createdBy, Config: cfg}}
+			s.containers[k.ID] = k
+			return k
+		}
+		jobA, jobB := add('a', "", dockerConfig{}), add('c', "", dockerConfig{})
+		other := add('d', jobB.ID, fixed("5432"))
+		other.familyPorts, other.gatewayPorts = true, []uint16{5432}
+		machine := add('e', "", fixed("6543"))
+		machine.Ports = portMap{"5432/tcp": {{HostIP: "127.0.0.1", HostPort: "6543"}}}
+		mine := add('f', jobA.ID, fixed("7654"))
+		mine.familyPorts, mine.gatewayPorts = true, []uint16{7654}
+		stopped := add('9', jobB.ID, fixed("8765"))
+		stopped.Phase, stopped.familyPorts, stopped.gatewayPorts = "exited", true, []uint16{8765}
+		rig := policy != ""
+		for _, tc := range []struct {
+			port, want string
+		}{
+			{"5432", "is another job's"},
+			{"6543", "is a container's of the machine's own socket"},
+			{"7654", ""},
+			{"8765", ""},
+			{"", ""},
+		} {
+			w := s.familyPortWarnings(add('b', jobA.ID, fixed(tc.port)))
+			switch {
+			case !rig || tc.want == "":
+				if len(w) != 0 {
+					t.Errorf("policy %q, port %q: warned %q", policy, tc.port, w)
+				}
+			case len(w) != 1 || !strings.Contains(w[0], "host port "+tc.port+" at 10.88.0.1 "+tc.want) || !strings.Contains(w[0], "127.0.0.1:"+tc.port):
+				t.Errorf("port %s: warnings %q, want one that it %s", tc.port, w, tc.want)
+			}
+		}
+	}
+}
+
 // The Mac-facing relay of the userspace relay mode listens on the guest NIC,
 // which every container, BuildKit step and CI pod reaches: it serves the
 // Mac's port broker alone, never a container (not even one that shares the
