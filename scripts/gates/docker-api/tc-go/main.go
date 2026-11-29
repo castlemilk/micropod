@@ -2,7 +2,8 @@
 // one "name<TAB>ok|fail<TAB>detail" line for each: the Ryuk reaper, wait
 // strategies (log, port, health, exec, HTTP), a mapped port, a logs
 // consumer, a file copied in and out, exec, and the session reaped at the
-// end. Exit status 1 when any failed.
+// end; then, with the raw API, that a create body cannot set the engine's
+// record of a container (engine_fields.go). Exit status 1 when any failed.
 package main
 
 import (
@@ -168,6 +169,7 @@ func main() {
 	if redis != nil {
 		report("terminate", redis.Terminate(ctx))
 	}
+	engineFields(ctx)
 	if failed {
 		os.Exit(1)
 	}

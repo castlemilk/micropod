@@ -19,7 +19,9 @@
 #    for linux/arm64) on the machine's socket and on a family socket, and
 #    testcontainers-node (tc-node, installed from npm in node:22-alpine) on
 #    a family socket: Ryuk, wait strategies, mapped ports, a logs consumer,
-#    files copied in and out.
+#    files copied in and out; and tc-go's raw create bodies that name volumes
+#    (this job's, one through a path, another job's) as their anonymous ones,
+#    which must all be kept.
 # E  the engine's own record of the API errors it answered meanwhile
 #    (GET /micropod/metrics: recent_issues, and every route that erred).
 #
@@ -259,8 +261,17 @@ if want T; then
     printf 'FROM alpine:3.20\nCOPY tc-go /tc-go\nENTRYPOINT ["/tc-go"]\n' >"$TMPD/tc-image/Dockerfile"
     "$DOCKER" build -q -t "dapi-tc-go:$RUN" "$TMPD/tc-image" >"$R/logs/tc-go-image.log" 2>&1
     log "T: testcontainers-go on a family socket"
-    "$DOCKER" run --rm --name "dapi-tc-go-$RUN" -v /var/run/docker.sock:/var/run/docker.sock "dapi-tc-go:$RUN" >"$R/tc-go-family.tsv" 2>"$R/logs/tc-go-family.err"
+    # Another job's volume (the machine socket's), which tc-go's create
+    # bodies name as their anonymous volumes (engine_fields.go): it must keep
+    # its file.
+    FOREIGN="dapi-foreign-$RUN"
+    "$DOCKER" run --rm -v "$FOREIGN:/v" alpine:3.20 sh -c 'echo kept >/v/f' >"$R/logs/foreign-volume.log" 2>&1
+    "$DOCKER" run --rm --name "dapi-tc-go-$RUN" -e TC_FOREIGN_VOLUME="$FOREIGN" -v /var/run/docker.sock:/var/run/docker.sock "dapi-tc-go:$RUN" >"$R/tc-go-family.tsv" 2>"$R/logs/tc-go-family.err"
     log "T: tc-go family exit $?"
+    kept="$("$DOCKER" run --rm -v "$FOREIGN:/v" alpine:3.20 cat /v/f 2>&1 | tr -d '\r' | head -1)"
+    if [ "$kept" = kept ]; then printf 'engine-fields.foreign-volume\tok\tanother job'"'"'s volume kept its file\n' >>"$R/tc-go-family.tsv"
+    else printf 'engine-fields.foreign-volume\tfail\tanother job'"'"'s volume lost its file: %s\n' "$kept" >>"$R/tc-go-family.tsv"; fi
+    "$DOCKER" volume rm -f "$FOREIGN" >/dev/null 2>&1
     log "T: testcontainers-node on a family socket"
     NODE="dapi-tc-node-$RUN"
     "$DOCKER" run -d --name "$NODE" -w /flows -v /var/run/docker.sock:/var/run/docker.sock node:22-alpine sleep 3600 >/dev/null 2>&1
