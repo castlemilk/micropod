@@ -25,6 +25,15 @@ func (s *dockerEngine) renameContainer(w http.ResponseWriter, r *http.Request, c
 	if !dockerName.MatchString(name) {
 		return fail(http.StatusBadRequest, fmt.Sprintf("Invalid container name (%s), only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed", name))
 	}
+	// A builder stand-in keeps buildx's name (standInCreate made it one only
+	// under buildxBuilderPrefix). That name is its socket's, and the
+	// machine's socket finds a job's builder by its ID alone (lookup); any
+	// other name is the machine's, which a builder of another socket could
+	// take too (builderOfAnotherSocket) and the machine's socket would
+	// answer 404 for.
+	if c.StandIn == standInBuildkitd && (!strings.HasPrefix(name, buildxBuilderPrefix) || len(name) == len(buildxBuilderPrefix)) {
+		return fail(http.StatusBadRequest, fmt.Sprintf("a buildx builder keeps buildx's name: rename it to another %s<name>, not %s", buildxBuilderPrefix, name))
+	}
 	viewer := viewerOf(r.Context())
 	s.mu.Lock()
 	defer s.mu.Unlock()
