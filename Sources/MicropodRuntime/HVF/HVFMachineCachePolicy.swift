@@ -185,21 +185,62 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
             }
         }
 
-        /// `repository@sha256:<64 lowercase hex>`, with no tag: what the
-        /// guest accepts as a pinned toolchain.
+        /// `repository@sha256:<64 lowercase hex>`, with no tag, in the
+        /// reference grammar: what the guest accepts as a pinned toolchain.
         public static func isDigestReference(_ ref: String) -> Bool {
-            guard let at = ref.lastIndex(of: "@"), !ref.contains(where: { $0.isWhitespace }) else { return false }
-            let name = ref[..<at]
-            let digest = ref[ref.index(after: at)...]
-            guard !name.isEmpty, !name.contains("@"), digest.hasPrefix("sha256:") else { return false }
+            canonicalDigestReference(ref) != nil
+        }
+
+        /// The guest's reading of a pinned toolchain (guest/runner
+        /// sealedToolchainRef: reference.ParseNormalizedNamed of
+        /// github.com/distribution/reference v0.6.0): the normalized reference
+        /// (`docker.io/library/golang@sha256:...` for `golang@sha256:...`), or
+        /// nil for every reference the guest refuses, which would fail the
+        /// whole cache policy closed there. One `@`, `sha256:` and 64
+        /// lowercase hex digits, no whitespace, no tag; the repository's path
+        /// lowercase components (`[a-z0-9]+` joined by `.`, `_`, `__` or
+        /// dashes) of at most 255 characters, behind an optional registry
+        /// host (and port) that Docker's rule tells from a first path
+        /// component. The shared table guest/runner/testdata/
+        /// sealed_toolchain_refs.json holds the guest's answers.
+        public static func canonicalDigestReference(_ ref: String) -> String? {
+            guard !ref.contains(where: { $0.isWhitespace }), let at = ref.firstIndex(of: "@"),
+                ref.lastIndex(of: "@") == at
+            else { return nil }
+            let name = String(ref[..<at])
+            let digest = String(ref[ref.index(after: at)...])
+            guard digest.hasPrefix("sha256:") else { return nil }
             let hex = digest.dropFirst("sha256:".count)
             guard hex.count == 64, hex.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }) else {
-                return false
+                return nil
             }
-            // A tag before the digest (name:tag@sha256:...) is refused: the
-            // last path component may not carry a colon.
-            let last = name.split(separator: "/").last.map(String.init) ?? ""
-            return !last.contains(":")
+            // splitDockerDomain: a first component that is localhost, names a
+            // host (a dot or a port) or is not lowercase is the registry;
+            // anything else is a Docker Hub path.
+            var domain = "docker.io"
+            var path = name
+            if let slash = name.firstIndex(of: "/") {
+                let first = String(name[..<slash])
+                if first == "localhost" || first.contains(".") || first.contains(":") || first.lowercased() != first {
+                    domain = first == "index.docker.io" ? "docker.io" : first
+                    path = String(name[name.index(after: slash)...])
+                }
+            }
+            if domain == "docker.io", !path.contains("/") { path = "library/" + path }
+            guard path.utf8.count <= 255, Self.matches(Self.pathPattern, path), Self.matches(Self.domainPattern, domain)
+            else { return nil }
+            return domain + "/" + path + "@" + digest
+        }
+
+        // The reference grammar (distribution/reference regexp.go).
+        static let pathPattern = #"^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$"#
+        static let domainPattern =
+            #"^(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\[[a-fA-F0-9:]+\])(?::[0-9]+)?$"#
+
+        static func matches(_ pattern: String, _ s: String) -> Bool {
+            guard let re = try? NSRegularExpression(pattern: pattern) else { return false }
+            let range = NSRange(s.startIndex..., in: s)
+            return re.firstMatch(in: s, options: [], range: range)?.range == range
         }
 
         public func validate() throws {
@@ -212,7 +253,10 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
             for ref in toolchains where !Self.isDigestReference(ref) {
                 throw invalid("toolchain '\(ref)' must be an image named by its sha256 digest (repository@sha256:...)")
             }
-            guard Set(toolchains).count == toolchains.count else { throw invalid("names a toolchain twice") }
+            // Twice by the guest's normalized name: golang@sha256:X and
+            // docker.io/library/golang@sha256:X are one toolchain.
+            let canonical = toolchains.compactMap(Self.canonicalDigestReference)
+            guard Set(canonical).count == canonical.count else { throw invalid("names a toolchain twice") }
             for config in configs ?? [] where !Self.configNames.contains(config) {
                 throw invalid("config '\(config)' must be one of \(Self.configNames.joined(separator: ", "))")
             }

@@ -61,4 +61,38 @@ final class HVFSealedGoPolicyTests: XCTestCase {
                 HVFMachineCachePolicy.self, from: Data(#"{"version":1,"sealedGo":{"mode":"all"}}"#.utf8)))
         XCTAssertNoThrow(try HVFMachineCachePolicy.SealedGo(mode: .off).validate())
     }
+
+    /// The guest's own answers (guest/runner TestSealedPolicyParsing reads the
+    /// same table): a reference the host accepts is one the guest accepts, with
+    /// the same normalized name, and one it refuses the host refuses, so a
+    /// policy the host renders never fails closed in the guest. Two spellings
+    /// of one toolchain are one toolchain named twice.
+    func testToolchainReferencesMatchTheGuestsTable() throws {
+        struct Table: Decodable {
+            struct Row: Decodable {
+                let ref: String
+                let canonical: String?
+            }
+            let refs: [Row]
+            let duplicates: [[String]]
+        }
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("guest/runner/testdata/sealed_toolchain_refs.json")
+        let table = try JSONDecoder().decode(Table.self, from: Data(contentsOf: file))
+        XCTAssertGreaterThan(table.refs.count, 40)
+        for row in table.refs {
+            let canonical = HVFMachineCachePolicy.SealedGo.canonicalDigestReference(row.ref)
+            XCTAssertEqual(canonical, row.canonical, "\(row.ref.debugDescription)")
+            let sealed = HVFMachineCachePolicy.SealedGo(mode: .std, toolchains: [row.ref])
+            if row.canonical == nil {
+                XCTAssertThrowsError(try sealed.validate(), "\(row.ref.debugDescription)")
+            } else {
+                XCTAssertNoThrow(try sealed.validate(), "\(row.ref.debugDescription)")
+            }
+        }
+        for pair in table.duplicates {
+            XCTAssertThrowsError(try HVFMachineCachePolicy.SealedGo(mode: .std, toolchains: pair).validate(), "\(pair)")
+        }
+    }
 }
