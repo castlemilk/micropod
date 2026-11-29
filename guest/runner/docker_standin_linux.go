@@ -144,8 +144,9 @@ func binfmtImage(image string) bool {
 // refusePrivilegeOptions refuses, naming the Docker CLI option, what would
 // give a container more of the shared kernel than the others get. The
 // security option that only takes privileges away (no-new-privileges, which
-// every container here has) and capabilities every container already has
-// are accepted as they are.
+// every container here has) is accepted, and so are capabilities every
+// container already has: they change nothing, except after --cap-drop ALL,
+// which keeps them (dockerHost.CapAdd).
 func refusePrivilegeOptions(h map[string]any) error {
 	const why = "every job's containers share this machine's kernel, so it would reach the other jobs and the machine itself"
 	if privileged, _ := h["Privileged"].(bool); privileged {
@@ -153,11 +154,10 @@ func refusePrivilegeOptions(h map[string]any) error {
 			". A BuildKit builder (docker buildx create --driver docker-container, docker/setup-buildx-action) and tonistiigi/binfmt (docker/setup-qemu-action) are served without it")
 	}
 	delete(h, "Privileged")
-	if caps := stringList(h["CapAdd"]); len(caps) > 0 {
+	if caps := capabilityNames(stringList(h["CapAdd"])); len(caps) > 0 {
 		var refused []string
-		for _, c := range caps {
-			// The Docker CLI sends CAP_NET_ADMIN for --cap-add NET_ADMIN.
-			if name := strings.TrimPrefix(strings.ToUpper(c), "CAP_"); !slices.Contains(defaultContainerCapabilities, name) {
+		for _, name := range caps {
+			if !slices.Contains(defaultContainerCapabilities, name) {
 				refused = append(refused, name)
 			}
 		}
@@ -193,6 +193,18 @@ func refusePrivilegeOptions(h map[string]any) error {
 // defaultContainerCapabilities are the capabilities every container gets
 // (dockerConfig.configure).
 var defaultContainerCapabilities = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID"}
+
+// capabilityNames are capabilities by their names without CAP_ (the Docker
+// CLI sends CAP_NET_ADMIN for --cap-add NET_ADMIN), each once.
+func capabilityNames(caps []string) []string {
+	var out []string
+	for _, c := range caps {
+		if name := strings.TrimPrefix(strings.ToUpper(c), "CAP_"); name != "" && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
 
 func noNewPrivilegesOption(o string) bool {
 	name, value, set := strings.Cut(o, "=")

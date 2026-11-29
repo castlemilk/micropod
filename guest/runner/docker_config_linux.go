@@ -55,6 +55,10 @@ type dockerHost struct {
 	CapDrop                               []string
 	Sysctls                               map[string]string `json:",omitempty"`
 	Ulimits                               []dockerUlimit    `json:",omitempty"`
+	// CapAdd names capabilities every container has (refusePrivilegeOptions
+	// refuses any other), by their names without CAP_: what a CapDrop of ALL
+	// keeps (configure).
+	CapAdd []string `json:",omitempty"`
 }
 type dockerConfig struct {
 	Aliases                                 []string                         `json:"MicropodAliases,omitempty"`
@@ -198,6 +202,7 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 	if spec.Image == "" {
 		return spec, errors.New("image is required")
 	}
+	spec.HostConfig.CapAdd = capabilityNames(spec.HostConfig.CapAdd)
 	h := spec.HostConfig
 	spec.HostConfig.LogConfig = h.LogConfig.withDefault()
 	if err := spec.HostConfig.LogConfig.validate(); err != nil {
@@ -2093,9 +2098,13 @@ func (s dockerConfig) configure(c *cri.ContainerConfig, mounts []*cri.Mount, ext
 		return err
 	}
 	// Trusted service images initialize files and switch to their packaged service UID.
-	sec.Capabilities.AddCapabilities = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID"}
+	sec.Capabilities.AddCapabilities = slices.Clone(defaultContainerCapabilities)
 	if len(s.HostConfig.CapDrop) > 0 {
-		sec.Capabilities.AddCapabilities = nil
+		// --cap-drop ALL, then what --cap-add names back, as Docker does:
+		// only ever ones every container has.
+		sec.Capabilities.AddCapabilities = slices.DeleteFunc(sec.Capabilities.AddCapabilities, func(c string) bool {
+			return !slices.Contains(s.HostConfig.CapAdd, c)
+		})
 	}
 	r := c.Linux.Resources
 	h := s.HostConfig

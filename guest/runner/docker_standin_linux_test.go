@@ -170,6 +170,43 @@ func TestPrivilegeOptionsAreRefusedByName(t *testing.T) {
 	}
 }
 
+// --cap-add of capabilities every container has: alone it changes nothing,
+// after --cap-drop ALL it keeps those (compose's cap_drop: [ALL] with cap_add:
+// [CHOWN, SETGID, SETUID], as a hardened postgres or nginx service has), as
+// Docker does.
+func TestCapDropAllKeepsTheCapabilitiesCapAddNames(t *testing.T) {
+	added := func(hostConfig string) []string {
+		t.Helper()
+		spec, err := parseDockerConfig([]byte(`{"Image":"postgres:17","HostConfig":` + hostConfig + `}`))
+		if err != nil {
+			t.Fatalf("%s refused: %v", hostConfig, err)
+		}
+		_, cfg, err := config("x", t.TempDir(), "img", job{Trust: "trusted"})
+		if err == nil {
+			err = spec.configure(cfg, nil, containerExtras{})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		caps := cfg.GetLinux().GetSecurityContext().GetCapabilities()
+		if !slices.Equal(caps.GetDropCapabilities(), []string{"ALL"}) {
+			t.Errorf("%s: drops %v", hostConfig, caps.GetDropCapabilities())
+		}
+		return caps.GetAddCapabilities()
+	}
+	for hostConfig, want := range map[string][]string{
+		`{"CapDrop":["ALL"],"CapAdd":["CHOWN","SETGID","SETUID"]}`:        {"CHOWN", "SETGID", "SETUID"},
+		`{"CapDrop":["all"],"CapAdd":["CAP_SETUID","cap_chown","CHOWN"]}`: {"CHOWN", "SETUID"},
+		`{"CapDrop":["ALL"]}`:  nil,
+		`{"CapAdd":["CHOWN"]}`: defaultContainerCapabilities,
+		`{}`:                   defaultContainerCapabilities,
+	} {
+		if got := added(hostConfig); !slices.Equal(got, want) {
+			t.Errorf("%s: adds %v, want %v", hostConfig, got, want)
+		}
+	}
+}
+
 // binfmt's answers on a machine that runs linux/arm64 and, through its own
 // emulator, linux/amd64: nothing is registered or removed; a platform the
 // machine runs installs as OK, one it cannot run fails naming it, and
