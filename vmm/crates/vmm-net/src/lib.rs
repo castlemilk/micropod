@@ -11,6 +11,7 @@
 //! - Zero `vmnet`, zero macOS Local Network TCC prompts, full `VIRTIO_NET_F_HOST_TSO4`.
 
 pub mod egress;
+pub mod host_addrs;
 pub use egress::VirtioNetEgress;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -83,6 +84,12 @@ pub struct NetMetrics {
     pub published_conns: AtomicU64,
     /// Published connections the guest never accepted within the handshake timeout.
     pub published_refused: AtomicU64,
+    /// Guest egress connections (TCP connects, UDP datagrams, ICMP echoes)
+    /// refused because their destination is one of this Mac's own addresses.
+    pub egress_host_refused: AtomicU64,
+    /// Guest egress connections to the host gateway on a port it does not
+    /// forward (not DNS, not an allowlisted host port).
+    pub egress_gateway_refused: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +111,11 @@ pub struct NetConfig {
     /// Empty by default so all host loopback services stay isolated unless explicitly
     /// permitted (e.g. a rig-local dependency cache proxy on port 7677).
     pub host_loopback_ports: Vec<u16>,
+    /// Refuse guest egress to this Mac's own addresses (`--host-reach
+    /// refuse`, the default; `host_addrs.rs`). False is the old behaviour,
+    /// for a development machine whose containers must reach the Mac's
+    /// services by its LAN address.
+    pub refuse_host_addrs: bool,
 }
 
 impl NetConfig {
@@ -117,7 +129,15 @@ impl NetConfig {
             enable_port_broker: false,
             fallback_guest_ips: Vec::new(),
             host_loopback_ports: Vec::new(),
+            refuse_host_addrs: true,
         }
+    }
+
+    /// `allow` true lets guest egress reach this Mac's own addresses again
+    /// (`--host-reach allow`).
+    pub fn with_host_reach_allowed(mut self, allow: bool) -> Self {
+        self.refuse_host_addrs = !allow;
+        self
     }
 
     pub fn published_link(mtu: u16) -> Self {
@@ -130,6 +150,7 @@ impl NetConfig {
             enable_port_broker: true,
             fallback_guest_ips: Vec::new(),
             host_loopback_ports: Vec::new(),
+            refuse_host_addrs: true,
         }
     }
 
