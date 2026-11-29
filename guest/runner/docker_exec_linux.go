@@ -23,6 +23,7 @@ type dockerExec struct {
 	cmd       []string
 	env       []string
 	workdir   string
+	user      *dockerExecUser
 	size      []uint16
 	stdin     bool
 	stdout    bool
@@ -57,13 +58,29 @@ func (s *dockerEngine) createExec(w http.ResponseWriter, r *http.Request, c *doc
 		AttachStdin, AttachStdout, AttachStderr bool
 		Tty                                     bool
 		ConsoleSize                             []uint16
+		User                                    string
 	}
 	var options map[string]any
 	if json.Unmarshal(b, &v) != nil || json.Unmarshal(b, &options) != nil || len(v.Cmd) == 0 || v.Cmd[0] == "" {
 		return fail(400, "a valid exec command is required")
 	}
-	if err := supportedOptions(options, "Cmd Env WorkingDir AttachStdin AttachStdout AttachStderr Tty ConsoleSize"); err != nil {
+	// Fields that are no exec option are ignored, as dockerd ignores them
+	// (testcontainers-node sends dockerode's "stdin"). Accepted as dockerd
+	// takes them: DetachKeys are read at start, Detach at start too; and
+	// Privileged is refused by name.
+	dropUnknownDockerFields(options, "User Privileged Tty ConsoleSize AttachStdin AttachStderr AttachStdout Detach DetachKeys Env WorkingDir Cmd")
+	delete(options, "DetachKeys")
+	delete(options, "Detach")
+	if p, _ := options["Privileged"].(bool); p {
+		return fail(400, "docker exec --privileged is not available on a shared engine: a privileged process has every capability of the machine's kernel, which every job on the machine shares")
+	}
+	delete(options, "Privileged")
+	if err := supportedOptions(options, "Cmd Env WorkingDir AttachStdin AttachStdout AttachStderr Tty ConsoleSize User"); err != nil {
 		return fail(400, err.Error())
+	}
+	user, err := s.execUser(r.Context(), c, v.User)
+	if err != nil {
+		return err
 	}
 	if err := validateDockerExecOverrides(v.Env, v.WorkingDir); err != nil {
 		return err
@@ -75,6 +92,10 @@ func (s *dockerEngine) createExec(w http.ResponseWriter, r *http.Request, c *doc
 	if c.Phase != "running" {
 		s.mu.Unlock()
 		return fail(409, "container is not running")
+	}
+	if c.paused {
+		s.mu.Unlock()
+		return fail(409, "Container "+c.ID+" is paused, unpause the container before exec")
 	}
 	if len(s.execs) >= 4096 {
 		expired := time.Now().Add(-5 * time.Minute)
@@ -90,7 +111,7 @@ func (s *dockerEngine) createExec(w http.ResponseWriter, r *http.Request, c *doc
 	}
 	id := engineID()
 	s.execs[id] = &dockerExec{
-		container: c, target: c.RuntimeID, cmd: v.Cmd, env: v.Env, workdir: v.WorkingDir, size: v.ConsoleSize,
+		container: c, target: c.RuntimeID, cmd: v.Cmd, env: v.Env, workdir: v.WorkingDir, size: v.ConsoleSize, user: user,
 		stdin: v.AttachStdin, stdout: v.AttachStdout, stderr: v.AttachStderr, tty: v.Tty,
 	}
 	s.containerEvent(c, dockerExecEventAction("exec_create", v.Cmd), map[string]string{"execID": id})
@@ -150,6 +171,7 @@ func (s *dockerEngine) startExec(w http.ResponseWriter, r *http.Request, id stri
 	if json.Unmarshal(b, &opts) != nil || json.Unmarshal(b, &raw) != nil || raw == nil {
 		return fail(400, "invalid exec start request")
 	}
+	dropUnknownDockerFields(raw, "Tty ConsoleSize Detach")
 	if err := supportedOptions(raw, "Tty ConsoleSize Detach"); err != nil {
 		return fail(400, err.Error())
 	}

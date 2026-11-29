@@ -676,6 +676,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == dockerPID1Command {
 		os.Exit(launchDockerPID1(os.Args[2:]))
 	}
+	if filepath.Base(os.Args[0]) == dockerInitName {
+		os.Exit(runDockerInit(os.Args[1:]))
+	}
 	if err := run(); err != nil {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": err.Error()})
 		os.Exit(1)

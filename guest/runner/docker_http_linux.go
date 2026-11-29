@@ -213,11 +213,25 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 			return s.resizeContainer(w, r, c)
 		case "POST rename":
 			return s.renameContainer(w, r, c)
+		case "POST pause", "POST unpause":
+			return s.pauseContainer(w, r, c, op == "pause")
+		case "GET top":
+			return s.topContainer(w, r, c)
+		case "GET export":
+			return s.exportContainer(w, r, c)
+		case "GET changes":
+			return s.changesContainer(w, r, c)
+		case "POST update":
+			return s.updateContainer(w, r, c)
+		case "POST attach/ws", "GET attach/ws":
+			return fail(501, "the WebSocket attach is not available on this engine: use POST /containers/{id}/attach")
 		case "POST exec":
 			return s.createExec(w, r, c)
 		default:
 			return fail(501, "unsupported container operation: "+op)
 		}
+	case path == "commit" && method == "POST":
+		return fail(501, "docker commit is not available on this engine: build the image with docker build instead")
 	default:
 		for _, route := range extraRoutes {
 			// An error counts as handled: the route recognised the request.
@@ -297,7 +311,11 @@ func (s *dockerEngine) containerListRowLocked(c *dockerContainer) dockerContaine
 func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	filters, err := dockerFilterValues(q.Get("filters"), []string{"name", "ancestor", "network"},
-		[]string{"label", "name", "id", "status", "ancestor", "network"})
+		[]string{"label", "name", "id", "status", "ancestor", "network", "exited", "health", "volume", "before", "since", "publish", "expose", "is-task"})
+	if err != nil {
+		return err
+	}
+	more, err := s.parseListFilters(r.Context(), filters)
 	if err != nil {
 		return err
 	}
@@ -313,7 +331,7 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 			patterns = append(patterns, pattern)
 		}
 	}
-	all := truth(q.Get("all")) || len(filters["status"]) != 0
+	all := truth(q.Get("all")) || len(filters["status"]) != 0 || len(more.exited) != 0
 	list := []dockerContainerListRow{}
 	viewer := viewerOf(r.Context())
 	s.mu.Lock()
@@ -327,6 +345,9 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		if filterNetwork && !s.matchesDockerNetwork(c, networks) {
+			continue
+		}
+		if !more.matches(c) {
 			continue
 		}
 		match := matchesLabels(c.Config.Labels, filters["label"])
