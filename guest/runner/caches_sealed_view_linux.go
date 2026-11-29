@@ -20,7 +20,6 @@ import (
 const (
 	sealedOff          = "off"           // cache.sealedGo is off
 	sealedNoGeneration = "no-generation" // nothing published yet
-	sealedNotGoImage   = "not-go-image"  // no project store, and the image has no go command
 	sealedNoOverlay    = "no-overlay"    // the view could not be mounted
 	sealedNoView       = "no-view"       // this start makes no views (a scheduler job)
 )
@@ -71,20 +70,20 @@ func (a *cacheAttachment) goViewMounted(lowers []string, stamp bool, merged, upp
 }
 
 // sealedLowers pins the sealed generations a Go build-cache view takes: all
-// current ones, when the policy turns the store on, the start makes views,
-// and the container either has a project store to read or runs an image
-// with a go command (a container that runs no Go gets no view it would not
-// have had before).
-func (a *cacheAttachment) sealedLowers(plan *cachePlan, haveStore bool, shimRoot string) []sealedGenPin {
+// current ones, when the policy turns the store on and the start makes
+// views. Every container whose plan has the Go build cache gets them, with
+// or without a project store and whether or not its image has a go command
+// on its PATH: a job that installs Go as it runs (actions/setup-go in a
+// GitHub Actions runner image) builds as much from them as its Go shares
+// with a pinned toolchain. The cost to a container that runs no Go is one
+// overlay mount over the generations.
+func (a *cacheAttachment) sealedLowers(plan *cachePlan, shimRoot string) []sealedGenPin {
 	switch {
 	case !plan.views.sealed:
 		a.goViewReason(sealedOff)
 		return nil
 	case shimRoot == "":
 		a.goViewReason(sealedNoView)
-		return nil
-	case !haveStore && !plan.GoImage:
-		a.goViewReason(sealedNotGoImage)
 		return nil
 	}
 	pins := pinSealedLowers()
@@ -101,7 +100,7 @@ func (a *cacheAttachment) sealedLowers(plan *cachePlan, haveStore bool, shimRoot
 // holds the store pinned and marked as before. ok is false when there is no
 // sealed generation (or no overlay): the store is then bound as before.
 func (a *cacheAttachment) openWriterView(plan *cachePlan, store *os.File, storeScope string, st cacheStoreRef, shimRoot string) (cacheUnitView, bool) {
-	sealed := a.sealedLowers(plan, true, shimRoot)
+	sealed := a.sealedLowers(plan, shimRoot)
 	if len(sealed) == 0 {
 		return cacheUnitView{}, false
 	}

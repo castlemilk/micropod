@@ -1435,7 +1435,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		// store (still held), a reader's may be harvested by the sealed
 		// store's seeder.
 		caches.touchAll()
-		goView := caches.closeGoView(s.goViewExit(c, res.ExitKnown))
+		goView := caches.closeGoView(s.goViewExit(c, held, res.ExitKnown))
 		caches.release()
 		if goView != nil {
 			s.recordGoViewExit(c, goView)

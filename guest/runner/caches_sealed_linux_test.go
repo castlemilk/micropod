@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -384,6 +385,37 @@ func TestSealedPublishMakesAnImmutableDatedGeneration(t *testing.T) {
 	}
 }
 
+// A generation holds Go's entries and nothing else: no trim.txt, which as a
+// lower of every view would shadow the project store's own and have a
+// trusted writer run Go's trim over every lower on every container once the
+// generation is a day old. A trim.txt the seed's view wrote is not published.
+func TestSealedGenerationHasNoTrimStamp(t *testing.T) {
+	useSealed(t)
+	upper := filepath.Join(sealedRoot(), ".staging-trim")
+	writeEntries(t, upper, newGoEntry("a"))
+	if err := writeTrimStamp(upper); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := validateSealedStaging(openDir(t, upper), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	man, err := publishSealed(sealedPublish{key: testKey, series: sealedSeriesStd, upper: openDir(t, upper), staged: staged, batch: "b1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := filepath.Join(sealedRoot(), "gobuild", testKey, sealedSeriesStd, man.Gen)
+	top, err := os.ReadDir(gen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range top {
+		if !sealedShardName.MatchString(e.Name()) {
+			t.Errorf("generation holds %s", e.Name())
+		}
+	}
+}
+
 // A generation a view holds survives GC; it goes at the first GC after the
 // view lets go. A view that resolved current just before a publish keeps
 // what it pinned.
@@ -466,6 +498,42 @@ func TestSealedModulesBatchCannotReplaceAStdEntry(t *testing.T) {
 	st, err := validateSealedStaging(openDir(t, again), []*os.File{pin.dir})
 	if err != nil || st.files != 0 || st.dropped["unchanged-rewrite"] != 2 {
 		t.Fatalf("rewrite: %v %d %v", err, st.files, st.dropped)
+	}
+}
+
+// Every view has every key's std above every key's mod, and a batch of one
+// toolchain cannot add a name another toolchain's std holds with other
+// content: the standard library of a key that sorts later is never shadowed
+// by an earlier key's batch.
+func TestSealedEveryStdIsAboveEveryMod(t *testing.T) {
+	useSealed(t)
+	fakeViews(t)
+	key2 := "fedcba9876543210fedcba9876543210"
+	theirs := newGoEntry("crypto/tls of toolchain 2")
+	publishEntries(t, testKey, sealedSeriesStd, "s1", newGoEntry("fmt"))
+	publishEntries(t, testKey, sealedSeriesMod, "m1", newGoEntry("uuid"))
+	publishEntries(t, key2, sealedSeriesStd, "s2", theirs)
+	publishEntries(t, key2, sealedSeriesMod, "m2", newGoEntry("toml"))
+	pins := pinSealedLowers()
+	var order []string
+	for _, p := range pins {
+		order = append(order, p.key[:4]+"/"+p.series)
+	}
+	releaseSealedPins(pins)
+	if got := strings.Join(order, ","); got != "0123/std,fedc/std,0123/mod,fedc/mod" {
+		t.Fatalf("lowers %s", got)
+	}
+	// A seed of toolchain 1 that writes the name toolchain 2's std holds.
+	evil := goEntry{action: theirs.action, output: hexOf("evil"), body: []byte("evil")}
+	q, set := testSeeder(t, stdPolicy, seedWriting(evil))
+	j := stdJob("cgo0")
+	q.execute(context.Background(), j, set)
+	b := loadSealedState(testKey).Batches[j.id]
+	if b == nil || b.Status != "failed" || !b.Deterministic || !strings.Contains(b.Reason, "would replace") {
+		t.Fatalf("a batch that shadows another toolchain's std: %+v", b)
+	}
+	if cur, _ := os.Readlink(filepath.Join(sealedRoot(), "gobuild", testKey, sealedSeriesStd, "current")); cur != "gen-000001" {
+		t.Fatalf("current %s after a refused batch", cur)
 	}
 }
 

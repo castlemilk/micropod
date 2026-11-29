@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -87,7 +88,14 @@ type seedJob struct {
 	requires              []modRequire
 	requireDigest         string
 	packages              []string
-	queued                time.Time
+	// modules: the module versions of packages (sealedBatch.Modules); over:
+	// the batches of the modules generation the seed was built over
+	// (sealedBatch.Over is those of them that hold its modules).
+	modules, over []string
+	queued        time.Time
+	// notBefore: a batch put back because it would not fit the budget
+	// (seedDeferred) waits until then; it is no failure.
+	notBefore time.Time
 }
 
 func (j *seedJob) label() string {
@@ -119,8 +127,13 @@ type sealedSeeder struct {
 		at time.Time
 	}
 	lastRefused map[string]string
-	wake        chan struct{}
-	metrics     sealedMetrics
+	// unpinnedSince: a key on disk the policies read from the file have not
+	// pinned, since when (collect's grace for a policy that pins nothing).
+	unpinnedSince map[string]time.Time
+	// collectDue: a seed ended, so the next round collects.
+	collectDue atomic.Bool
+	wake       chan struct{}
+	metrics    sealedMetrics
 	// runner, harvestRoot, now and needFree are swapped in tests.
 	runner      func(ctx context.Context, spec seedPodSpec, mon *seedMonitor) (seedPodResult, error)
 	harvestRoot string
@@ -140,7 +153,8 @@ var sealedSeed *sealedSeeder
 
 func newSealedSeeder(s *dockerEngine) *sealedSeeder {
 	q := &sealedSeeder{engine: s, keys: map[string]sealedKeyInfo{}, lastUse: map[string]map[string]int64{}, wake: make(chan struct{}, 1),
-		harvestRoot: filepath.Join(engineRoot, "sealed-harvest"), now: time.Now, lastRefused: map[string]string{}, needFree: seedMaxOutput + seedMaxDownload}
+		harvestRoot: filepath.Join(engineRoot, "sealed-harvest"), now: time.Now, lastRefused: map[string]string{}, unpinnedSince: map[string]time.Time{},
+		needFree: seedMaxOutput + seedMaxDownload}
 	q.runner = func(ctx context.Context, spec seedPodSpec, mon *seedMonitor) (seedPodResult, error) {
 		return s.node.runSeedPod(ctx, spec, mon)
 	}
@@ -155,8 +169,11 @@ func (q *sealedSeeder) poke() {
 }
 
 // run is the seeder's loop: every few seconds it brings the pinned keys up to
-// the policy, queues the std batches a key lacks, runs the next batch once
-// the machine has been idle long enough, and collects old generations.
+// the policy, queues the std batches a key lacks, starts the next batch once
+// the machine has been idle long enough, and collects old generations. A
+// batch runs beside the loop, so the keys, GC and retirement keep up with
+// the policy while it runs, and a seed the policy stops wanting is stopped
+// (seedMonitor.unwanted) and never published (seed).
 func (q *sealedSeeder) run(ctx context.Context) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
@@ -176,11 +193,9 @@ func (q *sealedSeeder) run(ctx context.Context) {
 		if cacheDiskUnavailable() != "" {
 			continue
 		}
-		pol := q.engine.cachePolicy.get()
-		set := pol.sealed()
-		q.syncKeys(ctx, set)
-		if time.Since(lastGC) > janitorInterval {
-			q.collect(set)
+		set, read := q.refresh(ctx)
+		if time.Since(lastGC) > janitorInterval || q.collectDue.Swap(false) {
+			q.collect(set, read)
 			lastGC = time.Now()
 		}
 		if set.mode == sealedModeOff {
@@ -205,10 +220,45 @@ func (q *sealedSeeder) run(ctx context.Context) {
 		}
 		idleSince = time.Time{}
 		q.take(job)
-		q.execute(ctx, job, set)
-		q.collect(set)
-		lastGC = time.Now()
+		go func() {
+			q.execute(ctx, job, set)
+			q.collectDue.Store(true)
+			q.poke()
+		}()
 	}
+}
+
+// refresh is one round's policy: it reads the policy (and whether it was
+// read from the file) and brings the pinned keys up to it.
+func (q *sealedSeeder) refresh(ctx context.Context) (sealedSettings, bool) {
+	pol, read := q.engine.cachePolicy.getRead()
+	set := pol.sealed()
+	q.syncKeys(ctx, set)
+	return set, read
+}
+
+// Why a running seed is stopped, or its batch not published, when the policy
+// stopped wanting it (unwanted).
+const (
+	seedStopOff      = "off"
+	seedStopUnpinned = "unpinned"
+)
+
+// unwanted says why batch j must not go on under the policy as it is now
+// ("" when it may): the store or the batch's kind is switched off, or no
+// pinned toolchain names its image any more. It reads the policy itself,
+// not the seeder's keys, so it holds while the loop has not caught up.
+func (q *sealedSeeder) unwanted(j *seedJob) string {
+	set := q.engine.cachePolicy.get().sealed()
+	switch {
+	case set.mode == sealedModeOff:
+		return seedStopOff
+	case j.kind == "modules" && (set.mode != sealedModeModules || set.modulesWhyNot != ""):
+		return seedStopOff
+	case !contains(set.toolchains, j.ref):
+		return seedStopUnpinned
+	}
+	return ""
 }
 
 // idle reports whether the machine's other work leaves room for a seed: busy
@@ -275,13 +325,12 @@ func (q *sealedSeeder) syncKeys(ctx context.Context, set sealedSettings) {
 		q.mu.Unlock()
 		if info.goVersion == "" {
 			sealedStateMu.Lock()
-			st := loadSealedState(key)
-			sealedStateMu.Unlock()
-			for _, b := range st.Batches {
+			for _, b := range loadSealedState(key).Batches {
 				if b.Kind == "std" && b.Status == "published" && b.Reason != "" && strings.HasPrefix(b.Reason, "go") {
 					info.goVersion = b.Reason
 				}
 			}
+			sealedStateMu.Unlock()
 		}
 		keys[key] = info
 	}
@@ -329,14 +378,18 @@ func (q *sealedSeeder) queueStd(set sealedSettings) {
 	}
 	q.mu.Unlock()
 	for key, info := range keys {
+		var due []string
 		sealedStateMu.Lock()
 		st := loadSealedState(key)
-		sealedStateMu.Unlock()
 		for _, config := range set.configs {
 			id := seedBatchID("std", config, key, "", nil)
-			if b := st.Batches[id]; b != nil && (b.Status == "published" || b.FailedUntil > q.now().Unix()) {
-				continue
+			if b := st.Batches[id]; b == nil || b.Status != "published" && b.FailedUntil <= q.now().Unix() {
+				due = append(due, config)
 			}
+		}
+		sealedStateMu.Unlock()
+		for _, config := range due {
+			id := seedBatchID("std", config, key, "", nil)
 			q.enqueue(&seedJob{id: id, key: key, imageID: info.imageID, ref: info.ref, kind: "std", config: config, series: sealedSeriesStd, queued: q.now()})
 		}
 	}
@@ -431,6 +484,9 @@ func stdPublished(key, config string) bool {
 func stdConfigFor(config string) string { return config }
 
 func (q *sealedSeeder) retryDue(j *seedJob, now time.Time) bool {
+	if now.Before(j.notBefore) {
+		return false
+	}
 	sealedStateMu.Lock()
 	defer sealedStateMu.Unlock()
 	b := loadSealedState(j.key).Batches[j.id]
@@ -452,7 +508,7 @@ func (q *sealedSeeder) take(j *seedJob) {
 
 // seedOutcome is how one batch ended.
 type seedOutcome struct {
-	status        string // published, nothing-new, failed
+	status        string // published, nothing-new, failed, deferred
 	reason        string
 	deterministic bool
 	gen           string
@@ -461,13 +517,17 @@ type seedOutcome struct {
 	frozenSeconds float64
 }
 
+// seedDeferFor is how long a batch that would not fit the budget waits
+// before it is looked at again.
+const seedDeferFor = 10 * time.Minute
+
 // execute runs one batch and records it. A failure never touches current.
 func (q *sealedSeeder) execute(ctx context.Context, j *seedJob, set sealedSettings) {
 	begin := time.Now()
 	out, res := q.seed(ctx, j, set)
 	q.mu.Lock()
 	q.running = nil
-	if j.kind == "modules" && (out.status != "failed" || out.deterministic) {
+	if j.kind == "modules" && (out.status == "published" || out.status == "nothing-new" || out.status == "failed" && out.deterministic) {
 		q.completed = append(q.completed, seedDone{at: q.now(), scope: j.scope})
 		if len(q.completed) > 256 {
 			q.completed = q.completed[len(q.completed)-256:]
@@ -475,6 +535,14 @@ func (q *sealedSeeder) execute(ctx context.Context, j *seedJob, set sealedSettin
 	}
 	q.mu.Unlock()
 	q.metrics.recordSeed(j.kind, out)
+	if out.status == "deferred" {
+		// Nothing ran: the batch waits for room, and no failure is counted.
+		j.notBefore = q.now().Add(seedDeferFor)
+		q.enqueue(j)
+		log.Printf("sealed seed deferred key=%s batch=%s kind=%s config=%s scope=%s reason=%s", j.key[:12], j.id, j.kind, j.config, j.scope, out.reason)
+		return
+	}
+	goVersion := ""
 	sealedStateMu.Lock()
 	st := loadSealedState(j.key)
 	st.Ref, st.ImageID = j.ref, j.imageID
@@ -483,9 +551,24 @@ func (q *sealedSeeder) execute(ctx context.Context, j *seedJob, set sealedSettin
 		b = &sealedBatch{ID: j.id, Kind: j.kind, Config: j.config, Series: j.series, Scope: j.scope, RequireDigest: j.requireDigest, Packages: j.packages}
 		st.Batches[j.id] = b
 	}
+	if j.kind == "modules" {
+		b.Modules = j.modules
+		// What it was built over that holds a module version it requires.
+		need := map[string]bool{}
+		for _, r := range j.requires {
+			need[r.Path+"@"+r.Version] = true
+		}
+		b.Over = nil
+		for _, id := range j.over {
+			if o := st.Batches[id]; o != nil && id != j.id && slices.ContainsFunc(o.Modules, func(m string) bool { return need[m] }) {
+				b.Over = append(b.Over, id)
+			}
+		}
+	}
 	b.CPUSeconds += out.cpuSeconds
 	b.FrozenSeconds += out.frozenSeconds
 	b.FailedPackages, b.Dropped, b.Errors = res.FailedPackages, res.Dropped, res.Errors
+	requeue := false
 	switch out.status {
 	case "published", "nothing-new":
 		b.Status, b.Gen, b.Published, b.LastUsed = "published", out.gen, q.now().Unix(), q.now().Unix()
@@ -493,19 +576,14 @@ func (q *sealedSeeder) execute(ctx context.Context, j *seedJob, set sealedSettin
 		b.Reason, b.Deterministic, b.FailedUntil, b.Failures = "", false, 0, 0
 		if j.kind == "std" && res.GoVersion != "" {
 			b.Reason = res.GoVersion
-			q.mu.Lock()
-			if info, ok := q.keys[j.key]; ok {
-				info.goVersion = res.GoVersion
-				q.keys[j.key] = info
-			}
-			q.mu.Unlock()
+			goVersion = res.GoVersion
 		}
 		if out.reason != "" {
 			// A cap hit published what it had: the rest is tried again.
 			b.Failures++
 			b.FailedUntil = q.now().Add(seedBackoff(b.Failures)).Unix()
 			b.Reason = out.reason
-			q.enqueue(j)
+			requeue = true
 		}
 	default:
 		if b.Status != "published" {
@@ -517,13 +595,26 @@ func (q *sealedSeeder) execute(ctx context.Context, j *seedJob, set sealedSettin
 			b.FailedUntil = q.now().Add(seedFailedFor).Unix()
 		} else {
 			b.FailedUntil = q.now().Add(seedBackoff(b.Failures)).Unix()
-			q.enqueue(j)
+			requeue = true
 		}
 	}
 	if err := saveSealedState(j.key, st); err != nil {
 		log.Printf("sealed gobuild %s: save state: %v", j.key[:12], err)
 	}
 	sealedStateMu.Unlock()
+	// The seeder's own lock after the state's is released: peek takes them
+	// the other way round.
+	if goVersion != "" {
+		q.mu.Lock()
+		if info, ok := q.keys[j.key]; ok {
+			info.goVersion = goVersion
+			q.keys[j.key] = info
+		}
+		q.mu.Unlock()
+	}
+	if requeue {
+		q.enqueue(j)
+	}
 	if out.status == "failed" {
 		log.Printf("sealed seed failed key=%s batch=%s kind=%s config=%s scope=%s reason=%s deterministic=%t cpu_s=%.1f frozen_s=%.0f elapsed_s=%.1f",
 			j.key[:12], j.id, j.kind, j.config, j.scope, out.reason, out.deterministic, out.cpuSeconds, out.frozenSeconds, time.Since(begin).Seconds())
@@ -552,15 +643,24 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 	if err := sealedFreeSpaceFor(q.engine.cachePolicy.get(), q.needFree); err != nil {
 		return fail("disk: "+err.Error(), false)
 	}
+	// A batch that could not be published even after every eviction the
+	// budget allows (or while the modules generation evicting would free is
+	// held by a running view) waits, before its pod spends anything.
+	if _, err := q.evictionsFor(j, q.seedEstimateBytes(j, set), set); err != nil {
+		return seedOutcome{status: "deferred", reason: err.Error()}, seedHelperResult{}
+	}
 	var relayBase string
 	if j.kind == "modules" {
-		relayBase = firstProxyURL(q.engine.cachePolicy.get().GoProxy)
-		if relayBase == "" {
+		proxy := firstProxyURL(q.engine.cachePolicy.get().GoProxy)
+		if proxy == "" {
 			return fail(harvestNoGoProxy, false)
 		}
-		if !q.depproxyCacheOnly(ctx, relayBase) {
+		base, _, ok := cacheOnlyGoBase(proxy)
+		if !ok || !q.depproxyCacheOnly(ctx, proxy) {
 			return fail(harvestNoCacheOnly, false)
 		}
+		// The seed reaches the proxy's cache-only path only, never /go/.
+		relayBase = base
 		kept, err := precheckRequires(ctx, relayBase, j.requires)
 		if err != nil {
 			return fail("proxy: "+err.Error(), false)
@@ -581,6 +681,11 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 		}
 		if ok {
 			lowers = append(lowers, p)
+			if series == sealedSeriesMod {
+				if m, err := readSealedManifest(j.key, series, p.gen); err == nil {
+					j.over = m.Batches
+				}
+			}
 		}
 	}
 	staging := filepath.Join(sealedRoot(), ".staging-"+randomHex(8))
@@ -630,7 +735,7 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 		view.Close()
 		return fail("pod: "+err.Error(), false)
 	}
-	mon := newSeedMonitor(q, set)
+	mon := newSeedMonitor(q, set, j)
 	q.metrics.running.Store(1)
 	res, runErr := q.runner(ctx, spec, mon)
 	q.metrics.running.Store(0)
@@ -643,6 +748,12 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 	helper := readSeedHelperResult(filepath.Join(staging, "out", "result.json"))
 	if runErr != nil && res.killed == "" {
 		out.status, out.reason = "failed", "pod: "+runErr.Error()
+		return out, helper
+	}
+	if res.killed == seedStopOff || res.killed == seedStopUnpinned {
+		// The policy stopped wanting the batch while it ran: nothing of it
+		// is published.
+		out.status, out.reason = "failed", res.killed
 		return out, helper
 	}
 	if res.relayNoCacheOnly {
@@ -660,7 +771,27 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 	for _, p := range lowers {
 		lowerDirs = append(lowerDirs, p.dir)
 	}
-	staged, err := validateSealedStaging(upper, lowerDirs)
+	// Every view has every key's std above every key's mod: a staged name
+	// another toolchain's std holds (and, for a modules batch, its mod) must
+	// not shadow it either. Seeds run one at a time, so nothing publishes
+	// between this check and the publish below.
+	var others []string
+	for _, k := range sealedKeysOnDisk() {
+		if k != j.key {
+			others = append(others, k)
+		}
+	}
+	shadowSeries := []string{sealedSeriesStd}
+	if j.kind == "modules" {
+		shadowSeries = append(shadowSeries, sealedSeriesMod)
+	}
+	shadowPins := pinSealedSeries(others, shadowSeries...)
+	defer releaseSealedPins(shadowPins)
+	var shadow []*os.File
+	for _, p := range shadowPins {
+		shadow = append(shadow, p.dir)
+	}
+	staged, err := validateSealedStaging(upper, lowerDirs, shadow...)
 	if err != nil {
 		out.status, out.reason = "failed", err.Error()
 		var refused errSealedRefused
@@ -686,18 +817,19 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 		}
 		return out, helper
 	}
-	// Publish, holding seed.lock, unless the policy stopped pinning the
-	// toolchain while the seed ran: its key is being retired.
-	if _, _, pinned := q.pinnedKey(j.imageID); !pinned {
-		out.status, out.reason = "failed", "unpinned"
-		return out, helper
-	}
+	// Publish, holding seed.lock, unless the policy (read now, not the
+	// seeder's keys) stopped wanting the batch: a toolchain it no longer
+	// pins is being retired, and collect retires under the same lock.
 	lock, err := lockSealedSeed()
 	if err != nil {
 		out.status, out.reason = "failed", "lock: "+err.Error()
 		return out, helper
 	}
 	defer lock.Close()
+	if why := q.unwanted(j); why != "" {
+		out.status, out.reason = "failed", why
+		return out, helper
+	}
 	evict, err := q.evictionsFor(j, staged.bytes, set)
 	if err != nil {
 		out.status, out.reason = "failed", err.Error()
@@ -800,31 +932,51 @@ func (q *sealedSeeder) evictionsFor(j *seedJob, newBytes uint64, set sealedSetti
 		return nil, fmt.Errorf("budget: a batch of %d bytes is over the scope quota %d", newBytes, set.scopeQuotaBytes)
 	}
 	type cand struct {
-		id, scope string
-		bytes     uint64
-		used      int64
+		id, scope       string
+		bytes           uint64
+		used, published int64
 	}
 	var cands []cand
+	byID := map[string]cand{}
+	// dependents: batch -> the published batches seeded over it that hold
+	// its modules' versions too (sealedBatch.Over): their entries rely on
+	// its, so it never goes without them.
+	dependents := map[string][]string{}
 	scopeBytes := map[string]uint64{}
 	sealedStateMu.Lock()
 	st := loadSealedState(j.key)
-	sealedStateMu.Unlock()
-	q.mu.Lock()
-	uses := q.lastUse[j.key]
 	for id, b := range st.Batches {
 		if b.Kind != "modules" || b.Status != "published" || id == j.id {
 			continue
 		}
-		used := b.LastUsed
-		if u := uses[id]; u > used {
-			used = u
-		}
-		cands = append(cands, cand{id, b.Scope, b.Bytes, used})
+		c := cand{id, b.Scope, b.Bytes, b.LastUsed, b.Published}
+		cands = append(cands, c)
+		byID[id] = c
 		scopeBytes[b.Scope] += b.Bytes
+		for _, o := range b.Over {
+			dependents[o] = append(dependents[o], id)
+		}
+	}
+	sealedStateMu.Unlock()
+	q.mu.Lock()
+	uses := q.lastUse[j.key]
+	for i := range cands {
+		if u := uses[cands[i].id]; u > cands[i].used {
+			cands[i].used = u
+		}
 	}
 	q.mu.Unlock()
+	// Least recently used first; of two used as recently, the one published
+	// later (an earlier batch may be what a later one was seeded over).
 	sort.Slice(cands, func(a, b int) bool {
-		return cands[a].used < cands[b].used || cands[a].used == cands[b].used && cands[a].id < cands[b].id
+		x, y := cands[a], cands[b]
+		if x.used != y.used {
+			return x.used < y.used
+		}
+		if x.published != y.published {
+			return x.published > y.published
+		}
+		return x.id < y.id
 	})
 	// The generation the evicted entries leave stays on disk while a view
 	// holds it: then evicting frees nothing until that view exits.
@@ -832,14 +984,25 @@ func (q *sealedSeeder) evictionsFor(j *seedJob, newBytes uint64, set sealedSetti
 	oldHeld := sealedGenName.MatchString(curMod) && sealedHeld(j.key, sealedSeriesMod, curMod)
 	evicted := map[string]bool{}
 	var freed uint64
+	var evict func(id string)
+	evict = func(id string) {
+		c, ok := byID[id]
+		if !ok || evicted[id] {
+			return
+		}
+		evicted[id] = true
+		scopeBytes[c.scope] -= c.bytes
+		freed += c.bytes
+		for _, d := range dependents[id] {
+			evict(d)
+		}
+	}
 	for _, c := range cands {
 		if scopeBytes[j.scope]+newBytes <= set.scopeQuotaBytes {
 			break
 		}
 		if c.scope == j.scope {
-			evicted[c.id] = true
-			scopeBytes[c.scope] -= c.bytes
-			freed += c.bytes
+			evict(c.id)
 		}
 	}
 	fits := func() bool {
@@ -853,10 +1016,7 @@ func (q *sealedSeeder) evictionsFor(j *seedJob, newBytes uint64, set sealedSetti
 		if fits() {
 			break
 		}
-		if !evicted[c.id] {
-			evicted[c.id] = true
-			freed += c.bytes
-		}
+		evict(c.id)
 	}
 	if !fits() {
 		return nil, fmt.Errorf("budget: %d bytes current, %d held by running views (the current modules generation held: %t), plus %d would pass maxBytes %d", current, held, oldHeld, newBytes, set.maxBytes)
@@ -867,6 +1027,46 @@ func (q *sealedSeeder) evictionsFor(j *seedJob, newBytes uint64, set sealedSetti
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// seedEstimateBytes is what batch j is expected to add, for the budget check
+// before its pod starts: what it added the last time it published; else, for
+// a modules batch, the bytes per package the key's published modules
+// batches take (1 MiB when there are none) times its packages, within the
+// scope quota; for a std batch, the key's largest std batch (256 MiB when
+// there is none).
+func (q *sealedSeeder) seedEstimateBytes(j *seedJob, set sealedSettings) uint64 {
+	sealedStateMu.Lock()
+	defer sealedStateMu.Unlock()
+	st := loadSealedState(j.key)
+	if b := st.Batches[j.id]; b != nil && b.Bytes > 0 {
+		return b.Bytes
+	}
+	if j.kind != "modules" {
+		est := uint64(256 << 20)
+		var largest uint64
+		for _, b := range st.Batches {
+			if b.Kind == "std" && b.Status == "published" {
+				largest = max(largest, b.Bytes)
+			}
+		}
+		if largest > 0 {
+			est = largest
+		}
+		return est
+	}
+	var bytes, pkgs uint64
+	for _, b := range st.Batches {
+		if b.Kind == "modules" && b.Status == "published" && len(b.Packages) > 0 {
+			bytes += b.Bytes
+			pkgs += uint64(len(b.Packages))
+		}
+	}
+	per := uint64(1 << 20)
+	if pkgs > 0 {
+		per = max(1, bytes/pkgs)
+	}
+	return min(per*uint64(max(1, len(j.packages))), set.scopeQuotaBytes)
 }
 
 func (q *sealedSeeder) markEvicted(key string, ids []string) {
@@ -882,9 +1082,22 @@ func (q *sealedSeeder) markEvicted(key string, ids []string) {
 	q.metrics.evictions.Add(uint64(len(ids)))
 }
 
+// sealedRetireGrace is how long a key on disk must go unpinned under
+// policies read from the file that pin no toolchain at all before collect
+// retires it: a policy without the section may be a switch-off, or a host
+// that wrote less than it meant to.
+const sealedRetireGrace = 24 * time.Hour
+
 // collect retires keys the policy no longer pins, removes unheld old
-// generations, and writes the readers' usage stamps.
-func (q *sealedSeeder) collect(set sealedSettings) {
+// generations, and writes the readers' usage stamps. read says whether the
+// policy was read from the file: a default or fail-closed stand-in (a
+// missing or invalid file, a share that did not mount, a value this engine
+// does not know) retires nothing. A key is retired at once when a policy
+// that pins at least one toolchain, every one of them resolved, does not
+// pin it (a registry outage must not retire a key whose image is merely
+// missing for a moment), and after sealedRetireGrace when the policy pins
+// none.
+func (q *sealedSeeder) collect(set sealedSettings, read bool) {
 	lock, err := lockSealedSeed()
 	if err != nil {
 		return
@@ -897,27 +1110,51 @@ func (q *sealedSeeder) collect(set sealedSettings) {
 	resolvedAll := len(q.keys) == len(set.toolchains)
 	uses := q.lastUse
 	q.lastUse = map[string]map[string]int64{}
-	q.mu.Unlock()
 	retire := map[string]bool{}
-	if resolvedAll {
-		// Only once every pinned toolchain resolved: a registry outage must
-		// not retire a key whose image is merely missing for a moment.
-		for _, k := range sealedKeysOnDisk() {
-			if !pinned[k] {
-				retire[k] = true
+	now := q.now()
+	if !read {
+		// What the host did not write retires nothing, and restarts every
+		// grace.
+		q.unpinnedSince = map[string]time.Time{}
+	} else {
+		onDisk := sealedKeysOnDisk()
+		for k := range q.unpinnedSince {
+			if pinned[k] || !contains(onDisk, k) {
+				delete(q.unpinnedSince, k)
+			}
+		}
+		for _, k := range onDisk {
+			switch {
+			case pinned[k]:
+			case len(set.toolchains) > 0:
+				if resolvedAll {
+					retire[k] = true
+				}
+			default:
+				since, ok := q.unpinnedSince[k]
+				if !ok {
+					q.unpinnedSince[k] = now
+				} else if now.Sub(since) >= sealedRetireGrace {
+					retire[k] = true
+				}
 			}
 		}
 	}
+	q.mu.Unlock()
 	removed := gcSealed(retire)
 	for key, batches := range uses {
 		sealedStateMu.Lock()
 		st := loadSealedState(key)
+		changed := false
 		for id, at := range batches {
 			if b := st.Batches[id]; b != nil && at > b.LastUsed {
 				b.LastUsed = at
+				changed = true
 			}
 		}
-		_ = saveSealedState(key, st)
+		if changed && contains(sealedKeysOnDisk(), key) {
+			_ = saveSealedState(key, st)
+		}
 		sealedStateMu.Unlock()
 	}
 	lock.Close()
@@ -928,12 +1165,10 @@ func (q *sealedSeeder) collect(set sealedSettings) {
 	}
 }
 
-// depproxyCacheOnly asks the dependency proxy whether it answers the seed's
-// requests from its store alone (cached for five minutes): a request with
-// Cache-Control: only-if-cached for a module no proxy holds must come back
-// with X-Micropod-Depproxy: only-if-cached and no upstream fetch (504 or
-// 404). Without that a seed would send a module path to the internet that
-// no job of the rig fetched publicly, so modules batches wait.
+// depproxyCacheOnly asks the dependency proxy whether it serves Go from its
+// store alone under its cache-only path (probeCacheOnly; the answer is kept
+// for five minutes). Without that a seed has no path that cannot reach an
+// upstream, so modules batches wait.
 func (q *sealedSeeder) depproxyCacheOnly(ctx context.Context, base string) bool {
 	q.mu.Lock()
 	if time.Since(q.cacheOnly.at) < 5*time.Minute {
@@ -957,7 +1192,7 @@ func (q *sealedSeeder) depproxyCacheOnly(ctx context.Context, base string) bool 
 // view's upper aside and queues a scan of it for the third-party packages
 // the reader built, which may queue a modules batch. Everything here is
 // bounded (one go.mod of at most 64 KiB is read now); the scan runs later.
-func (q *sealedSeeder) readerExit(c *dockerContainer, v *goViewState) string {
+func (q *sealedSeeder) readerExit(c *dockerContainer, held *heldBinds, v *goViewState) string {
 	pol := q.engine.cachePolicy.get()
 	set := pol.sealed()
 	result := func(r string) string {
@@ -977,7 +1212,7 @@ func (q *sealedSeeder) readerExit(c *dockerContainer, v *goViewState) string {
 		}
 		return result(harvestNotPinned)
 	}
-	gm, why := q.engine.readerGoMod(c)
+	gm, why := q.engine.readerGoMod(c, held)
 	if why != "" {
 		return result(why)
 	}
@@ -986,7 +1221,7 @@ func (q *sealedSeeder) readerExit(c *dockerContainer, v *goViewState) string {
 		return result(why)
 	}
 	config := readerSeedConfig(c)
-	q.stampUse(key, parsed.digest, config)
+	q.stampUse(key, parsed.requires)
 	entries := uint64(0)
 	if v.UpperEntries != nil {
 		entries = *v.UpperEntries
@@ -1114,24 +1349,57 @@ func (q *sealedSeeder) overHourly(scope string, set sealedSettings) bool {
 	return total >= set.seedsPerHour || mine+queued >= set.seedsPerScopeHour
 }
 
-// stampUse records that a reader of key with a go.mod of digest used the
-// batches made for it (any configuration's), for the eviction order.
-func (q *sealedSeeder) stampUse(key, digest, config string) {
+// stampUse records, for the eviction order, that a reader of key whose go.mod
+// requires these module versions used every published modules batch that
+// holds a package of one of them, whichever go.mod (and configuration) the
+// batch was made for: a project's first batch goes on serving it after a
+// dependency bump made a second, smaller one. A lookup in the kept index:
+// no state is read from disk here.
+func (q *sealedSeeder) stampUse(key string, requires []modRequire) {
+	used := map[string]bool{}
 	sealedStateMu.Lock()
 	st := loadSealedState(key)
+	for _, r := range requires {
+		for _, id := range st.byModule[r.Path+"@"+r.Version] {
+			used[id] = true
+		}
+	}
 	sealedStateMu.Unlock()
+	if len(used) == 0 {
+		return
+	}
 	now := q.now().Unix()
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for id, b := range st.Batches {
-		if b.Kind == "modules" && b.RequireDigest == digest {
-			if q.lastUse[key] == nil {
-				q.lastUse[key] = map[string]int64{}
+	if q.lastUse[key] == nil {
+		q.lastUse[key] = map[string]int64{}
+	}
+	for id := range used {
+		q.lastUse[key][id] = now
+	}
+}
+
+// modulesOf is the module versions (path@version) packages belong to: for
+// each, the longest required module path it is or is below.
+func modulesOf(packages []string, requires []modRequire) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range packages {
+		best := -1
+		for i, r := range requires {
+			if (p == r.Path || strings.HasPrefix(p, r.Path+"/")) && (best < 0 || len(r.Path) > len(requires[best].Path)) {
+				best = i
 			}
-			q.lastUse[key][id] = now
+		}
+		if best >= 0 {
+			if m := requires[best].Path + "@" + requires[best].Version; !seen[m] {
+				seen[m] = true
+				out = append(out, m)
+			}
 		}
 	}
-	_ = config
+	sort.Strings(out)
+	return out
 }
 
 // scanHarvest reads the third-party packages a reader compiled from the
@@ -1156,7 +1424,7 @@ func (q *sealedSeeder) scanHarvest(dir, key string, info sealedKeyInfo, gm harve
 			pkgs = pkgs[:seedMaxPackages]
 		}
 		j := &seedJob{key: key, imageID: info.imageID, ref: info.ref, kind: "modules", config: config, series: sealedSeriesMod, scope: scope,
-			goDirective: gm.goDirective, requires: gm.requires, requireDigest: gm.digest, packages: pkgs, queued: q.now()}
+			goDirective: gm.goDirective, requires: gm.requires, requireDigest: gm.digest, packages: pkgs, modules: modulesOf(pkgs, gm.requires), queued: q.now()}
 		j.id = seedBatchID("modules", config, key, gm.digest, pkgs)
 		if !q.enqueue(j) {
 			result = harvestKnown
@@ -1176,15 +1444,15 @@ func shortID(id string) string {
 }
 
 // knownPackages: every package is in a published (or failing) batch of the
-// same go.mod and configuration.
+// same go.mod and configuration. A lookup in the kept records.
 func (q *sealedSeeder) knownPackages(key, digest, config string, pkgs []string) bool {
+	now := q.now().Unix()
+	have := map[string]bool{}
 	sealedStateMu.Lock()
 	st := loadSealedState(key)
-	sealedStateMu.Unlock()
-	have := map[string]bool{}
-	now := q.now().Unix()
-	for _, b := range st.Batches {
-		if b.Kind != "modules" || b.RequireDigest != digest || b.Config != config {
+	for _, id := range st.byDigest[digest] {
+		b := st.Batches[id]
+		if b == nil || b.Config != config {
 			continue
 		}
 		if b.Status == "published" || b.FailedUntil > now {
@@ -1193,6 +1461,7 @@ func (q *sealedSeeder) knownPackages(key, digest, config string, pkgs []string) 
 			}
 		}
 	}
+	sealedStateMu.Unlock()
 	for _, p := range pkgs {
 		if !have[p] {
 			return false
@@ -1380,10 +1649,19 @@ func (q *sealedSeeder) report(pol cachePolicy, withUsage bool) sealedReport {
 		info, isPinned := pinned[key]
 		sealedStateMu.Lock()
 		st := loadSealedState(key)
+		var batches []*sealedBatch
+		for _, b := range st.Batches {
+			c := *b
+			if len(c.Packages) > 8 {
+				c.Packages = append(c.Packages[:8:8], fmt.Sprintf("... %d more", len(b.Packages)-8))
+			}
+			batches = append(batches, &c)
+		}
+		ref, imageID := st.Ref, st.ImageID
 		sealedStateMu.Unlock()
 		kr := sealedKeyReport{Key: key, Ref: info.ref, ImageID: info.imageID, Pinned: isPinned, Go: info.goVersion, Series: map[string]sealedSeriesInfo{}}
 		if kr.Ref == "" {
-			kr.Ref, kr.ImageID = st.Ref, st.ImageID
+			kr.Ref, kr.ImageID = ref, imageID
 		}
 		for _, series := range []string{sealedSeriesStd, sealedSeriesMod} {
 			var si sealedSeriesInfo
@@ -1405,13 +1683,7 @@ func (q *sealedSeeder) report(pol cachePolicy, withUsage bool) sealedReport {
 				kr.Series[series] = si
 			}
 		}
-		for _, b := range st.Batches {
-			c := *b
-			if len(c.Packages) > 8 {
-				c.Packages = append(c.Packages[:8:8], fmt.Sprintf("... %d more", len(b.Packages)-8))
-			}
-			kr.Batches = append(kr.Batches, &c)
-		}
+		kr.Batches = batches
 		sort.Slice(kr.Batches, func(a, b int) bool { return kr.Batches[a].ID < kr.Batches[b].ID })
 		r.Keys = append(r.Keys, kr)
 	}
@@ -1490,8 +1762,9 @@ func (q *sealedSeeder) retryFailed() int {
 
 // goViewExit is the hook closeGoView calls for a reader's Go build-cache
 // view once its container exited; a start that never ran to an exit is not
-// harvested.
-func (s *dockerEngine) goViewExit(c *dockerContainer, exited bool) func(*goViewState) string {
+// harvested. held is what that start bound the container's mounts from
+// (preparedStart.held), still open: the reader's go.mod is read through it.
+func (s *dockerEngine) goViewExit(c *dockerContainer, held *heldBinds, exited bool) func(*goViewState) string {
 	q := sealedSeed
 	if q == nil {
 		return nil
@@ -1499,7 +1772,7 @@ func (s *dockerEngine) goViewExit(c *dockerContainer, exited bool) func(*goViewS
 	if !exited {
 		return func(*goViewState) string { return harvestNotRun }
 	}
-	return func(v *goViewState) string { return q.readerExit(c, v) }
+	return func(v *goViewState) string { return q.readerExit(c, held, v) }
 }
 
 // recordGoViewExit counts a Go build-cache view that ended and logs one line

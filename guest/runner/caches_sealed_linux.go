@@ -33,10 +33,12 @@ import (
 //	sealed/                                      root 0700, beside scopes/ (never below it)
 //	  gobuild/<key>/<series>/                    key: first 32 hex of the toolchain image ID
 //	    current -> gen-000007                    replaced by rename(2) of current.tmp
-//	    gen-000007/                              never modified once named: 00..ff/<64hex>-a|-d,
-//	                                             trim.txt; dirs 0777 and files 0666, root-owned
-//	                                             (only ever reached as an overlay lower);
-//	                                             every -a/-d dated 2100-01-01
+//	    gen-000007/                              never modified once named: 00..ff/<64hex>-a|-d
+//	                                             and nothing else (no trim.txt: Go's trim
+//	                                             bookkeeping is the store's or the view's own);
+//	                                             dirs 0777 and files 0666, root-owned (only
+//	                                             ever reached as an overlay lower); every
+//	                                             -a/-d dated 2100-01-01
 //	    .gen-000008.tmp/                         a publish in progress
 //	  .staging-<rand>/{upper,work,merged,lower,gomod,in,out}   one seed in progress
 //	  .trash/                                    generations GC took, emptied after
@@ -50,9 +52,11 @@ import (
 //
 // A key has two series: std (the standard library, one batch per build
 // configuration) and mod (public third-party modules). They are separate
-// lowers, std above mod, and a batch may only add names: a staged name that
-// already exists in a generation the batch was built over refuses the batch,
-// so a modules batch never replaces a standard-library entry.
+// lowers, every key's std above every key's mod, and a batch may only add
+// names: a staged name that already exists, with other content, in a
+// generation the batch was built over or in a std generation of any key (for
+// a modules batch, in any current generation of any key) refuses the batch,
+// so a modules batch never replaces or shadows a standard-library entry.
 
 const (
 	sealedSeriesStd = "std"
@@ -184,14 +188,20 @@ func pinSealedCurrent(key, series string) (sealedGenPin, bool, error) {
 }
 
 // pinSealedLowers pins the current generation of every series of every key
-// that has one: the lowers of a view, std of each key above its mod. A
-// series that cannot be pinned is left out (logged): a view without it only
-// misses.
+// that has one: the lowers of a view, every key's std above every key's mod
+// (keys sorted within each), so no modules generation of one toolchain sits
+// above the standard library of another. A series that cannot be pinned is
+// left out (logged): a view without it only misses.
 func pinSealedLowers() []sealedGenPin {
-	keys := sealedKeysOnDisk()
+	return pinSealedSeries(sealedKeysOnDisk(), sealedSeriesStd, sealedSeriesMod)
+}
+
+// pinSealedSeries pins the current generation of each series, in that
+// order, of every key that has one.
+func pinSealedSeries(keys []string, seriesOrder ...string) []sealedGenPin {
 	var pins []sealedGenPin
-	for _, key := range keys {
-		for _, series := range []string{sealedSeriesStd, sealedSeriesMod} {
+	for _, series := range seriesOrder {
+		for _, key := range keys {
 			p, ok, err := pinSealedCurrent(key, series)
 			if err != nil {
 				log.Printf("sealed gobuild %s/%s: %v", key, series, err)
@@ -307,8 +317,12 @@ func refuse(format string, args ...any) error {
 // it has there (a batch may only add; the same entry written again is
 // dropped); an -a whose action is not its name; a staged -d an -a names whose
 // sha256 is not its name or whose size is not the -a's. Incomplete entries
-// are dropped and counted, never published.
-func validateSealedStaging(upper *os.File, lowers []*os.File) (sealedStaged, error) {
+// are dropped and counted, never published. shadow are generations the
+// batch was not built over that sit above or beside its series in every
+// view (other keys' std, and for a modules batch other keys' mod): a staged
+// name one of them holds is refused or dropped as for lowers, but a -d there
+// does not complete a staged -a (those generations go with their own key).
+func validateSealedStaging(upper *os.File, lowers []*os.File, shadow ...*os.File) (sealedStaged, error) {
 	out := sealedStaged{names: map[string][]string{}}
 	top, err := readDirFd(upper)
 	if err != nil {
@@ -369,20 +383,21 @@ func validateSealedStaging(upper *os.File, lowers []*os.File) (sealedStaged, err
 				shard.Close()
 				return out, refuse("%s/%s is %d bytes", name, e, est.Size)
 			}
-			inLower := -1
-			for i, l := range lowers {
+			var holder *os.File
+			for _, l := range append(append([]*os.File{}, lowers...), shadow...) {
 				if _, ok := statInLower(l, name, e); ok {
-					inLower = i
+					holder = l
 					break
 				}
 			}
-			if inLower >= 0 {
-				// A name a generation the batch builds on already holds:
-				// Go wrote it again (it re-puts the cached identity of the
-				// C compiler on every build that runs it, measured). The
-				// same entry again is dropped; anything else would replace
-				// what every view reads, and refuses the batch.
-				same, err := sameAsLower(shard, lowers[inLower], name, e)
+			if holder != nil {
+				// A name a generation the batch builds on (or one above it
+				// in every view) already holds: Go wrote it again (it
+				// re-puts the cached identity of the C compiler on every
+				// build that runs it, measured). The same entry again is
+				// dropped; anything else would replace what every view
+				// reads, and refuses the batch.
+				same, err := sameAsLower(shard, holder, name, e)
 				if err != nil {
 					shard.Close()
 					return out, err
@@ -779,9 +794,11 @@ func publishSealed(p sealedPublish) (sealedGenManifest, error) {
 	if p.batch != "" && !contains(batches, p.batch) {
 		batches = append(batches, p.batch)
 	}
-	if err := writeFileAt(tmp, "trim.txt", []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0666); err != nil {
-		return failed(err)
-	}
+	// No trim.txt: a generation is a lower of every view, and one there
+	// would shadow the project store's below it, so a trusted writer would
+	// run Go's trim (a scan of every entry of every lower) on every container
+	// once the generation is a day old. A reader's view has its own fresh
+	// stamp in its upper; a writer's follows its store's.
 	files, bytesUsed := countGen(tmp)
 	man = sealedGenManifest{Key: p.key, Series: p.series, Gen: gen, Published: time.Now().Unix(), Files: files, Bytes: bytesUsed, Batches: batches}
 	if p.batch != "" {
@@ -1080,7 +1097,10 @@ func gcSealed(retire map[string]bool) []string {
 		}
 		if retire[key] && left == 0 {
 			if err := os.Rename(filepath.Join(sealedRoot(), "gobuild", key), filepath.Join(trash, key+"-"+trashName("key"))); err == nil {
+				sealedStateMu.Lock()
 				os.RemoveAll(sealedMetaDir(key))
+				forgetSealedState(key)
+				sealedStateMu.Unlock()
 				removed = append(removed, key[:12])
 			}
 		}
@@ -1233,6 +1253,15 @@ type sealedBatch struct {
 	Scope         string   `json:"scope,omitempty"`
 	RequireDigest string   `json:"requireDigest,omitempty"`
 	Packages      []string `json:"packages,omitempty"`
+	// Modules: the module versions (path@version) its packages belong to: a
+	// reader whose go.mod requires one of them may read its entries, and its
+	// exit stamps the batch as used (stampUse).
+	Modules []string `json:"modules,omitempty"`
+	// Over: the published modules batches of the key, in the generation this
+	// one was seeded over, that hold packages of module versions its go.mod
+	// requires: entries it found there were not compiled again, so it relies
+	// on them, and evicting one of them evicts this one too (evictionsFor).
+	Over          []string `json:"over,omitempty"`
 	Status        string   `json:"status"` // published, failed, evicted
 	Gen           string   `json:"gen,omitempty"`
 	Files         uint64   `json:"files,omitempty"`
@@ -1258,20 +1287,67 @@ type sealedKeyState struct {
 	Ref     string                  `json:"ref"`
 	ImageID string                  `json:"imageID"`
 	Batches map[string]*sealedBatch `json:"batches"`
+	// Indexes over Batches, rebuilt whenever the state is saved or read
+	// from disk; never saved.
+	byModule map[string][]string // module@version -> modules batches listing a package of it
+	byDigest map[string][]string // go.mod digest -> modules batches made for it
 }
 
-var sealedStateMu sync.Mutex
+// The batch records of every key are read from state.json once and kept in
+// memory (by file, so a test's cache root is its own): a reader's exit looks
+// in the indexes and never parses the file, and the file is written only
+// when a record changes. sealedStateMu guards the records, their indexes
+// and the files.
+var (
+	sealedStateMu sync.Mutex
+	sealedStates  = map[string]*sealedKeyState{}
+)
 
+// Records of batches that are not published are kept for
+// sealedStateRetention after they last mattered (an eviction, the end of a
+// failure's hold), and at most sealedStateMaxUnpublished of them per key,
+// the oldest going first: published records are what the store holds.
+const (
+	sealedStateRetention      = 7 * 24 * time.Hour
+	sealedStateMaxUnpublished = 512
+)
+
+// loadSealedState is key's state, read from disk the first time. Call with
+// sealedStateMu held; the batches it returns are the kept records
+// themselves: a change to one is saved with saveSealedState.
 func loadSealedState(key string) sealedKeyState {
-	st := sealedKeyState{Batches: map[string]*sealedBatch{}}
-	b, err := os.ReadFile(sealedMetaDir(key, "state.json"))
-	if err == nil && json.Unmarshal(b, &st) == nil && st.Batches != nil {
-		return st
+	p := sealedMetaDir(key, "state.json")
+	if st := sealedStates[p]; st != nil {
+		return *st
 	}
-	return sealedKeyState{Batches: map[string]*sealedBatch{}}
+	st := &sealedKeyState{Batches: map[string]*sealedBatch{}}
+	if b, err := os.ReadFile(p); err == nil {
+		var disk sealedKeyState
+		if json.Unmarshal(b, &disk) == nil && disk.Batches != nil {
+			st = &disk
+		}
+	}
+	for id, b := range st.Batches {
+		if b == nil {
+			delete(st.Batches, id)
+		}
+	}
+	st.index()
+	sealedStates[p] = st
+	return *st
 }
 
+// saveSealedState records st as key's state and writes it to disk. Call
+// with sealedStateMu held.
 func saveSealedState(key string, st sealedKeyState) error {
+	if st.Batches == nil {
+		st.Batches = map[string]*sealedBatch{}
+	}
+	st.prune(time.Now())
+	st.index()
+	p := sealedMetaDir(key, "state.json")
+	kept := st
+	sealedStates[p] = &kept
 	if err := os.MkdirAll(sealedMetaDir(key), 0700); err != nil {
 		return err
 	}
@@ -1279,7 +1355,61 @@ func saveSealedState(key string, st sealedKeyState) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(sealedMetaDir(key, "state.json"), b, 0600)
+	return writeFileAtomic(p, b, 0600)
+}
+
+// forgetSealedState drops what is kept of key's state (its .meta went).
+// Call with sealedStateMu held.
+func forgetSealedState(key string) {
+	delete(sealedStates, sealedMetaDir(key, "state.json"))
+}
+
+func (st *sealedKeyState) index() {
+	st.byModule, st.byDigest = map[string][]string{}, map[string][]string{}
+	for id, b := range st.Batches {
+		if b.Kind != "modules" {
+			continue
+		}
+		st.byDigest[b.RequireDigest] = append(st.byDigest[b.RequireDigest], id)
+		if b.Status != "published" {
+			continue
+		}
+		for _, m := range b.Modules {
+			st.byModule[m] = append(st.byModule[m], id)
+		}
+	}
+}
+
+// prune drops the records of batches that are not published once
+// sealedStateRetention has passed since they last mattered, and the oldest
+// beyond sealedStateMaxUnpublished.
+func (st *sealedKeyState) prune(now time.Time) {
+	type old struct {
+		id string
+		at int64
+	}
+	var unpublished []old
+	cutoff := now.Add(-sealedStateRetention).Unix()
+	for id, b := range st.Batches {
+		if b.Status == "published" {
+			continue
+		}
+		at := max(b.FailedUntil, b.LastUsed, b.Published)
+		if at < cutoff {
+			delete(st.Batches, id)
+			continue
+		}
+		unpublished = append(unpublished, old{id, at})
+	}
+	if len(unpublished) <= sealedStateMaxUnpublished {
+		return
+	}
+	sort.Slice(unpublished, func(i, j int) bool {
+		return unpublished[i].at < unpublished[j].at || unpublished[i].at == unpublished[j].at && unpublished[i].id < unpublished[j].id
+	})
+	for _, o := range unpublished[:len(unpublished)-sealedStateMaxUnpublished] {
+		delete(st.Batches, o.id)
+	}
 }
 
 // markSeriesUnpublished turns the published batches of a series that start-up

@@ -1260,7 +1260,7 @@ func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st 
 	}
 	var sealed []sealedGenPin
 	if st.Kind == "gobuild" {
-		sealed = a.sealedLowers(plan, lower != nil, shimRoot)
+		sealed = a.sealedLowers(plan, shimRoot)
 	}
 	if lower == nil && len(sealed) == 0 && plan.Tools[st.Kind].Mode == "env" {
 		return cacheUnitView{}, skipNoStore

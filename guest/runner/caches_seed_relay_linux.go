@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -22,25 +23,69 @@ import (
 // The relay is the only way a modules seed reaches anything: the engine
 // listens on 127.0.0.1:7677 inside the seed pod's network namespace (which
 // has loopback alone) and forwards nothing but the GOPROXY protocol's GETs
-// for modules, and the checksum database's, to the rig's dependency proxy.
-// Module requests go with Cache-Control: only-if-cached and must come back
-// with X-Micropod-Depproxy: only-if-cached, the proxy's word that it served
-// them from its store alone, which holds only what it fetched anonymously
-// from public upstreams and verified against the checksum database; anything
-// else is answered 404, so a seed never sends a module path to the internet
-// that a job of the rig had not already fetched publicly through the proxy.
-// A checksum database lookup is forwarded only for a module version the
-// relay served from that store during this seed.
+// for modules, and the checksum database's, to the rig's dependency proxy,
+// and only to its cache-only path: the seed's /go/<rest> goes to
+// <root>/cache-only/go/<rest>, where <root> is the policy's goProxy without
+// its final /go (cacheOnlyGoBase). Under that path the proxy (Cuttlefish
+// depproxy, internal/runner/depproxy/cacheonly.go) answers a module request
+// from its store alone, which holds only what jobs of the rig fetched
+// anonymously from public upstreams and it verified against the checksum
+// database, or 404, and never asks an upstream: a separate path cannot reach
+// one even if a header is dropped on the way. So a seed never sends a module
+// path to the internet that a job of the rig had not already fetched
+// publicly through the proxy. A checksum database lookup is forwarded only
+// for a module version the relay served from that store during this seed.
 //
-// The contract asked of the dependency proxy (Cuttlefish depproxy): on a
-// /go/ request with Cache-Control: only-if-cached, never contact an
-// upstream; answer from the store (200) or 504; and set the response header
-// X-Micropod-Depproxy: only-if-cached either way.
+// The contract asked of the dependency proxy:
+//   - GET <root>/cache-only/healthz answers 200 with the header
+//     X-Cuttle-Depproxy-Cache-Only listing "go" (probeCacheOnly, before each
+//     modules batch);
+//   - GET <root>/cache-only/go/<module request> answers 200 from the store or
+//     404 with that header, and contacts no upstream;
+//   - GET <root>/cache-only/go/sumdb/<name>/... is the checksum database, as
+//     under /go/sumdb/.
+// A module answer that is neither (a 404 without the header, which is what a
+// proxy without the mode answers for an unknown path, a 401, a 5xx) is a
+// miss and marks the proxy as not serving the mode.
 
 const (
-	depproxyCacheOnlyHeader = "X-Micropod-Depproxy"
-	depproxyCacheOnlyValue  = "only-if-cached"
+	depproxyCacheOnlyHeader = "X-Cuttle-Depproxy-Cache-Only"
+	depproxyCacheOnlyGo     = "go"
+	depproxyCacheOnlyPath   = "/cache-only/go"
+	depproxyCacheOnlyProbe  = "/cache-only/healthz"
 )
+
+// cacheOnlyGoBase is the cache-only GOPROXY base of the dependency proxy
+// whose ordinary GOPROXY base is base (the policy's goProxy, its first URL):
+// base must end in the path element /go (http://10.42.0.1:7677/go, or
+// .../t/<token>/go), which is replaced by /cache-only/go; root is what is
+// left, where the probe is. ok is false for any other shape: such a proxy is
+// not one that serves the mode.
+func cacheOnlyGoBase(base string) (goBase, root string, ok bool) {
+	u, err := url.Parse(strings.TrimSuffix(base, "/"))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", "", false
+	}
+	prefix, found := strings.CutSuffix(u.EscapedPath(), "/go")
+	if !found {
+		return "", "", false
+	}
+	root = u.Scheme + "://" + u.Host + prefix
+	return root + depproxyCacheOnlyPath, root, true
+}
+
+// servesCacheOnlyGo reports whether a dependency proxy's answer says it
+// serves Go cache-only: the header lists "go".
+func servesCacheOnlyGo(h http.Header) bool {
+	for _, v := range h.Values(depproxyCacheOnlyHeader) {
+		for _, eco := range strings.Split(v, ",") {
+			if strings.TrimSpace(eco) == depproxyCacheOnlyGo {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 var (
 	sumdbPath = regexp.MustCompile(`^sumdb/sum\.golang\.org/(supported|latest|tile/[0-9]+/([0-9]+|data)/(x[0-9]{3}/)*[0-9]{3}(\.p/[0-9]+)?)$`)
@@ -62,7 +107,8 @@ type seedRelay struct {
 }
 
 // startSeedRelay listens inside the network namespace ns and serves the
-// relay until close.
+// relay until close; base is the proxy's cache-only GOPROXY base
+// (cacheOnlyGoBase).
 func startSeedRelay(ns *os.File, base string, limit int64) (*seedRelay, error) {
 	var lf *os.File
 	err := inDockerNetworkNamespace(ns, func() error {
@@ -187,14 +233,11 @@ func parseRelayModule(rest string) (path, version string, ok bool) {
 	return p, v, true
 }
 
-func (r *seedRelay) forward(w http.ResponseWriter, ctx context.Context, rest string, cacheOnly bool, served string) {
+func (r *seedRelay) forward(w http.ResponseWriter, ctx context.Context, rest string, module bool, served string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+"/"+rest, nil)
 	if err != nil {
 		http.NotFound(w, nil)
 		return
-	}
-	if cacheOnly {
-		req.Header.Set("Cache-Control", depproxyCacheOnlyValue)
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
@@ -203,13 +246,12 @@ func (r *seedRelay) forward(w http.ResponseWriter, ctx context.Context, rest str
 		return
 	}
 	defer resp.Body.Close()
-	if cacheOnly && resp.Header.Get(depproxyCacheOnlyHeader) != depproxyCacheOnlyValue {
-		r.noCacheOnly.Store(true)
-		r.misses.Add(1)
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
 	if resp.StatusCode != http.StatusOK {
+		// A module the store does not hold is a 404 that says so; any other
+		// answer to a module request is not the cache-only mode's.
+		if module && !(resp.StatusCode == http.StatusNotFound && servesCacheOnlyGo(resp.Header)) {
+			r.noCacheOnly.Store(true)
+		}
 		r.misses.Add(1)
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -234,31 +276,36 @@ func (r *seedRelay) forward(w http.ResponseWriter, ctx context.Context, rest str
 	}
 }
 
-// probeCacheOnly asks the dependency proxy for a module no proxy can hold,
-// only-if-cached: it must answer 404 or 504 and say it served it from its
-// store alone.
+// probeCacheOnly asks the dependency proxy whose ordinary GOPROXY base is
+// base whether it serves Go cache-only: GET <root>/cache-only/healthz must
+// answer 200 with X-Cuttle-Depproxy-Cache-Only listing "go". A proxy without
+// the mode answers 401 (a token is required for an unknown path) or 404.
 func probeCacheOnly(ctx context.Context, base string) bool {
+	_, root, ok := cacheOnlyGoBase(base)
+	if !ok {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/micropod.invalid/cache-only-probe/@v/list", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, root+depproxyCacheOnlyProbe, nil)
 	if err != nil {
 		return false
 	}
-	req.Header.Set("Cache-Control", depproxyCacheOnlyValue)
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-	return resp.Header.Get(depproxyCacheOnlyHeader) == depproxyCacheOnlyValue && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGatewayTimeout)
+	return resp.StatusCode == http.StatusOK && servesCacheOnlyGo(resp.Header)
 }
 
 // precheckRequires keeps the requirements whose go.mod the dependency proxy
-// holds (only-if-cached): one the proxy does not have (a private module a job
-// fetched directly, a module no reader fetched through the proxy) would stop
-// the seed's module graph from loading, and the packages that need it are
-// dropped by the seed's select step anyway.
+// holds, asked under its cache-only base (cacheOnlyGoBase): one the proxy
+// does not have (a private module a job fetched directly, a module no reader
+// fetched through the proxy) would stop the seed's module graph from loading,
+// and the packages that need it are dropped by the seed's select step anyway.
 func precheckRequires(ctx context.Context, base string, requires []modRequire) ([]modRequire, error) {
 	type res struct {
 		i  int
@@ -266,7 +313,7 @@ func precheckRequires(ctx context.Context, base string, requires []modRequire) (
 	}
 	out := make(chan res, len(requires))
 	sem := make(chan struct{}, 8)
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var transport atomic.Int64
 	for i, r := range requires {
 		go func(i int, r modRequire) {
@@ -283,7 +330,6 @@ func precheckRequires(ctx context.Context, base string, requires []modRequire) (
 				out <- res{i, false}
 				return
 			}
-			req.Header.Set("Cache-Control", depproxyCacheOnlyValue)
 			resp, err := client.Do(req)
 			if err != nil {
 				transport.Add(1)
@@ -292,7 +338,7 @@ func precheckRequires(ctx context.Context, base string, requires []modRequire) (
 			}
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<20))
 			resp.Body.Close()
-			out <- res{i, resp.StatusCode == http.StatusOK && resp.Header.Get(depproxyCacheOnlyHeader) == depproxyCacheOnlyValue}
+			out <- res{i, resp.StatusCode == http.StatusOK}
 		}(i, r)
 	}
 	keep := make([]bool, len(requires))

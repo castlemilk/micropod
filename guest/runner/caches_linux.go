@@ -1124,6 +1124,21 @@ func (l *policyLoader) shareState() string {
 func (l *policyLoader) get() cachePolicy {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.loadLocked()
+}
+
+// getRead is get, and whether that policy was read from the file: false for
+// the defaults and for a fail-closed stand-in (a missing or invalid file, a
+// share that did not mount). What the host never wrote must not undo what it
+// did write, such as the sealed Go store it pinned.
+func (l *policyLoader) getRead() (cachePolicy, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	pol := l.loadLocked()
+	return pol, l.good
+}
+
+func (l *policyLoader) loadLocked() cachePolicy {
 	if l.loaded && time.Since(l.checked) < 2*time.Second {
 		return l.pol
 	}

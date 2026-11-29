@@ -157,7 +157,8 @@ func TestSealedViewTakesTheSealedGenerationsAboveTheStore(t *testing.T) {
 
 // A reader whose project has no store yet gets the sealed lowers alone (where
 // it got no Go build cache at all before), and makes nothing on the cache
-// disk; a container whose image runs no Go gets no view it did not have.
+// disk. So does one whose image has no go command: a job that installs Go as
+// it runs (actions/setup-go in a runner image) reads them too.
 func TestSealedViewWithoutAProjectStore(t *testing.T) {
 	useSealed(t)
 	calls := fakeViews(t)
@@ -182,9 +183,10 @@ func TestSealedViewWithoutAProjectStore(t *testing.T) {
 	noGo := readerGoPlan(t, "cf-new", false)
 	b := openCacheMounts(&noGo, filepath.Join(t.TempDir(), "shim"))
 	defer b.close()
-	if b.skipped["gobuild"] != skipNoStore || b.goView == nil || b.goView.SealedReason != sealedNotGoImage {
-		t.Fatalf("no-Go image: skipped %v view %+v", b.skipped, b.goView)
+	if reason, gone := b.skipped["gobuild"]; gone || b.goView == nil || len(b.goView.Lowers) != 1 || !strings.HasPrefix(b.goView.Lowers[0], "sealed:") {
+		t.Fatalf("an image without go (Go installed as the job runs): skipped %q view %+v", reason, b.goView)
 	}
+	mountAt(t, b, cacheMountRoot+"/gobuild")
 }
 
 func TestSealedViewOffIsTheViewOfBefore(t *testing.T) {
@@ -372,8 +374,11 @@ func seedWriting(entries ...goEntry) func(seedPodSpec) (seedPodResult, error) {
 	}
 }
 
+// testRef is the toolchain stdPolicy pins.
+const testRef = "docker.io/library/golang@sha256:abababababababababababababababababababababababababababababababab"
+
 func stdJob(config string) *seedJob {
-	return &seedJob{id: seedBatchID("std", config, testKey, "", nil), key: testKey, imageID: testImageID, kind: "std", config: config, series: sealedSeriesStd}
+	return &seedJob{id: seedBatchID("std", config, testKey, "", nil), key: testKey, imageID: testImageID, ref: testRef, kind: "std", config: config, series: sealedSeriesStd}
 }
 
 func TestSealedSeedPublishesABatch(t *testing.T) {
@@ -875,10 +880,11 @@ func TestSealedReaderExitStampsUseAndHarvestsOnlyMisses(t *testing.T) {
 	os.MkdirAll(proj, 0755)
 	os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module example.com/p\n\ngo 1.26.0\n\nrequire github.com/google/uuid v1.6.0\n"), 0644)
 	gm, _ := parseHarvestGoMod([]byte("module example.com/p\n\ngo 1.26.0\n\nrequire github.com/google/uuid v1.6.0\n"), "")
-	saveSealedState(testKey, sealedKeyState{Batches: map[string]*sealedBatch{"m1": {Kind: "modules", Status: "published", RequireDigest: gm.digest}}})
+	saveSealedState(testKey, sealedKeyState{Batches: map[string]*sealedBatch{"m1": {Kind: "modules", Status: "published", RequireDigest: gm.digest, Modules: []string{"github.com/google/uuid@v1.6.0"}}}})
 	c := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("c", 64), ImageID: testImageID,
 		Config: dockerConfig{WorkingDir: "/workspace", HostConfig: dockerHost{Binds: []string{proj + ":/workspace"}}},
 		Cache:  &cachePlan{Scope: "cf-p", GoImage: true}}}
+	held := startHeld(t, q.engine, c)
 	upper := filepath.Join(t.TempDir(), "upper")
 	os.MkdirAll(upper, 0777)
 	// What a reader that compiled uuid itself leaves.
@@ -886,7 +892,7 @@ func TestSealedReaderExitStampsUseAndHarvestsOnlyMisses(t *testing.T) {
 	writeEntries(t, upper, goEntry{action: hexOf("uuid"), output: hexOf(body), body: []byte(body)})
 	few := uint64(20)
 	v := &goViewState{Lowers: []string{"sealed:" + testKey[:12] + "/std@gen-000001"}, UpperEntries: &few, upper: upper}
-	if got := q.readerExit(c, v); got != harvestBelowThreshold {
+	if got := q.readerExit(c, held, v); got != harvestBelowThreshold {
 		t.Fatalf("warm reader: %s", got)
 	}
 	if q.lastUse[testKey]["m1"] == 0 {
@@ -895,21 +901,21 @@ func TestSealedReaderExitStampsUseAndHarvestsOnlyMisses(t *testing.T) {
 	many := uint64(400)
 	v.UpperEntries = &many
 	q.pending = seedPendingHarvests
-	if got := q.readerExit(c, v); got != harvestBusy {
+	if got := q.readerExit(c, held, v); got != harvestBusy {
 		t.Fatalf("with no scan slot: %s", got)
 	}
 	q.pending = 0
 	c.Config.Env = []string{"GOPRIVATE=corp.example"}
-	if got := q.readerExit(c, v); got != harvestEnvPrivate {
+	if got := q.readerExit(c, held, v); got != harvestEnvPrivate {
 		t.Fatalf("GOPRIVATE: %s", got)
 	}
 	c.Config.Env = nil
 	other := &dockerContainer{dockerRecord: c.dockerRecord}
 	other.ImageID = "sha256:" + strings.Repeat("9", 64)
-	if got := q.readerExit(other, v); got != harvestNotPinned {
+	if got := q.readerExit(other, held, v); got != harvestNotPinned {
 		t.Fatalf("another image: %s", got)
 	}
-	if got := q.readerExit(c, v); got != harvestQueued {
+	if got := q.readerExit(c, held, v); got != harvestQueued {
 		t.Fatalf("a miss: %s", got)
 	}
 	if _, err := os.Stat(upper); !os.IsNotExist(err) {
@@ -973,8 +979,9 @@ func TestSealedReaderGoModIsReadBeneathItsMountOnly(t *testing.T) {
 	os.MkdirAll(filepath.Dir(secret), 0755)
 	os.WriteFile(secret, []byte("module other\n\ngo 1.22\n"), 0644)
 	c := &dockerContainer{dockerRecord: dockerRecord{Config: dockerConfig{WorkingDir: "/w/sub", HostConfig: dockerHost{Binds: []string{proj + ":/w"}}}}}
+	held := startHeld(t, s, c)
 	read := func() string {
-		b, why := s.readerGoMod(c)
+		b, why := s.readerGoMod(c, held)
 		if why != "" {
 			return why
 		}
@@ -1061,42 +1068,89 @@ func TestSealedPackagesFromAReadersUpper(t *testing.T) {
 
 // ---- the relay ----
 
+// fakeDepproxy answers as Cuttlefish's depproxy does
+// (internal/runner/depproxy/cacheonly.go, server.go): /cache-only/healthz
+// with X-Cuttle-Depproxy-Cache-Only: go, /cache-only/go/<request> from the
+// store or 404 naming go, never an upstream; /go/<request> from the store or,
+// for anything it lacks, from the upstream (counted). Without the mode
+// (cacheOnly false) it routes /go/ only, and answers 404 for any other path.
 type fakeDepproxy struct {
-	mu       sync.Mutex
-	held     map[string]string
-	honours  bool
-	requests []string
+	mu        sync.Mutex
+	held      map[string]string // path below /go/ -> body
+	upstream  map[string]string // what the upstream would answer
+	cacheOnly bool
+	requests  []string
+	fetched   []string // requests that reached the upstream
 }
 
 func (f *fakeDepproxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	f.requests = append(f.requests, r.Method+" "+r.URL.Path+" "+r.Header.Get("Cache-Control"))
-	body, ok := f.held[r.URL.Path]
-	f.mu.Unlock()
-	if f.honours && r.Header.Get("Cache-Control") == "only-if-cached" {
-		w.Header().Set(depproxyCacheOnlyHeader, depproxyCacheOnlyValue)
-		if !ok {
-			w.WriteHeader(http.StatusGatewayTimeout)
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	p := r.URL.Path
+	switch {
+	case f.cacheOnly && p == "/cache-only/healthz":
+		w.Header().Set("X-Cuttle-Depproxy-Cache-Only", "go")
+		w.Write([]byte(`{"cacheOnly":["go"],"goPath":"/cache-only/go/"}`))
+	case f.cacheOnly && strings.HasPrefix(p, "/cache-only/go/"):
+		if body, ok := f.held[strings.TrimPrefix(p, "/cache-only/go/")]; ok {
+			w.Write([]byte(body))
 			return
 		}
-	}
-	if !ok {
+		w.Header().Set("X-Cuttle-Depproxy-Cache-Only", "go")
+		http.Error(w, "not in the store", http.StatusNotFound)
+	case strings.HasPrefix(p, "/go/"):
+		rest := strings.TrimPrefix(p, "/go/")
+		if body, ok := f.held[rest]; ok {
+			w.Write([]byte(body))
+			return
+		}
+		f.fetched = append(f.fetched, rest)
+		if body, ok := f.upstream[rest]; ok {
+			w.Write([]byte(body))
+			return
+		}
 		http.NotFound(w, r)
-		return
+	default:
+		http.NotFound(w, r)
 	}
-	w.Write([]byte(body))
 }
 
 func TestSealedRelayForwardsOnlyCachedPublicModules(t *testing.T) {
-	dp := &fakeDepproxy{honours: true, held: map[string]string{
-		"/go/github.com/google/uuid/@v/v1.6.0.mod":                      "module github.com/google/uuid\n",
-		"/go/github.com/google/uuid/@v/v1.6.0.zip":                      strings.Repeat("z", 100),
-		"/go/sumdb/sum.golang.org/supported":                            "",
-		"/go/sumdb/sum.golang.org/lookup/github.com/google/uuid@v1.6.0": "lookup",
+	dp := &fakeDepproxy{cacheOnly: true, held: map[string]string{
+		"github.com/google/uuid/@v/v1.6.0.mod":                      "module github.com/google/uuid\n",
+		"github.com/google/uuid/@v/v1.6.0.zip":                      strings.Repeat("z", 100),
+		"sumdb/sum.golang.org/supported":                            "",
+		"sumdb/sum.golang.org/lookup/github.com/google/uuid@v1.6.0": "lookup",
+	}, upstream: map[string]string{
+		// What the ordinary path would fetch: a seed must never get it.
+		"corp.example/secret/@v/v1.0.0.mod": "module corp.example/secret\n",
 	}}
 	srv := httptest.NewServer(dp)
 	defer srv.Close()
-	r := newSeedRelay(srv.URL+"/go", 150)
+	// The policy's goProxy, as the rig's is (http://10.42.0.1:7677/go).
+	goProxy := srv.URL + "/go"
+	base, root, ok := cacheOnlyGoBase(goProxy)
+	if !ok || base != srv.URL+"/cache-only/go" || root != srv.URL {
+		t.Fatalf("cache-only base of %s: %q %q %v", goProxy, base, root, ok)
+	}
+	for in, want := range map[string]string{
+		"http://10.42.0.1:7677/go/": "http://10.42.0.1:7677/cache-only/go",
+		"http://h:1/t/tok123/go":    "http://h:1/t/tok123/cache-only/go",
+		"https://proxy.golang.org":  "",
+		"http://h:1/gocache":        "",
+		"http://user:pw@h:1/go":     "",
+		"http://h:1/go?x=1":         "",
+		"ftp://h/go":                "",
+	} {
+		if got, _, _ := cacheOnlyGoBase(in); got != want {
+			t.Errorf("cacheOnlyGoBase(%s) = %q, want %q", in, got, want)
+		}
+	}
+	if !probeCacheOnly(context.Background(), goProxy) {
+		t.Fatal("the probe refused a proxy that serves the cache-only path")
+	}
+	r := newSeedRelay(base, 150)
 	relay := httptest.NewServer(r)
 	defer relay.Close()
 	get := func(method, p string) int {
@@ -1128,36 +1182,50 @@ func TestSealedRelayForwardsOnlyCachedPublicModules(t *testing.T) {
 			t.Errorf("%s %s: %d, want %d", c.method, c.path, got, c.want)
 		}
 	}
+	if r.noCacheOnly.Load() {
+		t.Fatal("a store miss under the cache-only path was taken for a proxy without the mode")
+	}
+	dp.mu.Lock()
 	for _, line := range dp.requests {
-		if strings.Contains(line, "/@v/") && !strings.HasSuffix(line, " only-if-cached") {
-			t.Errorf("module request without only-if-cached: %s", line)
+		if strings.Contains(line, " /go/") {
+			t.Errorf("the relay asked the ordinary path: %s", line)
 		}
 	}
+	if len(dp.fetched) != 0 {
+		t.Errorf("a seed request reached the upstream: %v", dp.fetched)
+	}
+	dp.mu.Unlock()
 	// The download limit.
 	get("GET", "/go/github.com/google/uuid/@v/v1.6.0.zip")
 	get("GET", "/go/github.com/google/uuid/@v/v1.6.0.zip")
 	if !r.over.Load() {
 		t.Fatal("download limit not reached")
 	}
-	// A proxy that does not honour only-if-cached is never used.
-	dp.honours = false
-	r2 := newSeedRelay(srv.URL+"/go", 1<<20)
+	kept, err := precheckRequires(context.Background(), base, []modRequire{{"github.com/google/uuid", "v1.6.0"}, {"corp.example/secret", "v1.0.0"}})
+	if err != nil || len(kept) != 1 || kept[0].Path != "github.com/google/uuid" {
+		t.Fatalf("precheck kept %v %v", kept, err)
+	}
+	// A proxy without the mode: the probe refuses it, and a relay pointed at
+	// it anyway gets nothing and marks it.
+	dp.mu.Lock()
+	dp.cacheOnly = false
+	dp.mu.Unlock()
+	if probeCacheOnly(context.Background(), goProxy) {
+		t.Fatal("the probe took a proxy without the cache-only path")
+	}
+	r2 := newSeedRelay(base, 1<<20)
 	relay2 := httptest.NewServer(r2)
 	defer relay2.Close()
 	resp, err := http.Get(relay2.URL + "/go/github.com/google/uuid/@v/v1.6.0.mod")
 	if err != nil || resp.StatusCode != 404 || !r2.noCacheOnly.Load() {
 		t.Fatalf("a proxy without cache-only answered: %v %v %v", resp.StatusCode, err, r2.noCacheOnly.Load())
 	}
-	if probeCacheOnly(context.Background(), srv.URL+"/go") {
-		t.Fatal("the probe took a proxy without cache-only")
+	if len(dp.fetched) != 0 {
+		t.Errorf("a seed request reached the upstream: %v", dp.fetched)
 	}
-	dp.honours = true
-	if !probeCacheOnly(context.Background(), srv.URL+"/go") {
-		t.Fatal("the probe refused a cache-only proxy")
-	}
-	kept, err := precheckRequires(context.Background(), srv.URL+"/go", []modRequire{{"github.com/google/uuid", "v1.6.0"}, {"corp.example/secret", "v1.0.0"}})
-	if err != nil || len(kept) != 1 || kept[0].Path != "github.com/google/uuid" {
-		t.Fatalf("precheck kept %v %v", kept, err)
+	// A proxy whose goProxy has no /go base is no cache-only proxy.
+	if probeCacheOnly(context.Background(), srv.URL+"/gocache") {
+		t.Fatal("the probe took a proxy URL that is not a depproxy's /go base")
 	}
 }
 
@@ -1324,6 +1392,41 @@ func TestSealedPolicyParsing(t *testing.T) {
 	if p, _ := parseCachePolicy([]byte(`{"sealedGo":{"mode":"std"}}`)); p.sealedMode() != sealedModeOff {
 		t.Fatal("std without a toolchain is on")
 	}
+	// The table the host's validation is held to as well
+	// (HVFSealedGoPolicyTests): the guest's answer for each reference, and a
+	// policy naming one it refuses fails closed.
+	var table struct {
+		Refs []struct {
+			Ref       string `json:"ref"`
+			Canonical string `json:"canonical"`
+		} `json:"refs"`
+		Duplicates [][]string `json:"duplicates"`
+	}
+	b, err := os.ReadFile("testdata/sealed_toolchain_refs.json")
+	if err == nil {
+		err = json.Unmarshal(b, &table)
+	}
+	if err != nil || len(table.Refs) < 40 {
+		t.Fatalf("table: %v (%d rows)", err, len(table.Refs))
+	}
+	policyOf := func(refs ...string) []byte {
+		list, _ := json.Marshal(refs)
+		return []byte(`{"sealedGo":{"mode":"std","toolchains":` + string(list) + `}}`)
+	}
+	for _, r := range table.Refs {
+		got, err := sealedToolchainRef(r.Ref)
+		if (err == nil) != (r.Canonical != "") || got != r.Canonical {
+			t.Errorf("%q: %q %v, the table says %q", r.Ref, got, err, r.Canonical)
+		}
+		if _, err := parseCachePolicy(policyOf(r.Ref)); (err == nil) != (r.Canonical != "") {
+			t.Errorf("%q: policy error %v", r.Ref, err)
+		}
+	}
+	for _, d := range table.Duplicates {
+		if _, err := parseCachePolicy(policyOf(d...)); err == nil {
+			t.Errorf("%q named twice was accepted", d)
+		}
+	}
 }
 
 // The trim stamp a view's upper gets is a time Go accepts as a recent trim.
@@ -1343,4 +1446,399 @@ func TestSealedTrimStamp(t *testing.T) {
 	}
 	var sys = st.Sys().(*syscall.Stat_t)
 	_ = sys
+}
+
+// ---- review findings ----
+
+// startHeld opens a container's binds as its start does (openMount below the
+// workspace) and returns them as the start's held descriptors.
+func startHeld(t *testing.T, s *dockerEngine, c *dockerContainer) *heldBinds {
+	t.Helper()
+	mounts, err := c.Config.mounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &heldBinds{byTarget: map[string]*os.File{}}
+	for _, m := range mounts {
+		if m.Type != "bind" {
+			continue
+		}
+		f, err := openMount(s.workspace, m.Source)
+		if err != nil {
+			t.Fatalf("bind %s: %v", m.Source, err)
+		}
+		h.byTarget[m.Target] = f
+		t.Cleanup(func() { f.Close() })
+	}
+	return h
+}
+
+// setPolicy rewrites the seeder's policy file and has the next read see it.
+func setPolicy(t *testing.T, q *sealedSeeder, pol string) {
+	t.Helper()
+	l := &q.engine.cachePolicy
+	if err := os.WriteFile(l.path, []byte(pol), 0644); err != nil {
+		t.Fatal(err)
+	}
+	l.mu.Lock()
+	l.checked = time.Time{}
+	l.mu.Unlock()
+}
+
+// A policy the host did not write (an invalid file, a value this engine does
+// not know, a missing file) retires nothing; one read from the file that pins
+// no toolchain at all retires a key only after the grace.
+func TestSealedCollectKeepsTheStoreUnderAPolicyTheHostDidNotWrite(t *testing.T) {
+	useSealed(t)
+	g := publishEntries(t, testKey, sealedSeriesStd, "s", newGoEntry("fmt"))
+	cur := filepath.Join(sealedRoot(), "gobuild", testKey, sealedSeriesStd, "current")
+	ctx := context.Background()
+	for name, pol := range map[string]string{
+		"invalid":                 `{"sealedGo":{"mode":"later"}}`,
+		"an unknown config":       `{"sealedGo":{"mode":"std","toolchains":["` + testRef + `"],"configs":["msan"]}}`,
+		"not JSON":                `{`,
+		"an unknown sealedGo key": `{"sealedGo":"on"}`,
+	} {
+		q, _ := testSeeder(t, pol, nil)
+		set, read := q.refresh(ctx)
+		if read || set.mode != sealedModeOff {
+			t.Fatalf("%s: read %v mode %s", name, read, set.mode)
+		}
+		// However long it lasts: no grace runs under it.
+		start := time.Now()
+		for _, after := range []time.Duration{0, sealedRetireGrace + time.Hour} {
+			q.now = func() time.Time { return start.Add(after) }
+			q.collect(set, read)
+			if got, _ := os.Readlink(cur); got != g {
+				t.Fatalf("%s: the store was retired after %v (current %q)", name, after, got)
+			}
+		}
+	}
+	q, _ := testSeeder(t, stdPolicy, nil)
+	os.Remove(q.engine.cachePolicy.path)
+	q.engine.cachePolicy.mu.Lock()
+	q.engine.cachePolicy.checked = time.Time{}
+	q.engine.cachePolicy.mu.Unlock()
+	set, read := q.refresh(ctx)
+	q.collect(set, read)
+	if got, _ := os.Readlink(cur); got != g || read {
+		t.Fatalf("missing file: read %v, current %q", read, got)
+	}
+	// Read from the file, no sealedGo section: kept for the grace, then
+	// retired.
+	q, _ = testSeeder(t, `{}`, nil)
+	set, read = q.refresh(ctx)
+	if !read {
+		t.Fatal("a valid file was not taken as read")
+	}
+	q.collect(set, read)
+	if got, _ := os.Readlink(cur); got != g {
+		t.Fatalf("retired at once by a policy that pins nothing (current %q)", got)
+	}
+	start := time.Now()
+	q.now = func() time.Time { return start.Add(sealedRetireGrace + time.Minute) }
+	q.collect(set, read)
+	if _, err := os.Lstat(filepath.Join(sealedRoot(), "gobuild", testKey)); !os.IsNotExist(err) {
+		t.Fatalf("not retired after the grace: %v", err)
+	}
+}
+
+// A seed whose toolchain the policy stopped pinning while it ran is not
+// published: the check reads the policy, not the seeder's keys (which the
+// loop has not brought up to date yet).
+func TestSealedSeedThePolicyStopsWantingIsNotPublished(t *testing.T) {
+	useSealed(t)
+	fakeViews(t)
+	write := seedWriting(newGoEntry("fmt"))
+	var q *sealedSeeder
+	q, set := testSeeder(t, stdPolicy, func(spec seedPodSpec) (seedPodResult, error) {
+		res, err := write(spec)
+		// While it ran, the owner pinned another toolchain instead.
+		setPolicy(t, q, `{"sealedGo":{"mode":"std","toolchains":["docker.io/library/golang@sha256:`+strings.Repeat("cd", 32)+`"]}}`)
+		return res, err
+	})
+	j := stdJob("cgo1")
+	q.execute(context.Background(), j, set)
+	if _, _, pinned := q.pinnedKey(testImageID); !pinned {
+		t.Fatal("the test means the seeder's keys to be stale")
+	}
+	b := loadSealedState(testKey).Batches[j.id]
+	if b == nil || b.Status != "failed" || b.Reason != seedStopUnpinned {
+		t.Fatalf("batch %+v", b)
+	}
+	if _, err := os.Lstat(filepath.Join(sealedRoot(), "gobuild", testKey, sealedSeriesStd, "current")); !os.IsNotExist(err) {
+		t.Fatalf("published for a toolchain no longer pinned: %v", err)
+	}
+	// Switched off: the same.
+	q.queue = nil
+	setPolicy(t, q, stdPolicy)
+	q2, set2 := testSeeder(t, stdPolicy, nil)
+	q2.runner = func(_ context.Context, spec seedPodSpec, _ *seedMonitor) (seedPodResult, error) {
+		res, err := write(spec)
+		setPolicy(t, q2, `{"sealedGo":{"mode":"off","toolchains":["`+testRef+`"]}}`)
+		return res, err
+	}
+	j2 := stdJob("cgo0")
+	q2.execute(context.Background(), j2, set2)
+	if b := loadSealedState(testKey).Batches[j2.id]; b == nil || b.Status != "failed" || b.Reason != seedStopOff {
+		t.Fatalf("switched off: %+v", b)
+	}
+}
+
+// The monitor stops a seed, frozen or not, once the policy stops wanting it.
+func TestSealedMonitorStopsASeedThePolicyNoLongerWants(t *testing.T) {
+	useSealed(t)
+	q, set := testSeeder(t, stdPolicy, nil)
+	m := newSeedMonitor(q, set, stdJob("cgo1"))
+	m.interval = 5 * time.Millisecond
+	m.busy = func(float64) bool { return true }
+	m.quiet = func() bool { return false }
+	cg := fakeCgroup(t, 0)
+	done := make(chan struct{})
+	stopped := make(chan struct{}, 1)
+	var why string
+	fin := make(chan struct{})
+	go func() {
+		why, _, _, _ = m.watch(cg, done, func() { stopped <- struct{}{} }, func() string { return "" })
+		close(fin)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if b, _ := os.ReadFile(filepath.Join(cg, "cgroup.freeze")); string(b) == "1" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("not frozen")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-stopped:
+		t.Fatal("stopped while still wanted")
+	case <-time.After(100 * time.Millisecond):
+	}
+	setPolicy(t, q, `{"sealedGo":{"mode":"off","toolchains":["`+testRef+`"]}}`)
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a frozen seed the policy switched off kept running")
+	}
+	close(done)
+	<-fin
+	if why != seedStopOff {
+		t.Fatalf("stopped for %q", why)
+	}
+	if b, _ := os.ReadFile(filepath.Join(cg, "cgroup.freeze")); string(b) != "0" {
+		t.Fatalf("left frozen: %q", b)
+	}
+}
+
+// A reader stamps every batch holding a module version its go.mod requires,
+// so a project's first batch is not taken for unused after a dependency bump
+// made a second one; evicting a batch evicts the batches seeded over it that
+// rely on its entries; of two used as recently, the later one goes first.
+func TestSealedUseFollowsModuleVersionsAndEvictionTakesWhatReliedOnIt(t *testing.T) {
+	useSealed(t)
+	q, _ := testSeeder(t, stdPolicy, nil)
+	now := time.Now().Unix()
+	sealedStateMu.Lock()
+	saveSealedState(testKey, sealedKeyState{Batches: map[string]*sealedBatch{
+		"first": {Kind: "modules", Status: "published", Scope: "p", RequireDigest: "d1", Bytes: 300 << 20, Published: now - 7200, LastUsed: now - 7200,
+			Modules: []string{"github.com/google/uuid@v1.6.0", "golang.org/x/sync@v0.25.0"}},
+		"bump": {Kind: "modules", Status: "published", Scope: "p", RequireDigest: "d2", Bytes: 10 << 20, Published: now - 3600, LastUsed: now - 3600,
+			Modules: []string{"golang.org/x/sync@v0.26.0"}, Over: []string{"first"}},
+		"other": {Kind: "modules", Status: "published", Scope: "o", RequireDigest: "d3", Bytes: 300 << 20, Published: now - 5000, LastUsed: now - 5000,
+			Modules: []string{"github.com/BurntSushi/toml@v1.4.0"}},
+	}})
+	sealedStateMu.Unlock()
+	// The project's reader after the bump (digest d2): uuid as before, sync
+	// bumped.
+	q.stampUse(testKey, []modRequire{{"github.com/google/uuid", "v1.6.0"}, {"golang.org/x/sync", "v0.26.0"}})
+	if q.lastUse[testKey]["first"] == 0 || q.lastUse[testKey]["bump"] == 0 || q.lastUse[testKey]["other"] != 0 {
+		t.Fatalf("stamped %v; want first and bump", q.lastUse[testKey])
+	}
+	// Scope p must make room for 750 MB under a 1 GiB quota: its least
+	// recently used batch is first (bump was used since), and bump relies on
+	// it, so both go.
+	q.lastUse = map[string]map[string]int64{testKey: {"bump": now}}
+	set := cachePolicy{SealedGo: &sealedGoPolicy{Mode: sealedModeModules, MaxBytes: 64 << 30, ScopeQuotaBytes: 1 << 30}}.sealed()
+	got, err := q.evictionsFor(&seedJob{id: "new", key: testKey, kind: "modules", scope: "p"}, 750<<20, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "bump,first" {
+		t.Fatalf("evicted %v; want bump with the batch it was seeded over", got)
+	}
+	// Used as recently: the one published later goes first.
+	q.lastUse = map[string]map[string]int64{testKey: {"first": now, "bump": now}}
+	sealedStateMu.Lock()
+	st := loadSealedState(testKey)
+	st.Batches["bump"].Over = nil
+	saveSealedState(testKey, st)
+	sealedStateMu.Unlock()
+	// 310 MB held by p plus 720 MB passes the quota; either one going makes
+	// room.
+	got, err = q.evictionsFor(&seedJob{id: "new", key: testKey, kind: "modules", scope: "p"}, 720<<20, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "bump" {
+		t.Fatalf("evicted %v; want the later of two used as recently", got)
+	}
+	if mods := modulesOf([]string{"github.com/google/uuid", "golang.org/x/sync/errgroup", "example.com/none"},
+		[]modRequire{{"github.com/google/uuid", "v1.6.0"}, {"golang.org/x/sync", "v0.26.0"}, {"golang.org/x", "v1.0.0"}}); strings.Join(mods, ",") != "github.com/google/uuid@v1.6.0,golang.org/x/sync@v0.26.0" {
+		t.Fatalf("modules %v", mods)
+	}
+}
+
+// The batch records are read once and kept: a reader's exit parses no file.
+// Records of batches no longer published go once they have not mattered for
+// the retention.
+func TestSealedStateIsReadOnceAndPruned(t *testing.T) {
+	useSealed(t)
+	q, _ := testSeeder(t, stdPolicy, nil)
+	now := time.Now()
+	sealedStateMu.Lock()
+	saveSealedState(testKey, sealedKeyState{Batches: map[string]*sealedBatch{
+		"live": {Kind: "modules", Status: "published", RequireDigest: "d", Config: "cgo1", Packages: []string{"github.com/google/uuid"},
+			Modules: []string{"github.com/google/uuid@v1.6.0"}},
+		"evicted-long-ago": {Kind: "modules", Status: "evicted", LastUsed: now.Add(-8 * 24 * time.Hour).Unix()},
+		"failed-long-ago":  {Kind: "modules", Status: "failed", FailedUntil: now.Add(-8 * 24 * time.Hour).Unix()},
+		"failed-recently":  {Kind: "modules", Status: "failed", FailedUntil: now.Add(time.Hour).Unix()},
+	}})
+	sealedStateMu.Unlock()
+	var disk sealedKeyState
+	b, _ := os.ReadFile(sealedMetaDir(testKey, "state.json"))
+	if err := json.Unmarshal(b, &disk); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for id := range disk.Batches {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	if strings.Join(ids, ",") != "failed-recently,live" {
+		t.Fatalf("saved %v", ids)
+	}
+	// The file is no longer what a reader's exit reads.
+	if err := os.WriteFile(sealedMetaDir(testKey, "state.json"), []byte("not json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	q.stampUse(testKey, []modRequire{{"github.com/google/uuid", "v1.6.0"}})
+	if q.lastUse[testKey]["live"] == 0 {
+		t.Fatal("a reader's exit did not find the batch it used")
+	}
+	if !q.knownPackages(testKey, "d", "cgo1", []string{"github.com/google/uuid"}) {
+		t.Fatal("a reader's exit did not find the packages a batch holds")
+	}
+	// Beyond the cap, the oldest unpublished records go first.
+	sealedStateMu.Lock()
+	st := loadSealedState(testKey)
+	for i := 0; i < sealedStateMaxUnpublished+10; i++ {
+		st.Batches[fmt.Sprintf("f%04d", i)] = &sealedBatch{Kind: "modules", Status: "failed", FailedUntil: now.Add(time.Duration(i) * time.Minute).Unix()}
+	}
+	saveSealedState(testKey, st)
+	st = loadSealedState(testKey)
+	sealedStateMu.Unlock()
+	// 523 unpublished: the 11 that mattered least recently (f0000-f0010) go.
+	if len(st.Batches) != sealedStateMaxUnpublished+1 || st.Batches["live"] == nil || st.Batches["f0010"] != nil || st.Batches["f0011"] == nil || st.Batches["failed-recently"] == nil {
+		t.Fatalf("after the cap: %d records", len(st.Batches))
+	}
+}
+
+// The harvest reads go.mod through what the start bound the container from:
+// a bind's directory replaced by a symlink before the exit (into another
+// project's checkout) is not followed by name.
+func TestSealedReaderGoModReadsTheBindItsStartHeld(t *testing.T) {
+	ws := t.TempDir()
+	s := &dockerEngine{workspace: ws}
+	mine := filepath.Join(ws, "job", "sub")
+	other := filepath.Join(ws, "other")
+	for dir, mod := range map[string]string{mine: "module mine\n", other: "module other\n"} {
+		os.MkdirAll(dir, 0755)
+		os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod), 0644)
+	}
+	c := &dockerContainer{dockerRecord: dockerRecord{Config: dockerConfig{WorkingDir: "/w", HostConfig: dockerHost{Binds: []string{mine + ":/w"}}}}}
+	held := startHeld(t, s, c)
+	if err := os.Rename(mine, mine+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../other", mine); err != nil {
+		t.Fatal(err)
+	}
+	b, why := s.readerGoMod(c, held)
+	if why != "" || string(b) != "module mine\n" {
+		t.Fatalf("read %q (%s); want the bind's own go.mod", b, why)
+	}
+	if _, why := s.readerGoMod(c, nil); why != harvestNoGoMod {
+		t.Fatalf("without the start's descriptors: %q", why)
+	}
+}
+
+// The budget is checked before a pod runs: a std batch that cannot fit, and
+// a modules batch while the store is at its cap and the modules generation
+// evicting would free is held, wait without a failure and without a pod.
+func TestSealedBudgetIsCheckedBeforeTheSeedRuns(t *testing.T) {
+	useSealed(t)
+	fakeViews(t)
+	ran := 0
+	q, set := testSeeder(t, stdPolicy, func(spec seedPodSpec) (seedPodResult, error) {
+		ran++
+		return seedPodResult{}, nil
+	})
+	set.maxBytes = 1000
+	j := stdJob("cgo1")
+	q.execute(context.Background(), j, set)
+	if ran != 0 {
+		t.Fatal("a std batch over the budget ran its pod")
+	}
+	if b := loadSealedState(testKey).Batches[j.id]; b != nil {
+		t.Fatalf("a deferred batch was recorded as %+v", b)
+	}
+	if len(q.queue) != 1 || q.queue[0].notBefore.Before(time.Now().Add(seedDeferFor/2)) || q.peek(set) != nil {
+		t.Fatalf("deferred batch: queue %+v", q.queue)
+	}
+	// Modules: a current modules generation, held by a running view, and a
+	// batch in it to evict.
+	g := publishEntries(t, testKey, sealedSeriesMod, "old", newGoEntry("uuid"))
+	man, _ := readSealedManifest(testKey, sealedSeriesMod, g)
+	sealedStateMu.Lock()
+	saveSealedState(testKey, sealedKeyState{Batches: map[string]*sealedBatch{
+		"old": {Kind: "modules", Status: "published", Scope: "p", Bytes: man.Bytes, Packages: []string{"github.com/google/uuid"}, Published: time.Now().Unix()},
+	}})
+	sealedStateMu.Unlock()
+	pin, _, _ := pinSealedCurrent(testKey, sealedSeriesMod)
+	set.maxBytes = man.Bytes + man.Bytes/2
+	mj := &seedJob{id: "m1", key: testKey, imageID: testImageID, ref: testRef, kind: "modules", config: "cgo1", series: sealedSeriesMod, scope: "p", packages: []string{"github.com/google/uuid"}}
+	q.queue = nil
+	q.execute(context.Background(), mj, set)
+	if ran != 0 || len(q.queue) != 1 || loadSealedState(testKey).Batches["m1"] != nil {
+		t.Fatalf("a modules batch at the cap with its generation held: ran %d queue %d", ran, len(q.queue))
+	}
+	pin.release()
+	if _, err := q.evictionsFor(mj, q.seedEstimateBytes(mj, set), set); err != nil {
+		t.Fatalf("once unheld the eviction makes room: %v", err)
+	}
+}
+
+// The output limit is what the seed wrote into its staging directory, not
+// what the cache disk lost meanwhile.
+func TestSealedSeedOutputIsWhatTheSeedWrote(t *testing.T) {
+	staging := t.TempDir()
+	var dirs []string
+	for _, d := range []string{"upper", "out", "gomod", "log"} {
+		dirs = append(dirs, filepath.Join(staging, d))
+		os.MkdirAll(filepath.Join(staging, d, "ab"), 0755)
+	}
+	os.WriteFile(filepath.Join(staging, "gomod", "ab", "x.zip"), make([]byte, 2<<20), 0644)
+	os.WriteFile(filepath.Join(staging, "upper", "ab", "y-d"), make([]byte, 1<<20), 0644)
+	// Another job's 32 MiB on the same filesystem.
+	os.WriteFile(filepath.Join(t.TempDir(), "other"), make([]byte, 32<<20), 0644)
+	m := &seedOutputMeter{dirs: dirs}
+	if m.over(8 << 20) {
+		t.Fatalf("over at %d bytes", m.bytes)
+	}
+	if !m.over(2 << 20) {
+		t.Fatalf("not over at %d bytes", m.bytes)
+	}
 }

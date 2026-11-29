@@ -41,13 +41,15 @@ type seedPodSpec struct {
 	cpus      int
 	logDir    string
 	relayBase string
-	// stagingRoot is statfs'd for the output limit.
+	// stagingRoot is statfs'd for the disk floor; outputDirs are what the
+	// seed can write (seedOutputMeter).
 	stagingRoot string
+	outputDirs  []string
 }
 
 type seedPodResult struct {
 	exitCode       int32
-	killed         string // cpu, wall, frozen-out, disk, output, download, stopped
+	killed         string // cpu, wall, frozen-out, disk, output, download, stopped, off, unpinned
 	cpuSeconds     float64
 	frozenSeconds  float64
 	runningSeconds float64
@@ -93,7 +95,8 @@ func seedPodSpecFor(j *seedJob, set sealedSettings, staging string, view *os.Fil
 	}
 	spec := seedPodSpec{
 		imageID: j.imageID, cpus: set.seedCPUs, logDir: filepath.Join(staging, "log"), stagingRoot: staging,
-		env: []string{"HOME=/seed/home", "TMPDIR=/tmp", "GOTOOLCHAIN=local", "GOENV=off"},
+		outputDirs: []string{filepath.Join(staging, "upper"), filepath.Join(staging, "out"), filepath.Join(staging, "gomod"), filepath.Join(staging, "log")},
+		env:        []string{"HOME=/seed/home", "TMPDIR=/tmp", "GOTOOLCHAIN=local", "GOENV=off"},
 		mounts: []seedMount{
 			{dockerMountFDPath(self), seedHelperPath, true},
 			{dockerMountFDPath(in), "/seed/in", true},
@@ -118,7 +121,9 @@ func seedPodSpecFor(j *seedJob, set sealedSettings, staging string, view *os.Fil
 // cgroup while the machine is busy and thaws it after seedThawWindow of
 // quiet, and stops it at a limit: seedMaxCPUSeconds of CPU, seedMaxRunning
 // of unfrozen time (frozen time never counts), seedMaxElapsed in all, the
-// cache disk below its floor, or more than seedMaxOutput written.
+// cache disk below its floor, or more than seedMaxOutput written; and as soon
+// as the policy stops wanting its batch (unwanted: the store switched off, the
+// toolchain unpinned), frozen or not.
 type seedMonitor struct {
 	q        *sealedSeeder
 	set      sealedSettings
@@ -126,6 +131,9 @@ type seedMonitor struct {
 	// busy and quiet decide freezing; swapped in tests.
 	busy  func(seedCPUs float64) bool
 	quiet func() bool
+	// unwanted says why the policy no longer wants the batch ("" while it
+	// does); nil asks nothing.
+	unwanted func() string
 	// limits, swapped in tests.
 	maxCPU     float64
 	maxRunning time.Duration
@@ -133,7 +141,7 @@ type seedMonitor struct {
 	thaw       time.Duration
 }
 
-func newSeedMonitor(q *sealedSeeder, set sealedSettings) *seedMonitor {
+func newSeedMonitor(q *sealedSeeder, set sealedSettings, j *seedJob) *seedMonitor {
 	// Checked ten times a second: a create or start that begins freezes
 	// the seed within 100 ms (two atomic loads; the CPU and pressure figures
 	// are the capacity sampler's, taken once a second). Measured with a
@@ -142,6 +150,7 @@ func newSeedMonitor(q *sealedSeeder, set sealedSettings) *seedMonitor {
 	m := &seedMonitor{q: q, set: set, interval: 100 * time.Millisecond, maxCPU: seedMaxCPUSeconds, maxRunning: seedMaxRunning, maxElapsed: seedMaxElapsed, thaw: seedThawWindow}
 	m.busy = func(rate float64) bool { return q.busy(set, rate) }
 	m.quiet = func() bool { return q.idle(set) }
+	m.unwanted = func() string { return q.unwanted(j) }
 	return m
 }
 
@@ -221,6 +230,12 @@ func (m *seedMonitor) watch(cgroup string, done <-chan struct{}, kill func(), ex
 			stop(why)
 			continue
 		}
+		if m.unwanted != nil {
+			if why := m.unwanted(); why != "" {
+				stop(why)
+				continue
+			}
+		}
 		if !isFrozen {
 			if m.busy(rate) {
 				freeze(true)
@@ -243,6 +258,62 @@ func (m *seedMonitor) watch(cgroup string, done <-chan struct{}, kill func(), ex
 			runningFrom = now
 		}
 	}
+}
+
+// seedOutputMeter measures what a seed wrote: the bytes the writable parts
+// of its staging directory (its view's upper, its output, its module cache,
+// its log) take on disk, walked at most every interval, never through a
+// mount and stopping once past the limit. What other work writes to the
+// cache disk meanwhile does not count.
+type seedOutputMeter struct {
+	dirs  []string
+	every time.Duration
+	last  time.Time
+	bytes uint64
+}
+
+func (m *seedOutputMeter) over(limit uint64) bool {
+	if m.last.IsZero() || time.Since(m.last) >= m.every {
+		m.last = time.Now()
+		m.bytes = stagingTreeBytes(m.dirs, limit)
+	}
+	return m.bytes > limit
+}
+
+// stagingTreeBytes is the disk bytes of the files and directories below dirs on
+// each one's own filesystem, counted until past stopAt.
+func stagingTreeBytes(dirs []string, stopAt uint64) uint64 {
+	var total uint64
+	for _, d := range dirs {
+		var root unix.Stat_t
+		if unix.Lstat(d, &root) != nil {
+			continue
+		}
+		_ = filepath.WalkDir(d, func(p string, e os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			var st unix.Stat_t
+			if unix.Lstat(p, &st) != nil {
+				return nil
+			}
+			if st.Dev != root.Dev {
+				if e.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			total += uint64(st.Blocks) * 512
+			if total > stopAt {
+				return filepath.SkipAll
+			}
+			return nil
+		})
+		if total > stopAt {
+			break
+		}
+	}
+	return total
 }
 
 // cgroupCPUSeconds is a cgroup's usage_usec in seconds (0 when it is gone).
@@ -309,22 +380,15 @@ func (n node) runSeedPod(ctx context.Context, spec seedPodSpec, mon *seedMonitor
 		return res, err
 	}
 	cgroup := dockerRuntimeCgroup(dockerRuntimeCgroupRoot, "", id)
-	var freeStart uint64
-	var fs unix.Statfs_t
-	if unix.Statfs(spec.stagingRoot, &fs) == nil {
-		freeStart = fs.Bavail * uint64(fs.Bsize)
-	}
 	floor := n.policyFloor()
+	output := &seedOutputMeter{dirs: spec.outputDirs, every: 5 * time.Second}
 	extra := func() string {
 		var now unix.Statfs_t
-		if unix.Statfs(spec.stagingRoot, &now) == nil {
-			free := now.Bavail * uint64(now.Bsize)
-			if free < floor {
-				return "disk"
-			}
-			if freeStart > free && freeStart-free > seedMaxOutput+seedMaxDownload {
-				return "output"
-			}
+		if unix.Statfs(spec.stagingRoot, &now) == nil && now.Bavail*uint64(now.Bsize) < floor {
+			return "disk"
+		}
+		if output.over(seedMaxOutput + seedMaxDownload) {
+			return "output"
 		}
 		if relay != nil && relay.over.Load() {
 			return "download"

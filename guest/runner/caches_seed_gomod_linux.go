@@ -128,18 +128,23 @@ func goVersionNewer(a, b string) bool {
 // readerGoMod finds the go.mod of the project a reader built, among the
 // container's own binds and named volumes only: the working directory, then
 // each mount's root, then one directory below each mount's root, the first
-// found. Each candidate is opened below its mount's source without following
-// any symlink (openat2 RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS) and without
-// blocking on a FIFO (O_NONBLOCK, then fstat: a regular file of at most 64
-// KiB). A go.work beside it refuses it (harvestRefused+"go-work"), as does
-// GOWORK in the reader's environment.
-func (s *dockerEngine) readerGoMod(c *dockerContainer) ([]byte, string) {
+// found. A mount is read through the descriptor its start bound it from
+// (held: the inode the container saw, below its creator's bind for a child
+// of a delegated socket), never by resolving its source path again, so
+// nothing renamed or replaced since can point the read at another
+// project's files. Each candidate is opened below that descriptor without
+// following any symlink (openat2 RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS) and
+// without blocking on a FIFO (O_NONBLOCK, then fstat: a regular file of at
+// most 64 KiB). A go.work beside it refuses it (harvestRefused+"go-work"),
+// as does GOWORK in the reader's environment. Without held descriptors
+// nothing is read.
+func (s *dockerEngine) readerGoMod(c *dockerContainer, held *heldBinds) ([]byte, string) {
 	env := append(append([]string{}, c.ImageEnv...), c.Config.Env...)
 	if v, ok := envLookup(env, "GOWORK", false); ok && strings.TrimSpace(v) != "" && strings.TrimSpace(v) != "off" {
 		return nil, harvestRefused + "go-work"
 	}
 	mounts, err := c.Config.mounts()
-	if err != nil {
+	if err != nil || held == nil {
 		return nil, harvestNoGoMod
 	}
 	type root struct {
@@ -153,14 +158,25 @@ func (s *dockerEngine) readerGoMod(c *dockerContainer) ([]byte, string) {
 			continue
 		}
 		switch {
-		case m.Type == "bind" && s.workspace != "" && filepath.IsAbs(m.Source):
-			roots = append(roots, root{filepath.Clean(m.Target), func() (*os.File, error) { return openMount(s.workspace, filepath.Clean(m.Source)) }})
+		case m.Type == "bind" && !dockerSocketMount(m):
 		case m.Type == "volume" && dockerName.MatchString(m.Source):
 			if _, _, cache := legacyCacheVolume(m.Source); cache {
 				continue
 			}
-			roots = append(roots, root{filepath.Clean(m.Target), func() (*os.File, error) { return openDirNoFollowPath(volumePath(m.Source)) }})
+		default:
+			continue
 		}
+		f := held.byTarget[m.Target]
+		if f == nil {
+			continue
+		}
+		roots = append(roots, root{filepath.Clean(m.Target), func() (*os.File, error) {
+			fd, err := unix.FcntlInt(f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+			if err != nil {
+				return nil, err
+			}
+			return os.NewFile(uintptr(fd), m.Target), nil
+		}})
 	}
 	sort.SliceStable(roots, func(i, j int) bool { return len(roots[i].target) > len(roots[j].target) })
 	try := func(r root, rel string) ([]byte, string, bool) {
