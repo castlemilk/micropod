@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -339,34 +341,72 @@ func (c *dockerConfig) normalizeDockerMounts(body []byte) error {
 // rather than one a client named.
 const dockerAnonymousVolumeLabel = "com.docker.volume.anonymous"
 
+// anonymousVolumeName reports whether name is one normalizeDockerMounts gives
+// an anonymous volume (engineID: 64 hex digits). No other name is ever made,
+// or removed, as one: a path ("../x") or another job's named volume is not.
+func anonymousVolumeName(name string) bool { return fullContainerID.MatchString(name) }
+
 // makeAnonymousVolumesLocked makes a create's anonymous volumes before its
 // mounts are opened: created by its socket's owner, as any volume a create
-// names, and labelled anonymous. Call with s.mu held.
-func (s *dockerEngine) makeAnonymousVolumesLocked(ctx context.Context, spec dockerConfig) error {
+// names, and labelled anonymous. Each is new: a name that is not an
+// anonymous volume's, or that a volume already has, fails the create rather
+// than adopt that volume. It returns the volumes it made, those too when it
+// fails, for the create to discard if it does not go through. Call with s.mu
+// held.
+func (s *dockerEngine) makeAnonymousVolumesLocked(ctx context.Context, spec dockerConfig) ([]string, error) {
 	createdBy := viewerOf(ctx)
 	if privateRootless() {
 		createdBy = ""
 	}
+	var made []string
 	for _, name := range spec.AnonymousVolumes {
+		if !anonymousVolumeName(name) {
+			return made, fmt.Errorf("invalid anonymous volume name %q", name)
+		}
+		switch _, err := os.Lstat(volumePath(name)); {
+		case err == nil:
+			return made, fmt.Errorf("anonymous volume %s already exists", name)
+		case !errors.Is(err, os.ErrNotExist):
+			return made, err
+		}
 		labels := map[string]string{dockerAnonymousVolumeLabel: ""}
 		if createdBy == "" {
 			labels = stampFamily(ctx, labels)
 		}
 		if err := ensureVolumeBy(name, labels, createdBy); err != nil {
-			return err
+			return made, err
 		}
+		made = append(made, name)
 	}
-	return nil
+	return made, nil
 }
 
-// discardAnonymousVolumesLocked removes the anonymous volumes of a create
-// that failed. Call with s.mu held.
-func (s *dockerEngine) discardAnonymousVolumesLocked(names []string) {
-	for _, name := range names {
+// discardAnonymousVolumesLocked removes the anonymous volumes a create that
+// failed made (makeAnonymousVolumesLocked). Call with s.mu held.
+func (s *dockerEngine) discardAnonymousVolumesLocked(made []string) {
+	for _, name := range made {
+		if !anonymousVolumeName(name) {
+			continue
+		}
 		if data, err := s.removeVolumeLocked(name); err == nil {
 			go discardVolumeData(data)
 		}
 	}
+}
+
+// ownAnonymousVolume reports whether name is an anonymous volume c's create
+// made: named as one, labelled anonymous, and created by c's socket's owner
+// (makeAnonymousVolumesLocked). Only such a volume goes with c.
+func ownAnonymousVolume(c *dockerContainer, name string) bool {
+	if !anonymousVolumeName(name) {
+		return false
+	}
+	v, err := inspectVolume(name)
+	if err != nil {
+		return false
+	}
+	_, anonymous := v.Labels[dockerAnonymousVolumeLabel]
+	return anonymous && v.createdBy == c.CreatedBy
 }
 
 // dropAnonymousVolumesLocked removes c's anonymous volumes as c goes, when
@@ -378,7 +418,7 @@ func (s *dockerEngine) dropAnonymousVolumesLocked(c *dockerContainer) {
 		return
 	}
 	for _, name := range c.Config.AnonymousVolumes {
-		if !dockerName.MatchString(name) {
+		if !ownAnonymousVolume(c, name) {
 			continue
 		}
 		data, err := s.removeVolumeLocked(name)

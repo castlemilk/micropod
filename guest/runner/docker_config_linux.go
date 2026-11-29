@@ -87,6 +87,17 @@ type dockerConfig struct {
 	Tty, OpenStdin, StdinOnce               bool
 }
 
+// clearEngineFields drops what a create body said for the fields that are the
+// engine's record of a container rather than Docker options (those tagged
+// Micropod...): the engine sets them itself, from what the create asks for.
+// Taken from a body, MicropodAnonymousVolumes would name a volume, another
+// job's or a path outside the volume store, for the engine to remove with
+// the container or when its create fails.
+func (c *dockerConfig) clearEngineFields() {
+	c.Aliases = nil
+	c.AnonymousVolumes = nil
+}
+
 // The CLI sends many empty defaults even for a plain "docker run". A meaningful
 // unsupported option must fail before acquiring a pod, especially an isolation option.
 func emptyOption(v any) bool {
@@ -130,6 +141,8 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return spec, err
 	}
+	// No Docker field, so ignored, as dockerd ignores one (and raw drops it).
+	spec.clearEngineFields()
 	dropUnknownDockerFields(raw, dockerConfigFields)
 	delete(raw, "ArgsEscaped") // Windows only
 	delete(raw, "OnBuild")     // an image's, kept by dockerd and never run

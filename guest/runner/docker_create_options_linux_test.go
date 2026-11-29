@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -328,5 +332,213 @@ func TestDockerInit(t *testing.T) {
 	}
 	if code := runDockerInit([]string{"--", "/no/such/command"}); code != 127 {
 		t.Errorf("a missing command: %d", code)
+	}
+}
+
+// The fields of a container's record that are the engine's (tagged
+// Micropod...) are no Docker option: a create body that names them, in any
+// case, is ignored as dockerd ignores such a field, and only the engine sets
+// them. Every such field of dockerConfig is listed here, so a new one cannot
+// be left settable by a client.
+func TestACreateBodyCannotSetTheEnginesRecordFields(t *testing.T) {
+	engine := map[string]bool{"MicropodAliases": true, "MicropodAnonymousVolumes": true}
+	typ := reflect.TypeOf(dockerConfig{})
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if !strings.HasPrefix(tag, "Micropod") {
+			continue
+		}
+		if !engine[tag] {
+			t.Errorf("dockerConfig.%s (%s) is the engine's: clear it in clearEngineFields and list it here", f.Name, tag)
+		}
+		delete(engine, tag)
+		for _, key := range []string{tag, strings.ToLower(tag)} {
+			spec, err := parseDockerConfig([]byte(`{"Image":"alpine","` + key + `":["victim","../../hostdir"]}`))
+			if err != nil {
+				t.Fatalf("%s: %v", key, err)
+			}
+			if v := reflect.ValueOf(spec).Field(i); !v.IsZero() {
+				t.Errorf("a create body set the engine's %s: %v", key, v.Interface())
+			}
+		}
+	}
+	for tag := range engine {
+		t.Errorf("%s is no longer a field of dockerConfig: update this test", tag)
+	}
+	// The engine's own anonymous volume for -v /data is still made, and only it.
+	spec, err := parseDockerConfig([]byte(`{"Image":"alpine","Volumes":{"/data":{}},"MicropodAnonymousVolumes":["victim"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.AnonymousVolumes) != 1 || !fullContainerID.MatchString(spec.AnonymousVolumes[0]) {
+		t.Errorf("anonymous volumes %q, want the one the engine named for /data", spec.AnonymousVolumes)
+	}
+}
+
+// anonymousVolumes is a delegated fixture whose volume store is ROOT/engine,
+// beside ROOT/hostdir: a directory outside the store, which "../../hostdir"
+// names from ROOT/engine/volumes. Another job (other) has a named volume
+// b-data and an anonymous one; each of the three holds a file f. deleted
+// receives the data of each volume removed, once it is deleted.
+type anonymousVolumes struct {
+	s                       *dockerEngine
+	owner, other            *dockerContainer
+	hostDir, otherAnonymous string
+	deleted                 chan string
+}
+
+func anonymousVolumeFixture(t *testing.T) anonymousVolumes {
+	t.Helper()
+	root := t.TempDir()
+	old := volumeStore
+	volumeStore = filepath.Join(root, "engine")
+	f := anonymousVolumes{hostDir: filepath.Join(root, "hostdir"), otherAnonymous: engineID(), deleted: make(chan string, 16)}
+	deleteVolumeData = func(p string) error {
+		err := os.RemoveAll(p)
+		f.deleted <- p
+		return err
+	}
+	t.Cleanup(func() { volumeStore, deleteVolumeData = old, os.RemoveAll })
+	for _, d := range []string{"volumes", "volume-meta"} {
+		if err := os.MkdirAll(filepath.Join(volumeStore, d), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.s, f.owner, _, f.other, _ = delegatedFixture(t)
+	imageID := healthConfigDigest([]byte("{}"))
+	f.s.node = node{images: dockerHealthTestImages{id: imageID}, imageStore: dockerHealthTestImageStore{}}
+	f.s.healthImages = dockerImageHealthCache{byID: map[string]dockerImageHealth{imageID: {}}}
+	if err := ensureVolumeBy("b-data", nil, f.other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureVolumeBy(f.otherAnonymous, map[string]string{dockerAnonymousVolumeLabel: ""}, f.other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(f.hostDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{f.hostDir, volumePath("b-data"), volumePath(f.otherAnonymous)} {
+		if err := os.WriteFile(filepath.Join(d, "f"), []byte("kept"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+// stillThere fails t for each of dirs whose file f is gone.
+func stillThere(t *testing.T, what string, dirs ...string) {
+	t.Helper()
+	for _, d := range dirs {
+		if _, err := os.Stat(filepath.Join(d, "f")); err != nil {
+			t.Errorf("%s: %s was removed: %v", what, d, err)
+		}
+	}
+}
+
+// waitDeleted waits for the data of n removed volumes to be deleted.
+func (f anonymousVolumes) waitDeleted(t *testing.T, n int) {
+	t.Helper()
+	for range n {
+		select {
+		case <-f.deleted:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a removed volume's data was not deleted")
+		}
+	}
+}
+
+// A create whose body names other volumes as its anonymous ones, and which
+// then fails (a bind its socket may not make), removes neither another job's
+// volumes nor a directory outside the volume store: on a container's socket,
+// and on the machine's (a macOS runner's steps use it), where the bind fails
+// as the mounts are opened.
+func TestAFailedCreateLeavesVolumesItDidNotMake(t *testing.T) {
+	for _, tc := range []struct {
+		socket    string
+		delegated bool
+		code      int
+		refusal   string
+	}{
+		{"container's socket", true, http.StatusForbidden, "may bind only paths inside"},
+		{"machine's socket", false, http.StatusBadRequest, "MICROPOD_CI_WORKSPACE for bind mounts"},
+	} {
+		t.Run(tc.socket, func(t *testing.T) {
+			f := anonymousVolumeFixture(t)
+			ctx := context.Background()
+			if tc.delegated {
+				ctx = withViewer(ctx, f.owner.ID)
+			}
+			body := `{"Image":"alpine","Labels":{"io.micropod.cache":"off"},"HostConfig":{"Binds":["/etc:/host-etc"]},` +
+				`"MicropodAnonymousVolumes":["b-data","` + f.otherAnonymous + `","../../hostdir"]}`
+			// What POST /containers/create does with the body (docker_http_linux.go).
+			spec, err := parseDockerConfig([]byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.s.create(ctx, spec, "")
+			// Refused for the bind: past the point where anonymous volumes are made.
+			var api apiError
+			if !errors.As(err, &api) || api.code != tc.code || !strings.Contains(api.message, tc.refusal) {
+				t.Fatalf("a create with a bind its socket may not make: %v, want %d for the bind", err, tc.code)
+			}
+			stillThere(t, "a failed create", f.hostDir, volumePath("b-data"), volumePath(f.otherAnonymous))
+		})
+	}
+
+	// The engine itself never names those (normalizeDockerMounts); were it
+	// to, the create fails without adopting or removing any of them, and an
+	// anonymous volume it made before reaching such a name is removed again.
+	f := anonymousVolumeFixture(t)
+	viewer := withViewer(context.Background(), f.owner.ID)
+	fresh := engineID()
+	spec := dockerConfig{Image: "alpine", Labels: map[string]string{"io.micropod.cache": "off"},
+		AnonymousVolumes: []string{fresh, "b-data", f.otherAnonymous, "../../hostdir"}}
+	if _, err := f.s.create(viewer, spec, ""); err == nil || !strings.Contains(err.Error(), "invalid anonymous volume name") {
+		t.Fatalf("a create adopted volumes it did not make as its anonymous ones: %v", err)
+	}
+	f.waitDeleted(t, 1)
+	if _, err := os.Stat(volumePath(fresh)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the anonymous volume a failed create made is left: %v", err)
+	}
+	spec.AnonymousVolumes = []string{fresh, f.otherAnonymous}
+	if _, err := f.s.create(viewer, spec, ""); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("a create adopted another job's anonymous volume: %v", err)
+	}
+	f.waitDeleted(t, 1)
+	stillThere(t, "a create naming volumes it did not make", f.hostDir, volumePath("b-data"), volumePath(f.otherAnonymous))
+}
+
+// A container's removal with its volumes (`rm -v`, AutoRemove) takes the
+// anonymous volumes its create made, and nothing else its record might name:
+// not another job's volumes, anonymous or named, not a volume of its own job
+// that is not anonymous, and not a path outside the volume store.
+func TestRemovingAContainerTakesOnlyItsOwnAnonymousVolumes(t *testing.T) {
+	f := anonymousVolumeFixture(t)
+	own, unlabelled := engineID(), engineID()
+	if err := ensureVolumeBy(own, map[string]string{dockerAnonymousVolumeLabel: ""}, f.owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureVolumeBy(unlabelled, nil, f.owner.ID); err != nil { // `docker volume create` with no name
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(volumePath(unlabelled), "f"), []byte("kept"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("e", 64), Name: "job-a-child", CreatedBy: f.owner.ID,
+		Config: dockerConfig{Image: "alpine", AnonymousVolumes: []string{own, f.otherAnonymous, "b-data", unlabelled, "../../hostdir"}}},
+		dropVolumes: true, changed: make(chan struct{})}
+	f.s.mu.Lock()
+	f.s.dropAnonymousVolumesLocked(c)
+	f.s.mu.Unlock()
+	f.waitDeleted(t, 1)
+	if _, err := inspectVolume(own); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the container's own anonymous volume is left: %v", err)
+	}
+	stillThere(t, "rm -v", f.hostDir, volumePath("b-data"), volumePath(f.otherAnonymous), volumePath(unlabelled))
+	select {
+	case p := <-f.deleted:
+		t.Errorf("rm -v deleted %s as well", p)
+	case <-time.After(200 * time.Millisecond):
 	}
 }

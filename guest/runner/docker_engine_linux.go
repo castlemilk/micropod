@@ -821,15 +821,16 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	// what that container may hand it (docker_delegated_linux.go).
 	var createdBy string
 	var bindRoots map[string]string
-	if err := s.makeAnonymousVolumesLocked(ctx, spec); err != nil {
-		return nil, err
-	}
+	anonymous, err := s.makeAnonymousVolumesLocked(ctx, spec)
 	created := false
 	defer func() {
 		if !created {
-			s.discardAnonymousVolumesLocked(spec.AnonymousVolumes)
+			s.discardAnonymousVolumesLocked(anonymous)
 		}
 	}()
+	if err != nil {
+		return nil, err
+	}
 	if viewer := viewerOf(ctx); viewer != "" && !privateRootless() {
 		createdBy = viewer
 		if bindRoots, err = s.delegatedCreateLocked(viewer, &spec); err != nil {
