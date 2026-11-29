@@ -66,20 +66,45 @@ func (w *imageWorld) publish(tag, what string) string {
 	return id
 }
 
-// put stores a record as a tag, build or load would.
+// put stores a record as a build or load would: BuildKit's exporter and
+// ctr's import write no CRI label, so CRI indexes it (storeLocked).
 func (w *imageWorld) put(name string, desc *types.Descriptor) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.storeLocked(&images.Image{Name: worldName(w.t, name), Target: proto.Clone(desc).(*types.Descriptor), Labels: map[string]string{criManagedImage: "managed"}})
+	w.storeLocked(&images.Image{Name: worldName(w.t, name), Target: proto.Clone(desc).(*types.Descriptor)})
 }
 
-// storeLocked writes a record and, as CRI does for an image it indexes, its
-// image's config-ID record.
+// storeLocked writes a record and does what CRI does when containerd's event
+// for it arrives (containerd v2.4 CRIImageService.UpdateImage): a record that
+// does not yet carry CRI's managed label gets its image's config-ID record
+// (created, or moved to this record's target), and then the label. A record
+// written with the label already on it (a docker tag of an image CRI has
+// indexed, or CRI's own pull, which writes the config-ID record itself) gets
+// neither: CRI only indexes it, so its image has a config-ID record only if
+// something else made one.
 func (w *imageWorld) storeLocked(img *images.Image) {
+	if img.GetLabels()[criManagedImage] != "managed" {
+		if id := w.configOf[img.GetTarget().GetDigest()]; id != "" && !fullDockerImageID(img.GetName()) {
+			if have := w.records[id]; have == nil || have.GetTarget().GetDigest() != img.GetTarget().GetDigest() {
+				w.records[id] = &images.Image{Name: id, Target: proto.Clone(img.Target).(*types.Descriptor), Labels: map[string]string{criManagedImage: "managed"}}
+			}
+		}
+		labels := maps.Clone(img.GetLabels())
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[criManagedImage] = "managed"
+		img.Labels = labels
+	}
 	w.records[img.Name] = img
 	w.writes = append(w.writes, img.Name)
-	if id := w.configOf[img.GetTarget().GetDigest()]; id != "" && w.records[id] == nil {
-		w.records[id] = &images.Image{Name: id, Target: proto.Clone(img.Target).(*types.Descriptor), Labels: map[string]string{criManagedImage: "managed"}}
+}
+
+// criIDRecordLocked is the config-ID record CRI's own pull writes beside the
+// tag and digest records (createOrUpdateImageReference of the image ID).
+func (w *imageWorld) criIDRecordLocked(desc *types.Descriptor) {
+	if id := w.configOf[desc.GetDigest()]; id != "" {
+		w.records[id] = &images.Image{Name: id, Target: proto.Clone(desc).(*types.Descriptor), Labels: map[string]string{criManagedImage: "managed"}}
 	}
 }
 
@@ -257,8 +282,9 @@ func (c worldCRI) ImageStatus(_ context.Context, req *cri.ImageStatusRequest, _ 
 	ref := req.GetImage().GetImage()
 	id := ""
 	if fullDockerImageID(ref) {
-		for _, known := range w.configOf {
-			if known == ref {
+		// CRI's index knows an image by its ID while a record names it.
+		for _, r := range w.records {
+			if w.configOf[r.GetTarget().GetDigest()] == ref {
 				id = ref
 			}
 		}
@@ -274,8 +300,10 @@ func (c worldCRI) ImageStatus(_ context.Context, req *cri.ImageStatusRequest, _ 
 	if id == "" {
 		return &cri.ImageStatusResponse{}, nil
 	}
+	// The image's snapshot parent (its chain ID), as CRI's verbose info has it.
+	chain := sha256.Sum256([]byte("chain " + id))
 	return &cri.ImageStatusResponse{Image: c.imageLocked(id), Info: map[string]string{
-		"info": `{"imageSpec":{"os":"linux","architecture":"arm64"}}`}}, nil
+		"info": `{"chainID":"sha256:` + hex.EncodeToString(chain[:]) + `","imageSpec":{"os":"linux","architecture":"arm64"}}`}}, nil
 }
 
 func (c worldCRI) ListImages(context.Context, *cri.ListImagesRequest, ...grpc.CallOption) (*cri.ListImagesResponse, error) {
@@ -296,7 +324,7 @@ func (c worldCRI) ListImages(context.Context, *cri.ListImagesRequest, ...grpc.Ca
 }
 
 // PullImage is CRI's pull: the registry's manifest for the tag, stored under
-// the tag and its repo@digest.
+// the tag and its repo@digest, and the image's config-ID record.
 func (c worldCRI) PullImage(_ context.Context, req *cri.PullImageRequest, _ ...grpc.CallOption) (*cri.PullImageResponse, error) {
 	w := c.w
 	w.mu.Lock()
@@ -313,6 +341,7 @@ func (c worldCRI) PullImage(_ context.Context, req *cri.PullImageRequest, _ ...g
 		// repo@digest only.
 		for _, desc := range w.registry {
 			if desc.Digest == digested.Digest().String() {
+				w.criIDRecordLocked(desc)
 				w.storeLocked(&images.Image{Name: named.String(), Target: proto.Clone(desc).(*types.Descriptor), Labels: labels})
 				return &cri.PullImageResponse{ImageRef: w.configOf[desc.Digest]}, nil
 			}
@@ -324,6 +353,7 @@ func (c worldCRI) PullImage(_ context.Context, req *cri.PullImageRequest, _ ...g
 	if desc == nil {
 		return nil, status.Error(codes.NotFound, "registry: "+tag+" not found")
 	}
+	w.criIDRecordLocked(desc)
 	w.storeLocked(&images.Image{Name: tag, Target: proto.Clone(desc).(*types.Descriptor), Labels: maps.Clone(labels)})
 	w.storeLocked(&images.Image{Name: named.Name() + "@" + desc.Digest, Target: proto.Clone(desc).(*types.Descriptor), Labels: labels})
 	return &cri.PullImageResponse{ImageRef: w.configOf[desc.Digest]}, nil
@@ -370,9 +400,9 @@ func (p worldPuller) pullPlatform(_ context.Context, source, name string, platfo
 	if desc == nil {
 		return status.Error(codes.NotFound, "registry: "+source+" not found")
 	}
-	stored := maps.Clone(labels)
-	stored[criManagedImage] = "managed"
-	w.storeLocked(&images.Image{Name: name, Target: proto.Clone(desc).(*types.Descriptor), Labels: stored})
+	// The transfer service stores the record with exactly the labels it was
+	// given (an existing record's are replaced); CRI then indexes it.
+	w.storeLocked(&images.Image{Name: name, Target: proto.Clone(desc).(*types.Descriptor), Labels: maps.Clone(labels)})
 	return nil
 }
 

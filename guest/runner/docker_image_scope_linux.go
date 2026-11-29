@@ -535,9 +535,23 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 	source := tag.Name() + "@" + root.Digest.String()
 	s.imageMu.RLock()
 	defer s.imageMu.RUnlock()
-	if err := s.node.platformPull.pullPlatform(ctx, source, name, native, auth, map[string]string{criManagedImage: "managed"}); err != nil {
+	// The record is stored without CRI's managed label, as a build's or a
+	// load's is, so CRI indexes it: it writes the image's config-ID record
+	// (sha256:<id>) and then labels the record (containerd's
+	// CRIImageService.UpdateImage). Every lookup of a container's image goes
+	// by that ID: docker cp into a created container and docker export (the
+	// snapshot parent), docker image inspect, run, tag, save and rmi by ID,
+	// and rmi's check of the containers that hold the image. A record that
+	// arrives labelled gets no config-ID record, and the family's image then
+	// had a tag but no ID: buildx's bootstrap copies its buildkitd.toml into
+	// the builder before the start, and was refused "the container image is
+	// unavailable" for any builder image the machine had not pulled itself.
+	// The config-ID record names the image's content, so it gives no other
+	// family a tag (an image ID resolves for every family, as before).
+	if err := s.node.platformPull.pullPlatform(ctx, source, name, native, auth, nil); err != nil {
 		return registryPullError(familiar, err)
 	}
+	// CRI labels the record once the config-ID record is there.
 	if err := s.node.awaitEmulatedImage(ctx, name); err != nil {
 		return err
 	}
