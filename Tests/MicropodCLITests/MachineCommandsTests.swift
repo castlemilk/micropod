@@ -376,4 +376,33 @@ final class MachineCommandsTests: XCTestCase {
         XCTAssertNotEqual(hint, "cache-disk-unavailable")
         XCTAssertTrue(hint.contains("caches.ext4"), hint)
     }
+
+    /// `cache status` shows the sealed Go build store: its mode and budget,
+    /// then one line per toolchain key with its current generations.
+    func testCacheStatusShowsTheSealedGoStore() throws {
+        let json = #"""
+            {"root":"/r","mountPoint":"/micropod/cache","policyDigest":"d","scopes":{},
+             "sealed":{"mode":"modules","maxBytes":8589934592,"usedBytes":441450496,"heldBytes":0,"queueDepth":1,
+              "overlay":{"metacopy":"Y","index":"Y"},
+              "keys":[{"key":"9bbd1b0ecc87070a73e69b6f23f2857b","pinned":true,"goVersion":"go1.27.4",
+               "series":{"std":{"current":"gen-000003","files":6722,"bytes":345320000,"held":["gen-000002"]},
+                         "mod":{"current":"gen-000001","files":1236,"bytes":74994086}},
+               "batches":[{"id":"a","kind":"std","config":"cgo1","status":"published"},
+                          {"id":"b","kind":"modules","config":"cgo1","status":"failed","reason":"no-package-selected"}]}]}}
+            """#
+        let inspection = try JSONDecoder().decode(HVFCacheInspection.self, from: Data(json.utf8))
+        let lines = CacheCommands.sealedLines(inspection.sealed)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0].hasPrefix("modules, "), lines[0])
+        XCTAssertTrue(lines[0].contains("queue 1"), lines[0])
+        XCTAssertTrue(lines[0].contains("overlay metacopy=Y"), lines[0])
+        XCTAssertTrue(lines[1].hasPrefix("9bbd1b0ecc87; go1.27.4; std gen-000003 (6722 files"), lines[1])
+        XCTAssertTrue(lines[1].contains("+ held gen-000002"), lines[1])
+        XCTAssertTrue(lines[1].contains("mod gen-000001 (1236 files"), lines[1])
+        XCTAssertTrue(lines[1].hasSuffix("2 batch(es): 1 published, 1 failed"), lines[1])
+        let older = try JSONDecoder().decode(
+            HVFCacheInspection.self,
+            from: Data(#"{"root":"/r","mountPoint":"/micropod/cache","policyDigest":"d","scopes":{}}"#.utf8))
+        XCTAssertEqual(CacheCommands.sealedLines(older.sealed), [])
+    }
 }

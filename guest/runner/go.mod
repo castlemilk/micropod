@@ -10,6 +10,7 @@ require (
 	github.com/moby/term v0.5.2
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
+	golang.org/x/mod v0.37.0
 	golang.org/x/sys v0.45.0
 	google.golang.org/grpc v1.79.3
 	k8s.io/cri-api v0.35.3

@@ -50,9 +50,9 @@ func TestCacheViewLowerIsThePinnedStoreNotItsPath(t *testing.T) {
 	store := filepath.Join(cacheRoot, "scopes/default/gomod")
 	inner := cacheOverlayMount
 	var lower string
-	cacheOverlayMount = func(lowerDir, baseDir string) (string, error) {
+	cacheOverlayMount = func(lowers []string, baseDir string, o cacheViewOptions) (string, error) {
 		if strings.HasSuffix(baseDir, "-gomod") {
-			lower = lowerDir
+			lower = lowers[len(lowers)-1]
 			// Between the replay's open and the mount: the store's path
 			// now leads somewhere else.
 			if err := os.Rename(store, store+".pinned"); err != nil {
@@ -62,7 +62,7 @@ func TestCacheViewLowerIsThePinnedStoreNotItsPath(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return inner(lowerDir, baseDir)
+		return inner(lowers, baseDir, o)
 	}
 	t.Cleanup(func() { cacheOverlayMount = inner })
 	plan := untrustedGoPlan(t, "default")
@@ -112,7 +112,7 @@ func TestCacheViewNeverReusesAnEarlierUpper(t *testing.T) {
 	if !real {
 		// The stand-in views never mount; the real mount's own first step
 		// is what removes the earlier view, mounted or not.
-		if _, err := mountCacheOverlay("", filepath.Dir(merged)); err == nil {
+		if _, err := mountCacheOverlay(nil, filepath.Dir(merged), cacheViewOptions{}); err == nil {
 			t.Fatal("overlayfs mounted where useOverlay found none")
 		}
 		if exists(filepath.Join(stale, "marker")) {

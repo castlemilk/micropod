@@ -1037,6 +1037,13 @@ type cacheAttachment struct {
 	pins      []cachePin        // every unit this start holds, as writer or reader, alias volumes and failed stores included
 	access    map[string]string // tool -> accessCopyOnWrite or accessReadOnly, for this start only
 	skipped   map[string]string // tool -> reason, for this start only
+	// sealedPins hold the sealed Go store's generations this start's Go
+	// build-cache view has as lowers (caches_sealed_linux.go); release lets
+	// go of them after the view is gone.
+	sealedPins []sealedGenPin
+	// goView is this start's Go build-cache view (or why it has no sealed
+	// lowers), for inspect and its exit record (closeGoView).
+	goView *goViewState
 }
 
 // cachePin is one container's hold on a unit: its lock, held LOCK_SH from
@@ -1197,6 +1204,18 @@ func (a *cacheAttachment) release() {
 	}
 	a.overlays = nil
 	a.detached = false
+	if a.goView != nil && a.goView.writerUpper != "" {
+		// A trusted writer's upper on the cache disk: harvested into its
+		// store at exit (closeGoView), removed here either way.
+		os.RemoveAll(filepath.Dir(a.goView.writerUpper))
+		a.goView.writerUpper = ""
+	}
+	if a.goView != nil && a.goView.store != nil {
+		a.goView.store.Close()
+		a.goView.store = nil
+	}
+	releaseSealedPins(a.sealedPins)
+	a.sealedPins = nil
 	for _, p := range a.scratch {
 		os.RemoveAll(p)
 	}
@@ -1283,38 +1302,63 @@ func (a *cacheAttachment) setAccess(kind, how string) {
 	a.access[kind] = how
 }
 
-// cacheOverlayMount mounts a per-container overlayfs whose only lower layer
-// is lowerDir ("" for an empty lower of its own) with upper/work/merged below
-// baseDir, and returns the merged mount point. Swapped in unit tests that
-// cannot mount.
+// cacheViewOptions are what a view needs beside its lowers.
+type cacheViewOptions struct {
+	// stamp writes a fresh trim.txt (the current Unix time) into the upper
+	// before the mount: Go then skips its cache trim for a day, so a view of
+	// a store whose last trim is over a day old does not scan every entry
+	// and white out each one older than five days, in every view, on every
+	// run (measured: 4,832 whiteouts per reader of an aged store, 0 with the
+	// stamp). Only for a Go build-cache view.
+	stamp bool
+	// upperDir and workDir, when set, are the upper and work directories to
+	// use instead of baseDir/upper and baseDir/work: a trusted writer's
+	// view keeps its upper on the cache disk, beside its store, so its exit
+	// moves the new entries into the store by rename (closeGoView). The
+	// caller made both, empty, and removes them.
+	upperDir, workDir string
+}
+
+// cacheOverlayMount mounts a per-container overlayfs over lowers (first wins:
+// a sealed generation, then the store; none: an empty lower of its own) with
+// upper/work/merged below baseDir, and returns the merged mount point.
+// Swapped in unit tests that cannot mount.
 var cacheOverlayMount = mountCacheOverlay
 
 // mountCacheOverlay starts every view from nothing: a view an earlier start of
-// the container left (a crash) is unmounted and removed first. lowerDir is the
-// /proc/<pid>/fd path of a store directory opened without following symlinks,
+// the container left (a crash) is unmounted and removed first. Each lower is
+// the /proc/<pid>/fd path of a directory opened without following symlinks,
 // so the overlay never resolves a path a container could have redirected.
-// overlayfs only ever writes to the upper directory; the store below it is
-// never changed through the view.
-func mountCacheOverlay(lowerDir, baseDir string) (string, error) {
-	if strings.ContainsAny(lowerDir+baseDir, ",:\\") {
-		return "", fmt.Errorf("overlay paths %q, %q need escaping", lowerDir, baseDir)
+// overlayfs only ever writes to the upper directory; nothing below it is ever
+// changed through the view.
+func mountCacheOverlay(lowers []string, baseDir string, o cacheViewOptions) (string, error) {
+	for _, p := range append(append([]string{}, lowers...), baseDir, o.upperDir, o.workDir) {
+		if strings.ContainsAny(p, ",:\\") {
+			return "", fmt.Errorf("overlay path %q needs escaping", p)
+		}
 	}
 	merged := filepath.Join(baseDir, "merged")
 	removeCacheOverlay(merged)
 	if err := os.MkdirAll(baseDir, 0700); err != nil {
 		return "", err
 	}
-	if lowerDir == "" {
-		lowerDir = filepath.Join(baseDir, "lower")
-		if err := os.Mkdir(lowerDir, 0755); err != nil {
+	if len(lowers) == 0 {
+		empty := filepath.Join(baseDir, "lower")
+		if err := os.Mkdir(empty, 0755); err != nil {
 			return "", err
 		}
+		lowers = []string{empty}
 	}
 	upper, work := filepath.Join(baseDir, "upper"), filepath.Join(baseDir, "work")
-	for _, d := range []struct {
+	dirs := []struct {
 		path string
 		mode uint32
-	}{{upper, 0777}, {work, 0700}, {merged, 0755}} {
+	}{{upper, 0777}, {work, 0700}, {merged, 0755}}
+	if o.upperDir != "" {
+		upper, work = o.upperDir, o.workDir
+		dirs = dirs[2:]
+	}
+	for _, d := range dirs {
 		if err := os.Mkdir(d.path, os.FileMode(d.mode)); err != nil {
 			return "", err
 		}
@@ -1322,7 +1366,13 @@ func mountCacheOverlay(lowerDir, baseDir string) (string, error) {
 			return "", err
 		}
 	}
-	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", lowerDir, upper, work)
+	if o.stamp {
+		if err := writeTrimStamp(upper); err != nil {
+			os.RemoveAll(baseDir)
+			return "", err
+		}
+	}
+	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", strings.Join(lowers, ":"), upper, work)
 	// volatile: a view's upper is discarded with the view and never mounted
 	// again (a view an earlier start left is removed above), so nothing in it
 	// needs to reach the disk. Without it every view's unmount syncs the
@@ -1342,6 +1392,22 @@ func mountCacheOverlay(lowerDir, baseDir string) (string, error) {
 		return "", err
 	}
 	return merged, nil
+}
+
+// writeTrimStamp writes Go's trim.txt (the time of the last trim, in Unix
+// seconds) into a view's upper directory, 0666 so any uid's go command can
+// rewrite it.
+func writeTrimStamp(upper string) error {
+	p := filepath.Join(upper, "trim.txt")
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0666)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(strconv.FormatInt(time.Now().Unix(), 10))
+	if err == nil {
+		err = f.Chmod(0666)
+	}
+	return errors.Join(err, f.Close())
 }
 
 // removeCacheOverlay detaches a view (if mounted) and removes its directory
@@ -1401,12 +1467,21 @@ type cacheUnitView struct {
 // trusted container that lost an exclusive kind's writer slot is skipped as
 // busy-exclusive, as before the copy-on-write fallback.
 //
-// An env-mode unit with no store yet is left out of the start (skipNoStore):
-// its bind would go below the scope's read-only bind at /micropod/cache,
-// where the runtime cannot create the mount point (the container would fail
-// to start with EROFS), a reader may not create the store, and there is
-// nothing warm to read. A path-mode unit is bound at a path of the
-// container's own rootfs, so it still gets a view over an empty lower.
+// A Go build-cache view (gobuild) also takes the sealed store's current
+// generations as its top lowers when the policy turns it on (sealedLowers):
+// above the project's store, so nothing a project's own writer put there can
+// shadow a sealed entry, and in place of the store when the project has none
+// yet. The sealed generations are only ever lowers of an overlay: a view
+// that cannot be mounted leaves them out (the read-only fallback binds the
+// project's store alone, or nothing).
+//
+// An env-mode unit with no store yet and no sealed generation is left out of
+// the start (skipNoStore): its bind would go below the scope's read-only bind
+// at /micropod/cache, where the runtime cannot create the mount point (the
+// container would fail to start with EROFS), a reader may not create the
+// store, and there is nothing warm to read. A path-mode unit is bound at a
+// path of the container's own rootfs, so it still gets a view over an empty
+// lower.
 //
 // scopeDir nil is a reader's scope that does not exist: no store to read.
 func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st cacheStoreRef, storeScope, shimRoot string) (cacheUnitView, string) {
@@ -1418,18 +1493,29 @@ func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st 
 			return cacheUnitView{}, skipStoreFailed
 		}
 	}
-	if lower == nil && plan.Tools[st.Kind].Mode == "env" {
+	var sealed []sealedGenPin
+	if st.Kind == "gobuild" {
+		sealed = a.sealedLowers(plan, shimRoot)
+	}
+	if lower == nil && len(sealed) == 0 && plan.Tools[st.Kind].Mode == "env" {
 		return cacheUnitView{}, skipNoStore
 	}
 	if lower != nil {
 		a.files = append(a.files, lower)
 	}
 	if shimRoot != "" {
-		lowerPath := ""
-		if lower != nil {
-			lowerPath = dockerMountFDPath(lower)
+		var lowers, labels []string
+		for _, p := range sealed {
+			lowers = append(lowers, dockerMountFDPath(p.dir))
+			labels = append(labels, p.label())
 		}
-		merged, err := cacheOverlayMount(lowerPath, filepath.Join(shimRoot, "cow-"+storeScope+"-"+st.Unit))
+		if lower != nil {
+			lowers = append(lowers, dockerMountFDPath(lower))
+			labels = append(labels, "scope:"+storeScope)
+		}
+		stamp := st.Kind == "gobuild" && plan.views.trimStamp
+		base := filepath.Join(shimRoot, "cow-"+storeScope+"-"+st.Unit)
+		merged, err := cacheOverlayMount(lowers, base, cacheViewOptions{stamp: stamp})
 		if err == nil {
 			root, openErr := openDirNoFollow(unix.AT_FDCWD, merged, merged)
 			if openErr == nil {
@@ -1437,12 +1523,24 @@ func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st 
 				a.viewFiles = append(a.viewFiles, root)
 				a.files = append(a.files, root)
 				a.setAccess(st.Kind, accessCopyOnWrite)
+				if st.Kind == "gobuild" {
+					a.sealedPins = append(a.sealedPins, sealed...)
+					a.goViewMounted(labels, stamp, merged, filepath.Join(base, "upper"))
+				}
 				return cacheUnitView{base: root, reader: true, cow: true}, ""
 			}
 			removeCacheOverlay(merged)
 			err = openErr
 		}
 		log.Printf("cache store %s/%s: copy-on-write view: %v", storeScope, st.Unit, err)
+	}
+	// No overlay: the sealed generations are never bound any other way.
+	if len(sealed) > 0 {
+		releaseSealedPins(sealed)
+		a.goViewReason(sealedNoOverlay)
+	}
+	if lower == nil && plan.Tools[st.Kind].Mode == "env" {
+		return cacheUnitView{}, skipNoStore
 	}
 	if !plan.ReadOnly {
 		return cacheUnitView{}, skipBusyExclusive
@@ -1699,6 +1797,13 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 			}
 			a.files = append(a.files, dir)
 			view = cacheUnitView{base: dir}
+			if st.Kind == "gobuild" {
+				// The sealed store's generations below its own writes,
+				// which reach the store at its exit (openWriterView).
+				if wv, ok := a.openWriterView(plan, dir, storeScope, st, shimRoot); ok {
+					view = wv
+				}
+			}
 		} else {
 			// The view is made while the store is held; a reader that gets
 			// none lets go of the store at once.

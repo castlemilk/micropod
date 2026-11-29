@@ -76,6 +76,8 @@ public struct HVFCacheInspection: Codable, Sendable, Equatable {
     /// mounted but is not): every container then runs uncached. Absent while
     /// shared caches work.
     public var unavailable: String? = nil
+    /// The sealed rig-wide Go build store. Absent from guests that predate it.
+    public var sealed: HVFSealedGoReport? = nil
 
     /// The reason shared caches are off this boot, or nil while they work.
     public var sharedCachesOffReason: String? {
@@ -84,6 +86,51 @@ public struct HVFCacheInspection: Codable, Sendable, Equatable {
         }
         return why
     }
+}
+
+/// The guest's sealed Go build store (`GET /micropod/caches`: `sealed`).
+public struct HVFSealedGoReport: Codable, Sendable, Equatable {
+    public struct Series: Codable, Sendable, Equatable {
+        public var current: String?
+        public var published: Int64?
+        public var files: UInt64?
+        public var bytes: UInt64?
+        public var generations: [String]?
+        public var held: [String]?
+    }
+
+    public struct Batch: Codable, Sendable, Equatable {
+        public var id: String
+        public var kind: String
+        public var config: String
+        public var status: String
+        public var scope: String?
+        public var files: UInt64?
+        public var bytes: UInt64?
+        public var reason: String?
+        public var cpuSeconds: Double?
+    }
+
+    public struct Key: Codable, Sendable, Equatable {
+        public var key: String
+        public var ref: String?
+        public var imageID: String?
+        public var pinned: Bool
+        public var goVersion: String?
+        public var series: [String: Series]?
+        public var batches: [Batch]?
+    }
+
+    public var mode: String
+    public var modulesWhyNot: String?
+    public var keys: [Key]?
+    public var queueDepth: Int?
+    public var running: String?
+    public var maxBytes: UInt64?
+    public var usedBytes: UInt64?
+    public var heldBytes: UInt64?
+    /// The guest kernel's overlayfs defaults (`metacopy`, `index`, ...).
+    public var overlay: [String: String]?
 }
 
 public struct HVFCacheDedupeSample: Codable, Sendable, Equatable {
