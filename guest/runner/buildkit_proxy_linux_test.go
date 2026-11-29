@@ -65,6 +65,8 @@ type fakeBuildkit struct {
 	onSession func(grpc.ServerStream) error
 	onSolve   func(*control.SolveRequest) (*control.SolveResponse, error)
 	onStatus  func(ref string) []*control.StatusResponse
+	// onStatusStream, when set, is a Status stream, until it returns.
+	onStatusStream func(ctx context.Context, ref string, send func(*control.StatusResponse) error) error
 }
 
 // listenHistory answers a ListenBuildHistory as buildkitd's history queue
@@ -154,7 +156,7 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 		f.counts = map[string]int{}
 	}
 	f.counts[method]++
-	onSession, onStatus := f.onSession, f.onStatus
+	onSession, onStatus, onStatusStream := f.onSession, f.onStatus, f.onStatusStream
 	f.mu.Unlock()
 	switch method {
 	case control.Control_Status_FullMethodName:
@@ -165,6 +167,15 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 		var req control.StatusRequest
 		if err := proto.Unmarshal(b, &req); err != nil {
 			return err
+		}
+		if onStatusStream != nil {
+			return onStatusStream(ss.Context(), req.Ref, func(msg *control.StatusResponse) error {
+				out, err := proto.Marshal(msg)
+				if err == nil {
+					err = ss.SendMsg(&out)
+				}
+				return err
+			})
 		}
 		if onStatus != nil {
 			for _, msg := range onStatus(req.Ref) {

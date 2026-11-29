@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -381,6 +383,85 @@ func TestClassicBuildOutput(t *testing.T) {
 	o.finish(map[string]string{}, nil)
 	if got := read(&b); len(got) != 1 || got[0]["error"] == nil {
 		t.Errorf("a build that named no image: %v", got)
+	}
+}
+
+// classicResponse is a classic build's response writer that notes what is
+// written after the build's last message (its error), and after the handler
+// returned. onLast runs as the last message is written.
+type classicResponse struct {
+	mu       sync.Mutex
+	header   http.Header
+	last     bool
+	late     []string
+	onLast   func()
+	returned atomic.Bool
+	after    atomic.Int32
+}
+
+func (w *classicResponse) Header() http.Header { return w.header }
+func (w *classicResponse) WriteHeader(int)     {}
+func (w *classicResponse) Flush()              {}
+
+func (w *classicResponse) Write(p []byte) (int, error) {
+	if w.returned.Load() {
+		w.after.Add(1)
+	}
+	w.mu.Lock()
+	if w.last {
+		w.late = append(w.late, string(p))
+	}
+	last := bytes.Contains(p, []byte(`"errorDetail"`))
+	w.last = w.last || last
+	w.mu.Unlock()
+	if last && w.onLast != nil {
+		w.onLast()
+	}
+	return len(p), nil
+}
+
+// A build's progress that goes on after the build has ended is cut off, and
+// what it was writing is written, before the build's last message: nothing
+// is written after it, or after the handler has returned (when net/http has
+// finished the response).
+func TestAClassicBuildWritesNothingAfterItsLastMessage(t *testing.T) {
+	h := newBuilderExecHarness(t, "")
+	late := make(chan struct{})
+	h.up.mu.Lock()
+	h.up.onSolve = func(*control.SolveRequest) (*control.SolveResponse, error) {
+		return nil, status.Error(codes.Unknown, "the build failed")
+	}
+	// Progress that does not end with the build, and has one more message as
+	// the build's last one is written.
+	h.up.onStatusStream = func(ctx context.Context, _ string, send func(*control.StatusResponse) error) error {
+		select {
+		case <-late:
+			_ = send(&control.StatusResponse{Logs: []*control.VertexLog{{Vertex: "v", Msg: []byte("late progress\n")}}})
+		case <-ctx.Done():
+		}
+		<-ctx.Done()
+		return nil
+	}
+	h.up.onSession = func(ss grpc.ServerStream) error {
+		<-ss.Context().Done()
+		return nil
+	}
+	h.up.mu.Unlock()
+	w := &classicResponse{header: http.Header{}, onLast: func() {
+		close(late)
+		// Long enough for the message to reach the build's progress reader.
+		time.Sleep(300 * time.Millisecond)
+	}}
+	r := httptest.NewRequest(http.MethodPost, "/v1.47/build", strings.NewReader("context"))
+	if err := h.engine.classicBuild(w, r); err != nil {
+		t.Fatal(err)
+	}
+	w.returned.Store(true)
+	time.Sleep(500 * time.Millisecond)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.last || len(w.late) != 0 || w.after.Load() != 0 {
+		t.Errorf("last message written %v; after it: %q; writes after the handler returned: %d", w.last, w.late, w.after.Load())
 	}
 }
 

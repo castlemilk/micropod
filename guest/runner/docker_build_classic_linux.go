@@ -222,19 +222,26 @@ func (s *dockerEngine) classicBuild(w http.ResponseWriter, r *http.Request) erro
 	w.WriteHeader(http.StatusOK)
 	_ = controller.Flush()
 	ref := engineID()[:25]
+	statusCtx, stopStatus := context.WithCancel(ctx)
+	defer stopStatus()
 	statusDone := make(chan struct{})
 	go func() {
 		defer close(statusDone)
-		out.follow(ctx, bk, ref)
+		out.follow(statusCtx, bk, ref)
 	}()
 	exporter := &control.Exporter{Type: "moby", Attrs: map[string]string{"name": strings.Join(plan.tags, ",")}}
 	res, err := bk.Solve(ctx, &control.SolveRequest{
 		Ref: ref, Session: sessionID, Frontend: "dockerfile.v0", FrontendAttrs: plan.attrs,
 		Exporters: []*control.Exporter{exporter}, Cache: &control.CacheOptions{Imports: plan.cacheImports},
 	})
+	// The progress ends with the build. A stream that goes on after it is cut
+	// off, and its last message written, before the build's last messages:
+	// nothing writes to w after them, or after this handler returns.
 	select {
 	case <-statusDone:
 	case <-time.After(5 * time.Second):
+		stopStatus()
+		<-statusDone
 	}
 	if err != nil {
 		out.fail(status.Convert(err).Message())
