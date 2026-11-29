@@ -676,6 +676,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == dockerPID1Command {
 		os.Exit(launchDockerPID1(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == standInCommand {
+		os.Exit(runStandIn(os.Args[2:]))
+	}
 	if err := run(); err != nil {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": err.Error()})
 		os.Exit(1)

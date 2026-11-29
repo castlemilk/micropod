@@ -68,6 +68,10 @@ type dockerConfig struct {
 	HostConfig                              dockerHost
 	AttachStdin, AttachStdout, AttachStderr bool
 	Tty, OpenStdin, StdinOnce               bool
+	// standIn is the stand-in a create's request is served as
+	// (dockerRecord.StandIn), set by the create route; never read from or
+	// written to JSON.
+	standIn string
 }
 
 // The CLI sends many empty defaults even for a plain "docker run". A meaningful
@@ -152,6 +156,11 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 			return spec, fmt.Errorf("unsupported PID mode %q: a container has its own process namespace", mode)
 		}
 		delete(h, "PidMode")
+		// Before the allowlist, which would name only the field
+		// (docker_standin_linux.go).
+		if err := refusePrivilegeOptions(h); err != nil {
+			return spec, err
+		}
 		if err := supportedOptions(h, "PortBindings PublishAllPorts Binds Mounts Tmpfs AutoRemove ReadonlyRootfs ConsoleSize Memory NanoCpus CpuQuota CpuPeriod CpuShares CpusetCpus PidsLimit NetworkMode LogConfig CapDrop Sysctls Ulimits"); err != nil {
 			return spec, err
 		}

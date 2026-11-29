@@ -51,8 +51,7 @@ func (s *dockerEngine) dockerBuildkitUpgrade(w http.ResponseWriter, r *http.Requ
 	if path == "session" && r.Header.Get("X-Docker-Expose-Session-Uuid") == "" {
 		return fail(http.StatusBadRequest, "missing BuildKit session ID")
 	}
-	cc, err := grpc.NewClient("unix://"+s.buildkitSocket, grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(buildkitMaxMessage), grpc.MaxCallSendMsgSize(buildkitMaxMessage)))
+	cc, err := s.dialBuildkit()
 	if err != nil {
 		return err
 	}
@@ -78,6 +77,33 @@ func (s *dockerEngine) dockerBuildkitUpgrade(w http.ResponseWriter, r *http.Requ
 	} else {
 		s.serveDockerBuildControl(r.Context(), client, bk, cc)
 	}
+	return nil
+}
+
+// dialBuildkit is a client of the machine's buildkitd, through the engine's
+// BuildKit socket (which starts buildkitd on first use).
+func (s *dockerEngine) dialBuildkit() (*grpc.ClientConn, error) {
+	return grpc.NewClient("unix://"+s.buildkitSocket, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(buildkitMaxMessage), grpc.MaxCallSendMsgSize(buildkitMaxMessage)))
+}
+
+// serveBuildkitConn serves BuildKit's control API on conn, an HTTP/2
+// connection its client opened with prior knowledge, as /grpc serves the
+// upgraded one: whose the builds are, and what of the machine's BuildKit they
+// reach, follow ctx's caller (serveDockerBuildControl). A buildx builder
+// container's `buildctl dial-stdio` (docker_standin_linux.go) and a classic
+// POST /build (docker_build_classic_linux.go) come in here, so every way into
+// BuildKit keeps one set of rules.
+func (s *dockerEngine) serveBuildkitConn(ctx context.Context, conn net.Conn) error {
+	if s.buildkitSocket == "" {
+		return fail(http.StatusServiceUnavailable, "BuildKit is unavailable")
+	}
+	cc, err := s.dialBuildkit()
+	if err != nil {
+		return err
+	}
+	defer cc.Close()
+	s.serveDockerBuildControl(ctx, conn, control.NewControlClient(cc), cc)
 	return nil
 }
 
@@ -451,6 +477,11 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 		if len(ref) > buildkitMaxRef {
 			return nil, status.Errorf(codes.InvalidArgument, "a build ref on a container's Docker socket is at most %d bytes", buildkitMaxRef)
 		}
+	}
+	// A buildx docker-container builder's images stay in its builder
+	// (docker_standin_linux.go).
+	if viaBuilderStandIn(ctx) {
+		keepImagesInBuilder(req)
 	}
 	// What the proxy refuses, it refuses before it records the build, so a
 	// refused Solve holds no ref: every claimed one reaches buildkitd.

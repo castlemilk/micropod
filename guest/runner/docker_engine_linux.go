@@ -87,6 +87,10 @@ type dockerRecord struct {
 	// ImagePlatform is the image's platform ("linux/amd64" for an emulated
 	// container); "" for a record an older engine wrote, which is linux/arm64.
 	ImagePlatform string `json:",omitempty"`
+	// StandIn is what the engine serves this container as, in place of the
+	// privileged one its create asked for (standInBuildkitd, standInBinfmt;
+	// docker_standin_linux.go); "" for an ordinary container.
+	StandIn string `json:",omitempty"`
 }
 type dockerContainer struct {
 	outputBytes int64
@@ -839,7 +843,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		return nil, err
 	}
 	closeMounts(files)
-	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imageEnv(img.GetInfo()["info"]), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots}, changed: make(chan struct{})}
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imageEnv(img.GetInfo()["info"]), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, StandIn: spec.standIn}, changed: make(chan struct{})}
 	if err := os.Mkdir(c.dir(), 0700); err != nil {
 		return nil, err
 	}
@@ -1696,7 +1700,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 		return nil, err
 	}
 	var console *dockerPID1
-	if c.Config.captureRawOutput() {
+	if c.Config.captureRawOutput() || c.StandIn != "" {
 		console, err = newDockerPID1(s.execPipeDir, c.Config)
 		if err != nil {
 			err = abandon(err)
@@ -1704,6 +1708,11 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 			f.Close()
 			closeMounts(files)
 			return nil, err
+		}
+		if c.StandIn != "" {
+			// The engine's launcher, not the image's command
+			// (docker_standin_linux.go).
+			console.command = standInArgv(c)
 		}
 	}
 	// Taken now, after s.mu was free, so that restoring it keeps what was

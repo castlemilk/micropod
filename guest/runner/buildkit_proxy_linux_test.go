@@ -20,7 +20,9 @@ import (
 
 	"github.com/containerd/containerd/filters"
 	control "github.com/moby/buildkit/api/services/control"
+	types "github.com/moby/buildkit/api/types"
 	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
+	"github.com/moby/buildkit/solver/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -230,6 +232,24 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 			return err
 		}
 		return ss.SendMsg(&resp)
+	case control.Control_ListWorkers_FullMethodName, control.Control_Info_FullMethodName:
+		var b []byte
+		if err := ss.RecvMsg(&b); err != nil {
+			return err
+		}
+		// Whatever the request (a probe sends opaque bytes): one arm64 worker
+		// that emulates amd64, and buildkitd's version.
+		var resp proto.Message = &control.InfoResponse{BuildkitVersion: &types.BuildkitVersion{
+			Package: "github.com/moby/buildkit", Version: "v0.34.1", Revision: "f1e2d3"}}
+		if method == control.Control_ListWorkers_FullMethodName {
+			resp = &control.ListWorkersResponse{Record: []*types.WorkerRecord{{ID: "w0", Platforms: []*pb.Platform{
+				{OS: "linux", Architecture: "arm64"}, {OS: "linux", Architecture: "amd64"}}}}}
+		}
+		out, err := proto.Marshal(resp)
+		if err != nil {
+			return err
+		}
+		return ss.SendMsg(&out)
 	case "/test.Echo/Fail":
 		return status.Error(codes.NotFound, "nope")
 	case control.Control_Session_FullMethodName:

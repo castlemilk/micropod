@@ -170,10 +170,17 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		// A buildx builder or tonistiigi/binfmt asks for a privileged
+		// container: the engine serves it unprivileged (docker_standin_linux.go).
+		b, standIn := standInCreate(r.URL.Query().Get("name"), b)
+		if err := s.standInUnavailable(standIn); err != nil {
+			return err
+		}
 		spec, err := parseDockerConfig(b)
 		if err != nil {
 			return fail(400, err.Error())
 		}
+		spec.standIn = standIn
 		c, err := s.createFor(r.Context(), spec, r.URL.Query().Get("name"), platform)
 		if err != nil {
 			return err
