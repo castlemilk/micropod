@@ -60,6 +60,11 @@ type fakeBuildkit struct {
 	deleted   map[string]bool
 	// filters is the Filter of every ListenBuildHistory.
 	filters [][]string
+	// onSession, onSolve and onStatus, when set, answer those calls as a
+	// test's buildkitd would (after the call is recorded).
+	onSession func(grpc.ServerStream) error
+	onSolve   func(*control.SolveRequest) (*control.SolveResponse, error)
+	onStatus  func(ref string) []*control.StatusResponse
 }
 
 // listenHistory answers a ListenBuildHistory as buildkitd's history queue
@@ -149,6 +154,7 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 		f.counts = map[string]int{}
 	}
 	f.counts[method]++
+	onSession, onStatus := f.onSession, f.onStatus
 	f.mu.Unlock()
 	switch method {
 	case control.Control_Status_FullMethodName:
@@ -159,6 +165,18 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 		var req control.StatusRequest
 		if err := proto.Unmarshal(b, &req); err != nil {
 			return err
+		}
+		if onStatus != nil {
+			for _, msg := range onStatus(req.Ref) {
+				out, err := proto.Marshal(msg)
+				if err != nil {
+					return err
+				}
+				if err := ss.SendMsg(&out); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		resp, err := proto.Marshal(&control.StatusResponse{Logs: []*control.VertexLog{{Msg: []byte("log of " + req.Ref)}}})
 		if err != nil {
@@ -180,10 +198,18 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 			f.known = map[string]bool{}
 		}
 		f.known[req.Ref] = true
+		onSolve := f.onSolve
 		f.mu.Unlock()
 		_ = ss.SetHeader(metadata.Pairs("x-up-header", "h1"))
 		ss.SetTrailer(metadata.Pairs("x-up-trailer", "t1"))
-		resp, err := proto.Marshal(&control.SolveResponse{ExporterResponse: map[string]string{"test": "solved"}})
+		answer := &control.SolveResponse{ExporterResponse: map[string]string{"test": "solved"}}
+		if onSolve != nil {
+			var err error
+			if answer, err = onSolve(&req); err != nil {
+				return err
+			}
+		}
+		resp, err := proto.Marshal(answer)
 		if err != nil {
 			return err
 		}
@@ -253,6 +279,9 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 	case "/test.Echo/Fail":
 		return status.Error(codes.NotFound, "nope")
 	case control.Control_Session_FullMethodName:
+		if onSession != nil {
+			return onSession(ss)
+		}
 		for {
 			var b []byte
 			if err := ss.RecvMsg(&b); errors.Is(err, io.EOF) {

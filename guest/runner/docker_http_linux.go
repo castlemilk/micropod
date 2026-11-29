@@ -187,6 +187,8 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		}
 		writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
 		return nil
+	case path == "build" && method == "POST":
+		return s.classicBuild(w, r)
 	case path == "containers/json" && method == "GET":
 		return s.list(w, r)
 	case path == "containers/prune" && method == "POST":
