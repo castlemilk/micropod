@@ -161,6 +161,8 @@ public actor HVFMachineSupervisor {
     let readiness: @Sendable (URL) async -> Bool
     /// Whether the VMM binary takes `--disk-flush-os` (`HVFVMMFeatures`).
     let osDiskFlushSupport: @Sendable (URL) -> HVFVMMFlagSupport
+    /// Whether it takes `--host-reach`, so refuses this Mac's addresses.
+    let hostReachSupport: @Sendable (URL) -> HVFVMMFlagSupport
     let log: @Sendable (String) -> Void
     let pid: Int32
     /// The guest watchdog's probe, clock and config (`HVFGuestWatchdog`).
@@ -222,6 +224,7 @@ public actor HVFMachineSupervisor {
         launcher: any HVFVMMLaunching, inspector: any HVFProcessInspecting = HVFDarwinProcessInspector(),
         readiness: @escaping @Sendable (URL) async -> Bool,
         osDiskFlushSupport: @escaping @Sendable (URL) -> HVFVMMFlagSupport = { HVFVMMFeatures.osDiskFlush(vmm: $0) },
+        hostReachSupport: @escaping @Sendable (URL) -> HVFVMMFlagSupport = { HVFVMMFeatures.hostReach(vmm: $0) },
         log: @escaping @Sendable (String) -> Void, pid: Int32 = getpid(),
         guestProbe: (any HVFGuestProbing)? = nil, watchdogClock: any HVFWatchdogClock = HVFContinuousWatchdogClock(),
         watchdogOverride: HVFGuestWatchdogMode? = nil
@@ -233,6 +236,7 @@ public actor HVFMachineSupervisor {
         self.inspector = inspector
         self.readiness = readiness
         self.osDiskFlushSupport = osDiskFlushSupport
+        self.hostReachSupport = hostReachSupport
         self.log = log
         self.pid = pid
         self.guestProbe = guestProbe ?? HVFLiveGuestProbe(layout: layout)
@@ -461,11 +465,16 @@ public actor HVFMachineSupervisor {
                 config: config,
                 support: config.osDiskFlush == nil ? .supported : osDiskFlushSupport(payload.vmm),
                 payload: payload.id)
+            // Asked of every payload: a VMM that predates the refusal lets
+            // containers reach the Mac whatever machine.json says.
+            let hostReach = HVFHostReachPlan(
+                config: config, support: hostReachSupport(payload.vmm), payload: payload.id)
             let command = try Self.launchCommand(
                 layout: layout, payload: payload, config: config, parentPID: pid,
-                osDiskFlushFlag: diskFlush.passesOSDiskFlag)
+                osDiskFlushFlag: diskFlush.passesOSDiskFlag, hostReachFlag: hostReach.passesAllow)
             let hostPorts = HVFHostPortAllowlist(config: config)
             log("host ports open to the guest: \(hostPorts.description)")
+            log("\(hostReach.warns ? "WARNING: " : "")this Mac's own addresses: \(hostReach.summary)")
             for refusal in hostPorts.refused { log(refusal.message) }
             if let notInEffect = diskFlush.notInEffect { log("WARNING: \(notInEffect)") }
             if diskFlush.flush != HVFDiskFlush() { log("disk flush: \(diskFlush.flush.description)") }
@@ -473,6 +482,7 @@ public actor HVFMachineSupervisor {
             state.allowHostPorts = hostPorts.ports
             state.diskFlush = diskFlush.flush
             state.diskFlushNotInEffect = diskFlush.notInEffect
+            state.hostReach = hostReach.summary
         } catch {
             continuation.yield(.exited(generation: g, HVFVMMExit(launchError: error.localizedDescription)))
             return
@@ -517,13 +527,13 @@ public actor HVFMachineSupervisor {
     /// The executable and argv of one launch: every asset from `payload`.
     static func launchCommand(
         layout: HVFMachineLayout, payload: HVFMachinePayload, config: HVFMachineConfig, parentPID: Int32,
-        osDiskFlushFlag: Bool = true
+        osDiskFlushFlag: Bool = true, hostReachFlag: Bool = true
     ) throws -> (executable: URL, arguments: [String]) {
         (
             payload.vmm,
             try HVFVMMCommand.arguments(
                 layout: layout, payload: payload, config: config, parentPID: parentPID,
-                osDiskFlushFlag: osDiskFlushFlag)
+                osDiskFlushFlag: osDiskFlushFlag, hostReachFlag: hostReachFlag)
         )
     }
 

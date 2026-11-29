@@ -558,6 +558,9 @@ pub struct VmConfig {
     pub published_mtu: u16,
     /// Opt-in host loopback TCP ports reachable from the guest at `10.42.0.1:<port>`.
     pub allow_host_ports: Vec<u16>,
+    /// `--host-reach allow`: guest egress may connect to this Mac's own
+    /// addresses (the old behaviour). False, the default, refuses them.
+    pub host_reach_allowed: bool,
     pub enable_vsock: bool,
     pub vsock_exposes: Vec<VsockExposeSpec>,
     pub shares: Vec<ShareSpec>,
@@ -605,6 +608,9 @@ pub struct VmRunReport {
     pub published_binds: u64,
     pub published_conns: u64,
     pub published_refused: u64,
+    pub egress_host_refused: u64,
+    pub egress_gateway_refused: u64,
+    pub egress_host_network_refused: u64,
     pub fs_requests: u64,
     pub fs_bytes_read: u64,
     /// Most Virtio-FS nodes all shares held at once.
@@ -1051,8 +1057,9 @@ pub fn run_vm_with_parent(
         // Linux probes virtio-mmio DT nodes in order:
         // eth0 = primary egress (10.42.0.2/24), eth1 = dedicated published-port link (10.43.0.2/24)
         if cfg.enable_net {
-            let egress_cfg =
-                NetConfig::primary_egress().with_host_loopback_ports(cfg.allow_host_ports.clone());
+            let egress_cfg = NetConfig::primary_egress()
+                .with_host_loopback_ports(cfg.allow_host_ports.clone())
+                .with_host_reach_allowed(cfg.host_reach_allowed);
             let net0 = vmm_net::VirtioNetEgress::new(egress_cfg, net_metrics.clone())
                 .map_err(|e| format!("init eth0 virtio-net egress: {e}"))?;
             push_dev(Box::new(net0));
@@ -1511,6 +1518,11 @@ pub fn run_vm_with_parent(
             published_binds: net_metrics.published_binds.load(Ordering::Relaxed),
             published_conns: net_metrics.published_conns.load(Ordering::Relaxed),
             published_refused: net_metrics.published_refused.load(Ordering::Relaxed),
+            egress_host_refused: net_metrics.egress_host_refused.load(Ordering::Relaxed),
+            egress_gateway_refused: net_metrics.egress_gateway_refused.load(Ordering::Relaxed),
+            egress_host_network_refused: net_metrics
+                .egress_host_network_refused
+                .load(Ordering::Relaxed),
             fs_requests: fs_metrics.requests.load(Ordering::Relaxed),
             fs_bytes_read: fs_metrics.bytes_read.load(Ordering::Relaxed),
             fs_nodes_peak: fs_metrics.nodes_peak.load(Ordering::Relaxed),
@@ -2089,6 +2101,7 @@ mod vcpu_lifecycle_tests {
             enable_published_net: false,
             published_mtu: 1500,
             allow_host_ports: Vec::new(),
+            host_reach_allowed: false,
             enable_vsock: false,
             vsock_exposes: Vec::new(),
             shares: Vec::new(),
@@ -2157,6 +2170,7 @@ mod vcpu_lifecycle_tests {
                 enable_published_net: false,
                 published_mtu: 1500,
                 allow_host_ports: Vec::new(),
+                host_reach_allowed: false,
                 enable_vsock: false,
                 vsock_exposes: Vec::new(),
                 shares: Vec::new(),

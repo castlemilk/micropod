@@ -19,7 +19,7 @@ Usage: micropod-vmm (--kernel <Image> | --restore-from <dir>) [--initrd <cpio>]
   [--disk-flush-os barrier|full|fsync]
   [--share tag:path[:ro]] [--workspace <dir>]
   [--vsock-expose unix_sock:guest_port] [--published-net] [--published-mtu 9000]
-  [--allow-host-port PORT]
+  [--allow-host-port PORT] [--host-reach refuse|allow]
   [--cpus N] [--memory-mib N] [--cmdline STR] [--cmdline-append STR]
   [--snapshot-trigger <path> --snapshot-out <dir> [--snapshot-and-exit]]
   [--quiet] [--console-log <path>] [--json-summary] [--timeout S]
@@ -33,6 +33,13 @@ filesystem without the fcntl falls back to full, then fsync.
 --disk-flush-os sets it for the OS disk (--disk) alone; the cache disk keeps
 --disk-flush. With fsync there, a host power loss or kernel panic can leave
 the OS disk's journal holding commits whose blocks never reached the drive.
+--host-reach refuse (default) refuses guest connections (TCP, UDP, ICMP) to
+every address of this Mac's interfaces, re-read when they change, and to every
+network only this Mac reaches: a route out of an interface other than the
+default route's (a vmnet bridge, a VPN tunnel). The default route's LAN and the
+internet stay reachable; the host gateway 10.42.0.1 forwards only DNS and each
+--allow-host-port port. allow lets the guest reach the Mac's own addresses and
+those networks, as before the refusal.
 
 Exit codes:
   0  the guest powered off in an orderly way (also after SIGTERM/SIGINT)
@@ -226,6 +233,7 @@ fn main() {
     let mut enable_published_net = false;
     let mut published_mtu: u16 = 9000;
     let mut allow_host_ports: Vec<u16> = Vec::new();
+    let mut host_reach_allowed = false;
     let mut enable_vsock = false;
     let mut vsock_exposes = Vec::new();
     let mut shares = Vec::new();
@@ -317,6 +325,16 @@ fn main() {
                 if !allow_host_ports.contains(&port) {
                     allow_host_ports.push(port);
                 }
+            }
+            "--host-reach" => {
+                i += 1;
+                host_reach_allowed = match flag_value(&args, i, "--host-reach") {
+                    "refuse" => false,
+                    "allow" => true,
+                    other => usage_error(&format!(
+                        "invalid --host-reach value {other:?} (expected refuse or allow)"
+                    )),
+                };
             }
             "--no-balloon" => enable_balloon = false,
             "--no-net" => enable_net = false,
@@ -480,6 +498,7 @@ fn main() {
         enable_published_net,
         published_mtu,
         allow_host_ports,
+        host_reach_allowed,
         enable_vsock,
         vsock_exposes,
         shares,
@@ -506,7 +525,8 @@ fn main() {
                      \"blk_read_bytes\":{},\"blk_write_bytes\":{},\"balloon_kicks\":{},\"balloon_ranges\":{},\
                      \"balloon_reclaimed_bytes\":{},\"net_tx_packets\":{},\"net_tx_bytes\":{},\
                      \"net_rx_packets\":{},\"net_rx_bytes\":{},\"published_binds\":{},\"published_conns\":{},\
-                     \"published_refused\":{},\
+                     \"published_refused\":{},\"egress_host_refused\":{},\"egress_gateway_refused\":{},\
+                     \"egress_host_network_refused\":{},\
                      \"fs_requests\":{},\"fs_bytes_read\":{},\"fs_nodes_peak\":{},\
                      \"workspace_kicks\":{},\"workspace_used_batches\":{},\"workspace_irq_requests\":{},\
                      \"host_phys_footprint_mib\":{:.2},\
@@ -541,6 +561,9 @@ fn main() {
                     rep.published_binds,
                     rep.published_conns,
                     rep.published_refused,
+                    rep.egress_host_refused,
+                    rep.egress_gateway_refused,
+                    rep.egress_host_network_refused,
                     rep.fs_requests,
                     rep.fs_bytes_read,
                     rep.fs_nodes_peak,

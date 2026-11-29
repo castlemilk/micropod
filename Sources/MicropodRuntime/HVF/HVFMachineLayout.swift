@@ -332,6 +332,11 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     /// defaults, mode `report`. A running supervisor reads it again when
     /// machine.json changes, so `off` takes effect without a restart.
     public var watchdog: HVFGuestWatchdogConfig?
+    /// Whether containers reach this Mac's own addresses
+    /// (`HVFHostReachPlan`): "refuse", also when absent (nil), or "allow",
+    /// the behaviour before micropod-vmm refused them (`--host-reach
+    /// allow`), for a development machine only. Applies at the next start.
+    public var hostReach: String?
 
     /// The values `amd64` takes.
     public static let amd64Settings = ["auto", "off"]
@@ -343,7 +348,7 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case schema, cpus, memoryMiB, workspace, publishedNet, console, shutdownTimeoutSeconds, kernelArguments
         case extraArguments, allowHostPorts, depproxyPort, cache
-        case cacheDiskBytes, osDiskFlush, amd64, watchdog
+        case cacheDiskBytes, osDiskFlush, amd64, watchdog, hostReach
     }
 
     public init(
@@ -352,7 +357,7 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         shutdownTimeoutSeconds: Int = 10, kernelArguments: [String] = [], extraArguments: [String] = [],
         allowHostPorts: [UInt16] = [], depproxyPort: UInt16 = HVFMachineConfig.defaultDepproxyPort,
         cache: HVFMachineCachePolicy? = nil, cacheDiskBytes: UInt64? = nil, osDiskFlush: String? = nil,
-        amd64: String? = nil, watchdog: HVFGuestWatchdogConfig? = nil
+        amd64: String? = nil, watchdog: HVFGuestWatchdogConfig? = nil, hostReach: String? = nil
     ) {
         self.schema = schema
         self.cpus = cpus
@@ -370,6 +375,7 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         self.osDiskFlush = osDiskFlush
         self.amd64 = amd64
         self.watchdog = watchdog
+        self.hostReach = hostReach
     }
 
     public init(from decoder: any Decoder) throws {
@@ -394,6 +400,7 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         osDiskFlush = try c.decodeIfPresent(String.self, forKey: .osDiskFlush)
         amd64 = try c.decodeIfPresent(String.self, forKey: .amd64)
         watchdog = try c.decodeIfPresent(HVFGuestWatchdogConfig.self, forKey: .watchdog)
+        hostReach = try c.decodeIfPresent(String.self, forKey: .hostReach)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -414,6 +421,7 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         try c.encodeIfPresent(osDiskFlush, forKey: .osDiskFlush)
         try c.encodeIfPresent(amd64, forKey: .amd64)
         try c.encodeIfPresent(watchdog, forKey: .watchdog)
+        try c.encodeIfPresent(hostReach, forKey: .hostReach)
     }
 
     /// `cache`, or the defaults when machine.json has none.
@@ -488,6 +496,11 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         guard (512...262_144).contains(memoryMiB) else {
             throw MicropodError.message("invalidArgument: hvf memoryMiB must be 512...262144, got \(memoryMiB)")
         }
+        if let hostReach, !HVFHostReachPlan.settings.contains(hostReach) {
+            throw MicropodError.message(
+                "invalidArgument: hvf hostReach must be \(HVFHostReachPlan.settings.joined(separator: " or ")), "
+                    + "got '\(hostReach)'")
+        }
         if let amd64, !Self.amd64Settings.contains(amd64) {
             throw MicropodError.message(
                 "invalidArgument: hvf amd64 must be \(Self.amd64Settings.joined(separator: " or ")), got '\(amd64)'")
@@ -533,6 +546,13 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
             throw MicropodError.message(
                 "invalidArgument: hvf osDiskFlush must be one of \(HVFDiskFlush.modes.joined(separator: ", ")), "
                     + "got '\(osDiskFlush)'")
+        }
+        // `machine status` reports whether containers reach the Mac from hostReach.
+        if let flag = extraArguments.first(where: {
+            $0 == HVFHostReachPlan.flag || $0.hasPrefix(HVFHostReachPlan.flag + "=")
+        }) {
+            throw MicropodError.message(
+                "invalidArgument: hvf extraArguments must not contain \(flag): set hostReach instead")
         }
         // `machine status` reports the OS disk's mode from osDiskFlush.
         if extraArguments.contains("--disk-flush-os") {
@@ -612,10 +632,11 @@ public enum HVFVMMCommand {
     /// The full micropod-vmm argv (without the executable) for `config`,
     /// booting `payload` (default: `layout.resolvePayload()`, resolved once).
     /// `osDiskFlushFlag` false leaves `--disk-flush-os` out, for a VMM that
-    /// does not take it (`HVFDiskFlushPlan`).
+    /// does not take it (`HVFDiskFlushPlan`); `hostReachFlag` false leaves
+    /// `--host-reach allow` out for the same reason (`HVFHostReachPlan`).
     public static func arguments(
         layout: HVFMachineLayout, payload: HVFMachinePayload? = nil, config: HVFMachineConfig, parentPID: Int32,
-        osDiskFlushFlag: Bool = true
+        osDiskFlushFlag: Bool = true, hostReachFlag: Bool = true
     ) throws -> [String] {
         try config.validate()
         try layout.validatePaths()
@@ -641,6 +662,8 @@ public enum HVFVMMCommand {
         for port in effectiveAllowHostPorts(config) {
             args += ["--allow-host-port", String(port)]
         }
+        // Refusing is the VMM's default: only `allow` is passed.
+        if hostReachFlag, config.hostReach == "allow" { args += [HVFHostReachPlan.flag, "allow"] }
         args += ["--cpus", String(config.cpus), "--memory-mib", String(config.memoryMiB)]
         // Before the configured arguments, so one of them can still override it.
         args += ["--cmdline-append", configBootArgument]
@@ -722,6 +745,9 @@ public struct HVFMachineState: Codable, Sendable, Equatable {
     /// Why that VMM runs without the configured `osDiskFlush` (its payload
     /// does not take `--disk-flush-os`); nil when it is in effect or unset.
     public var diskFlushNotInEffect: String?
+    /// Whether that VMM refuses this Mac's addresses (`HVFHostReachPlan`
+    /// summary); nil from a supervisor that predates the record.
+    public var hostReach: String?
     /// The guest watchdog's last reading of the running guest
     /// (`HVFGuestHealth`: ok, unresponsive, hung or frozen), and since when;
     /// nil while no VMM is up or the watchdog is off. A string, so a reader

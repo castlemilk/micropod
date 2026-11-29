@@ -6,6 +6,11 @@
 //! - UDP + DNS proxy (`10.42.0.1:53` -> host `/etc/resolv.conf` resolver, fallback `1.1.1.1`).
 //! - Outbound TCP: non-blocking `connect()` + zero-copy `GuestMemory -> libc::writev()`
 //!   + `VIRTIO_NET_F_HOST_TSO4` + strict host-loopback/link-local isolation.
+//! - Host isolation: no TCP, UDP or ICMP to this Mac's own addresses, or to a
+//!   network only it reaches (a route out of an interface other than the default
+//!   route's: a vmnet bridge, a VPN tunnel) (`host_addrs.rs`); the gateway
+//!   forwards only DNS and the `--allow-host-port` list. IPv6 frames are not
+//!   forwarded.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::Ipv4Addr;
@@ -17,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use vmm_virtio::{DescBuf, GuestMemory, IrqLine, VirtQueue, VirtioBackend};
 
+use crate::host_addrs::{HostAddrs, HostRefusal};
 use crate::{
     HOST_WS_SHIFT, NetConfig, NetMetrics, RxRingState, TCP_ACK, TCP_FIN, TCP_PSH, TCP_RST, TCP_SYN,
     VIRTIO_NET_F_CSUM, VIRTIO_NET_F_GUEST_CSUM, VIRTIO_NET_F_HOST_TSO4, VIRTIO_NET_F_MAC,
@@ -29,6 +35,7 @@ const EGRESS_WAKE_IDENT: usize = 0x4d50_4547; // "MPEG"
 const UDATA_TCP_TAG: usize = 0x1000_0000;
 const UDATA_UDP_TAG: usize = 0x2000_0000;
 const UDATA_ICMP_TAG: usize = 0x3000_0000;
+const UDATA_ROUTE_TAG: usize = 0x4000_0000;
 
 const EGRESS_MAX_TCP_FLOWS: usize = 2048;
 const EGRESS_MAX_UDP_FLOWS: usize = 512;
@@ -37,24 +44,79 @@ const EGRESS_RCV_WND: usize = 256 * 1024;
 const EGRESS_TX_INFLIGHT: usize = 256 * 1024;
 const EGRESS_ACK_COALESCE: usize = 32 * 1024;
 
+/// Where egress connects a guest connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EgressTarget {
+    /// The gateway's DNS port: the host's upstream resolver.
+    Dns(Ipv4Addr),
+    /// An `--allow-host-port` port at the gateway: host loopback, the one
+    /// way the guest reaches a service of this Mac.
+    HostPort,
+    /// Any other destination, as the guest named it.
+    Remote(Ipv4Addr),
+}
+
+impl EgressTarget {
+    /// The address the host socket connects to.
+    #[inline]
+    pub fn ip(self) -> Ipv4Addr {
+        match self {
+            Self::Dns(ip) | Self::Remote(ip) => ip,
+            Self::HostPort => Ipv4Addr::LOCALHOST,
+        }
+    }
+}
+
+/// Why egress refused a guest connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EgressRefusal {
+    /// Loopback, unspecified, link-local, broadcast or multicast.
+    Blocked,
+    /// This Mac: one of its own addresses, the gateway on a port it does
+    /// not forward, or a network only it reaches. Counted and logged
+    /// (`HostAddrs::note_refused`).
+    Host(HostRefusal),
+}
+
 /// Resolve the host IPv4 connect target for a guest outbound TCP SYN.
-/// Returns `None` when the destination is blocked by egress isolation.
 #[inline]
 pub fn resolve_egress_tcp_target(
     cfg: &NetConfig,
     dst_ip: Ipv4Addr,
     remote_port: u16,
     upstream_dns: Ipv4Addr,
-) -> Option<Ipv4Addr> {
-    if dst_ip == cfg.host_ip && remote_port == 53 {
-        Some(upstream_dns)
-    } else if dst_ip == cfg.host_ip && cfg.host_loopback_ports.contains(&remote_port) {
-        Some(Ipv4Addr::LOCALHOST)
-    } else if dst_ip == cfg.host_ip || is_blocked_egress_ip(dst_ip) {
-        None
-    } else {
-        Some(dst_ip)
+    host: &HostAddrs,
+) -> Result<EgressTarget, EgressRefusal> {
+    if dst_ip == cfg.host_ip && cfg.host_loopback_ports.contains(&remote_port) && remote_port != 53
+    {
+        return Ok(EgressTarget::HostPort);
     }
+    resolve_egress_udp_target(cfg, dst_ip, remote_port, upstream_dns, host)
+}
+
+/// Resolve the host IPv4 target for a guest UDP datagram (TCP adds the
+/// allowlisted host ports, which are TCP only).
+#[inline]
+pub fn resolve_egress_udp_target(
+    cfg: &NetConfig,
+    dst_ip: Ipv4Addr,
+    remote_port: u16,
+    upstream_dns: Ipv4Addr,
+    host: &HostAddrs,
+) -> Result<EgressTarget, EgressRefusal> {
+    if dst_ip == cfg.host_ip {
+        if remote_port == 53 {
+            return Ok(EgressTarget::Dns(upstream_dns));
+        }
+        return Err(EgressRefusal::Host(HostRefusal::GatewayPort));
+    }
+    if is_blocked_egress_ip(dst_ip) {
+        return Err(EgressRefusal::Blocked);
+    }
+    if host.is_host(dst_ip) {
+        return Err(EgressRefusal::Host(HostRefusal::HostAddress));
+    }
+    Ok(EgressTarget::Remote(dst_ip))
 }
 
 /// Security guard: reject outbound guest connections targeting host loopback,
@@ -66,6 +128,24 @@ pub fn is_blocked_egress_ip(ip: Ipv4Addr) -> bool {
         || ip.is_link_local()
         || ip.is_broadcast()
         || ip.is_multicast()
+}
+
+/// Close `fd` with a reset (`SO_LINGER` 0) rather than an orderly FIN.
+fn abort_close(fd: RawFd) {
+    let linger = libc::linger {
+        l_onoff: 1,
+        l_linger: 0,
+    };
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            (&linger as *const libc::linger).cast(),
+            std::mem::size_of::<libc::linger>() as libc::socklen_t,
+        );
+        libc::close(fd);
+    }
 }
 
 /// Parse valid upstream IPv4 DNS servers from `/etc/resolv.conf` contents, deduplicating
@@ -524,6 +604,8 @@ impl EgressTable {
 
 struct EgressShared {
     cfg: NetConfig,
+    /// This Mac's own addresses, refused as destinations (`host_addrs.rs`).
+    host: HostAddrs,
     dns: Mutex<DnsResolverState>,
     kq_fd: OwnedFd,
     rx: Mutex<RxRingState>,
@@ -537,6 +619,50 @@ impl EgressShared {
     #[inline]
     fn upstream_dns(&self) -> Ipv4Addr {
         self.dns.lock().unwrap().current()
+    }
+
+    /// Count and log a refusal of this Mac (its addresses or a gateway port
+    /// it does not forward); other refusals are silent, as before.
+    fn note_refusal(&self, why: EgressRefusal, proto: &str, ip: Ipv4Addr, port: u16) {
+        if let EgressRefusal::Host(kind) = why {
+            self.host.note_refused(kind, proto, ip, port, &self.metrics);
+        }
+    }
+
+    /// The socket check behind the address snapshot: `fd` was just connected
+    /// (or is connecting) to `target`. True when the source address the
+    /// kernel chose says it goes to this Mac itself (an address the snapshot
+    /// does not have yet, which is then read again) or out of an interface
+    /// other than the LAN's; the refusal is counted.
+    fn connected_to_host(&self, fd: RawFd, target: EgressTarget, proto: &str, port: u16) -> bool {
+        let EgressTarget::Remote(ip) = target else {
+            return false;
+        };
+        let Some(why) = self.host.socket_refusal(fd, ip) else {
+            return false;
+        };
+        if why == HostRefusal::HostAddress {
+            self.host.refresh();
+        }
+        self.host.note_refused(why, proto, ip, port, &self.metrics);
+        true
+    }
+
+    /// The route check before a TCP connect: the kernel's route to `target`
+    /// leaves to this Mac itself or out of an interface other than the LAN's.
+    /// The refusal is counted, and nothing is sent to `target`.
+    fn route_refused(&self, target: EgressTarget, port: u16) -> bool {
+        let EgressTarget::Remote(ip) = target else {
+            return false;
+        };
+        let Some(why) = self.host.route_refusal(ip, port) else {
+            return false;
+        };
+        if why == HostRefusal::HostAddress {
+            self.host.refresh();
+        }
+        self.host.note_refused(why, "tcp", ip, port, &self.metrics);
+        true
     }
     #[allow(clippy::too_many_arguments)]
     fn send_tcp(
@@ -889,9 +1015,31 @@ impl EgressShared {
 
         // New outbound TCP connection (SYN without ACK)
         if (flags & (TCP_SYN | TCP_ACK)) == TCP_SYN {
-            let Some(connect_ip) =
-                resolve_egress_tcp_target(&self.cfg, dst_ip, remote_port, self.upstream_dns())
-            else {
+            let target = match resolve_egress_tcp_target(
+                &self.cfg,
+                dst_ip,
+                remote_port,
+                self.upstream_dns(),
+                &self.host,
+            ) {
+                Ok(target) => target,
+                Err(why) => {
+                    self.note_refusal(why, "tcp", dst_ip, remote_port);
+                    return self.send_tcp(
+                        key,
+                        0,
+                        seg_seq.wrapping_add(1),
+                        TCP_RST | TCP_ACK,
+                        0,
+                        &[],
+                        None,
+                        true,
+                    );
+                }
+            };
+            // The kernel's route, before any SYN leaves: a network only this
+            // Mac reaches (a VM bridge, a VPN) or the Mac itself.
+            if self.route_refused(target, remote_port) {
                 return self.send_tcp(
                     key,
                     0,
@@ -902,7 +1050,8 @@ impl EgressShared {
                     None,
                     true,
                 );
-            };
+            }
+            let connect_ip = target.ip();
 
             let mut table = self.table.lock().unwrap();
             if let Some(&existing_id) = table.tcp_by_key.get(&key) {
@@ -1026,6 +1175,25 @@ impl EgressShared {
                     );
                 }
             };
+            // Behind the route check (a route that changed in between): an
+            // address of this Mac the snapshot does not have yet (the kernel
+            // chose it as the source), or another interface than the LAN's.
+            // Abort (RST, not FIN) before the guest's handshake completes, so
+            // no byte reaches the service.
+            if self.connected_to_host(fd, target, "tcp", remote_port) {
+                abort_close(fd);
+                drop(table);
+                return self.send_tcp(
+                    key,
+                    0,
+                    seg_seq.wrapping_add(1),
+                    TCP_RST | TCP_ACK,
+                    0,
+                    &[],
+                    None,
+                    true,
+                );
+            }
 
             let (mss, p_ws, has_ws) = parse_tcp_syn_options(&eth[tcp_off + 20..tcp_off + thl]);
             let id = table.alloc_id();
@@ -1364,13 +1532,21 @@ impl EgressShared {
         }
         let payload = &raw[udp_off + 8..udp_off + udp_len];
 
-        let target_ip = if dst_ip == self.cfg.host_ip && remote_port == 53 {
+        // Only the gateway's DNS port asks for the resolver (and its lock).
+        let upstream = if dst_ip == self.cfg.host_ip && remote_port == 53 {
             self.upstream_dns()
-        } else if dst_ip == self.cfg.host_ip || is_blocked_egress_ip(dst_ip) {
-            return false;
         } else {
-            dst_ip
+            Ipv4Addr::UNSPECIFIED
         };
+        let target =
+            match resolve_egress_udp_target(&self.cfg, dst_ip, remote_port, upstream, &self.host) {
+                Ok(target) => target,
+                Err(why) => {
+                    self.note_refusal(why, "udp", dst_ip, remote_port);
+                    return false;
+                }
+            };
+        let target_ip = target.ip();
 
         let key = UdpFlowKey {
             guest_ip: src_ip,
@@ -1433,6 +1609,13 @@ impl EgressShared {
                 )
             } < 0
             {
+                unsafe { libc::close(fd) };
+                return false;
+            }
+            // A UDP connect sends nothing: refused before the first datagram
+            // (the Mac itself, or a route out of another interface than the
+            // LAN's).
+            if self.connected_to_host(fd, target, "udp", remote_port) {
                 unsafe { libc::close(fd) };
                 return false;
             }
@@ -1517,6 +1700,11 @@ impl EgressShared {
         if is_blocked_egress_ip(dst_ip) {
             return false;
         }
+        if self.host.is_host(dst_ip) {
+            self.host
+                .note_refused(HostRefusal::HostAddress, "icmp", dst_ip, 0, &self.metrics);
+            return false;
+        }
 
         let icmp_id = u16::from_be_bytes([icmp[4], icmp[5]]);
         let key = IcmpFlowKey {
@@ -1565,6 +1753,10 @@ impl EgressShared {
                 )
             } < 0
             {
+                unsafe { libc::close(fd) };
+                return false;
+            }
+            if self.connected_to_host(fd, EgressTarget::Remote(dst_ip), "icmp", 0) {
                 unsafe { libc::close(fd) };
                 return false;
             }
@@ -1641,6 +1833,11 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
                 let udata = ev.udata as usize;
                 let tag = udata & 0xf000_0000;
                 let id = udata & 0x0fff_ffff;
+                if tag == UDATA_ROUTE_TAG {
+                    // An address or interface of this Mac changed.
+                    shared.host.on_route_readable();
+                    continue;
+                }
                 if tag == UDATA_TCP_TAG {
                     let Some(flow) = table.tcp_by_id.get_mut(&id) else {
                         continue;
@@ -1780,6 +1977,9 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
         // Periodic timer sweep: TCP retransmits, connect timeouts, UDP/ICMP NAT GC
         if last_sweep.elapsed() >= Duration::from_millis(50) {
             last_sweep = Instant::now();
+            // A routing notification may be lost; the snapshot is read again
+            // every host_addrs::PERIODIC_REFRESH regardless.
+            shared.host.refresh_if_due();
             let mut table = shared.table.lock().unwrap();
             let mut dead_tcp = Vec::new();
             for (&id, flow) in table.tcp_by_id.iter_mut() {
@@ -1880,9 +2080,26 @@ pub struct VirtioNetEgress {
 impl VirtioNetEgress {
     pub fn new(cfg: NetConfig, metrics: Arc<NetMetrics>) -> std::io::Result<Self> {
         let kq_fd = create_wake_queue(EGRESS_WAKE_IDENT)?;
+        let host = HostAddrs::new(cfg.refuse_host_addrs);
+        if let Some(route) = host.route_fd() {
+            kq_ctl(
+                kq_fd.as_raw_fd(),
+                route,
+                libc::EVFILT_READ,
+                libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
+                UDATA_ROUTE_TAG,
+            );
+        }
+        if !host.refuses() {
+            eprintln!(
+                "[micropod-vmm] egress: --host-reach allow: containers reach every service this Mac serves on its own addresses, \
+                 and every network only it reaches (VM bridges, VPNs)"
+            );
+        }
 
         let shared = Arc::new(EgressShared {
             cfg,
+            host,
             dns: Mutex::new(DnsResolverState::new()),
             kq_fd,
             rx: Mutex::new(RxRingState::new()),
@@ -1969,6 +2186,8 @@ impl VirtioBackend for VirtioNetEgress {
     fn snapshot_restore(&mut self, _blob: &[u8], queues: &[VirtQueue]) {
         // Re-read host /etc/resolv.conf immediately so forks restored on a new Wi-Fi/VPN work.
         self.shared.dns.lock().unwrap().force_refresh();
+        // And this Mac's addresses, which a restore on another network changes.
+        self.shared.host.refresh();
         if let Some(rxq) = queues.first()
             && rxq.ready
         {
@@ -2073,28 +2292,539 @@ mod tests {
     #[test]
     fn egress_allowlists_explicit_host_loopback_ports_only() {
         let dns = Ipv4Addr::new(1, 1, 1, 1);
+        let host = HostAddrs::with_addrs(true, vec![Ipv4Addr::LOCALHOST], None);
         let default_cfg = NetConfig::primary_egress();
         assert_eq!(
-            resolve_egress_tcp_target(&default_cfg, default_cfg.host_ip, 53, dns),
-            Some(dns)
+            resolve_egress_tcp_target(&default_cfg, default_cfg.host_ip, 53, dns, &host),
+            Ok(EgressTarget::Dns(dns))
         );
         assert_eq!(
-            resolve_egress_tcp_target(&default_cfg, default_cfg.host_ip, 7677, dns),
-            None
+            resolve_egress_tcp_target(&default_cfg, default_cfg.host_ip, 7677, dns, &host),
+            Err(EgressRefusal::Host(HostRefusal::GatewayPort))
         );
 
         let allowed = default_cfg.with_host_loopback_ports(vec![7677]);
         assert_eq!(
-            resolve_egress_tcp_target(&allowed, allowed.host_ip, 7677, dns),
-            Some(Ipv4Addr::LOCALHOST)
+            resolve_egress_tcp_target(&allowed, allowed.host_ip, 7677, dns, &host),
+            Ok(EgressTarget::HostPort)
+        );
+        assert_eq!(EgressTarget::HostPort.ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            resolve_egress_tcp_target(&allowed, allowed.host_ip, 22, dns, &host),
+            Err(EgressRefusal::Host(HostRefusal::GatewayPort))
         );
         assert_eq!(
-            resolve_egress_tcp_target(&allowed, allowed.host_ip, 22, dns),
-            None
+            resolve_egress_tcp_target(&allowed, Ipv4Addr::LOCALHOST, 7677, dns, &host),
+            Err(EgressRefusal::Blocked)
+        );
+        // Host ports are TCP: a datagram to one is refused like any gateway port.
+        assert_eq!(
+            resolve_egress_udp_target(&allowed, allowed.host_ip, 7677, dns, &host),
+            Err(EgressRefusal::Host(HostRefusal::GatewayPort))
         );
         assert_eq!(
-            resolve_egress_tcp_target(&allowed, Ipv4Addr::LOCALHOST, 7677, dns),
-            None
+            resolve_egress_udp_target(&allowed, allowed.host_ip, 53, dns, &host),
+            Ok(EgressTarget::Dns(dns))
+        );
+    }
+
+    /// Every address of this Mac is refused for TCP and UDP; the rest of the
+    /// LAN and the internet are not; `--host-reach allow` refuses none.
+    #[test]
+    fn egress_refuses_this_macs_own_addresses_only() {
+        let dns = Ipv4Addr::new(1, 1, 1, 1);
+        let en0 = Ipv4Addr::new(192, 168, 0, 66);
+        let bridge = Ipv4Addr::new(192, 168, 139, 3);
+        let cfg = NetConfig::primary_egress();
+        let host = HostAddrs::with_addrs(
+            true,
+            vec![en0, bridge, Ipv4Addr::new(192, 168, 0, 255)],
+            None,
+        );
+        for ip in [en0, bridge, Ipv4Addr::new(192, 168, 0, 255)] {
+            for port in [5560, 22, 80, 7677] {
+                assert_eq!(
+                    resolve_egress_tcp_target(&cfg, ip, port, dns, &host),
+                    Err(EgressRefusal::Host(HostRefusal::HostAddress)),
+                    "tcp {ip}:{port}"
+                );
+                assert_eq!(
+                    resolve_egress_udp_target(&cfg, ip, port, dns, &host),
+                    Err(EgressRefusal::Host(HostRefusal::HostAddress)),
+                    "udp {ip}:{port}"
+                );
+            }
+        }
+        for ip in [
+            Ipv4Addr::new(192, 168, 0, 1),
+            Ipv4Addr::new(10, 0, 0, 5),
+            Ipv4Addr::new(1, 1, 1, 1),
+        ] {
+            assert_eq!(
+                resolve_egress_tcp_target(&cfg, ip, 443, dns, &host),
+                Ok(EgressTarget::Remote(ip))
+            );
+        }
+        let open = HostAddrs::with_addrs(false, vec![en0], None);
+        let old = cfg.clone().with_host_reach_allowed(true);
+        assert!(!old.refuse_host_addrs && cfg.refuse_host_addrs);
+        assert_eq!(
+            resolve_egress_tcp_target(&old, en0, 5560, dns, &open),
+            Ok(EgressTarget::Remote(en0))
+        );
+    }
+
+    // ---- through the TX path, with real host sockets ----
+
+    const GUEST: Ipv4Addr = Ipv4Addr::new(10, 42, 0, 2);
+
+    /// One guest IPv4 frame (virtio-net header, Ethernet, IPv4, `l4`).
+    fn guest_frame(ethertype: u16, proto: u8, dst: Ipv4Addr, l4: &[u8]) -> Vec<u8> {
+        let cfg = NetConfig::primary_egress();
+        let mut f = vec![0u8; VIRTIO_NET_HDR_LEN];
+        f.extend_from_slice(&cfg.host_mac);
+        f.extend_from_slice(&cfg.guest_mac);
+        f.extend_from_slice(&ethertype.to_be_bytes());
+        let mut ip = [0u8; 20];
+        ip[0] = 0x45;
+        ip[2..4].copy_from_slice(&((20 + l4.len()) as u16).to_be_bytes());
+        ip[8] = 64;
+        ip[9] = proto;
+        ip[12..16].copy_from_slice(&GUEST.octets());
+        ip[16..20].copy_from_slice(&dst.octets());
+        f.extend_from_slice(&ip);
+        f.extend_from_slice(l4);
+        f
+    }
+
+    fn syn(dst: Ipv4Addr, sport: u16, dport: u16) -> Vec<u8> {
+        let mut tcp = [0u8; 20];
+        tcp[0..2].copy_from_slice(&sport.to_be_bytes());
+        tcp[2..4].copy_from_slice(&dport.to_be_bytes());
+        tcp[4..8].copy_from_slice(&1000u32.to_be_bytes());
+        tcp[12] = 5 << 4;
+        tcp[13] = TCP_SYN;
+        tcp[14..16].copy_from_slice(&65535u16.to_be_bytes());
+        guest_frame(0x0800, 6, dst, &tcp)
+    }
+
+    fn datagram(dst: Ipv4Addr, sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
+        let mut udp = vec![0u8; 8];
+        udp[0..2].copy_from_slice(&sport.to_be_bytes());
+        udp[2..4].copy_from_slice(&dport.to_be_bytes());
+        udp[4..6].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+        udp.extend_from_slice(payload);
+        guest_frame(0x0800, 17, dst, &udp)
+    }
+
+    struct Tx {
+        egress: VirtioNetEgress,
+        backing: Vec<u8>,
+        scratch: Vec<u8>,
+    }
+
+    impl Tx {
+        fn new(cfg: NetConfig) -> Self {
+            Self {
+                egress: VirtioNetEgress::new(cfg, Arc::new(NetMetrics::default())).unwrap(),
+                backing: vec![0u8; 4096],
+                scratch: vec![0u8; 4096],
+            }
+        }
+
+        /// Hand `frame` to the TX path as the guest driver would.
+        fn send(&mut self, frame: &[u8]) -> bool {
+            let ram_base = 0x4000_0000u64;
+            let mem = unsafe {
+                GuestMemory::new(self.backing.as_mut_ptr(), ram_base, self.backing.len())
+            };
+            mem.write_slice(ram_base, frame.len())
+                .unwrap()
+                .copy_from_slice(frame);
+            let bufs = [DescBuf {
+                addr: ram_base,
+                len: frame.len() as u32,
+                is_write: false,
+            }];
+            self.egress
+                .shared
+                .handle_tx_chain(&bufs, &mem, frame.len(), &mut self.scratch)
+        }
+
+        /// (source IP, TCP flags) of every frame queued for the guest.
+        fn to_guest(&self) -> Vec<(Ipv4Addr, u8)> {
+            let mut rx = self.egress.shared.rx.lock().unwrap();
+            let rx = &mut *rx;
+            rx.overflow_prio
+                .drain(..)
+                .chain(rx.overflow_norm.drain(..))
+                .map(|f| {
+                    let d = &f.data;
+                    (Ipv4Addr::new(d[26], d[27], d[28], d[29]), d[47])
+                })
+                .collect()
+        }
+
+        /// (the Mac's addresses, gateway ports, networks only it reaches).
+        fn refused(&self) -> (u64, u64, u64) {
+            let m = &self.egress.shared.metrics;
+            (
+                m.egress_host_refused.load(Ordering::Relaxed),
+                m.egress_gateway_refused.load(Ordering::Relaxed),
+                m.egress_host_network_refused.load(Ordering::Relaxed),
+            )
+        }
+
+        /// Whether egress holds no TCP, UDP or ICMP flow (no socket made).
+        fn no_flows(&self) -> bool {
+            let t = self.egress.shared.table.lock().unwrap();
+            t.tcp_by_id.is_empty() && t.udp_by_id.is_empty() && t.icmp_by_id.is_empty()
+        }
+    }
+
+    fn listener() -> (std::net::TcpListener, u16) {
+        let ln = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        ln.set_nonblocking(true).unwrap();
+        let port = ln.local_addr().unwrap().port();
+        (ln, port)
+    }
+
+    /// A connection `ln` accepted within `wait`, and what it read.
+    fn accepted(ln: &std::net::TcpListener, wait: Duration) -> Option<Vec<u8>> {
+        let deadline = Instant::now() + wait;
+        loop {
+            match ln.accept() {
+                Ok((mut s, _)) => {
+                    use std::io::Read;
+                    s.set_nonblocking(false).unwrap();
+                    s.set_read_timeout(Some(Duration::from_millis(300)))
+                        .unwrap();
+                    let mut buf = Vec::new();
+                    let _ = s.read_to_end(&mut buf);
+                    return Some(buf);
+                }
+                Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// A guest SYN to one of this Mac's own addresses is answered with a
+    /// reset and never connected; the gateway still forwards its allowlisted
+    /// port to host loopback and refuses the others.
+    #[test]
+    fn egress_resets_a_syn_to_this_mac_and_forwards_only_the_gateways_host_ports() {
+        let Some(local) = crate::host_addrs::tests::a_local_address() else {
+            eprintln!("no non-loopback IPv4 address on this host: skipped");
+            return;
+        };
+        let (svc, svc_port) = listener();
+        let allowed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        allowed.set_nonblocking(true).unwrap();
+        let allowed_port = allowed.local_addr().unwrap().port();
+        let cfg = NetConfig::primary_egress().with_host_loopback_ports(vec![allowed_port]);
+        let gateway = cfg.host_ip;
+        let mut tx = Tx::new(cfg);
+        assert!(
+            tx.egress.shared.host.is_host(local),
+            "{local} in the start snapshot"
+        );
+
+        tx.send(&syn(local, 40001, svc_port));
+        assert_eq!(tx.to_guest(), vec![(local, TCP_RST | TCP_ACK)]);
+        assert!(
+            accepted(&svc, Duration::from_millis(200)).is_none(),
+            "the Mac's service saw a connection"
+        );
+        assert_eq!(tx.refused(), (1, 0, 0));
+
+        tx.send(&syn(gateway, 40002, svc_port));
+        assert_eq!(tx.to_guest(), vec![(gateway, TCP_RST | TCP_ACK)]);
+        assert!(accepted(&svc, Duration::from_millis(200)).is_none());
+        assert_eq!(tx.refused(), (1, 1, 0));
+
+        tx.send(&syn(gateway, 40003, allowed_port));
+        assert!(
+            accepted(&allowed, Duration::from_secs(2)).is_some(),
+            "the allowlisted host port"
+        );
+        assert_eq!(tx.refused(), (1, 1, 0));
+    }
+
+    /// An address the snapshot does not have yet (one added to an interface
+    /// after the last refresh) is caught by the socket check: the guest gets a
+    /// reset, no byte reaches the service, and the snapshot learns it.
+    #[test]
+    fn egress_refuses_an_address_added_after_the_snapshot() {
+        let Some(local) = crate::host_addrs::tests::a_local_address() else {
+            eprintln!("no non-loopback IPv4 address on this host: skipped");
+            return;
+        };
+        let (svc, svc_port) = listener();
+        let udp = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        udp.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let udp_port = udp.local_addr().unwrap().port();
+        let mut tx = Tx::new(NetConfig::primary_egress());
+        tx.egress.shared.host.replace(vec![]);
+        assert!(!tx.egress.shared.host.is_host(local));
+
+        tx.send(&syn(local, 40011, svc_port));
+        assert_eq!(tx.to_guest(), vec![(local, TCP_RST | TCP_ACK)]);
+        if let Some(read) = accepted(&svc, Duration::from_millis(300)) {
+            assert!(read.is_empty(), "the service read {read:?}");
+        }
+        assert_eq!(tx.refused(), (1, 0, 0));
+        assert!(
+            tx.egress.shared.host.is_host(local),
+            "the check refreshed the snapshot"
+        );
+
+        tx.egress.shared.host.replace(vec![]);
+        tx.send(&datagram(local, 40012, udp_port, b"nonce"));
+        let mut buf = [0u8; 64];
+        assert!(
+            udp.recv(&mut buf).is_err(),
+            "a datagram reached the Mac's UDP service"
+        );
+        assert_eq!(tx.refused(), (2, 0, 0));
+        // And with the snapshot current, refused before any socket is made.
+        tx.send(&datagram(local, 40013, udp_port, b"nonce"));
+        assert!(udp.recv(&mut buf).is_err());
+        assert_eq!(tx.refused(), (3, 0, 0));
+    }
+
+    fn echo(dst: Ipv4Addr, id: u16) -> Vec<u8> {
+        let mut icmp = vec![8u8, 0, 0, 0, (id >> 8) as u8, id as u8, 0, 1];
+        icmp.extend_from_slice(b"nonce");
+        let csum = internet_checksum(0, &icmp);
+        icmp[2..4].copy_from_slice(&csum.to_be_bytes());
+        guest_frame(0x0800, 1, dst, &icmp)
+    }
+
+    /// A network only this Mac reaches (a vmnet bridge with other VMs on
+    /// it): a SYN to an address there that is not the Mac's own is answered
+    /// with a reset before any socket is connected, and a datagram or a ping
+    /// is not sent.
+    #[test]
+    fn egress_resets_a_syn_to_a_network_only_this_mac_reaches() {
+        let Some((ifname, dst)) = crate::host_addrs::tests::an_address_on_a_host_only_network()
+        else {
+            eprintln!("no interface other than the default route's with a subnet: skipped");
+            return;
+        };
+        let mut tx = Tx::new(NetConfig::primary_egress());
+        tx.send(&syn(dst, 40041, 47123));
+        assert_eq!(
+            tx.to_guest(),
+            vec![(dst, TCP_RST | TCP_ACK)],
+            "a SYN to {dst} on {ifname}"
+        );
+        assert!(
+            tx.egress.shared.table.lock().unwrap().tcp_by_id.is_empty(),
+            "a socket was connected to {dst} on {ifname}"
+        );
+        assert_eq!(
+            tx.egress.shared.host.kept_route_verdict(dst),
+            Some(Some(HostRefusal::HostNetwork)),
+            "the route probe refused it before a SYN was sent"
+        );
+        tx.send(&datagram(dst, 40042, 47123, b"nonce"));
+        assert!(
+            tx.egress.shared.table.lock().unwrap().udp_by_id.is_empty(),
+            "a datagram was sent to {dst} on {ifname}"
+        );
+        tx.send(&echo(dst, 7));
+        assert!(tx.no_flows(), "a ping was sent to {dst} on {ifname}");
+        assert_eq!(tx.refused(), (0, 0, 3));
+    }
+
+    /// The same through the TX path on any Mac with a default route: with
+    /// the snapshot's LAN named as another interface, TEST-NET-1 (whose
+    /// route is the default route's) is a network only this Mac reaches. TCP
+    /// is refused by the route probe before its SYN, UDP and ICMP on their
+    /// own socket's source before their first datagram. With the LAN right
+    /// again, the same SYN is connected.
+    #[test]
+    fn egress_refuses_every_protocol_whose_route_leaves_by_another_interface() {
+        let mut tx = Tx::new(NetConfig::primary_egress());
+        let host = &tx.egress.shared.host;
+        let Some(lan) = host.lan() else {
+            eprintln!("no IPv4 default route: skipped");
+            return;
+        };
+        let mut snap = crate::host_addrs::tests::snapshot_of(host);
+        snap.lan = Some("none0".into());
+        host.replace_snapshot(snap.clone());
+        let dst = Ipv4Addr::new(192, 0, 2, 1);
+        tx.send(&syn(dst, 40051, 9));
+        assert_eq!(tx.to_guest(), vec![(dst, TCP_RST | TCP_ACK)]);
+        assert_eq!(
+            tx.egress.shared.host.kept_route_verdict(dst),
+            Some(Some(HostRefusal::HostNetwork)),
+            "the route probe refused it before a SYN was sent"
+        );
+        tx.send(&datagram(dst, 40052, 9, b"nonce"));
+        tx.send(&echo(dst, 8));
+        assert!(tx.no_flows(), "a socket to {dst} carries traffic");
+        assert_eq!(tx.refused(), (0, 0, 3));
+
+        snap.lan = Some(lan);
+        tx.egress.shared.host.replace_snapshot(snap);
+        tx.send(&syn(dst, 40053, 9));
+        assert!(
+            !tx.egress.shared.table.lock().unwrap().tcp_by_id.is_empty(),
+            "the LAN's route is connected"
+        );
+        assert_eq!(tx.egress.shared.host.kept_route_verdict(dst), Some(None));
+        assert_eq!(tx.refused(), (0, 0, 3));
+    }
+
+    /// `--host-reach allow` is the old behaviour: the guest connects to the
+    /// Mac's own address.
+    #[test]
+    fn egress_with_host_reach_allowed_connects_to_this_mac() {
+        let Some(local) = crate::host_addrs::tests::a_local_address() else {
+            eprintln!("no non-loopback IPv4 address on this host: skipped");
+            return;
+        };
+        let (svc, svc_port) = listener();
+        let mut tx = Tx::new(NetConfig::primary_egress().with_host_reach_allowed(true));
+        tx.send(&syn(local, 40021, svc_port));
+        assert!(accepted(&svc, Duration::from_secs(2)).is_some());
+        assert_eq!(tx.refused(), (0, 0, 0));
+    }
+
+    /// Egress forwards IPv4 only: an IPv6 frame (to any of the Mac's IPv6
+    /// addresses, or anywhere) is dropped without a reply or a socket.
+    #[test]
+    fn egress_forwards_no_ipv6() {
+        let ln = std::net::TcpListener::bind("[::]:0");
+        let Ok(ln) = ln else {
+            return;
+        };
+        ln.set_nonblocking(true).unwrap();
+        let port = ln.local_addr().unwrap().port();
+        let mut tx = Tx::new(NetConfig::primary_egress());
+        // An Ethernet frame of type IPv6; the payload is irrelevant.
+        let mut frame = syn(Ipv4Addr::LOCALHOST, 40031, port);
+        let eth_type = VIRTIO_NET_HDR_LEN + 12;
+        frame[eth_type..eth_type + 2].copy_from_slice(&0x86ddu16.to_be_bytes());
+        assert!(!tx.send(&frame));
+        assert!(tx.to_guest().is_empty());
+        assert!(accepted(&ln, Duration::from_millis(200)).is_none());
+    }
+
+    /// What the check costs a new connection: the snapshot lookup, the
+    /// socket check's one getsockname(2), and a TCP connection's route probe
+    /// (a connect(2) and a getsockname(2) on the probe socket). Printed;
+    /// asserted only loosely.
+    #[test]
+    fn egress_host_check_costs_well_under_a_microsecond_per_lookup() {
+        let host = HostAddrs::new(true);
+        let cfg = NetConfig::primary_egress();
+        let dns = Ipv4Addr::new(1, 1, 1, 1);
+        let n = 200_000u32;
+        let t0 = Instant::now();
+        let mut remote = 0u32;
+        for i in 0..n {
+            let ip = Ipv4Addr::from(0x0808_0000u32 | (i & 0xffff));
+            if let Ok(EgressTarget::Remote(_)) =
+                resolve_egress_tcp_target(&cfg, ip, 443, dns, &host)
+            {
+                remote += 1;
+            }
+        }
+        let per_lookup = t0.elapsed() / n;
+        assert_eq!(remote, n);
+        let u = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let _ = u.connect("192.0.2.1:9");
+        let m = 50_000u32;
+        let t1 = Instant::now();
+        for _ in 0..m {
+            std::hint::black_box(host.socket_refusal(u.as_raw_fd(), Ipv4Addr::new(192, 0, 2, 1)));
+        }
+        let per_getsockname = t1.elapsed() / m;
+        let probes = 5_000u32;
+        let t3 = Instant::now();
+        for i in 0..probes {
+            host.forget_routes();
+            let ip = Ipv4Addr::from(0xc000_0200u32 | (i & 0xff));
+            std::hint::black_box(host.route_refusal(ip, 443));
+        }
+        let per_probe = t3.elapsed() / probes;
+        let t4 = Instant::now();
+        for i in 0..m {
+            let ip = Ipv4Addr::from(0xc000_0200u32 | (i & 0xff));
+            std::hint::black_box(host.route_refusal(ip, 443));
+        }
+        let per_kept = t4.elapsed() / m;
+        let t2 = Instant::now();
+        for _ in 0..100 {
+            host.refresh();
+        }
+        let per_refresh = t2.elapsed() / 100;
+        eprintln!(
+            "host check: {per_lookup:?} per snapshot lookup ({} addresses), {per_getsockname:?} per socket check, \
+             {per_probe:?} per route probe, {per_kept:?} per kept route verdict, {per_refresh:?} per refresh",
+            host.snapshot().len()
+        );
+        assert!(per_lookup < Duration::from_micros(5), "{per_lookup:?}");
+        assert!(
+            per_getsockname < Duration::from_micros(50),
+            "{per_getsockname:?}"
+        );
+        assert!(per_probe < Duration::from_micros(200), "{per_probe:?}");
+        assert!(per_kept < Duration::from_micros(5), "{per_kept:?}");
+    }
+
+    /// The whole TX path of a guest SYN to a remote address (socket, options,
+    /// non-blocking connect, flow entry, kqueue registration), in alternating
+    /// batches: refusing this Mac's addresses and networks with every
+    /// destination new (each SYN pays the route probe), refusing with the
+    /// destinations' verdicts kept (a job reconnecting to its registry), and
+    /// allowing. Sends real SYNs to TEST-NET-1, so it is not run by default:
+    /// `cargo test -p vmm-net --release egress_syn_path_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn egress_syn_path_cost() {
+        let batch = 400u16;
+        let mut per = [Vec::new(), Vec::new(), Vec::new()];
+        for round in 0..10 {
+            for (i, (allow, new_each)) in [(false, true), (false, false), (true, false)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut tx = Tx::new(NetConfig::primary_egress().with_host_reach_allowed(allow));
+                let frames: Vec<Vec<u8>> = (0..batch)
+                    .map(|p| syn(Ipv4Addr::new(192, 0, 2, 1 + (p % 200) as u8), 20000 + p, 9))
+                    .collect();
+                if !allow && !new_each {
+                    for d in 1..=200u8 {
+                        tx.egress
+                            .shared
+                            .host
+                            .route_refusal(Ipv4Addr::new(192, 0, 2, d), 9);
+                    }
+                }
+                let t = Instant::now();
+                for f in &frames {
+                    if new_each {
+                        tx.egress.shared.host.forget_routes();
+                    }
+                    tx.send(f);
+                }
+                per[i].push(t.elapsed() / u32::from(batch));
+                assert_eq!(tx.refused(), (0, 0, 0), "round {round}");
+            }
+        }
+        for v in &mut per {
+            v.sort();
+        }
+        eprintln!(
+            "guest SYN to a remote address, median of 10 batches of {batch}: refuse, new destination {:?}; \
+             refuse, verdict kept {:?}; allow {:?} (new: {:?}, kept: {:?}, allow: {:?})",
+            per[0][5], per[1][5], per[2][5], per[0], per[1], per[2]
         );
     }
 
