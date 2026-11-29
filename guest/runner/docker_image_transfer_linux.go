@@ -258,10 +258,14 @@ func (s *dockerEngine) exportImages(w http.ResponseWriter, r *http.Request, refs
 		}
 		refs = resolved
 	}
+	// A digest or an image ID is no name ctr's export can read (it took
+	// sha256:<id> for docker.io/library/sha256:<id>): the engine's own
+	// export saves it, under no name, as Docker's save of an ID does
+	// (imageExportRecord).
 	if slices.ContainsFunc(refs, func(raw string) bool {
 		ref, err := reference.ParseNormalizedNamed(raw)
 		_, canonical := ref.(reference.Canonical)
-		return err == nil && canonical
+		return err == nil && canonical || possibleImageID.MatchString(raw)
 	}) {
 		return s.exportDigestImages(w, r, refs, sc)
 	}

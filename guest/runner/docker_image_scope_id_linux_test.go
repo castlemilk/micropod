@@ -137,6 +137,8 @@ func TestAnotherFamilysImageIsNotThereByItsID(t *testing.T) {
 			{http.MethodGet, secret + "/history"},
 			{http.MethodDelete, secret},
 			{http.MethodDelete, hexID[:12] + "?force=1"},
+			{http.MethodGet, secret + "/get"},
+			{http.MethodGet, hexID[:12] + "/get"},
 		} {
 			if code, body := imageCall(t, s, ctx, call.method, call.target, nil); code != http.StatusNotFound {
 				t.Errorf("%s: %s %s answered %d %s, want 404", name, call.method, call.target, code, body)
