@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	images "github.com/containerd/containerd/api/services/images/v1"
 	"github.com/distribution/reference"
 	"golang.org/x/sys/unix"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -512,6 +513,33 @@ func (n node) resolvePinnedToolchain(ctx context.Context, ref string, pull bool)
 	}
 	if img.GetId() == "" || !slices.Contains(img.GetRepoDigests(), canonical.String()) {
 		return "", errors.New("the image found does not carry the pinned digest")
+	}
+	// A record's name is only a name: the one CRI found must point at the
+	// pinned digest itself. Under imageNames shared a job's docker load
+	// writes whatever record names its archive gives (ctr's import takes
+	// io.containerd.image.name as it is), this one included, so a record
+	// named golang@sha256:<pin> could point at the job's own image, and
+	// every Go view of every container would read what that image's
+	// compiler seeded. With the content store at hand the image ID is the
+	// one that digest's own content runs (an index's linux/arm64 manifest's
+	// config), not CRI's index of the name, which may lag a record that just
+	// moved.
+	record, err := n.imageStore.Get(imageMetadataContext(ctx), &images.GetImageRequest{Name: canonical.String()})
+	if err != nil {
+		return "", fmt.Errorf("read the pinned image record: %w", err)
+	}
+	target := record.GetImage().GetTarget()
+	if target.GetDigest() != canonical.Digest().String() {
+		return "", fmt.Errorf("the image record %s points at %s, not at its own digest", canonical, target.GetDigest())
+	}
+	if n.content != nil {
+		id, err := n.targetConfigID(ctx, target)
+		if err != nil {
+			return "", fmt.Errorf("read the pinned image's config: %w", err)
+		}
+		if id != img.GetId() {
+			return "", fmt.Errorf("the pinned digest runs image %s here, not %s", id, img.GetId())
+		}
 	}
 	if err := n.labelEmulatedImage(ctx, canonical.String(), map[string]string{"io.cri-containerd.pinned": "pinned"}); err != nil {
 		return img.GetId(), fmt.Errorf("hold the image against removal: %w", err)

@@ -625,6 +625,10 @@ func (p *pinImages) PullImage(_ context.Context, req *cri.PullImageRequest, _ ..
 
 type pinStore struct {
 	updated []*images.UpdateImageRequest
+	// forged names a record whose target is not its own digest: what a job's
+	// docker load can write under imageNames shared (ctr's import takes an
+	// archive's io.containerd.image.name as it is).
+	forged map[string]string
 }
 
 func (p *pinStore) Create(context.Context, *images.CreateImageRequest, ...grpc.CallOption) (*images.CreateImageResponse, error) {
@@ -639,7 +643,15 @@ func (p *pinStore) Update(_ context.Context, r *images.UpdateImageRequest, _ ...
 	return &images.UpdateImageResponse{}, nil
 }
 func (p *pinStore) Get(_ context.Context, r *images.GetImageRequest, _ ...grpc.CallOption) (*images.GetImageResponse, error) {
-	return &images.GetImageResponse{Image: &images.Image{Name: r.Name, Labels: map[string]string{}, Target: &types.Descriptor{Digest: "sha256:" + strings.Repeat("cd", 32), MediaType: "application/vnd.oci.image.index.v1+json"}}}, nil
+	// CRI's pull by digest names its record repo@<digest> and points it at that digest.
+	target := "sha256:" + strings.Repeat("cd", 32)
+	if _, d, ok := strings.Cut(r.Name, "@"); ok {
+		target = d
+	}
+	if f, ok := p.forged[r.Name]; ok {
+		target = f
+	}
+	return &images.GetImageResponse{Image: &images.Image{Name: r.Name, Labels: map[string]string{}, Target: &types.Descriptor{Digest: target, MediaType: "application/vnd.oci.image.index.v1+json"}}}, nil
 }
 func (p *pinStore) List(context.Context, *images.ListImagesRequest, ...grpc.CallOption) (*images.ListImagesResponse, error) {
 	return nil, errors.New("unused")
@@ -683,6 +695,15 @@ func TestSealedToolchainIsResolvedByDigestAndHeld(t *testing.T) {
 	}
 	if len(store.updated) != 1 || store.updated[0].Image.Labels["io.cri-containerd.pinned"] != "pinned" || store.updated[0].Image.Name != ref {
 		t.Fatalf("hold %+v", store.updated)
+	}
+	// The record of the pinned name pointed at other content (a job's load of
+	// an archive whose io.containerd.image.name is the pinned reference,
+	// under imageNames shared): the pin means the digest's content, so the
+	// toolchain is refused and nothing is held.
+	store.forged = map[string]string{ref: "sha256:" + strings.Repeat("ef", 32)}
+	store.updated = nil
+	if id, err := n.resolvePinnedToolchain(context.Background(), ref, true); err == nil || id != "" || len(store.updated) != 0 {
+		t.Fatalf("a record of the pinned name pointing at other content resolved %q (%v), held %d", id, err, len(store.updated))
 	}
 }
 
