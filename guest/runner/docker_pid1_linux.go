@@ -37,6 +37,10 @@ type dockerPID1 struct {
 	inputDone chan struct{}
 	output    dockerOutputDrain
 	files     []*os.File
+	// command, when set, is what the container runs instead of its own
+	// command: the launcher itself, with these arguments (a stand-in's,
+	// standInArgv).
+	command []string
 
 	mu       sync.Mutex
 	terminal *os.File
@@ -147,6 +151,10 @@ func (p *dockerPID1) spec(raw []byte) ([]byte, error) {
 	}
 	if !devTmpfs {
 		return nil, errors.New("interactive console requires a private /dev tmpfs")
+	}
+	if p.command != nil {
+		// A stand-in runs the launcher in its own mode, after its console.
+		argv = append([]string{target + "/launch"}, p.command...)
 	}
 	// A target inside the runtime's /dev tmpfs keeps the image and writable
 	// layer clean, including for readonly root filesystems and repeated starts.

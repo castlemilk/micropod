@@ -195,7 +195,8 @@ func TestDelegatedRoute(t *testing.T) {
 		{"GET", "/micropod/buildkit", false}, {"GET", "/v1.47/micropod/buildkit", false},
 		{"GET", "/micropod/caches", false}, {"POST", "/micropod/caches/prune", false}, {"DELETE", "/v1.47/micropod/caches", false},
 		{"POST", "/micropod/caches/debug", false}, {"GET", "/micropod/containers/summary", false}, {"POST", "/micropod/traces/clear", false},
-		{"GET", "/micropod/metrics", false}, {"GET", "/micropod/storage", false}, {"POST", "/commit", false}, {"POST", "/build", false},
+		{"GET", "/micropod/metrics", false}, {"GET", "/micropod/storage", false}, {"POST", "/commit", false}, {"POST", "/build", true},
+		{"POST", "/v1.47/build", true}, {"GET", "/build", false},
 		{"POST", "/_ping", false}, {"DELETE", "/events", false}, {"GET", "/plugins", false}, {"POST", "/swarm/init", false},
 	} {
 		if got := delegatedRoute(tc.method, tc.path); got != tc.ok {

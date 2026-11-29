@@ -90,6 +90,10 @@ type dockerRecord struct {
 	// RestartCount is how many times the restart policy has started c again
 	// (docker_restart_linux.go).
 	RestartCount int `json:",omitempty"`
+	// StandIn is what the engine serves this container as, in place of the
+	// privileged one its create asked for (standInBuildkitd, standInBinfmt;
+	// docker_standin_linux.go); "" for an ordinary container.
+	StandIn string `json:",omitempty"`
 }
 type dockerContainer struct {
 	outputBytes int64
@@ -736,7 +740,9 @@ func (s *dockerEngine) lookup(key string) (*dockerContainer, error) {
 	}
 	var found *dockerContainer
 	for _, c := range s.containers {
-		if c.Name == key {
+		// A buildx builder made through a job's socket is that job's by its
+		// name (builderOfAnotherSocket): this socket names it by its ID.
+		if c.Name == key && (c.StandIn != standInBuildkitd || c.CreatedBy == "") {
 			return c, nil
 		}
 		if len(key) >= 4 && strings.HasPrefix(c.ID, key) {
@@ -811,10 +817,16 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if name == "" {
 		name = "mp-" + id[:12]
 	}
+	// A create through a container's delegated socket: its child sees only
+	// what that container may hand it (docker_delegated_linux.go).
+	var createdBy string
+	if viewer := viewerOf(ctx); viewer != "" && !privateRootless() {
+		createdBy = viewer
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.containers {
-		if c.Name != name {
+		if c.Name != name || builderOfAnotherSocket(spec.standIn, createdBy, c) {
 			continue
 		}
 		if !seesContainer(viewerOf(ctx), c) {
@@ -827,9 +839,6 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err != nil {
 		return nil, err
 	}
-	// A create through a container's delegated socket: its child sees only
-	// what that container may hand it (docker_delegated_linux.go).
-	var createdBy string
 	var bindRoots map[string]string
 	anonymous, err := s.makeAnonymousVolumesLocked(ctx, spec)
 	created := false
@@ -841,8 +850,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err != nil {
 		return nil, err
 	}
-	if viewer := viewerOf(ctx); viewer != "" && !privateRootless() {
-		createdBy = viewer
+	if viewer := viewerOf(ctx); createdBy != "" {
 		if bindRoots, err = s.delegatedCreateLocked(viewer, &spec); err != nil {
 			return nil, err
 		}
@@ -877,7 +885,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		return nil, err
 	}
 	closeMounts(files)
-	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imageEnv(img.GetInfo()["info"]), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots}, changed: make(chan struct{})}
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imageEnv(img.GetInfo()["info"]), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, StandIn: spec.standIn}, changed: make(chan struct{})}
 	if err := os.Mkdir(c.dir(), 0700); err != nil {
 		return nil, err
 	}
@@ -1773,7 +1781,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 		return nil, err
 	}
 	var console *dockerPID1
-	if c.Config.captureRawOutput() {
+	if c.Config.captureRawOutput() || c.StandIn != "" {
 		console, err = newDockerPID1(s.execPipeDir, c.Config)
 		if err != nil {
 			err = abandon(err)
@@ -1781,6 +1789,11 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 			f.Close()
 			closeMounts(files)
 			return nil, err
+		}
+		if c.StandIn != "" {
+			// The engine's launcher, not the image's command
+			// (docker_standin_linux.go).
+			console.command = standInArgv(c)
 		}
 	}
 	// Taken now, after s.mu was free, so that restoring it keeps what was

@@ -82,12 +82,21 @@ var runImageImport = func(ctx context.Context, args []string, stdin io.Reader, o
 // (undoMachineNamesOfLoad), and the load fails. A name the rename did not see
 // (a new place an importer reads names from) cannot then become the
 // machine's beyond the moment the load runs.
+//
+// An archive of linux/amd64 images alone is imported again for linux/amd64
+// (docker_image_load_emulated_linux.go): its bytes are kept as they are read,
+// before the rename, and the second import goes through the same rename, and
+// the same check, as the first.
 func (s *dockerEngine) importImages(w http.ResponseWriter, r *http.Request, sc imageScope) error {
 	ctx := r.Context()
-	args := []string{"import", "--local", "--digests", "--skip-digest-for-named", "--platform", "linux/arm64"}
 	var body io.Reader = r.Body
-	var renamed chan error
-	var archive *io.PipeReader
+	var spool *loadSpool
+	if currentEmulation().available() {
+		if spool = newLoadSpool(); spool != nil {
+			defer spool.close()
+			body = io.TeeReader(r.Body, spool)
+		}
+	}
 	var machine map[string]*images.Image
 	loaded := map[string]bool{}
 	if sc.own {
@@ -95,21 +104,23 @@ func (s *dockerEngine) importImages(w http.ResponseWriter, r *http.Request, sc i
 		if machine, err = s.node.machineImageNames(ctx); err != nil {
 			return err
 		}
-		args = append(args, "--base-name", sc.prefix())
-		reader, writer := io.Pipe()
-		archive, body, renamed = reader, reader, make(chan error, 1)
-		go func() {
-			err := renameImageArchiveDigests(writer, r.Body, sc.loadName, loaded)
-			writer.CloseWithError(err)
-			renamed <- err
-		}()
 	}
-	var out toolTail
-	err := runImageImport(ctx, args, body, &out)
-	if archive != nil {
-		// ctr may stop reading early: let the rename finish either way.
-		archive.CloseWithError(io.ErrClosedPipe)
-		renameErr := <-renamed // loaded is complete
+	// A rename's own error (an archive it refused) is the load's answer.
+	var refused error
+	importFor := func(platform string, archive io.Reader) (string, error) {
+		text, renameErr, err := importForPlatform(ctx, sc, platform, archive, loaded)
+		if renameErr != nil && refused == nil {
+			refused = renameErr
+		}
+		return text, err
+	}
+	text, err := importFor(enginePlatform, body)
+	if err != nil && refused == nil && spool != nil && filteredOutLoad(text) {
+		if again, handled, againErr := s.importEmulated(ctx, sc, spool, r.Body, importFor); handled {
+			text, err = again, againErr
+		}
+	}
+	if sc.own {
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		undone, undoErr := s.undoMachineNamesOfLoad(check, machine, loaded)
 		cancel()
@@ -120,19 +131,19 @@ func (s *dockerEngine) importImages(w http.ResponseWriter, r *http.Request, sc i
 			return fail(http.StatusBadRequest, "image archive: the importer wrote names of the machine's ("+strings.Join(undone, ", ")+
 				"), which a job's load never writes; they are as they were, and the load failed")
 		}
-		if renameErr != nil && !errors.Is(renameErr, io.ErrClosedPipe) {
-			return renameErr
-		}
+	}
+	if refused != nil {
+		return refused
 	}
 	if err != nil {
-		return fail(400, fmt.Sprintf("image import: %s: %v", sc.publicText(string(out)), err))
+		return fail(400, fmt.Sprintf("image import: %s: %v", sc.publicText(text), err))
 	}
 	// ctr unpacked what it imported: on the disk before the load answers
 	// (image_durability_linux.go).
 	if err := imageSync.Sync(); err != nil {
 		return err
 	}
-	writeJSON(w, 200, map[string]string{"stream": sc.publicText(string(out))})
+	writeJSON(w, 200, map[string]string{"stream": sc.publicText(text)})
 	return nil
 }
 

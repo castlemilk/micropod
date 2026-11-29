@@ -82,6 +82,10 @@ type dockerHost struct {
 	Links                                 []string `json:",omitempty"`
 	VolumesFrom                           []string `json:",omitempty"`
 	OomScoreAdj                           int64    `json:",omitempty"`
+	// CapAdd names capabilities every container has (refusePrivilegeOptions
+	// refuses any other), by their names without CAP_: what a CapDrop of ALL
+	// keeps (configure).
+	CapAdd []string `json:",omitempty"`
 }
 type dockerConfig struct {
 	Aliases                           []string                         `json:"MicropodAliases,omitempty"`
@@ -103,6 +107,10 @@ type dockerConfig struct {
 	HostConfig                              dockerHost
 	AttachStdin, AttachStdout, AttachStderr bool
 	Tty, OpenStdin, StdinOnce               bool
+	// standIn is the stand-in a create's request is served as
+	// (dockerRecord.StandIn), set by the create route; never read from or
+	// written to JSON.
+	standIn string
 }
 
 // clearEngineFields drops what a create body said for the fields that are the
@@ -217,6 +225,13 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 		for _, k := range []string{"ContainerIDFile", "CpuCount", "CpuPercent", "IOMaximumIOps", "IOMaximumBandwidth"} {
 			delete(h, k)
 		}
+		// Privileges first, by what they ask for (docker_standin_linux.go):
+		// --cap-add and --security-opt of what every container has are kept,
+		// any other is refused naming it, before the shared kernel's refusals
+		// below, which then refuse such a field in another letter case too.
+		if err := refusePrivilegeOptions(h); err != nil {
+			return spec, err
+		}
 		if err := refuseSharedKernelOptions(h); err != nil {
 			return spec, err
 		}
@@ -289,6 +304,7 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 	if spec.Image == "" {
 		return spec, errors.New("image is required")
 	}
+	spec.HostConfig.CapAdd = capabilityNames(spec.HostConfig.CapAdd)
 	h := spec.HostConfig
 	spec.HostConfig.LogConfig = h.LogConfig.withDefault()
 	if err := spec.HostConfig.LogConfig.validate(); err != nil {
@@ -2303,9 +2319,13 @@ func (s dockerConfig) configure(c *cri.ContainerConfig, mounts []*cri.Mount, ext
 		return err
 	}
 	// Trusted service images initialize files and switch to their packaged service UID.
-	sec.Capabilities.AddCapabilities = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID"}
+	sec.Capabilities.AddCapabilities = slices.Clone(defaultContainerCapabilities)
 	if len(s.HostConfig.CapDrop) > 0 {
-		sec.Capabilities.AddCapabilities = nil
+		// --cap-drop ALL, then what --cap-add names back, as Docker does:
+		// only ever ones every container has.
+		sec.Capabilities.AddCapabilities = slices.DeleteFunc(sec.Capabilities.AddCapabilities, func(c string) bool {
+			return !slices.Contains(s.HostConfig.CapAdd, c)
+		})
 	}
 	r := c.Linux.Resources
 	h := s.HostConfig

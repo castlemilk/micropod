@@ -13,7 +13,8 @@ import (
 // `docker compose up` of a changed service needs it.
 //
 // Names are the machine's: a name another job's container holds is a
-// conflict here as at create, said without naming that container. A running
+// conflict here as at create, said without naming that container (a buildx
+// builder's name is its own socket's, as at create). A running
 // container answers to its new name on its networks at once (the engine's
 // DNS), and no longer to its old one.
 func (s *dockerEngine) renameContainer(w http.ResponseWriter, r *http.Request, c *dockerContainer) error {
@@ -34,7 +35,10 @@ func (s *dockerEngine) renameContainer(w http.ResponseWriter, r *http.Request, c
 		return fail(http.StatusBadRequest, "Renaming a container with the same name as its current name")
 	}
 	for _, other := range s.containers {
-		if other == c || other.Name != name {
+		// A buildx builder's name is its socket's, as at create
+		// (builderOfAnotherSocket): another socket's builder of that name
+		// leaves it free to a builder.
+		if other == c || other.Name != name || builderOfAnotherSocket(c.StandIn, c.CreatedBy, other) {
 			continue
 		}
 		if !seesContainer(viewer, other) {

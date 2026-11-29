@@ -19,7 +19,7 @@ Measured 29 Nov 2026 on a throwaway machine (engine from branch `claude/docker-a
 | operation | | notes |
 | --- | --- | --- |
 | `run`, `create`, `start`, `stop`, `kill` (any signal), `restart`, `rm` (`-f`, `-v`), `wait` | supported | |
-| `rename` | supported | Since 29 Nov. Compose renames on every recreate. A name another job's container holds is a 409 that names nothing of that job. A running container answers to its new name on its networks at once. |
+| `rename` | supported | Since 29 Nov. Compose renames on every recreate. A name another job's container holds is a 409 that names nothing of that job; a buildx builder's name is its own socket's, as at create. A running container answers to its new name on its networks at once. |
 | `pause`, `unpause` | supported | The cgroup freezer, through containerd. `exec` into a paused container is a 409, as on dockerd; a stop or kill thaws it first. |
 | `exec` (`-i`, `-t`, `-u`, `-w`, `-e`, `-d`) | supported | `-u` takes names from the image's passwd and group files. |
 | `exec --privileged` | refused | A privileged process has every capability of the kernel every job shares. |
@@ -54,14 +54,14 @@ Measured 29 Nov 2026 on a throwaway machine (engine from branch `claude/docker-a
 | `--shm-size` | supported | `/dev/shm` of that size, charged to the container; 64 MiB by default, as dockerd's. |
 | `--group-add` | supported, differs | By GID only; a group name is refused by name (the engine does not read the image's group file for it). |
 | `--oom-score-adj` | supported for 0 to 1000 | A negative score is refused: it would make the kernel kill another job's processes first. |
-| `-v NAME:/path`, `--mount type=volume`, `--volumes-from` | supported | `--volumes-from` since 29 Nov, among the containers the socket sees. Differs: a new volume starts empty; the engine does not copy the image's files at the mount path into it. |
+| `-v NAME:/path`, `--mount type=volume`, `--volumes-from` | supported | `--volumes-from` since 29 Nov, among the containers the socket sees; a source's mount of a volume's directory (a job's child's bind of a workspace path) stays that directory. Differs: a new volume starts empty; the engine does not copy the image's files at the mount path into it. |
 | `-v /path` (anonymous), `VOLUME` lists in `Config.Volumes`, a volume mount with no source | supported, differs | Since 29 Nov (before, `-v /path` was silently dropped). Named with 64 hex digits and labelled `com.docker.volume.anonymous`, removed by `rm -v`, `compose down -v` and an AutoRemove exit. Each is new and its socket's own; a removal takes only those its container's create made (and a failed create only those it made itself), never another job's volume or a path outside the volume store. Differs: they start empty, and an image's own `VOLUME` paths get no volume (writes stay in the container's layer). |
 | `-v /host/path`, `--mount type=bind` | other work | A child of a family socket binds only inside its owner's binds (403); mapping them is the bind-mapping work. |
 | `-p`, `-P` | other work | Reachability from the Mac and from the job's localhost is the published-ports work. |
 | `--network NAME`, `--network none`, `--network-alias`, `--ip` (compose `ipv4_address`) | supported | `--ip` since 29 Nov: an address in use is a 409, one outside the network a 400; on the default network it is refused as on dockerd. |
 | `--network host` | refused | The machine's network namespace, and every port on it, is shared by every job. |
 | `--network container:NAME`, `--ipc`, `--uts`, `--userns`, `--cgroupns` host or another container's | refused | Each would join a namespace another job or the machine owns. |
-| `--privileged`, `--cap-add`, `--device`, `--device-cgroup-rule`, `--security-opt`, `--cgroup-parent`, `--oom-kill-disable`, real-time CPU options, `--gpus` | refused | Each by name, with the reason: they act on the kernel or devices every job shares. |
+| `--privileged`, `--cap-add`, `--device`, `--device-cgroup-rule`, `--security-opt`, `--cgroup-parent`, `--oom-kill-disable`, real-time CPU options, `--gpus` | refused | Each by name, with the reason: they act on the kernel or devices every job shares. Accepted: `--cap-add` of a capability every container has (CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID; kept after `--cap-drop ALL`) and `--security-opt no-new-privileges`. A buildx docker-container builder and tonistiigi/binfmt, which ask for `--privileged`, are served unprivileged ([shared-engine-rig.md](shared-engine-rig.md#builds-buildx-builders-the-classic-builder-privileged-containers)). |
 | `--sysctl` | refused except `net.ipv4.tcp_limit_output_bytes` | |
 | `--runtime`, `--isolation`, `--storage-opt`, `--volume-driver`, `--mac-address`, kernel memory | refused | Not available on this engine, by name. |
 | capabilities | differs | A container gets CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID and SETUID (dockerd adds KILL, MKNOD, NET_RAW, NET_BIND_SERVICE, SETPCAP, SETFCAP, SYS_CHROOT, AUDIT_WRITE). Ports below 1024 bind and `ping` works without them. |
@@ -74,7 +74,7 @@ Measured 29 Nov 2026 on a throwaway machine (engine from branch `claude/docker-a
 | `network connect` (`--alias`, `--ip`), `disconnect` | supported between user-defined networks | A container on the default bridge cannot join another network on this engine: refused (501) by name. Create it on a network of your own and connect that one. |
 | `volume create` (`--label`), `inspect`, `ls --filter`, `rm`, `prune` (`-a`, `--filter label`) | supported | As dockerd 23 and later, `prune` without `-a` keeps named volumes. |
 | `volume create --opt` | refused | Volumes are local directories. |
-| `pull`, `tag`, `save`, `load`, `history`, `image inspect`, `image ls --filter` (dangling, reference, before, since, label), `image prune`, `build` (BuildKit) | supported | `image ls --filter reference=` lists only the matching names (since 29 Nov). |
+| `pull`, `tag`, `save`, `load`, `history`, `image inspect`, `image ls --filter` (dangling, reference, before, since, label), `image prune`, `build` (BuildKit, and the classic `POST /build`) | supported | `image ls --filter reference=` lists only the matching names (since 29 Nov). |
 | image names in inspect and ls | differs | `RepoTags` are full names (`docker.io/library/alpine:3.20`), where dockerd gives familiar ones (`alpine:3.20`). |
 | `image rm -f ID` of an image that has names | refused (409) | Other jobs' tags may name it: remove it by name. |
 | `push` | not proven | Registries are other work. The sweep's push of a pulled image retagged for a local registry fails with "the local tag or required image content was not found", as a push of a multi-platform image pulled for one platform does with dockerd's containerd image store; a push of a built image was not measured. |

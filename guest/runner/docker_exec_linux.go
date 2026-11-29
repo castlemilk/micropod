@@ -193,7 +193,14 @@ func (s *dockerEngine) startExec(w http.ResponseWriter, r *http.Request, id stri
 	}
 	s.mu.Unlock()
 
+	// A buildx builder stand-in's buildctl and buildkitd commands are the
+	// engine's to answer (docker_standin_linux.go).
+	served := e.servedExecKind()
 	if opts.Detach {
+		if served != "" {
+			go s.serveBuilderExec(context.WithoutCancel(r.Context()), id, e, nil, served)
+			return nil
+		}
 		return s.startNativeExec(r.Context(), id, e, opts, nil)
 	}
 	conn, rw, err := http.NewResponseController(w).Hijack()
@@ -233,6 +240,10 @@ func (s *dockerEngine) startExec(w http.ResponseWriter, r *http.Request, id stri
 	}
 
 	stream := &dockerExecStream{conn: conn, input: rw.Reader, tty: e.tty, lost: make(chan struct{})}
+	if served != "" {
+		s.serveBuilderExec(r.Context(), id, e, stream, served)
+		return nil
+	}
 	_ = s.startNativeExec(r.Context(), id, e, opts, stream)
 	return nil
 }
