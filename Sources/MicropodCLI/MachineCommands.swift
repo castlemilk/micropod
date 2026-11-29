@@ -324,6 +324,9 @@ enum MachineCommands {
         var dockerBuild: String
         /// Host loopback ports open to the guest now and at the next start.
         var hostPorts: HVFHostPortStatus
+        /// The `host reach:` line: whether containers reach this Mac's own
+        /// addresses (`HVFHostReachPlan`).
+        var hostReach: String
         /// Each disk's flush mode now and at the next start.
         var diskFlush: HVFDiskFlushStatus
         /// The guest's account of its cache disk and whether shared caches
@@ -345,6 +348,8 @@ enum MachineCommands {
         let cachesLine = cachesLine(capabilities, policy: policy)
         let buildLine = dockerBuildLine(capabilities, fallbackInstalled: fallbackInstalled)
         let hostPorts = HVFHostPortStatus(config: config, state: status.state, supervisorAlive: status.supervisorAlive)
+        let hostReach = HVFHostReachPlan.statusLine(
+            layout: client.layout, config: config, state: status.state, supervisorAlive: status.supervisorAlive)
         // machine.json read on its own: a file that does not load refuses
         // the next start, and the line says so instead of the defaults.
         let diskFlush = HVFDiskFlushStatus.current(
@@ -361,7 +366,8 @@ enum MachineCommands {
                 problem: status.problem, phase: status.phase.rawValue, supervisorAlive: status.supervisorAlive,
                 summary: status.summary, state: status.state, stateError: status.stateError,
                 capabilities: capabilities, cachePolicy: policy, caches: cachesLine, dockerBuild: buildLine,
-                hostPorts: hostPorts, diskFlush: diskFlush, cacheDisk: cacheDisk, diskSizes: diskSizes)
+                hostPorts: hostPorts, hostReach: hostReach, diskFlush: diskFlush, cacheDisk: cacheDisk,
+                diskSizes: diskSizes)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
@@ -385,6 +391,7 @@ enum MachineCommands {
             print("docker build: \(buildLine)")
             print("host ports: \(hostPorts.summary)")
             for refusal in hostPorts.refused { print("            \(refusal.message)") }
+            print("host reach: \(hostReach)")
             print("disk flush: \(diskFlush.summary)")
             print("disks:      \(diskSizesLine(diskSizes))")
         }
