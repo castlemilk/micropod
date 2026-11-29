@@ -36,7 +36,10 @@
 # Environment: GATE_ROOT (/tmp/mpg-dapi, a throwaway directory under /tmp),
 # GATE_MICROPOD (.build/debug/micropod), GATE_DISK_FROM
 # (~/.micropod/ci/worker.ext4), GATE_DOCKER, GATE_API_PORT (19360),
-# GATE_SHIM_PORT (19361), GATE_CACHE_DISK (8g).
+# GATE_SHIM_PORT (19361), GATE_CACHE_DISK (8g), GATE_IMAGE_NAMES (unset: the
+# policy's imageNames is left unset, the shipped default; "family" or
+# "shared" sets cache.imageNames, as a rig that turns image names per family
+# on does).
 #
 # Receipt: ~/.micropod/gates/docker-api/<UTC time>/ unless --receipt-dir:
 # result.json, host/sweep.tsv, family/sweep.tsv, tc-*.tsv, engine-errors.json,
@@ -79,6 +82,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 case "$CPUS$MEM" in *[!0-9]*) echo "--cpus and --memory-mib must be numbers" >&2 && exit 2 ;; esac
+case "${GATE_IMAGE_NAMES:-}" in "" | family | shared) ;; *) echo "GATE_IMAGE_NAMES must be family or shared" >&2 && exit 2 ;; esac
 want() { case ",$ONLY," in *",$1,"*) return 0 ;; esac; return 1; }
 
 BASE="${GATE_ROOT:-/tmp/mpg-dapi}"
@@ -137,9 +141,9 @@ RIG_LINK_BEFORE="$(readlink "$HOME/.micropod/docker.sock" 2>/dev/null || echo ab
 remove_tree() { [ ! -e "$1" ] || { chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"; }; }
 ABORTED=""
 write_result() {
-    python3 -I - "$R" "$TS" "$BASE" "$ABORTED" "$CPUS" "$MEM" <<'PY'
+    python3 -I - "$R" "$TS" "$BASE" "$ABORTED" "$CPUS" "$MEM" "${GATE_IMAGE_NAMES:-}" <<'PY'
 import datetime, glob, json, os, sys
-r, ts, base, aborted, cpus, mem = sys.argv[1:]
+r, ts, base, aborted, cpus, mem, image_names = sys.argv[1:]
 sections = {}
 for path in sorted(glob.glob(os.path.join(r, "*", "sweep.tsv")) + glob.glob(os.path.join(r, "tc-*.tsv"))):
     name = os.path.relpath(path, r)
@@ -157,7 +161,7 @@ verdict = "error" if aborted else ("fail" if bad or not sections else "pass")
 json.dump({"gate": "docker-api: the Docker API CI jobs use, on the machine's socket and a family socket",
            "receipt": r, "started": datetime.datetime.strptime(ts, "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc).isoformat(),
            "finished": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-           "machine": {"cpus": int(cpus), "memoryMiB": int(mem)}, "throwawayRoot": base, "aborted": aborted or None,
+           "machine": {"cpus": int(cpus), "memoryMiB": int(mem), "imageNames": image_names or None}, "throwawayRoot": base, "aborted": aborted or None,
            "verdict": verdict, "summary": summary, "failed": bad, "sections": sections},
           open(os.path.join(r, "result.json"), "w"), indent=2)
 print("result: %s" % verdict + (" (aborted: %s)" % aborted if aborted else ""))
@@ -190,7 +194,7 @@ trap 'exit 130' INT TERM
 abort() { ABORTED=$1 && log "ABORT: $1" && exit 2; }
 
 log "receipt $R"
-log "throwaway root $BASE; $CPUS CPUs, $MEM MiB; payload $PAYLOAD_SRC; sections $ONLY"
+log "throwaway root $BASE; $CPUS CPUs, $MEM MiB; payload $PAYLOAD_SRC; sections $ONLY; imageNames ${GATE_IMAGE_NAMES:-unset}"
 "$M" machine stop >/dev/null 2>&1
 remove_tree "$BASE"
 { mkdir -p "$BASE" "$MROOT" "$WS" "$STAGE" "$TMPD/docker" && touch "$BASE/$MARKER"; } || abort "cannot create $BASE"
@@ -215,16 +219,19 @@ fi
 "$M" machine install --vmm "$STAGE/payload/micropod-vmm" --kernel "$STAGE/payload/Image" --initrd "$STAGE/payload/mp-hvf-init.cpio" \
     --tools "$STAGE/payload/tools" --disk-from "$DISK_FROM" --cache-disk-size "${GATE_CACHE_DISK:-8g}" --cpus "$CPUS" --memory-mib "$MEM" --workspace "$WS" >"$R/logs/install.log" 2>&1 ||
     { cat "$R/logs/install.log"; abort "machine install failed"; }
-python3 - "$MROOT/machine.json" <<'PY' || abort "cannot set the disk flush mode"
+python3 - "$MROOT/machine.json" "${GATE_IMAGE_NAMES:-}" <<'PY' || abort "cannot set the disk flush mode"
 import json, sys
 config = json.load(open(sys.argv[1]))
 config["osDiskFlush"] = "fsync"
+if sys.argv[2]:
+    config.setdefault("cache", {})["imageNames"] = sys.argv[2]
 json.dump(config, open(sys.argv[1], "w"), indent=2)
 PY
 "$M" machine cache policy --default-trust untrusted --docker-socket any --default-limits none >"$R/logs/policy.log" 2>&1 || { cat "$R/logs/policy.log"; abort "the policy was refused"; }
 "$M" machine start --timeout 300 >"$R/logs/machine-start.log" 2>&1 || { tail -20 "$R/logs/machine-start.log"; abort "machine start failed"; }
 for _ in $(seq 1 240); do curl -s -m 2 --unix-socket "$SOCK" http://d/_ping 2>/dev/null | grep -q OK && break; sleep 0.5; done
 curl -s -m 5 --unix-socket "$SOCK" http://d/version >"$R/logs/version.json" || abort "the engine never answered"
+cp "$MROOT/run/guest-config/cache-policy.json" "$R/logs/cache-policy.json" 2>/dev/null
 log "engine $(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('GitCommit'))" "$R/logs/version.json")"
 for image in alpine:3.20 busybox:1.36 redis:7-alpine nginx:alpine registry:2 docker:28-cli node:22-alpine testcontainers/ryuk:0.11.0; do
     "$DOCKER" pull -q "$image" >>"$R/logs/pull.log" 2>&1 || abort "cannot pull $image"
