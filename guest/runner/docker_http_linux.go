@@ -456,11 +456,12 @@ func (s *dockerEngine) wait(w http.ResponseWriter, r *http.Request, c *dockerCon
 	w.WriteHeader(200)
 	w.(http.Flusher).Flush()
 	if pending != nil {
-		select {
-		case <-r.Context().Done():
+		// A not-running wait took the receipt because c was busy, so it also
+		// ends when c stops being busy without an exit (awaitExit).
+		var completed bool
+		result, completed = s.awaitExit(r.Context(), c, pending, condition != "next-exit")
+		if !completed {
 			return nil
-		case <-pending.done:
-			result = pending.result
 		}
 	} else if !ready {
 		var completed bool

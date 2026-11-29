@@ -79,6 +79,10 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 	}
 	prestart := c.Phase == "created" || c.Phase == "exited"
 	var generation *dockerExitReceipt
+	// A follower that came while c was busy also ends when no exit is coming
+	// (noExitComing); one that came before a start waits for the exit of the
+	// run that start begins.
+	followsRun := follow && c.busy()
 	if follow && (c.busy() || streaming && prestart) {
 		generation = c.pendingExitReceipt()
 	}
@@ -193,7 +197,7 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 			case <-generation.done:
 				watermark, done = generation.result.log, true
 			default:
-				done = false
+				done = followsRun && c.noExitComing()
 			}
 		}
 		s.mu.Unlock()

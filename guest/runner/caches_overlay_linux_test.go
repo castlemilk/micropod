@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // The overlay tier (B11) on a real overlayfs where the kernel and the
@@ -209,6 +211,110 @@ func TestCacheUntrustedWritesLeaveWithTheContainer(t *testing.T) {
 	}
 	if left := treeBytes(t, shim); left != 0 {
 		t.Fatalf("%d bytes of the view are left in the container's directory", left)
+	}
+}
+
+// Once its container has started, a start's views leave the machine's mount
+// table (detach): each stays readable and writable through the descriptor
+// the start bound it from, its store stays held and unchanged, and release
+// removes its directory.
+func TestCacheViewLeavesTheMountTableOnceDetachedAndStaysUsable(t *testing.T) {
+	useFence(t, "boot-a")
+	real := useOverlay(t)
+	fillStore(t, "marker", "trusted")
+	stores := filepath.Join(cacheRoot, "scopes/default")
+	before := treeBytes(t, stores)
+	shim := filepath.Join(filepath.Dir(cacheRoot), "c5", "shim")
+	plan := untrustedGoPlan(t, "default")
+	a := openCacheMounts(&plan, shim)
+	m, _ := mountAt(t, a, cacheMountRoot+"/gomod")
+	var view string
+	for _, o := range a.overlays {
+		if strings.HasSuffix(filepath.Dir(o), "-gomod") {
+			view = o
+		}
+	}
+	if view == "" {
+		t.Fatalf("no gomod view among %q", a.overlays)
+	}
+	if real && !isMountPoint(t, view) {
+		t.Fatalf("%s is not mounted before the detach", view)
+	}
+	a.detach()
+	if isMountPoint(t, view) {
+		t.Fatalf("%s is still in the mount table after the detach", view)
+	}
+	if real {
+		if b, err := os.ReadFile(filepath.Join(m.HostPath, "marker")); err != nil || string(b) != "trusted" {
+			t.Fatalf("the detached view reads %q (%v) through %s", b, err, m.HostPath)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(m.HostPath, "after-detach"), []byte("reader"), 0666); err != nil {
+		t.Fatalf("the detached view takes no write through %s: %v", m.HostPath, err)
+	}
+	if got := treeBytes(t, stores); got != before {
+		t.Fatalf("store bytes %d -> %d after a write into the detached view", before, got)
+	}
+	a.detach() // again: nothing
+	a.release()
+	closeMounts(a.files)
+	if _, err := os.Stat(filepath.Dir(view)); !os.IsNotExist(err) {
+		t.Fatalf("the view's directory is left after release (%v)", err)
+	}
+	if got := treeBytes(t, stores); got != before {
+		t.Fatalf("store bytes %d -> %d after release", before, got)
+	}
+	if b, _ := os.ReadFile(filepath.Join(stores, "gomod/marker")); string(b) != "trusted" {
+		t.Fatalf("store marker %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(stores, "gomod/after-detach")); !os.IsNotExist(err) {
+		t.Fatalf("the reader's write reached the store (%v)", err)
+	}
+}
+
+// A view whose detach failed (an unmount error other than EINVAL or ENOENT)
+// is still in the mount table: release unmounts it before it removes its
+// directory, so the view does not outlive the container there, and a view
+// that did leave is unmounted again harmlessly.
+func TestCacheViewWhoseDetachFailedIsUnmountedAtRelease(t *testing.T) {
+	useFence(t, "boot-a")
+	real := useOverlay(t)
+	fillStore(t, "marker", "trusted")
+	plan := untrustedGoPlan(t, "default")
+	a := openCacheMounts(&plan, filepath.Join(filepath.Dir(cacheRoot), "c6", "shim"))
+	defer a.close()
+	views := append([]string(nil), a.overlays...)
+	if len(views) == 0 {
+		t.Fatal("the reader got no copy-on-write view")
+	}
+	failing := views[0]
+	prev := unmountCacheView
+	unmounts := map[string]int{}
+	detaching := true
+	unmountCacheView = func(merged string) error {
+		unmounts[merged]++
+		if detaching && merged == failing {
+			return unix.ENOMEM
+		}
+		return prev(merged)
+	}
+	t.Cleanup(func() { unmountCacheView = prev })
+	a.detach()
+	detaching = false
+	if real && !isMountPoint(t, failing) {
+		t.Fatalf("%s left the mount table although its detach failed", failing)
+	}
+	a.release()
+	for _, v := range views {
+		if unmounts[v] != 2 {
+			t.Fatalf("%s was unmounted %d times (its detach and its release), want 2", v, unmounts[v])
+		}
+		if isMountPoint(t, v) {
+			t.Fatalf("%s is still in the mount table after release", v)
+		}
+		if _, err := os.Stat(filepath.Dir(v)); !os.IsNotExist(err) {
+			t.Fatalf("%s's directory is left after release (%v)", v, err)
+		}
 	}
 }
 

@@ -106,6 +106,15 @@ tasks:
       - task: cli
       - .build/debug/micropod sandbox run -v "$PWD/guest:/src" -w /src -e GOFLAGS=-buildvcs=false -e GOTOOLCHAIN=local golang:"$(cat .go-version)" -- sh -c 'go vet ./... && go test -count=1 ./...'
 
+  guest-test-race:
+    desc: Run the guest engine's Go tests (the guest/runner module) under the race detector on a Linux kernel — inside a micropod sandbox
+    # The sandbox has no network: the modules come read-only from this Mac's
+    # module cache (go mod download in guest/runner first if one is missing).
+    # ci/ is there for the tests that read ci/runner's scripts.
+    cmds:
+      - task: cli
+      - .build/debug/micropod sandbox run -c 4 -m 4096 -v "$PWD/guest:/src" -v "$PWD/ci:/ci:ro" -v "$(go env GOMODCACHE):/go/pkg/mod:ro" -w /src/runner -e GOFLAGS="-buildvcs=false -trimpath -mod=readonly" -e GOPROXY=off -e GOTOOLCHAIN=local golang:"$(cat .go-version)" -- sh -c 'go vet ./... && go test -race -count=1 ./...'
+
   mcp-live:
     desc: The MCP server against this machine's real runtime, API daemon, app updater and metrics (MCP=~/.local/bin/micropod-mcp for the installed one)
     cmds:
