@@ -695,6 +695,9 @@ func (s *dockerEngine) publish(ctx context.Context, c *dockerContainer, podID st
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	c.pod = podID
+	s.mu.Unlock()
 	if c.Config.HostConfig.NetworkMode == "none" {
 		_, err := configurePodNetwork(ctx, s.node, podID, nil, "")
 		return nil, err
@@ -731,6 +734,14 @@ func (s *dockerEngine) publish(ctx context.Context, c *dockerContainer, podID st
 	s.mu.Unlock()
 	if len(ports) == 0 {
 		return nil, nil
+	}
+	if c.CreatedBy != "" && !privateRootless() {
+		// A job's child: its ports are the job's (docker_ports_family_linux.go).
+		open, actual, err := s.publishFamilyPorts(ctx, c, ports, target, network)
+		s.mu.Lock()
+		c.Ports = actual
+		s.mu.Unlock()
+		return open, err
 	}
 	var ip string
 	var direct *directEndpoint

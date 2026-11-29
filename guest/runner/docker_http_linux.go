@@ -140,6 +140,13 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		return s.containersSummary(w, r)
 	case path == "info" && method == "GET":
 		info := s.info()
+		if viewerOf(r.Context()) != "" && !privateRootless() {
+			// A container's socket: a bind names a path as that container
+			// sees it, in its own mounts (ownerViewBinds), and a published
+			// port is on its own loopback. A client that binds its own
+			// files (cf-steps) keeps them in its mounts on such an engine.
+			info["Labels"] = append(info["Labels"].([]string), delegatedBindsLabel, delegatedPortsLabel)
+		}
 		info["MicropodCapabilities"] = []string{"restart"}
 		info["NEventsListener"] = s.events.subscribers()
 		writeJSON(w, 200, info)

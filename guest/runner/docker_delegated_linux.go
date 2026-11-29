@@ -27,11 +27,21 @@ import (
 // (cacheOrigin), stays in its cache scope (decideCachesFor) and binds only
 // paths of the owner's own mounts: a path as the owner sees it in one of
 // its binds or volumes (ownerViewBinds), or inside one of its bind sources
-// (delegatedBinds).
+// (delegatedBinds). Its published ports are the owner's, at 127.0.0.1 in the
+// owner's network namespace, not the Mac's (docker_ports_family_linux.go).
 //
 // Images and the BuildKit cache are the machine's: a pull, build, load, tag
 // or image removal through the socket changes them for every job, as a
 // trusted job's writes to the shared stores reach the jobs that read them.
+
+// What GET /info says on a delegated socket, for a client that must know
+// where its binds resolve and where its ports listen: a bind source is a
+// path in the socket owner's own mounts as the owner sees them, and a
+// published port is on the owner's loopback.
+const (
+	delegatedBindsLabel = "io.micropod.binds=owner-mounts"
+	delegatedPortsLabel = "io.micropod.ports=owner-loopback"
+)
 
 // delegatedFamilyContainers is how many containers, in any state, a
 // delegated socket's owner may have created and not removed.

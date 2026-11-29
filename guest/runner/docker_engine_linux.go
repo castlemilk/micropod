@@ -92,7 +92,11 @@ type dockerContainer struct {
 	outputBytes int64
 	IP          string
 	primaryMAC  string
-	Ports       portMap
+	// pod is the running start's pod sandbox ("" when not running): whose
+	// network namespace its family's published ports listen in
+	// (publishFamilyPorts).
+	pod   string
+	Ports portMap
 	dockerRecord
 	changed            chan struct{}
 	lifecycle          chan struct{}
@@ -1432,6 +1436,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		s.publishDockerBridgeNames(c, false)
 		c.IP = ""
 		c.primaryMAC = ""
+		c.pod = ""
 		c.Ports = nil
 		c.Finished = time.Now().UTC()
 		c.RuntimeID = ""

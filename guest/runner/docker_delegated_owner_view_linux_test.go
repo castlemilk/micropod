@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -335,5 +336,21 @@ func TestDelegatedCreateBindsTheJobsWorkspace(t *testing.T) {
 	var api apiError
 	if !errors.As(err, &api) || api.code != 403 {
 		t.Fatalf("a grandchild bound its parent's path: %v, want 403", err)
+	}
+}
+
+// GET /info on a container's socket says where its binds resolve and where
+// its ports listen; the machine's own socket does not.
+func TestDelegatedInfoSaysWhereBindsAndPortsAre(t *testing.T) {
+	s, owner, _, _, _ := delegatedFixture(t)
+	var info struct{ Labels []string }
+	if code := getJSON(t, delegatedClient(t, s, owner.ID), "/info", &info); code != 200 ||
+		!slices.Contains(info.Labels, delegatedBindsLabel) || !slices.Contains(info.Labels, delegatedPortsLabel) {
+		t.Fatalf("delegated /info: %d %v", code, info.Labels)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "/info", nil))
+	if strings.Contains(rec.Body.String(), "io.micropod.binds") || strings.Contains(rec.Body.String(), "io.micropod.ports") {
+		t.Fatalf("the machine's socket says its binds are a container's: %s", rec.Body)
 	}
 }
