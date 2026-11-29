@@ -110,6 +110,58 @@ func TestStandInServesABuildxBuilderUnprivileged(t *testing.T) {
 	}
 }
 
+// A stand-in drops every HostConfig option that would give it a mount, a
+// network name or a process setting of the job's: what docker-api-routes
+// made the engine accept for other containers (VolumesFrom, Links,
+// ExtraHosts, Dns*, GroupAdd, ShmSize, OomScoreAdj) as much as what a
+// builder's create sends. With VolumesFrom kept, a stand-in mounted the
+// named container's volumes and binds (resolveVolumesFrom runs after the
+// rewrite); with Links kept, its start on network none failed.
+func TestAStandInKeepsNoMountOrNetworkOptionOfTheJob(t *testing.T) {
+	const name = "buildx_buildkit_builder0"
+	extra := strings.NewReplacer(
+		`"VolumesFrom":null`, `"VolumesFrom":["job-child"]`,
+		`"Links":null`, `"Links":["job-db:db"]`,
+		`"ExtraHosts":null`, `"ExtraHosts":["registry:10.0.0.9"]`,
+		`"Dns":null`, `"Dns":["10.0.0.53"]`,
+		`"DnsOptions":null`, `"DnsOptions":["ndots:1"]`,
+		`"DnsSearch":null`, `"DnsSearch":["corp.example"]`,
+		`"GroupAdd":null`, `"GroupAdd":["docker"]`,
+		`"ShmSize":0`, `"ShmSize":1073741824`,
+		`"OomScoreAdj":0`, `"OomScoreAdj":-500`,
+	).Replace(buildxBuilderCreate(name))
+	for _, kind := range []string{"builder", "binfmt"} {
+		create, standIn := extra, standInBuildkitd
+		if kind == "binfmt" {
+			create, standIn = strings.Replace(extra, `"Image":"moby/buildkit:buildx-stable-1"`, `"Image":"tonistiigi/binfmt"`, 1), standInBinfmt
+		}
+		at := name
+		if kind == "binfmt" {
+			at = ""
+		}
+		body, got := standInCreate(at, []byte(create))
+		if got != standIn {
+			t.Fatalf("%s: served as %q", kind, got)
+		}
+		var raw struct{ HostConfig map[string]any }
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatal(err)
+		}
+		for _, option := range []string{"VolumesFrom", "Links", "ExtraHosts", "Dns", "DnsOptions", "DnsSearch", "GroupAdd", "ShmSize", "OomScoreAdj"} {
+			if v, kept := raw.HostConfig[option]; kept {
+				t.Errorf("%s: the stand-in kept %s %v", kind, option, v)
+			}
+		}
+		spec, err := parseDockerConfig(body)
+		if err != nil {
+			t.Fatalf("%s: the stand-in's create was refused: %v", kind, err)
+		}
+		if h := spec.HostConfig; len(h.VolumesFrom) != 0 || len(h.Links) != 0 || len(h.ExtraHosts) != 0 || h.ShmSize != 0 || h.OomScoreAdj != 0 {
+			t.Errorf("%s: stand-in host configuration %+v", kind, h)
+		}
+	}
+}
+
 // tonistiigi/binfmt from any registry or mirror, by tag or digest, is
 // served; another image named binfmt is not.
 func TestStandInRecognisesBinfmt(t *testing.T) {

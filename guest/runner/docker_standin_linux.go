@@ -78,11 +78,16 @@ const (
 
 // standInHostOptions are the HostConfig fields a stand-in drops: what the
 // request asked for the container buildx or binfmt would have run, none of
-// which the stand-in needs (it runs no buildkitd and registers nothing).
+// which the stand-in needs (it runs no buildkitd and registers nothing). That
+// includes every option the engine serves other containers that would mount
+// something of the job's in it (VolumesFrom: resolveVolumesFrom runs after
+// this rewrite), name another container on its network (Links, which fail a
+// start on network none), or set its resolver, groups, shm or OOM score.
 var standInHostOptions = []string{
 	"Privileged", "Init", "RestartPolicy", "CgroupParent", "UsernsMode", "Mounts", "Binds", "Tmpfs",
 	"NetworkMode", "PortBindings", "PublishAllPorts", "SecurityOpt", "CapAdd", "CapDrop", "Devices",
 	"DeviceRequests", "DeviceCgroupRules", "IpcMode", "UTSMode", "CgroupnsMode", "PidMode",
+	"VolumesFrom", "Links", "ExtraHosts", "Dns", "DnsSearch", "DnsOptions", "GroupAdd", "ShmSize", "OomScoreAdj",
 }
 
 // standInCreate recognises a create for a container the engine serves as a
