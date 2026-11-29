@@ -94,6 +94,59 @@ The relay carries BuildKit's gRPC as well, so it never writes an HTTP status of 
 
 `GET /micropod/caches` reports `metrics.cache_skip` (skips by reason since boot) and, beside it, `metrics.cache_skip_by_scope`: `{scope: {reason: count}}`, the same skips by the scope of the store left out (a tool's own store scope, such as `global` for an L0 store, or the plan's). A skip with no scope, such as a legacy alias volume's, is only in the total. A scope whose untrusted readers keep counting `no-store-to-read` has no store at all: only a trusted run writes one. At most 1024 scopes are named; later ones count under `(other)`.
 
+## The sealed Go build store
+
+A project with no trusted writer has no Go build store, so every one of its Go steps compiles cold: the standard library and every third-party package, about 35 CPU-seconds a reader on the gate's fixture. The sealed store is a Go build cache the engine fills itself and every Go build-cache view of every container reads, of any project and tier, under the project's own store. Nothing a job does writes it: not a label, not a Docker API call, not a trusted writer.
+
+What it holds, per pinned toolchain image (by digest):
+
+- `std`: the standard library, one batch per build configuration (`cgo1`, `cgo0`, `notrimpath`, opt-in `race`), compiled from nothing but the toolchain. About 31 CPU-s and 158 MB for the first configuration, much less for each after (the second shares most entries).
+- `mod`: the public third-party packages readers compiled themselves, from module source the rig's dependency proxy holds and the checksum database verifies. A batch is made from a reader that missed: at its exit the engine reads its `go.mod` (data, 64 KiB at most, `replace` and `exclude` refused) and recovers the import paths of the third-party packages it compiled from its own private upper; the seed then compiles exactly those packages' closure. On the gate's fixture that is 125 packages, 10 CPU-s and 75 MB, after which a new project's reader compiles only its own 3 packages.
+
+Measured on a throwaway 8-vCPU machine ([performance.md](performance.md#sealed-go-build-store-and-reader-views-2026-11-29)): a fresh project's untrusted reader went from 357 compiles, 28-30 CPU-s and 4.9-5.3 s to 3 compiles, 0.7-0.9 CPU-s and 0.35-0.43 s; 32 such readers at once from 148-163 s to 3.8-5.3 s.
+
+### Turning it on
+
+In `machine.json` `cache` (the host renders it into the guest's policy; a running machine applies it within 2 s):
+
+```json
+"sealedGo": {
+  "mode": "std",
+  "toolchains": ["docker.io/library/golang@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666"]
+}
+```
+
+then `micropod machine cache policy` with any flag (or none) to re-render. Every other key is optional: `configs` (default `cgo1`, `cgo0`, `notrimpath`), `maxBytes` (8 GiB, counted apart from the scopes' `maxBytes`), `scopeQuotaBytes` (2 GiB a requesting scope), `seedCPUs` (4, or half the machine's CPUs if fewer), `seedIdleBusyCPUs` (4), `seedFreezeBusyCPUs` (8), `seedsPerHour` (6), `seedsPerScopeHour` (2). A value the guest does not know fails the whole policy closed, as for the other host-owned keys. A toolchain must be named by its digest: `docker image inspect golang:1 --format '{{index .RepoDigests 0}}'` on the machine's socket gives it.
+
+Rollout order: ship with `sealedGo` absent; run the gate; set `mode: std`; once the depproxy has the cache-only mode below and `proxyUntrusted` is on, set `mode: modules`. `mode: modules` without either runs as `std`, and `GET /micropod/caches` says why (`sealed.modulesWhyNot`: `no-go-proxy`, `proxy-untrusted-off`; a harvest says `depproxy-no-cache-only`).
+
+`"goViewTrimStamp": false` turns off the other change to Go views: each one's private upper gets a fresh `trim.txt`, so Go does not scan an aged store and white out its old entries in every view (on by default, with or without the sealed store).
+
+### What the dependency proxy must do for `mode: modules`
+
+The seed pod has loopback only; the engine relays its GOPROXY requests to the policy's `goProxy`, nothing else, and only `GET`s of the GOPROXY protocol and the checksum database. Module requests carry `Cache-Control: only-if-cached`. The depproxy must then never fetch upstream for that request: answer from its store (200) or with 504, and set `X-Micropod-Depproxy: only-if-cached` on either answer. A response without the header is treated as a miss and the seed waits. A probe (`/<goProxy>/micropod.invalid/cache-only-probe/@v/list`, only-if-cached) checks it before each modules batch. The checksum database (`/sumdb/sum.golang.org/supported`, `latest`, tiles) is relayed as is; a `lookup` only for a module version the relay served from the store in that seed. So a seed never sends a module path anywhere that a job of the rig had not already fetched publicly through the proxy, and a module a job fetched privately (GOPRIVATE set in its script) is not in the store: its packages drop out of the batch and the rest is seeded. Cuttlefish's depproxy does not have this mode yet.
+
+### What runs, and when
+
+The engine is the seeder. A seed is a pod it creates itself (in the scheduler's job namespace, never in the Docker API's table): the pinned image by image ID, uid 64000, a read-only root filesystem, no capability, no new privileges, the runtime's default seccomp, `cpu.weight` 1 and a CPU quota, 4 GiB, 4096 processes, loopback only. It runs `go list`, `go test -c -o /dev/null` and `go vet` (never a test, `go generate`, `-toolexec` or a shell), with every package path after `--`. Third-party packages with cgo, SWIG or assembly that includes a file by an absolute path or through `..` are left out, with everything that imports them.
+
+It starts only after 30 s in which the machine's other work keeps fewer than `seedIdleBusyCPUs` busy, CPU pressure (PSI `some` avg10) is under 20 and no container is being created or started; while it runs it is frozen (`cgroup.freeze`) as soon as the others reach `seedFreezeBusyCPUs`, pressure rises or a start begins, and thawed after 10 s of quiet. Limits per batch: 600 CPU-s, 60 min of unfrozen time, 6 h in all, 1 GiB downloaded, 2 GiB written, the cache disk's `minFreeBytes` plus 2 GiB free. A batch stopped at a limit publishes what it built and is tried again later; one refused by validation, or whose input is refused, is not tried again for 24 h; a transient failure (frozen out, the proxy, the disk, the pod) is retried with backoff from 5 min to 6 h. Std batches go first; modules batches round-robin by the scope that asked, at most `seedsPerScopeHour` a scope and `seedsPerHour` in all.
+
+Before anything is published the engine checks the seed's upper: nothing but `<64 hex>-a|-d` files in their shards (no whiteout, device, symlink, directory, second link or overlay state), each `-a` well formed and naming its own action, each new `-d` hashing to its name, and no name a generation the batch was built on already holds with other content (a batch only adds; std is a separate series above mod, so a modules batch cannot replace a standard-library entry). Then a new generation is built from the old by hardlink, the entries are moved in root-owned, 0666 and dated 2100-01-01 (Go then never refreshes or trims them in a view), synced, and `current` is renamed onto it. A view holds the generations it mounted until its container exits; old ones go when nothing holds them.
+
+### What to watch
+
+- `docker inspect` of a container: `MicropodCache.tools.gobuild.view`: `lowers` (`sealed:<key>/<series>@<gen>`, then `scope:<scope>`), or `sealedReason` (`off`, `no-generation`, `not-go-image`, `no-overlay`); after its exit `upperEntries` (what it compiled or copied up itself), `upperBytes`, `whiteouts` and `harvest`.
+- The engine log, one line a view at exit: `gobuild view exit container=… scope=… lowers=… trim_stamp=… upper_entries=… upper_bytes=… whiteouts=… harvest=…`; and `sealed harvest …`, `sealed seed published|failed …`, `sealed gobuild …: published gen-…`, `sealed gobuild: removed …`.
+- `GET /micropod/caches`: `sealed` (mode, keys, each series' current generation, files, bytes and held generations, the batches with their reason, the queue, bytes used and held, and the guest kernel's overlay defaults). `micropod cache status` prints it as `SEALED GO:` lines.
+- `GET /micropod/metrics`: `cache_sealed_views_total` (by lowers: `sealed+scope`, `sealed`, `scope`, `none`), `cache_sealed_view_upper_entries_total`, `cache_sealed_view_upper_bytes_total`, `cache_sealed_view_whiteouts_total`, `cache_sealed_seed_total` (`kind/outcome/reason`), `cache_sealed_seed_cpu_seconds_total`, `cache_sealed_seed_frozen_seconds_total`, `cache_sealed_harvest_total`, `cache_sealed_readers_unpinned_toolchain` (readers of a Go image no key pins: `golang:1` moved), `cache_sealed_queue_depth`, `cache_sealed_evictions_total`.
+- `GET /micropod/caches/sealed/hash`: a content hash of every generation, to compare before and after anything.
+- `POST /micropod/caches/sealed/retry`: every failed batch is due again (after the cause is fixed). Like every engine route, refused on a container's socket.
+
+### Changing the toolchain
+
+Pin the new digest beside the old one; its std batches seed at the next idle window, and readers of it get its generations from then on. Running views keep the generations they mounted. Then drop the old one: its `current` links go at the next collection (after a seed, or every 5 minutes), so no new view takes it, and its generations follow once no view holds them. A reader of an image no key pins still mounts every current generation: a different Go version simply misses (Go's action IDs name the compiler), and nothing is seeded for it. v1 seeds only for pinned images; a GitHub Actions job that installs Go with `setup-go` is not covered beyond what its Go version happens to share.
+
 ## Families: whose containers are whose
 
 A family is the unit the report counts by and cleanup works on.

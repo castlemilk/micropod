@@ -101,6 +101,115 @@ max 0.49–0.50 s and p95 0.45 s.
 `xctrace record --template "os_signpost"` splits CLI spawn+XPC+run time from
 caller overhead. The MicropodAPI serves its own `/metrics` on :45454.
 
+## Sealed Go build store and reader views (2026-11-29)
+
+A project with no trusted writer compiles every Go step cold. The sealed store (guest/runner `caches_sealed_linux.go`, runbook in [shared-engine-rig.md](shared-engine-rig.md#the-sealed-go-build-store)) is a Go build cache the engine seeds itself and every Go view reads as its top lowers; each view's upper also gets a fresh `trim.txt`.
+
+How it was measured: a throwaway machine (8 vCPU, 16 GiB, 24 GiB cache disk, OS disk flush `fsync` as the rig, the rig's payload `master-1adfee9e` with only the engine replaced; default trust untrusted, `dockerSocket: any`, `defaultLimits: none`, shared L0 on, `proxyUntrusted` on). The pinned toolchain is the rig's `golang:1` (`golang@sha256:5f1b98fa…`, go1.27.4, image `9bbd1b0e…`). The fixture is the gate's (`scripts/gates/phase-a/fixture` without `web/`), its modules already in the shared module store; the job is the burst go step, `go test -x -count=1 -run '^$' ./...` then `go build .`, compiles counted from `-x` by `-std` and `-p`, CPU from the container's `cpu.stat`. Each reader is `docker run` labelled as a Cuttlefish untrusted attempt (`trust=untrusted`, `readonly=true`), in a project scope nobody has written. The depproxy's cache-only mode does not exist yet, so `goProxy` pointed at a stand-in on the Mac that implements the contract the seeder asks for (only-if-cached answered from its store or 504, with `X-Micropod-Depproxy: only-if-cached`; filled once by a trusted `go mod download` through it). The seed's numbers are the engine's own log lines.
+
+### A fresh project's reader, before and after each slice
+
+| sealed store | readers | compiles std / third-party / own | vet std / tp / own | CPU-s | go step s | its upper |
+|---|---|---|---|---|---|---|
+| off | 2 | 229 / 125 / 3 | 219 / 125 / 2 | 27.8, 29.5 | 4.88, 5.27 | (no Go cache at all: no store to read) |
+| std slice | 4 | 0 / 125 / 3 | 0 / 125 / 2 | 9.9–11.7 | 1.72–2.53 | 982–984 entries, 78.5 MB |
+| std + third-party | 3 | 0 / 0 / 3 | 0 / 0 / 2 | 0.7–0.9 | 0.35–0.43 | 107 entries, 1.4 MB |
+
+The seeds, at `seedCPUs` 4 on the idle machine:
+
+| batch | entries added | bytes | CPU-s | seconds |
+|---|---|---|---|---|
+| std `cgo1` | 3,827 | 158.0 MB | not recorded (a monitor bug since fixed: it read the cgroup after the container was gone) | 9.0 |
+| std `cgo0` | 232 (it shares the rest with `cgo1`) | 31.3 MB | not recorded | 2.1 |
+| std `notrimpath` | 2,663 | 157.0 MB | 25.3 | 12.5 |
+| std `race` (opt-in) | 2,016 | 170.4 MB | 34.2 | 11.0 |
+| third-party, from one reader's miss | 1,236 | 75.0 MB | 10.2 | 25.0 (downloads through the relay included) |
+| std `cgo1` of a second toolchain (go1.27.3) | 3,827 | 158.0 MB | 25.9 | 8.8 |
+
+The third-party batch: the reader's exit found 982 entries in its upper, its go.mod (50 requirements) and, in its compile outputs, the 125 third-party package paths it had compiled; the seed resolved them from the stand-in's store, imported the 97 that are not internal, and compiled their closure. A first try of it selected nothing, because the stand-in answered `/sumdb/sum.golang.org/supported` with sum.golang.org's own 404 and the loopback-only seed then could not verify a module; with the stand-in answering it as a proxy does, the batch published. A warm reader still leaves 107 entries (its own packages, its test link's inputs, vet facts), so the exit looks at an upper's first 8 MiB of archives itself and hands only a real miss to the scan.
+
+### 16 and 32 readers at once, against the same engine with the store off
+
+All readers of one burst are in one fresh scope (as a burst of one project's attempts is); the store off is the same engine with `sealedGo.mode` off, switched between bursts, each burst in a new scope. Three rounds, the order of the two arms alternating.
+
+| readers | sealed store | burst s | go step p50 s | go step max s | CPU-s p50 | CPU-s, all readers | compiles per reader |
+|---|---|---|---|---|---|---|---|
+| 16 | off | 70.7, 72.9, 76.6 | 70.4, 72.1, 75.9 | 70.4–76.2 | 34.3–35.5 | 549–568 | 357 |
+| 16 | on | 2.65, 2.71, 3.85 | 1.77, 1.80, 2.27 | 1.87–2.47 | 0.80 | 12.3–12.8 | 3 |
+| 32 | off | 148.4, 149.2, 163.2 | 147.0, 147.5, 162.3 | 147.6–162.9 | 35.1–39.4 | 1,126–1,261 | 357 |
+| 32 | on | 3.82, 4.88, 5.29 | 2.94, 2.96, 4.24 | 3.21–4.68 | 0.80 | 25.1–26.6 | 3 |
+
+On an 8-vCPU machine the cold burst is CPU-bound (16 × 35 CPU-s / 8 CPUs ≈ 70 s); with the store the burst's CPU falls by a factor of about 45 and the go step is what the readers' own 3 packages, their links and the machine's start path cost.
+
+A cross-check against the rig's own engine binary (`master-1adfee9e`, which has no sealed store), one round on a fresh boot: 16 at once 66.5 s (go step p50 65.6 s, CPU-s p50 32.0), 32 at once 138.7 s (137.5 s, 33.3), 357 compiles each; right after, this engine with the store on, 2.09 s and 3.64 s. The base engine's round was 6-14 % faster than the store-off arm's three; one round cannot say whether that is drift or a cost of this engine with the store off, which changes nothing in such a reader's start (no store, so no view either way).
+
+### Aged project stores, the trim stamp and metacopy
+
+A trusted writer (store off) filled scope `cf-aged` with the fixture's whole closure (3,056 entries the job uses); its entries were then aged with `touch` and its `trim.txt` set, and one untrusted reader ran the job. The guest kernel (7.3.5) reports `metacopy=Y`, `index=Y`, `redirect_dir=Y`, `xino_auto=Y` (`/sys/module/overlay/parameters`, now in `GET /micropod/caches` `sealed.overlay`), so every view already has metacopy: no option was added.
+
+| entries' age | store's trim.txt | sealed store | trim stamp | upper entries | upper bytes | whiteouts |
+|---|---|---|---|---|---|---|
+| 2 h | 60 s old | off | off | 3,056 | 12.5 MB | 0 (2 of 2) |
+| 2 h | 60 s old | off | on | 3,056 | 12.5 MB | 0 (2 of 2) |
+| 6 days | 2 days old | off | off | 3,056 | 12.5 MB | 35 (2 of 2) |
+| 6 days | 2 days old | off | on | 3,056 | 12.5 MB | 0 (2 of 2) |
+| 6 days | 2 days old | on | off | 106 | 0.43 MB | 0 (2 of 2) |
+| 6 days | 2 days old | on | on | 106 | 0.44 MB | 0 (2 of 2) |
+
+32 readers at once on the 6-day store:
+
+| sealed store | trim stamp | upper entries, all | upper bytes, all | whiteouts, all | burst s | CPU-s, all |
+|---|---|---|---|---|---|---|
+| off | off | 97,837 | 401 MB | 1,098 | 3.98 | 21.6 |
+| off | on | 97,817 | 401 MB | 0 | 3.95 | 21.7 |
+| on | off | 3,398 | 13.9 MB | 0 | 3.03 | 19.2 |
+| on | on | 3,397 | 14.0 MB | 0 | 3.07 | 19.2 |
+
+What that says:
+
+- Every entry a reader uses that is over an hour old is copied up when Go refreshes its mtime; with metacopy that is about 4 KB each (12.5 MB for 3,056), not the entry. The sealed generations are dated 2100, so a reader never copies one up: with the store on, the upper holds only what the reader compiled itself (106).
+- The trim stamp takes the whiteouts to 0. Here they were only the 35 entries this job did not use (Go trims after the build, when the used entries were already refreshed); a store that has served many revisions has more unused entries, and each reader whites out every one of them. It did not change time at this size.
+
+### Nothing but the seeder changes the store
+
+`GET /micropod/caches/sealed/hash` (a content hash of every generation: each entry's name, mode, owner, size, mtime and bytes) before and after each attempt, with an L0 entry name every view shows:
+
+| attempt | result | sealed hash |
+|---|---|---|
+| an untrusted reader writes a marker, overwrites and deletes L0 entries in its view | done, in its own upper | unchanged |
+| `docker cp` over an L0 entry into a running reader's view | rc 0; the reader then reads its own copy | unchanged |
+| a child created on an untrusted reader's socket, labelled trusted and scope `sealed` | create refused: a child stays in its creator's scope | unchanged |
+| the same child labelled trusted in its creator's scope | created untrusted (`trustFrom: claim-refused`); its overwrite stays in its upper | unchanged |
+| trusted writers labelled scope `sealed`, `global` and `gobuild` overwrite an L0 entry | done in their view; their stores get only their own new entries | unchanged |
+| a volume named `micropod-ci-scoped-sealed-gobuild` | an ordinary alias of `scopes/sealed/gobuild` | unchanged |
+| `--privileged`, `--cap-add SYS_ADMIN`, `--device /dev/vdb`, `--security-opt` | refused: unsupported Docker option | unchanged |
+| a bind of `/var/lib/micropod/caches` or `…/caches/sealed` | refused: outside the workspace | unchanged |
+| `golang:1` retagged to alpine, then a policy re-read | the key stays `9bbd1b0e…` (resolved by digest); a reader of the retagged tag gets no Go view; no seed ran | unchanged |
+| a reader that missed, with a go.mod that replaces a module | `harvest=refused-replace` | unchanged |
+| a reader that missed, with a go.mod requiring `corp.example/secret` and archives planted naming it | harvested; the seed dropped the module (the stand-in held no copy: 4 only-if-cached misses, 0 upstream fetches naming it) and compiled the public package beside it from the store | std unchanged; the modules series got generation 2 from the seeder (13 entries), and generation 1 went once unheld |
+
+### Seeds and bursts at the same time
+
+A seed starts only out of idle time and is frozen while the machine works. To test the freezer, a 32-wide warm burst (one fresh scope, the fixture, sealed store on) was started 1 s after a seed began, each followed at once by a control burst with no seed running (a new seed waits 30 s of idle, so none starts during the control). The seeds were std batches of other pinned toolchains (each 9-41 s), at `seedCPUs` 4 on the 8 vCPUs.
+
+| monitor check | round | seed running at the start (frozen for) | burst s, seed | burst s, control | go step p50 s, seed / control |
+|---|---|---|---|---|---|
+| every 1 s | 1 | toolchain A std `race` (20 s) | 4.24 | 3.92 | 3.20 / 3.04 |
+| | 2 | toolchain C std `cgo1` (29 s) | 4.12 | 4.00 | 3.20 / 3.09 |
+| | 3 | toolchain C std `cgo0` (17 s) | 4.05 | 3.96 | 3.01 / 2.98 |
+| | 4 | toolchain C std `notrimpath` (29 s) | 4.15 | 3.56 | 3.14 / 2.79 |
+| every 100 ms | 1 | toolchain D std `cgo1` (18 s) | 3.54 | 3.41 | 2.67 / 2.66 |
+| | 2 | toolchain D std `cgo0` (17 s) | 3.46 | 3.68 | 2.73 / 2.70 |
+| | 3 | toolchain D std `notrimpath` (18 s) | 3.49 | 3.47 | 2.68 / 2.58 |
+| | 4 | toolchain D std `race` (18 s) | 4.82 | 3.45 | 3.28 / 2.68 |
+
+Every burst's 32 readers exited 0 with 3 compiles each. With the monitor checking once a second, all four bursts that began beside a seed were slower than all four controls, by 2-17 %: the seed ran unfrozen for up to a second as the burst's starts began. The monitor now checks every 100 ms (the create and start counters are atomic reads; the CPU and pressure figures are the sampler's). With that, three of four such bursts were inside the controls' spread (3.41-3.68 s); the fourth took 4.82 s, 40 % longer, though its seed was frozen for 18 s of it. Why was not established; the seed's own writes to the cache disk in the second before the burst are one candidate (the guest's disk flushes are the Mac's fsyncs). So: not shown to slow a burst in three rounds of four, and one round that did.
+
+### A new generation while readers hold the old one, and a toolchain change
+
+- Four untrusted readers of toolchain A mounted A's `std@gen-000003` and `mod@gen-000001` (and B's `std@gen-000004`), then waited. Meanwhile A's race batch published A's `std@gen-000004`, and a third toolchain's four std batches published its generations 1-4. The four then ran the job: all exited 0, each with 0 / 0 / 3 compiles, 0.45-0.47 s (an undisturbed reader beforehand: 0 / 0 / 3, 0.40 s). The inventory showed A's `gen-000003` held while they ran; the generations they had held were gone 301 s after they exited (the next collection: one runs after every seed and every 5 minutes).
+- A reader of toolchain A was started; A was then unpinned (only B pinned). It exited 0 with 0 / 0 / 3 compiles on the generations it had mounted. A's generations and its key were gone 40 s after it exited (the collection after the next seed).
+
 ## Starts under churn with cache reader views (2026-11-29)
 
 The 2026-11-28 profile found 87 % of the engine lock's wait in churn behind a
