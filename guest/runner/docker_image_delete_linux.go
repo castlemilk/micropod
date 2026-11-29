@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"slices"
@@ -138,6 +139,18 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 	if err := s.refuseMachineTagRemoval(r.Context(), sc, name); err != nil {
 		return err
 	}
+	// A family's own name: when it was the image's last, the image goes with
+	// it, as Docker's rmi of an image's last tag deletes the image
+	// (dropUnnamedImageID).
+	var own *images.Image
+	var ownID string
+	if sc.family() && imageRecordKey(name) == sc.key {
+		if tag, err := namedImageTag(name); err == nil {
+			if got, err := s.node.imageStore.Get(imageMetadataContext(r.Context()), &images.GetImageRequest{Name: tag.String()}); err == nil {
+				own, ownID = got.GetImage(), s.node.imageIDOfRecord(r.Context(), tag.String())
+			}
+		}
+	}
 	untagged, err := s.removeImageTag(r.Context(), name, force)
 	var problem apiError
 	if possibleImageID.MatchString(name) && errors.As(err, &problem) && problem.code == http.StatusNotImplemented {
@@ -154,7 +167,15 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, []map[string]string{{"Untagged": sc.familiarImageName(untagged)}})
+	removed := []map[string]string{{"Untagged": sc.familiarImageName(untagged)}}
+	if own != nil && ownID != "" {
+		if dropped, err := s.dropUnnamedImageID(r.Context(), ownID, goneImageNames(own)); err != nil {
+			log.Printf("rmi %s: keep image %s: %v", sc.familiarImageName(untagged), ownID, err)
+		} else if dropped {
+			removed = append(removed, map[string]string{"Deleted": ownID})
+		}
+	}
+	writeJSON(w, 200, removed)
 	return nil
 }
 

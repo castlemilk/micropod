@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -764,7 +765,9 @@ func (n node) storedFirst(fetch registryFetch) registryFetch {
 }
 
 // removeScopeImages removes every record of the family with key: its names
-// go with it. The images stay while another name or a container holds them.
+// go with it, and so does each image they were the last names of
+// (dropUnnamedImageID). An image stays while another name or a container
+// holds it.
 func (s *dockerEngine) removeScopeImages(ctx context.Context, key string, dryRun bool) ([]string, error) {
 	if key == "" || s.node.imageStore == nil {
 		return nil, nil
@@ -777,18 +780,115 @@ func (s *dockerEngine) removeScopeImages(ctx context.Context, key string, dryRun
 	}
 	var removed []string
 	var errs []error
+	gone := map[string][]string{} // image ID -> the names of it removed
 	for _, record := range records {
 		if !dryRun {
+			id := s.node.imageIDOfRecord(ctx, record.GetName())
 			_, err := s.node.imageStore.Delete(imageMetadataContext(ctx), &images.DeleteImageRequest{Name: record.GetName()})
 			if err != nil && status.Code(err) != codes.NotFound {
 				errs = append(errs, fmt.Errorf("image %s: %w", record.GetName(), err))
 				continue
 			}
+			if id != "" {
+				gone[id] = append(gone[id], goneImageNames(record)...)
+			}
 		}
 		removed = append(removed, record.GetName())
 	}
+	for _, id := range slices.Sorted(maps.Keys(gone)) {
+		if _, err := s.dropUnnamedImageID(ctx, id, gone[id]); err != nil {
+			errs = append(errs, fmt.Errorf("image %s: %w", id, err))
+		}
+	}
 	slices.Sort(removed)
 	return removed, errors.Join(errs...)
+}
+
+// imageIDOfRecord is the image (config ID) CRI runs for the record name, ""
+// when it knows none.
+func (n node) imageIDOfRecord(ctx context.Context, name string) string {
+	if n.images == nil {
+		return ""
+	}
+	st, err := n.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: name}})
+	if err != nil || !fullDockerImageID(st.GetImage().GetId()) {
+		return ""
+	}
+	return st.GetImage().GetId()
+}
+
+// goneImageNames are the names CRI may still list for an image after record
+// went (it learns of a removal from containerd's events): the record's name
+// and, for a tag, its repository at the tag's target.
+func goneImageNames(record *images.Image) []string {
+	names := []string{record.GetName()}
+	if named, err := reference.ParseNormalizedNamed(record.GetName()); err == nil {
+		if _, digested := named.(reference.Digested); !digested && fullDockerImageID(record.GetTarget().GetDigest()) {
+			names = append(names, named.Name()+"@"+record.GetTarget().GetDigest())
+		}
+	}
+	return names
+}
+
+// dropUnnamedImageID removes the config-ID record of the image id once gone,
+// the names of it just removed, were the last that named it: no other record
+// targets what that record targets, CRI's index of the image (which names
+// it by every record that runs it, an index or its manifest) lists no other
+// name, and no container holds it. CRI writes that record for a family's
+// pull, build and load as for any image it indexes; left behind, it kept the
+// image as an untagged one, on the disk and listed on the machine's socket,
+// until a machine-wide image prune. The caller holds imageMu, so no write of
+// the engine's names the image meanwhile. Whatever cannot be checked keeps
+// the record (false).
+func (s *dockerEngine) dropUnnamedImageID(ctx context.Context, id string, gone []string) (bool, error) {
+	if !fullDockerImageID(id) || s.node.imageStore == nil || s.node.images == nil || s.node.runtime == nil {
+		return false, nil
+	}
+	storeCtx := imageMetadataContext(ctx)
+	record, err := s.node.findDockerImageID(storeCtx, id)
+	if err != nil || record == nil {
+		return false, err
+	}
+	target := record.GetTarget()
+	if checkImageIDRemovalRecord(record, target) != nil {
+		return false, nil // pinned, not CRI's, or kept by a retention policy
+	}
+	refs, err := s.node.imageIDTargetRecords(storeCtx, target.GetDigest())
+	if err != nil {
+		return false, err
+	}
+	for _, ref := range refs {
+		if ref.GetName() != id {
+			return false, nil
+		}
+	}
+	st, err := s.node.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: id}})
+	if err != nil {
+		return false, fmt.Errorf("read the image's names: %w", err)
+	}
+	img := st.GetImage()
+	if img.GetId() != id || img.GetPinned() {
+		return false, nil
+	}
+	for _, name := range append(slices.Clone(img.GetRepoTags()), img.GetRepoDigests()...) {
+		if !slices.Contains(gone, name) {
+			return false, nil
+		}
+	}
+	var problem apiError
+	if _, err := s.imageIDRemovalUsage(ctx, id, false, target.GetDigest()); err != nil {
+		if errors.As(err, &problem) && problem.code == http.StatusConflict {
+			return false, nil // a container holds it
+		}
+		return false, err
+	}
+	if err := s.node.deleteImageIDRecord(storeCtx, id, target); err != nil {
+		if errors.As(err, &problem) && problem.code == http.StatusConflict {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // removeHeaderScopeImages is removeScopeImages for the header family name.
@@ -805,8 +905,10 @@ func (s *dockerEngine) removeHeaderScopeImages(ctx context.Context, name string,
 
 // reapOrphanScopeImages removes the records of every delegated socket
 // family whose owner the engine does not have (one removed by an engine
-// that stopped before it reaped). A header family's records go with the
-// host's prune of it.
+// that stopped before it reaped). A family whose children are still there
+// is left to its own reap (reapFamily), which removes its names once the
+// children are gone, and with them the images only those children held. A
+// header family's records go with the host's prune of it.
 func (s *dockerEngine) reapOrphanScopeImages(ctx context.Context) {
 	if s.node.imageStore == nil {
 		return
@@ -821,6 +923,9 @@ func (s *dockerEngine) reapOrphanScopeImages(ctx context.Context) {
 	for id, c := range s.containers {
 		if c.ownsFamily() {
 			live[socketImageKey(id)] = true
+		}
+		if c.CreatedBy != "" {
+			live[socketImageKey(c.CreatedBy)] = true // reapFamily's
 		}
 	}
 	s.mu.Unlock()
