@@ -34,9 +34,12 @@ filesystem without the fcntl falls back to full, then fsync.
 --disk-flush. With fsync there, a host power loss or kernel panic can leave
 the OS disk's journal holding commits whose blocks never reached the drive.
 --host-reach refuse (default) refuses guest connections (TCP, UDP, ICMP) to
-every address of this Mac's interfaces, re-read when they change; the host
-gateway 10.42.0.1 forwards only DNS and each --allow-host-port port. allow
-lets the guest reach the Mac's own addresses, as before the refusal.
+every address of this Mac's interfaces, re-read when they change, and to every
+network only this Mac reaches: a route out of an interface other than the
+default route's (a vmnet bridge, a VPN tunnel). The default route's LAN and the
+internet stay reachable; the host gateway 10.42.0.1 forwards only DNS and each
+--allow-host-port port. allow lets the guest reach the Mac's own addresses and
+those networks, as before the refusal.
 
 Exit codes:
   0  the guest powered off in an orderly way (also after SIGTERM/SIGINT)
@@ -523,6 +526,7 @@ fn main() {
                      \"balloon_reclaimed_bytes\":{},\"net_tx_packets\":{},\"net_tx_bytes\":{},\
                      \"net_rx_packets\":{},\"net_rx_bytes\":{},\"published_binds\":{},\"published_conns\":{},\
                      \"published_refused\":{},\"egress_host_refused\":{},\"egress_gateway_refused\":{},\
+                     \"egress_host_network_refused\":{},\
                      \"fs_requests\":{},\"fs_bytes_read\":{},\"fs_nodes_peak\":{},\
                      \"workspace_kicks\":{},\"workspace_used_batches\":{},\"workspace_irq_requests\":{},\
                      \"host_phys_footprint_mib\":{:.2},\
@@ -559,6 +563,7 @@ fn main() {
                     rep.published_refused,
                     rep.egress_host_refused,
                     rep.egress_gateway_refused,
+                    rep.egress_host_network_refused,
                     rep.fs_requests,
                     rep.fs_bytes_read,
                     rep.fs_nodes_peak,

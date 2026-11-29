@@ -90,6 +90,10 @@ pub struct NetMetrics {
     /// Guest egress connections to the host gateway on a port it does not
     /// forward (not DNS, not an allowlisted host port).
     pub egress_gateway_refused: AtomicU64,
+    /// Guest egress connections refused because their route leaves this Mac
+    /// by an interface other than the default route's (a vmnet bridge, a
+    /// VPN tunnel): a network only this Mac reaches.
+    pub egress_host_network_refused: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -111,10 +115,10 @@ pub struct NetConfig {
     /// Empty by default so all host loopback services stay isolated unless explicitly
     /// permitted (e.g. a rig-local dependency cache proxy on port 7677).
     pub host_loopback_ports: Vec<u16>,
-    /// Refuse guest egress to this Mac's own addresses (`--host-reach
-    /// refuse`, the default; `host_addrs.rs`). False is the old behaviour,
-    /// for a development machine whose containers must reach the Mac's
-    /// services by its LAN address.
+    /// Refuse guest egress to this Mac's own addresses and to the networks
+    /// only it reaches (`--host-reach refuse`, the default; `host_addrs.rs`).
+    /// False is the old behaviour, for a development machine whose
+    /// containers must reach the Mac's services by its LAN address.
     pub refuse_host_addrs: bool,
 }
 

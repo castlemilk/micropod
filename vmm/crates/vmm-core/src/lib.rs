@@ -610,6 +610,7 @@ pub struct VmRunReport {
     pub published_refused: u64,
     pub egress_host_refused: u64,
     pub egress_gateway_refused: u64,
+    pub egress_host_network_refused: u64,
     pub fs_requests: u64,
     pub fs_bytes_read: u64,
     /// Most Virtio-FS nodes all shares held at once.
@@ -1519,6 +1520,9 @@ pub fn run_vm_with_parent(
             published_refused: net_metrics.published_refused.load(Ordering::Relaxed),
             egress_host_refused: net_metrics.egress_host_refused.load(Ordering::Relaxed),
             egress_gateway_refused: net_metrics.egress_gateway_refused.load(Ordering::Relaxed),
+            egress_host_network_refused: net_metrics
+                .egress_host_network_refused
+                .load(Ordering::Relaxed),
             fs_requests: fs_metrics.requests.load(Ordering::Relaxed),
             fs_bytes_read: fs_metrics.bytes_read.load(Ordering::Relaxed),
             fs_nodes_peak: fs_metrics.nodes_peak.load(Ordering::Relaxed),

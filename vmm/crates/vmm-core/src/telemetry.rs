@@ -378,6 +378,7 @@ pub struct TelemetrySnapshot {
     pub published_conns: u64,
     pub egress_host_refused: u64,
     pub egress_gateway_refused: u64,
+    pub egress_host_network_refused: u64,
     pub mmio_exits: u64,
     pub wfi_exits: u64,
     pub timestamp_unix_ns: u64,
@@ -466,6 +467,10 @@ impl TelemetrySource {
             published_conns: self.net.published_conns.load(Ordering::Relaxed),
             egress_host_refused: self.net.egress_host_refused.load(Ordering::Relaxed),
             egress_gateway_refused: self.net.egress_gateway_refused.load(Ordering::Relaxed),
+            egress_host_network_refused: self
+                .net
+                .egress_host_network_refused
+                .load(Ordering::Relaxed),
             mmio_exits: self.mmio_exits.load(Ordering::Relaxed),
             wfi_exits: self.wfi_exits.load(Ordering::Relaxed),
             timestamp_unix_ns,
@@ -740,7 +745,7 @@ impl TelemetrySource {
             s.published_conns
         ));
         out.push_str(
-            "# HELP micropod_vmm_egress_refused_total Guest egress refused because it named this Mac: one of its own addresses (host_address), or the host gateway on a port it does not forward (gateway_port).\n",
+            "# HELP micropod_vmm_egress_refused_total Guest egress refused because it named this Mac: one of its own addresses (host_address), the host gateway on a port it does not forward (gateway_port), or a network only this Mac reaches, out of an interface other than the default route's (host_network).\n",
         );
         out.push_str("# TYPE micropod_vmm_egress_refused_total counter\n");
         out.push_str(&format!(
@@ -750,6 +755,10 @@ impl TelemetrySource {
         out.push_str(&format!(
             "micropod_vmm_egress_refused_total{{target=\"gateway_port\"}} {}\n",
             s.egress_gateway_refused
+        ));
+        out.push_str(&format!(
+            "micropod_vmm_egress_refused_total{{target=\"host_network\"}} {}\n",
+            s.egress_host_network_refused
         ));
         out.push_str("# HELP micropod_vmm_vcpu_exits_total Hypervisor vCPU exits.\n");
         out.push_str("# TYPE micropod_vmm_vcpu_exits_total counter\n");
@@ -795,7 +804,7 @@ impl TelemetrySource {
              \"fs_notify_events\":{},\"fs_notify_epoch_resets\":{},\"fs_errors\":{},\
              \"net_tx_packets\":{},\"net_tx_bytes\":{},\"net_rx_packets\":{},\"net_rx_bytes\":{},\
              \"published_binds\":{},\"published_conns\":{},\
-             \"egress_host_refused\":{},\"egress_gateway_refused\":{},\
+             \"egress_host_refused\":{},\"egress_gateway_refused\":{},\"egress_host_network_refused\":{},\
              \"mmio_exits\":{},\"wfi_exits\":{},\"tracing_enabled\":{},\"sampled_unix_secs\":{}}}\n",
             s.pid,
             s.state,
@@ -833,6 +842,7 @@ impl TelemetrySource {
             s.published_conns,
             s.egress_host_refused,
             s.egress_gateway_refused,
+            s.egress_host_network_refused,
             s.mmio_exits,
             s.wfi_exits,
             self.tracer.is_enabled(),

@@ -5,9 +5,11 @@ import Foundation
 ///
 /// A container's connection leaves through micropod-vmm's sockets on the
 /// Mac. Since the VMM refuses guest TCP, UDP and ICMP to every address of
-/// the Mac's interfaces (vmm-net `host_addrs.rs`), the only way to the Mac is
-/// the host gateway `10.42.0.1`, which forwards DNS and the `allowHostPorts`
-/// list. `refuse` (also when the key is absent) keeps that; `allow` is the
+/// the Mac's interfaces, and to every network only the Mac reaches (a route
+/// out of an interface other than the default route's: a vmnet bridge with
+/// other VMs on it, a VPN tunnel; vmm-net `host_addrs.rs`), the only way to
+/// the Mac is the host gateway `10.42.0.1`, which forwards DNS and the
+/// `allowHostPorts` list. `refuse` (also when the key is absent) keeps that; `allow` is the
 /// old behaviour, for a development machine whose containers must reach the
 /// Mac's services by its LAN address. A payload whose micropod-vmm predates
 /// the refusal reaches the Mac whatever machine.json says, and the
@@ -41,8 +43,9 @@ public struct HVFHostReachPlan: Sendable, Equatable {
             summary =
                 allow
                 ? "allowed (machine.json hostReach \"allow\"): containers reach every service this Mac serves "
-                    + "on its own addresses"
-                : "refused: containers reach no address of this Mac; the host gateway forwards only DNS and "
+                    + "on its own addresses, and every network only it reaches (VM bridges, VPNs)"
+                : "refused: containers reach no address of this Mac and no network only it reaches (VM bridges, "
+                    + "VPNs), only the default route's LAN and the internet; the host gateway forwards only DNS and "
                     + "the host ports"
         case .unsupported:
             passesAllow = false
@@ -50,7 +53,8 @@ public struct HVFHostReachPlan: Sendable, Equatable {
             warns = true
             summary =
                 "allowed: the micropod-vmm of payload \(payload) predates the refusal, so containers reach every "
-                + "service this Mac serves on its own addresses; activate a payload that has it (`micropod update hvf`)"
+                + "service this Mac serves on its own addresses, and every network only it reaches (VM bridges, "
+                + "VPNs); activate a payload that has it (`micropod update hvf`)"
         case .unknown(let reason):
             passesAllow = false
             refused = false

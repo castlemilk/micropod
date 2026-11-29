@@ -59,6 +59,7 @@ final class HVFHostReachTests: XCTestCase {
         XCTAssertFalse(plan.passesAllow)
         XCTAssertFalse(plan.warns)
         XCTAssertTrue(plan.summary.hasPrefix("refused: containers reach no address of this Mac"), plan.summary)
+        XCTAssertTrue(plan.summary.contains("no network only it reaches (VM bridges, VPNs)"), plan.summary)
         // "refuse" written out is the same.
         let explicit = HVFMachineConfig(hostReach: "refuse")
         XCTAssertFalse(
@@ -77,6 +78,7 @@ final class HVFHostReachTests: XCTestCase {
         XCTAssertFalse(plan.refused)
         XCTAssertTrue(plan.warns)
         XCTAssertTrue(plan.summary.contains("machine.json hostReach \"allow\""), plan.summary)
+        XCTAssertTrue(plan.summary.contains("every network only it reaches"), plan.summary)
         // A VMM without the flag would exit 2 on it; it reaches the Mac anyway.
         for support in [HVFVMMFlagSupport.unsupported, .unknown("it did not run")] {
             let older = HVFHostReachPlan(config: allow, support: support, payload: "master-1adfee9e")
