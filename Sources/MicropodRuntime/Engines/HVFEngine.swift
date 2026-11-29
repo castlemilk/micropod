@@ -88,10 +88,17 @@ public struct HVFEngine: RuntimeEngine, ContainerServing, LogStreaming, StatsSam
 
     /// The guest decides while the machine serves; otherwise the host-side
     /// index does, so a stopped machine's containers are never misrouted
-    /// to another engine (and never boot the machine).
+    /// to another engine (and never boot the machine). A serving guest that
+    /// gives no answer within the probe's 3 s (a burst of starts, a stalled
+    /// engine) has not said no either: the index decides then too. Taken as
+    /// a no, the call went to the Apple runtime, and on a machine whose Apple
+    /// runtime is stopped every delete, inspect and exit-code read of a live
+    /// hvf container answered "The container runtime is not running" (Gamma,
+    /// 28 Nov 2026: seven attempts lost their exit codes and their deletes).
     public func owns(_ id: String) async -> Bool {
         guard machine.isServing else { return index.load().entry(for: id) != nil }
-        return await docker.owns(id)
+        if let answer = await docker.ownership(id) { return answer }
+        return index.load().entry(for: id) != nil
     }
 
     /// `id` names the container the failing call was about.

@@ -98,11 +98,24 @@ public struct DockerEngine: RuntimeEngine, ContainerServing, LogStreaming, Stats
     }
 
     public func owns(_ id: String) async -> Bool {
+        await ownership(id) == true
+    }
+
+    /// What the engine says of `id`: true for a container it holds, false
+    /// for one it answered it does not hold (404), nil when it gave no answer
+    /// (no socket, a timeout, a transport error, any other status). `owns`
+    /// reads nil as no; an engine with an ownership record of its own (hvf's
+    /// host-side index) consults that instead of taking silence for a no.
+    func ownership(_ id: String) async -> Bool? {
         if let ciWorker, (try? await ciWorker.dockerStatus()) == nil { return false }
         guard let client, client.reachable,
             let response = try? await client.request("GET", "/containers/\(Self.escape(id))/json", timeout: .seconds(3))
-        else { return false }
-        return response.status == 200
+        else { return nil }
+        switch response.status {
+        case 200: return true
+        case 404: return false
+        default: return nil
+        }
     }
 
     static func escape(_ id: String) -> String {

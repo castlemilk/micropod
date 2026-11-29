@@ -739,8 +739,29 @@ public struct RuntimeRouter: ContainerServing, LogStreaming, StatsSampling {
         try await owner(id).containers.kill(id, signal: signal)
     }
 
+    /// A delete no other engine claims falls back to the Apple runtime. When
+    /// that runtime is not the default and is down, the id is not found, as
+    /// `list` (which leaves a down non-default Apple runtime out) already
+    /// says: a container whose runtime is not running is not in any
+    /// listing, and "The container runtime is not running" (`unavailable`)
+    /// told a client to retry the delete of a container that is gone
+    /// forever. A Cuttlefish agent on an hvf machine whose Apple runtime is
+    /// stopped retried seven such names every few minutes for a day
+    /// (Gamma, 28-29 Nov 2026, 1,700 warnings).
     public func delete(_ id: String, force: Bool) async throws {
-        try await owner(id).containers.delete(id, force: force)
+        let engine = await owner(id)
+        do {
+            try await engine.containers.delete(id, force: force)
+        } catch {
+            guard engine.name == apple.name, registry.defaultName != apple.name, Self.appleRuntimeIsDown(error) else {
+                throw error
+            }
+            let searched = registry.extraEngines().map(\.name)
+            let where_ = searched.isEmpty ? "no other runtime is enabled" : "not on \(searched.joined(separator: ", "))"
+            throw MicropodError.message(
+                "notFound: no such container '\(id)' (\(where_); the Apple runtime, not the default here, is not "
+                    + "running: if the container is Apple's, start that runtime and delete it again)")
+        }
     }
 
     public func deleteAll(force: Bool) async throws {

@@ -253,6 +253,39 @@ final class HVFMachineRoutingTests: XCTestCase {
         XCTAssertNil(index.load().entry(for: "ghost"), "a guest 404 drops a stale entry")
     }
 
+    /// A serving guest that gives no answer about a container (a timeout, a
+    /// failure status) has not said it is not there: the host-side index
+    /// decides, so a slow machine's containers stay with hvf instead of
+    /// falling through to a stopped Apple runtime. A 404 is still a no.
+    func testAServingGuestThatGivesNoAnswerLeavesOwnershipToTheIndex() async throws {
+        _ = try serving { request in
+            switch (request.method, request.path) {
+            case ("GET", "/containers/slow/json"):
+                Thread.sleep(forTimeInterval: 3.5)  // past the 3 s ownership probe
+                return (200, Self.json(["Id": "5105105105105"]))
+            case ("GET", "/containers/busy/json"), ("GET", "/containers/stranger/json"):
+                return (500, Self.json(["message": "engine busy"]))
+            case ("GET", "/containers/gone/json"):
+                return (404, Self.json(["message": "no such container: gone"]))
+            default: return (500, Self.json(["message": "unexpected \(request.method) \(request.path)"]))
+            }
+        }
+        index.update {
+            $0.record(id: "5105105105105", name: "slow")
+            $0.record(id: "b05b05b05b05", name: "busy")
+            $0.record(id: "607e607e607e", name: "gone")
+        }
+        let engine = self.engine
+        let slow = await engine.owns("slow")
+        XCTAssertTrue(slow, "a probe that timed out is not a no: the index holds it")
+        let busy = await engine.owns("busy")
+        XCTAssertTrue(busy, "a failure status is not a no: the index holds it")
+        let stranger = await engine.owns("stranger")
+        XCTAssertFalse(stranger, "no answer and no index entry: another engine may hold it")
+        let gone = await engine.owns("gone")
+        XCTAssertFalse(gone, "the guest's 404 is a no, whatever the index says")
+    }
+
     func testPruneRemovesWhatItCanAndReportsTheRest() async throws {
         let server = try serving { request in
             switch (request.method, request.path) {

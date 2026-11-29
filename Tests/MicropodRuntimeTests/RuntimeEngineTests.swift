@@ -198,6 +198,46 @@ final class RuntimeEngineTests: XCTestCase {
         }
     }
 
+    /// The delete of an id no engine claims reaches the Apple fallback. With
+    /// Apple's runtime down and another engine the default, that id is not
+    /// found (a reaper forgets it), as the listing says; with Apple the
+    /// default, its runtime being down is still `unavailable` (retry once it
+    /// runs); any other Apple failure is still the caller's answer.
+    func testDeletingAnUnclaimedIdWhileANonDefaultAppleRuntimeIsDownIsNotFound() async throws {
+        let others = registry(["MICROPOD_DEFAULT_RUNTIME": "sandbox"])
+        for (name, error) in Self.runtimeDown {
+            let router = RuntimeRouter(apple: apple(FailingContainers(error: error)), registry: others)
+            do {
+                try await router.delete("cf-attempt-gone", force: true)
+                XCTFail("\(name): a delete of a gone container succeeded")
+            } catch {
+                XCTAssertEqual(ConnectCodeMapping.code(for: error), "not_found", name)
+                let message = error.localizedDescription
+                XCTAssertTrue(message.contains("no such container 'cf-attempt-gone'"), message)
+                XCTAssertTrue(message.contains("not on sandbox"), message)
+                XCTAssertTrue(message.contains("the Apple runtime, not the default here, is not running"), message)
+            }
+        }
+        for (name, error) in Self.realFailures {
+            let router = RuntimeRouter(apple: apple(FailingContainers(error: error)), registry: others)
+            do {
+                try await router.delete("cf-attempt-gone", force: true)
+                XCTFail("\(name): the failure was swallowed")
+            } catch {
+                XCTAssertNotEqual(ConnectCodeMapping.code(for: error), "not_found", name)
+            }
+        }
+        let appleDefault = RuntimeRouter(apple: apple(FailingContainers()), registry: registry())
+        do {
+            try await appleDefault.delete("web", force: true)
+            XCTFail("a delete on a stopped default Apple runtime succeeded")
+        } catch {
+            XCTAssertEqual(ConnectCodeMapping.code(for: error), "unavailable", "Apple the default: retry once it runs")
+        }
+        let running = RecordingContainers(ids: ["web"])
+        try await RuntimeRouter(apple: apple(running), registry: others).delete("web", force: true)
+    }
+
     /// Another engine the default and Apple's runtime disabled or without
     /// its CLI: listings and stats leave Apple out without asking it (a
     /// `container` child each). An Apple default, or an enabled and
