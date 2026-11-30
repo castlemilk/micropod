@@ -1,0 +1,332 @@
+syntax = "proto3";
+
+package micropod.v1;
+
+option go_package = "github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1";
+
+import "buf/validate/validate.proto";
+
+// The hvf machine engine's resource series: what the guest engine samples
+// from every container's cgroup and from its kernel every interval (5 s by
+// default), kept for an hour at that resolution and a day at one minute
+// (RigService ListEngineContainerStats, GetEngineContainerStats,
+// ListEngineFamilyStats, GetEngineMachineStats; the guest's
+// GET /micropod/stats/*). Field names are the guest engine's JSON keys, so
+// its answer decodes into these messages as it is. The contract, with units,
+// cadence, retention and scoping, is docs/shared-engine-rig.md "Resource
+// series". Schema "micropod.stats.v1": a field is added, never renamed,
+// removed or given another unit, within it.
+//
+// A value a sample does not have is unset (a rate in the first sample after
+// a start, a size not measured yet, memory.max when it is "max"); in a
+// series it is NaN.
+
+// What every stats call takes. A window is counted back from the latest
+// sample, not from the request.
+message EngineStatsQuery {
+  // How far back the series go, in seconds (at most 86400). 0: the
+  // container list carries no series; the other calls use 600.
+  uint32 since_seconds = 1 [(buf.validate.field).uint32 = {lte: 86400}];
+  // Only buckets from the one holding after_unix_ms + 1 on: a client that
+  // polls replaces its buckets from the answer's start_unix_ms on.
+  int64 after_unix_ms = 2 [(buf.validate.field).int64 = {gte: 0}];
+  // Bucket width in seconds (at most 86400); 0 is the sampler's own
+  // resolution (the interval within the last hour, a minute beyond it). It
+  // is rounded up to a whole number of that resolution, and widened so a
+  // series has at most 720 buckets.
+  uint32 step_seconds = 3 [(buf.validate.field).uint32 = {lte: 86400}];
+  // The series columns to return, by field name (EngineContainerSample's
+  // value fields; for GetEngineMachineStats, EngineMachineSample's). Empty:
+  // every column.
+  repeated string fields = 4;
+  // ListEngineContainerStats only: the machine's columns. Empty: every one.
+  repeated string machine_fields = 5;
+  // running, exited (exited, dead or removed) or all; empty is all.
+  string state = 6 [(buf.validate.field).string = {in: ["", "all", "running", "exited"]}];
+  // Only this family's containers.
+  string family = 7;
+  // Which labels a container carries: default (io.micropod.*, cuttle.*,
+  // cuttlefish.*, the compose project and service, org.testcontainers*),
+  // all, or none.
+  string labels = 8 [(buf.validate.field).string = {in: ["", "default", "all", "none"]}];
+}
+
+message GetEngineContainerStatsRequest {
+  // A container ID, a name (one still in the engine first, else the latest
+  // to stop), or a unique ID prefix of at least 4 characters.
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+  EngineStatsQuery query = 2;
+}
+
+// ListEngineContainerStats: every container, its families and the machine,
+// in one answer.
+message EngineContainerStatsList {
+  // "micropod.stats.v1".
+  string schema = 1;
+  // The latest sample's time (Unix ms); every series ends with it.
+  int64 sampled_unix_ms = 2;
+  double interval_seconds = 3;
+  // Newest first. A container is listed while the engine has it and, once
+  // removed, while its series is kept (30 minutes after it stopped).
+  repeated EngineContainerStats containers = 4;
+  // The containers above summed by family, the most running first.
+  repeated EngineFamilyStats families = 5;
+  // Unset on a container's own (delegated) Docker socket.
+  EngineMachineStats machine = 6;
+  // Unset on a container's own (delegated) Docker socket.
+  EngineStatsSampler sampler = 7;
+}
+
+message EngineContainerStatsReply {
+  string schema = 1;
+  int64 sampled_unix_ms = 2;
+  double interval_seconds = 3;
+  EngineContainerStats container = 4;
+}
+
+message EngineFamilyStatsList {
+  string schema = 1;
+  int64 sampled_unix_ms = 2;
+  double interval_seconds = 3;
+  repeated EngineFamilyStats families = 4;
+}
+
+message EngineMachineStatsReply {
+  string schema = 1;
+  int64 sampled_unix_ms = 2;
+  double interval_seconds = 3;
+  EngineMachineStats machine = 4;
+  EngineStatsSampler sampler = 5;
+}
+
+// One container: who it is, what it may use, how it ended, its latest
+// sample and its series.
+message EngineContainerStats {
+  // The full container ID.
+  string id = 1;
+  string name = 2;
+  // The image as the create named it, and its ID.
+  string image = 3;
+  string image_id = 4;
+  // Its family: a delegated Docker socket's owner and everything created
+  // on it, named by the owner's io.micropod.family label or its name; or
+  // every container the host made with the same io.micropod.family label
+  // (X-Micropod-Family); "" for what the host made without one.
+  string family = 5;
+  // The container whose delegated socket created it; "" when the host did.
+  string owner_id = 6;
+  // trusted, untrusted or readonly; "" when it has no cache plan.
+  string trust = 7;
+  // Its dependency-cache scope.
+  string cache_scope = 8;
+  // What the engine serves it as (buildkitd, binfmt), when a stand-in.
+  string stand_in = 9;
+  map<string, string> labels = 10;
+  EngineStatsLimits limits = 11;
+  // created, running, paused, restarting, exited, dead, or removed (no
+  // longer in the engine).
+  string state = 12;
+  int64 created_unix_ms = 13;
+  // The latest start; 0 before the first.
+  int64 started_unix_ms = 14;
+  // The latest exit; 0 while it runs or before its first exit.
+  int64 finished_unix_ms = 15;
+  int32 exit_code = 16;
+  bool oom_killed = 17;
+  // Starts by its restart policy.
+  uint32 restarts = 18;
+  // The newest sample; unset before the first, and after its series went.
+  // A container that stopped keeps its last.
+  EngineContainerSample latest = 19;
+  // Its buckets on the answer's grid, when the call asked for a window.
+  EngineContainerSeries series = 20;
+}
+
+// What the engine gave the container (its configuration, as `docker
+// inspect` shows it).
+message EngineStatsLimits {
+  // CPUs of CPU quota; 0 for none.
+  double cpus = 1;
+  uint64 memory_bytes = 2;
+  uint64 pids = 3;
+}
+
+// One sample of a container. Rates are over the interval before t_unix_ms;
+// gauges are the value at it.
+message EngineContainerSample {
+  int64 t_unix_ms = 1;
+  // CPU time used per second (1 = one CPU busy): cpu.stat usage_usec.
+  optional double cpu_cores = 2;
+  // CPU bandwidth throttling per second, summed over CPUs: cpu.stat
+  // throttled_usec.
+  optional double cpu_throttled_cores = 3;
+  // memory.current: anonymous memory and page cache.
+  optional uint64 mem_bytes = 4;
+  // memory.current less memory.stat inactive_file: what `docker stats`
+  // shows as usage.
+  optional uint64 mem_working_set_bytes = 5;
+  // The share of the interval (0-100) in which some, or all, of its tasks
+  // waited on memory (memory.pressure), on CPU (cpu.pressure) or on IO
+  // (io.pressure).
+  optional double mem_pressure_some_pct = 6;
+  optional double mem_pressure_full_pct = 7;
+  optional double cpu_pressure_some_pct = 8;
+  optional double io_pressure_some_pct = 9;
+  // Bytes per second read from and written to block devices (io.stat,
+  // every device): the disk, not the page cache. Unset while the guest's
+  // cgroups do not enable the io controller (the shipped guest enables cpu,
+  // memory, pids and cpuset only); the machine's disk IO is in
+  // EngineMachineSample.
+  optional double io_read_bps = 10;
+  optional double io_write_bps = 11;
+  // pids.current: processes and threads.
+  optional uint64 pids = 12;
+  // Its writable layer's disk, and the disk of the named volumes it mounts
+  // (shared dependency caches left out), measured at most once a minute.
+  optional uint64 rootfs_bytes = 13;
+  optional uint64 volumes_bytes = 14;
+  // Latest sample only: memory.peak (since the start), memory.max (unset
+  // for none), memory.events oom_kill, and when the sizes were measured.
+  optional uint64 mem_peak_bytes = 15;
+  optional uint64 mem_max_bytes = 16;
+  optional uint64 oom_kills = 17;
+  optional int64 disk_unix_ms = 18;
+}
+
+// A series on a grid: bucket i covers [start_unix_ms + i*step_ms,
+// start_unix_ms + (i+1)*step_ms), and every column has count values. A
+// bucket's value is the mean of the samples in it for rates and shares,
+// the max for memory, pids and sizes; NaN where no sample fell. Columns the
+// call did not ask for are empty.
+message EngineContainerSeries {
+  int64 start_unix_ms = 1;
+  int64 step_ms = 2;
+  uint32 count = 3;
+  repeated double cpu_cores = 4;
+  repeated double cpu_throttled_cores = 5;
+  repeated double mem_bytes = 6;
+  repeated double mem_working_set_bytes = 7;
+  repeated double mem_pressure_some_pct = 8;
+  repeated double mem_pressure_full_pct = 9;
+  repeated double cpu_pressure_some_pct = 10;
+  repeated double io_pressure_some_pct = 11;
+  repeated double io_read_bps = 12;
+  repeated double io_write_bps = 13;
+  repeated double pids = 14;
+  repeated double rootfs_bytes = 15;
+  repeated double volumes_bytes = 16;
+}
+
+// A family's containers summed: the latest sample over those running, the
+// series over every member the answer lists.
+message EngineFamilyStats {
+  string name = 1;
+  uint32 containers = 2;
+  uint32 running = 3;
+  EngineContainerSample latest = 4;
+  EngineContainerSeries series = 5;
+}
+
+message EngineMachineStats {
+  uint32 cpus = 1;
+  uint64 memory_bytes = 2;
+  uint64 os_disk_total_bytes = 3;
+  // 0 without a cache disk.
+  uint64 cache_disk_total_bytes = 4;
+  EngineMachineSample latest = 5;
+  EngineMachineSeries series = 6;
+}
+
+// One sample of the machine: the guest kernel's figures, then the sums over
+// the containers sampled in the same pass.
+message EngineMachineSample {
+  int64 t_unix_ms = 1;
+  // Busy CPUs over the interval (/proc/stat).
+  optional double cpu_cores = 2;
+  // MemTotal - MemAvailable, and MemAvailable.
+  optional uint64 mem_used_bytes = 3;
+  optional uint64 mem_available_bytes = 4;
+  // The share of the interval (0-100) stalled (/proc/pressure).
+  optional double cpu_pressure_some_pct = 5;
+  optional double mem_pressure_some_pct = 6;
+  optional double mem_pressure_full_pct = 7;
+  optional double io_pressure_some_pct = 8;
+  optional double io_pressure_full_pct = 9;
+  optional uint64 os_disk_free_bytes = 10;
+  // Unset without a cache disk.
+  optional uint64 cache_disk_free_bytes = 11;
+  optional uint64 containers_running = 12;
+  optional double containers_cpu_cores = 13;
+  optional uint64 containers_mem_bytes = 14;
+  optional uint64 containers_mem_working_set_bytes = 15;
+  optional double containers_io_read_bps = 16;
+  optional double containers_io_write_bps = 17;
+  optional uint64 containers_pids = 18;
+  optional double load1 = 19;
+  // Bytes per second the guest read from and wrote to its OS disk and its
+  // cache disk (/proc/diskstats): all of the machine's disk IO, whoever
+  // caused it. Unset without a cache disk.
+  optional double os_disk_read_bps = 20;
+  optional double os_disk_write_bps = 21;
+  optional double cache_disk_read_bps = 22;
+  optional double cache_disk_write_bps = 23;
+}
+
+// The machine's series: as EngineContainerSeries; free space and available
+// memory buckets are the min, used memory, counts and pids the max.
+message EngineMachineSeries {
+  int64 start_unix_ms = 1;
+  int64 step_ms = 2;
+  uint32 count = 3;
+  repeated double cpu_cores = 4;
+  repeated double mem_used_bytes = 5;
+  repeated double mem_available_bytes = 6;
+  repeated double cpu_pressure_some_pct = 7;
+  repeated double mem_pressure_some_pct = 8;
+  repeated double mem_pressure_full_pct = 9;
+  repeated double io_pressure_some_pct = 10;
+  repeated double io_pressure_full_pct = 11;
+  repeated double os_disk_free_bytes = 12;
+  repeated double cache_disk_free_bytes = 13;
+  repeated double containers_running = 14;
+  repeated double containers_cpu_cores = 15;
+  repeated double containers_mem_bytes = 16;
+  repeated double containers_mem_working_set_bytes = 17;
+  repeated double containers_io_read_bps = 18;
+  repeated double containers_io_write_bps = 19;
+  repeated double containers_pids = 20;
+  repeated double load1 = 21;
+  repeated double os_disk_read_bps = 22;
+  repeated double os_disk_write_bps = 23;
+  repeated double cache_disk_read_bps = 24;
+  repeated double cache_disk_write_bps = 25;
+}
+
+// The sampler's account of itself: its policy (machine.json cache.stats),
+// what it holds, and what it has cost.
+message EngineStatsSampler {
+  double interval_seconds = 1;
+  // 0: sizes are not measured.
+  double disk_interval_seconds = 2;
+  double retain_exited_seconds = 3;
+  int64 max_memory_bytes = 4;
+  // What the series hold now.
+  int64 memory_bytes = 5;
+  uint32 series = 6;
+  uint64 points = 7;
+  uint64 passes = 8;
+  uint32 containers_sampled = 9;
+  int64 last_pass_unix_ms = 10;
+  // The latest pass's wall time and its thread's CPU time.
+  double last_pass_ms = 11;
+  double last_pass_cpu_ms = 12;
+  double cpu_seconds_total = 13;
+  uint64 disk_passes = 14;
+  double last_disk_pass_ms = 15;
+  double disk_cpu_seconds_total = 16;
+  // Points the memory budget took back.
+  uint64 evicted_points = 17;
+  // How long the latest pass held the engine's lock (copying a few fields
+  // of each container): what a container start or stop could have waited.
+  double last_pass_lock_ms = 18;
+}

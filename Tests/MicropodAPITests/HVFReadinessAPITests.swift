@@ -322,6 +322,8 @@ final class FakeGuestDockerAPI: @unchecked Sendable {
     struct Request: Sendable {
         var method: String
         var path: String
+        /// The query string as sent (percent-encoded, without the `?`).
+        var query: String = ""
     }
 
     typealias Route = @Sendable (Request) -> (status: Int, body: Data)
@@ -391,9 +393,10 @@ final class FakeGuestDockerAPI: @unchecked Sendable {
         let head = String(decoding: data[..<data.range(of: separator)!.lowerBound], as: UTF8.self)
         let line = head.split(separator: "\r\n", maxSplits: 1).first?.split(separator: " ") ?? []
         guard line.count >= 2 else { return }
-        var path = URLComponents(string: "http://guest" + line[1])?.path ?? ""
+        let components = URLComponents(string: "http://guest" + line[1])
+        var path = components?.path ?? ""
         if path.hasPrefix("/v1.") { path = String(path.drop { $0 != "/" }.dropFirst().drop { $0 != "/" }) }
-        let request = Request(method: String(line[0]), path: path)
+        let request = Request(method: String(line[0]), path: path, query: components?.percentEncodedQuery ?? "")
         lock.withLock { seen.append(request) }
         let (status, body) = path == "/_ping" ? (200, Data("OK".utf8)) : route(request)
         let response =

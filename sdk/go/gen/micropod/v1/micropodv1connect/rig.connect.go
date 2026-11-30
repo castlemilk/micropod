@@ -54,6 +54,18 @@ const (
 	// RigServiceGetMachineCapacityProcedure is the fully-qualified name of the RigService's
 	// GetMachineCapacity RPC.
 	RigServiceGetMachineCapacityProcedure = "/micropod.v1.RigService/GetMachineCapacity"
+	// RigServiceListEngineContainerStatsProcedure is the fully-qualified name of the RigService's
+	// ListEngineContainerStats RPC.
+	RigServiceListEngineContainerStatsProcedure = "/micropod.v1.RigService/ListEngineContainerStats"
+	// RigServiceGetEngineContainerStatsProcedure is the fully-qualified name of the RigService's
+	// GetEngineContainerStats RPC.
+	RigServiceGetEngineContainerStatsProcedure = "/micropod.v1.RigService/GetEngineContainerStats"
+	// RigServiceListEngineFamilyStatsProcedure is the fully-qualified name of the RigService's
+	// ListEngineFamilyStats RPC.
+	RigServiceListEngineFamilyStatsProcedure = "/micropod.v1.RigService/ListEngineFamilyStats"
+	// RigServiceGetEngineMachineStatsProcedure is the fully-qualified name of the RigService's
+	// GetEngineMachineStats RPC.
+	RigServiceGetEngineMachineStatsProcedure = "/micropod.v1.RigService/GetEngineMachineStats"
 	// RigServiceControlMachineProcedure is the fully-qualified name of the RigService's ControlMachine
 	// RPC.
 	RigServiceControlMachineProcedure = "/micropod.v1.RigService/ControlMachine"
@@ -96,6 +108,24 @@ type RigServiceClient interface {
 	// no listing); the Mac's memory pressure is read in this process. Never
 	// boots anything: unavailable while the machine does not serve.
 	GetMachineCapacity(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineCapacity], error)
+	// The guest engine's resource series (stats.proto): every container's
+	// identity, latest sample and, with a window, its series; its families;
+	// and the machine's: what a CPU, memory and disk sparkline per container
+	// and for the machine needs, in one request of bounded size. Each call is
+	// one guest request answered from the engine's own store (no container is
+	// asked, nothing is listed); unavailable while the machine does not serve
+	// or its engine predates the routes. GET /v1/rig/stats/containers, with
+	// the query's fields as URL parameters (since, after, step, fields,
+	// machine_fields, state, family, labels).
+	ListEngineContainerStats(context.Context, *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineContainerStatsList], error)
+	// One container's (GET /v1/rig/stats/containers/{id}); not_found when the
+	// engine has no stats for it.
+	GetEngineContainerStats(context.Context, *connect.Request[v1.GetEngineContainerStatsRequest]) (*connect.Response[v1.EngineContainerStatsReply], error)
+	// The containers summed by family (GET /v1/rig/stats/families).
+	ListEngineFamilyStats(context.Context, *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineFamilyStatsList], error)
+	// The machine's own series and the sampler's account of itself
+	// (GET /v1/rig/stats/machine).
+	GetEngineMachineStats(context.Context, *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineMachineStatsReply], error)
 	// Start (returns once the guest answers), stop (a stop on request: Ping and
 	// GetSystem then say stopped and nothing restarts it on demand) or restart
 	// the machine; replies with its status afterwards. Stop and restart are
@@ -177,6 +207,30 @@ func NewRigServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...
 			connect.WithSchema(rigServiceMethods.ByName("GetMachineCapacity")),
 			connect.WithClientOptions(opts...),
 		),
+		listEngineContainerStats: connect.NewClient[v1.EngineStatsQuery, v1.EngineContainerStatsList](
+			httpClient,
+			baseURL+RigServiceListEngineContainerStatsProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("ListEngineContainerStats")),
+			connect.WithClientOptions(opts...),
+		),
+		getEngineContainerStats: connect.NewClient[v1.GetEngineContainerStatsRequest, v1.EngineContainerStatsReply](
+			httpClient,
+			baseURL+RigServiceGetEngineContainerStatsProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("GetEngineContainerStats")),
+			connect.WithClientOptions(opts...),
+		),
+		listEngineFamilyStats: connect.NewClient[v1.EngineStatsQuery, v1.EngineFamilyStatsList](
+			httpClient,
+			baseURL+RigServiceListEngineFamilyStatsProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("ListEngineFamilyStats")),
+			connect.WithClientOptions(opts...),
+		),
+		getEngineMachineStats: connect.NewClient[v1.EngineStatsQuery, v1.EngineMachineStatsReply](
+			httpClient,
+			baseURL+RigServiceGetEngineMachineStatsProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("GetEngineMachineStats")),
+			connect.WithClientOptions(opts...),
+		),
 		controlMachine: connect.NewClient[v1.ControlMachineRequest, v1.HVFMachineStatus](
 			httpClient,
 			baseURL+RigServiceControlMachineProcedure,
@@ -200,17 +254,21 @@ func NewRigServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...
 
 // rigServiceClient implements RigServiceClient.
 type rigServiceClient struct {
-	getRigHealth        *connect.Client[v1.Empty, v1.RigHealth]
-	getRigMode          *connect.Client[v1.Empty, v1.RigMode]
-	setRigMode          *connect.Client[v1.SetRigModeRequest, v1.RigMode]
-	getHVFUpdateStatus  *connect.Client[v1.Empty, v1.HVFUpdateStatus]
-	applyHVFUpdate      *connect.Client[v1.HVFUpdateRequest, v1.HVFUpdateResult]
-	rollbackHVFUpdate   *connect.Client[v1.HVFUpdateRequest, v1.HVFUpdateResult]
-	getMachineStatus    *connect.Client[v1.Empty, v1.HVFMachineStatus]
-	getMachineCapacity  *connect.Client[v1.Empty, v1.MachineCapacity]
-	controlMachine      *connect.Client[v1.ControlMachineRequest, v1.HVFMachineStatus]
-	setMachineAutostart *connect.Client[v1.SetMachineAutostartRequest, v1.HVFMachineStatus]
-	setupMachine        *connect.Client[v1.SetupMachineRequest, v1.SetupMachineResult]
+	getRigHealth             *connect.Client[v1.Empty, v1.RigHealth]
+	getRigMode               *connect.Client[v1.Empty, v1.RigMode]
+	setRigMode               *connect.Client[v1.SetRigModeRequest, v1.RigMode]
+	getHVFUpdateStatus       *connect.Client[v1.Empty, v1.HVFUpdateStatus]
+	applyHVFUpdate           *connect.Client[v1.HVFUpdateRequest, v1.HVFUpdateResult]
+	rollbackHVFUpdate        *connect.Client[v1.HVFUpdateRequest, v1.HVFUpdateResult]
+	getMachineStatus         *connect.Client[v1.Empty, v1.HVFMachineStatus]
+	getMachineCapacity       *connect.Client[v1.Empty, v1.MachineCapacity]
+	listEngineContainerStats *connect.Client[v1.EngineStatsQuery, v1.EngineContainerStatsList]
+	getEngineContainerStats  *connect.Client[v1.GetEngineContainerStatsRequest, v1.EngineContainerStatsReply]
+	listEngineFamilyStats    *connect.Client[v1.EngineStatsQuery, v1.EngineFamilyStatsList]
+	getEngineMachineStats    *connect.Client[v1.EngineStatsQuery, v1.EngineMachineStatsReply]
+	controlMachine           *connect.Client[v1.ControlMachineRequest, v1.HVFMachineStatus]
+	setMachineAutostart      *connect.Client[v1.SetMachineAutostartRequest, v1.HVFMachineStatus]
+	setupMachine             *connect.Client[v1.SetupMachineRequest, v1.SetupMachineResult]
 }
 
 // GetRigHealth calls micropod.v1.RigService.GetRigHealth.
@@ -251,6 +309,26 @@ func (c *rigServiceClient) GetMachineStatus(ctx context.Context, req *connect.Re
 // GetMachineCapacity calls micropod.v1.RigService.GetMachineCapacity.
 func (c *rigServiceClient) GetMachineCapacity(ctx context.Context, req *connect.Request[v1.Empty]) (*connect.Response[v1.MachineCapacity], error) {
 	return c.getMachineCapacity.CallUnary(ctx, req)
+}
+
+// ListEngineContainerStats calls micropod.v1.RigService.ListEngineContainerStats.
+func (c *rigServiceClient) ListEngineContainerStats(ctx context.Context, req *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineContainerStatsList], error) {
+	return c.listEngineContainerStats.CallUnary(ctx, req)
+}
+
+// GetEngineContainerStats calls micropod.v1.RigService.GetEngineContainerStats.
+func (c *rigServiceClient) GetEngineContainerStats(ctx context.Context, req *connect.Request[v1.GetEngineContainerStatsRequest]) (*connect.Response[v1.EngineContainerStatsReply], error) {
+	return c.getEngineContainerStats.CallUnary(ctx, req)
+}
+
+// ListEngineFamilyStats calls micropod.v1.RigService.ListEngineFamilyStats.
+func (c *rigServiceClient) ListEngineFamilyStats(ctx context.Context, req *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineFamilyStatsList], error) {
+	return c.listEngineFamilyStats.CallUnary(ctx, req)
+}
+
+// GetEngineMachineStats calls micropod.v1.RigService.GetEngineMachineStats.
+func (c *rigServiceClient) GetEngineMachineStats(ctx context.Context, req *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineMachineStatsReply], error) {
+	return c.getEngineMachineStats.CallUnary(ctx, req)
 }
 
 // ControlMachine calls micropod.v1.RigService.ControlMachine.
@@ -300,6 +378,24 @@ type RigServiceHandler interface {
 	// no listing); the Mac's memory pressure is read in this process. Never
 	// boots anything: unavailable while the machine does not serve.
 	GetMachineCapacity(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineCapacity], error)
+	// The guest engine's resource series (stats.proto): every container's
+	// identity, latest sample and, with a window, its series; its families;
+	// and the machine's: what a CPU, memory and disk sparkline per container
+	// and for the machine needs, in one request of bounded size. Each call is
+	// one guest request answered from the engine's own store (no container is
+	// asked, nothing is listed); unavailable while the machine does not serve
+	// or its engine predates the routes. GET /v1/rig/stats/containers, with
+	// the query's fields as URL parameters (since, after, step, fields,
+	// machine_fields, state, family, labels).
+	ListEngineContainerStats(context.Context, *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineContainerStatsList], error)
+	// One container's (GET /v1/rig/stats/containers/{id}); not_found when the
+	// engine has no stats for it.
+	GetEngineContainerStats(context.Context, *connect.Request[v1.GetEngineContainerStatsRequest]) (*connect.Response[v1.EngineContainerStatsReply], error)
+	// The containers summed by family (GET /v1/rig/stats/families).
+	ListEngineFamilyStats(context.Context, *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineFamilyStatsList], error)
+	// The machine's own series and the sampler's account of itself
+	// (GET /v1/rig/stats/machine).
+	GetEngineMachineStats(context.Context, *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineMachineStatsReply], error)
 	// Start (returns once the guest answers), stop (a stop on request: Ping and
 	// GetSystem then say stopped and nothing restarts it on demand) or restart
 	// the machine; replies with its status afterwards. Stop and restart are
@@ -377,6 +473,30 @@ func NewRigServiceHandler(svc RigServiceHandler, opts ...connect.HandlerOption) 
 		connect.WithSchema(rigServiceMethods.ByName("GetMachineCapacity")),
 		connect.WithHandlerOptions(opts...),
 	)
+	rigServiceListEngineContainerStatsHandler := connect.NewUnaryHandler(
+		RigServiceListEngineContainerStatsProcedure,
+		svc.ListEngineContainerStats,
+		connect.WithSchema(rigServiceMethods.ByName("ListEngineContainerStats")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceGetEngineContainerStatsHandler := connect.NewUnaryHandler(
+		RigServiceGetEngineContainerStatsProcedure,
+		svc.GetEngineContainerStats,
+		connect.WithSchema(rigServiceMethods.ByName("GetEngineContainerStats")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceListEngineFamilyStatsHandler := connect.NewUnaryHandler(
+		RigServiceListEngineFamilyStatsProcedure,
+		svc.ListEngineFamilyStats,
+		connect.WithSchema(rigServiceMethods.ByName("ListEngineFamilyStats")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceGetEngineMachineStatsHandler := connect.NewUnaryHandler(
+		RigServiceGetEngineMachineStatsProcedure,
+		svc.GetEngineMachineStats,
+		connect.WithSchema(rigServiceMethods.ByName("GetEngineMachineStats")),
+		connect.WithHandlerOptions(opts...),
+	)
 	rigServiceControlMachineHandler := connect.NewUnaryHandler(
 		RigServiceControlMachineProcedure,
 		svc.ControlMachine,
@@ -413,6 +533,14 @@ func NewRigServiceHandler(svc RigServiceHandler, opts ...connect.HandlerOption) 
 			rigServiceGetMachineStatusHandler.ServeHTTP(w, r)
 		case RigServiceGetMachineCapacityProcedure:
 			rigServiceGetMachineCapacityHandler.ServeHTTP(w, r)
+		case RigServiceListEngineContainerStatsProcedure:
+			rigServiceListEngineContainerStatsHandler.ServeHTTP(w, r)
+		case RigServiceGetEngineContainerStatsProcedure:
+			rigServiceGetEngineContainerStatsHandler.ServeHTTP(w, r)
+		case RigServiceListEngineFamilyStatsProcedure:
+			rigServiceListEngineFamilyStatsHandler.ServeHTTP(w, r)
+		case RigServiceGetEngineMachineStatsProcedure:
+			rigServiceGetEngineMachineStatsHandler.ServeHTTP(w, r)
 		case RigServiceControlMachineProcedure:
 			rigServiceControlMachineHandler.ServeHTTP(w, r)
 		case RigServiceSetMachineAutostartProcedure:
@@ -458,6 +586,22 @@ func (UnimplementedRigServiceHandler) GetMachineStatus(context.Context, *connect
 
 func (UnimplementedRigServiceHandler) GetMachineCapacity(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineCapacity], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.GetMachineCapacity is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) ListEngineContainerStats(context.Context, *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineContainerStatsList], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.ListEngineContainerStats is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) GetEngineContainerStats(context.Context, *connect.Request[v1.GetEngineContainerStatsRequest]) (*connect.Response[v1.EngineContainerStatsReply], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.GetEngineContainerStats is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) ListEngineFamilyStats(context.Context, *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineFamilyStatsList], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.ListEngineFamilyStats is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) GetEngineMachineStats(context.Context, *connect.Request[v1.EngineStatsQuery]) (*connect.Response[v1.EngineMachineStatsReply], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.GetEngineMachineStats is not implemented"))
 }
 
 func (UnimplementedRigServiceHandler) ControlMachine(context.Context, *connect.Request[v1.ControlMachineRequest]) (*connect.Response[v1.HVFMachineStatus], error) {

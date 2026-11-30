@@ -377,6 +377,28 @@ enum MCPToolCatalog {
                 "The shared HVF machine as every process sees it: installed assets, supervisor, phase, VMM pid, "
                 + "restarts, last exit and whether its last stop was asked for. Never boots it."),
         MCPTool(
+            name: "engine_stats",
+            description:
+                "The HVF machine engine's resource series (RigService stats calls): per container its identity "
+                + "(family, owner, trust, cache scope, limits, state, exit code, OOM), latest sample and, with since, "
+                + "a sparkline series of CPU (cores), memory, pressure, IO and disk; families summed; the machine. "
+                + "Sampled every 5 s by the engine, kept 1 h at full resolution and 24 h at 1 min; a stopped "
+                + "container is kept 30 min. Fields are named as in docs/shared-engine-rig.md \"Resource series\"; "
+                + "NaN is a value the engine does not have.",
+            parameters: [
+                .choice(
+                    "view", ["containers", "container", "families", "machine"],
+                    "What to read (default containers, or container when id is set)."),
+                .string("id", "Container ID, name or unique ID prefix (view container)."),
+                .duration(
+                    "since", "Series window back from the latest sample, e.g. 10m (containers: none by default)."),
+                .duration("step", "Bucket width, e.g. 30s (default the sampler's resolution)."),
+                .list("fields", "Series columns, e.g. cpu_cores, mem_working_set_bytes (default all)."),
+                .choice("state", ["running", "exited", "all"], "Only running or stopped containers (default all)."),
+                .string("family", "Only this family's containers."),
+                .choice("labels", ["default", "all", "none"], "Which labels each container carries."),
+            ]),
+        MCPTool(
             name: "machine_control",
             description:
                 "Start (waits until the guest answers), stop (on request: nothing restarts it on demand) or restart "

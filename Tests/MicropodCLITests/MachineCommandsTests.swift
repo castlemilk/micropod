@@ -196,6 +196,65 @@ final class MachineCommandsTests: XCTestCase {
         XCTAssertTrue(text.contains("headroom:   0 — under pressure: the cache disk is nearly full"), text)
     }
 
+    /// `machine top`: one sparkline character a bucket, a space where the
+    /// engine had no sample; the table names what each container is.
+    func testMachineTopRendersTheEngineSeries() {
+        XCTAssertEqual(MachineTopCommand.sparkline([0, 1, 2, .nan, 4], ceiling: 4), "▁▃▅ █")
+        XCTAssertEqual(MachineTopCommand.sparkline([3, 3]), "██", "scaled to the largest without a ceiling")
+        XCTAssertEqual(MachineTopCommand.sparkline([0, 0]), "▁▁")
+        XCTAssertEqual(MachineTopCommand.sparkline([9], ceiling: 2), "█", "held to the ceiling")
+        let list = Micropod_V1_EngineContainerStatsList.with {
+            $0.intervalSeconds = 5
+            $0.containers = [
+                .with {
+                    $0.id = String(repeating: "a", count: 64)
+                    $0.name = "burn"
+                    $0.family = "run-1"
+                    $0.state = "running"
+                    $0.limits = .with {
+                        $0.cpus = 2
+                        $0.memoryBytes = 1 << 30
+                    }
+                    $0.latest = .with {
+                        $0.cpuCores = 1.98
+                        $0.memWorkingSetBytes = 500 << 20
+                        $0.pids = 3
+                    }
+                    $0.series = .with {
+                        $0.count = 3
+                        $0.cpuCores = [.nan, 1, 2]
+                    }
+                },
+                .with {
+                    $0.id = String(repeating: "b", count: 64)
+                    $0.name = "oomer"
+                    $0.state = "exited"
+                    $0.exitCode = 137
+                    $0.oomKilled = true
+                },
+            ]
+            $0.machine = .with {
+                $0.cpus = 6
+                $0.memoryBytes = 8 << 30
+                $0.latest = .with { $0.cpuCores = 2.05 }
+            }
+            $0.sampler = .with {
+                $0.intervalSeconds = 5
+                $0.lastPassMs = 0.4
+                $0.passes = 12
+            }
+        }
+        let text = MachineTopCommand.listLines(list).joined(separator: "\n")
+        XCTAssertTrue(text.contains("machine: 6 CPUs, cpu 2.05"), text)
+        XCTAssertTrue(text.contains("burn"), text)
+        XCTAssertTrue(text.contains("run-1"), text)
+        XCTAssertTrue(text.contains("1.98"), text)
+        XCTAssertTrue(text.contains(" ▅█"), "the CPU sparkline against its 2-CPU limit: \(text)")
+        XCTAssertTrue(text.contains("exited (oom)"), text)
+        XCTAssertTrue(text.contains("sampler: every 5 s; last pass 0.40 ms"), text)
+        XCTAssertTrue(MachineCommands.handles(["top"]))
+    }
+
     func testDockerSocketFlag() throws {
         let rig = try policy(["--docker-socket", "any", "--default-trust", "untrusted"])
         XCTAssertEqual(rig.dockerSocket, .any)

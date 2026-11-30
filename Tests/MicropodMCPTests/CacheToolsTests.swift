@@ -45,6 +45,63 @@ final class CacheToolsTests: XCTestCase {
             .map { try $0.message(Micropod_V1_SetCachePolicyRequest.self) }
     }
 
+    // MARK: engine_stats
+
+    func testEngineStatsIsOneRigServiceCallWithTheQuery() async throws {
+        let fake = try FakeLocalAPI(unixSocket: socketPath)
+        defer { fake.stop() }
+        fake.respond { request in
+            switch request.rpc {
+            case "ListEngineContainerStats":
+                return FakeLocalAPI.unary(
+                    Micropod_V1_EngineContainerStatsList.with {
+                        $0.schema = "micropod.stats.v1"
+                        $0.containers = [
+                            .with {
+                                $0.id = "abc"
+                                $0.name = "burn"
+                                $0.latest = .with { $0.cpuCores = 1.5 }
+                            }
+                        ]
+                    })
+            case "GetEngineContainerStats":
+                return FakeLocalAPI.unary(
+                    Micropod_V1_EngineContainerStatsReply.with { $0.container = .with { $0.name = "burn" } })
+            case "GetEngineMachineStats":
+                return FakeLocalAPI.unary(
+                    Micropod_V1_EngineMachineStatsReply.with { $0.machine = .with { $0.cpus = 6 } })
+            default:
+                return FakeLocalAPI.unary(
+                    Micropod_V1_EngineFamilyStatsList.with { $0.families = [.with { $0.name = "run-1" }] })
+            }
+        }
+        let server = makeServer()
+        var reply = try await call(
+            server, "engine_stats",
+            ["since": "10m", "step": 30, "fields": ["cpu_cores", "mem_bytes"], "state": "running"])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertTrue(reply.text.contains(#""cpu_cores":1.5"#), "the engine's own field names: \(reply.text)")
+        reply = try await call(server, "engine_stats", ["id": "burn"])
+        XCTAssertTrue(reply.text.contains(#""name":"burn""#), reply.text)
+        reply = try await call(server, "engine_stats", ["view": "machine"])
+        XCTAssertTrue(reply.text.contains(#""cpus":6"#), reply.text)
+        reply = try await call(server, "engine_stats", ["view": "families", "family": "run-1"])
+        XCTAssertTrue(reply.text.contains("run-1"), reply.text)
+        reply = try await call(server, "engine_stats", ["view": "container"])
+        XCTAssertTrue(reply.isError, "a container view names one")
+
+        XCTAssertEqual(
+            fake.requests.map(\.rpc),
+            ["ListEngineContainerStats", "GetEngineContainerStats", "GetEngineMachineStats", "ListEngineFamilyStats"])
+        let list = try fake.requests[0].message(Micropod_V1_EngineStatsQuery.self)
+        XCTAssertEqual(list.sinceSeconds, 600)
+        XCTAssertEqual(list.stepSeconds, 30)
+        XCTAssertEqual(list.fields, ["cpu_cores", "mem_bytes"])
+        XCTAssertEqual(list.state, "running")
+        XCTAssertEqual(try fake.requests[1].message(Micropod_V1_GetEngineContainerStatsRequest.self).id, "burn")
+        XCTAssertEqual(try fake.requests[3].message(Micropod_V1_EngineStatsQuery.self).family, "run-1")
+    }
+
     // MARK: cache_prune
 
     func testPruneIsADryRunUnlessApplyIsTrue() async throws {

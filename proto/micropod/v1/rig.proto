@@ -6,6 +6,7 @@ option go_package = "github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micro
 
 import "buf/validate/validate.proto";
 import "micropod/v1/api.proto";
+import "micropod/v1/stats.proto";
 
 // The rootless rig: which execution mode new workloads use, the shared hvf
 // machine's state and lifecycle, and its versioned payload (VMM, kernel,
@@ -42,6 +43,24 @@ service RigService {
   // no listing); the Mac's memory pressure is read in this process. Never
   // boots anything: unavailable while the machine does not serve.
   rpc GetMachineCapacity(Empty) returns (MachineCapacity);
+  // The guest engine's resource series (stats.proto): every container's
+  // identity, latest sample and, with a window, its series; its families;
+  // and the machine's: what a CPU, memory and disk sparkline per container
+  // and for the machine needs, in one request of bounded size. Each call is
+  // one guest request answered from the engine's own store (no container is
+  // asked, nothing is listed); unavailable while the machine does not serve
+  // or its engine predates the routes. GET /v1/rig/stats/containers, with
+  // the query's fields as URL parameters (since, after, step, fields,
+  // machine_fields, state, family, labels).
+  rpc ListEngineContainerStats(EngineStatsQuery) returns (EngineContainerStatsList);
+  // One container's (GET /v1/rig/stats/containers/{id}); not_found when the
+  // engine has no stats for it.
+  rpc GetEngineContainerStats(GetEngineContainerStatsRequest) returns (EngineContainerStatsReply);
+  // The containers summed by family (GET /v1/rig/stats/families).
+  rpc ListEngineFamilyStats(EngineStatsQuery) returns (EngineFamilyStatsList);
+  // The machine's own series and the sampler's account of itself
+  // (GET /v1/rig/stats/machine).
+  rpc GetEngineMachineStats(EngineStatsQuery) returns (EngineMachineStatsReply);
   // Start (returns once the guest answers), stop (a stop on request: Ping and
   // GetSystem then say stopped and nothing restarts it on demand) or restart
   // the machine; replies with its status afterwards. Stop and restart are

@@ -40,6 +40,13 @@ enum MachineCommands {
                                                   CPUs, memory, containers by family, the guest's
                                                   pressure (PSI), disk space, start latency and the
                                                   recommended headroom (RigService/GetMachineCapacity)
+          micropod machine top [<container>] [--families | --machine] [--since 10m] [--step 30s]
+                               [--state running|exited|all] [--family NAME] [--fields a,b] [--watch] [--json]
+                                                  each running container's CPU, memory, IO and disk
+                                                  with sparklines (--state all: stopped ones too), from
+                                                  the series the engine samples every 5 s
+                                                  (RigService/ListEngineContainerStats); --watch
+                                                  refreshes. `machine stats <name>` is Apple machines'
           micropod machine disk [--json]          each disk's size: the image the guest sees, the
                                                   filesystem on it, and what it takes on the Mac
           micropod machine disk grow [--os 64g] [--cache 64g]
@@ -108,7 +115,7 @@ enum MachineCommands {
         """
 
     static let hvfOnly: Set<String> = [
-        "install", "start", "restart", "status", "capacity", "serve", "docker-endpoint", "buildkit-endpoint",
+        "install", "start", "restart", "status", "capacity", "top", "serve", "docker-endpoint", "buildkit-endpoint",
         "link-socket",
         "help", "cache", "builder", "autostart", "disk",
     ]
@@ -174,6 +181,7 @@ enum MachineCommands {
             case "capacity":
                 _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "machine capacity")
                 try await capacity(client, json: json)
+            case "top": try await MachineTopCommand.run(rest, client: client, json: json)
             case "logs": try await logs(rest, layout: client.layout)
             case "docker-endpoint":
                 _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "machine docker-endpoint")
