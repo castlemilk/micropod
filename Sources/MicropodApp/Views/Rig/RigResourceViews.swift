@@ -595,7 +595,8 @@ struct RigResourceDetailPane: View {
         containerID: String, row: RigResourceRow?, reader: any RigReading,
         guardPolicy: Micropod_V1_EnginePressureGuardSummary?, close: @escaping () -> Void,
         inspect: @escaping (RigContainerSheet.Pane) -> Void,
-        initial: Micropod_V1_EngineContainerStats? = nil
+        initial: Micropod_V1_EngineContainerStats? = nil, initialMounts: [RigMountFact]? = nil,
+        window: RigResourceWindow = .tenMinutes
     ) {
         self.containerID = containerID
         self.row = row
@@ -604,6 +605,8 @@ struct RigResourceDetailPane: View {
         self.close = close
         self.inspect = inspect
         _reply = State(initialValue: initial)
+        _mounts = State(initialValue: initialMounts)
+        _window = State(initialValue: window)
     }
 
     var body: some View {
@@ -661,7 +664,6 @@ struct RigResourceDetailPane: View {
     }
 
     private func readMounts() async {
-        mounts = nil
         guard row?.phase != .removed, let data = try? await reader.inspect(id: containerID) else {
             mounts = []
             return
@@ -703,7 +705,9 @@ struct RigResourceDetailPane: View {
                 )
                 .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.secondary)
             }
-            if let reason = row.guardState?.reason ?? (row.endReason.map { "Ended: \($0)" }) {
+            if let reason = row.guardState.flatMap({ g in
+                g.reason.map { g.state == .wouldKill ? "Would be \($0) (the rule only reports)" : $0 }
+            }) ?? row.endReason.map({ "Ended: \($0)" }) {
                 Label {
                     Text(reason).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 } icon: {
