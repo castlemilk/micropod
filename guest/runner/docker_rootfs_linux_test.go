@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	containers "github.com/containerd/containerd/api/services/containers/v1"
+	snapshots "github.com/containerd/containerd/api/services/snapshots/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -208,5 +211,42 @@ func TestDockerWritableRootFSAcknowledgedRunsReuseRootAcrossStopAndStart(t *test
 		if got := runtime.removedKeys[len(runtime.removedKeys)-1]; got != runID {
 			t.Fatalf("retired %s instead of scratch %s", got, runID)
 		}
+	}
+}
+
+// A start whose attachment record cannot be saved (ENOSPC on a full OS disk)
+// never asked containerd to attach the layer, so it hands the run no binding:
+// the ordinary cleanup removes the pod. A binding there fenced the cleanup as
+// an unconfirmed attach until the next boot, leaking the pod and its shim.
+func TestDockerWritableRootFSUnsavedBindingLeavesNothingAttached(t *testing.T) {
+	old := writeRecord
+	t.Cleanup(func() { writeRecord = old })
+	writeRecord = func(r dockerRecord, _ string, durable bool) (bool, error) {
+		if r.RootFSBinding != nil {
+			return false, fmt.Errorf("write state.tmp: %w", syscall.ENOSPC)
+		}
+		return true, nil
+	}
+	dockerID, criID := strings.Repeat("a", 64), strings.Repeat("d", 64)
+	pod := ownedPod{id: strings.Repeat("b", 32), pod: strings.Repeat("c", 64)}
+	parent := "sha256:" + strings.Repeat("e", 64)
+	client := &rootFSRuntimeContainers{t: t, current: &containers.Container{ID: criID, Sandbox: pod.pod,
+		Snapshotter: dockerRootFSSnapshotter, SnapshotKey: criID, Labels: map[string]string{owner: pod.id}}}
+	snaps := &keyedRootFSSnapshots{infos: map[string]*snapshots.Info{
+		criID: {Name: criID, Kind: snapshots.Kind_ACTIVE, Parent: parent}}}
+	s := &dockerEngine{node: node{containers: client, snapshots: snaps}}
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: dockerID, Name: "full", Phase: "starting"}, changed: make(chan struct{})}
+	binding, err := s.bindDockerRootFS(t.Context(), c, pod, criID)
+	if !errors.Is(err, syscall.ENOSPC) || !strings.Contains(err.Error(), "record writable rootfs attachment") {
+		t.Fatalf("bind returned %v", err)
+	}
+	if binding != nil {
+		t.Fatalf("an attach never sent left the run a binding to fence: %+v", binding)
+	}
+	if client.updates != 0 || client.current.GetSnapshotKey() != criID {
+		t.Fatalf("containerd was asked to attach (%d updates, key %s)", client.updates, client.current.GetSnapshotKey())
+	}
+	if c.RootFSBinding != nil || c.RootFS == nil || c.RootFS.Ready {
+		t.Fatalf("the record in memory claims what the disk does not: binding %+v rootfs %+v", c.RootFSBinding, c.RootFS)
 	}
 }
