@@ -1,0 +1,503 @@
+{
+ "budget": {
+  "maxAgeDays": 30,
+  "maxBytes": 30064771072,
+  "minFreeBytes": 0,
+  "utilizationPct": 9.1
+ },
+ "cacheDisk": {
+  "device": "/dev/vdb",
+  "freeBytes": 98096250880,
+  "mounted": true,
+  "sizeBytes": 101328064512,
+  "state": "mounted"
+ },
+ "discardedAtStart": [],
+ "evictions": {
+  "evictedBytes": 0,
+  "evictedFiles": 0,
+  "evictedUnits": 0,
+  "evictions": 0
+ },
+ "keptAtStart": [],
+ "metrics": {
+  "cache_attach": {
+   "cargo": 14,
+   "corepack": 675,
+   "gobuild": 673,
+   "gomod": 640,
+   "npm": 656,
+   "pip": 668,
+   "pnpm": 668,
+   "uv": 668,
+   "yarn": 127,
+   "yarnberry": 127
+  },
+  "cache_evictions": 0,
+  "cache_last_sweep_unix": 0
+ },
+ "mountL0Point": "/micropod/cache-l0",
+ "mountPoint": "/micropod/cache",
+ "policy": {
+  "allowedScopes": [
+   "*"
+  ],
+  "defaultLimits": "none",
+  "defaultScope": "default",
+  "defaultTrust": "untrusted",
+  "dockerSocket": "any",
+  "goProxy": "http://10.42.0.1:7677/go|direct",
+  "goTrimpath": true,
+  "imageNames": "family",
+  "maxAgeDays": 30,
+  "maxBytes": 30064771072,
+  "mode": "auto",
+  "npmRegistry": "http://10.42.0.1:7677/npm",
+  "pnpmLegacyEnv": true,
+  "proxyUntrusted": true,
+  "sealedGo": {
+   "mode": "modules",
+   "toolchains": [
+    "docker.io/library/golang@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666"
+   ]
+  },
+  "sharedL0": true,
+  "tools": [
+   "gomod",
+   "gobuild",
+   "npm",
+   "pnpm",
+   "yarn",
+   "yarnberry",
+   "pip",
+   "uv",
+   "cargo",
+   "corepack",
+   "maven",
+   "gradle",
+   "bun",
+   "sccache",
+   "playwright"
+  ]
+ },
+ "policyDigest": "3a4dbfd09a1debd8",
+ "root": "/var/lib/micropod/caches",
+ "scopes": {
+  "cf-cuttlefish-a85d555e38e6": [
+   "cargo",
+   "corepack",
+   "gobuild",
+   "yarn.u0",
+   "yarnberry"
+  ],
+  "cf-gha-acme-web-19612a40717a": [
+   "corepack",
+   "gobuild",
+   "pip.u0",
+   "pip.u65532",
+   "uv"
+  ],
+  "global": [
+   "corepack",
+   "gomod",
+   "npm",
+   "pip.u0",
+   "pnpm",
+   "uv"
+  ]
+ },
+ "sealed": {
+  "heldBytes": 0,
+  "keys": [
+   {
+    "batches": [
+     {
+      "bytes": 156989915,
+      "config": "notrimpath",
+      "cpuSeconds": 29.48346,
+      "dropped": {
+       "unchanged-rewrite": 1
+      },
+      "files": 2663,
+      "gen": "gen-000003",
+      "id": "95e39f852f09b1595c441b7e",
+      "kind": "std",
+      "lastUsed": 1795996191,
+      "published": 1795996191,
+      "reason": "go1.27.4",
+      "series": "std",
+      "status": "published"
+     },
+     {
+      "bytes": 74994086,
+      "config": "cgo1",
+      "cpuSeconds": 13.25891,
+      "files": 1236,
+      "gen": "gen-000001",
+      "id": "a5c66425c7311174059ac2f9",
+      "kind": "modules",
+      "lastUsed": 1795997639,
+      "modules": [
+       "dario.cat/mergo@v1.0.2",
+       "github.com/cenkalti/backoff/v4@v4.3.0"
+      ],
+      "packages": [
+       "dario.cat/mergo",
+       "github.com/cenkalti/backoff/v4",
+       "... 7 more"
+      ],
+      "published": 1795996531,
+      "requireDigest": "3e1ff67b7ed99b66c728997d",
+      "scope": "cf-phasea-store-202611292354-c0d682a176f9",
+      "series": "mod",
+      "status": "published"
+     },
+     {
+      "bytes": 158004606,
+      "config": "cgo1",
+      "cpuSeconds": 31.931329,
+      "files": 3827,
+      "gen": "gen-000001",
+      "id": "bd5023a4cbbb076ef243f9fd",
+      "kind": "std",
+      "lastUsed": 1795996117,
+      "published": 1795996117,
+      "reason": "go1.27.4",
+      "series": "std",
+      "status": "published"
+     },
+     {
+      "config": "cgo1",
+      "failedUntil": 1796006142,
+      "failures": 5,
+      "id": "c4b0c343ee43323def48ad7f",
+      "kind": "modules",
+      "modules": [
+       "git.corp.example/team/private@v1.0.20261129235400"
+      ],
+      "packages": [
+       "git.corp.example/team/private",
+       "... 0 more"
+      ],
+      "reason": "proxy: the dependency proxy holds none of the 1 required modules",
+      "requireDigest": "5b49ba193838c2c102d256c4",
+      "scope": "cf-phasea-store-202611292354-p-8e71ab2ae88f",
+      "series": "mod",
+      "status": "failed"
+     },
+     {
+      "bytes": 31326789,
+      "config": "cgo0",
+      "cpuSeconds": 5.674149,
+      "files": 232,
+      "gen": "gen-000002",
+      "id": "d8225ca609064c1d348e4781",
+      "kind": "std",
+      "lastUsed": 1795996150,
+      "published": 1795996150,
+      "reason": "go1.27.4",
+      "series": "std",
+      "status": "published"
+     },
+     {
+      "bytes": 7931415,
+      "config": "cgo1",
+      "cpuSeconds": 2.975953,
+      "files": 95,
+      "gen": "gen-000002",
+      "id": "e901c4ec3e418befde4711b3",
+      "kind": "modules",
+      "lastUsed": 1795997639,
+      "modules": [
+       "dario.cat/mergo@v1.0.2",
+       "github.com/cenkalti/backoff/v4@v4.3.0"
+      ],
+      "over": [
+       "a5c66425c7311174059ac2f9"
+      ],
+      "packages": [
+       "dario.cat/mergo",
+       "github.com/cenkalti/backoff/v4",
+       "... 7 more"
+      ],
+      "published": 1795996791,
+      "requireDigest": "f1126074f600c0707b2b6ecc",
+      "scope": "cf-phasea-store-202611292354-gb1-ee9620eadae0",
+      "series": "mod",
+      "status": "published"
+     }
+    ],
+    "goVersion": "go1.27.4",
+    "imageID": "sha256:9bbd1b0ecc87070a73e69b6f23f2857b3a9be7765178380073e2a6596466f5cb",
+    "key": "9bbd1b0ecc87070a73e69b6f23f2857b",
+    "pinned": true,
+    "ref": "docker.io/library/golang@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666",
+    "series": {
+     "mod": {
+      "bytes": 82925501,
+      "current": "gen-000002",
+      "files": 1331,
+      "generations": [
+       "gen-000002"
+      ],
+      "held": [
+       "gen-000002"
+      ],
+      "published": 1795996791
+     },
+     "std": {
+      "bytes": 346321310,
+      "current": "gen-000003",
+      "files": 6722,
+      "generations": [
+       "gen-000003"
+      ],
+      "held": [
+       "gen-000003"
+      ],
+      "published": 1795996191
+     }
+    }
+   }
+  ],
+  "maxBytes": 8589934592,
+  "mode": "modules",
+  "overlay": {
+   "index": "Y",
+   "metacopy": "Y",
+   "redirect_always_follow": "N",
+   "redirect_dir": "Y",
+   "xino_auto": "Y"
+  },
+  "queue": [
+   "9bbd1b0ecc87/mod modules cgo1 cf-phasea-store-202611292354-p-8e71ab2ae88f"
+  ],
+  "queueDepth": 1,
+  "usedBytes": 459239424
+ },
+ "totals": {
+  "dirtyCount": 0,
+  "inUseCount": 3,
+  "l0Bytes": 595697664,
+  "l1Bytes": 2127859712,
+  "logicalBytes": 2591710155,
+  "scopeCount": 19,
+  "totalBytes": 2723557376,
+  "totalFiles": 43090,
+  "unitCount": 94
+ },
+ "units": [
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 2,
+   "inUse": false,
+   "kind": "cargo",
+   "lastUsedUnix": 1796004155,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/cf-cuttlefish-a85d555e38e6/cargo",
+   "scope": "cf-cuttlefish-a85d555e38e6",
+   "unit": "cargo"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "corepack",
+   "lastUsedUnix": 1796004155,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/cf-cuttlefish-a85d555e38e6/corepack",
+   "scope": "cf-cuttlefish-a85d555e38e6",
+   "unit": "corepack"
+  },
+  {
+   "bytes": 965795840,
+   "dirty": false,
+   "files": 6304,
+   "inUse": false,
+   "kind": "gobuild",
+   "lastUsedUnix": 1796004155,
+   "layer": "L1",
+   "logicalBytes": 943798076,
+   "path": "scopes/cf-cuttlefish-a85d555e38e6/gobuild",
+   "scope": "cf-cuttlefish-a85d555e38e6",
+   "unit": "gobuild"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "yarn",
+   "lastUsedUnix": 1796004155,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/cf-cuttlefish-a85d555e38e6/yarn/u0",
+   "scope": "cf-cuttlefish-a85d555e38e6",
+   "uid": 0,
+   "unit": "yarn.u0"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "yarnberry",
+   "lastUsedUnix": 1796004155,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/cf-cuttlefish-a85d555e38e6/yarnberry",
+   "scope": "cf-cuttlefish-a85d555e38e6",
+   "unit": "yarnberry"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "corepack",
+   "lastUsedUnix": 1795884713,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/cf-gha-acme-web-19612a40717a/corepack",
+   "scope": "cf-gha-acme-web-19612a40717a",
+   "unit": "corepack"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "gobuild",
+   "lastUsedUnix": 1795884713,
+   "layer": "L1",
+   "logicalBytes": 0,
+   "path": "scopes/cf-gha-acme-web-19612a40717a/gobuild",
+   "scope": "cf-gha-acme-web-19612a40717a",
+   "unit": "gobuild"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "pip",
+   "lastUsedUnix": 1795884713,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/cf-gha-acme-web-19612a40717a/pip/u0",
+   "scope": "cf-gha-acme-web-19612a40717a",
+   "uid": 0,
+   "unit": "pip.u0"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "pip",
+   "lastUsedUnix": 1795884713,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/cf-gha-acme-web-19612a40717a/pip/u65532",
+   "scope": "cf-gha-acme-web-19612a40717a",
+   "uid": 65532,
+   "unit": "pip.u65532"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "uv",
+   "lastUsedUnix": 1795884713,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/cf-gha-acme-web-19612a40717a/uv",
+   "scope": "cf-gha-acme-web-19612a40717a",
+   "unit": "uv"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "corepack",
+   "lastUsedUnix": 1795678184,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/global/corepack",
+   "scope": "global",
+   "unit": "corepack"
+  },
+  {
+   "bytes": 595697664,
+   "dirty": false,
+   "files": 19687,
+   "inUse": true,
+   "kind": "gomod",
+   "lastUsedUnix": 1796003428,
+   "layer": "L0",
+   "logicalBytes": 546855351,
+   "path": "scopes/global/gomod",
+   "scope": "global",
+   "unit": "gomod"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": true,
+   "kind": "npm",
+   "lastUsedUnix": 1796003428,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/global/npm",
+   "scope": "global",
+   "unit": "npm"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "pip",
+   "lastUsedUnix": 1795678184,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/global/pip/u0",
+   "scope": "global",
+   "uid": 0,
+   "unit": "pip.u0"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 1,
+   "inUse": true,
+   "kind": "pnpm",
+   "lastUsedUnix": 1796003428,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/global/pnpm",
+   "scope": "global",
+   "unit": "pnpm"
+  },
+  {
+   "bytes": 0,
+   "dirty": false,
+   "files": 0,
+   "inUse": false,
+   "kind": "uv",
+   "lastUsedUnix": 1795678184,
+   "layer": "L0",
+   "logicalBytes": 0,
+   "path": "scopes/global/uv",
+   "scope": "global",
+   "unit": "uv"
+  }
+ ]
+}

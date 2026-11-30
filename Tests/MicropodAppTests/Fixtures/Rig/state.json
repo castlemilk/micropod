@@ -1,0 +1,28 @@
+{
+ "allowHostPorts": [
+  7677,
+  7678
+ ],
+ "diskFlush": {
+  "cacheDisk": "barrier",
+  "osDisk": "fsync"
+ },
+ "health": "ok",
+ "healthSince": "2026-11-29T23:43:43Z",
+ "hostReach": "refused: containers reach no address of this Mac and no network only it reaches (VM bridges, VPNs), only the default route's LAN and the internet; the host gateway forwards only DNS and the host ports",
+ "loadedPayloadPath": "~/.micropod/hvf/versions/master-13852615",
+ "loadedPayloadRevision": "13852615",
+ "loadedPayloadVersion": "master",
+ "phase": "running",
+ "readyAt": "2026-11-29T23:43:32Z",
+ "restartCount": 0,
+ "schema": 1,
+ "startedAt": "2026-11-29T23:43:32Z",
+ "supervisorPID": 3581,
+ "supervisorStartSeconds": 1795995812,
+ "updatedAt": "2026-11-29T23:43:43Z",
+ "vmmPID": 3587,
+ "vmmStartSeconds": 1795995812,
+ "watchdogMode": "report",
+ "watchdogRestarts": 0
+}

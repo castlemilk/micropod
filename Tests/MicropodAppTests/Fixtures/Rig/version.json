@@ -1,0 +1,17 @@
+{
+ "ApiVersion": "1.47",
+ "Arch": "arm64",
+ "GitCommit": "1385261523732a7386b5fc82e2c425c443cb2671",
+ "MicropodCapabilities": [
+  "caches",
+  "buildkit",
+  "grpc-build",
+  "platform-linux-amd64"
+ ],
+ "MinAPIVersion": "1.44",
+ "Os": "linux",
+ "Platform": {
+  "Name": "Micropod"
+ },
+ "Version": "micropod"
+}

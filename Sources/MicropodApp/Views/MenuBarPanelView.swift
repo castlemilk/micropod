@@ -14,14 +14,13 @@ struct MenuBarPanelView: View {
     @State private var cacheObservation = MenuBarCacheObservation()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            header
-            if store.hvfMachine.isShown { MachineStatusCard(model: store.hvfMachine) }
-            resourceSummary
-            workloadSection
-            cacheSection
-            if !store.activity.isEmpty { activitySection }
-            bottomActions
+        Group {
+            if store.showsRigPanel {
+                // The hvf machine carries the workloads: the rig's panel.
+                RigMenuBarPanel(store: store) { tab in openAndSet { store.activeTab = tab } }
+            } else {
+                desktopPanel
+            }
         }
         .padding(14)
         .frame(width: Tokens.Layout.trayWidth)
@@ -31,7 +30,7 @@ struct MenuBarPanelView: View {
                 store.bootstrap()
                 store.setPanelVisible(true)
             }
-            if activateRuntimeObservation || cacheRefresh != nil {
+            if !store.showsRigPanel, activateRuntimeObservation || cacheRefresh != nil {
                 cacheObservation.open(refresh: cacheRefresh ?? { await store.refreshMenuBarCaches() })
             }
         }
@@ -47,6 +46,19 @@ struct MenuBarPanelView: View {
                 "This interrupts \(store.runtimeStopAffectedCount) running workloads managed by the Apple runtime. You can start the runtime again from this menu."
             )
         }
+    }
+
+    private var desktopPanel: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            header
+            if store.hvfMachine.isShown { MachineStatusCard(model: store.hvfMachine, controls: store.rigControls) }
+            resourceSummary
+            workloadSection
+            cacheSection
+            if !store.activity.isEmpty { activitySection }
+            bottomActions
+        }
+        .rigMachineConfirmation(store.rigControls)
     }
 
     private var header: some View {

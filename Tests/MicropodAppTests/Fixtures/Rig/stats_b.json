@@ -1,0 +1,44 @@
+{
+ "cpu_stats": {
+  "cpu_usage": {
+   "total_usage": 4596780000,
+   "usage_in_kernelmode": 1285012000,
+   "usage_in_usermode": 3311767000
+  },
+  "online_cpus": 16,
+  "system_cpu_usage": 146771700000000,
+  "throttling_data": {
+   "periods": 0,
+   "throttled_periods": 0,
+   "throttled_time": 0
+  }
+ },
+ "id": "f0d358c9b210e045477b8c5a004ed40c45a1ad07cab80463116e68343cad2504",
+ "memory_stats": {
+  "events": {
+   "high": 0,
+   "max": 0,
+   "oom": 0,
+   "oom_kill": 0
+  },
+  "limit": 17179869184,
+  "max_usage": 997978112,
+  "stats": {
+   "inactive_file": 942321664
+  },
+  "usage": 997289984
+ },
+ "name": "/cf-attempt-gha3f8dd7a4f",
+ "pids_stats": {
+  "current": 18,
+  "limit": 65536
+ },
+ "precpu_stats": null,
+ "preread": "0001-01-01T00:00:00Z",
+ "psi_stats": {
+  "cpu_some_usec": 1221293,
+  "io_some_usec": 1512,
+  "memory_some_usec": 0
+ },
+ "read": "2026-11-30T02:14:16.149650507Z"
+}

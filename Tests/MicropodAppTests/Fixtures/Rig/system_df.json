@@ -1,0 +1,204 @@
+{
+ "BuildCache": [
+  {
+   "CreatedAt": "2026-11-29T23:57:51.515301382Z",
+   "Description": "local source for context",
+   "ID": "l653bgrew80i1r96hhawss1qt",
+   "InUse": false,
+   "LastUsedAt": "2026-11-29T23:57:51.556954091Z",
+   "Shared": false,
+   "Size": 4096,
+   "Type": "source.local",
+   "UsageCount": 1
+  },
+  {
+   "CreatedAt": "2026-11-27T22:21:08.261793977Z",
+   "Description": "local source for dockerfile",
+   "ID": "p4m166zsat9mulxr26bswz8o9",
+   "InUse": false,
+   "LastUsedAt": "2026-11-27T22:21:12.549533145Z",
+   "Shared": false,
+   "Size": 8192,
+   "Type": "source.local",
+   "UsageCount": 1
+  },
+  {
+   "CreatedAt": "2026-11-28T16:51:38.242210799Z",
+   "Description": "[runner 6/8] COPY --from=application --chown=65532:65532 --chmod=a+rX /repo/client/out ./static-export",
+   "ID": "neov53jtak75dtrs0rleimkrt",
+   "InUse": false,
+   "LastUsedAt": "2026-11-28T16:51:40.9628898Z",
+   "Parents": [
+    "r3z4l5ko0tnzdv1t9huoh5357"
+   ],
+   "Shared": false,
+   "Size": 97881562,
+   "Type": "regular",
+   "UsageCount": 1
+  },
+  {
+   "CreatedAt": "2026-11-28T16:49:26.381098085Z",
+   "Description": "",
+   "ID": "0er2ebemb16xqktxhgicpq1a6",
+   "InUse": false,
+   "LastUsedAt": "2026-11-28T16:49:26.384872085Z",
+   "Parents": [
+    "eu6jnthkq6cl9s8y5zvtaogvq"
+   ],
+   "Shared": false,
+   "Size": 406177405,
+   "Type": "regular",
+   "UsageCount": 1
+  }
+ ],
+ "Containers": [
+  {
+   "Command": "/bin/sh /tmp/cuttle_inline.sh",
+   "Created": 1796003428,
+   "Id": "f0d358c9b210e045477b8c5a004ed40c45a1ad07cab80463116e68343cad2504",
+   "Image": "registry.example/cuttlefish/gha-job:0.1.15@sha256:acc64bec2fab8a090433d7821ccccd2424f20dbc5388c949d562c5e4c419f1c6",
+   "ImageID": "sha256:9562ab4c9dcfaa8b8804b6049201dea6328658651333c3cf4cb70242dee305b7",
+   "Labels": {
+    "cuttle.kind": "attempt",
+    "cuttle.owner": "rig.local:~/.cuttlefish/gha-runner-pool/acme_web",
+    "io.micropod.cache": "auto",
+    "io.micropod.cache.readonly": "true",
+    "io.micropod.cache.scope": "cf-web-02d5540b2b74",
+    "io.micropod.cache.trust": "untrusted"
+   },
+   "Mounts": [],
+   "Names": [
+    "/cf-attempt-gha3f8dd7a4f"
+   ],
+   "NetworkSettings": {
+    "Networks": {
+     "bridge": {
+      "Aliases": null,
+      "EndpointID": "",
+      "Gateway": "",
+      "IPAddress": "10.88.90.188",
+      "IPPrefixLen": 0,
+      "MacAddress": "",
+      "NetworkID": ""
+     }
+    }
+   },
+   "Ports": [],
+   "SizeRootFs": 2873311232,
+   "SizeRw": 959791104,
+   "State": "running",
+   "Status": "Up 16 minutes"
+  }
+ ],
+ "Images": [
+  {
+   "Containers": 0,
+   "Created": 1794626732,
+   "Id": "sha256:1dcc69ac9dcf2f20f37c039bbc93c5ff3e5c248cc67886372c126bee9d057f4a",
+   "Labels": null,
+   "ParentId": "",
+   "RepoDigests": [
+    "registry.example/cuttlefish/gha-job@sha256:4755bb79cef2dfb034473857b2b4322339433d03132877b91b07372beff1761f"
+   ],
+   "RepoTags": [],
+   "SharedSize": 2536060541,
+   "Size": 2549130335
+  },
+  {
+   "Containers": 0,
+   "Created": 1794745398,
+   "Id": "sha256:a4d1a123de1ed3e57638f9d54f0d07d4dff202c3ad07fa2c72abb108ce91994b",
+   "Labels": null,
+   "ParentId": "",
+   "RepoDigests": [
+    "registry.example/cuttlefish/gha-job@sha256:6e604cd025301faa0803c1e0ed0c0aa07eaf2142524eafd4dd0293ba078e1269"
+   ],
+   "RepoTags": [],
+   "SharedSize": 2536060541,
+   "Size": 2560586076
+  },
+  {
+   "Containers": 2,
+   "Created": 1794745325,
+   "Id": "sha256:9562ab4c9dcfaa8b8804b6049201dea6328658651333c3cf4cb70242dee305b7",
+   "Labels": null,
+   "ParentId": "",
+   "RepoDigests": [
+    "registry.example/cuttlefish/gha-job@sha256:acc64bec2fab8a090433d7821ccccd2424f20dbc5388c949d562c5e4c419f1c6"
+   ],
+   "RepoTags": [],
+   "SharedSize": 2508602130,
+   "Size": 2531194983
+  }
+ ],
+ "LayersSize": 9408971004,
+ "Volumes": [
+  {
+   "CreatedAt": "2026-11-28T12:08:56.785425672Z",
+   "Driver": "local",
+   "Labels": {
+    "cuttle.arch": "linux/amd64",
+    "cuttle.ecosystem": "go-build",
+    "cuttle.key": "go-build-gha-ubuntu24-go-v1",
+    "cuttle.kind": "cache",
+    "cuttle.lineage": "cf-cache-trusted-build-c8b59f0c4193-",
+    "cuttle.owner": "rig.local:~/.cuttlefish/runner-state",
+    "cuttle.project": "api",
+    "cuttle.scope": "build",
+    "cuttle.toolchain": "gha-ubuntu24-go-v1",
+    "cuttle.trust": "trusted"
+   },
+   "Mountpoint": "/var/lib/micropod/engine/volumes/cf-cache-trusted-build-c8b59f0c4193-ab951f6af199a464",
+   "Name": "cf-cache-trusted-build-c8b59f0c4193-ab951f6af199a464",
+   "Scope": "local",
+   "UsageData": {
+    "RefCount": 0,
+    "Size": 0
+   }
+  },
+  {
+   "CreatedAt": "2026-11-30T01:45:48.642320736Z",
+   "Driver": "local",
+   "Labels": {
+    "cuttle.arch": "linux/amd64",
+    "cuttle.ecosystem": "npm",
+    "cuttle.key": "npm-unlocked",
+    "cuttle.kind": "cache",
+    "cuttle.lineage": "cf-cache-trusted-dep-2cd1f3262e5b-",
+    "cuttle.owner": "rig.local:~/.cuttlefish/runner-state",
+    "cuttle.project": "cuttlefish",
+    "cuttle.scope": "dep",
+    "cuttle.trust": "trusted"
+   },
+   "Mountpoint": "/var/lib/micropod/engine/volumes/cf-cache-trusted-dep-2cd1f3262e5b-db89a43036d178db",
+   "Name": "cf-cache-trusted-dep-2cd1f3262e5b-db89a43036d178db",
+   "Scope": "local",
+   "UsageData": {
+    "RefCount": 0,
+    "Size": 237506560
+   }
+  },
+  {
+   "CreatedAt": "2026-11-30T01:45:48.626760695Z",
+   "Driver": "local",
+   "Labels": {
+    "cuttle.arch": "linux/amd64",
+    "cuttle.ecosystem": "go-mod",
+    "cuttle.key": "go-mod-unlocked",
+    "cuttle.kind": "cache",
+    "cuttle.lineage": "cf-cache-trusted-dep-4b298d0f4b95-",
+    "cuttle.owner": "rig.local:~/.cuttlefish/runner-state",
+    "cuttle.project": "cuttlefish",
+    "cuttle.scope": "dep",
+    "cuttle.trust": "trusted"
+   },
+   "Mountpoint": "/var/lib/micropod/engine/volumes/cf-cache-trusted-dep-4b298d0f4b95-72fa91255c09f0b3",
+   "Name": "cf-cache-trusted-dep-4b298d0f4b95-72fa91255c09f0b3",
+   "Scope": "local",
+   "UsageData": {
+    "RefCount": 0,
+    "Size": 1130835968
+   }
+  }
+ ]
+}

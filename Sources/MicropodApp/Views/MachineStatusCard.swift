@@ -3,10 +3,12 @@ import SwiftUI
 /// The hvf machine at the top of the menu-bar panel: its state and why,
 /// engine, containers, cache disk, disk flush, a pending update, and Start,
 /// Stop and Restart. Everything goes through `MachineModel` over the API.
-/// A deferred stop or restart (containers would be interrupted) asks first
-/// and retries with `force`.
+/// With `controls`, each action asks first and names the running containers
+/// a stop or restart interrupts (`RigControls`); without, a stop or restart
+/// the API defers asks before it is retried with `force`.
 struct MachineStatusCard: View {
     @Bindable var model: MachineModel
+    var controls: RigControls? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -57,19 +59,27 @@ struct MachineStatusCard: View {
     @ViewBuilder private var actions: some View {
         HStack(spacing: 4) {
             if model.canStart {
-                Button("Start") { Task { await model.perform(.start) } }
+                Button(controls == nil ? "Start" : "Start…") { request(.start) }
                     .accessibilityLabel("Start the machine")
             }
             if model.canStop {
-                Button("Stop") { Task { await model.perform(.stop) } }
+                Button(controls == nil ? "Stop" : "Stop…") { request(.stop) }
                     .accessibilityLabel("Stop the machine")
             }
             if model.canRestart {
-                Button("Restart") { Task { await model.perform(.restart) } }
+                Button(controls == nil ? "Restart" : "Restart…") { request(.restart) }
                     .accessibilityLabel("Restart the machine")
             }
         }
-        .buttonStyle(.bordered).controlSize(.small)
+        .buttonStyle(.bordered).controlSize(.small).disabled(controls?.busy == true)
+    }
+
+    private func request(_ action: MachineModel.Action) {
+        if let controls {
+            Task { await controls.requestMachine(action) }
+        } else {
+            Task { await model.perform(action) }
+        }
     }
 
     /// The card asks about its own requests; Settings asks about autostart.

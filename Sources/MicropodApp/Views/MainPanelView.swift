@@ -136,6 +136,7 @@ struct MainPanelView: View {
                 .listRowSeparator(.hidden)
             }
             Section("Workspace") {
+                if store.showsRigPanel { tabRow(.rig) }
                 tabRow(.dashboard)
                 tabRow(.workloads)
                 tabRow(.machines)
@@ -195,7 +196,7 @@ struct MainPanelView: View {
         VStack(spacing: 2) {
             ScrollView(.vertical) {
                 VStack(spacing: 2) {
-                    ForEach(AppStore.ActiveTab.allCases) { tab in
+                    ForEach(AppStore.ActiveTab.allCases.filter { $0 != .rig || store.showsRigPanel }) { tab in
                         let isSelected = store.activeTab == tab
                         Button {
                             store.activeTab = tab
@@ -256,6 +257,7 @@ struct MainPanelView: View {
         switch store.activeTab {
         case .dashboard: DashboardView(store: store)
         case .workloads: WorkloadsView(store: store)
+        case .rig: RigView(store: store)
         case .cache: CacheView(store: store)
         case .containers: ContainersView(store: store)
         case .machines: MachinesView(store: store)
@@ -319,6 +321,7 @@ struct MainPanelView: View {
     private func count(for tab: AppStore.ActiveTab) -> Int? {
         switch tab {
         case .workloads: store.workloadItems.count
+        case .rig: store.rig.runningCount(machine: store.hvfMachine)
         case .containers: store.containers.count
         case .machines: store.machines.filter(\.isRunning).count
         case .images: store.images.count
@@ -337,6 +340,7 @@ struct MainPanelView: View {
         switch tab {
         case .dashboard: "activity"
         case .workloads: "workloads"
+        case .rig: "microvm"
         case .containers: "container"
         case .machines: "microvm"
         case .images: "images"
@@ -355,6 +359,7 @@ struct MainPanelView: View {
         switch url.host {
         case "dashboard": store.activeTab = .dashboard
         case "workloads": store.activeTab = .workloads
+        case "rig": store.activeTab = .rig
         case "cache": store.activeTab = .cache
         case "containers":
             store.activeTab = .containers

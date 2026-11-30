@@ -1,0 +1,310 @@
+import AppKit
+import Foundation
+import MicropodCore
+import MicropodRuntime
+import Observation
+
+/// One source's latest answer, kept when a later read fails.
+struct RigSourced<Value: Sendable>: Sendable {
+    var value: Value?
+    var updatedAt: Date?
+    var error: String?
+    /// Reads that failed in a row.
+    var failures = 0
+
+    func isStale(now: Date, after seconds: TimeInterval) -> Bool {
+        guard let updatedAt else { return true }
+        return now.timeIntervalSince(updatedAt) > seconds
+    }
+}
+
+/// The rig the menu bar watches: the hvf machine's engine, its capacity and
+/// caches, read on a modest cadence that slows while nothing is on screen and
+/// backs off when a source fails. Every read is off the main actor with its
+/// own deadline and at most one read per source is in flight, so a busy or
+/// hung machine costs stale numbers, never a beach ball.
+@MainActor
+@Observable
+final class RigMonitor {
+    enum Source: String, CaseIterable, Sendable {
+        case record, containers, capacity, version, metrics, caches, update, diskUsage, stats
+
+        /// Seconds between reads while the panel or window shows, and while
+        /// neither does (nil: not read then). The icon needs the record, the
+        /// listing and the capacity; the rest is read only when shown.
+        var cadence: (visible: TimeInterval, hidden: TimeInterval?) {
+            switch self {
+            case .record: (5, 30)
+            case .containers: (5, 30)
+            case .capacity: (5, 30)
+            case .version: (60, 600)
+            case .metrics: (15, nil)
+            case .caches: (15, nil)
+            case .update: (60, nil)
+            case .diskUsage: (120, nil)
+            case .stats: (5, nil)
+            }
+        }
+
+        /// Needs the guest engine (skipped while the machine does not serve).
+        var needsEngine: Bool { ![.record, .update].contains(self) }
+    }
+
+    /// The longest a failing source waits before it is read again.
+    nonisolated static let maximumBackoff: TimeInterval = 120
+    /// Running containers sampled for CPU and memory per pass, and at once.
+    static let statsLimit = 48
+    static let statsConcurrency = 4
+    static let activityLimit = 100
+
+    private(set) var record = RigSourced<RigMachineRecord>()
+    private(set) var containers = RigSourced<[RigContainer]>()
+    private(set) var capacity = RigSourced<Micropod_V1_MachineCapacity>()
+    private(set) var version = RigSourced<RigEngineVersion>()
+    private(set) var metrics = RigSourced<RigEngineMetrics>()
+    private(set) var caches = RigSourced<RigCacheReport>()
+    private(set) var update = RigSourced<Micropod_V1_HVFUpdateStatus>()
+    private(set) var diskUsage = RigSourced<RigDiskUsage>()
+    private(set) var usage: [String: RigContainerUsage] = [:]
+    private(set) var activity: [RigActivity] = []
+    private(set) var engineReachable = false
+    private(set) var visible = false
+
+    @ObservationIgnored let reader: any RigReading
+    @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var due: [Source: Date] = [:]
+    @ObservationIgnored private var inFlight: Set<Source> = []
+    @ObservationIgnored private var previousStats: [String: RigStatsSample] = [:]
+    @ObservationIgnored private var observation = RigObservation()
+    @ObservationIgnored private let clock: @Sendable () -> Date
+
+    init(reader: any RigReading, clock: @escaping @Sendable () -> Date = { Date() }) {
+        self.reader = reader
+        self.clock = clock
+    }
+
+    var isRunning: Bool { loop != nil }
+
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let wait = await self.pass()
+                try? await Task.sleep(for: .seconds(wait))
+            }
+        }
+    }
+
+    func stop() {
+        loop?.cancel()
+        loop = nil
+    }
+
+    /// The panel or a window opened or closed. Opening reads at once what
+    /// is shown.
+    func setVisible(_ visible: Bool) {
+        let opened = visible && !self.visible
+        self.visible = visible
+        if opened { refreshNow() }
+    }
+
+    /// Every source is due now (the refresh button, a window opening).
+    func refreshNow() {
+        due = [:]
+        if loop != nil {
+            stop()
+            start()
+        }
+    }
+
+    // MARK: Derived
+
+    var runningContainers: [RigContainer] { (containers.value ?? []).filter(\.isRunning) }
+
+    func health(machine: MachineModel) -> RigHealth {
+        RigHealth.derive(
+            phase: machine.phase, watchdogHealth: record.value?.state?.health, engineFailures: containers.failures,
+            engineError: containers.error,
+            running: containers.value.map { $0.count(where: \.isRunning) }
+                ?? Int(machine.status?.containersRunning ?? 0),
+            capacity: capacity.value)
+    }
+
+    /// The running count for the icon: the engine's listing, else the API's.
+    func runningCount(machine: MachineModel) -> Int? {
+        if let list = containers.value, containers.failures == 0 { return list.count(where: \.isRunning) }
+        guard let status = machine.status, status.hasContainersRunning else {
+            return containers.value?.count(where: \.isRunning)
+        }
+        return Int(status.containersRunning)
+    }
+
+    // MARK: Polling
+
+    /// Starts every due read and returns how long to sleep before the next
+    /// look (never long while shown, at most 30 s while hidden).
+    func pass() async -> TimeInterval {
+        let now = clock()
+        engineReachable = await reader.engineReachable()
+        var nextWake = visible ? 1.0 : 30.0
+        for source in Source.allCases {
+            guard let interval = visible ? source.cadence.visible : source.cadence.hidden else { continue }
+            if source.needsEngine, !engineReachable { continue }
+            if source == .stats, runningContainers.isEmpty { continue }
+            let when = due[source] ?? .distantPast
+            if when > now {
+                nextWake = min(nextWake, when.timeIntervalSince(now))
+                continue
+            }
+            guard !inFlight.contains(source) else { continue }
+            inFlight.insert(source)
+            due[source] = now.addingTimeInterval(interval)
+            Task { [weak self] in
+                await self?.read(source, interval: interval)
+            }
+        }
+        return max(0.5, nextWake)
+    }
+
+    /// One read of `source`. Public to tests, which drive it without the loop.
+    func read(_ source: Source, interval: TimeInterval? = nil) async {
+        defer { inFlight.remove(source) }
+        let interval = interval ?? source.cadence.visible
+        let reader = reader
+        do {
+            switch source {
+            case .record:
+                let value = try await reader.machineRecord()
+                record = succeeded(record, value)
+                observe()
+            case .containers:
+                let value = try await reader.containers()
+                containers = succeeded(containers, value)
+                observe()
+            case .capacity: capacity = succeeded(capacity, try await reader.capacity())
+            case .version: version = succeeded(version, try await reader.version())
+            case .metrics:
+                metrics = succeeded(metrics, try await reader.metrics())
+                observe()
+            case .caches:
+                caches = succeeded(caches, try await reader.caches())
+                observe()
+            case .update: update = succeeded(update, try await reader.updateStatus())
+            case .diskUsage: diskUsage = succeeded(diskUsage, try await reader.diskUsage())
+            case .stats: await sampleStats()
+            }
+        } catch {
+            let message = MachineModel.describe(error)
+            switch source {
+            case .record: record = failed(record, message)
+            case .containers: containers = failed(containers, message)
+            case .capacity: capacity = failed(capacity, message)
+            case .version: version = failed(version, message)
+            case .metrics: metrics = failed(metrics, message)
+            case .caches: caches = failed(caches, message)
+            case .update: update = failed(update, message)
+            case .diskUsage: diskUsage = failed(diskUsage, message)
+            case .stats: break
+            }
+            let failures = failureCount(source)
+            due[source] = clock().addingTimeInterval(Self.backoff(interval: interval, failures: failures))
+        }
+    }
+
+    /// The wait after `failures` failed reads in a row: the interval, then
+    /// doubling, at most `maximumBackoff`.
+    nonisolated static func backoff(interval: TimeInterval, failures: Int) -> TimeInterval {
+        guard failures > 0 else { return interval }
+        return min(maximumBackoff, interval * pow(2, Double(min(failures, 6))))
+    }
+
+    private func failureCount(_ source: Source) -> Int {
+        switch source {
+        case .record: record.failures
+        case .containers: containers.failures
+        case .capacity: capacity.failures
+        case .version: version.failures
+        case .metrics: metrics.failures
+        case .caches: caches.failures
+        case .update: update.failures
+        case .diskUsage: diskUsage.failures
+        case .stats: 0
+        }
+    }
+
+    private func succeeded<V>(_ old: RigSourced<V>, _ value: V) -> RigSourced<V> {
+        RigSourced(value: value, updatedAt: clock(), error: nil, failures: 0)
+    }
+
+    private func failed<V>(_ old: RigSourced<V>, _ message: String) -> RigSourced<V> {
+        var next = old
+        next.error = message
+        next.failures += 1
+        return next
+    }
+
+    /// CPU and memory for the running containers, two polls apart.
+    private func sampleStats() async {
+        let ids = Array(runningContainers.sorted { $0.created > $1.created }.prefix(Self.statsLimit).map(\.id))
+        let reader = reader
+        var samples: [String: RigStatsSample] = [:]
+        await withTaskGroup(of: (String, RigStatsSample?).self) { group in
+            var next = ids.makeIterator()
+            for _ in 0..<Self.statsConcurrency {
+                guard let id = next.next() else { break }
+                group.addTask { (id, try? await reader.stats(id: id)) }
+            }
+            for await (id, sample) in group {
+                if let sample { samples[id] = sample }
+                if let id = next.next() { group.addTask { (id, try? await reader.stats(id: id)) } }
+            }
+        }
+        let now = clock()
+        var fresh: [String: RigContainerUsage] = [:]
+        for (id, sample) in samples {
+            let cores = previousStats[id].flatMap { RigStatsSample.cores(previous: $0, current: sample) }
+            fresh[id] = RigContainerUsage(
+                cores: cores ?? usage[id]?.cores, memoryBytes: sample.workingSetBytes, sampledAt: now)
+        }
+        previousStats = samples
+        usage = fresh
+    }
+
+    /// Records what changed since the last poll as activity.
+    private func observe() {
+        let next = RigObservation.make(
+            containers: containers.value, caches: caches.value, record: record.value, metrics: metrics.value)
+        let entries = RigActivityDiff.entries(
+            from: observation, to: next, metrics: metrics.value, caches: caches.value, at: clock())
+        observation = next
+        guard !entries.isEmpty else { return }
+        activity.insert(contentsOf: entries.reversed(), at: 0)
+        if activity.count > Self.activityLimit { activity.removeLast(activity.count - Self.activityLimit) }
+    }
+
+    // MARK: Previews and tests
+
+    func applyForPreview(
+        record: RigMachineRecord? = nil, containers: [RigContainer]? = nil,
+        capacity: Micropod_V1_MachineCapacity? = nil,
+        version: RigEngineVersion? = nil, metrics: RigEngineMetrics? = nil, caches: RigCacheReport? = nil,
+        update: Micropod_V1_HVFUpdateStatus? = nil, diskUsage: RigDiskUsage? = nil,
+        usage: [String: RigContainerUsage] = [:], activity: [RigActivity] = [], containersError: String? = nil
+    ) {
+        let now = clock()
+        self.record = RigSourced(value: record, updatedAt: record == nil ? nil : now)
+        self.containers = RigSourced(
+            value: containers, updatedAt: containers == nil ? nil : now, error: containersError,
+            failures: containersError == nil ? 0 : RigHealth.engineFailuresBeforeUnhealthy)
+        self.capacity = RigSourced(value: capacity, updatedAt: capacity == nil ? nil : now)
+        self.version = RigSourced(value: version, updatedAt: version == nil ? nil : now)
+        self.metrics = RigSourced(value: metrics, updatedAt: metrics == nil ? nil : now)
+        self.caches = RigSourced(value: caches, updatedAt: caches == nil ? nil : now)
+        self.update = RigSourced(value: update, updatedAt: update == nil ? nil : now)
+        self.diskUsage = RigSourced(value: diskUsage, updatedAt: diskUsage == nil ? nil : now)
+        self.usage = usage
+        self.activity = activity
+        engineReachable = containers != nil
+    }
+}
