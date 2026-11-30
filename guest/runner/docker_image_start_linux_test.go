@@ -83,3 +83,68 @@ func TestDockerImportedDigestStart(t *testing.T) {
 		})
 	}
 }
+
+// staleRefRuntime fails its first failures creates with CRI's NotFound for a
+// cached reference, then creates.
+type staleRefRuntime struct {
+	cri.RuntimeServiceClient
+	failures int
+	cause    error
+	calls    int
+}
+
+func (r *staleRefRuntime) CreateContainer(_ context.Context, _ *cri.CreateContainerRequest, _ ...grpc.CallOption) (*cri.CreateContainerResponse, error) {
+	r.calls++
+	if r.calls <= r.failures {
+		return nil, r.cause
+	}
+	return &cri.CreateContainerResponse{ContainerId: "created"}, nil
+}
+
+// Another family's prune removes its own name for an image a moment before
+// this family's create, and CRI, which resolves the image by its first cached
+// name, has not dropped that name yet: the create is asked again once CRI has
+// caught up, and only then. A name containerd still has, or an image whose
+// own record is gone, is answered at once as before; a cache that never
+// catches up is asked a bounded number of times.
+func TestACreateOutlivesAnotherFamilysPruneOfItsImageName(t *testing.T) {
+	id := "sha256:" + strings.Repeat("e", 64)
+	stale := "micropod.invalid/h" + strings.Repeat("b", 32) + "/mirror.gcr.io/library/redis:7-alpine"
+	missing := status.Error(codes.NotFound, fmt.Sprintf("failed to get image from containerd %q: image %q: not found", id, stale))
+	target := &types.Descriptor{Digest: "sha256:" + strings.Repeat("f", 64), MediaType: "application/vnd.oci.image.index.v1+json"}
+	for _, tc := range []struct {
+		name              string
+		failures          int
+		nameStays, idGone bool
+		wantCalls         int
+		success           bool
+	}{
+		{"the name went, CRI catches up", 1, false, false, 2, true},
+		{"CRI catches up after a few tries", 3, false, false, 4, true},
+		{"the name is still there", 1, true, false, 1, false},
+		{"the image itself is gone", 1, false, true, 1, false},
+		{"CRI never catches up", 100, false, false, 7, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeImageMetadata{t: t, refs: map[string]*images.Image{
+				"mirror.gcr.io/library/redis:7-alpine": {Name: "mirror.gcr.io/library/redis:7-alpine", Target: target},
+			}}
+			if !tc.idGone {
+				f.refs[id] = &images.Image{Name: id, Target: target}
+			}
+			if tc.nameStays {
+				f.refs[stale] = &images.Image{Name: stale, Target: target}
+			}
+			run := &staleRefRuntime{failures: tc.failures, cause: missing}
+			n := node{runtime: run, images: &tagCRI{sourceID: id}, imageStore: f}
+			req := &cri.CreateContainerRequest{Config: &cri.ContainerConfig{Image: &cri.ImageSpec{Image: id}}}
+			c, err := n.createImageContainer(context.Background(), req)
+			if (err == nil) != tc.success || run.calls != tc.wantCalls {
+				t.Fatalf("result %v %v after %d creates, want success %v after %d", c, err, run.calls, tc.success, tc.wantCalls)
+			}
+			if !tc.success && status.Code(err) != codes.NotFound {
+				t.Fatalf("a create that still fails answers CRI's NotFound, got %v", err)
+			}
+		})
+	}
+}

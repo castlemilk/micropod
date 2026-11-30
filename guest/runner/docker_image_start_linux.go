@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	images "github.com/containerd/containerd/api/services/images/v1"
 	"github.com/distribution/reference"
@@ -22,33 +23,81 @@ import (
 // without it if CRI finds no such lease.
 func (n node) createImageContainer(ctx context.Context, req *cri.CreateContainerRequest) (*cri.CreateContainerResponse, error) {
 	made, err := n.createContainer(ctx, req)
-	if status.Code(err) != codes.NotFound {
-		return made, err
+	for wait := staleReferenceFirstWait; status.Code(err) == codes.NotFound && wait <= staleReferenceLastWait; wait *= 2 {
+		id := req.GetConfig().GetImage().GetImage()
+		raw, ok := missingCachedReference(id, err)
+		if !ok {
+			return made, err
+		}
+		name, parseErr := reference.ParseNormalizedNamed(raw)
+		if ref, canonical := name.(reference.Canonical); parseErr == nil && canonical && ref.String() == raw {
+			repaired, repairErr := n.repairImportedDigest(ctx, id, ref)
+			if repairErr != nil {
+				return nil, repairErr
+			}
+			if !repaired {
+				return made, err
+			}
+			return n.createContainer(ctx, req)
+		}
+		// A name CRI still caches first for the image that containerd no
+		// longer has: another family's prune removed its own name for the
+		// same image a moment ago (imageNames: family), and CRI drops it
+		// from its cache when the delete's event reaches it. The image is
+		// still there under its other names; ask again once CRI has caught
+		// up. Seen on a throwaway machine as one failed job in about a
+		// thousand: CreateContainer "failed to get image from containerd
+		// \"sha256:eab78b...\": image \"micropod.invalid/<another
+		// family>/...redis:7-alpine\": not found".
+		if gone, goneErr := n.referenceGone(ctx, id, raw); goneErr != nil || !gone {
+			return made, err
+		}
+		select {
+		case <-ctx.Done():
+			return made, err
+		case <-time.After(wait):
+		}
+		made, err = n.createContainer(ctx, req)
 	}
-	id := req.GetConfig().GetImage().GetImage()
+	return made, err
+}
+
+// The waits before each new create after a stale cached reference: 25 ms,
+// doubling, at most 800 ms (1.6 s in all).
+const (
+	staleReferenceFirstWait = 25 * time.Millisecond
+	staleReferenceLastWait  = 800 * time.Millisecond
+)
+
+// missingCachedReference is the reference CRI's NotFound for image id names:
+// the cached reference it tried first.
+func missingCachedReference(id string, err error) (string, bool) {
 	prefix := fmt.Sprintf("failed to get image from containerd %q: image ", id)
 	quoted, ok := strings.CutPrefix(status.Convert(err).Message(), prefix)
 	if !ok {
-		return made, err
+		return "", false
 	}
 	quoted, ok = strings.CutSuffix(quoted, ": not found")
 	raw, decodeErr := strconv.Unquote(quoted)
 	if !ok || decodeErr != nil {
-		return made, err
+		return "", false
 	}
-	name, parseErr := reference.ParseNormalizedNamed(raw)
-	ref, canonical := name.(reference.Canonical)
-	if parseErr != nil || !canonical || ref.String() != raw {
-		return made, err
+	return raw, true
+}
+
+// referenceGone reports whether containerd has no image record named name
+// while the image id still has its own (config-ID) record: CRI's cache, not
+// the image, is behind.
+func (n node) referenceGone(ctx context.Context, id, name string) (bool, error) {
+	storeCtx := imageMetadataContext(ctx)
+	if _, err := n.imageStore.Get(storeCtx, &images.GetImageRequest{Name: name}); status.Code(err) != codes.NotFound {
+		return false, err
 	}
-	repaired, repairErr := n.repairImportedDigest(ctx, id, ref)
-	if repairErr != nil {
-		return nil, repairErr
+	_, err := n.imageStore.Get(storeCtx, &images.GetImageRequest{Name: id})
+	if status.Code(err) == codes.NotFound {
+		return false, nil
 	}
-	if !repaired {
-		return made, err
-	}
-	return n.createContainer(ctx, req)
+	return err == nil, err
 }
 
 func (n node) createContainer(ctx context.Context, req *cri.CreateContainerRequest) (*cri.CreateContainerResponse, error) {
