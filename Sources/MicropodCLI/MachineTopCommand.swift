@@ -25,6 +25,8 @@ enum MachineTopCommand {
         for name in ["since", "step", "state", "family", "fields", "labels"] {
             if let value = parsed.value("--\(name)") { values[name] = value }
         }
+        // As `docker ps`: the running ones, unless --state says otherwise.
+        if values["state"] == nil, parsed.positionals.isEmpty, !parsed.has("--machine") { values["state"] = "running" }
         // The table's sparklines: the last 10 minutes, 20 buckets.
         if values["since"] == nil, !json { values["since"] = "10m" }
         if values["step"] == nil, !json, values["since"] == "10m" { values["step"] = "30s" }
@@ -97,7 +99,7 @@ enum MachineTopCommand {
     }
 
     static func cores(_ value: Double?) -> String { value.map { String(format: "%.2f", $0) } ?? "-" }
-    static func bytes(_ value: UInt64?) -> String { value.map { ByteFormat.string($0) } ?? "-" }
+    static func bytes(_ value: UInt64?) -> String { value.map { $0 == 0 ? "0 B" : ByteFormat.string($0) } ?? "-" }
     static func rate(_ value: Double?) -> String {
         value.map { ByteFormat.string(UInt64(max(0, $0))) + "/s" } ?? "-"
     }
