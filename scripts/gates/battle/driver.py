@@ -170,11 +170,14 @@ def prune_scenario(scn):
 
 
 def settle(baseline, budget):
-    """Wait until no container of this run runs, the shims are back to the
-    baseline's count and the engine's descriptors are within the slack; the
-    snapshot at the end."""
+    """Wait until the shims are back to the baseline's count and the engine's
+    descriptors within 4 of the baseline's: after a burst the engine and
+    containerd each hold an idle TLS connection to the registry per family
+    pull (no pooling across pulls) for a minute or two, which close by
+    themselves; seconds waited. The check's own slack (burst.fds_slack) is
+    wider."""
     t0 = time.time()
-    slack = b("burst.fds_slack")
+    slack = 4
     m = None
     while time.time() - t0 < budget:
         try:
@@ -1181,6 +1184,7 @@ def s_pulls():
     G.save("pulls-sizes.json", sizes)
     batches = [("same32", [(same, None)] * 32), ("mix16", [m for m in mix for _ in range(4)])]
     fams_all = []
+    off = console_offset()
     for bname, refs in batches:
         rx0 = tel(RX)
         fams = ["bt-%s-%s-%s-%02d" % (RUN, sec, bname, i) for i in range(len(refs))]
@@ -1203,6 +1207,11 @@ def s_pulls():
         lim = want * b("pulls.bytes_ratio") + BOUNDS["pulls.bytes_ratio"]["plus_mib"] * 2**20
         G.check(sec, "%s: each blob fetched once: the VMM received %.1f MiB for %.1f MiB of images" % (bname, rx / 2**20, want / 2**20),
                 "%.2fx" % (rx / want), "<= %.2fx + %d MiB" % (b("pulls.bytes_ratio"), BOUNDS["pulls.bytes_ratio"]["plus_mib"]), rx <= lim)
+    keep_errs = [l for l in console_since(off)[0].splitlines() if "keep its content for the next job" in l]
+    G.save("pulls-retention-errors.txt", "\n".join(keep_errs))
+    G.metric(sec, "retention_errors", len(keep_errs))
+    G.check(sec, "every anonymous family pull's content is kept for the next job without an error (engine log)", "%d errors%s" % (
+        len(keep_errs), (": " + keep_errs[0][-160:]) if keep_errs else ""), "0 errors", not keep_errs, "evidence/pulls-retention-errors.txt")
     # The images run for their families.
     code, out, _ = run_container(same, ["python3", "-c", "print('py', 6*7)"], family=fams_all[0], labels={"bt.scn": sec})
     G.check(sec, "a family runs the image it pulled", "exit %s %s" % (code, out.strip()[:40]), "exit 0 py 42", code == 0 and "py 42" in out)
