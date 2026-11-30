@@ -714,7 +714,8 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 	// nothing the store has either, so a pull of an image the machine has
 	// costs the registry the two lookups (HEAD) of the tag and the digest.
 	native := platforms.Normalize(platforms.MustParse(enginePlatform))
-	if _, err := selectPlatformManifest(ctx, familiar, root, native, s.node.storedFirst(fetch)); err != nil {
+	manifest, err := selectPlatformManifest(ctx, familiar, root, native, s.node.storedFirst(fetch))
+	if err != nil {
 		return err
 	}
 	source := tag.Name() + "@" + root.Digest.String()
@@ -744,6 +745,13 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 	// (image_durability_linux.go).
 	if err := imageSync.Sync(); err != nil {
 		return err
+	}
+	// What an anonymous pull stored outlives the family's names, so the next
+	// job's pull of the tag fetches nothing (docker_image_retain_linux.go).
+	if auth == nil {
+		if err := s.node.retainPulled(ctx, familiar, root, manifest, s.node.storedFirst(fetch)); err != nil {
+			log.Printf("pull %s: keep its content for the next job: %v", familiar, err)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "Downloaded " + familiar})
 	return nil

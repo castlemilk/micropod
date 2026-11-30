@@ -279,6 +279,13 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 	}
 	s.imageMu.Lock()
 	defer s.imageMu.Unlock()
+	// Every unused image includes what families pulled and the engine keeps
+	// for their next pull (docker_image_retain_linux.go): released before the
+	// collection below, so its space counts as reclaimed.
+	retained := 0
+	if !dangling {
+		retained = s.node.pulledRetainedCount(ctx)
+	}
 	listCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	listed, err := s.node.images.ListImages(listCtx, &cri.ListImagesRequest{})
@@ -323,7 +330,7 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 		}
 		candidates = append(candidates, row)
 	}
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && retained == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"ImagesDeleted": []any{}, "SpaceReclaimed": 0})
 		return nil
 	}
@@ -367,6 +374,9 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 			continue
 		}
 		deleted = append(deleted, removed...)
+	}
+	if retained > 0 {
+		s.node.releasePulled(ctx)
 	}
 	if err := s.node.collectGarbage(ctx); err != nil {
 		log.Printf("image prune: collect what the removed images held: %v", err)
