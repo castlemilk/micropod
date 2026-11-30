@@ -17,6 +17,10 @@ A job, in order (each container labelled bt.run / bt.scn / bt.fam):
   client   a client container that reaches the service by its alias
   prune    POST /micropod/families/prune?family=<job>, as at the end of a job
 
+and, for the scenarios that disturb the machine with jobs in flight, sleep
+and busy (detached containers that keep running) and hold (a step whose
+POST /wait is open).
+
 Every number the driver judges comes from here: client-side create and start
 latency, exit codes, HTTP statuses (5xx counted), the family's wall time.
 """
@@ -248,6 +252,10 @@ class Family:
                     self.container("client", self.images.redis, ["sh", "-c", SVC_CLIENT], memory=128 << 20, cpus=0.5, network=net)
                 elif step == "sleep":
                     self.container("sleep", self.images.alpine, ["sh", "-c", "sleep 600"], memory=64 << 20, cpus=0.25, detach=True)
+                elif step == "hold":
+                    # A step whose wait is open (a long test run): the client
+                    # holds POST /wait until the container exits.
+                    self.container("hold", self.images.alpine, ["sleep", "300"], memory=64 << 20, cpus=0.25)
                 elif step == "busy":
                     # A step that keeps running (a long build), for scenarios
                     # that disturb the machine with jobs in flight.

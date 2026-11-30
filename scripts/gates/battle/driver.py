@@ -441,8 +441,9 @@ def in_flight(sec, n, writer_scopes):
                              "%s-writer" % fam, labels={"bt.scn": sec, "io.micropod.cache.scope": s, "io.micropod.cache.trust": "trusted"},
                              memory=256 << 20, family=fam, cache="auto")
         writers.append((fam, cid, s))
-    # A job mid-step: a Go build whose wait is open when the disturbance comes.
-    long_fam = Family(G, sec, 900, IM, "bt-p1", False, WARM, plan=("go",))
+    # A job mid-step: a Go build, then a step whose wait is open when the
+    # disturbance comes.
+    long_fam = Family(G, sec, 900, IM, "bt-p1", False, WARM, plan=("go", "hold"))
     th = threading.Thread(target=long_fam.run, daemon=True)
     th.start()
     return fams, writers, (long_fam, th)
@@ -536,7 +537,7 @@ def s_restart():
         G.check(sec, "round %d: the machine runs the staged payload (versions/%s-<revision>)" % (r + 1, version), loaded, version + "-" + RUN,
                 loaded in (version, version + "-" + RUN) and G.my_vmm() == st.get("vmmPID"))
         th.join(timeout=120)
-        G.check(sec, "round %d: the job whose Go build was running got an answer (its wait returned or failed), not a hang" % (r + 1),
+        G.check(sec, "round %d: the job whose step was running got an answer to its open wait (returned or failed), not a hang" % (r + 1),
                 "hung" if th.is_alive() else (long_fam.errors[:1] or "finished"), "an answer", not th.is_alive())
         clear_states(sec, fams, writers, "the apply")
         units_after, caches_after = cache_units()
@@ -637,7 +638,7 @@ def s_vmmkill():
                 (st.get("restartCount") or 0) == restarts0 + 1 and G.my_vmm() == st.get("vmmPID"))
         verify_acks(sec, acks, k)
         th.join(timeout=120)
-        G.check(sec, "kill %d: the job whose Go build was running got an answer, not a hang" % k, "hung" if th.is_alive() else "answered", "answered", not th.is_alive())
+        G.check(sec, "kill %d: the job whose step was running got an answer to its open wait, not a hang" % k, "hung" if th.is_alive() else "answered", "answered", not th.is_alive())
         clear_states(sec, fams, writers, "the kill")
         _, caches_after = cache_units()
         check_discards(sec, units_before, writer_scopes, caches_after, "kill %d" % k)
