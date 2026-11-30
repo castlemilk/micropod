@@ -26,10 +26,12 @@
 #              relaunches it within its bound, restartCount +1, every
 #              acknowledged record present in the state the API answered
 #   diskfull   the cache disk filled by a trusted writer, then the OS disk by a
-#              volume: retained pulls released when the OS disk runs short,
-#              new work refused with an error that names the disk, the engine
-#              answering throughout, the cache prune freeing the cache disk,
-#              and everything working and whole once the space is back
+#              volume: one janitor pass (maxBytes, 50 units) bringing the
+#              cache disk under its budget, an uncapped prune freeing it,
+#              retained pulls released when the OS disk runs short, new work
+#              refused with an error that names the disk, no pod or shim left
+#              by a refused start, the engine answering throughout, and
+#              everything working and whole once the space is back
 #   memory     a container over its limit is OOM-killed (OOMKilled true); the
 #              reclaim-thrash reproducer (battle/thrash, commit 419f721a2) is
 #              killed by the pressure rule within its window, the reason in
@@ -42,8 +44,10 @@
 #   pulls      one new image pulled by 32 families at once and a mix of four
 #              (one linux/amd64) by 16: none fails, the bytes the VMM received
 #              within a margin of the images' compressed size (each blob
-#              fetched once); the pull a pruned family left behind is reused
-#              by the next family (no blob fetched again)
+#              fetched once), no retention error; the pull the pruned
+#              families left behind is reused by the next family (no blob
+#              fetched again); creates of an image beside other families'
+#              prunes of their names for it never fail
 #   trust      an untrusted job on its own Docker socket (dockerSocket: any)
 #              neither lists, inspects nor removes a trusted family's
 #              containers, image names, volumes, nor reaches /micropod/*; an

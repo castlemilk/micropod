@@ -1172,6 +1172,53 @@ def pull_as(fam, ref, platform=None):
     return {"family": fam, "ref": ref, "status": st, "error": errs[0][:300] if errs else None, "s": time.time() - t0}
 
 
+def prune_create_race(sec, rounds=3, pruned=24, creators=8):
+    """Families that pulled an image are pruned while other families that
+    pulled it too create containers from it. CRI resolves an image by its
+    first cached name, which can be a pruned family's for a moment after the
+    prune removed it; a create must not fail for that ("failed to get image
+    from containerd ...: image micropod.invalid/<another family>/...: not
+    found", once in 2376 job families in the soak)."""
+    img = IM.redis
+    name, tag = split_ref(img)
+    q = "/images/create?fromImage=%s&tag=%s" % (urllib.parse.quote(name, safe=""), tag)
+    fails, creates = [], 0
+    for r in range(rounds):
+        gone = ["bt-%s-%s-race%d-p%02d" % (RUN, sec, r, i) for i in range(pruned)]
+        stay = ["bt-%s-%s-race%d-c%02d" % (RUN, sec, r, i) for i in range(creators)]
+        with concurrent.futures.ThreadPoolExecutor(16) as ex:
+            list(ex.map(lambda f: G.call("POST", q, family=f, timeout=300), gone + stay))
+        stop = threading.Event()
+        lock = threading.Lock()
+
+        def creator(f):
+            nonlocal creates
+            while not stop.is_set():
+                st, p = G.call("POST", "/containers/create", {"Image": img, "Cmd": ["true"], "Labels": {"bt.run": RUN, "bt.scn": sec}}, family=f)
+                with lock:
+                    creates += 1
+                    if st != 201:
+                        fails.append("%s: HTTP %d %s" % (f, st, p[:240].decode(errors="replace")))
+                if st == 201:
+                    G.call("DELETE", "/containers/%s?force=1" % json.loads(p)["Id"], family=f)
+        th = [threading.Thread(target=creator, args=(f,), daemon=True) for f in stay]
+        for t in th:
+            t.start()
+        for f in gone:
+            prune_family(f)
+        time.sleep(0.5)
+        stop.set()
+        for t in th:
+            t.join()
+        for f in stay:
+            prune_family(f)
+    G.save("pulls-prune-create-race.json", {"creates": creates, "failures": fails})
+    G.metric(sec, "race.creates", creates)
+    G.metric(sec, "race.failures", len(fails))
+    G.check(sec, "%d creates of %s beside %d other families' prunes of their names for it: none fails" % (creates, img.rsplit("/", 1)[-1], rounds * pruned),
+            fails[:2] or "0 failed", "0 failed", not fails and creates > 0, "evidence/pulls-prune-create-race.json")
+
+
 def s_pulls():
     sec = "pulls"
     G.guard_load(sec)
@@ -1238,6 +1285,7 @@ def s_pulls():
     code, out, _ = run_container(same, ["python3", "-c", "print('py', 6*7)"], family=fam, labels={"bt.scn": sec})
     G.check(sec, "and the reused image runs", "exit %s" % code, "exit 0", code == 0)
     prune_family(fam)
+    prune_create_race(sec)
     G.snapshot("pulls-after")
     left = G.leftovers("bt.scn=" + sec)
     G.check(sec, "no family of the pulls is left", left if sum(map(len, left.values())) else "none", "none", sum(map(len, left.values())) == 0)
@@ -1618,6 +1666,9 @@ def s_soak():
         stop.set()
         pth.join()
         st = family_stats(fams)
+        if st["failed"]:
+            G.save("soak-%03d-failed-families.json" % rnd, [f.summary() for f in fams if not f.ok])
+            G.log("soak round %d: %d families failed: %s" % (rnd, st["failed"], st["errors"][:3]))
         # An idle point once the round's idle registry connections have
         # closed (settle), so the descriptors compare round to round.
         settle_t = settle(base, 150)
