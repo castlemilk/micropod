@@ -34,7 +34,7 @@ A container made on such a socket that binds `docker.sock` in turn (a GitHub Act
 
 As shipped, a container that names no limit gets one CPU, 1 GiB and 512 processes. With `none` it gets no CPU quota, the machine's memory and 65536 processes, which is what a Docker daemon gives and what a GitHub Actions runner, a compose file or Testcontainers assume (none of them names a limit). A limit a create names is always kept, and a container made on a delegated socket still gets at most its family owner's limits. The values are written into the container at create, so `docker inspect` shows them and a later policy change leaves running containers alone.
 
-With no per-container ceiling, what protects the machine is admission: send it work by its capacity report, below.
+With no per-container ceiling, what protects the machine is admission: send it work by its capacity report, below. A container that does have a memory limit and thrashes at it is killed after a minute ([below](#a-container-that-thrashes-at-its-memory-limit)).
 
 ### `imageNames: family` (default `shared`)
 
@@ -344,6 +344,82 @@ The guest raises these at boot, since each one stops containers well before CPU 
 | containers per delegated socket | 64 | 256 |
 | gateway relay connections | 128 a port, 128 a family, 512 in all | 512 a port, 512 a family, 4096 in all |
 
+## A container that thrashes at its memory limit
+
+On 30 Nov 2026 (17:00-19:00 AEDT) a Cuttlefish attempt (gosec for uptime, `golang:1`, an 8 GiB limit, no CPU limit) sat at 7.95 of its 8 GiB on 12 CPUs for two hours, until the agent's 2 h attempt timeout killed it (137, `oom_killed: false`). The kernel never OOM-killed anything that boot (no `Memory cgroup out of memory` line in `logs/console.log`, which records every such kill), and the VMM read 680 GB from the OS disk in the boot's 3.6 h, against 0.1-1.2 GB an hour on the other long boots. From 17:08 it was the only attempt in flight, so the machine's memory PSI the agent's admission read was, in effect, its stall: admission refused work as `critical` ("guest memory pressure (PSI)") from 17:01 for most of the two hours.
+
+That is the cgroup v2 reclaim livelock. At `memory.max` the kernel reclaims the container's file pages before it considers the OOM killer, and calls the OOM killer only when reclaim frees nothing. A container whose anonymous memory fills its limit (the machine has no swap, so that memory stays) and whose file working set (its programs' text, the sources and export data it reads) no longer fits beside it always has a file page to reclaim, and faults it back in a moment later, with readahead. Reclaim always makes progress, so no OOM kill comes, and every task of the container waits on memory most of the time.
+
+### The rule
+
+The engine reads every running container's `memory.pressure` every 2 s. A container whose stall "full" avg10 (the share of the last ~10 s in which all of its runnable tasks waited on memory) is 50 % or more while it is at its own limit (its `memory.events` `max` count rose since the last sample, or it uses 95 % of `memory.max` or more), for 60 s in a row, is killed:
+
+- the engine writes `micropod: killed: sustained memory pressure at its 8 GiB limit (memory stall full avg10 50 % or more for 60 s; last 90.0 %, 7.95 GiB in use)` to the container's stderr, which `docker logs`, an attached client and the job's log show;
+- it kills the container's cgroup (`cgroup.kill`: every process of the container at once, `docker exec` sessions and a nested runtime's included);
+- inspect reports `State.OOMKilled: true`, `ExitCode: 137` and the same reason in `State.Error`; the container's events are `oom`, then `die` with exit code 137; its restart policy applies as after any OOM kill. `docker wait` answers 137 with no `Error` (the docker CLI would turn one into exit 125).
+
+What is never judged: a container under its limit whose tasks stall because the machine is short of memory (that is admission's), a container with no limit (`memory.max` is `max`), a paused one, and pressure that eases: a single sample under 50 % or off the limit starts the count again. The count is of observed time (at most 10 s for one gap between samples), so a Mac that slept does not turn two hot samples into a kill.
+
+The kernel's own OOM kill is unchanged: it kills the one largest process, as Docker's does (no `memory.oom.group`). That keeps a service container (Postgres restarts a killed backend) and a job that reports a killed step. It also lets a tool swallow a killed child: gosec over `guest/runner` at a 700 MiB limit had its `compile` children OOM-killed, exited 0 and wrote a report of 2847 lines against 3967 at 6 GiB, with `OOMKilled: true` on the container. A CI agent should fail an attempt whose container reports `OOMKilled`, whatever its exit code.
+
+### Settings
+
+`machine.json` `cache.memoryPressure`, every key optional:
+
+```json
+"memoryPressure": {"action": "kill", "fullAvg10": 50, "seconds": 60}
+```
+
+| key | values | default |
+| --- | --- | --- |
+| `action` | `kill`; `report` (log and count, never kill); `off` | `kill` |
+| `fullAvg10` | 10 to 100 (percent) | 50 |
+| `seconds` | 10 to 3600 | 60 |
+
+The host passes the key to the guest as one it does not know; any `machine cache policy` edit renders it, and a running engine reads it within 2 s and applies it to running containers too:
+
+```
+f=~/.micropod/hvf/machine.json
+jq '.cache.memoryPressure = {"action": "report"}' "$f" > "$f.new" && mv "$f.new" "$f"
+micropod machine cache policy --docker-socket any                       # re-renders run/guest-config/cache-policy.json
+jq .memoryPressure ~/.micropod/hvf/run/guest-config/cache-policy.json
+curl -s --unix-socket ~/.micropod/hvf/run/docker.sock http://d/micropod/metrics | jq 'with_entries(select(.key | startswith("memory_pressure")))'
+```
+
+A value out of range, of the wrong type, or a key it does not know keeps the defaults (logged as `cache policy: …: the memory-pressure rule keeps its defaults`), not the whole cache policy failing closed. An engine without this change ignores the key.
+
+### What to watch
+
+- The engine log (`logs/console.log`): `memory pressure: container=<id> name=<name> at its limit: limit=… used=… full_avg10=…; action=kill after 60 s of this` when a run begins, `… eased: full_avg10=…` when one ends without a verdict, and `… killed: sustained memory pressure …; peak_avg10=…` (or `would be killed …` under `report`).
+- `GET /micropod/metrics`: `memory_pressure_kills_total`, `memory_pressure_kill_failures_total`, `memory_pressure_reports_total`, `memory_pressure_runs_total` (hot runs begun), `memory_pressure_eased_total`, the gauges `memory_pressure_watched` and `memory_pressure_hot`, and the policy in force (`memory_pressure_action`, `_full_avg10`, `_seconds`).
+
+### Measured
+
+On a throwaway machine of 8 vCPUs and 8 GiB, a container limited to 512 MiB holding 460 MiB of anonymous memory and reading a 56 MiB mmapped file set at random with 16 threads, beside a neighbour that does a fixed unit of work (write, drop and read 4 MiB, hash it, touch 16 MiB) every 100 ms:
+
+| | master-15dd7e58 | this engine |
+| --- | --- | --- |
+| the thrashing container | ran on for the whole 3 min: `oom` and `oom_kill` 0, its full avg10 56-64 % (the machine's 57-61 %), 1.75 CPU-s a second, 94 % of it system time, 80 000 major faults a second | its run began 20 s after its start (avg10 50.2), killed 62 s later: exit 137, `OOMKilled: true`, the reason in `State.Error` and in its log |
+| the VMM's reads from the OS disk | | 32.2 GB in those 83 s, then none |
+| the neighbour, p50 / p95 per 10 s | 3.1 / 3.3 ms before; 3.3-4.0 / 4.1-9.6 ms during (max 52 ms) | 3.3 / 3.9 ms before; 3.3-4.2 / 5.7-14.1 ms during (max 104 ms); 3.1-3.4 / 3.8-4.8 ms after the kill |
+| `docker run --rm alpine true` | 0.11-0.25 s | 0.15-0.39 s during, 0.08-0.21 s after |
+
+Inside the guest the neighbour slows but is not starved (equal CPU weights share the CPUs); what took the rig out on 30 Nov was the machine-wide PSI the admission reads and the Mac's load from the VMM's spinning vCPUs and disk reads, both of which the kill ends.
+
+A cold `go build -a -o /dev/null std cmd` (`golang:1.27.2`) at three limits:
+
+| limit | outcome | peak full avg10 | the rule |
+| --- | --- | --- | --- |
+| 2.5 GiB | built in 29 s, at its limit (7989 `max` events) | 0.7 % | nothing |
+| 2 GiB | the kernel OOM-killed 2 compiles; the build failed in 37 s | 40.8 % | nothing |
+| 1.5 GiB | 44 s at its limit at 53-93 %, then the kernel OOM-killed a compile; failed in 78 s | 92.8 % | a run began, and eased when the kill freed memory |
+
+A synthetic container that held 300 MiB and took 150 MiB more for 4 s, beside a 64 MiB set of mapped files it read constantly, was OOM-killed by the kernel at its first spike (448 MiB anonymous and 64 MiB of file pages at the kill), with the cgroup's full avg10 at 0: the kernel does kill when every file page it could take is in use, and the rule had nothing to judge.
+
+`{"action": "report", "seconds": 20}`, set in the throwaway's machine.json and rendered with the installed CLI's `machine cache policy --docker-socket any`, was in the guest's metrics 3 s later; the reproducer logged `would be killed …` 22 s into its run and kept running. Removing the key put `kill` and 60 s back.
+
+So a real build that is short of memory does stall near 90 % for tens of seconds before the kernel decides; 60 s is the window that leaves those to the kernel. Lower `seconds` only with that in mind.
+
 ## When the guest hangs: the watchdog
 
 On 28 Nov the rig's guest hung for 10 min 13 s: every vCPU spun in `Hv::Vcpu::run` (about 1575 % CPU on the Mac), the VMM counted 0 MMIO exits and 0 disk, network and virtio-fs requests over 3 s, the console was silent and `_ping` went unanswered. The machine stayed `running` until a person stopped it. The supervisor now watches for that signature.
@@ -438,6 +514,7 @@ What an older engine does with this one's records. The previous rig engine (`mas
 - the container's hostname (back to `mp-<id>`) and `/etc/hosts`; a job's child's published port moves back to the Mac; anonymous-volume records, `output.times`, `CacheGoView`.
 - image names per family: the records under `micropod.invalid` stay as names nothing resolves, so a job sees none of its own images (the machine's socket lists them under those names).
 - the policy's `imageNames`, `sealedGo` and `goViewTrimStamp` keys; image facts are probed once more per image after each switch (facts version 4 against 5).
+- the memory-pressure rule and the policy's `memoryPressure` key: a container that thrashes at its limit runs until something else stops it, as before. A container this engine killed keeps `OOMKilled: true` and exit 137, but its `State.Error` is empty (`PressureKill` is not read).
 - the sealed Go store: it never reads `sealed/`, `.views/` or the harvest directory on the cache disk. They stay there, up to `sealedGo.maxBytes` (8 GiB by default, which the scopes' `maxBytes` does not count, though the old engine's free-space checks see it), and the next engine's start-up sweep takes them back as they are.
 
 Rolling forward again does not bring those fields back. Whatever record the old engine started or changed, it wrote again without them, so on the new engine a child the old one started still mounts the whole volume, a container still lacks the capability it asked for, and a builder record still runs buildkitd until `docker buildx rm` and a new `docker buildx create` (or its family's prune). Records the old engine never saved keep everything. A container that has to have them back is removed and created again on the new engine (a Cuttlefish attempt's containers go with the attempt, so new jobs get new ones); find the others with `docker ps -a --filter label=io.micropod.stand-in=buildkitd` for builders, and `docker inspect` of a job's children (`Mounts[].Source` naming the whole volume, `HostConfig.CapAdd` empty) for the rest.

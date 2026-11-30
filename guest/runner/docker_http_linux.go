@@ -112,6 +112,9 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		metrics["start_parallelism_limit"] = cap(s.startSlots)
 		metrics["setup_slots_in_use"] = len(s.startSlots)
 		metrics["setup_wait_usec_total"] = s.metrics.setupWaitUS.Load()
+		for k, v := range s.memoryPressure.metrics.snapshot(s.cachePolicy.get().memoryPressure()) {
+			metrics[k] = v
+		}
 		if r.URL.Query().Get("host") == "1" {
 			// Walks every process: asked for by a scale run, not by the
 			// host's health polls.

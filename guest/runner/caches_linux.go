@@ -883,6 +883,19 @@ type cachePolicy struct {
 	// GoViewTrimStampOff turns off the fresh trim.txt a gobuild view's
 	// private upper gets (cache.goViewTrimStamp false; the default is on).
 	GoViewTrimStampOff bool `json:"goViewTrimStampOff,omitempty"`
+	// MemoryPressure tunes the rule that kills a container thrashing at its
+	// memory limit (memory_pressure.go); nil is the defaults. Host-owned;
+	// the host passes it from machine.json `cache` as a key it does not know.
+	MemoryPressure *memoryPressurePolicy `json:"memoryPressure,omitempty"`
+}
+
+// memoryPressure is the memory-pressure rule's policy: the machine's, else
+// the defaults.
+func (p cachePolicy) memoryPressure() memoryPressurePolicy {
+	if p.MemoryPressure == nil {
+		return defaultMemoryPressurePolicy()
+	}
+	return *p.MemoryPressure
 }
 
 // The values of cachePolicy.ImageNames; imageNamesShared is recorded as "".
@@ -985,6 +998,7 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 		ImageNames    *string         `json:"imageNames"`
 		SealedGo      json.RawMessage `json:"sealedGo"`
 		TrimStamp     *bool           `json:"goViewTrimStamp"`
+		Pressure      json.RawMessage `json:"memoryPressure"`
 	}
 	if err := json.Unmarshal(b, &wire); err != nil {
 		return pol, err
@@ -1040,6 +1054,13 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 	}
 	if wire.TrimStamp != nil {
 		pol.GoViewTrimStampOff = !*wire.TrimStamp
+	}
+	if wire.Pressure != nil && string(wire.Pressure) != "null" {
+		mp, err := parseMemoryPressurePolicy(wire.Pressure)
+		if err != nil {
+			log.Printf("cache policy: %v: the memory-pressure rule keeps its defaults (kill after %d s at full avg10 %d %%)", err, defaultMemoryPressureSeconds, defaultMemoryPressureFullAvg10)
+		}
+		pol.MemoryPressure = &mp
 	}
 	if wire.Mode != nil {
 		switch *wire.Mode {

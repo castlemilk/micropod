@@ -99,6 +99,10 @@ type dockerRecord struct {
 	// privileged one its create asked for (standInBuildkitd, standInBinfmt;
 	// docker_standin_linux.go); "" for an ordinary container.
 	StandIn string `json:",omitempty"`
+	// PressureKill is why the engine killed the latest start: it thrashed at
+	// its memory limit (docker_memory_pressure_linux.go). Inspect reports it
+	// as State.Error, with OOMKilled.
+	PressureKill string `json:",omitempty"`
 }
 type dockerContainer struct {
 	outputBytes int64
@@ -187,6 +191,9 @@ type dockerEngine struct {
 	// capacity: the kernel's figures and the start latencies GET
 	// /micropod/capacity answers from (docker_capacity_linux.go).
 	capacity capacityState
+	// memoryPressure: the running containers the memory-pressure rule
+	// follows (docker_memory_pressure_linux.go).
+	memoryPressure memoryPressureWatch
 }
 
 type dockerCPUGroup struct {
@@ -308,6 +315,15 @@ func (s *dockerEngine) recoverCPUGroupPlacements() error {
 
 func engineID() string                 { var id [32]byte; rand.Read(id[:]); return hex.EncodeToString(id[:]) }
 func (c *dockerContainer) dir() string { return filepath.Join(engineRoot, "containers", c.ID) }
+
+// stateError is inspect's State.Error: why the runtime failed c, else why the
+// engine killed it.
+func (c *dockerContainer) stateError() string {
+	if c.Failure != "" {
+		return c.Failure
+	}
+	return c.PressureKill
+}
 func (c *dockerContainer) signal() {
 	c.completeExitReceipt()
 	close(c.changed)
@@ -666,6 +682,7 @@ func serveEngine(ctx context.Context, n node) error {
 	raiseFileLimit()
 	s.capacity.proc = "/proc"
 	go s.capacity.run(ctx.Done())
+	go s.runMemoryPressure(ctx)
 	// What the engine keeps of families' pulls yields to a short OS disk
 	// (docker_image_retain_linux.go), in the background: a collection must
 	// not hold up the socket.
@@ -1362,6 +1379,9 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		// timer that gives the default weight back (docker_start_boost_linux.go).
 		var boosted bool
 		var boostEnd *time.Timer
+		// runtimeID is the runtime container this start runs, once started:
+		// the memory-pressure rule follows it until its exit.
+		var runtimeID string
 		var parentHeld bool
 		var bridgeRetireErr error
 		hooks := processHooks{
@@ -1461,6 +1481,8 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 				if boosted {
 					boostEnd = s.scheduleStartBoostEnd(dockerRuntimeCgroup(dockerRuntimeCgroupRoot, jobParent, id), startBoostWindow)
 				}
+				runtimeID = id
+				s.memoryPressure.add(c, id, dockerRuntimeCgroup(dockerRuntimeCgroupRoot, jobParent, id), write)
 				s.mu.Lock()
 				c.RuntimeID = id
 				c.taskEnded = false
@@ -1496,6 +1518,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		}
 		hooks.tornDown = s.metrics.teardownPhase.observe
 		hooks.exited = func() {
+			s.memoryPressure.remove(runtimeID)
 			s.mu.Lock()
 			c.taskEnded = true
 			s.mu.Unlock()
@@ -1514,6 +1537,9 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			}
 		}
 		res, runErr := s.node.runProcess(ctx, j, "crun", hooks)
+		if runtimeID != "" {
+			s.memoryPressure.remove(runtimeID)
+		}
 		if boostEnd != nil {
 			boostEnd.Stop() // the container and its cgroup are gone
 		}
@@ -1568,7 +1594,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		}
 		c.Exits++
 		c.Exit = res.ExitCode
-		c.OOMKilled = res.Reason == "OOMKilled"
+		c.settleOOMKill(res)
 		c.Phase = "exited"
 		if runErr != nil {
 			c.Exit = -1
@@ -1853,6 +1879,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	}
 	c.CacheProxy = proxyDown
 	c.OOMKilled = false
+	c.PressureKill = ""
 	c.Failure = ""
 	c.RuntimeID = ""
 	c.Finished = time.Time{}
@@ -2233,7 +2260,7 @@ func (c *dockerContainer) inspect() map[string]any {
 	if config.HostConfig.ShmSize == 0 {
 		config.HostConfig.ShmSize = dockerShmDefault
 	}
-	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running", "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.Failure, "LogError": c.LogError}
+	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running", "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.stateError(), "LogError": c.LogError}
 	if c.Health != nil {
 		state["Health"] = c.Health.snapshot()
 	}
