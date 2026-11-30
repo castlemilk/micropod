@@ -686,7 +686,6 @@ func serveEngine(ctx context.Context, n node) error {
 	raiseFileLimit()
 	s.capacity.proc = "/proc"
 	go s.capacity.run(ctx.Done())
-	go s.runMemoryPressure(ctx)
 	// What the engine keeps of families' pulls yields to a short OS disk
 	// (docker_image_retain_linux.go), in the background: a collection must
 	// not hold up the socket.
@@ -697,6 +696,9 @@ func serveEngine(ctx context.Context, n node) error {
 	// it reads the engine's table and the cgroups, never a start or stop.
 	s.statsSeries = newContainerStats(s)
 	go s.statsSeries.run(ctx)
+	// After the sampler is set: the rule reads s.statsSeries to tell
+	// whether to read memory.events for the sampler.
+	go s.runMemoryPressure(ctx)
 	if st, err := os.Lstat(dockerSocket); err == nil && st.Mode()&os.ModeSocket == 0 {
 		return errors.New("Docker API path is occupied")
 	}

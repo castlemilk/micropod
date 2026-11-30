@@ -232,11 +232,36 @@ final class MachineCommandsTests: XCTestCase {
                     $0.exitCode = 137
                     $0.oomKilled = true
                 },
+                .with {
+                    $0.id = String(repeating: "c", count: 64)
+                    $0.name = "thrasher"
+                    $0.state = "running"
+                    $0.pressureGuard = .with {
+                        $0.state = "hot"
+                        $0.hotSeconds = 24
+                        $0.peakFullAvg10 = 91.5
+                    }
+                },
+                .with {
+                    $0.id = String(repeating: "d", count: 64)
+                    $0.name = "calm"
+                    $0.state = "running"
+                    $0.pressureGuard = .with { $0.state = "cool" }
+                },
             ]
             $0.machine = .with {
                 $0.cpus = 6
                 $0.memoryBytes = 8 << 30
                 $0.latest = .with { $0.cpuCores = 2.05 }
+                $0.pressureGuard = .with {
+                    $0.action = "kill"
+                    $0.fullAvg10 = 50
+                    $0.seconds = 60
+                    $0.watched = 2
+                    $0.hot = 1
+                    $0.runsTotal = 3
+                    $0.easedTotal = 2
+                }
             }
             $0.sampler = .with {
                 $0.intervalSeconds = 5
@@ -251,7 +276,36 @@ final class MachineCommandsTests: XCTestCase {
         XCTAssertTrue(text.contains("1.98"), text)
         XCTAssertTrue(text.contains(" ▅█"), "the CPU sparkline against its 2-CPU limit: \(text)")
         XCTAssertTrue(text.contains("exited (oom)"), text)
+        XCTAssertTrue(text.contains("running, hot 24 s"), "the memory-pressure rule's run: \(text)")
+        XCTAssertFalse(text.contains("running, cool"), "cool says nothing: \(text)")
+        XCTAssertTrue(
+            text.contains("memory-pressure rule: kill at full avg10 50% for 60 s; 2 watched, 1 hot; 0 killed"), text)
         XCTAssertTrue(text.contains("sampler: every 5 s; last pass 0.40 ms"), text)
+        let killed = MachineTopCommand.containerLines(
+            .with {
+                $0.name = "gosec"
+                $0.state = "exited"
+                $0.exitCode = 137
+                $0.oomKilled = true
+                $0.latest = .with {
+                    $0.memPressureFullAvg10 = 90
+                    $0.memEventsMax = 1200
+                }
+                $0.pressureGuard = .with {
+                    $0.state = "killed"
+                    $0.hotSinceUnixMs = 1_796_037_000_000
+                    $0.hotSeconds = 60
+                    $0.peakFullAvg10 = 93.4
+                    $0.reason = "killed: sustained memory pressure at its 8 GiB limit (…)"
+                }
+            }
+        ).joined(separator: "\n")
+        XCTAssertTrue(killed.contains("full 90.0%; events since the sample before: max 1200, oom -"), killed)
+        XCTAssertTrue(
+            killed.contains(
+                "pressure:   killed, hot 60 s (peak full avg10 93.4%); killed: sustained memory pressure at its 8 GiB limit"
+            ),
+            killed)
         XCTAssertTrue(MachineCommands.handles(["top"]))
     }
 

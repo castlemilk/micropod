@@ -138,6 +138,8 @@ type memoryPressureTracker struct {
 	// is how long that has lasted, in observed time.
 	hot    bool
 	hotFor time.Duration
+	// since is when the current hot run's first sample was taken.
+	since time.Time
 	// peak is the highest avg10 of the current hot run.
 	peak float64
 	// acted: the run reached its verdict (killed or reported); a report is
@@ -182,7 +184,7 @@ func (t *memoryPressureTracker) observe(s memoryPressureSample, pol memoryPressu
 	t.last, t.seen, t.lastEvents = s, true, s.hasEvents
 	if !atLimit || s.fullAvg10 < pol.FullAvg10 {
 		eased := wasHot && !t.acted
-		t.hot, t.hotFor, t.peak, t.acted = false, 0, 0, false
+		t.hot, t.hotFor, t.peak, t.acted, t.since = false, 0, 0, false, time.Time{}
 		if eased {
 			return pressureEased
 		}
@@ -190,7 +192,7 @@ func (t *memoryPressureTracker) observe(s memoryPressureSample, pol memoryPressu
 	}
 	t.peak = max(t.peak, s.fullAvg10)
 	if !wasHot {
-		t.hot, t.hotFor = true, 0
+		t.hot, t.hotFor, t.since = true, 0, s.at
 		return pressureHotStart
 	}
 	t.hotFor += step
@@ -255,17 +257,4 @@ func parseCgroupLimit(text string) (uint64, bool) {
 	}
 	v, err := strconv.ParseUint(text, 10, 64)
 	return v, err == nil
-}
-
-// parseMemoryEventsMax reads memory.events' "max" count.
-func parseMemoryEventsMax(text string) (uint64, bool) {
-	for _, line := range strings.Split(text, "\n") {
-		name, value, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok || name != "max" {
-			continue
-		}
-		v, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
-		return v, err == nil
-	}
-	return 0, false
 }

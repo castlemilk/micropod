@@ -549,7 +549,11 @@ type EngineContainerStats struct {
 	// A container that stopped keeps its last.
 	Latest *EngineContainerSample `protobuf:"bytes,19,opt,name=latest,proto3" json:"latest,omitempty"`
 	// Its buckets on the answer's grid, when the call asked for a window.
-	Series        *EngineContainerSeries `protobuf:"bytes,20,opt,name=series,proto3" json:"series,omitempty"`
+	Series *EngineContainerSeries `protobuf:"bytes,20,opt,name=series,proto3" json:"series,omitempty"`
+	// What the engine's memory-pressure rule makes of it (docs/shared-engine-
+	// rig.md "A container that thrashes at its memory limit"); unset for a
+	// container the rule never followed (one that never ran).
+	PressureGuard *EnginePressureGuardState `protobuf:"bytes,21,opt,name=pressure_guard,json=pressureGuard,proto3" json:"pressure_guard,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -724,6 +728,116 @@ func (x *EngineContainerStats) GetSeries() *EngineContainerSeries {
 	return nil
 }
 
+func (x *EngineContainerStats) GetPressureGuard() *EnginePressureGuardState {
+	if x != nil {
+		return x.PressureGuard
+	}
+	return nil
+}
+
+// One container under the memory-pressure rule: the rule reads its cgroup
+// every 2 s and kills one that thrashes at its own memory limit (memory
+// stall "full" avg10 at or over the policy's threshold while at its limit)
+// for the policy's seconds. Of a container that stopped: its last state
+// while it ran, or killed when the rule's kill ended it.
+type EnginePressureGuardState struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// cool (followed, not thrashing), hot (thrashing at its limit: the run is
+	// being counted), would_kill (a run reached its verdict under the action
+	// report, held until the run eases), killed (the rule killed it: its exit
+	// is 137 and oom_killed), kill_failed (the kill was refused; the run is
+	// not judged again until it eases), off (not judged: the action is off,
+	// or the container is paused).
+	State string `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
+	// When the current hot run began (of a container that stopped, its last
+	// one); 0 for none.
+	HotSinceUnixMs int64 `protobuf:"varint,2,opt,name=hot_since_unix_ms,json=hotSinceUnixMs,proto3" json:"hot_since_unix_ms,omitempty"`
+	// The run's observed length (a gap of more than 10 s between two reads
+	// counts 10 s), and its highest memory.pressure "full" avg10, in percent.
+	HotSeconds    float64 `protobuf:"fixed64,3,opt,name=hot_seconds,json=hotSeconds,proto3" json:"hot_seconds,omitempty"`
+	PeakFullAvg10 float64 `protobuf:"fixed64,4,opt,name=peak_full_avg10,json=peakFullAvg10,proto3" json:"peak_full_avg10,omitempty"`
+	// would_kill, killed, kill_failed: the reason the kill gives ("killed:
+	// sustained memory pressure at its 8 GiB limit (...)"), as the container's
+	// stderr and inspect's State.Error have it.
+	Reason string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	// When the rule last read the container's cgroup.
+	UpdatedUnixMs int64 `protobuf:"varint,6,opt,name=updated_unix_ms,json=updatedUnixMs,proto3" json:"updated_unix_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnginePressureGuardState) Reset() {
+	*x = EnginePressureGuardState{}
+	mi := &file_micropod_v1_stats_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnginePressureGuardState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnginePressureGuardState) ProtoMessage() {}
+
+func (x *EnginePressureGuardState) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_stats_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnginePressureGuardState.ProtoReflect.Descriptor instead.
+func (*EnginePressureGuardState) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *EnginePressureGuardState) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *EnginePressureGuardState) GetHotSinceUnixMs() int64 {
+	if x != nil {
+		return x.HotSinceUnixMs
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardState) GetHotSeconds() float64 {
+	if x != nil {
+		return x.HotSeconds
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardState) GetPeakFullAvg10() float64 {
+	if x != nil {
+		return x.PeakFullAvg10
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardState) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *EnginePressureGuardState) GetUpdatedUnixMs() int64 {
+	if x != nil {
+		return x.UpdatedUnixMs
+	}
+	return 0
+}
+
 // What the engine gave the container (its configuration, as `docker
 // inspect` shows it).
 type EngineStatsLimits struct {
@@ -738,7 +852,7 @@ type EngineStatsLimits struct {
 
 func (x *EngineStatsLimits) Reset() {
 	*x = EngineStatsLimits{}
-	mi := &file_micropod_v1_stats_proto_msgTypes[7]
+	mi := &file_micropod_v1_stats_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -750,7 +864,7 @@ func (x *EngineStatsLimits) String() string {
 func (*EngineStatsLimits) ProtoMessage() {}
 
 func (x *EngineStatsLimits) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_stats_proto_msgTypes[7]
+	mi := &file_micropod_v1_stats_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -763,7 +877,7 @@ func (x *EngineStatsLimits) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EngineStatsLimits.ProtoReflect.Descriptor instead.
 func (*EngineStatsLimits) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{7}
+	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *EngineStatsLimits) GetCpus() float64 {
@@ -824,17 +938,29 @@ type EngineContainerSample struct {
 	VolumesBytes *uint64 `protobuf:"varint,14,opt,name=volumes_bytes,json=volumesBytes,proto3,oneof" json:"volumes_bytes,omitempty"`
 	// Latest sample only: memory.peak (since the start), memory.max (unset
 	// for none), memory.events oom_kill, and when the sizes were measured.
-	MemPeakBytes  *uint64 `protobuf:"varint,15,opt,name=mem_peak_bytes,json=memPeakBytes,proto3,oneof" json:"mem_peak_bytes,omitempty"`
-	MemMaxBytes   *uint64 `protobuf:"varint,16,opt,name=mem_max_bytes,json=memMaxBytes,proto3,oneof" json:"mem_max_bytes,omitempty"`
-	OomKills      *uint64 `protobuf:"varint,17,opt,name=oom_kills,json=oomKills,proto3,oneof" json:"oom_kills,omitempty"`
-	DiskUnixMs    *int64  `protobuf:"varint,18,opt,name=disk_unix_ms,json=diskUnixMs,proto3,oneof" json:"disk_unix_ms,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	MemPeakBytes *uint64 `protobuf:"varint,15,opt,name=mem_peak_bytes,json=memPeakBytes,proto3,oneof" json:"mem_peak_bytes,omitempty"`
+	MemMaxBytes  *uint64 `protobuf:"varint,16,opt,name=mem_max_bytes,json=memMaxBytes,proto3,oneof" json:"mem_max_bytes,omitempty"`
+	OomKills     *uint64 `protobuf:"varint,17,opt,name=oom_kills,json=oomKills,proto3,oneof" json:"oom_kills,omitempty"`
+	DiskUnixMs   *int64  `protobuf:"varint,18,opt,name=disk_unix_ms,json=diskUnixMs,proto3,oneof" json:"disk_unix_ms,omitempty"`
+	// memory.pressure "some" and "full" avg10: the kernel's own ~10 s running
+	// share (0-100) in which some, or all, of its tasks waited on memory, as
+	// the memory-pressure rule read it (every 2 s) at most 2 s before
+	// t_unix_ms. "full" is what the rule judges.
+	MemPressureSomeAvg10 *float64 `protobuf:"fixed64,19,opt,name=mem_pressure_some_avg10,json=memPressureSomeAvg10,proto3,oneof" json:"mem_pressure_some_avg10,omitempty"`
+	MemPressureFullAvg10 *float64 `protobuf:"fixed64,20,opt,name=mem_pressure_full_avg10,json=memPressureFullAvg10,proto3,oneof" json:"mem_pressure_full_avg10,omitempty"`
+	// memory.events since the sample before: "max" (a charge met memory.max),
+	// "oom" (the limit was hit and reclaim failed), "oom_kill" (the OOM killer
+	// ended a process). Unset in the first sample of a start.
+	MemEventsMax     *uint64 `protobuf:"varint,21,opt,name=mem_events_max,json=memEventsMax,proto3,oneof" json:"mem_events_max,omitempty"`
+	MemEventsOom     *uint64 `protobuf:"varint,22,opt,name=mem_events_oom,json=memEventsOom,proto3,oneof" json:"mem_events_oom,omitempty"`
+	MemEventsOomKill *uint64 `protobuf:"varint,23,opt,name=mem_events_oom_kill,json=memEventsOomKill,proto3,oneof" json:"mem_events_oom_kill,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *EngineContainerSample) Reset() {
 	*x = EngineContainerSample{}
-	mi := &file_micropod_v1_stats_proto_msgTypes[8]
+	mi := &file_micropod_v1_stats_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -846,7 +972,7 @@ func (x *EngineContainerSample) String() string {
 func (*EngineContainerSample) ProtoMessage() {}
 
 func (x *EngineContainerSample) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_stats_proto_msgTypes[8]
+	mi := &file_micropod_v1_stats_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -859,7 +985,7 @@ func (x *EngineContainerSample) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EngineContainerSample.ProtoReflect.Descriptor instead.
 func (*EngineContainerSample) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{8}
+	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *EngineContainerSample) GetTUnixMs() int64 {
@@ -988,6 +1114,41 @@ func (x *EngineContainerSample) GetDiskUnixMs() int64 {
 	return 0
 }
 
+func (x *EngineContainerSample) GetMemPressureSomeAvg10() float64 {
+	if x != nil && x.MemPressureSomeAvg10 != nil {
+		return *x.MemPressureSomeAvg10
+	}
+	return 0
+}
+
+func (x *EngineContainerSample) GetMemPressureFullAvg10() float64 {
+	if x != nil && x.MemPressureFullAvg10 != nil {
+		return *x.MemPressureFullAvg10
+	}
+	return 0
+}
+
+func (x *EngineContainerSample) GetMemEventsMax() uint64 {
+	if x != nil && x.MemEventsMax != nil {
+		return *x.MemEventsMax
+	}
+	return 0
+}
+
+func (x *EngineContainerSample) GetMemEventsOom() uint64 {
+	if x != nil && x.MemEventsOom != nil {
+		return *x.MemEventsOom
+	}
+	return 0
+}
+
+func (x *EngineContainerSample) GetMemEventsOomKill() uint64 {
+	if x != nil && x.MemEventsOomKill != nil {
+		return *x.MemEventsOomKill
+	}
+	return 0
+}
+
 // A series on a grid: bucket i covers [start_unix_ms + i*step_ms,
 // start_unix_ms + (i+1)*step_ms), and every column has count values. A
 // bucket's value is the mean of the samples in it for rates and shares,
@@ -1011,13 +1172,20 @@ type EngineContainerSeries struct {
 	Pids               []float64              `protobuf:"fixed64,14,rep,packed,name=pids,proto3" json:"pids,omitempty"`
 	RootfsBytes        []float64              `protobuf:"fixed64,15,rep,packed,name=rootfs_bytes,json=rootfsBytes,proto3" json:"rootfs_bytes,omitempty"`
 	VolumesBytes       []float64              `protobuf:"fixed64,16,rep,packed,name=volumes_bytes,json=volumesBytes,proto3" json:"volumes_bytes,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// The avg10 shares' bucket is the max of the samples in it; the
+	// memory.events counts' is their sum (the events in the bucket).
+	MemPressureSomeAvg10 []float64 `protobuf:"fixed64,17,rep,packed,name=mem_pressure_some_avg10,json=memPressureSomeAvg10,proto3" json:"mem_pressure_some_avg10,omitempty"`
+	MemPressureFullAvg10 []float64 `protobuf:"fixed64,18,rep,packed,name=mem_pressure_full_avg10,json=memPressureFullAvg10,proto3" json:"mem_pressure_full_avg10,omitempty"`
+	MemEventsMax         []float64 `protobuf:"fixed64,19,rep,packed,name=mem_events_max,json=memEventsMax,proto3" json:"mem_events_max,omitempty"`
+	MemEventsOom         []float64 `protobuf:"fixed64,20,rep,packed,name=mem_events_oom,json=memEventsOom,proto3" json:"mem_events_oom,omitempty"`
+	MemEventsOomKill     []float64 `protobuf:"fixed64,21,rep,packed,name=mem_events_oom_kill,json=memEventsOomKill,proto3" json:"mem_events_oom_kill,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *EngineContainerSeries) Reset() {
 	*x = EngineContainerSeries{}
-	mi := &file_micropod_v1_stats_proto_msgTypes[9]
+	mi := &file_micropod_v1_stats_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1029,7 +1197,7 @@ func (x *EngineContainerSeries) String() string {
 func (*EngineContainerSeries) ProtoMessage() {}
 
 func (x *EngineContainerSeries) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_stats_proto_msgTypes[9]
+	mi := &file_micropod_v1_stats_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1042,7 +1210,7 @@ func (x *EngineContainerSeries) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EngineContainerSeries.ProtoReflect.Descriptor instead.
 func (*EngineContainerSeries) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{9}
+	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *EngineContainerSeries) GetStartUnixMs() int64 {
@@ -1157,6 +1325,41 @@ func (x *EngineContainerSeries) GetVolumesBytes() []float64 {
 	return nil
 }
 
+func (x *EngineContainerSeries) GetMemPressureSomeAvg10() []float64 {
+	if x != nil {
+		return x.MemPressureSomeAvg10
+	}
+	return nil
+}
+
+func (x *EngineContainerSeries) GetMemPressureFullAvg10() []float64 {
+	if x != nil {
+		return x.MemPressureFullAvg10
+	}
+	return nil
+}
+
+func (x *EngineContainerSeries) GetMemEventsMax() []float64 {
+	if x != nil {
+		return x.MemEventsMax
+	}
+	return nil
+}
+
+func (x *EngineContainerSeries) GetMemEventsOom() []float64 {
+	if x != nil {
+		return x.MemEventsOom
+	}
+	return nil
+}
+
+func (x *EngineContainerSeries) GetMemEventsOomKill() []float64 {
+	if x != nil {
+		return x.MemEventsOomKill
+	}
+	return nil
+}
+
 // A family's containers summed: the latest sample over those running, the
 // series over every member the answer lists.
 type EngineFamilyStats struct {
@@ -1172,7 +1375,7 @@ type EngineFamilyStats struct {
 
 func (x *EngineFamilyStats) Reset() {
 	*x = EngineFamilyStats{}
-	mi := &file_micropod_v1_stats_proto_msgTypes[10]
+	mi := &file_micropod_v1_stats_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1184,7 +1387,7 @@ func (x *EngineFamilyStats) String() string {
 func (*EngineFamilyStats) ProtoMessage() {}
 
 func (x *EngineFamilyStats) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_stats_proto_msgTypes[10]
+	mi := &file_micropod_v1_stats_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1197,7 +1400,7 @@ func (x *EngineFamilyStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EngineFamilyStats.ProtoReflect.Descriptor instead.
 func (*EngineFamilyStats) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{10}
+	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *EngineFamilyStats) GetName() string {
@@ -1244,13 +1447,16 @@ type EngineMachineStats struct {
 	CacheDiskTotalBytes uint64               `protobuf:"varint,4,opt,name=cache_disk_total_bytes,json=cacheDiskTotalBytes,proto3" json:"cache_disk_total_bytes,omitempty"`
 	Latest              *EngineMachineSample `protobuf:"bytes,5,opt,name=latest,proto3" json:"latest,omitempty"`
 	Series              *EngineMachineSeries `protobuf:"bytes,6,opt,name=series,proto3" json:"series,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// The memory-pressure rule's policy in force and its counts since the
+	// engine started.
+	PressureGuard *EnginePressureGuardSummary `protobuf:"bytes,7,opt,name=pressure_guard,json=pressureGuard,proto3" json:"pressure_guard,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *EngineMachineStats) Reset() {
 	*x = EngineMachineStats{}
-	mi := &file_micropod_v1_stats_proto_msgTypes[11]
+	mi := &file_micropod_v1_stats_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1262,7 +1468,7 @@ func (x *EngineMachineStats) String() string {
 func (*EngineMachineStats) ProtoMessage() {}
 
 func (x *EngineMachineStats) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_stats_proto_msgTypes[11]
+	mi := &file_micropod_v1_stats_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1275,7 +1481,7 @@ func (x *EngineMachineStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EngineMachineStats.ProtoReflect.Descriptor instead.
 func (*EngineMachineStats) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{11}
+	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *EngineMachineStats) GetCpus() uint32 {
@@ -1320,6 +1526,135 @@ func (x *EngineMachineStats) GetSeries() *EngineMachineSeries {
 	return nil
 }
 
+func (x *EngineMachineStats) GetPressureGuard() *EnginePressureGuardSummary {
+	if x != nil {
+		return x.PressureGuard
+	}
+	return nil
+}
+
+type EnginePressureGuardSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// kill, report or off (machine.json cache.memoryPressure).
+	Action string `protobuf:"bytes,1,opt,name=action,proto3" json:"action,omitempty"`
+	// The memory.pressure "full" avg10 (percent) at or over which a container
+	// at its limit is thrashing, and for how many seconds in a row.
+	FullAvg10 float64 `protobuf:"fixed64,2,opt,name=full_avg10,json=fullAvg10,proto3" json:"full_avg10,omitempty"`
+	Seconds   uint32  `protobuf:"varint,3,opt,name=seconds,proto3" json:"seconds,omitempty"`
+	// Running containers followed, and of them hot now.
+	Watched           uint32 `protobuf:"varint,4,opt,name=watched,proto3" json:"watched,omitempty"`
+	Hot               uint32 `protobuf:"varint,5,opt,name=hot,proto3" json:"hot,omitempty"`
+	KillsTotal        uint64 `protobuf:"varint,6,opt,name=kills_total,json=killsTotal,proto3" json:"kills_total,omitempty"`
+	KillFailuresTotal uint64 `protobuf:"varint,7,opt,name=kill_failures_total,json=killFailuresTotal,proto3" json:"kill_failures_total,omitempty"`
+	// Verdicts under report (a container that would have been killed).
+	ReportsTotal uint64 `protobuf:"varint,8,opt,name=reports_total,json=reportsTotal,proto3" json:"reports_total,omitempty"`
+	// Hot runs begun, and those that eased before a verdict.
+	RunsTotal     uint64 `protobuf:"varint,9,opt,name=runs_total,json=runsTotal,proto3" json:"runs_total,omitempty"`
+	EasedTotal    uint64 `protobuf:"varint,10,opt,name=eased_total,json=easedTotal,proto3" json:"eased_total,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnginePressureGuardSummary) Reset() {
+	*x = EnginePressureGuardSummary{}
+	mi := &file_micropod_v1_stats_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnginePressureGuardSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnginePressureGuardSummary) ProtoMessage() {}
+
+func (x *EnginePressureGuardSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_stats_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnginePressureGuardSummary.ProtoReflect.Descriptor instead.
+func (*EnginePressureGuardSummary) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *EnginePressureGuardSummary) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *EnginePressureGuardSummary) GetFullAvg10() float64 {
+	if x != nil {
+		return x.FullAvg10
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardSummary) GetSeconds() uint32 {
+	if x != nil {
+		return x.Seconds
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardSummary) GetWatched() uint32 {
+	if x != nil {
+		return x.Watched
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardSummary) GetHot() uint32 {
+	if x != nil {
+		return x.Hot
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardSummary) GetKillsTotal() uint64 {
+	if x != nil {
+		return x.KillsTotal
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardSummary) GetKillFailuresTotal() uint64 {
+	if x != nil {
+		return x.KillFailuresTotal
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardSummary) GetReportsTotal() uint64 {
+	if x != nil {
+		return x.ReportsTotal
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardSummary) GetRunsTotal() uint64 {
+	if x != nil {
+		return x.RunsTotal
+	}
+	return 0
+}
+
+func (x *EnginePressureGuardSummary) GetEasedTotal() uint64 {
+	if x != nil {
+		return x.EasedTotal
+	}
+	return 0
+}
+
 // One sample of the machine: the guest kernel's figures, then the sums over
 // the containers sampled in the same pass.
 type EngineMachineSample struct {
@@ -1360,7 +1695,7 @@ type EngineMachineSample struct {
 
 func (x *EngineMachineSample) Reset() {
 	*x = EngineMachineSample{}
-	mi := &file_micropod_v1_stats_proto_msgTypes[12]
+	mi := &file_micropod_v1_stats_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1372,7 +1707,7 @@ func (x *EngineMachineSample) String() string {
 func (*EngineMachineSample) ProtoMessage() {}
 
 func (x *EngineMachineSample) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_stats_proto_msgTypes[12]
+	mi := &file_micropod_v1_stats_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1385,7 +1720,7 @@ func (x *EngineMachineSample) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EngineMachineSample.ProtoReflect.Descriptor instead.
 func (*EngineMachineSample) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{12}
+	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *EngineMachineSample) GetTUnixMs() int64 {
@@ -1584,7 +1919,7 @@ type EngineMachineSeries struct {
 
 func (x *EngineMachineSeries) Reset() {
 	*x = EngineMachineSeries{}
-	mi := &file_micropod_v1_stats_proto_msgTypes[13]
+	mi := &file_micropod_v1_stats_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1596,7 +1931,7 @@ func (x *EngineMachineSeries) String() string {
 func (*EngineMachineSeries) ProtoMessage() {}
 
 func (x *EngineMachineSeries) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_stats_proto_msgTypes[13]
+	mi := &file_micropod_v1_stats_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1609,7 +1944,7 @@ func (x *EngineMachineSeries) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EngineMachineSeries.ProtoReflect.Descriptor instead.
 func (*EngineMachineSeries) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{13}
+	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *EngineMachineSeries) GetStartUnixMs() int64 {
@@ -1821,7 +2156,7 @@ type EngineStatsSampler struct {
 
 func (x *EngineStatsSampler) Reset() {
 	*x = EngineStatsSampler{}
-	mi := &file_micropod_v1_stats_proto_msgTypes[14]
+	mi := &file_micropod_v1_stats_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1833,7 +2168,7 @@ func (x *EngineStatsSampler) String() string {
 func (*EngineStatsSampler) ProtoMessage() {}
 
 func (x *EngineStatsSampler) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_stats_proto_msgTypes[14]
+	mi := &file_micropod_v1_stats_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1846,7 +2181,7 @@ func (x *EngineStatsSampler) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EngineStatsSampler.ProtoReflect.Descriptor instead.
 func (*EngineStatsSampler) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{14}
+	return file_micropod_v1_stats_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *EngineStatsSampler) GetIntervalSeconds() float64 {
@@ -2017,7 +2352,7 @@ const file_micropod_v1_stats_proto_rawDesc = "" +
 	"\x0fsampled_unix_ms\x18\x02 \x01(\x03R\rsampledUnixMs\x12)\n" +
 	"\x10interval_seconds\x18\x03 \x01(\x01R\x0fintervalSeconds\x129\n" +
 	"\amachine\x18\x04 \x01(\v2\x1f.micropod.v1.EngineMachineStatsR\amachine\x129\n" +
-	"\asampler\x18\x05 \x01(\v2\x1f.micropod.v1.EngineStatsSamplerR\asampler\"\x8a\x06\n" +
+	"\asampler\x18\x05 \x01(\v2\x1f.micropod.v1.EngineStatsSamplerR\asampler\"\xd8\x06\n" +
 	"\x14EngineContainerStats\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
@@ -2041,14 +2376,23 @@ const file_micropod_v1_stats_proto_rawDesc = "" +
 	"oom_killed\x18\x11 \x01(\bR\toomKilled\x12\x1a\n" +
 	"\brestarts\x18\x12 \x01(\rR\brestarts\x12:\n" +
 	"\x06latest\x18\x13 \x01(\v2\".micropod.v1.EngineContainerSampleR\x06latest\x12:\n" +
-	"\x06series\x18\x14 \x01(\v2\".micropod.v1.EngineContainerSeriesR\x06series\x1a9\n" +
+	"\x06series\x18\x14 \x01(\v2\".micropod.v1.EngineContainerSeriesR\x06series\x12L\n" +
+	"\x0epressure_guard\x18\x15 \x01(\v2%.micropod.v1.EnginePressureGuardStateR\rpressureGuard\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"^\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe4\x01\n" +
+	"\x18EnginePressureGuardState\x12\x14\n" +
+	"\x05state\x18\x01 \x01(\tR\x05state\x12)\n" +
+	"\x11hot_since_unix_ms\x18\x02 \x01(\x03R\x0ehotSinceUnixMs\x12\x1f\n" +
+	"\vhot_seconds\x18\x03 \x01(\x01R\n" +
+	"hotSeconds\x12&\n" +
+	"\x0fpeak_full_avg10\x18\x04 \x01(\x01R\rpeakFullAvg10\x12\x16\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\x12&\n" +
+	"\x0fupdated_unix_ms\x18\x06 \x01(\x03R\rupdatedUnixMs\"^\n" +
 	"\x11EngineStatsLimits\x12\x12\n" +
 	"\x04cpus\x18\x01 \x01(\x01R\x04cpus\x12!\n" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x12\x12\n" +
-	"\x04pids\x18\x03 \x01(\x04R\x04pids\"\xdc\b\n" +
+	"\x04pids\x18\x03 \x01(\x04R\x04pids\"\xd4\v\n" +
 	"\x15EngineContainerSample\x12\x1a\n" +
 	"\tt_unix_ms\x18\x01 \x01(\x03R\atUnixMs\x12 \n" +
 	"\tcpu_cores\x18\x02 \x01(\x01H\x00R\bcpuCores\x88\x01\x01\x123\n" +
@@ -2071,7 +2415,12 @@ const file_micropod_v1_stats_proto_rawDesc = "" +
 	"\rmem_max_bytes\x18\x10 \x01(\x04H\x0eR\vmemMaxBytes\x88\x01\x01\x12 \n" +
 	"\toom_kills\x18\x11 \x01(\x04H\x0fR\boomKills\x88\x01\x01\x12%\n" +
 	"\fdisk_unix_ms\x18\x12 \x01(\x03H\x10R\n" +
-	"diskUnixMs\x88\x01\x01B\f\n" +
+	"diskUnixMs\x88\x01\x01\x12:\n" +
+	"\x17mem_pressure_some_avg10\x18\x13 \x01(\x01H\x11R\x14memPressureSomeAvg10\x88\x01\x01\x12:\n" +
+	"\x17mem_pressure_full_avg10\x18\x14 \x01(\x01H\x12R\x14memPressureFullAvg10\x88\x01\x01\x12)\n" +
+	"\x0emem_events_max\x18\x15 \x01(\x04H\x13R\fmemEventsMax\x88\x01\x01\x12)\n" +
+	"\x0emem_events_oom\x18\x16 \x01(\x04H\x14R\fmemEventsOom\x88\x01\x01\x122\n" +
+	"\x13mem_events_oom_kill\x18\x17 \x01(\x04H\x15R\x10memEventsOomKill\x88\x01\x01B\f\n" +
 	"\n" +
 	"_cpu_coresB\x16\n" +
 	"\x14_cpu_throttled_coresB\f\n" +
@@ -2091,7 +2440,12 @@ const file_micropod_v1_stats_proto_rawDesc = "" +
 	"\x0e_mem_max_bytesB\f\n" +
 	"\n" +
 	"_oom_killsB\x0f\n" +
-	"\r_disk_unix_ms\"\xef\x04\n" +
+	"\r_disk_unix_msB\x1a\n" +
+	"\x18_mem_pressure_some_avg10B\x1a\n" +
+	"\x18_mem_pressure_full_avg10B\x11\n" +
+	"\x0f_mem_events_maxB\x11\n" +
+	"\x0f_mem_events_oomB\x16\n" +
+	"\x14_mem_events_oom_kill\"\xd8\x06\n" +
 	"\x15EngineContainerSeries\x12\"\n" +
 	"\rstart_unix_ms\x18\x01 \x01(\x03R\vstartUnixMs\x12\x17\n" +
 	"\astep_ms\x18\x02 \x01(\x03R\x06stepMs\x12\x14\n" +
@@ -2110,7 +2464,12 @@ const file_micropod_v1_stats_proto_rawDesc = "" +
 	"ioWriteBps\x12\x12\n" +
 	"\x04pids\x18\x0e \x03(\x01R\x04pids\x12!\n" +
 	"\frootfs_bytes\x18\x0f \x03(\x01R\vrootfsBytes\x12#\n" +
-	"\rvolumes_bytes\x18\x10 \x03(\x01R\fvolumesBytes\"\xd9\x01\n" +
+	"\rvolumes_bytes\x18\x10 \x03(\x01R\fvolumesBytes\x125\n" +
+	"\x17mem_pressure_some_avg10\x18\x11 \x03(\x01R\x14memPressureSomeAvg10\x125\n" +
+	"\x17mem_pressure_full_avg10\x18\x12 \x03(\x01R\x14memPressureFullAvg10\x12$\n" +
+	"\x0emem_events_max\x18\x13 \x03(\x01R\fmemEventsMax\x12$\n" +
+	"\x0emem_events_oom\x18\x14 \x03(\x01R\fmemEventsOom\x12-\n" +
+	"\x13mem_events_oom_kill\x18\x15 \x03(\x01R\x10memEventsOomKill\"\xd9\x01\n" +
 	"\x11EngineFamilyStats\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n" +
 	"\n" +
@@ -2118,14 +2477,31 @@ const file_micropod_v1_stats_proto_rawDesc = "" +
 	"containers\x12\x18\n" +
 	"\arunning\x18\x03 \x01(\rR\arunning\x12:\n" +
 	"\x06latest\x18\x04 \x01(\v2\".micropod.v1.EngineContainerSampleR\x06latest\x12:\n" +
-	"\x06series\x18\x05 \x01(\v2\".micropod.v1.EngineContainerSeriesR\x06series\"\xa3\x02\n" +
+	"\x06series\x18\x05 \x01(\v2\".micropod.v1.EngineContainerSeriesR\x06series\"\xf3\x02\n" +
 	"\x12EngineMachineStats\x12\x12\n" +
 	"\x04cpus\x18\x01 \x01(\rR\x04cpus\x12!\n" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x12-\n" +
 	"\x13os_disk_total_bytes\x18\x03 \x01(\x04R\x10osDiskTotalBytes\x123\n" +
 	"\x16cache_disk_total_bytes\x18\x04 \x01(\x04R\x13cacheDiskTotalBytes\x128\n" +
 	"\x06latest\x18\x05 \x01(\v2 .micropod.v1.EngineMachineSampleR\x06latest\x128\n" +
-	"\x06series\x18\x06 \x01(\v2 .micropod.v1.EngineMachineSeriesR\x06series\"\xb0\r\n" +
+	"\x06series\x18\x06 \x01(\v2 .micropod.v1.EngineMachineSeriesR\x06series\x12N\n" +
+	"\x0epressure_guard\x18\a \x01(\v2'.micropod.v1.EnginePressureGuardSummaryR\rpressureGuard\"\xcf\x02\n" +
+	"\x1aEnginePressureGuardSummary\x12\x16\n" +
+	"\x06action\x18\x01 \x01(\tR\x06action\x12\x1d\n" +
+	"\n" +
+	"full_avg10\x18\x02 \x01(\x01R\tfullAvg10\x12\x18\n" +
+	"\aseconds\x18\x03 \x01(\rR\aseconds\x12\x18\n" +
+	"\awatched\x18\x04 \x01(\rR\awatched\x12\x10\n" +
+	"\x03hot\x18\x05 \x01(\rR\x03hot\x12\x1f\n" +
+	"\vkills_total\x18\x06 \x01(\x04R\n" +
+	"killsTotal\x12.\n" +
+	"\x13kill_failures_total\x18\a \x01(\x04R\x11killFailuresTotal\x12#\n" +
+	"\rreports_total\x18\b \x01(\x04R\freportsTotal\x12\x1d\n" +
+	"\n" +
+	"runs_total\x18\t \x01(\x04R\trunsTotal\x12\x1f\n" +
+	"\veased_total\x18\n" +
+	" \x01(\x04R\n" +
+	"easedTotal\"\xb0\r\n" +
 	"\x13EngineMachineSample\x12\x1a\n" +
 	"\tt_unix_ms\x18\x01 \x01(\x03R\atUnixMs\x12 \n" +
 	"\tcpu_cores\x18\x02 \x01(\x01H\x00R\bcpuCores\x88\x01\x01\x12)\n" +
@@ -2237,7 +2613,7 @@ func file_micropod_v1_stats_proto_rawDescGZIP() []byte {
 	return file_micropod_v1_stats_proto_rawDescData
 }
 
-var file_micropod_v1_stats_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_micropod_v1_stats_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_micropod_v1_stats_proto_goTypes = []any{
 	(*EngineStatsQuery)(nil),               // 0: micropod.v1.EngineStatsQuery
 	(*GetEngineContainerStatsRequest)(nil), // 1: micropod.v1.GetEngineContainerStatsRequest
@@ -2246,39 +2622,43 @@ var file_micropod_v1_stats_proto_goTypes = []any{
 	(*EngineFamilyStatsList)(nil),          // 4: micropod.v1.EngineFamilyStatsList
 	(*EngineMachineStatsReply)(nil),        // 5: micropod.v1.EngineMachineStatsReply
 	(*EngineContainerStats)(nil),           // 6: micropod.v1.EngineContainerStats
-	(*EngineStatsLimits)(nil),              // 7: micropod.v1.EngineStatsLimits
-	(*EngineContainerSample)(nil),          // 8: micropod.v1.EngineContainerSample
-	(*EngineContainerSeries)(nil),          // 9: micropod.v1.EngineContainerSeries
-	(*EngineFamilyStats)(nil),              // 10: micropod.v1.EngineFamilyStats
-	(*EngineMachineStats)(nil),             // 11: micropod.v1.EngineMachineStats
-	(*EngineMachineSample)(nil),            // 12: micropod.v1.EngineMachineSample
-	(*EngineMachineSeries)(nil),            // 13: micropod.v1.EngineMachineSeries
-	(*EngineStatsSampler)(nil),             // 14: micropod.v1.EngineStatsSampler
-	nil,                                    // 15: micropod.v1.EngineContainerStats.LabelsEntry
+	(*EnginePressureGuardState)(nil),       // 7: micropod.v1.EnginePressureGuardState
+	(*EngineStatsLimits)(nil),              // 8: micropod.v1.EngineStatsLimits
+	(*EngineContainerSample)(nil),          // 9: micropod.v1.EngineContainerSample
+	(*EngineContainerSeries)(nil),          // 10: micropod.v1.EngineContainerSeries
+	(*EngineFamilyStats)(nil),              // 11: micropod.v1.EngineFamilyStats
+	(*EngineMachineStats)(nil),             // 12: micropod.v1.EngineMachineStats
+	(*EnginePressureGuardSummary)(nil),     // 13: micropod.v1.EnginePressureGuardSummary
+	(*EngineMachineSample)(nil),            // 14: micropod.v1.EngineMachineSample
+	(*EngineMachineSeries)(nil),            // 15: micropod.v1.EngineMachineSeries
+	(*EngineStatsSampler)(nil),             // 16: micropod.v1.EngineStatsSampler
+	nil,                                    // 17: micropod.v1.EngineContainerStats.LabelsEntry
 }
 var file_micropod_v1_stats_proto_depIdxs = []int32{
 	0,  // 0: micropod.v1.GetEngineContainerStatsRequest.query:type_name -> micropod.v1.EngineStatsQuery
 	6,  // 1: micropod.v1.EngineContainerStatsList.containers:type_name -> micropod.v1.EngineContainerStats
-	10, // 2: micropod.v1.EngineContainerStatsList.families:type_name -> micropod.v1.EngineFamilyStats
-	11, // 3: micropod.v1.EngineContainerStatsList.machine:type_name -> micropod.v1.EngineMachineStats
-	14, // 4: micropod.v1.EngineContainerStatsList.sampler:type_name -> micropod.v1.EngineStatsSampler
+	11, // 2: micropod.v1.EngineContainerStatsList.families:type_name -> micropod.v1.EngineFamilyStats
+	12, // 3: micropod.v1.EngineContainerStatsList.machine:type_name -> micropod.v1.EngineMachineStats
+	16, // 4: micropod.v1.EngineContainerStatsList.sampler:type_name -> micropod.v1.EngineStatsSampler
 	6,  // 5: micropod.v1.EngineContainerStatsReply.container:type_name -> micropod.v1.EngineContainerStats
-	10, // 6: micropod.v1.EngineFamilyStatsList.families:type_name -> micropod.v1.EngineFamilyStats
-	11, // 7: micropod.v1.EngineMachineStatsReply.machine:type_name -> micropod.v1.EngineMachineStats
-	14, // 8: micropod.v1.EngineMachineStatsReply.sampler:type_name -> micropod.v1.EngineStatsSampler
-	15, // 9: micropod.v1.EngineContainerStats.labels:type_name -> micropod.v1.EngineContainerStats.LabelsEntry
-	7,  // 10: micropod.v1.EngineContainerStats.limits:type_name -> micropod.v1.EngineStatsLimits
-	8,  // 11: micropod.v1.EngineContainerStats.latest:type_name -> micropod.v1.EngineContainerSample
-	9,  // 12: micropod.v1.EngineContainerStats.series:type_name -> micropod.v1.EngineContainerSeries
-	8,  // 13: micropod.v1.EngineFamilyStats.latest:type_name -> micropod.v1.EngineContainerSample
-	9,  // 14: micropod.v1.EngineFamilyStats.series:type_name -> micropod.v1.EngineContainerSeries
-	12, // 15: micropod.v1.EngineMachineStats.latest:type_name -> micropod.v1.EngineMachineSample
-	13, // 16: micropod.v1.EngineMachineStats.series:type_name -> micropod.v1.EngineMachineSeries
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	11, // 6: micropod.v1.EngineFamilyStatsList.families:type_name -> micropod.v1.EngineFamilyStats
+	12, // 7: micropod.v1.EngineMachineStatsReply.machine:type_name -> micropod.v1.EngineMachineStats
+	16, // 8: micropod.v1.EngineMachineStatsReply.sampler:type_name -> micropod.v1.EngineStatsSampler
+	17, // 9: micropod.v1.EngineContainerStats.labels:type_name -> micropod.v1.EngineContainerStats.LabelsEntry
+	8,  // 10: micropod.v1.EngineContainerStats.limits:type_name -> micropod.v1.EngineStatsLimits
+	9,  // 11: micropod.v1.EngineContainerStats.latest:type_name -> micropod.v1.EngineContainerSample
+	10, // 12: micropod.v1.EngineContainerStats.series:type_name -> micropod.v1.EngineContainerSeries
+	7,  // 13: micropod.v1.EngineContainerStats.pressure_guard:type_name -> micropod.v1.EnginePressureGuardState
+	9,  // 14: micropod.v1.EngineFamilyStats.latest:type_name -> micropod.v1.EngineContainerSample
+	10, // 15: micropod.v1.EngineFamilyStats.series:type_name -> micropod.v1.EngineContainerSeries
+	14, // 16: micropod.v1.EngineMachineStats.latest:type_name -> micropod.v1.EngineMachineSample
+	15, // 17: micropod.v1.EngineMachineStats.series:type_name -> micropod.v1.EngineMachineSeries
+	13, // 18: micropod.v1.EngineMachineStats.pressure_guard:type_name -> micropod.v1.EnginePressureGuardSummary
+	19, // [19:19] is the sub-list for method output_type
+	19, // [19:19] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_micropod_v1_stats_proto_init() }
@@ -2286,15 +2666,15 @@ func file_micropod_v1_stats_proto_init() {
 	if File_micropod_v1_stats_proto != nil {
 		return
 	}
-	file_micropod_v1_stats_proto_msgTypes[8].OneofWrappers = []any{}
-	file_micropod_v1_stats_proto_msgTypes[12].OneofWrappers = []any{}
+	file_micropod_v1_stats_proto_msgTypes[9].OneofWrappers = []any{}
+	file_micropod_v1_stats_proto_msgTypes[14].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_micropod_v1_stats_proto_rawDesc), len(file_micropod_v1_stats_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   16,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

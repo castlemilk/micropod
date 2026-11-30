@@ -245,10 +245,10 @@ func TestParseMemoryPressureFiles(t *testing.T) {
 		t.Fatal("memory.max garbage")
 	}
 	events := "low 0\nhigh 0\nmax 204292\noom 0\noom_kill 0\noom_group_kill 0\n"
-	if v, ok := parseMemoryEventsMax(events); !ok || v != 204292 {
-		t.Fatalf("memory.events max: %v %v", v, ok)
+	if ev := parseMemoryEventsBytes([]byte(events)); !ev.ok || ev.max != 204292 {
+		t.Fatalf("memory.events max: %+v", ev)
 	}
-	if _, ok := parseMemoryEventsMax("low 0\nhigh 0\n"); ok {
+	if ev := parseMemoryEventsBytes([]byte("low 0\nhigh 0\n")); ev.ok {
 		t.Fatal("no max line read as a value")
 	}
 	if !strings.Contains(memoryPressureReason(gib/2, defaultMemoryPressurePolicy(), 70, gib/2), "at its 512 MiB limit") {

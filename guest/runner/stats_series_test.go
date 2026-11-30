@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -269,5 +270,115 @@ func TestStatsJSONValues(t *testing.T) {
 	b, err := json.Marshal(map[string]any{"c": statsColumn{vals: []float32{1, unknown, 2.5}, decimals: 1}, "v": statsValue{unknown, 0}})
 	if err != nil || string(b) != `{"c":[1,null,2.5],"v":null}` {
 		t.Fatalf("%s %v", b, err)
+	}
+}
+
+// A sum column (memory.events counts since the sample before) rolls up into
+// a minute's total and buckets into the events in each bucket; a container's
+// first minute is counted once, though its coarse point covers the same
+// samples as the fine ring.
+func TestStatsSeriesSumColumns(t *testing.T) {
+	fields := []statsField{{"events", aggSum, 0}, {"gauge", aggMax, 0}}
+	s := newStatsSeries(fields, 720, 1440)
+	base := int64(1_800_000_000_000) // a whole minute
+	// It starts 20 s into the minute: 8 samples in minute 0, 12 in each
+	// after, one event each (one sample unknown: the first of a start).
+	for i := 4; i < 36; i++ {
+		v := float32(1)
+		if i == 4 {
+			v = unknown
+		}
+		s.add(base+int64(i)*5000, []float32{v, float32(i)})
+	}
+	s.flush()
+	if s.coarse.len() != 3 || s.coarse.values(0)[0] != 7 || s.coarse.values(1)[0] != 12 || s.coarse.values(2)[0] != 12 {
+		t.Fatalf("minute sums: %v %v %v", s.coarse.values(0), s.coarse.values(1), s.coarse.values(2))
+	}
+	now := base + 35*5000
+	w := windowFor(now, base, 60_000, 5000, 720)
+	cols := s.bucket(w, []int{0, 1})
+	if w.count != 3 || cols[0][0] != 7 || cols[0][1] != 12 || cols[0][2] != 12 || cols[1][0] != 11 || cols[1][2] != 35 {
+		t.Fatalf("minute buckets: %+v %v %v", w, cols[0], cols[1])
+	}
+	w = windowFor(now, now-60_000, 30_000, 5000, 720)
+	if cols = s.bucket(w, []int{0}); cols[0][w.count-1] != 6 {
+		t.Fatalf("30 s buckets: %v", cols[0])
+	}
+	// The fine ring cut in minute 2: minutes 0 and 1 from the coarse ring,
+	// minute 2 from what the fine ring still holds.
+	s.fine.setLimit(6)
+	w = windowFor(now, base, 60_000, 5000, 720)
+	if cols = s.bucket(w, []int{0}); cols[0][0] != 7 || cols[0][1] != 12 || cols[0][2] != 6 {
+		t.Fatalf("coarse then fine: %v", cols[0])
+	}
+	if aggSum.String() != "sum" {
+		t.Fatal(aggSum.String())
+	}
+}
+
+func TestPSIAndMemoryEventsParsers(t *testing.T) {
+	some, full := parsePSIBytes([]byte("some avg10=93.07 avg60=88.10 avg300=60.00 total=123456789\nfull avg10=90.02 avg60=85.00 avg300=55.10 total=120000000\n"))
+	if !some.ok || !full.ok || some.avg10 != 93.07 || full.avg10 != 90.02 || some.total != 123456789 || full.total != 120000000 {
+		t.Fatalf("psi: %+v %+v", some, full)
+	}
+	// avg10 reads exactly as ParseFloat reads it: the rule's threshold is
+	// compared with it.
+	for _, text := range []string{"0.00", "50.00", "92.10", "100.00", "7", "12.5"} {
+		v, ok := parseDecimalBytes([]byte(text + " avg60=0"))
+		want, _ := strconv.ParseFloat(text, 64)
+		if !ok || v != want {
+			t.Errorf("%s: %v %v, want %v", text, v, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "x", ".", "1234567890123456789.5"} {
+		if _, ok := parseDecimalBytes([]byte(bad)); ok {
+			t.Errorf("%q read as a number", bad)
+		}
+	}
+	if some, full := parsePSIBytes([]byte("some avg10=1.00 avg60=0.00 avg300=0.00 total=12\n")); !some.ok || full.ok {
+		t.Fatalf("no full line: %+v %+v", some, full)
+	}
+	if some, _ := parsePSIBytes([]byte("some avg10=x avg60=0.00 avg300=0.00 total=12\n")); some.ok {
+		t.Fatalf("a bad avg10: %+v", some)
+	}
+	ev := parseMemoryEventsBytes([]byte("low 0\nhigh 3\nmax 204292\noom 2\noom_kill 1\noom_group_kill 0\n"))
+	if !ev.ok || ev.max != 204292 || ev.oom != 2 || ev.oomKill != 1 {
+		t.Fatalf("memory.events: %+v", ev)
+	}
+}
+
+// The memory-pressure rule's reads in a sample: avg10 as read, the shares
+// over the time between the two reads of memory.pressure (not the pass's),
+// and memory.events as counts since the sample before.
+func TestContainerPointPressureAndEvents(t *testing.T) {
+	at := int64(1_800_000_000) * 1e9
+	prev := cgroupReading{memSome: 1_000_000, memFull: 0, hasMemPSI: true, memPSIAt: at,
+		eventsMax: 100, eventsOOM: 1, oomKills: 1, hasEvents: true}
+	cur := cgroupReading{memSome: 3_000_000, memFull: 1_000_000, memSomeAvg10: 41.5, memFullAvg10: 18.25, hasMemPSI: true,
+		memPSIAt: at + 4e9, eventsMax: 160, eventsOOM: 3, oomKills: 2, hasEvents: true}
+	p := containerPoint(&prev, &cur, true, 5) // the pass's 5 s; the reads were 4 s apart
+	for f, w := range map[int]float64{cfMemSome: 50, cfMemFull: 25, cfMemSomeAvg10: 41.5, cfMemFullAvg10: 18.25,
+		cfMemEventsMax: 60, cfMemEventsOOM: 2, cfMemEventsOOMKill: 1} {
+		if !near(float64(p[f]), w, 1e-4) {
+			t.Errorf("%s = %v, want %v", containerFields[f].name, p[f], w)
+		}
+	}
+	// The same read twice: no share, never a division by zero.
+	if p := containerPoint(&cur, &cur, true, 5); !isUnknown(p[cfMemSome]) || p[cfMemEventsMax] != 0 {
+		t.Errorf("the same read again: share %v events %v", p[cfMemSome], p[cfMemEventsMax])
+	}
+	first := containerPoint(&cgroupReading{}, &cur, false, 0)
+	if !isUnknown(first[cfMemEventsMax]) || !isUnknown(first[cfMemEventsOOMKill]) || first[cfMemFullAvg10] != 18.25 {
+		t.Errorf("first reading: events %v avg10 %v", first[cfMemEventsMax], first[cfMemFullAvg10])
+	}
+	// A counter that went back (a new cgroup): unknown, not a huge count.
+	reset := cur
+	reset.eventsMax = 3
+	if p := containerPoint(&cur, &reset, true, 5); !isUnknown(p[cfMemEventsMax]) || p[cfMemEventsOOM] != 0 {
+		t.Errorf("after a reset: %v %v", p[cfMemEventsMax], p[cfMemEventsOOM])
+	}
+	none := containerPoint(&prev, &cgroupReading{}, true, 5)
+	if !isUnknown(none[cfMemSomeAvg10]) || !isUnknown(none[cfMemEventsOOM]) {
+		t.Errorf("files not read: %v %v", none[cfMemSomeAvg10], none[cfMemEventsOOM])
 	}
 }

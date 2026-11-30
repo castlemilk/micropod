@@ -175,7 +175,7 @@ The host API is a pass-through: each call is one guest request, and the guest's 
 | all series together | at most 32 MiB | `maxMemoryMiB` 4 to 1024 |
 | everything | on | `mode`: `on`, `off` |
 
-Each minute point holds that minute's samples: the mean of a rate or a share, the max of memory, pids and sizes, the min of free space and available memory (each field's own rule is in the tables below). A request's buckets aggregate the same way.
+Each minute point holds that minute's samples: the mean of a rate or a share, the max of memory, pids, sizes and the kernel's avg10 shares, the min of free space and available memory, the sum of event counts (each field's own rule is in the tables below). A request's buckets aggregate the same way. A bucket takes minute points only for the minutes before the one holding the oldest full-resolution sample, so the minute a container started (or the ring was cut in) is counted once.
 
 Retention, precisely:
 
@@ -237,11 +237,12 @@ A container:
 | `limits` | `cpus` (CPU quota in CPUs, 0 for none), `memory_bytes`, `pids`: what the engine gave it |
 | `state` | `created`, `running`, `paused`, `restarting`, `exited`, `dead`, or `removed` |
 | `created_unix_ms`, `started_unix_ms`, `finished_unix_ms` | 0 for never; `finished` is the latest exit |
-| `exit_code`, `oom_killed`, `restarts` | the latest exit, whether the kernel's OOM killer ended it, starts by its restart policy |
+| `exit_code`, `oom_killed`, `restarts` | the latest exit, whether the kernel's OOM killer (or the [memory-pressure rule](#a-container-that-thrashes-at-its-memory-limit)) ended it, starts by its restart policy |
 | `latest` | the newest sample, the last one for a container that stopped; null before the first and once its series went |
 | `series` | with a window: `start_unix_ms`, `step_ms`, `count`, then one array of `count` values per column |
+| `pressure_guard` | what the [memory-pressure rule](#a-container-that-thrashes-at-its-memory-limit) makes of it ([below](#the-memory-pressure-rules-state)); null for a container the rule never read (one that never ran, or a kernel without PSI) |
 
-A container sample (`latest`, and the series columns but the four latest-only fields). Rates are over the interval before `t_unix_ms`; gauges are the value at it. `null` is a value the sample does not have.
+A container sample (`latest`, and the series columns but the four latest-only fields). Rates are over the interval before `t_unix_ms`; gauges are the value at it; counts are since the sample before. `null` is a value the sample does not have.
 
 | field | unit | from (the container's cgroup v2) | bucket | null when |
 | --- | --- | --- | --- | --- |
@@ -250,7 +251,7 @@ A container sample (`latest`, and the series columns but the four latest-only fi
 | `cpu_throttled_cores` | throttled CPU-seconds per second, summed over CPUs | `cpu.stat` `throttled_usec` | mean | the first sample |
 | `mem_bytes` | bytes: anonymous memory and page cache | `memory.current` | max | |
 | `mem_working_set_bytes` | bytes: `memory.current` less `inactive_file`, what `docker stats` calls usage | `memory.current`, `memory.stat` | max | |
-| `mem_pressure_some_pct`, `mem_pressure_full_pct` | share of the interval, 0 to 100, in which some (all) of its tasks waited on memory | `memory.pressure` totals | mean | the first sample |
+| `mem_pressure_some_pct`, `mem_pressure_full_pct` | share of the time between two reads of `memory.pressure` (about the interval), 0 to 100, in which some (all) of its tasks waited on memory | `memory.pressure` totals, as the memory-pressure rule read them (below) | mean | the first sample |
 | `cpu_pressure_some_pct`, `io_pressure_some_pct` | the same for CPU and IO | `cpu.pressure`, `io.pressure` | mean | the first sample |
 | `io_read_bps`, `io_write_bps` | bytes per second to and from block devices | `io.stat` | mean | always on the shipped guest: its cgroups do not enable the io controller (guest init and `start.sh` enable cpu, memory, pids and cpuset). The machine's disk IO is in the machine sample |
 | `pids` | processes and threads | `pids.current` | max | |
@@ -260,10 +261,31 @@ A container sample (`latest`, and the series columns but the four latest-only fi
 | `mem_max_bytes` | latest only: its memory limit | `memory.max` | | no limit (`max`) |
 | `oom_kills` | latest only: processes the OOM killer ended in this start | `memory.events` `oom_kill` | | |
 | `disk_unix_ms` | latest only: when the sizes were measured | | | |
+| `mem_pressure_some_avg10`, `mem_pressure_full_avg10` | the kernel's own running share of the last ~10 s, 0 to 100, in which some (all) of its tasks waited on memory: `full` is what the memory-pressure rule judges | `memory.pressure` `avg10`, as the rule read it | max | the file could not be read |
+| `mem_events_max` | count: charges that met `memory.max` since the sample before (a container at its limit) | `memory.events` `max` | sum | the first sample of a start; a counter that went back |
+| `mem_events_oom` | count: times the limit was hit and reclaim failed | `memory.events` `oom` | sum | as above |
+| `mem_events_oom_kill` | count: processes the OOM killer ended | `memory.events` `oom_kill` | sum | as above |
 
-A family: `name`, `containers` (how many the answer lists), `running`, `latest` (the running members' latest samples summed; null with none running) and with a window `series` (every listed member's buckets summed: a bucket where no member had a value is null).
+`memory.pressure` and `memory.events` are the memory-pressure rule's reads: it reads both files of every running container every 2 s (`memory.events` only for the stats; on its own it reads it only for a container over its threshold), and the sampler takes its latest read instead of opening them again. It opens them itself only when the rule has no read of that container from the last 5 s that is newer than the one its previous sample used: a container the rule does not follow, a kernel without PSI, or a sampler `intervalSeconds` under the rule's 2 s (every other sample there). A share is then over the time between the rule's two reads, the later of which may be up to 2 s before the sample's `t_unix_ms`.
 
-The machine: `cpus`, `memory_bytes`, `os_disk_total_bytes`, `cache_disk_total_bytes` (0 without a cache disk), `latest`, and with a window `series`. Its sample:
+#### The memory-pressure rule's state
+
+A container's `pressure_guard`:
+
+| field | |
+| --- | --- |
+| `state` | `cool` (followed, not thrashing); `hot` (`full` avg10 at or over the threshold while at its own limit: a run is being counted); `would_kill` (a run reached its verdict under `action: report`; held until the run eases); `killed` (the rule killed it: exit 137, `oom_killed` true, the reason in `State.Error`); `kill_failed` (the kill was refused; the run is not judged again until it eases); `off` (not judged: the action is `off`, or the container is paused) |
+| `hot_since_unix_ms` | when the current hot run began (of a container that stopped, its last); 0 outside one |
+| `hot_seconds` | the run's observed length (a gap of more than 10 s between two reads counts 10 s), to 0.1 s |
+| `peak_full_avg10` | the run's highest `full` avg10 |
+| `reason` | `would_kill`, `killed`, `kill_failed`: the kill's reason (`killed: sustained memory pressure at its 8 GiB limit (…)`), as the container's stderr and `State.Error` have it |
+| `updated_unix_ms` | the rule's read the state is from |
+
+A container that stopped keeps the state of the rule's last read while it ran, except that `killed` is given whenever the rule's kill ended its latest start, and a `killed` whose exit was not that kill (it exited another way first) reads `hot`. A start in a new runtime container (a restart) begins with no state until the rule's first read of it.
+
+A family: `name`, `containers` (how many the answer lists), `running`, `latest` (the running members' latest samples summed; null with none running) and with a window `series` (every listed member's buckets summed: a bucket where no member had a value is null). Every column is summed, the shares and avg10 shares too: a family's share is not a share of anything (read its members' for that); its event counts are the family's events.
+
+The machine: `cpus`, `memory_bytes`, `os_disk_total_bytes`, `cache_disk_total_bytes` (0 without a cache disk), `latest`, with a window `series`, and `pressure_guard`: the memory-pressure rule's policy in force (`action`, `full_avg10`, `seconds`), the running containers it follows (`watched`) and of them hot now (`hot`), and since the engine started `kills_total`, `kill_failures_total`, `reports_total` (verdicts under `report`), `runs_total` (hot runs begun) and `eased_total` (runs that eased before a verdict), as `/micropod/metrics` counts them. Its sample:
 
 | field | unit | from | bucket |
 | --- | --- | --- | --- |
@@ -499,6 +521,56 @@ The answer below is a throwaway machine's (6 vCPUs, the engine of this change), 
 }
 ```
 
+The memory-pressure rule's fields, in the same answer (the shape only, not a measurement: a container at its 512 MiB limit under `action: report`, its series asked for with `fields=mem_pressure_full_avg10,mem_events_max`; the other fields as above):
+
+```json
+{
+  "containers": [
+    {
+      "name": "cf-attempt-4243",
+      "state": "running",
+      "latest": {
+        "t_unix_ms": 1796038700001,
+        "mem_pressure_some_avg10": 95.12,
+        "mem_pressure_full_avg10": 91.87,
+        "mem_events_max": 6312,
+        "mem_events_oom": 0,
+        "mem_events_oom_kill": 0
+      },
+      "series": {
+        "start_unix_ms": 1796038080000,
+        "step_ms": 30000,
+        "count": 21,
+        "mem_pressure_full_avg10": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, 0.4, 48.3, 88.9, 91.2, 91.87],
+        "mem_events_max": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, 120, 30411, 37902, 38117, 37760]
+      },
+      "pressure_guard": {
+        "state": "would_kill",
+        "hot_since_unix_ms": 1796038636001,
+        "hot_seconds": 64,
+        "peak_full_avg10": 93.05,
+        "reason": "killed: sustained memory pressure at its 512 MiB limit (memory stall full avg10 50 % or more for 60 s; last 91.9 %, 511.4 MiB in use)",
+        "updated_unix_ms": 1796038699410
+      }
+    }
+  ],
+  "machine": {
+    "pressure_guard": {
+      "action": "report",
+      "full_avg10": 50,
+      "seconds": 60,
+      "watched": 3,
+      "hot": 1,
+      "kills_total": 0,
+      "kill_failures_total": 0,
+      "reports_total": 1,
+      "runs_total": 1,
+      "eased_total": 0
+    }
+  }
+}
+```
+
 Its size grows with the containers, the columns and the window, never past 720 buckets a series: with 100 running containers on the same machine this request was 143 KB and took 0.8 ms; with every column 262 KB (1.4 ms); with no window (the latest samples only) 96 KB (0.7 ms); an hour of every column at 5 s, 5.1 MB (18.6 ms). A client that polls keeps the grid and asks with `after=<its last bucket's start>` and the same `step`, so each answer is a bucket or two per series. A UI that refreshes faster than the interval gains nothing: the store changes once per interval (`sampled_unix_ms`).
 
 ### Settings
@@ -514,7 +586,7 @@ curl -s --unix-socket ~/.micropod/hvf/run/docker.sock 'http://d/micropod/stats/m
 
 ### What it costs
 
-Measured on a throwaway 6-vCPU, 8 GiB machine (this payload, the rig's policy) on 30 Nov 2026:
+Measured on a throwaway 6-vCPU, 8 GiB machine (the payload of a9a2bb8d, the rig's policy) on 30 Nov 2026, before the sampler took `memory.pressure` and `memory.events` from the memory-pressure rule and gained five columns: a pass now opens two files fewer a container while the rule's reads are fresh, and the rule opens `memory.events` of every container every 2 s while the sampler runs (one file more a container every 2 s); the figures below were not measured again on a machine:
 
 | what | figure |
 | --- | --- |
@@ -522,8 +594,8 @@ Measured on a throwaway 6-vCPU, 8 GiB machine (this payload, the rig's policy) o
 | the engine lock a pass holds (the copy of a few fields per container) | 0.035 ms median, 0.053 ms max (`last_pass_lock_ms`): what a start or stop can wait for the sampler |
 | the engine process in all, 100 idle containers, 180 s windows (`/micropod/metrics?host=1`) | 0.156 % and 0.139 % of one CPU with the sampler, 0.050 % with `stats.mode: off`: the sampler, its size walks and its garbage cost about 0.1 % of one CPU |
 | sizes, 100 containers' layers and volumes | 12 to 36 ms a minute (`last_disk_pass_ms`) |
-| memory | 60 bytes a container point (an 8-byte time and 13 four-byte values), 96 a machine point: at most 43 KB a container for the hour and 86 KB for the day, about 8 KB for a 10-minute job; 100 containers for an hour about 4.3 MB. The rings grow as they fill, up to those sizes; `sampler.memory_bytes` counts what is allocated. The default 32 MiB holds a full day of about 250 containers before the budget trims |
-| a pass in the unit benchmark (`BenchmarkStatsPass100`, 100 containers' cgroup files on the test container's disk) | 1.17 ms, 28 KB and 1119 allocations |
+| memory | 80 bytes a container point (an 8-byte time and 18 four-byte values), 96 a machine point: at most 58 KB a container for the hour and 115 KB for the day, about 10 KB for a 10-minute job; 100 containers for an hour about 5.8 MB. The rings grow as they fill, up to those sizes; `sampler.memory_bytes` counts what is allocated. The default 32 MiB holds a full day of about 190 containers before the budget trims |
+| a pass in the unit benchmark (`BenchmarkStatsPass100`, 100 containers' cgroup files on the test container's disk) | 1.17 ms, 28 KB and 1119 allocations. Measured again on 30 Nov 2026 in a 4-vCPU sandbox micro-VM, median of 5: a9a2bb8d 0.99 ms, 31 KB, 1120 allocations; with the five new columns, reading every file itself, 1.07 ms, 36 KB, 1121; with the rule's reads fresh (`BenchmarkStatsPass100WithTheRulesReads`, the rule's own round not counted) 0.88 ms, 30 KB, 920 |
 
 Checked against each container's own cgroup files, read from inside it over the same minute: a container running two busy loops read 2.0007 cores against its `cpu.stat`'s 1.9990; one holding 500 MiB of `/dev/shm` 524,357,632 bytes of working set against its `memory.current` of 525,012,992; a writer of 8 MiB with `oflag=direct` every half second gave a mean `os_disk_write_bps` of 16.46 MB/s against the guest's `/proc/diskstats` 16.35 MB/s; its writable layer read 268,451,840 bytes for a 268,435,456-byte file, and its volume 402,653,184 bytes against `du`'s 402,657,280. A container that exited 3 kept its state, exit code and series after `docker rm` (`state: removed`); one OOM-killed within its first second was listed with `exit_code` 137 and `oom_killed` true, and no sample.
 
@@ -735,7 +807,7 @@ That is the cgroup v2 reclaim livelock. At `memory.max` the kernel reclaims the 
 
 ### The rule
 
-The engine reads every running container's `memory.pressure` every 2 s. A container whose stall "full" avg10 (the share of the last ~10 s in which all of its runnable tasks waited on memory) is 50 % or more while it is at its own limit (its `memory.events` `max` count rose since the last sample, or it uses 95 % of `memory.max` or more), for 60 s in a row, is killed:
+The engine reads every running container's `memory.pressure` every 2 s (and, while the [stats sampler](#resource-series-per-container-and-machine-stats) runs, its `memory.events`, which the sampler reuses rather than reading the two files again). A container whose stall "full" avg10 (the share of the last ~10 s in which all of its runnable tasks waited on memory) is 50 % or more while it is at its own limit (its `memory.events` `max` count rose since the last sample, or it uses 95 % of `memory.max` or more), for 60 s in a row, is killed:
 
 - the engine writes `micropod: killed: sustained memory pressure at its 8 GiB limit (memory stall full avg10 50 % or more for 60 s; last 90.0 %, 7.95 GiB in use)` to the container's stderr, which `docker logs`, an attached client and the job's log show;
 - it kills the container's cgroup (`cgroup.kill`: every process of the container at once, `docker exec` sessions and a nested runtime's included);
@@ -775,6 +847,7 @@ A value out of range, of the wrong type, or a key it does not know keeps the def
 
 - The engine log (`logs/console.log`): `memory pressure: container=<id> name=<name> at its limit: limit=… used=… full_avg10=…; action=kill after 60 s of this` when a run begins, `… eased: full_avg10=…` when one ends without a verdict, and `… killed: sustained memory pressure …; peak_avg10=…` (or `would be killed …` under `report`).
 - `GET /micropod/metrics`: `memory_pressure_kills_total`, `memory_pressure_kill_failures_total`, `memory_pressure_reports_total`, `memory_pressure_runs_total` (hot runs begun), `memory_pressure_eased_total`, the gauges `memory_pressure_watched` and `memory_pressure_hot`, and the policy in force (`memory_pressure_action`, `_full_avg10`, `_seconds`).
+- The [resource series](#resource-series-per-container-and-machine-stats): each container's `pressure_guard` (`cool`, `hot` with when its run began and its peak, `would_kill`, `killed` with the reason, `kill_failed`, `off`; [its fields](#the-memory-pressure-rules-state)), its `mem_pressure_full_avg10` (what the rule judges) and `mem_events_max` (a container at its limit) series, and the machine's `pressure_guard` (the policy and the counts above). `micropod machine top` marks a container that is `hot 24 s`, `would kill`, `pressure-killed` or `kill failed`, and `machine top <container>` prints the run and the reason.
 
 ### Measured
 

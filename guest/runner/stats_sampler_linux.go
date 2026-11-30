@@ -28,10 +28,17 @@ import (
 // needs of the engine's table under s.mu (a few fields per container, the
 // labels once), lets go, and reads the cgroups with no lock held. A
 // container's cgroup directory is opened once per start and its files read
-// with openat; a cgroup that has gone reads as nothing. Sizes on disk (the
-// writable layer, the job's volumes) are measured by a goroutine of their
-// own, at most once a minute per layer or volume and never more than
-// 1/statsDiskDutyFactor of a CPU.
+// with openat; a cgroup that has gone reads as nothing. memory.pressure and
+// memory.events are the memory-pressure rule's: it reads both every 2 s
+// (docker_memory_pressure_linux.go) and the pass takes its latest read,
+// opening them itself only when the rule has no read newer than the pass's
+// last (statsGuardFresh). Sizes on disk (the writable layer, the job's
+// volumes) are measured by a goroutine of their own, at most once a minute
+// per layer or volume and never more than 1/statsDiskDutyFactor of a CPU.
+
+// statsGuardFresh is how old the memory-pressure rule's read of a container
+// may be for a pass to use it: two of its rounds and a second.
+const statsGuardFresh = 2*memoryPressureInterval + time.Second
 
 // statsPolicy is cache-policy.json `stats` (host-owned; the host passes
 // machine.json `cache.stats` to the guest as a key it does not know).
@@ -166,6 +173,8 @@ type statsIdentity struct {
 	exit                       int32
 	oomKilled                  bool
 	restarts                   int
+	// pressureKill: why the memory-pressure rule killed its latest start.
+	pressureKill string
 }
 
 // statsFingerprint is what, when it changes, has the identity copied again.
@@ -179,12 +188,13 @@ type statsFingerprint struct {
 	oom                    bool
 	restarts               int
 	limits                 dockerLimits
+	pressureKill           string
 }
 
 func statsFingerprintOf(c *dockerContainer) statsFingerprint {
 	return statsFingerprint{phase: c.Phase, runtimeID: c.RuntimeID, name: c.Name, exits: c.Exits, started: c.Started,
 		finished: c.Finished, paused: c.paused, restarting: c.restartPending != nil, ended: c.taskEnded, exit: c.Exit,
-		oom: c.OOMKilled, restarts: c.RestartCount, limits: c.Config.HostConfig.limits()}
+		oom: c.OOMKilled, restarts: c.RestartCount, limits: c.Config.HostConfig.limits(), pressureKill: c.PressureKill}
 }
 
 // statsIdentityLocked is c's identity; the labels are copied only for a
@@ -194,7 +204,7 @@ func (s *dockerEngine) statsIdentityLocked(c *dockerContainer, before *statsEntr
 	id := statsIdentity{name: c.Name, image: c.Config.Image, imageID: c.ImageID, family: s.familyOfLocked(c),
 		ownerID: c.CreatedBy, scopeOwner: c.family(), standIn: c.StandIn, state: c.dockerStatus(),
 		created: c.Created, started: c.Started, finished: c.Finished, exit: c.Exit, oomKilled: c.OOMKilled,
-		restarts: c.RestartCount}
+		restarts: c.RestartCount, pressureKill: c.PressureKill}
 	if before != nil {
 		id.labels = before.ident.labels
 	} else if len(c.Config.Labels) > 0 {
@@ -231,6 +241,9 @@ type statsEntry struct {
 	memMax   uint64 // 0: no limit (memory.max is "max")
 	oomKills uint64
 	diskAt   int64 // when its sizes were measured (Unix ms)
+	// guard is the memory-pressure rule's latest view of it while it ran
+	// (kept after it stops); nil when the rule never read it.
+	guard *memoryPressureView
 
 	fp       statsFingerprint
 	dirfd    int    // its cgroup directory, -1 when not open
@@ -342,6 +355,7 @@ type statsTarget struct {
 	point     [containerFieldCount]float32
 	sampled   bool
 	reading   cgroupReading
+	guard     *memoryPressureView // the rule's read, when fresh
 }
 
 func newContainerStats(s *dockerEngine) *containerStats {
@@ -480,8 +494,10 @@ func readAt(dirfd int, name string, buf []byte) ([]byte, bool) {
 }
 
 // readCgroup reads a container's cgroup v2 files. It reports false when the
-// cgroup has gone (cpu.stat cannot be read).
-func readCgroup(dirfd int, buf []byte, r *cgroupReading) bool {
+// cgroup has gone (cpu.stat cannot be read). memory.pressure and
+// memory.events come from guard, the memory-pressure rule's read, when it
+// has them; else they are read here, at now.
+func readCgroup(dirfd int, buf []byte, r *cgroupReading, guard *memoryPressureView, now time.Time) bool {
 	*r = cgroupReading{}
 	b, ok := readAt(dirfd, "cpu.stat", buf)
 	if !ok {
@@ -512,17 +528,24 @@ func readCgroup(dirfd int, buf []byte, r *cgroupReading) bool {
 			}
 		})
 	}
-	if b, ok := readAt(dirfd, "memory.events", buf); ok {
-		eachKV(b, func(k []byte, v uint64) {
-			if string(k) == "oom_kill" {
-				r.oomKills = v
-			}
-		})
+	events := memoryEvents{}
+	if guard != nil && guard.events.ok {
+		events = guard.events
+	} else if b, ok := readAt(dirfd, "memory.events", buf); ok {
+		events = parseMemoryEventsBytes(b)
 	}
-	if b, ok := readAt(dirfd, "memory.pressure", buf); ok {
-		var some, full bool
-		r.memSome, r.memFull, some, full = parsePSITotals(b)
-		r.hasMemPSI = some && full
+	if events.ok {
+		r.eventsMax, r.eventsOOM, r.oomKills, r.hasEvents = events.max, events.oom, events.oomKill, true
+	}
+	some, full, at := psiReading{}, psiReading{}, now
+	if guard != nil && guard.hasPSI {
+		some, full, at = guard.some, guard.full, guard.at
+	} else if b, ok := readAt(dirfd, "memory.pressure", buf); ok {
+		some, full = parsePSIBytes(b)
+	}
+	if some.ok && full.ok {
+		r.memSome, r.memFull, r.memSomeAvg10, r.memFullAvg10 = some.total, full.total, some.avg10, full.avg10
+		r.hasMemPSI, r.memPSIAt = true, at.UnixNano()
 	}
 	if b, ok := readAt(dirfd, "cpu.pressure", buf); ok {
 		r.cpuSome, _, r.hasCPUPSI, _ = parsePSITotals(b)
@@ -580,7 +603,22 @@ func (cs *containerStats) pass(now time.Time, pol statsPolicy) {
 			closeStatsDir(e)
 			continue
 		}
-		if !cs.openStatsDir(e, t.runtimeID) || !readCgroup(e.dirfd, cs.buf, &t.reading) {
+		if !cs.openStatsDir(e, t.runtimeID) {
+			closeStatsDir(e)
+			continue
+		}
+		// The memory-pressure rule's latest read: its state while recent,
+		// and its memory.pressure and memory.events while it is newer than
+		// the read this cgroup's last sample used (at an interval under the
+		// rule's 2 s the pass reads them itself in between).
+		var reuse *memoryPressureView
+		if v := s.memoryPressure.view(t.runtimeID); v != nil && now.Sub(v.at) <= statsGuardFresh {
+			t.guard = v
+			if !e.havePrev || v.at.UnixNano() > e.prev.memPSIAt {
+				reuse = v
+			}
+		}
+		if !readCgroup(e.dirfd, cs.buf, &t.reading, reuse, now) {
 			closeStatsDir(e)
 			continue
 		}
@@ -621,6 +659,9 @@ func (cs *containerStats) pass(now time.Time, pol statsPolicy) {
 			cs.entries[t.id] = e
 		}
 		if t.ident != nil {
+			if t.fp.runtimeID != "" && t.fp.runtimeID != e.fp.runtimeID {
+				e.guard = nil // a new start: the rule's word on the last one is not this one's
+			}
 			e.ident, e.fp = *t.ident, t.fp
 		}
 		if t.sampled {
@@ -632,6 +673,9 @@ func (cs *containerStats) pass(now time.Time, pol statsPolicy) {
 			e.series.add(ms, t.point[:])
 			e.running, e.ended = true, time.Time{}
 			e.memPeak, e.oomKills = t.reading.memPeak, t.reading.oomKills
+			if t.guard != nil {
+				e.guard = t.guard
+			}
 			e.memMax = 0
 			if t.reading.memMaxSet {
 				e.memMax = t.reading.memMax

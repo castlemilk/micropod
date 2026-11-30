@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 // fakeMemoryCgroup is a directory with the files the rule reads, and a
@@ -289,4 +292,125 @@ func TestMemoryPressureWatchRemoveDuringRounds(t *testing.T) {
 	if w, hot := h.s.memoryPressure.metrics.watched.Load(), h.s.memoryPressure.metrics.hot.Load(); w != 0 || hot != 0 {
 		t.Fatalf("watched %d hot %d, want 0 0", w, hot)
 	}
+}
+
+// The rule publishes each round what it read and what it made of the
+// container, for the stats sampler: every state, the hot run's start, and
+// memory.events only while the sampler runs or the container is over the
+// threshold (what it read before the sampler reused its reads).
+func TestMemoryPressureViewStates(t *testing.T) {
+	kill := memoryPressurePolicy{Action: memoryPressureKill, FullAvg10: 50, Seconds: 10}
+	view := func(h *pressureHarness) *memoryPressureView { return h.s.memoryPressure.view("runtime-1") }
+	cool := func(h *pressureHarness, pol memoryPressurePolicy) {
+		h.cg.set(20, 100<<20, 512<<20)
+		h.s.memoryPressureRound(context.Background(), pol, h.now)
+		h.now = h.now.Add(2 * time.Second)
+	}
+	t.Run("cool, hot, killed", func(t *testing.T) {
+		h := newPressureHarness(t)
+		if view(h) != nil {
+			t.Fatal("a view before the first round")
+		}
+		cool(h, kill)
+		v := view(h)
+		if v == nil || v.state != memoryPressureCool || !v.hasPSI || v.full.avg10 != 20 || v.some.avg10 != 21 || v.events.ok || !v.hotSince.IsZero() {
+			t.Fatalf("cool: %+v", v)
+		}
+		start := h.now
+		h.rounds(3, 92, kill)
+		v = view(h)
+		if v.state != memoryPressureHot || !v.hotSince.Equal(start) || v.hotFor != 4*time.Second || v.peak != 92 || !v.events.ok || v.reason != "" {
+			t.Fatalf("hot: %+v", v)
+		}
+		h.rounds(3, 92, kill)
+		if v = view(h); v.state != memoryPressureKilled || v.reason != h.c.PressureKill || h.c.PressureKill == "" || v.hotFor != 10*time.Second {
+			t.Fatalf("killed: %+v (PressureKill %q)", v, h.c.PressureKill)
+		}
+		// Its processes have not gone yet: still killed, not judged again.
+		h.rounds(1, 92, kill)
+		if v = view(h); v.state != memoryPressureKilled || h.s.memoryPressure.metrics.kills.Load() != 1 {
+			t.Fatalf("after the kill: %+v", v)
+		}
+	})
+	t.Run("report holds would_kill until the run eases", func(t *testing.T) {
+		h := newPressureHarness(t)
+		report := kill
+		report.Action = memoryPressureReport
+		h.rounds(6, 92, report)
+		v := view(h)
+		if v.state != memoryPressureWouldKill || !strings.HasPrefix(v.reason, "killed: sustained memory pressure at its 512 MiB limit") || h.cg.killed() {
+			t.Fatalf("report: %+v", v)
+		}
+		h.rounds(5, 92, report)
+		if v = view(h); v.state != memoryPressureWouldKill || v.hotFor != 20*time.Second {
+			t.Fatalf("still hot after the report: %+v", v)
+		}
+		cool(h, report)
+		if v = view(h); v.state != memoryPressureCool || v.reason != "" || !v.hotSince.IsZero() || v.peak != 0 {
+			t.Fatalf("eased: %+v", v)
+		}
+	})
+	t.Run("eases before a verdict", func(t *testing.T) {
+		h := newPressureHarness(t)
+		h.rounds(3, 92, kill)
+		cool(h, kill)
+		if v := view(h); v.state != memoryPressureCool || !v.hotSince.IsZero() || h.s.memoryPressure.metrics.eased.Load() != 1 {
+			t.Fatalf("eased: %+v", v)
+		}
+	})
+	t.Run("kill refused", func(t *testing.T) {
+		h := newPressureHarness(t)
+		// cgroup.kill cannot be written (a kernel without it, here a
+		// directory) and the runtime refuses the stop.
+		if err := os.Remove(filepath.Join(h.cg.dir, "cgroup.kill")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(h.cg.dir, "cgroup.kill"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h.s.node.runtime = restartTestRuntime{stop: func(context.Context, *cri.StopContainerRequest) (*cri.StopContainerResponse, error) {
+			return nil, errors.New("runtime unavailable")
+		}}
+		h.rounds(6, 92, kill)
+		v := view(h)
+		if v.state != memoryPressureKillFailed || !strings.HasPrefix(v.reason, "killed: ") || h.c.PressureKill != "" ||
+			h.s.memoryPressure.metrics.killFailures.Load() != 1 {
+			t.Fatalf("refused: %+v (PressureKill %q)", v, h.c.PressureKill)
+		}
+		h.rounds(3, 92, kill)
+		if v = view(h); v.state != memoryPressureKillFailed || h.s.memoryPressure.metrics.killFailures.Load() != 1 {
+			t.Fatalf("judged again in the same run: %+v", v)
+		}
+		cool(h, kill)
+		if v = view(h); v.state != memoryPressureCool {
+			t.Fatalf("eased: %+v", v)
+		}
+	})
+	t.Run("off and paused read only for the stats", func(t *testing.T) {
+		h := newPressureHarness(t)
+		off := kill
+		off.Action = memoryPressureOff
+		h.rounds(3, 92, off)
+		if view(h) != nil {
+			t.Fatal("off without the stats sampler read the cgroup")
+		}
+		h.s.statsSeries = newContainerStats(h.s) // the sampler runs
+		h.rounds(3, 92, off)
+		v := view(h)
+		if v == nil || v.state != memoryPressureNotJudged || !v.hasPSI || !v.events.ok || v.events.max == 0 || h.s.memoryPressure.metrics.runs.Load() != 0 {
+			t.Fatalf("off with the sampler: %+v", v)
+		}
+		h.rounds(2, 92, kill)
+		h.c.paused = true
+		h.rounds(3, 92, kill)
+		if v = view(h); v.state != memoryPressureNotJudged || !v.hotSince.IsZero() || h.s.memoryPressure.metrics.hot.Load() != 0 {
+			t.Fatalf("paused: %+v", v)
+		}
+		// Under the threshold, the events are read only for the sampler.
+		h.c.paused = false
+		cool(h, kill)
+		if v = view(h); v.state != memoryPressureCool || !v.events.ok {
+			t.Fatalf("cool with the sampler: %+v", v)
+		}
+	})
 }

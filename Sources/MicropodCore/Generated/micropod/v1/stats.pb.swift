@@ -92,52 +92,66 @@ public nonisolated struct Micropod_V1_GetEngineContainerStatsRequest: Sendable {
 
 /// ListEngineContainerStats: every container, its families and the machine,
 /// in one answer.
-public nonisolated struct Micropod_V1_EngineContainerStatsList: Sendable {
+public nonisolated struct Micropod_V1_EngineContainerStatsList: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   /// "micropod.stats.v1".
-  public var schema: String = String()
+  public var schema: String {
+    get {_storage._schema}
+    set {_uniqueStorage()._schema = newValue}
+  }
 
   /// The latest sample's time (Unix ms); every series ends with it.
-  public var sampledUnixMs: Int64 = 0
+  public var sampledUnixMs: Int64 {
+    get {_storage._sampledUnixMs}
+    set {_uniqueStorage()._sampledUnixMs = newValue}
+  }
 
-  public var intervalSeconds: Double = 0
+  public var intervalSeconds: Double {
+    get {_storage._intervalSeconds}
+    set {_uniqueStorage()._intervalSeconds = newValue}
+  }
 
   /// Newest first. A container is listed while the engine has it and, once
   /// removed, while its series is kept (30 minutes after it stopped).
-  public var containers: [Micropod_V1_EngineContainerStats] = []
+  public var containers: [Micropod_V1_EngineContainerStats] {
+    get {_storage._containers}
+    set {_uniqueStorage()._containers = newValue}
+  }
 
   /// The containers above summed by family, the most running first.
-  public var families: [Micropod_V1_EngineFamilyStats] = []
+  public var families: [Micropod_V1_EngineFamilyStats] {
+    get {_storage._families}
+    set {_uniqueStorage()._families = newValue}
+  }
 
   /// Unset on a container's own (delegated) Docker socket.
   public var machine: Micropod_V1_EngineMachineStats {
-    get {_machine ?? Micropod_V1_EngineMachineStats()}
-    set {_machine = newValue}
+    get {_storage._machine ?? Micropod_V1_EngineMachineStats()}
+    set {_uniqueStorage()._machine = newValue}
   }
   /// Returns true if `machine` has been explicitly set.
-  public var hasMachine: Bool {self._machine != nil}
+  public var hasMachine: Bool {_storage._machine != nil}
   /// Clears the value of `machine`. Subsequent reads from it will return its default value.
-  public mutating func clearMachine() {self._machine = nil}
+  public mutating func clearMachine() {_uniqueStorage()._machine = nil}
 
   /// Unset on a container's own (delegated) Docker socket.
   public var sampler: Micropod_V1_EngineStatsSampler {
-    get {_sampler ?? Micropod_V1_EngineStatsSampler()}
-    set {_sampler = newValue}
+    get {_storage._sampler ?? Micropod_V1_EngineStatsSampler()}
+    set {_uniqueStorage()._sampler = newValue}
   }
   /// Returns true if `sampler` has been explicitly set.
-  public var hasSampler: Bool {self._sampler != nil}
+  public var hasSampler: Bool {_storage._sampler != nil}
   /// Clears the value of `sampler`. Subsequent reads from it will return its default value.
-  public mutating func clearSampler() {self._sampler = nil}
+  public mutating func clearSampler() {_uniqueStorage()._sampler = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _machine: Micropod_V1_EngineMachineStats? = nil
-  fileprivate var _sampler: Micropod_V1_EngineStatsSampler? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 public nonisolated struct Micropod_V1_EngineContainerStatsReply: Sendable {
@@ -185,41 +199,49 @@ public nonisolated struct Micropod_V1_EngineFamilyStatsList: Sendable {
   public init() {}
 }
 
-public nonisolated struct Micropod_V1_EngineMachineStatsReply: Sendable {
+public nonisolated struct Micropod_V1_EngineMachineStatsReply: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var schema: String = String()
+  public var schema: String {
+    get {_storage._schema}
+    set {_uniqueStorage()._schema = newValue}
+  }
 
-  public var sampledUnixMs: Int64 = 0
+  public var sampledUnixMs: Int64 {
+    get {_storage._sampledUnixMs}
+    set {_uniqueStorage()._sampledUnixMs = newValue}
+  }
 
-  public var intervalSeconds: Double = 0
+  public var intervalSeconds: Double {
+    get {_storage._intervalSeconds}
+    set {_uniqueStorage()._intervalSeconds = newValue}
+  }
 
   public var machine: Micropod_V1_EngineMachineStats {
-    get {_machine ?? Micropod_V1_EngineMachineStats()}
-    set {_machine = newValue}
+    get {_storage._machine ?? Micropod_V1_EngineMachineStats()}
+    set {_uniqueStorage()._machine = newValue}
   }
   /// Returns true if `machine` has been explicitly set.
-  public var hasMachine: Bool {self._machine != nil}
+  public var hasMachine: Bool {_storage._machine != nil}
   /// Clears the value of `machine`. Subsequent reads from it will return its default value.
-  public mutating func clearMachine() {self._machine = nil}
+  public mutating func clearMachine() {_uniqueStorage()._machine = nil}
 
   public var sampler: Micropod_V1_EngineStatsSampler {
-    get {_sampler ?? Micropod_V1_EngineStatsSampler()}
-    set {_sampler = newValue}
+    get {_storage._sampler ?? Micropod_V1_EngineStatsSampler()}
+    set {_uniqueStorage()._sampler = newValue}
   }
   /// Returns true if `sampler` has been explicitly set.
-  public var hasSampler: Bool {self._sampler != nil}
+  public var hasSampler: Bool {_storage._sampler != nil}
   /// Clears the value of `sampler`. Subsequent reads from it will return its default value.
-  public mutating func clearSampler() {self._sampler = nil}
+  public mutating func clearSampler() {_uniqueStorage()._sampler = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _machine: Micropod_V1_EngineMachineStats? = nil
-  fileprivate var _sampler: Micropod_V1_EngineStatsSampler? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 /// One container: who it is, what it may use, how it ended, its latest
@@ -359,11 +381,64 @@ public nonisolated struct Micropod_V1_EngineContainerStats: @unchecked Sendable 
   /// Clears the value of `series`. Subsequent reads from it will return its default value.
   public mutating func clearSeries() {_uniqueStorage()._series = nil}
 
+  /// What the engine's memory-pressure rule makes of it (docs/shared-engine-
+  /// rig.md "A container that thrashes at its memory limit"); unset for a
+  /// container the rule never followed (one that never ran).
+  public var pressureGuard: Micropod_V1_EnginePressureGuardState {
+    get {_storage._pressureGuard ?? Micropod_V1_EnginePressureGuardState()}
+    set {_uniqueStorage()._pressureGuard = newValue}
+  }
+  /// Returns true if `pressureGuard` has been explicitly set.
+  public var hasPressureGuard: Bool {_storage._pressureGuard != nil}
+  /// Clears the value of `pressureGuard`. Subsequent reads from it will return its default value.
+  public mutating func clearPressureGuard() {_uniqueStorage()._pressureGuard = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// One container under the memory-pressure rule: the rule reads its cgroup
+/// every 2 s and kills one that thrashes at its own memory limit (memory
+/// stall "full" avg10 at or over the policy's threshold while at its limit)
+/// for the policy's seconds. Of a container that stopped: its last state
+/// while it ran, or killed when the rule's kill ended it.
+public nonisolated struct Micropod_V1_EnginePressureGuardState: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// cool (followed, not thrashing), hot (thrashing at its limit: the run is
+  /// being counted), would_kill (a run reached its verdict under the action
+  /// report, held until the run eases), killed (the rule killed it: its exit
+  /// is 137 and oom_killed), kill_failed (the kill was refused; the run is
+  /// not judged again until it eases), off (not judged: the action is off,
+  /// or the container is paused).
+  public var state: String = String()
+
+  /// When the current hot run began (of a container that stopped, its last
+  /// one); 0 for none.
+  public var hotSinceUnixMs: Int64 = 0
+
+  /// The run's observed length (a gap of more than 10 s between two reads
+  /// counts 10 s), and its highest memory.pressure "full" avg10, in percent.
+  public var hotSeconds: Double = 0
+
+  public var peakFullAvg10: Double = 0
+
+  /// would_kill, killed, kill_failed: the reason the kill gives ("killed:
+  /// sustained memory pressure at its 8 GiB limit (...)"), as the container's
+  /// stderr and inspect's State.Error have it.
+  public var reason: String = String()
+
+  /// When the rule last read the container's cgroup.
+  public var updatedUnixMs: Int64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 /// What the engine gave the container (its configuration, as `docker
@@ -569,6 +644,58 @@ public nonisolated struct Micropod_V1_EngineContainerSample: @unchecked Sendable
   /// Clears the value of `diskUnixMs`. Subsequent reads from it will return its default value.
   public mutating func clearDiskUnixMs() {_uniqueStorage()._diskUnixMs = nil}
 
+  /// memory.pressure "some" and "full" avg10: the kernel's own ~10 s running
+  /// share (0-100) in which some, or all, of its tasks waited on memory, as
+  /// the memory-pressure rule read it (every 2 s) at most 2 s before
+  /// t_unix_ms. "full" is what the rule judges.
+  public var memPressureSomeAvg10: Double {
+    get {_storage._memPressureSomeAvg10 ?? 0}
+    set {_uniqueStorage()._memPressureSomeAvg10 = newValue}
+  }
+  /// Returns true if `memPressureSomeAvg10` has been explicitly set.
+  public var hasMemPressureSomeAvg10: Bool {_storage._memPressureSomeAvg10 != nil}
+  /// Clears the value of `memPressureSomeAvg10`. Subsequent reads from it will return its default value.
+  public mutating func clearMemPressureSomeAvg10() {_uniqueStorage()._memPressureSomeAvg10 = nil}
+
+  public var memPressureFullAvg10: Double {
+    get {_storage._memPressureFullAvg10 ?? 0}
+    set {_uniqueStorage()._memPressureFullAvg10 = newValue}
+  }
+  /// Returns true if `memPressureFullAvg10` has been explicitly set.
+  public var hasMemPressureFullAvg10: Bool {_storage._memPressureFullAvg10 != nil}
+  /// Clears the value of `memPressureFullAvg10`. Subsequent reads from it will return its default value.
+  public mutating func clearMemPressureFullAvg10() {_uniqueStorage()._memPressureFullAvg10 = nil}
+
+  /// memory.events since the sample before: "max" (a charge met memory.max),
+  /// "oom" (the limit was hit and reclaim failed), "oom_kill" (the OOM killer
+  /// ended a process). Unset in the first sample of a start.
+  public var memEventsMax: UInt64 {
+    get {_storage._memEventsMax ?? 0}
+    set {_uniqueStorage()._memEventsMax = newValue}
+  }
+  /// Returns true if `memEventsMax` has been explicitly set.
+  public var hasMemEventsMax: Bool {_storage._memEventsMax != nil}
+  /// Clears the value of `memEventsMax`. Subsequent reads from it will return its default value.
+  public mutating func clearMemEventsMax() {_uniqueStorage()._memEventsMax = nil}
+
+  public var memEventsOom: UInt64 {
+    get {_storage._memEventsOom ?? 0}
+    set {_uniqueStorage()._memEventsOom = newValue}
+  }
+  /// Returns true if `memEventsOom` has been explicitly set.
+  public var hasMemEventsOom: Bool {_storage._memEventsOom != nil}
+  /// Clears the value of `memEventsOom`. Subsequent reads from it will return its default value.
+  public mutating func clearMemEventsOom() {_uniqueStorage()._memEventsOom = nil}
+
+  public var memEventsOomKill: UInt64 {
+    get {_storage._memEventsOomKill ?? 0}
+    set {_uniqueStorage()._memEventsOomKill = newValue}
+  }
+  /// Returns true if `memEventsOomKill` has been explicitly set.
+  public var hasMemEventsOomKill: Bool {_storage._memEventsOomKill != nil}
+  /// Clears the value of `memEventsOomKill`. Subsequent reads from it will return its default value.
+  public mutating func clearMemEventsOomKill() {_uniqueStorage()._memEventsOomKill = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -581,93 +708,162 @@ public nonisolated struct Micropod_V1_EngineContainerSample: @unchecked Sendable
 /// bucket's value is the mean of the samples in it for rates and shares,
 /// the max for memory, pids and sizes; NaN where no sample fell. Columns the
 /// call did not ask for are empty.
-public nonisolated struct Micropod_V1_EngineContainerSeries: Sendable {
+public nonisolated struct Micropod_V1_EngineContainerSeries: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var startUnixMs: Int64 = 0
-
-  public var stepMs: Int64 = 0
-
-  public var count: UInt32 = 0
-
-  public var cpuCores: [Double] = []
-
-  public var cpuThrottledCores: [Double] = []
-
-  public var memBytes: [Double] = []
-
-  public var memWorkingSetBytes: [Double] = []
-
-  public var memPressureSomePct: [Double] = []
-
-  public var memPressureFullPct: [Double] = []
-
-  public var cpuPressureSomePct: [Double] = []
-
-  public var ioPressureSomePct: [Double] = []
-
-  public var ioReadBps: [Double] = []
-
-  public var ioWriteBps: [Double] = []
-
-  public var pids: [Double] = []
-
-  public var rootfsBytes: [Double] = []
-
-  public var volumesBytes: [Double] = []
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  public init() {}
-}
-
-/// A family's containers summed: the latest sample over those running, the
-/// series over every member the answer lists.
-public nonisolated struct Micropod_V1_EngineFamilyStats: @unchecked Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  public var name: String {
-    get {_storage._name}
-    set {_uniqueStorage()._name = newValue}
+  public var startUnixMs: Int64 {
+    get {_storage._startUnixMs}
+    set {_uniqueStorage()._startUnixMs = newValue}
   }
 
-  public var containers: UInt32 {
-    get {_storage._containers}
-    set {_uniqueStorage()._containers = newValue}
+  public var stepMs: Int64 {
+    get {_storage._stepMs}
+    set {_uniqueStorage()._stepMs = newValue}
   }
 
-  public var running: UInt32 {
-    get {_storage._running}
-    set {_uniqueStorage()._running = newValue}
+  public var count: UInt32 {
+    get {_storage._count}
+    set {_uniqueStorage()._count = newValue}
   }
 
-  public var latest: Micropod_V1_EngineContainerSample {
-    get {_storage._latest ?? Micropod_V1_EngineContainerSample()}
-    set {_uniqueStorage()._latest = newValue}
+  public var cpuCores: [Double] {
+    get {_storage._cpuCores}
+    set {_uniqueStorage()._cpuCores = newValue}
   }
-  /// Returns true if `latest` has been explicitly set.
-  public var hasLatest: Bool {_storage._latest != nil}
-  /// Clears the value of `latest`. Subsequent reads from it will return its default value.
-  public mutating func clearLatest() {_uniqueStorage()._latest = nil}
 
-  public var series: Micropod_V1_EngineContainerSeries {
-    get {_storage._series ?? Micropod_V1_EngineContainerSeries()}
-    set {_uniqueStorage()._series = newValue}
+  public var cpuThrottledCores: [Double] {
+    get {_storage._cpuThrottledCores}
+    set {_uniqueStorage()._cpuThrottledCores = newValue}
   }
-  /// Returns true if `series` has been explicitly set.
-  public var hasSeries: Bool {_storage._series != nil}
-  /// Clears the value of `series`. Subsequent reads from it will return its default value.
-  public mutating func clearSeries() {_uniqueStorage()._series = nil}
+
+  public var memBytes: [Double] {
+    get {_storage._memBytes}
+    set {_uniqueStorage()._memBytes = newValue}
+  }
+
+  public var memWorkingSetBytes: [Double] {
+    get {_storage._memWorkingSetBytes}
+    set {_uniqueStorage()._memWorkingSetBytes = newValue}
+  }
+
+  public var memPressureSomePct: [Double] {
+    get {_storage._memPressureSomePct}
+    set {_uniqueStorage()._memPressureSomePct = newValue}
+  }
+
+  public var memPressureFullPct: [Double] {
+    get {_storage._memPressureFullPct}
+    set {_uniqueStorage()._memPressureFullPct = newValue}
+  }
+
+  public var cpuPressureSomePct: [Double] {
+    get {_storage._cpuPressureSomePct}
+    set {_uniqueStorage()._cpuPressureSomePct = newValue}
+  }
+
+  public var ioPressureSomePct: [Double] {
+    get {_storage._ioPressureSomePct}
+    set {_uniqueStorage()._ioPressureSomePct = newValue}
+  }
+
+  public var ioReadBps: [Double] {
+    get {_storage._ioReadBps}
+    set {_uniqueStorage()._ioReadBps = newValue}
+  }
+
+  public var ioWriteBps: [Double] {
+    get {_storage._ioWriteBps}
+    set {_uniqueStorage()._ioWriteBps = newValue}
+  }
+
+  public var pids: [Double] {
+    get {_storage._pids}
+    set {_uniqueStorage()._pids = newValue}
+  }
+
+  public var rootfsBytes: [Double] {
+    get {_storage._rootfsBytes}
+    set {_uniqueStorage()._rootfsBytes = newValue}
+  }
+
+  public var volumesBytes: [Double] {
+    get {_storage._volumesBytes}
+    set {_uniqueStorage()._volumesBytes = newValue}
+  }
+
+  /// The avg10 shares' bucket is the max of the samples in it; the
+  /// memory.events counts' is their sum (the events in the bucket).
+  public var memPressureSomeAvg10: [Double] {
+    get {_storage._memPressureSomeAvg10}
+    set {_uniqueStorage()._memPressureSomeAvg10 = newValue}
+  }
+
+  public var memPressureFullAvg10: [Double] {
+    get {_storage._memPressureFullAvg10}
+    set {_uniqueStorage()._memPressureFullAvg10 = newValue}
+  }
+
+  public var memEventsMax: [Double] {
+    get {_storage._memEventsMax}
+    set {_uniqueStorage()._memEventsMax = newValue}
+  }
+
+  public var memEventsOom: [Double] {
+    get {_storage._memEventsOom}
+    set {_uniqueStorage()._memEventsOom = newValue}
+  }
+
+  public var memEventsOomKill: [Double] {
+    get {_storage._memEventsOomKill}
+    set {_uniqueStorage()._memEventsOomKill = newValue}
+  }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// A family's containers summed: the latest sample over those running, the
+/// series over every member the answer lists.
+public nonisolated struct Micropod_V1_EngineFamilyStats: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var name: String = String()
+
+  public var containers: UInt32 = 0
+
+  public var running: UInt32 = 0
+
+  public var latest: Micropod_V1_EngineContainerSample {
+    get {_latest ?? Micropod_V1_EngineContainerSample()}
+    set {_latest = newValue}
+  }
+  /// Returns true if `latest` has been explicitly set.
+  public var hasLatest: Bool {self._latest != nil}
+  /// Clears the value of `latest`. Subsequent reads from it will return its default value.
+  public mutating func clearLatest() {self._latest = nil}
+
+  public var series: Micropod_V1_EngineContainerSeries {
+    get {_series ?? Micropod_V1_EngineContainerSeries()}
+    set {_series = newValue}
+  }
+  /// Returns true if `series` has been explicitly set.
+  public var hasSeries: Bool {self._series != nil}
+  /// Clears the value of `series`. Subsequent reads from it will return its default value.
+  public mutating func clearSeries() {self._series = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _latest: Micropod_V1_EngineContainerSample? = nil
+  fileprivate var _series: Micropod_V1_EngineContainerSeries? = nil
 }
 
 public nonisolated struct Micropod_V1_EngineMachineStats: Sendable {
@@ -702,12 +898,60 @@ public nonisolated struct Micropod_V1_EngineMachineStats: Sendable {
   /// Clears the value of `series`. Subsequent reads from it will return its default value.
   public mutating func clearSeries() {self._series = nil}
 
+  /// The memory-pressure rule's policy in force and its counts since the
+  /// engine started.
+  public var pressureGuard: Micropod_V1_EnginePressureGuardSummary {
+    get {_pressureGuard ?? Micropod_V1_EnginePressureGuardSummary()}
+    set {_pressureGuard = newValue}
+  }
+  /// Returns true if `pressureGuard` has been explicitly set.
+  public var hasPressureGuard: Bool {self._pressureGuard != nil}
+  /// Clears the value of `pressureGuard`. Subsequent reads from it will return its default value.
+  public mutating func clearPressureGuard() {self._pressureGuard = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _latest: Micropod_V1_EngineMachineSample? = nil
   fileprivate var _series: Micropod_V1_EngineMachineSeries? = nil
+  fileprivate var _pressureGuard: Micropod_V1_EnginePressureGuardSummary? = nil
+}
+
+public nonisolated struct Micropod_V1_EnginePressureGuardSummary: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// kill, report or off (machine.json cache.memoryPressure).
+  public var action: String = String()
+
+  /// The memory.pressure "full" avg10 (percent) at or over which a container
+  /// at its limit is thrashing, and for how many seconds in a row.
+  public var fullAvg10: Double = 0
+
+  public var seconds: UInt32 = 0
+
+  /// Running containers followed, and of them hot now.
+  public var watched: UInt32 = 0
+
+  public var hot: UInt32 = 0
+
+  public var killsTotal: UInt64 = 0
+
+  public var killFailuresTotal: UInt64 = 0
+
+  /// Verdicts under report (a container that would have been killed).
+  public var reportsTotal: UInt64 = 0
+
+  /// Hot runs begun, and those that eased before a verdict.
+  public var runsTotal: UInt64 = 0
+
+  public var easedTotal: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 /// One sample of the machine: the guest kernel's figures, then the sums over
@@ -1295,61 +1539,109 @@ nonisolated extension Micropod_V1_EngineContainerStatsList: SwiftProtobuf.Messag
   public static let protoMessageName: String = _protobuf_package + ".EngineContainerStatsList"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}schema\0\u{3}sampled_unix_ms\0\u{3}interval_seconds\0\u{1}containers\0\u{1}families\0\u{1}machine\0\u{1}sampler\0")
 
+  fileprivate class _StorageClass {
+    var _schema: String = String()
+    var _sampledUnixMs: Int64 = 0
+    var _intervalSeconds: Double = 0
+    var _containers: [Micropod_V1_EngineContainerStats] = []
+    var _families: [Micropod_V1_EngineFamilyStats] = []
+    var _machine: Micropod_V1_EngineMachineStats? = nil
+    var _sampler: Micropod_V1_EngineStatsSampler? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _schema = source._schema
+      _sampledUnixMs = source._sampledUnixMs
+      _intervalSeconds = source._intervalSeconds
+      _containers = source._containers
+      _families = source._families
+      _machine = source._machine
+      _sampler = source._sampler
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self.schema) }()
-      case 2: try { try decoder.decodeSingularInt64Field(value: &self.sampledUnixMs) }()
-      case 3: try { try decoder.decodeSingularDoubleField(value: &self.intervalSeconds) }()
-      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.containers) }()
-      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.families) }()
-      case 6: try { try decoder.decodeSingularMessageField(value: &self._machine) }()
-      case 7: try { try decoder.decodeSingularMessageField(value: &self._sampler) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularStringField(value: &_storage._schema) }()
+        case 2: try { try decoder.decodeSingularInt64Field(value: &_storage._sampledUnixMs) }()
+        case 3: try { try decoder.decodeSingularDoubleField(value: &_storage._intervalSeconds) }()
+        case 4: try { try decoder.decodeRepeatedMessageField(value: &_storage._containers) }()
+        case 5: try { try decoder.decodeRepeatedMessageField(value: &_storage._families) }()
+        case 6: try { try decoder.decodeSingularMessageField(value: &_storage._machine) }()
+        case 7: try { try decoder.decodeSingularMessageField(value: &_storage._sampler) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if !self.schema.isEmpty {
-      try visitor.visitSingularStringField(value: self.schema, fieldNumber: 1)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if !_storage._schema.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._schema, fieldNumber: 1)
+      }
+      if _storage._sampledUnixMs != 0 {
+        try visitor.visitSingularInt64Field(value: _storage._sampledUnixMs, fieldNumber: 2)
+      }
+      if _storage._intervalSeconds.bitPattern != 0 {
+        try visitor.visitSingularDoubleField(value: _storage._intervalSeconds, fieldNumber: 3)
+      }
+      if !_storage._containers.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._containers, fieldNumber: 4)
+      }
+      if !_storage._families.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._families, fieldNumber: 5)
+      }
+      try { if let v = _storage._machine {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+      } }()
+      try { if let v = _storage._sampler {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+      } }()
     }
-    if self.sampledUnixMs != 0 {
-      try visitor.visitSingularInt64Field(value: self.sampledUnixMs, fieldNumber: 2)
-    }
-    if self.intervalSeconds.bitPattern != 0 {
-      try visitor.visitSingularDoubleField(value: self.intervalSeconds, fieldNumber: 3)
-    }
-    if !self.containers.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.containers, fieldNumber: 4)
-    }
-    if !self.families.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.families, fieldNumber: 5)
-    }
-    try { if let v = self._machine {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
-    } }()
-    try { if let v = self._sampler {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Micropod_V1_EngineContainerStatsList, rhs: Micropod_V1_EngineContainerStatsList) -> Bool {
-    if lhs.schema != rhs.schema {return false}
-    if lhs.sampledUnixMs != rhs.sampledUnixMs {return false}
-    if lhs.intervalSeconds != rhs.intervalSeconds {return false}
-    if lhs.containers != rhs.containers {return false}
-    if lhs.families != rhs.families {return false}
-    if lhs._machine != rhs._machine {return false}
-    if lhs._sampler != rhs._sampler {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._schema != rhs_storage._schema {return false}
+        if _storage._sampledUnixMs != rhs_storage._sampledUnixMs {return false}
+        if _storage._intervalSeconds != rhs_storage._intervalSeconds {return false}
+        if _storage._containers != rhs_storage._containers {return false}
+        if _storage._families != rhs_storage._families {return false}
+        if _storage._machine != rhs_storage._machine {return false}
+        if _storage._sampler != rhs_storage._sampler {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1453,51 +1745,95 @@ nonisolated extension Micropod_V1_EngineMachineStatsReply: SwiftProtobuf.Message
   public static let protoMessageName: String = _protobuf_package + ".EngineMachineStatsReply"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}schema\0\u{3}sampled_unix_ms\0\u{3}interval_seconds\0\u{1}machine\0\u{1}sampler\0")
 
+  fileprivate class _StorageClass {
+    var _schema: String = String()
+    var _sampledUnixMs: Int64 = 0
+    var _intervalSeconds: Double = 0
+    var _machine: Micropod_V1_EngineMachineStats? = nil
+    var _sampler: Micropod_V1_EngineStatsSampler? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _schema = source._schema
+      _sampledUnixMs = source._sampledUnixMs
+      _intervalSeconds = source._intervalSeconds
+      _machine = source._machine
+      _sampler = source._sampler
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self.schema) }()
-      case 2: try { try decoder.decodeSingularInt64Field(value: &self.sampledUnixMs) }()
-      case 3: try { try decoder.decodeSingularDoubleField(value: &self.intervalSeconds) }()
-      case 4: try { try decoder.decodeSingularMessageField(value: &self._machine) }()
-      case 5: try { try decoder.decodeSingularMessageField(value: &self._sampler) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularStringField(value: &_storage._schema) }()
+        case 2: try { try decoder.decodeSingularInt64Field(value: &_storage._sampledUnixMs) }()
+        case 3: try { try decoder.decodeSingularDoubleField(value: &_storage._intervalSeconds) }()
+        case 4: try { try decoder.decodeSingularMessageField(value: &_storage._machine) }()
+        case 5: try { try decoder.decodeSingularMessageField(value: &_storage._sampler) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if !self.schema.isEmpty {
-      try visitor.visitSingularStringField(value: self.schema, fieldNumber: 1)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if !_storage._schema.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._schema, fieldNumber: 1)
+      }
+      if _storage._sampledUnixMs != 0 {
+        try visitor.visitSingularInt64Field(value: _storage._sampledUnixMs, fieldNumber: 2)
+      }
+      if _storage._intervalSeconds.bitPattern != 0 {
+        try visitor.visitSingularDoubleField(value: _storage._intervalSeconds, fieldNumber: 3)
+      }
+      try { if let v = _storage._machine {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+      } }()
+      try { if let v = _storage._sampler {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+      } }()
     }
-    if self.sampledUnixMs != 0 {
-      try visitor.visitSingularInt64Field(value: self.sampledUnixMs, fieldNumber: 2)
-    }
-    if self.intervalSeconds.bitPattern != 0 {
-      try visitor.visitSingularDoubleField(value: self.intervalSeconds, fieldNumber: 3)
-    }
-    try { if let v = self._machine {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-    } }()
-    try { if let v = self._sampler {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Micropod_V1_EngineMachineStatsReply, rhs: Micropod_V1_EngineMachineStatsReply) -> Bool {
-    if lhs.schema != rhs.schema {return false}
-    if lhs.sampledUnixMs != rhs.sampledUnixMs {return false}
-    if lhs.intervalSeconds != rhs.intervalSeconds {return false}
-    if lhs._machine != rhs._machine {return false}
-    if lhs._sampler != rhs._sampler {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._schema != rhs_storage._schema {return false}
+        if _storage._sampledUnixMs != rhs_storage._sampledUnixMs {return false}
+        if _storage._intervalSeconds != rhs_storage._intervalSeconds {return false}
+        if _storage._machine != rhs_storage._machine {return false}
+        if _storage._sampler != rhs_storage._sampler {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1505,7 +1841,7 @@ nonisolated extension Micropod_V1_EngineMachineStatsReply: SwiftProtobuf.Message
 
 nonisolated extension Micropod_V1_EngineContainerStats: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EngineContainerStats"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}image\0\u{3}image_id\0\u{1}family\0\u{3}owner_id\0\u{1}trust\0\u{3}cache_scope\0\u{3}stand_in\0\u{1}labels\0\u{1}limits\0\u{1}state\0\u{3}created_unix_ms\0\u{3}started_unix_ms\0\u{3}finished_unix_ms\0\u{3}exit_code\0\u{3}oom_killed\0\u{1}restarts\0\u{1}latest\0\u{1}series\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}image\0\u{3}image_id\0\u{1}family\0\u{3}owner_id\0\u{1}trust\0\u{3}cache_scope\0\u{3}stand_in\0\u{1}labels\0\u{1}limits\0\u{1}state\0\u{3}created_unix_ms\0\u{3}started_unix_ms\0\u{3}finished_unix_ms\0\u{3}exit_code\0\u{3}oom_killed\0\u{1}restarts\0\u{1}latest\0\u{1}series\0\u{3}pressure_guard\0")
 
   fileprivate class _StorageClass {
     var _id: String = String()
@@ -1528,6 +1864,7 @@ nonisolated extension Micropod_V1_EngineContainerStats: SwiftProtobuf.Message, S
     var _restarts: UInt32 = 0
     var _latest: Micropod_V1_EngineContainerSample? = nil
     var _series: Micropod_V1_EngineContainerSeries? = nil
+    var _pressureGuard: Micropod_V1_EnginePressureGuardState? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1558,6 +1895,7 @@ nonisolated extension Micropod_V1_EngineContainerStats: SwiftProtobuf.Message, S
       _restarts = source._restarts
       _latest = source._latest
       _series = source._series
+      _pressureGuard = source._pressureGuard
     }
   }
 
@@ -1596,6 +1934,7 @@ nonisolated extension Micropod_V1_EngineContainerStats: SwiftProtobuf.Message, S
         case 18: try { try decoder.decodeSingularUInt32Field(value: &_storage._restarts) }()
         case 19: try { try decoder.decodeSingularMessageField(value: &_storage._latest) }()
         case 20: try { try decoder.decodeSingularMessageField(value: &_storage._series) }()
+        case 21: try { try decoder.decodeSingularMessageField(value: &_storage._pressureGuard) }()
         default: break
         }
       }
@@ -1668,6 +2007,9 @@ nonisolated extension Micropod_V1_EngineContainerStats: SwiftProtobuf.Message, S
       try { if let v = _storage._series {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
       } }()
+      try { if let v = _storage._pressureGuard {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1697,10 +2039,66 @@ nonisolated extension Micropod_V1_EngineContainerStats: SwiftProtobuf.Message, S
         if _storage._restarts != rhs_storage._restarts {return false}
         if _storage._latest != rhs_storage._latest {return false}
         if _storage._series != rhs_storage._series {return false}
+        if _storage._pressureGuard != rhs_storage._pressureGuard {return false}
         return true
       }
       if !storagesAreEqual {return false}
     }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_EnginePressureGuardState: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".EnginePressureGuardState"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}state\0\u{3}hot_since_unix_ms\0\u{3}hot_seconds\0\u{3}peak_full_avg10\0\u{1}reason\0\u{3}updated_unix_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.state) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self.hotSinceUnixMs) }()
+      case 3: try { try decoder.decodeSingularDoubleField(value: &self.hotSeconds) }()
+      case 4: try { try decoder.decodeSingularDoubleField(value: &self.peakFullAvg10) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.reason) }()
+      case 6: try { try decoder.decodeSingularInt64Field(value: &self.updatedUnixMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.state.isEmpty {
+      try visitor.visitSingularStringField(value: self.state, fieldNumber: 1)
+    }
+    if self.hotSinceUnixMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.hotSinceUnixMs, fieldNumber: 2)
+    }
+    if self.hotSeconds.bitPattern != 0 {
+      try visitor.visitSingularDoubleField(value: self.hotSeconds, fieldNumber: 3)
+    }
+    if self.peakFullAvg10.bitPattern != 0 {
+      try visitor.visitSingularDoubleField(value: self.peakFullAvg10, fieldNumber: 4)
+    }
+    if !self.reason.isEmpty {
+      try visitor.visitSingularStringField(value: self.reason, fieldNumber: 5)
+    }
+    if self.updatedUnixMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.updatedUnixMs, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_EnginePressureGuardState, rhs: Micropod_V1_EnginePressureGuardState) -> Bool {
+    if lhs.state != rhs.state {return false}
+    if lhs.hotSinceUnixMs != rhs.hotSinceUnixMs {return false}
+    if lhs.hotSeconds != rhs.hotSeconds {return false}
+    if lhs.peakFullAvg10 != rhs.peakFullAvg10 {return false}
+    if lhs.reason != rhs.reason {return false}
+    if lhs.updatedUnixMs != rhs.updatedUnixMs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1748,7 +2146,7 @@ nonisolated extension Micropod_V1_EngineStatsLimits: SwiftProtobuf.Message, Swif
 
 nonisolated extension Micropod_V1_EngineContainerSample: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EngineContainerSample"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}t_unix_ms\0\u{3}cpu_cores\0\u{3}cpu_throttled_cores\0\u{3}mem_bytes\0\u{3}mem_working_set_bytes\0\u{3}mem_pressure_some_pct\0\u{3}mem_pressure_full_pct\0\u{3}cpu_pressure_some_pct\0\u{3}io_pressure_some_pct\0\u{3}io_read_bps\0\u{3}io_write_bps\0\u{1}pids\0\u{3}rootfs_bytes\0\u{3}volumes_bytes\0\u{3}mem_peak_bytes\0\u{3}mem_max_bytes\0\u{3}oom_kills\0\u{3}disk_unix_ms\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}t_unix_ms\0\u{3}cpu_cores\0\u{3}cpu_throttled_cores\0\u{3}mem_bytes\0\u{3}mem_working_set_bytes\0\u{3}mem_pressure_some_pct\0\u{3}mem_pressure_full_pct\0\u{3}cpu_pressure_some_pct\0\u{3}io_pressure_some_pct\0\u{3}io_read_bps\0\u{3}io_write_bps\0\u{1}pids\0\u{3}rootfs_bytes\0\u{3}volumes_bytes\0\u{3}mem_peak_bytes\0\u{3}mem_max_bytes\0\u{3}oom_kills\0\u{3}disk_unix_ms\0\u{3}mem_pressure_some_avg10\0\u{3}mem_pressure_full_avg10\0\u{3}mem_events_max\0\u{3}mem_events_oom\0\u{3}mem_events_oom_kill\0")
 
   fileprivate class _StorageClass {
     var _tUnixMs: Int64 = 0
@@ -1769,6 +2167,11 @@ nonisolated extension Micropod_V1_EngineContainerSample: SwiftProtobuf.Message, 
     var _memMaxBytes: UInt64? = nil
     var _oomKills: UInt64? = nil
     var _diskUnixMs: Int64? = nil
+    var _memPressureSomeAvg10: Double? = nil
+    var _memPressureFullAvg10: Double? = nil
+    var _memEventsMax: UInt64? = nil
+    var _memEventsOom: UInt64? = nil
+    var _memEventsOomKill: UInt64? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1797,6 +2200,11 @@ nonisolated extension Micropod_V1_EngineContainerSample: SwiftProtobuf.Message, 
       _memMaxBytes = source._memMaxBytes
       _oomKills = source._oomKills
       _diskUnixMs = source._diskUnixMs
+      _memPressureSomeAvg10 = source._memPressureSomeAvg10
+      _memPressureFullAvg10 = source._memPressureFullAvg10
+      _memEventsMax = source._memEventsMax
+      _memEventsOom = source._memEventsOom
+      _memEventsOomKill = source._memEventsOomKill
     }
   }
 
@@ -1833,6 +2241,11 @@ nonisolated extension Micropod_V1_EngineContainerSample: SwiftProtobuf.Message, 
         case 16: try { try decoder.decodeSingularUInt64Field(value: &_storage._memMaxBytes) }()
         case 17: try { try decoder.decodeSingularUInt64Field(value: &_storage._oomKills) }()
         case 18: try { try decoder.decodeSingularInt64Field(value: &_storage._diskUnixMs) }()
+        case 19: try { try decoder.decodeSingularDoubleField(value: &_storage._memPressureSomeAvg10) }()
+        case 20: try { try decoder.decodeSingularDoubleField(value: &_storage._memPressureFullAvg10) }()
+        case 21: try { try decoder.decodeSingularUInt64Field(value: &_storage._memEventsMax) }()
+        case 22: try { try decoder.decodeSingularUInt64Field(value: &_storage._memEventsOom) }()
+        case 23: try { try decoder.decodeSingularUInt64Field(value: &_storage._memEventsOomKill) }()
         default: break
         }
       }
@@ -1899,6 +2312,21 @@ nonisolated extension Micropod_V1_EngineContainerSample: SwiftProtobuf.Message, 
       try { if let v = _storage._diskUnixMs {
         try visitor.visitSingularInt64Field(value: v, fieldNumber: 18)
       } }()
+      try { if let v = _storage._memPressureSomeAvg10 {
+        try visitor.visitSingularDoubleField(value: v, fieldNumber: 19)
+      } }()
+      try { if let v = _storage._memPressureFullAvg10 {
+        try visitor.visitSingularDoubleField(value: v, fieldNumber: 20)
+      } }()
+      try { if let v = _storage._memEventsMax {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 21)
+      } }()
+      try { if let v = _storage._memEventsOom {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 22)
+      } }()
+      try { if let v = _storage._memEventsOomKill {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 23)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1926,6 +2354,11 @@ nonisolated extension Micropod_V1_EngineContainerSample: SwiftProtobuf.Message, 
         if _storage._memMaxBytes != rhs_storage._memMaxBytes {return false}
         if _storage._oomKills != rhs_storage._oomKills {return false}
         if _storage._diskUnixMs != rhs_storage._diskUnixMs {return false}
+        if _storage._memPressureSomeAvg10 != rhs_storage._memPressureSomeAvg10 {return false}
+        if _storage._memPressureFullAvg10 != rhs_storage._memPressureFullAvg10 {return false}
+        if _storage._memEventsMax != rhs_storage._memEventsMax {return false}
+        if _storage._memEventsOom != rhs_storage._memEventsOom {return false}
+        if _storage._memEventsOomKill != rhs_storage._memEventsOomKill {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -1937,119 +2370,30 @@ nonisolated extension Micropod_V1_EngineContainerSample: SwiftProtobuf.Message, 
 
 nonisolated extension Micropod_V1_EngineContainerSeries: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EngineContainerSeries"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}start_unix_ms\0\u{3}step_ms\0\u{1}count\0\u{3}cpu_cores\0\u{3}cpu_throttled_cores\0\u{3}mem_bytes\0\u{3}mem_working_set_bytes\0\u{3}mem_pressure_some_pct\0\u{3}mem_pressure_full_pct\0\u{3}cpu_pressure_some_pct\0\u{3}io_pressure_some_pct\0\u{3}io_read_bps\0\u{3}io_write_bps\0\u{1}pids\0\u{3}rootfs_bytes\0\u{3}volumes_bytes\0")
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularInt64Field(value: &self.startUnixMs) }()
-      case 2: try { try decoder.decodeSingularInt64Field(value: &self.stepMs) }()
-      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.count) }()
-      case 4: try { try decoder.decodeRepeatedDoubleField(value: &self.cpuCores) }()
-      case 5: try { try decoder.decodeRepeatedDoubleField(value: &self.cpuThrottledCores) }()
-      case 6: try { try decoder.decodeRepeatedDoubleField(value: &self.memBytes) }()
-      case 7: try { try decoder.decodeRepeatedDoubleField(value: &self.memWorkingSetBytes) }()
-      case 8: try { try decoder.decodeRepeatedDoubleField(value: &self.memPressureSomePct) }()
-      case 9: try { try decoder.decodeRepeatedDoubleField(value: &self.memPressureFullPct) }()
-      case 10: try { try decoder.decodeRepeatedDoubleField(value: &self.cpuPressureSomePct) }()
-      case 11: try { try decoder.decodeRepeatedDoubleField(value: &self.ioPressureSomePct) }()
-      case 12: try { try decoder.decodeRepeatedDoubleField(value: &self.ioReadBps) }()
-      case 13: try { try decoder.decodeRepeatedDoubleField(value: &self.ioWriteBps) }()
-      case 14: try { try decoder.decodeRepeatedDoubleField(value: &self.pids) }()
-      case 15: try { try decoder.decodeRepeatedDoubleField(value: &self.rootfsBytes) }()
-      case 16: try { try decoder.decodeRepeatedDoubleField(value: &self.volumesBytes) }()
-      default: break
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    if self.startUnixMs != 0 {
-      try visitor.visitSingularInt64Field(value: self.startUnixMs, fieldNumber: 1)
-    }
-    if self.stepMs != 0 {
-      try visitor.visitSingularInt64Field(value: self.stepMs, fieldNumber: 2)
-    }
-    if self.count != 0 {
-      try visitor.visitSingularUInt32Field(value: self.count, fieldNumber: 3)
-    }
-    if !self.cpuCores.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.cpuCores, fieldNumber: 4)
-    }
-    if !self.cpuThrottledCores.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.cpuThrottledCores, fieldNumber: 5)
-    }
-    if !self.memBytes.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.memBytes, fieldNumber: 6)
-    }
-    if !self.memWorkingSetBytes.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.memWorkingSetBytes, fieldNumber: 7)
-    }
-    if !self.memPressureSomePct.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.memPressureSomePct, fieldNumber: 8)
-    }
-    if !self.memPressureFullPct.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.memPressureFullPct, fieldNumber: 9)
-    }
-    if !self.cpuPressureSomePct.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.cpuPressureSomePct, fieldNumber: 10)
-    }
-    if !self.ioPressureSomePct.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.ioPressureSomePct, fieldNumber: 11)
-    }
-    if !self.ioReadBps.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.ioReadBps, fieldNumber: 12)
-    }
-    if !self.ioWriteBps.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.ioWriteBps, fieldNumber: 13)
-    }
-    if !self.pids.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.pids, fieldNumber: 14)
-    }
-    if !self.rootfsBytes.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.rootfsBytes, fieldNumber: 15)
-    }
-    if !self.volumesBytes.isEmpty {
-      try visitor.visitPackedDoubleField(value: self.volumesBytes, fieldNumber: 16)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: Micropod_V1_EngineContainerSeries, rhs: Micropod_V1_EngineContainerSeries) -> Bool {
-    if lhs.startUnixMs != rhs.startUnixMs {return false}
-    if lhs.stepMs != rhs.stepMs {return false}
-    if lhs.count != rhs.count {return false}
-    if lhs.cpuCores != rhs.cpuCores {return false}
-    if lhs.cpuThrottledCores != rhs.cpuThrottledCores {return false}
-    if lhs.memBytes != rhs.memBytes {return false}
-    if lhs.memWorkingSetBytes != rhs.memWorkingSetBytes {return false}
-    if lhs.memPressureSomePct != rhs.memPressureSomePct {return false}
-    if lhs.memPressureFullPct != rhs.memPressureFullPct {return false}
-    if lhs.cpuPressureSomePct != rhs.cpuPressureSomePct {return false}
-    if lhs.ioPressureSomePct != rhs.ioPressureSomePct {return false}
-    if lhs.ioReadBps != rhs.ioReadBps {return false}
-    if lhs.ioWriteBps != rhs.ioWriteBps {return false}
-    if lhs.pids != rhs.pids {return false}
-    if lhs.rootfsBytes != rhs.rootfsBytes {return false}
-    if lhs.volumesBytes != rhs.volumesBytes {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
-nonisolated extension Micropod_V1_EngineFamilyStats: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".EngineFamilyStats"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}containers\0\u{1}running\0\u{1}latest\0\u{1}series\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}start_unix_ms\0\u{3}step_ms\0\u{1}count\0\u{3}cpu_cores\0\u{3}cpu_throttled_cores\0\u{3}mem_bytes\0\u{3}mem_working_set_bytes\0\u{3}mem_pressure_some_pct\0\u{3}mem_pressure_full_pct\0\u{3}cpu_pressure_some_pct\0\u{3}io_pressure_some_pct\0\u{3}io_read_bps\0\u{3}io_write_bps\0\u{1}pids\0\u{3}rootfs_bytes\0\u{3}volumes_bytes\0\u{3}mem_pressure_some_avg10\0\u{3}mem_pressure_full_avg10\0\u{3}mem_events_max\0\u{3}mem_events_oom\0\u{3}mem_events_oom_kill\0")
 
   fileprivate class _StorageClass {
-    var _name: String = String()
-    var _containers: UInt32 = 0
-    var _running: UInt32 = 0
-    var _latest: Micropod_V1_EngineContainerSample? = nil
-    var _series: Micropod_V1_EngineContainerSeries? = nil
+    var _startUnixMs: Int64 = 0
+    var _stepMs: Int64 = 0
+    var _count: UInt32 = 0
+    var _cpuCores: [Double] = []
+    var _cpuThrottledCores: [Double] = []
+    var _memBytes: [Double] = []
+    var _memWorkingSetBytes: [Double] = []
+    var _memPressureSomePct: [Double] = []
+    var _memPressureFullPct: [Double] = []
+    var _cpuPressureSomePct: [Double] = []
+    var _ioPressureSomePct: [Double] = []
+    var _ioReadBps: [Double] = []
+    var _ioWriteBps: [Double] = []
+    var _pids: [Double] = []
+    var _rootfsBytes: [Double] = []
+    var _volumesBytes: [Double] = []
+    var _memPressureSomeAvg10: [Double] = []
+    var _memPressureFullAvg10: [Double] = []
+    var _memEventsMax: [Double] = []
+    var _memEventsOom: [Double] = []
+    var _memEventsOomKill: [Double] = []
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -2060,11 +2404,27 @@ nonisolated extension Micropod_V1_EngineFamilyStats: SwiftProtobuf.Message, Swif
     private init() {}
 
     init(copying source: _StorageClass) {
-      _name = source._name
-      _containers = source._containers
-      _running = source._running
-      _latest = source._latest
-      _series = source._series
+      _startUnixMs = source._startUnixMs
+      _stepMs = source._stepMs
+      _count = source._count
+      _cpuCores = source._cpuCores
+      _cpuThrottledCores = source._cpuThrottledCores
+      _memBytes = source._memBytes
+      _memWorkingSetBytes = source._memWorkingSetBytes
+      _memPressureSomePct = source._memPressureSomePct
+      _memPressureFullPct = source._memPressureFullPct
+      _cpuPressureSomePct = source._cpuPressureSomePct
+      _ioPressureSomePct = source._ioPressureSomePct
+      _ioReadBps = source._ioReadBps
+      _ioWriteBps = source._ioWriteBps
+      _pids = source._pids
+      _rootfsBytes = source._rootfsBytes
+      _volumesBytes = source._volumesBytes
+      _memPressureSomeAvg10 = source._memPressureSomeAvg10
+      _memPressureFullAvg10 = source._memPressureFullAvg10
+      _memEventsMax = source._memEventsMax
+      _memEventsOom = source._memEventsOom
+      _memEventsOomKill = source._memEventsOomKill
     }
   }
 
@@ -2083,11 +2443,27 @@ nonisolated extension Micropod_V1_EngineFamilyStats: SwiftProtobuf.Message, Swif
         // allocates stack space for every case branch when no optimizations are
         // enabled. https://github.com/apple/swift-protobuf/issues/1034
         switch fieldNumber {
-        case 1: try { try decoder.decodeSingularStringField(value: &_storage._name) }()
-        case 2: try { try decoder.decodeSingularUInt32Field(value: &_storage._containers) }()
-        case 3: try { try decoder.decodeSingularUInt32Field(value: &_storage._running) }()
-        case 4: try { try decoder.decodeSingularMessageField(value: &_storage._latest) }()
-        case 5: try { try decoder.decodeSingularMessageField(value: &_storage._series) }()
+        case 1: try { try decoder.decodeSingularInt64Field(value: &_storage._startUnixMs) }()
+        case 2: try { try decoder.decodeSingularInt64Field(value: &_storage._stepMs) }()
+        case 3: try { try decoder.decodeSingularUInt32Field(value: &_storage._count) }()
+        case 4: try { try decoder.decodeRepeatedDoubleField(value: &_storage._cpuCores) }()
+        case 5: try { try decoder.decodeRepeatedDoubleField(value: &_storage._cpuThrottledCores) }()
+        case 6: try { try decoder.decodeRepeatedDoubleField(value: &_storage._memBytes) }()
+        case 7: try { try decoder.decodeRepeatedDoubleField(value: &_storage._memWorkingSetBytes) }()
+        case 8: try { try decoder.decodeRepeatedDoubleField(value: &_storage._memPressureSomePct) }()
+        case 9: try { try decoder.decodeRepeatedDoubleField(value: &_storage._memPressureFullPct) }()
+        case 10: try { try decoder.decodeRepeatedDoubleField(value: &_storage._cpuPressureSomePct) }()
+        case 11: try { try decoder.decodeRepeatedDoubleField(value: &_storage._ioPressureSomePct) }()
+        case 12: try { try decoder.decodeRepeatedDoubleField(value: &_storage._ioReadBps) }()
+        case 13: try { try decoder.decodeRepeatedDoubleField(value: &_storage._ioWriteBps) }()
+        case 14: try { try decoder.decodeRepeatedDoubleField(value: &_storage._pids) }()
+        case 15: try { try decoder.decodeRepeatedDoubleField(value: &_storage._rootfsBytes) }()
+        case 16: try { try decoder.decodeRepeatedDoubleField(value: &_storage._volumesBytes) }()
+        case 17: try { try decoder.decodeRepeatedDoubleField(value: &_storage._memPressureSomeAvg10) }()
+        case 18: try { try decoder.decodeRepeatedDoubleField(value: &_storage._memPressureFullAvg10) }()
+        case 19: try { try decoder.decodeRepeatedDoubleField(value: &_storage._memEventsMax) }()
+        case 20: try { try decoder.decodeRepeatedDoubleField(value: &_storage._memEventsOom) }()
+        case 21: try { try decoder.decodeRepeatedDoubleField(value: &_storage._memEventsOomKill) }()
         default: break
         }
       }
@@ -2096,39 +2472,99 @@ nonisolated extension Micropod_V1_EngineFamilyStats: SwiftProtobuf.Message, Swif
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
     try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every if/case branch local when no optimizations
-      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-      // https://github.com/apple/swift-protobuf/issues/1182
-      if !_storage._name.isEmpty {
-        try visitor.visitSingularStringField(value: _storage._name, fieldNumber: 1)
+      if _storage._startUnixMs != 0 {
+        try visitor.visitSingularInt64Field(value: _storage._startUnixMs, fieldNumber: 1)
       }
-      if _storage._containers != 0 {
-        try visitor.visitSingularUInt32Field(value: _storage._containers, fieldNumber: 2)
+      if _storage._stepMs != 0 {
+        try visitor.visitSingularInt64Field(value: _storage._stepMs, fieldNumber: 2)
       }
-      if _storage._running != 0 {
-        try visitor.visitSingularUInt32Field(value: _storage._running, fieldNumber: 3)
+      if _storage._count != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._count, fieldNumber: 3)
       }
-      try { if let v = _storage._latest {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-      } }()
-      try { if let v = _storage._series {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
-      } }()
+      if !_storage._cpuCores.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._cpuCores, fieldNumber: 4)
+      }
+      if !_storage._cpuThrottledCores.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._cpuThrottledCores, fieldNumber: 5)
+      }
+      if !_storage._memBytes.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._memBytes, fieldNumber: 6)
+      }
+      if !_storage._memWorkingSetBytes.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._memWorkingSetBytes, fieldNumber: 7)
+      }
+      if !_storage._memPressureSomePct.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._memPressureSomePct, fieldNumber: 8)
+      }
+      if !_storage._memPressureFullPct.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._memPressureFullPct, fieldNumber: 9)
+      }
+      if !_storage._cpuPressureSomePct.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._cpuPressureSomePct, fieldNumber: 10)
+      }
+      if !_storage._ioPressureSomePct.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._ioPressureSomePct, fieldNumber: 11)
+      }
+      if !_storage._ioReadBps.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._ioReadBps, fieldNumber: 12)
+      }
+      if !_storage._ioWriteBps.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._ioWriteBps, fieldNumber: 13)
+      }
+      if !_storage._pids.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._pids, fieldNumber: 14)
+      }
+      if !_storage._rootfsBytes.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._rootfsBytes, fieldNumber: 15)
+      }
+      if !_storage._volumesBytes.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._volumesBytes, fieldNumber: 16)
+      }
+      if !_storage._memPressureSomeAvg10.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._memPressureSomeAvg10, fieldNumber: 17)
+      }
+      if !_storage._memPressureFullAvg10.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._memPressureFullAvg10, fieldNumber: 18)
+      }
+      if !_storage._memEventsMax.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._memEventsMax, fieldNumber: 19)
+      }
+      if !_storage._memEventsOom.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._memEventsOom, fieldNumber: 20)
+      }
+      if !_storage._memEventsOomKill.isEmpty {
+        try visitor.visitPackedDoubleField(value: _storage._memEventsOomKill, fieldNumber: 21)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: Micropod_V1_EngineFamilyStats, rhs: Micropod_V1_EngineFamilyStats) -> Bool {
+  public static func ==(lhs: Micropod_V1_EngineContainerSeries, rhs: Micropod_V1_EngineContainerSeries) -> Bool {
     if lhs._storage !== rhs._storage {
       let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
         let _storage = _args.0
         let rhs_storage = _args.1
-        if _storage._name != rhs_storage._name {return false}
-        if _storage._containers != rhs_storage._containers {return false}
-        if _storage._running != rhs_storage._running {return false}
-        if _storage._latest != rhs_storage._latest {return false}
-        if _storage._series != rhs_storage._series {return false}
+        if _storage._startUnixMs != rhs_storage._startUnixMs {return false}
+        if _storage._stepMs != rhs_storage._stepMs {return false}
+        if _storage._count != rhs_storage._count {return false}
+        if _storage._cpuCores != rhs_storage._cpuCores {return false}
+        if _storage._cpuThrottledCores != rhs_storage._cpuThrottledCores {return false}
+        if _storage._memBytes != rhs_storage._memBytes {return false}
+        if _storage._memWorkingSetBytes != rhs_storage._memWorkingSetBytes {return false}
+        if _storage._memPressureSomePct != rhs_storage._memPressureSomePct {return false}
+        if _storage._memPressureFullPct != rhs_storage._memPressureFullPct {return false}
+        if _storage._cpuPressureSomePct != rhs_storage._cpuPressureSomePct {return false}
+        if _storage._ioPressureSomePct != rhs_storage._ioPressureSomePct {return false}
+        if _storage._ioReadBps != rhs_storage._ioReadBps {return false}
+        if _storage._ioWriteBps != rhs_storage._ioWriteBps {return false}
+        if _storage._pids != rhs_storage._pids {return false}
+        if _storage._rootfsBytes != rhs_storage._rootfsBytes {return false}
+        if _storage._volumesBytes != rhs_storage._volumesBytes {return false}
+        if _storage._memPressureSomeAvg10 != rhs_storage._memPressureSomeAvg10 {return false}
+        if _storage._memPressureFullAvg10 != rhs_storage._memPressureFullAvg10 {return false}
+        if _storage._memEventsMax != rhs_storage._memEventsMax {return false}
+        if _storage._memEventsOom != rhs_storage._memEventsOom {return false}
+        if _storage._memEventsOomKill != rhs_storage._memEventsOomKill {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -2138,9 +2574,63 @@ nonisolated extension Micropod_V1_EngineFamilyStats: SwiftProtobuf.Message, Swif
   }
 }
 
+nonisolated extension Micropod_V1_EngineFamilyStats: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".EngineFamilyStats"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}containers\0\u{1}running\0\u{1}latest\0\u{1}series\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.containers) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.running) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._latest) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._series) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
+    }
+    if self.containers != 0 {
+      try visitor.visitSingularUInt32Field(value: self.containers, fieldNumber: 2)
+    }
+    if self.running != 0 {
+      try visitor.visitSingularUInt32Field(value: self.running, fieldNumber: 3)
+    }
+    try { if let v = self._latest {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._series {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_EngineFamilyStats, rhs: Micropod_V1_EngineFamilyStats) -> Bool {
+    if lhs.name != rhs.name {return false}
+    if lhs.containers != rhs.containers {return false}
+    if lhs.running != rhs.running {return false}
+    if lhs._latest != rhs._latest {return false}
+    if lhs._series != rhs._series {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Micropod_V1_EngineMachineStats: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EngineMachineStats"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}cpus\0\u{3}memory_bytes\0\u{3}os_disk_total_bytes\0\u{3}cache_disk_total_bytes\0\u{1}latest\0\u{1}series\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}cpus\0\u{3}memory_bytes\0\u{3}os_disk_total_bytes\0\u{3}cache_disk_total_bytes\0\u{1}latest\0\u{1}series\0\u{3}pressure_guard\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2154,6 +2644,7 @@ nonisolated extension Micropod_V1_EngineMachineStats: SwiftProtobuf.Message, Swi
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self.cacheDiskTotalBytes) }()
       case 5: try { try decoder.decodeSingularMessageField(value: &self._latest) }()
       case 6: try { try decoder.decodeSingularMessageField(value: &self._series) }()
+      case 7: try { try decoder.decodeSingularMessageField(value: &self._pressureGuard) }()
       default: break
       }
     }
@@ -2182,6 +2673,9 @@ nonisolated extension Micropod_V1_EngineMachineStats: SwiftProtobuf.Message, Swi
     try { if let v = self._series {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
     } }()
+    try { if let v = self._pressureGuard {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2192,6 +2686,82 @@ nonisolated extension Micropod_V1_EngineMachineStats: SwiftProtobuf.Message, Swi
     if lhs.cacheDiskTotalBytes != rhs.cacheDiskTotalBytes {return false}
     if lhs._latest != rhs._latest {return false}
     if lhs._series != rhs._series {return false}
+    if lhs._pressureGuard != rhs._pressureGuard {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_EnginePressureGuardSummary: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".EnginePressureGuardSummary"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}action\0\u{3}full_avg10\0\u{1}seconds\0\u{1}watched\0\u{1}hot\0\u{3}kills_total\0\u{3}kill_failures_total\0\u{3}reports_total\0\u{3}runs_total\0\u{3}eased_total\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.action) }()
+      case 2: try { try decoder.decodeSingularDoubleField(value: &self.fullAvg10) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.seconds) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.watched) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.hot) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.killsTotal) }()
+      case 7: try { try decoder.decodeSingularUInt64Field(value: &self.killFailuresTotal) }()
+      case 8: try { try decoder.decodeSingularUInt64Field(value: &self.reportsTotal) }()
+      case 9: try { try decoder.decodeSingularUInt64Field(value: &self.runsTotal) }()
+      case 10: try { try decoder.decodeSingularUInt64Field(value: &self.easedTotal) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.action.isEmpty {
+      try visitor.visitSingularStringField(value: self.action, fieldNumber: 1)
+    }
+    if self.fullAvg10.bitPattern != 0 {
+      try visitor.visitSingularDoubleField(value: self.fullAvg10, fieldNumber: 2)
+    }
+    if self.seconds != 0 {
+      try visitor.visitSingularUInt32Field(value: self.seconds, fieldNumber: 3)
+    }
+    if self.watched != 0 {
+      try visitor.visitSingularUInt32Field(value: self.watched, fieldNumber: 4)
+    }
+    if self.hot != 0 {
+      try visitor.visitSingularUInt32Field(value: self.hot, fieldNumber: 5)
+    }
+    if self.killsTotal != 0 {
+      try visitor.visitSingularUInt64Field(value: self.killsTotal, fieldNumber: 6)
+    }
+    if self.killFailuresTotal != 0 {
+      try visitor.visitSingularUInt64Field(value: self.killFailuresTotal, fieldNumber: 7)
+    }
+    if self.reportsTotal != 0 {
+      try visitor.visitSingularUInt64Field(value: self.reportsTotal, fieldNumber: 8)
+    }
+    if self.runsTotal != 0 {
+      try visitor.visitSingularUInt64Field(value: self.runsTotal, fieldNumber: 9)
+    }
+    if self.easedTotal != 0 {
+      try visitor.visitSingularUInt64Field(value: self.easedTotal, fieldNumber: 10)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_EnginePressureGuardSummary, rhs: Micropod_V1_EnginePressureGuardSummary) -> Bool {
+    if lhs.action != rhs.action {return false}
+    if lhs.fullAvg10 != rhs.fullAvg10 {return false}
+    if lhs.seconds != rhs.seconds {return false}
+    if lhs.watched != rhs.watched {return false}
+    if lhs.hot != rhs.hot {return false}
+    if lhs.killsTotal != rhs.killsTotal {return false}
+    if lhs.killFailuresTotal != rhs.killFailuresTotal {return false}
+    if lhs.reportsTotal != rhs.reportsTotal {return false}
+    if lhs.runsTotal != rhs.runsTotal {return false}
+    if lhs.easedTotal != rhs.easedTotal {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

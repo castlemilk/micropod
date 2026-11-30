@@ -49,6 +49,9 @@ const (
 	aggMean statsAgg = iota
 	aggMax
 	aggMin
+	// aggSum: a count of events since the sample before; a bucket holds
+	// the events in it.
+	aggSum
 )
 
 func (a statsAgg) String() string {
@@ -57,6 +60,8 @@ func (a statsAgg) String() string {
 		return "max"
 	case aggMin:
 		return "min"
+	case aggSum:
+		return "sum"
 	}
 	return "mean"
 }
@@ -73,19 +78,24 @@ type statsField struct {
 // A container's columns. Rates are over the interval before the sample;
 // gauges are the value at the sample.
 const (
-	cfCPU        = iota // CPU time used per second (1.0 = one CPU), cpu.stat usage_usec
-	cfThrottled         // CPU bandwidth throttling per second (summed over CPUs), cpu.stat throttled_usec
-	cfMem               // memory.current
-	cfWorkingSet        // memory.current - inactive_file (what `docker stats` shows)
-	cfMemSome           // share of the interval some task waited on memory (memory.pressure some)
-	cfMemFull           // share of the interval all tasks waited on memory (memory.pressure full)
-	cfCPUSome           // cpu.pressure some
-	cfIOSome            // io.pressure some
-	cfIORead            // io.stat rbytes per second, all devices
-	cfIOWrite           // io.stat wbytes per second, all devices
-	cfPids              // pids.current
-	cfRootFS            // the writable layer's disk (slower cadence)
-	cfVolumes           // the disk of the named volumes it mounts, shared caches left out (slower cadence)
+	cfCPU              = iota // CPU time used per second (1.0 = one CPU), cpu.stat usage_usec
+	cfThrottled               // CPU bandwidth throttling per second (summed over CPUs), cpu.stat throttled_usec
+	cfMem                     // memory.current
+	cfWorkingSet              // memory.current - inactive_file (what `docker stats` shows)
+	cfMemSome                 // share of the interval some task waited on memory (memory.pressure some)
+	cfMemFull                 // share of the interval all tasks waited on memory (memory.pressure full)
+	cfCPUSome                 // cpu.pressure some
+	cfIOSome                  // io.pressure some
+	cfIORead                  // io.stat rbytes per second, all devices
+	cfIOWrite                 // io.stat wbytes per second, all devices
+	cfPids                    // pids.current
+	cfRootFS                  // the writable layer's disk (slower cadence)
+	cfVolumes                 // the disk of the named volumes it mounts, shared caches left out (slower cadence)
+	cfMemSomeAvg10            // memory.pressure some avg10, as the memory-pressure rule read it
+	cfMemFullAvg10            // memory.pressure full avg10: what the rule judges
+	cfMemEventsMax            // memory.events max since the sample before
+	cfMemEventsOOM            // memory.events oom since the sample before
+	cfMemEventsOOMKill        // memory.events oom_kill since the sample before
 	containerFieldCount
 )
 
@@ -103,6 +113,13 @@ var containerFields = [containerFieldCount]statsField{
 	cfPids:       {"pids", aggMax, 0},
 	cfRootFS:     {"rootfs_bytes", aggMax, 0},
 	cfVolumes:    {"volumes_bytes", aggMax, 0},
+	// The kernel's own ~10 s averages: a bucket shows the worst stretch in
+	// it, as the rule would have seen it.
+	cfMemSomeAvg10:     {"mem_pressure_some_avg10", aggMax, 2},
+	cfMemFullAvg10:     {"mem_pressure_full_avg10", aggMax, 2},
+	cfMemEventsMax:     {"mem_events_max", aggSum, 0},
+	cfMemEventsOOM:     {"mem_events_oom", aggSum, 0},
+	cfMemEventsOOMKill: {"mem_events_oom_kill", aggSum, 0},
 }
 
 // The machine's columns: the guest kernel's own figures, then the sums over
@@ -289,7 +306,7 @@ func (s *statsSeries) add(t int64, vals []float32) {
 			s.acc[i] = v
 		} else {
 			switch s.fields[i].agg {
-			case aggMean:
+			case aggMean, aggSum:
 				s.acc[i] += v
 			case aggMax:
 				s.acc[i] = max(s.acc[i], v)
@@ -302,7 +319,7 @@ func (s *statsSeries) add(t int64, vals []float32) {
 }
 
 // flush ends the minute being rolled up: its coarse point, stamped with the
-// minute's start, holds each column's mean, max or min of that minute.
+// minute's start, holds each column's mean, max, min or sum of that minute.
 func (s *statsSeries) flush() {
 	if s.minute < 0 {
 		return
@@ -403,8 +420,11 @@ func windowFor(now, from, stepReq, interval int64, maxPoints int) statsWindow {
 }
 
 // bucket puts the series' points on w for the columns cols: each bucket is
-// the mean, max or min (per column) of the points in it, unknown where none
-// is. Coarse points stand in for the time before the oldest fine one.
+// the mean, max, min or sum (per column) of the points in it, unknown where
+// none is. Coarse points stand in for the minutes before the one holding
+// the oldest fine point; that minute's coarse point also covers fine points
+// (a container's first minute, or the minute the ring was cut in), so it is
+// left out rather than counted twice.
 func (s *statsSeries) bucket(w statsWindow, cols []int) [][]float32 {
 	out := make([][]float32, len(cols))
 	n := make([][]uint16, len(cols))
@@ -419,6 +439,7 @@ func (s *statsSeries) bucket(w statsWindow, cols []int) [][]float32 {
 	fineFrom := int64(math.MaxInt64)
 	if s.fine.len() > 0 {
 		fineFrom = s.fine.time(0)
+		fineFrom -= fineFrom % statsCoarseStep.Milliseconds()
 	}
 	visit := func(r *statsRing, until int64) {
 		for i := r.first(w.start); i < r.len(); i++ {
@@ -437,7 +458,7 @@ func (s *statsSeries) bucket(w statsWindow, cols []int) [][]float32 {
 					out[k][b] = v
 				} else {
 					switch s.fields[col].agg {
-					case aggMean:
+					case aggMean, aggSum:
 						out[k][b] += v
 					case aggMax:
 						out[k][b] = max(out[k][b], v)
@@ -551,13 +572,29 @@ type cgroupReading struct {
 	memMaxSet                      bool
 	inactiveFile                   uint64 // memory.stat
 	oomKills                       uint64 // memory.events oom_kill
+	eventsMax, eventsOOM           uint64 // memory.events max, oom
 	memSome, memFull               uint64 // memory.pressure totals, µs
+	memSomeAvg10, memFullAvg10     float64
 	cpuSome, ioSome                uint64 // cpu.pressure, io.pressure some totals, µs
 	ioRead, ioWrite                uint64 // io.stat rbytes, wbytes summed over devices
 	pids                           uint64 // pids.current
 	hasCPU, hasMem, hasMemStat     bool
 	hasMemPSI, hasCPUPSI, hasIOPSI bool
 	hasIO, hasPids, hasPeak        bool
+	hasEvents                      bool
+	// memPSIAt is when memory.pressure was read (Unix ns): by the memory-
+	// pressure rule up to 2 s before the sample, or by the pass itself. Its
+	// shares are rates over the time between two such reads.
+	memPSIAt int64
+}
+
+// counterDelta is how much a cumulative counter rose since the reading
+// before; unknown without one, or when the counter went back.
+func counterDelta(prev, cur uint64, havePrev bool) float32 {
+	if !havePrev || cur < prev {
+		return unknown
+	}
+	return float32(cur - prev)
 }
 
 // counterRate is the change of a cumulative counter per second of dt, times
@@ -579,13 +616,14 @@ func containerPoint(prev, cur *cgroupReading, havePrev bool, dt float64) [contai
 	for i := range p {
 		p[i] = unknown
 	}
-	pct := func(a, b uint64, ok bool) float32 {
+	pctOver := func(a, b uint64, ok bool, dt float64) float32 {
 		v := counterRate(a, b, ok, dt, 100.0/1e6)
 		if !isUnknown(v) {
 			v = min(max(v, 0), 100)
 		}
 		return v
 	}
+	pct := func(a, b uint64, ok bool) float32 { return pctOver(a, b, ok, dt) }
 	if cur.hasCPU {
 		p[cfCPU] = counterRate(prev.usageUsec, cur.usageUsec, havePrev && prev.hasCPU, dt, 1e-6)
 		p[cfThrottled] = counterRate(prev.throttledUsec, cur.throttledUsec, havePrev && prev.hasCPU, dt, 1e-6)
@@ -600,8 +638,22 @@ func containerPoint(prev, cur *cgroupReading, havePrev bool, dt float64) [contai
 	}
 	if cur.hasMemPSI {
 		ok := havePrev && prev.hasMemPSI
-		p[cfMemSome] = pct(prev.memSome, cur.memSome, ok)
-		p[cfMemFull] = pct(prev.memFull, cur.memFull, ok)
+		// Over the time between the two reads of memory.pressure, which the
+		// memory-pressure rule may have made at its own moments.
+		psiDt := dt
+		if cur.memPSIAt != 0 && prev.memPSIAt != 0 {
+			psiDt = float64(cur.memPSIAt-prev.memPSIAt) / 1e9
+		}
+		p[cfMemSome] = pctOver(prev.memSome, cur.memSome, ok, psiDt)
+		p[cfMemFull] = pctOver(prev.memFull, cur.memFull, ok, psiDt)
+		p[cfMemSomeAvg10] = float32(min(max(cur.memSomeAvg10, 0), 100))
+		p[cfMemFullAvg10] = float32(min(max(cur.memFullAvg10, 0), 100))
+	}
+	if cur.hasEvents {
+		ok := havePrev && prev.hasEvents
+		p[cfMemEventsMax] = counterDelta(prev.eventsMax, cur.eventsMax, ok)
+		p[cfMemEventsOOM] = counterDelta(prev.eventsOOM, cur.eventsOOM, ok)
+		p[cfMemEventsOOMKill] = counterDelta(prev.oomKills, cur.oomKills, ok)
 	}
 	if cur.hasCPUPSI {
 		p[cfCPUSome] = pct(prev.cpuSome, cur.cpuSome, havePrev && prev.hasCPUPSI)
@@ -699,6 +751,110 @@ func parsePSITotals(b []byte) (some, full uint64, hasSome, hasFull bool) {
 		}
 	}
 	return
+}
+
+// psiReading is one line of a pressure file: its avg10 (percent) and its
+// total (µs stalled); ok when both were read.
+type psiReading struct {
+	avg10 float64
+	total uint64
+	ok    bool
+}
+
+// parsePSIBytes reads a pressure file's "some" and "full" lines ("some
+// avg10=1.50 avg60=0.20 avg300=0.00 total=4567"), without allocating.
+func parsePSIBytes(b []byte) (some, full psiReading) {
+	for len(b) > 0 {
+		line := b
+		if i := indexByte(b, '\n'); i >= 0 {
+			line, b = b[:i], b[i+1:]
+		} else {
+			b = nil
+		}
+		var into *psiReading
+		switch {
+		case len(line) > 5 && string(line[:5]) == "some ":
+			into = &some
+		case len(line) > 5 && string(line[:5]) == "full ":
+			into = &full
+		default:
+			continue
+		}
+		var avg, total bool
+		for i := 5; i < len(line); i++ {
+			if line[i-1] != ' ' {
+				continue
+			}
+			switch rest := line[i:]; {
+			case len(rest) > 6 && string(rest[:6]) == "avg10=":
+				into.avg10, avg = parseDecimalBytes(rest[6:])
+			case len(rest) > 6 && string(rest[:6]) == "total=":
+				into.total, total = parseUintBytes(rest[6:])
+			}
+		}
+		into.ok = avg && total
+	}
+	return
+}
+
+// parseDecimalBytes reads a non-negative decimal ("92.10", "0.00", "7") at
+// the start of b: the kernel writes a pressure average as %lu.%02lu. The
+// value is the digits over a power of ten, so "92.10" reads exactly as
+// strconv.ParseFloat reads it.
+func parseDecimalBytes(b []byte) (float64, bool) {
+	var mant uint64
+	digits, scale := 0, 0
+	dot := false
+	for _, c := range b {
+		switch {
+		case c >= '0' && c <= '9':
+			if digits >= 18 {
+				return 0, false
+			}
+			mant = mant*10 + uint64(c-'0')
+			digits++
+			if dot {
+				scale++
+			}
+			continue
+		case c == '.' && !dot:
+			dot = true
+			continue
+		}
+		break
+	}
+	if digits == 0 {
+		return 0, false
+	}
+	pow := 1.0
+	for range scale {
+		pow *= 10
+	}
+	return float64(mant) / pow, true
+}
+
+// memoryEvents is a cgroup's memory.events counts the stats and the
+// memory-pressure rule use; ok when its "max" line was read.
+type memoryEvents struct {
+	max, oom, oomKill uint64
+	ok                bool
+}
+
+// parseMemoryEventsBytes reads memory.events ("low 0\nhigh 0\nmax 12\noom 0\n
+// oom_kill 0\n…").
+func parseMemoryEventsBytes(b []byte) memoryEvents {
+	var ev memoryEvents
+	eachKV(b, func(k []byte, v uint64) {
+		switch string(k) {
+		case "max":
+			ev.max, ev.ok = v, true
+		case "oom":
+			ev.oom = v
+		case "oom_kill":
+			ev.oomKill = v
+		}
+	})
+	return ev
 }
 
 // parseIOStat sums rbytes and wbytes over the devices of an io.stat file

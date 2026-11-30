@@ -140,6 +140,38 @@ message EngineContainerStats {
   EngineContainerSample latest = 19;
   // Its buckets on the answer's grid, when the call asked for a window.
   EngineContainerSeries series = 20;
+  // What the engine's memory-pressure rule makes of it (docs/shared-engine-
+  // rig.md "A container that thrashes at its memory limit"); unset for a
+  // container the rule never followed (one that never ran).
+  EnginePressureGuardState pressure_guard = 21;
+}
+
+// One container under the memory-pressure rule: the rule reads its cgroup
+// every 2 s and kills one that thrashes at its own memory limit (memory
+// stall "full" avg10 at or over the policy's threshold while at its limit)
+// for the policy's seconds. Of a container that stopped: its last state
+// while it ran, or killed when the rule's kill ended it.
+message EnginePressureGuardState {
+  // cool (followed, not thrashing), hot (thrashing at its limit: the run is
+  // being counted), would_kill (a run reached its verdict under the action
+  // report, held until the run eases), killed (the rule killed it: its exit
+  // is 137 and oom_killed), kill_failed (the kill was refused; the run is
+  // not judged again until it eases), off (not judged: the action is off,
+  // or the container is paused).
+  string state = 1;
+  // When the current hot run began (of a container that stopped, its last
+  // one); 0 for none.
+  int64 hot_since_unix_ms = 2;
+  // The run's observed length (a gap of more than 10 s between two reads
+  // counts 10 s), and its highest memory.pressure "full" avg10, in percent.
+  double hot_seconds = 3;
+  double peak_full_avg10 = 4;
+  // would_kill, killed, kill_failed: the reason the kill gives ("killed:
+  // sustained memory pressure at its 8 GiB limit (...)"), as the container's
+  // stderr and inspect's State.Error have it.
+  string reason = 5;
+  // When the rule last read the container's cgroup.
+  int64 updated_unix_ms = 6;
 }
 
 // What the engine gave the container (its configuration, as `docker
@@ -191,6 +223,18 @@ message EngineContainerSample {
   optional uint64 mem_max_bytes = 16;
   optional uint64 oom_kills = 17;
   optional int64 disk_unix_ms = 18;
+  // memory.pressure "some" and "full" avg10: the kernel's own ~10 s running
+  // share (0-100) in which some, or all, of its tasks waited on memory, as
+  // the memory-pressure rule read it (every 2 s) at most 2 s before
+  // t_unix_ms. "full" is what the rule judges.
+  optional double mem_pressure_some_avg10 = 19;
+  optional double mem_pressure_full_avg10 = 20;
+  // memory.events since the sample before: "max" (a charge met memory.max),
+  // "oom" (the limit was hit and reclaim failed), "oom_kill" (the OOM killer
+  // ended a process). Unset in the first sample of a start.
+  optional uint64 mem_events_max = 21;
+  optional uint64 mem_events_oom = 22;
+  optional uint64 mem_events_oom_kill = 23;
 }
 
 // A series on a grid: bucket i covers [start_unix_ms + i*step_ms,
@@ -215,6 +259,13 @@ message EngineContainerSeries {
   repeated double pids = 14;
   repeated double rootfs_bytes = 15;
   repeated double volumes_bytes = 16;
+  // The avg10 shares' bucket is the max of the samples in it; the
+  // memory.events counts' is their sum (the events in the bucket).
+  repeated double mem_pressure_some_avg10 = 17;
+  repeated double mem_pressure_full_avg10 = 18;
+  repeated double mem_events_max = 19;
+  repeated double mem_events_oom = 20;
+  repeated double mem_events_oom_kill = 21;
 }
 
 // A family's containers summed: the latest sample over those running, the
@@ -235,6 +286,28 @@ message EngineMachineStats {
   uint64 cache_disk_total_bytes = 4;
   EngineMachineSample latest = 5;
   EngineMachineSeries series = 6;
+  // The memory-pressure rule's policy in force and its counts since the
+  // engine started.
+  EnginePressureGuardSummary pressure_guard = 7;
+}
+
+message EnginePressureGuardSummary {
+  // kill, report or off (machine.json cache.memoryPressure).
+  string action = 1;
+  // The memory.pressure "full" avg10 (percent) at or over which a container
+  // at its limit is thrashing, and for how many seconds in a row.
+  double full_avg10 = 2;
+  uint32 seconds = 3;
+  // Running containers followed, and of them hot now.
+  uint32 watched = 4;
+  uint32 hot = 5;
+  uint64 kills_total = 6;
+  uint64 kill_failures_total = 7;
+  // Verdicts under report (a container that would have been killed).
+  uint64 reports_total = 8;
+  // Hot runs begun, and those that eased before a verdict.
+  uint64 runs_total = 9;
+  uint64 eased_total = 10;
 }
 
 // One sample of the machine: the guest kernel's figures, then the sums over

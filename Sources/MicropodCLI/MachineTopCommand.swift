@@ -105,6 +105,31 @@ enum MachineTopCommand {
     }
     static func pct(_ value: Double?) -> String { value.map { String(format: "%.1f%%", $0) } ?? "-" }
 
+    /// What the engine's memory-pressure rule makes of a container, when it
+    /// is more than cool: "hot 24 s", "would kill", "killed", "kill failed";
+    /// nil when it is cool, not judged, or never followed.
+    static func guardNote(_ c: Micropod_V1_EngineContainerStats) -> String? {
+        guard c.hasPressureGuard else { return nil }
+        let g = c.pressureGuard
+        switch g.state {
+        case "hot": return String(format: "hot %.0f s", g.hotSeconds)
+        case "would_kill": return "would kill"
+        case "killed": return "pressure-killed"
+        case "kill_failed": return "kill failed"
+        default: return nil
+        }
+    }
+
+    /// The memory-pressure rule's policy and counts, one line.
+    static func guardLine(_ g: Micropod_V1_EnginePressureGuardSummary) -> String {
+        let rule =
+            g.action == "off"
+            ? "off"
+            : String(format: "%@ at full avg10 %.0f%% for %u s", g.action, g.fullAvg10, g.seconds)
+        return "memory-pressure rule: \(rule); \(g.watched) watched, \(g.hot) hot; \(g.killsTotal) killed, "
+            + "\(g.reportsTotal) would-kill, \(g.killFailuresTotal) failed kills, \(g.runsTotal) hot runs (\(g.easedTotal) eased)"
+    }
+
     static func listLines(_ list: Micropod_V1_EngineContainerStatsList) -> [String] {
         var lines: [String] = []
         if list.hasMachine {
@@ -120,7 +145,8 @@ enum MachineTopCommand {
                 c.name.isEmpty ? String(c.id.prefix(12)) : c.name,
                 c.family.isEmpty ? "-" : c.family,
                 c.state
-                    + (c.oomKilled ? " (oom)" : c.state == "exited" || c.state == "removed" ? " (\(c.exitCode))" : ""),
+                    + (c.oomKilled ? " (oom)" : c.state == "exited" || c.state == "removed" ? " (\(c.exitCode))" : "")
+                    + (guardNote(c).map { ", \($0)" } ?? ""),
                 has && l.hasCpuCores ? cores(l.cpuCores) : "-",
                 sparkline(c.series.cpuCores, ceiling: c.limits.cpus),
                 has && l.hasMemWorkingSetBytes ? bytes(l.memWorkingSetBytes) : "-",
@@ -162,7 +188,7 @@ enum MachineTopCommand {
             + "io \(pct(l.hasIoPressureSomePct ? l.ioPressureSomePct : nil))/\(pct(l.hasIoPressureFullPct ? l.ioPressureFullPct : nil))"
             + " (some/full)  disks: OS \(bytes(l.hasOsDiskFreeBytes ? l.osDiskFreeBytes : nil)) free"
             + (l.hasCacheDiskFreeBytes ? ", cache \(bytes(l.cacheDiskFreeBytes)) free" : "")
-        return [line, pressure]
+        return m.hasPressureGuard ? [line, pressure, guardLine(m.pressureGuard)] : [line, pressure]
     }
 
     static func samplerLine(_ s: Micropod_V1_EngineStatsSampler) -> String {
@@ -207,6 +233,20 @@ enum MachineTopCommand {
                     + "(peak \(bytes(l.hasMemPeakBytes ? l.memPeakBytes : nil))), pids \(l.hasPids ? "\(l.pids)" : "-"), "
                     + "rootfs \(bytes(l.hasRootfsBytes ? l.rootfsBytes : nil)), volumes \(bytes(l.hasVolumesBytes ? l.volumesBytes : nil))"
             )
+            lines.append(
+                "memory:     pressure avg10 some \(pct(l.hasMemPressureSomeAvg10 ? l.memPressureSomeAvg10 : nil)), "
+                    + "full \(pct(l.hasMemPressureFullAvg10 ? l.memPressureFullAvg10 : nil)); events since the sample before: "
+                    + "max \(l.hasMemEventsMax ? "\(l.memEventsMax)" : "-"), oom \(l.hasMemEventsOom ? "\(l.memEventsOom)" : "-"), "
+                    + "oom_kill \(l.hasMemEventsOomKill ? "\(l.memEventsOomKill)" : "-")")
+        }
+        if c.hasPressureGuard, !["", "cool", "off"].contains(c.pressureGuard.state) {
+            let g = c.pressureGuard
+            var line = "pressure:   \(g.state)"
+            if g.hotSinceUnixMs > 0 {
+                line += String(format: ", hot %.0f s (peak full avg10 %.1f%%)", g.hotSeconds, g.peakFullAvg10)
+            }
+            if !g.reason.isEmpty { line += "; \(g.reason)" }
+            lines.append(line)
         }
         let s = c.series
         if s.count > 0 {
@@ -214,6 +254,7 @@ enum MachineTopCommand {
             for (name, values, ceiling) in [
                 ("cpu_cores", s.cpuCores, c.limits.cpus), ("mem_working_set_bytes", s.memWorkingSetBytes, 0),
                 ("mem_pressure_some_pct", s.memPressureSomePct, 100),
+                ("mem_pressure_full_avg10", s.memPressureFullAvg10, 100), ("mem_events_max", s.memEventsMax, 0),
                 ("cpu_pressure_some_pct", s.cpuPressureSomePct, 100),
                 ("io_read_bps", s.ioReadBps, 0), ("io_write_bps", s.ioWriteBps, 0), ("pids", s.pids, 0),
                 ("rootfs_bytes", s.rootfsBytes, 0), ("volumes_bytes", s.volumesBytes, 0),

@@ -118,6 +118,64 @@ final class HVFMachineStatsTests: XCTestCase {
         XCTAssertEqual(families.families.first?.containers, 2)
     }
 
+    /// The memory-pressure rule's reads and state, as the engine writes them
+    /// (guest/runner/stats_routes_linux.go): avg10 shares (null before a
+    /// read), memory.events counts since the sample before (null in the first
+    /// sample), a container's pressure_guard (null when the rule never read
+    /// it) and the machine's.
+    func testTheMemoryPressureRuleFieldsDecode() throws {
+        let body = #"""
+            {"schema":"micropod.stats.v1","sampled_unix_ms":1796037375005,"interval_seconds":5,"containers":[
+            {"id":"aaaa","name":"thrasher","state":"running","limits":{"cpus":0,"memory_bytes":536870912,"pids":0},
+             "latest":{"t_unix_ms":1796037375005,"mem_bytes":536870912,"mem_pressure_some_avg10":95.5,
+              "mem_pressure_full_avg10":92.1,"mem_events_max":1200,"mem_events_oom":0,"mem_events_oom_kill":null},
+             "series":{"start_unix_ms":1796037360000,"step_ms":5000,"count":3,"mem_pressure_full_avg10":[null,88.2,92.1],
+              "mem_events_max":[null,600,1200]},
+             "pressure_guard":{"state":"would_kill","hot_since_unix_ms":1796037300000,"hot_seconds":75.5,
+              "peak_full_avg10":94.3,"reason":"killed: sustained memory pressure at its 512 MiB limit (…)",
+              "updated_unix_ms":1796037374001}},
+            {"id":"bbbb","name":"never-read","state":"created","latest":null,"pressure_guard":null}],
+            "families":[],
+            "machine":{"cpus":4,"memory_bytes":8589934592,"latest":null,
+             "pressure_guard":{"action":"report","full_avg10":50,"seconds":60,"watched":3,"hot":1,"kills_total":0,
+              "kill_failures_total":0,"reports_total":2,"runs_total":5,"eased_total":2}}}
+            """#
+        let list = try HVFMachineClient.decodeEngineStats(
+            Data(body.utf8), as: Micropod_V1_EngineContainerStatsList.self)
+        let thrasher = list.containers[0]
+        XCTAssertEqual(thrasher.latest.memPressureSomeAvg10, 95.5)
+        XCTAssertEqual(thrasher.latest.memPressureFullAvg10, 92.1)
+        XCTAssertEqual(thrasher.latest.memEventsMax, 1200)
+        XCTAssertTrue(thrasher.latest.hasMemEventsOom, "0 is a count")
+        XCTAssertFalse(thrasher.latest.hasMemEventsOomKill, "null: the first sample of a start")
+        XCTAssertTrue(thrasher.series.memPressureFullAvg10[0].isNaN)
+        XCTAssertEqual(Array(thrasher.series.memEventsMax.dropFirst()), [600, 1200])
+        XCTAssertTrue(thrasher.hasPressureGuard)
+        XCTAssertEqual(thrasher.pressureGuard.state, "would_kill")
+        XCTAssertEqual(thrasher.pressureGuard.hotSinceUnixMs, 1_796_037_300_000)
+        XCTAssertEqual(thrasher.pressureGuard.hotSeconds, 75.5)
+        XCTAssertEqual(thrasher.pressureGuard.peakFullAvg10, 94.3)
+        XCTAssertTrue(thrasher.pressureGuard.reason.hasPrefix("killed: sustained memory pressure"))
+        XCTAssertEqual(thrasher.pressureGuard.updatedUnixMs, 1_796_037_374_001)
+        XCTAssertFalse(list.containers[1].hasPressureGuard, "null: the rule never read it")
+        let rule = list.machine.pressureGuard
+        XCTAssertTrue(list.machine.hasPressureGuard)
+        XCTAssertEqual(rule.action, "report")
+        XCTAssertEqual(rule.fullAvg10, 50)
+        XCTAssertEqual(rule.seconds, 60)
+        XCTAssertEqual(rule.watched, 3)
+        XCTAssertEqual(rule.hot, 1)
+        XCTAssertEqual(rule.reportsTotal, 2)
+        XCTAssertEqual(rule.runsTotal, 5)
+        XCTAssertEqual(rule.easedTotal, 2)
+        // An older engine's answer has none of them: unset, not zero.
+        let older = try HVFMachineClient.decodeEngineStats(
+            Data(Self.guestList.utf8), as: Micropod_V1_EngineContainerStatsList.self)
+        XCTAssertFalse(older.containers[0].latest.hasMemPressureFullAvg10)
+        XCTAssertFalse(older.containers[0].hasPressureGuard)
+        XCTAssertFalse(older.machine.hasPressureGuard)
+    }
+
     func testAnotherSchemaIsRefusedNotMisread() {
         XCTAssertThrowsError(
             try HVFMachineClient.decodeEngineStats(

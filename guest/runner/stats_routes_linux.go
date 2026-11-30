@@ -241,6 +241,33 @@ type statsContainerJSON struct {
 	Restarts       int               `json:"restarts"`
 	Latest         *statsSampleJSON  `json:"latest"`
 	Series         *statsSeriesJSON  `json:"series,omitempty"`
+	PressureGuard  *statsGuardJSON   `json:"pressure_guard"`
+}
+
+// statsGuardJSON is the memory-pressure rule's state of one container
+// (proto EnginePressureGuardState).
+type statsGuardJSON struct {
+	State          string  `json:"state"`
+	HotSinceUnixMs int64   `json:"hot_since_unix_ms"`
+	HotSeconds     float64 `json:"hot_seconds"`
+	PeakFullAvg10  float64 `json:"peak_full_avg10"`
+	Reason         string  `json:"reason"`
+	UpdatedUnixMs  int64   `json:"updated_unix_ms"`
+}
+
+// statsGuardSummaryJSON is the rule's policy in force and its counts (proto
+// EnginePressureGuardSummary).
+type statsGuardSummaryJSON struct {
+	Action            string  `json:"action"`
+	FullAvg10         float64 `json:"full_avg10"`
+	Seconds           int     `json:"seconds"`
+	Watched           int64   `json:"watched"`
+	Hot               int64   `json:"hot"`
+	KillsTotal        uint64  `json:"kills_total"`
+	KillFailuresTotal uint64  `json:"kill_failures_total"`
+	ReportsTotal      uint64  `json:"reports_total"`
+	RunsTotal         uint64  `json:"runs_total"`
+	EasedTotal        uint64  `json:"eased_total"`
 }
 
 type statsFamilyJSON struct {
@@ -252,12 +279,13 @@ type statsFamilyJSON struct {
 }
 
 type statsMachineJSON struct {
-	CPUs                uint64           `json:"cpus"`
-	MemoryBytes         uint64           `json:"memory_bytes"`
-	OSDiskTotalBytes    uint64           `json:"os_disk_total_bytes"`
-	CacheDiskTotalBytes uint64           `json:"cache_disk_total_bytes"`
-	Latest              *statsSampleJSON `json:"latest"`
-	Series              *statsSeriesJSON `json:"series,omitempty"`
+	CPUs                uint64                 `json:"cpus"`
+	MemoryBytes         uint64                 `json:"memory_bytes"`
+	OSDiskTotalBytes    uint64                 `json:"os_disk_total_bytes"`
+	CacheDiskTotalBytes uint64                 `json:"cache_disk_total_bytes"`
+	Latest              *statsSampleJSON       `json:"latest"`
+	Series              *statsSeriesJSON       `json:"series,omitempty"`
+	PressureGuard       *statsGuardSummaryJSON `json:"pressure_guard"`
 }
 
 type statsHeader struct {
@@ -446,7 +474,8 @@ func (cs *containerStats) containerJSON(e *statsEntry, q statsQuery, w statsWind
 		Labels: statsLabels(id.labels, q.labels), State: id.state,
 		Limits:        statsLimitsJSON{CPUs: id.cpus, MemoryBytes: id.memoryLimit, Pids: id.pidsLimit},
 		CreatedUnixMs: unixMs(id.created), StartedUnixMs: unixMs(id.started), FinishedUnixMs: unixMs(id.finished),
-		ExitCode: id.exit, OOMKilled: id.oomKilled, Restarts: id.restarts, Latest: e.latestOf()}
+		ExitCode: id.exit, OOMKilled: id.oomKilled, Restarts: id.restarts, Latest: e.latestOf(),
+		PressureGuard: e.guardJSON()}
 	if series {
 		var vals [][]float32
 		if e.series != nil {
@@ -457,6 +486,41 @@ func (cs *containerStats) containerJSON(e *statsEntry, q statsQuery, w statsWind
 		out.Series = &statsSeriesJSON{w: w, fields: containerFields[:], cols: q.fields, vals: vals}
 	}
 	return out
+}
+
+// guardJSON is the memory-pressure rule's word on e: killed (with the reason
+// its exit carries) when the rule's kill ended its latest start, else the
+// rule's latest view while it ran; nil when the rule never read it.
+func (e *statsEntry) guardJSON() *statsGuardJSON {
+	g := e.guard
+	if g == nil && e.ident.pressureKill == "" {
+		return nil
+	}
+	out := &statsGuardJSON{}
+	if g != nil {
+		out.State, out.Reason, out.UpdatedUnixMs = g.state, g.reason, unixMs(g.at)
+		out.HotSinceUnixMs, out.PeakFullAvg10 = unixMs(g.hotSince), g.peak
+		out.HotSeconds = math.Round(g.hotFor.Seconds()*10) / 10
+	}
+	switch {
+	case e.ident.pressureKill != "":
+		out.State, out.Reason = memoryPressureKilled, e.ident.pressureKill
+	case !e.running && out.State == memoryPressureKilled:
+		// The kill did not end it (it exited another way first): it was
+		// hot when it stopped.
+		out.State = memoryPressureHot
+	}
+	return out
+}
+
+// guardSummary is the memory-pressure rule's policy and counts now.
+func (cs *containerStats) guardSummary() *statsGuardSummaryJSON {
+	s := cs.engine
+	pol := s.cachePolicy.get().memoryPressure()
+	m := &s.memoryPressure.metrics
+	return &statsGuardSummaryJSON{Action: pol.Action, FullAvg10: pol.FullAvg10, Seconds: pol.Seconds,
+		Watched: m.watched.Load(), Hot: m.hot.Load(), KillsTotal: m.kills.Load(), KillFailuresTotal: m.killFailures.Load(),
+		ReportsTotal: m.reports.Load(), RunsTotal: m.runs.Load(), EasedTotal: m.eased.Load()}
 }
 
 func emptyColumns(n, count int) [][]float32 {
@@ -555,9 +619,9 @@ func (cs *containerStats) families(entries []*statsEntry, q statsQuery, w statsW
 	return out
 }
 
-func (cs *containerStats) machineJSON(cols []int, w statsWindow, series bool) *statsMachineJSON {
+func (cs *containerStats) machineJSON(cols []int, w statsWindow, series bool, guard *statsGuardSummaryJSON) *statsMachineJSON {
 	m := &statsMachineJSON{CPUs: cs.machineCap.cpus, MemoryBytes: cs.machineCap.memory,
-		OSDiskTotalBytes: cs.machineCap.osTotal, CacheDiskTotalBytes: cs.machineCap.cacheTotal}
+		OSDiskTotalBytes: cs.machineCap.osTotal, CacheDiskTotalBytes: cs.machineCap.cacheTotal, PressureGuard: guard}
 	if t, vals, ok := cs.machine.latest(); ok {
 		m.Latest = &statsSampleJSON{t: t, fields: machineFields[:], vals: vals}
 	}
@@ -588,6 +652,10 @@ func (cs *containerStats) samplerInfo() statsSamplerInfo {
 // listAnswer is GET /micropod/stats/containers: every container the scope
 // sees, the families they make, and on the machine's socket the machine.
 func (cs *containerStats) listAnswer(q statsQuery, scope statsScope) statsListJSON {
+	var guard *statsGuardSummaryJSON
+	if scope.viewer == "" {
+		guard = cs.guardSummary()
+	}
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
 	w, series := cs.window(q, 0)
@@ -598,7 +666,7 @@ func (cs *containerStats) listAnswer(q statsQuery, scope statsScope) statsListJS
 	}
 	out.Families = cs.families(entries, q, w, series)
 	if scope.viewer == "" {
-		out.Machine = cs.machineJSON(q.mcols, w, series)
+		out.Machine = cs.machineJSON(q.mcols, w, series, guard)
 		info := cs.samplerInfo()
 		out.Sampler = &info
 	}
@@ -650,8 +718,9 @@ func (cs *containerStats) familiesAnswer(q statsQuery, scope statsScope) statsFa
 }
 
 func (cs *containerStats) machineAnswer(q statsQuery) statsMachineAnswerJSON {
+	guard := cs.guardSummary()
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
 	w, series := cs.window(q, statsDefaultSince)
-	return statsMachineAnswerJSON{statsHeader: cs.header(), Machine: *cs.machineJSON(q.fields, w, series), Sampler: cs.samplerInfo()}
+	return statsMachineAnswerJSON{statsHeader: cs.header(), Machine: *cs.machineJSON(q.fields, w, series, guard), Sampler: cs.samplerInfo()}
 }

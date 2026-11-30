@@ -369,6 +369,30 @@ func BenchmarkStatsPass100(b *testing.B) {
 	}
 }
 
+// The same pass while the memory-pressure rule's reads are fresh: the pass
+// takes memory.pressure and memory.events from the rule (its round, every
+// 2 s on the machine, is not timed here).
+func BenchmarkStatsPass100WithTheRulesReads(b *testing.B) {
+	t := &testing.T{}
+	r := newStatsRig(t, "")
+	r.t = t
+	for i := range 100 {
+		c := r.container(fmt.Sprintf("%064x", 0x200+i), fmt.Sprintf("job-%d", i), "", nil)
+		id := statsRuntimeID(0x200 + i)
+		r.run(c, id)
+		r.s.memoryPressure.add(c, id, filepath.Join(r.cgroupRoot, id), nil)
+	}
+	pol := defaultMemoryPressurePolicy()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		b.StopTimer()
+		r.s.memoryPressureRound(context.Background(), pol, r.now.Add(4*time.Second))
+		b.StartTimer()
+		r.pass(5 * time.Second)
+	}
+}
+
 // The routes on the machine's socket: the list with series, one container
 // by name, the machine and the families, and the query checks.
 func TestStatsRoutesOnTheMachineSocket(t *testing.T) {
@@ -601,5 +625,202 @@ func TestStatsConcurrentReadersAndPasses(t *testing.T) {
 				t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
 			}
 		}
+	}
+}
+
+// pressureFiles writes a cgroup's memory.pressure (avg10 and totals) and
+// memory.events; remove takes them away instead.
+func (r *statsRig) pressureFiles(runtimeID string, someAvg, fullAvg float64, someTotal, fullTotal, max, oom, oomKill uint64) {
+	r.t.Helper()
+	dir := filepath.Join(r.cgroupRoot, runtimeID)
+	for name, body := range map[string]string{
+		"memory.pressure": fmt.Sprintf("some avg10=%.2f avg60=0.00 avg300=0.00 total=%d\nfull avg10=%.2f avg60=0.00 avg300=0.00 total=%d\n",
+			someAvg, someTotal, fullAvg, fullTotal),
+		"memory.events": fmt.Sprintf("low 0\nhigh 0\nmax %d\noom %d\noom_kill %d\noom_group_kill 0\n", max, oom, oomKill),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
+
+func (r *statsRig) removePressureFiles(runtimeID string) {
+	r.t.Helper()
+	for _, name := range []string{"memory.pressure", "memory.events"} {
+		if err := os.Remove(filepath.Join(r.cgroupRoot, runtimeID, name)); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
+
+// The sampler takes memory.pressure and memory.events from the memory-
+// pressure rule's latest read while it is recent and newer than the one its
+// last sample used, and reads them itself otherwise.
+func TestStatsSamplerReusesTheMemoryPressureRulesReads(t *testing.T) {
+	r := newStatsRig(t, "")
+	a := r.container(strings.Repeat("a", 64), "attempt", "", nil)
+	id := statsRuntimeID(1)
+	r.run(a, id)
+	r.s.memoryPressure.add(a, id, filepath.Join(r.cgroupRoot, id), nil)
+	pol := defaultMemoryPressurePolicy()
+	round := func(at time.Time) { r.s.memoryPressureRound(context.Background(), pol, at) }
+	t0 := r.now
+
+	// The rule reads at t0+4 s; the files then go: the pass at t0+5 s can
+	// only have the rule's figures.
+	r.pressureFiles(id, 12.5, 3.25, 1_000_000, 400_000, 10, 1, 1)
+	round(t0.Add(4 * time.Second))
+	r.removePressureFiles(id)
+	r.pass(5 * time.Second)
+	v := r.latest(a.ID)
+	if v[cfMemSomeAvg10] != 12.5 || v[cfMemFullAvg10] != 3.25 || !isUnknown(v[cfMemEventsMax]) || !isUnknown(v[cfMemSome]) {
+		t.Fatalf("first sample from the rule's read: avg10 %v %v, events %v, share %v", v[cfMemSomeAvg10], v[cfMemFullAvg10], v[cfMemEventsMax], v[cfMemSome])
+	}
+	if e := r.entry(a.ID); e.oomKills != 1 || e.guard == nil || e.guard.state != memoryPressureCool {
+		t.Fatalf("entry: oom_kills %d guard %+v", e.oomKills, e.guard)
+	}
+
+	// The next read 5 s later (t0+9 s): the shares are over those 5 s, the
+	// events counted since the first read.
+	r.pressureFiles(id, 40, 20, 3_500_000, 1_400_000, 15, 1, 2)
+	round(t0.Add(9 * time.Second))
+	r.removePressureFiles(id)
+	r.pass(5 * time.Second)
+	v = r.latest(a.ID)
+	if !near(float64(v[cfMemSome]), 50, 1e-3) || !near(float64(v[cfMemFull]), 20, 1e-3) || v[cfMemEventsMax] != 5 || v[cfMemEventsOOM] != 0 || v[cfMemEventsOOMKill] != 1 || v[cfMemFullAvg10] != 20 {
+		t.Fatalf("second sample: share %v %v events %v %v %v avg10 %v", v[cfMemSome], v[cfMemFull], v[cfMemEventsMax], v[cfMemEventsOOM], v[cfMemEventsOOMKill], v[cfMemFullAvg10])
+	}
+
+	// No read from the rule for 6 s (t0+15 s): too old, the pass reads the
+	// files; its shares are over the 6 s since the rule's read.
+	r.pressureFiles(id, 7, 1, 4_700_000, 1_400_000, 15, 1, 2)
+	r.pass(5 * time.Second)
+	v = r.latest(a.ID)
+	if v[cfMemSomeAvg10] != 7 || !near(float64(v[cfMemSome]), 20, 1e-3) || v[cfMemEventsMax] != 0 {
+		t.Fatalf("stale read: avg10 %v share %v events %v", v[cfMemSomeAvg10], v[cfMemSome], v[cfMemEventsMax])
+	}
+	if e := r.entry(a.ID); e.guard == nil || !e.guard.at.Equal(t0.Add(9*time.Second)) {
+		t.Fatalf("the rule's state is kept from its last read: %+v", e.guard)
+	}
+
+	// A read at t0+16 s is used by the pass at t0+20 s; a pass a second
+	// later finds nothing newer and reads the files itself.
+	r.pressureFiles(id, 60, 55, 6_000_000, 2_400_000, 30, 1, 2)
+	round(t0.Add(16 * time.Second))
+	r.pressureFiles(id, 1, 0.5, 6_100_000, 2_400_000, 31, 1, 2)
+	r.pass(5 * time.Second)
+	if v = r.latest(a.ID); v[cfMemFullAvg10] != 55 {
+		t.Fatalf("the rule's newer read: avg10 %v", v[cfMemFullAvg10])
+	}
+	r.pass(time.Second)
+	if v = r.latest(a.ID); v[cfMemFullAvg10] != 0.5 || v[cfMemEventsMax] != 1 {
+		t.Fatalf("no newer read: avg10 %v events %v", v[cfMemFullAvg10], v[cfMemEventsMax])
+	}
+
+	// A new start: the rule's word on the last one goes with it.
+	a.RuntimeID = statsRuntimeID(2)
+	r.cgroup(statsRuntimeID(2), cgroupCounters{})
+	r.pass(5 * time.Second)
+	if e := r.entry(a.ID); e.guard != nil {
+		t.Fatalf("a new start kept the last one's guard state: %+v", e.guard)
+	}
+}
+
+// The answers carry the rule's state of each container and the machine's
+// summary, and the new columns, by the proto's names.
+func TestStatsRoutesCarryThePressureGuard(t *testing.T) {
+	r := newStatsRig(t, `{"memoryPressure":{"action":"report","seconds":10}}`)
+	hot := r.container(strings.Repeat("a", 64), "thrasher", "", nil)
+	killed := r.container(strings.Repeat("b", 64), "killed", "", nil)
+	never := r.container(strings.Repeat("c", 64), "unfollowed", "", nil)
+	for i, c := range []*dockerContainer{hot, killed, never} {
+		r.run(c, statsRuntimeID(20+i))
+	}
+	hotID := statsRuntimeID(20)
+	r.cgroup(hotID, cgroupCounters{mem: 512 << 20, max: fmt.Sprint(512 << 20)})
+	r.s.memoryPressure.add(hot, hotID, filepath.Join(r.cgroupRoot, hotID), nil)
+	pol := r.s.cachePolicy.get().memoryPressure()
+	if pol.Action != memoryPressureReport || pol.Seconds != 10 {
+		t.Fatalf("policy %+v", pol)
+	}
+	start := r.now.Add(time.Second)
+	for i := range 6 {
+		r.pressureFiles(hotID, 95, 92, uint64(i)*1_900_000, uint64(i)*1_800_000, uint64(i)*500, 0, 0)
+		r.s.memoryPressureRound(context.Background(), pol, start.Add(time.Duration(i)*2*time.Second))
+	}
+	r.now = start.Add(10 * time.Second)
+	r.pass(time.Second)
+	// The engine's kill ended the other one: its exit carries the reason.
+	reason := "killed: sustained memory pressure at its 8 GiB limit (memory stall full avg10 50 % or more for 60 s; last 90.0 %, 7.95 GiB in use)"
+	killed.Phase, killed.RuntimeID, killed.Exit, killed.OOMKilled, killed.PressureKill, killed.Finished = "exited", "", 137, true, reason, r.now
+	r.pass(5 * time.Second)
+
+	rec := httptest.NewRecorder()
+	r.s.ServeHTTP(rec, httptest.NewRequest("GET", "/micropod/stats/containers?since=1m&fields=mem_pressure_full_avg10,mem_events_max&machine_fields=cpu_cores", nil))
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	type guard struct {
+		State          string  `json:"state"`
+		HotSinceUnixMs int64   `json:"hot_since_unix_ms"`
+		HotSeconds     float64 `json:"hot_seconds"`
+		PeakFullAvg10  float64 `json:"peak_full_avg10"`
+		Reason         string  `json:"reason"`
+		UpdatedUnixMs  int64   `json:"updated_unix_ms"`
+	}
+	var list struct {
+		Containers []struct {
+			Name          string         `json:"name"`
+			Latest        map[string]any `json:"latest"`
+			Series        map[string]any `json:"series"`
+			PressureGuard *guard         `json:"pressure_guard"`
+		} `json:"containers"`
+		Machine struct {
+			PressureGuard map[string]any `json:"pressure_guard"`
+		} `json:"machine"`
+	}
+	decodeJSON(t, rec.Body.String(), &list)
+	byName := map[string]int{}
+	for i, c := range list.Containers {
+		byName[c.Name] = i
+	}
+	h := list.Containers[byName["thrasher"]]
+	if g := h.PressureGuard; g == nil || g.State != memoryPressureWouldKill || g.HotSinceUnixMs != start.UnixMilli() || g.HotSeconds != 10 ||
+		g.PeakFullAvg10 != 92 || !strings.HasPrefix(g.Reason, "killed: sustained memory pressure at its 512 MiB limit") ||
+		g.UpdatedUnixMs != start.Add(10*time.Second).UnixMilli() {
+		t.Fatalf("thrasher's guard: %+v", g)
+	}
+	if h.Latest["mem_pressure_full_avg10"] != 92.0 || h.Latest["mem_pressure_some_avg10"] != 95.0 || h.Latest["mem_events_max"] == nil {
+		t.Fatalf("thrasher's latest: %v", h.Latest)
+	}
+	if col, ok := h.Series["mem_pressure_full_avg10"].([]any); !ok || col[len(col)-1] != 92.0 || h.Series["mem_events_max"] == nil || h.Series["cpu_cores"] != nil {
+		t.Fatalf("thrasher's series: %v", h.Series)
+	}
+	if g := list.Containers[byName["killed"]].PressureGuard; g == nil || g.State != memoryPressureKilled || g.Reason != reason {
+		t.Fatalf("killed: %+v", g)
+	}
+	if g := list.Containers[byName["unfollowed"]].PressureGuard; g != nil {
+		t.Fatalf("a container the rule never read: %+v", g)
+	}
+	m := list.Machine.PressureGuard
+	if m["action"] != "report" || m["seconds"] != 10.0 || m["full_avg10"] != 50.0 || m["watched"] != 1.0 || m["hot"] != 1.0 ||
+		m["reports_total"] != 1.0 || m["runs_total"] != 1.0 || m["kills_total"] != 0.0 || m["eased_total"] != 0.0 || m["kill_failures_total"] != 0.0 {
+		t.Fatalf("machine guard: %v", m)
+	}
+	rec = httptest.NewRecorder()
+	r.s.ServeHTTP(rec, httptest.NewRequest("GET", "/micropod/stats/machine?since=10s", nil))
+	if !strings.Contains(rec.Body.String(), `"pressure_guard":{"action":"report"`) {
+		t.Fatalf("machine route: %s", rec.Body)
+	}
+	// On a job's delegated socket the machine (and its guard summary) is
+	// not there; the job's own container keeps its state.
+	client := delegatedClient(t, r.s, hot.ID)
+	var own struct {
+		Container struct {
+			PressureGuard *guard `json:"pressure_guard"`
+		} `json:"container"`
+	}
+	if code := getJSON(t, client, "/micropod/stats/containers/thrasher", &own); code != 200 || own.Container.PressureGuard == nil {
+		t.Fatalf("delegated: %d %+v", code, own.Container.PressureGuard)
 	}
 }
