@@ -182,8 +182,10 @@ func TestCRIFollowStreamsWhileWaitingForTask(t *testing.T) {
 func TestCRIFollowWaitRechecksUncommittedExit(t *testing.T) {
 	for _, result := range []error{
 		nil, status.Error(codes.NotFound, "CRI removed the runtime task"), status.Error(codes.Unavailable, "transport closed"),
+		// The task's shim exited and closed its connection under the wait.
+		status.Error(codes.Unknown, "ttrpc: closed"),
 	} {
-		t.Run(status.Code(result).String(), func(t *testing.T) {
+		t.Run(status.Code(result).String()+" "+status.Convert(result).Message(), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			runtime := &followRuntime{response: func(check int32) *cri.ContainerStatus {

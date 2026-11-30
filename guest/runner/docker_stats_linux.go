@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -182,71 +185,204 @@ func systemCPU() (uint64, error) {
 	}
 	return total * 10_000_000, nil
 }
+
+// GET /containers/{id}/stats as Docker answers it. A container that does
+// not exist is 404 (the route's lookup). One that exists but has no running
+// task (created and not started, exited, being removed, or one whose task
+// went between the engine's record and CRI's answer: CRI then says its
+// container is not found, or lists no metrics for it) is 200 with Docker's
+// empty sample (idleStats), never an error: a client that samples a
+// container around its exit (the Cuttlefish agent's attempt collector,
+// `docker stats`) must not read a server failure into it. A stream of a
+// container not started yet sends the empty sample every second until it
+// starts, as Docker's does, and then its counters; a stream whose container
+// stops sends the empty sample once and ends.
 func (s *dockerEngine) stats(w http.ResponseWriter, r *http.Request, c *dockerContainer) error {
 	stream := r.URL.Query().Get("stream") != "false" && r.URL.Query().Get("stream") != "0"
-	first := true
+	written := false
+	send := func(sample map[string]any) bool {
+		if !written {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			written = true
+		}
+		if err := json.NewEncoder(w).Encode(sample); err != nil {
+			return false
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		return true
+	}
 	var previous map[string]any
 	var preRead time.Time
 	for {
-		s.mu.Lock()
-		id := c.RuntimeID
-		limit := c.Config.HostConfig.Memory
-		s.mu.Unlock()
-		if id == "" {
-			if first {
-				return fail(409, "container is not running")
-			}
-			return nil
-		}
-		res, err := s.node.runtime.ContainerStats(r.Context(), &cri.ContainerStatsRequest{ContainerId: id})
-		if err != nil {
-			if first {
+		frame, err := s.readStats(r, c, previous, preRead)
+		switch {
+		case err != nil:
+			if !written {
 				return err
 			}
 			return nil
-		}
-		stats := res.GetStats()
-		cpu, mem := stats.GetCpu(), stats.GetMemory()
-		if cpu.GetUsageCoreNanoSeconds() == nil || mem.GetUsageBytes() == nil {
-			if first {
-				return errors.New("CRI has no CPU or memory sample")
+		case frame.state == statsRemoved:
+			if !written {
+				return fail(http.StatusNotFound, "no such container: "+c.ID)
 			}
 			return nil
+		case frame.state == statsSampled:
+			if !send(frame.sample) || !stream {
+				return nil
+			}
+			previous, preRead = frame.cpu, frame.read
+		default:
+			if !send(idleStats(frame.id, frame.name)) || !stream || frame.state == statsStopped {
+				return nil
+			}
 		}
-		system, err := systemCPU()
+		if !statsTick(r.Context()) {
+			return nil
+		}
+	}
+}
+
+// statsTick waits for a stream's next sample (a second, as Docker's), and
+// reports false once the client has gone. Tests replace it.
+var statsTick = func(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(time.Second):
+		return true
+	}
+}
+
+// statsState is what one read of a container's counters found.
+type statsState int
+
+const (
+	// statsSampled: CRI's counters of the running task.
+	statsSampled statsState = iota
+	// statsNotStarted: created, not started yet; no task.
+	statsNotStarted
+	// statsStopped: its task is gone (exited, being removed, or gone
+	// between the record and CRI's answer).
+	statsStopped
+	// statsNoSample: the task runs and CRI has no counters for it yet.
+	statsNoSample
+	// statsRemoved: the record went after the route found it.
+	statsRemoved
+)
+
+type statsRead struct {
+	state    statsState
+	id, name string
+	sample   map[string]any
+	cpu      map[string]any
+	read     time.Time
+}
+
+// readStats reads c's counters once: a sample while its task runs, else
+// which of the not-running states it is in. An error is a failure to read a
+// task CRI says runs.
+func (s *dockerEngine) readStats(r *http.Request, c *dockerContainer, previous map[string]any, preRead time.Time) (statsRead, error) {
+	s.mu.Lock()
+	out := statsRead{id: c.ID, name: c.Name}
+	runtimeID, removed := c.RuntimeID, c.removed
+	// A restart's start is "starting" too; a failed start is "dead".
+	notStarted := c.Phase == "created" || c.Phase == "starting"
+	limit := c.Config.HostConfig.Memory
+	s.mu.Unlock()
+	switch {
+	case removed:
+		out.state = statsRemoved
+		return out, nil
+	case runtimeID == "" && notStarted:
+		out.state = statsNotStarted
+		return out, nil
+	case runtimeID == "":
+		out.state = statsStopped
+		return out, nil
+	}
+	res, err := s.node.runtime.ContainerStats(r.Context(), &cri.ContainerStatsRequest{ContainerId: runtimeID})
+	cpu, mem := res.GetStats().GetCpu(), res.GetStats().GetMemory()
+	if err != nil || cpu.GetUsageCoreNanoSeconds() == nil || mem.GetUsageBytes() == nil {
+		if s.statsTaskGone(r.Context(), c, runtimeID) {
+			out.state = statsStopped
+			return out, nil
+		}
 		if err != nil {
-			return err
+			return out, err
 		}
-		current := map[string]any{"cpu_usage": map[string]any{"total_usage": cpu.UsageCoreNanoSeconds.Value}, "system_cpu_usage": system, "online_cpus": runtime.NumCPU()}
-		usage := mem.UsageBytes.Value
-		memory := map[string]any{"usage": usage}
-		if limit == 0 {
-			limit = 1 << 30
+		out.state = statsNoSample
+		return out, nil
+	}
+	system, err := systemCPU()
+	if err != nil {
+		return out, err
+	}
+	current := map[string]any{"cpu_usage": map[string]any{"total_usage": cpu.UsageCoreNanoSeconds.Value}, "system_cpu_usage": system, "online_cpus": runtime.NumCPU()}
+	usage := mem.UsageBytes.Value
+	memory := map[string]any{"usage": usage}
+	if limit == 0 {
+		limit = 1 << 30
+	}
+	memory["limit"] = limit
+	if work := mem.GetWorkingSetBytes(); work != nil && work.Value <= usage {
+		memory["stats"] = map[string]uint64{"inactive_file": usage - work.Value}
+	}
+	read := time.Unix(0, cpu.Timestamp).UTC()
+	sample := map[string]any{"id": out.id, "name": "/" + out.name, "read": read, "preread": preRead, "cpu_stats": current, "precpu_stats": previous, "memory_stats": memory}
+	s.kernelStats(r, runtimeID, sample)
+	out.state, out.sample, out.cpu, out.read = statsSampled, sample, current, read
+	return out, nil
+}
+
+// statsTaskGone reports whether CRI's failure to sample runtimeID is the
+// container's task having gone since the engine's record said it ran: the
+// record has moved on (an exit, a removal), or CRI no longer has the
+// container or does not have it running. A CRI that cannot say is not
+// taken for an exit.
+func (s *dockerEngine) statsTaskGone(ctx context.Context, c *dockerContainer, runtimeID string) bool {
+	s.mu.Lock()
+	moved := c.removed || c.RuntimeID != runtimeID
+	s.mu.Unlock()
+	if moved {
+		return true
+	}
+	st, err := s.node.runtime.ContainerStatus(ctx, &cri.ContainerStatusRequest{ContainerId: runtimeID})
+	if status.Code(err) == codes.NotFound {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	switch st.GetStatus().GetState() {
+	case cri.ContainerState_CONTAINER_EXITED, cri.ContainerState_CONTAINER_CREATED:
+		return true
+	}
+	return false
+}
+
+// idleStats is Docker's sample of a container that is not running: its
+// name and ID, a zero read time and zero counters (moby's ContainerStats
+// encodes a StatsResponse with only Name and ID set). Clients read the zero
+// read time as "not running" (the Docker CLI shows 0 %, the Cuttlefish
+// collector marks the exit).
+func idleStats(id, name string) map[string]any {
+	cpu := func() map[string]any {
+		return map[string]any{
+			"cpu_usage":       map[string]uint64{"total_usage": 0, "usage_in_kernelmode": 0, "usage_in_usermode": 0},
+			"throttling_data": map[string]uint64{"periods": 0, "throttled_periods": 0, "throttled_time": 0},
 		}
-		memory["limit"] = limit
-		if work := mem.GetWorkingSetBytes(); work != nil && work.Value <= usage {
-			memory["stats"] = map[string]uint64{"inactive_file": usage - work.Value}
-		}
-		read := time.Unix(0, cpu.Timestamp).UTC()
-		if first {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(200)
-			first = false
-		}
-		sample := map[string]any{"id": c.ID, "name": "/" + c.Name, "read": read, "preread": preRead, "cpu_stats": current, "precpu_stats": previous, "memory_stats": memory}
-		s.kernelStats(r, id, sample)
-		if err := json.NewEncoder(w).Encode(sample); err != nil {
-			return nil
-		}
-		w.(http.Flusher).Flush()
-		if !stream {
-			return nil
-		}
-		previous, preRead = current, read
-		select {
-		case <-r.Context().Done():
-			return nil
-		case <-time.After(time.Second):
-		}
+	}
+	return map[string]any{
+		"id": id, "name": "/" + name, "read": time.Time{}, "preread": time.Time{},
+		"pids_stats": map[string]any{}, "num_procs": 0, "storage_stats": map[string]any{},
+		"blkio_stats": map[string]any{
+			"io_service_bytes_recursive": nil, "io_serviced_recursive": nil, "io_queue_recursive": nil,
+			"io_service_time_recursive": nil, "io_wait_time_recursive": nil, "io_merged_recursive": nil,
+			"io_time_recursive": nil, "sectors_recursive": nil,
+		},
+		"cpu_stats": cpu(), "precpu_stats": cpu(), "memory_stats": map[string]any{},
 	}
 }

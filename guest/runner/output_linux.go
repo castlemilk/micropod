@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	tasks "github.com/containerd/containerd/api/services/tasks/v1"
@@ -152,6 +153,24 @@ type criLogSource struct {
 	diskBacked bool
 }
 
+// routineTaskWaitEnd reports whether a task wait ended the way a container's
+// exit ends it when the task is torn down under it: CRI deleted the task
+// first (NotFound), or the task's shim exited and closed its connection
+// before the wait's answer reached containerd ("ttrpc: closed"). The wait is
+// only follow's event source: the exit code and time come from CRI's status,
+// which follow reads next, so neither is worth a line (on the rig on 30 Nov
+// 2026, 98 of 98 logged wait failures were the closed connection, and no
+// exit was lost: no "missing runtime status" or "no recorded exit" at all).
+func routineTaskWaitEnd(err error) bool {
+	switch status.Code(err) {
+	case codes.NotFound:
+		return true
+	case codes.Unknown, codes.Unavailable:
+		return strings.Contains(status.Convert(err).Message(), "ttrpc: closed")
+	}
+	return false
+}
+
 func (n node) follow(ctx context.Context, id string, source criLogSource, write outputSink, watchTask bool) (int32, string, error) {
 	var file *os.File
 	output := criOutput{diskBacked: source.diskBacked}
@@ -256,7 +275,7 @@ func (n node) follow(ctx context.Context, id string, source criLogSource, write 
 			// CRI can delete a fast-exiting task before this waiter attaches.
 			// Even a successful wait can precede CRI's status and log commit.
 			// Recheck immediately, then use bounded polling until CRI records exit.
-			if err != nil && status.Code(err) != codes.NotFound {
+			if err != nil && !routineTaskWaitEnd(err) {
 				fmt.Fprintf(os.Stderr, "CRI task wait failed for %s: %v; checking CRI status\n", id, err)
 			}
 			taskDone = nil
