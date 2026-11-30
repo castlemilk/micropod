@@ -19,17 +19,21 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	RigService_GetRigHealth_FullMethodName        = "/micropod.v1.RigService/GetRigHealth"
-	RigService_GetRigMode_FullMethodName          = "/micropod.v1.RigService/GetRigMode"
-	RigService_SetRigMode_FullMethodName          = "/micropod.v1.RigService/SetRigMode"
-	RigService_GetHVFUpdateStatus_FullMethodName  = "/micropod.v1.RigService/GetHVFUpdateStatus"
-	RigService_ApplyHVFUpdate_FullMethodName      = "/micropod.v1.RigService/ApplyHVFUpdate"
-	RigService_RollbackHVFUpdate_FullMethodName   = "/micropod.v1.RigService/RollbackHVFUpdate"
-	RigService_GetMachineStatus_FullMethodName    = "/micropod.v1.RigService/GetMachineStatus"
-	RigService_GetMachineCapacity_FullMethodName  = "/micropod.v1.RigService/GetMachineCapacity"
-	RigService_ControlMachine_FullMethodName      = "/micropod.v1.RigService/ControlMachine"
-	RigService_SetMachineAutostart_FullMethodName = "/micropod.v1.RigService/SetMachineAutostart"
-	RigService_SetupMachine_FullMethodName        = "/micropod.v1.RigService/SetupMachine"
+	RigService_GetRigHealth_FullMethodName             = "/micropod.v1.RigService/GetRigHealth"
+	RigService_GetRigMode_FullMethodName               = "/micropod.v1.RigService/GetRigMode"
+	RigService_SetRigMode_FullMethodName               = "/micropod.v1.RigService/SetRigMode"
+	RigService_GetHVFUpdateStatus_FullMethodName       = "/micropod.v1.RigService/GetHVFUpdateStatus"
+	RigService_ApplyHVFUpdate_FullMethodName           = "/micropod.v1.RigService/ApplyHVFUpdate"
+	RigService_RollbackHVFUpdate_FullMethodName        = "/micropod.v1.RigService/RollbackHVFUpdate"
+	RigService_GetMachineStatus_FullMethodName         = "/micropod.v1.RigService/GetMachineStatus"
+	RigService_GetMachineCapacity_FullMethodName       = "/micropod.v1.RigService/GetMachineCapacity"
+	RigService_ListEngineContainerStats_FullMethodName = "/micropod.v1.RigService/ListEngineContainerStats"
+	RigService_GetEngineContainerStats_FullMethodName  = "/micropod.v1.RigService/GetEngineContainerStats"
+	RigService_ListEngineFamilyStats_FullMethodName    = "/micropod.v1.RigService/ListEngineFamilyStats"
+	RigService_GetEngineMachineStats_FullMethodName    = "/micropod.v1.RigService/GetEngineMachineStats"
+	RigService_ControlMachine_FullMethodName           = "/micropod.v1.RigService/ControlMachine"
+	RigService_SetMachineAutostart_FullMethodName      = "/micropod.v1.RigService/SetMachineAutostart"
+	RigService_SetupMachine_FullMethodName             = "/micropod.v1.RigService/SetupMachine"
 )
 
 // RigServiceClient is the client API for RigService service.
@@ -71,6 +75,24 @@ type RigServiceClient interface {
 	// no listing); the Mac's memory pressure is read in this process. Never
 	// boots anything: unavailable while the machine does not serve.
 	GetMachineCapacity(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*MachineCapacity, error)
+	// The guest engine's resource series (stats.proto): every container's
+	// identity, latest sample and, with a window, its series; its families;
+	// and the machine's: what a CPU, memory and disk sparkline per container
+	// and for the machine needs, in one request of bounded size. Each call is
+	// one guest request answered from the engine's own store (no container is
+	// asked, nothing is listed); unavailable while the machine does not serve
+	// or its engine predates the routes. GET /v1/rig/stats/containers, with
+	// the query's fields as URL parameters (since, after, step, fields,
+	// machine_fields, state, family, labels).
+	ListEngineContainerStats(ctx context.Context, in *EngineStatsQuery, opts ...grpc.CallOption) (*EngineContainerStatsList, error)
+	// One container's (GET /v1/rig/stats/containers/{id}); not_found when the
+	// engine has no stats for it.
+	GetEngineContainerStats(ctx context.Context, in *GetEngineContainerStatsRequest, opts ...grpc.CallOption) (*EngineContainerStatsReply, error)
+	// The containers summed by family (GET /v1/rig/stats/families).
+	ListEngineFamilyStats(ctx context.Context, in *EngineStatsQuery, opts ...grpc.CallOption) (*EngineFamilyStatsList, error)
+	// The machine's own series and the sampler's account of itself
+	// (GET /v1/rig/stats/machine).
+	GetEngineMachineStats(ctx context.Context, in *EngineStatsQuery, opts ...grpc.CallOption) (*EngineMachineStatsReply, error)
 	// Start (returns once the guest answers), stop (a stop on request: Ping and
 	// GetSystem then say stopped and nothing restarts it on demand) or restart
 	// the machine; replies with its status afterwards. Stop and restart are
@@ -181,6 +203,46 @@ func (c *rigServiceClient) GetMachineCapacity(ctx context.Context, in *Empty, op
 	return out, nil
 }
 
+func (c *rigServiceClient) ListEngineContainerStats(ctx context.Context, in *EngineStatsQuery, opts ...grpc.CallOption) (*EngineContainerStatsList, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EngineContainerStatsList)
+	err := c.cc.Invoke(ctx, RigService_ListEngineContainerStats_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) GetEngineContainerStats(ctx context.Context, in *GetEngineContainerStatsRequest, opts ...grpc.CallOption) (*EngineContainerStatsReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EngineContainerStatsReply)
+	err := c.cc.Invoke(ctx, RigService_GetEngineContainerStats_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) ListEngineFamilyStats(ctx context.Context, in *EngineStatsQuery, opts ...grpc.CallOption) (*EngineFamilyStatsList, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EngineFamilyStatsList)
+	err := c.cc.Invoke(ctx, RigService_ListEngineFamilyStats_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) GetEngineMachineStats(ctx context.Context, in *EngineStatsQuery, opts ...grpc.CallOption) (*EngineMachineStatsReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EngineMachineStatsReply)
+	err := c.cc.Invoke(ctx, RigService_GetEngineMachineStats_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *rigServiceClient) ControlMachine(ctx context.Context, in *ControlMachineRequest, opts ...grpc.CallOption) (*HVFMachineStatus, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(HVFMachineStatus)
@@ -250,6 +312,24 @@ type RigServiceServer interface {
 	// no listing); the Mac's memory pressure is read in this process. Never
 	// boots anything: unavailable while the machine does not serve.
 	GetMachineCapacity(context.Context, *Empty) (*MachineCapacity, error)
+	// The guest engine's resource series (stats.proto): every container's
+	// identity, latest sample and, with a window, its series; its families;
+	// and the machine's: what a CPU, memory and disk sparkline per container
+	// and for the machine needs, in one request of bounded size. Each call is
+	// one guest request answered from the engine's own store (no container is
+	// asked, nothing is listed); unavailable while the machine does not serve
+	// or its engine predates the routes. GET /v1/rig/stats/containers, with
+	// the query's fields as URL parameters (since, after, step, fields,
+	// machine_fields, state, family, labels).
+	ListEngineContainerStats(context.Context, *EngineStatsQuery) (*EngineContainerStatsList, error)
+	// One container's (GET /v1/rig/stats/containers/{id}); not_found when the
+	// engine has no stats for it.
+	GetEngineContainerStats(context.Context, *GetEngineContainerStatsRequest) (*EngineContainerStatsReply, error)
+	// The containers summed by family (GET /v1/rig/stats/families).
+	ListEngineFamilyStats(context.Context, *EngineStatsQuery) (*EngineFamilyStatsList, error)
+	// The machine's own series and the sampler's account of itself
+	// (GET /v1/rig/stats/machine).
+	GetEngineMachineStats(context.Context, *EngineStatsQuery) (*EngineMachineStatsReply, error)
 	// Start (returns once the guest answers), stop (a stop on request: Ping and
 	// GetSystem then say stopped and nothing restarts it on demand) or restart
 	// the machine; replies with its status afterwards. Stop and restart are
@@ -303,6 +383,18 @@ func (UnimplementedRigServiceServer) GetMachineStatus(context.Context, *Empty) (
 }
 func (UnimplementedRigServiceServer) GetMachineCapacity(context.Context, *Empty) (*MachineCapacity, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetMachineCapacity not implemented")
+}
+func (UnimplementedRigServiceServer) ListEngineContainerStats(context.Context, *EngineStatsQuery) (*EngineContainerStatsList, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListEngineContainerStats not implemented")
+}
+func (UnimplementedRigServiceServer) GetEngineContainerStats(context.Context, *GetEngineContainerStatsRequest) (*EngineContainerStatsReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetEngineContainerStats not implemented")
+}
+func (UnimplementedRigServiceServer) ListEngineFamilyStats(context.Context, *EngineStatsQuery) (*EngineFamilyStatsList, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListEngineFamilyStats not implemented")
+}
+func (UnimplementedRigServiceServer) GetEngineMachineStats(context.Context, *EngineStatsQuery) (*EngineMachineStatsReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetEngineMachineStats not implemented")
 }
 func (UnimplementedRigServiceServer) ControlMachine(context.Context, *ControlMachineRequest) (*HVFMachineStatus, error) {
 	return nil, status.Error(codes.Unimplemented, "method ControlMachine not implemented")
@@ -478,6 +570,78 @@ func _RigService_GetMachineCapacity_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RigService_ListEngineContainerStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EngineStatsQuery)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).ListEngineContainerStats(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_ListEngineContainerStats_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).ListEngineContainerStats(ctx, req.(*EngineStatsQuery))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_GetEngineContainerStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetEngineContainerStatsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).GetEngineContainerStats(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_GetEngineContainerStats_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).GetEngineContainerStats(ctx, req.(*GetEngineContainerStatsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_ListEngineFamilyStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EngineStatsQuery)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).ListEngineFamilyStats(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_ListEngineFamilyStats_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).ListEngineFamilyStats(ctx, req.(*EngineStatsQuery))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_GetEngineMachineStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EngineStatsQuery)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).GetEngineMachineStats(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_GetEngineMachineStats_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).GetEngineMachineStats(ctx, req.(*EngineStatsQuery))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _RigService_ControlMachine_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ControlMachineRequest)
 	if err := dec(in); err != nil {
@@ -570,6 +734,22 @@ var RigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetMachineCapacity",
 			Handler:    _RigService_GetMachineCapacity_Handler,
+		},
+		{
+			MethodName: "ListEngineContainerStats",
+			Handler:    _RigService_ListEngineContainerStats_Handler,
+		},
+		{
+			MethodName: "GetEngineContainerStats",
+			Handler:    _RigService_GetEngineContainerStats_Handler,
+		},
+		{
+			MethodName: "ListEngineFamilyStats",
+			Handler:    _RigService_ListEngineFamilyStats_Handler,
+		},
+		{
+			MethodName: "GetEngineMachineStats",
+			Handler:    _RigService_GetEngineMachineStats_Handler,
 		},
 		{
 			MethodName: "ControlMachine",

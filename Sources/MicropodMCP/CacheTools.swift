@@ -1,5 +1,6 @@
 import Foundation
 import MicropodCore
+import SwiftProtobuf
 
 /// The HVF machine's cache, rig and telemetry tools: each is one CacheService,
 /// RigService or TelemetryService call to the API daemon, which owns the
@@ -10,6 +11,7 @@ enum CacheTools {
         "cache_status", "cache_ls", "cache_explain", "cache_dedupe", "cache_prune", "cache_policy", "cache_policy_set",
         "runtime_mode", "rig_health", "update_hvf_status", "update_hvf_apply", "update_hvf_rollback",
         "machine_status", "machine_control", "telemetry_health", "telemetry_issues", "telemetry_traces",
+        "engine_stats",
     ]
 
     static func call(_ name: String, _ args: MCPArguments, api: LocalAPI) async throws -> String {
@@ -95,6 +97,8 @@ enum CacheTools {
                 },
                 as: Micropod_V1_HVFMachineStatus.self, timeout: api.longCallSeconds)
             return ControlPlaneJSON.text(ControlPlaneJSON.machineStatus(status))
+        case "engine_stats":
+            return try await engineStats(args, api: api)
         case "telemetry_health":
             let health = try await api.unary(
                 "TelemetryService", "GetTelemetryHealth", empty, as: Micropod_V1_TelemetryHealth.self)
@@ -109,6 +113,46 @@ enum CacheTools {
             return String(decoding: traces.otlpJson, as: UTF8.self)
         default:
             throw MicropodError.message("\(name) is not a cache, rig or telemetry tool")
+        }
+    }
+
+    /// `engine_stats`: one of RigService's stats calls, answered as the
+    /// proto JSON with the engine's own field names (snake_case), so the
+    /// reply reads like docs/shared-engine-rig.md "Resource series".
+    static func engineStats(_ args: MCPArguments, api: LocalAPI) async throws -> String {
+        var query = Micropod_V1_EngineStatsQuery()
+        if let since = args.integer("since") { query.sinceSeconds = UInt32(clamping: since) }
+        if let step = args.integer("step") { query.stepSeconds = UInt32(clamping: step) }
+        query.fields = args.list("fields")
+        query.state = args.optionalString("state") ?? ""
+        query.family = args.optionalString("family") ?? ""
+        query.labels = args.optionalString("labels") ?? ""
+        var options = JSONEncodingOptions()
+        options.preserveProtoFieldNames = true
+        let id = args.optionalString("id")
+        switch args.optionalString("view") ?? (id == nil ? "containers" : "container") {
+        case "container":
+            guard let id else { throw MCPArgumentError(message: "engine_stats: view container needs id") }
+            _ = try LocalAPI.pathSegment(id, name: "id")
+            let reply = try await api.unary(
+                "RigService", "GetEngineContainerStats",
+                Micropod_V1_GetEngineContainerStatsRequest.with {
+                    $0.id = id
+                    $0.query = query
+                }, as: Micropod_V1_EngineContainerStatsReply.self)
+            return try reply.jsonString(options: options)
+        case "families":
+            let reply = try await api.unary(
+                "RigService", "ListEngineFamilyStats", query, as: Micropod_V1_EngineFamilyStatsList.self)
+            return try reply.jsonString(options: options)
+        case "machine":
+            let reply = try await api.unary(
+                "RigService", "GetEngineMachineStats", query, as: Micropod_V1_EngineMachineStatsReply.self)
+            return try reply.jsonString(options: options)
+        default:
+            let reply = try await api.unary(
+                "RigService", "ListEngineContainerStats", query, as: Micropod_V1_EngineContainerStatsList.self)
+            return try reply.jsonString(options: options)
         }
     }
 

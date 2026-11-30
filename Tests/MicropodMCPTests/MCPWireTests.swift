@@ -309,7 +309,7 @@ final class MCPWireTests: XCTestCase {
             "cache_status", "cache_ls", "cache_explain", "cache_dedupe", "cache_prune", "cache_policy_set",
             "runtime_mode", "machine_status", "machine_control", "update_hvf_status", "update_hvf_apply",
             "update_hvf_rollback", "sandbox_run", "sandbox_exec", "sandbox_files", "sandbox_checkpoint",
-            "sandbox_status", "telemetry_health", "telemetry_issues", "telemetry_traces",
+            "sandbox_status", "telemetry_health", "telemetry_issues", "telemetry_traces", "engine_stats",
         ]
         XCTAssertEqual(plan.filter { !names.contains($0) }, [])
         XCTAssertEqual(Set(names).count, names.count, "names are unique")
