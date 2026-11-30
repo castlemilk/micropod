@@ -167,6 +167,10 @@ type dockerEngine struct {
 	node          node
 	imageMu       sync.RWMutex
 	healthImages  dockerImageHealthCache
+	// statsSeries: the per-container and machine resource series of GET
+	// /micropod/stats/* (stats_sampler_linux.go); nil until serveEngine
+	// starts the sampler.
+	statsSeries *containerStats
 	// imageConfigs remembers each listed image's config creation time and
 	// layer chain (docker_image_list_linux.go).
 	imageConfigs dockerImageConfigCache
@@ -672,6 +676,10 @@ func serveEngine(ctx context.Context, n node) error {
 	if !privateRootless() {
 		go s.node.runPulledPressure(ctx)
 	}
+	// Per-container and machine resource series (stats_sampler_linux.go):
+	// it reads the engine's table and the cgroups, never a start or stop.
+	s.statsSeries = newContainerStats(s)
+	go s.statsSeries.run(ctx)
 	if st, err := os.Lstat(dockerSocket); err == nil && st.Mode()&os.ModeSocket == 0 {
 		return errors.New("Docker API path is occupied")
 	}

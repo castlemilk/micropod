@@ -221,7 +221,8 @@ func delegatedRoute(method, raw string) bool {
 	case "containers", "exec", "images", "networks", "volumes":
 		return true
 	}
-	return false
+	// The one engine route a family sees, scoped to it (stats_routes_linux.go).
+	return read && delegatedStatsRoute(path)
 }
 
 // delegatedCreateLocked holds a create through viewer's socket to what the
