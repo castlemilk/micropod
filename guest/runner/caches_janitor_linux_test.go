@@ -199,7 +199,7 @@ func TestJanitorKeepsOtherProjectsWhileTheFillerIsHeldAndRunsAgainAtItsRelease(t
 	if protected == nil || protected.ProtectedBytes < 2*mib {
 		t.Fatalf("held %+v: want the other projects' stores kept within their share", short.Held)
 	}
-	if msg := describeShortfall(short); !strings.Contains(msg, "bt-fill holds") || !strings.Contains(msg, "in use (gomod)") || !strings.Contains(msg, "within their share") {
+	if msg := describeShortfall(short); !strings.Contains(msg, "bt-fill holds") || !strings.Contains(msg, "MiB, 54 MiB in use (gomod)") || !strings.Contains(msg, "within their share") {
 		t.Fatalf("log line %q", msg)
 	}
 

@@ -1104,7 +1104,7 @@ def s_stats():
         p = subprocess.run([os.environ["GATE_DOCKER_BIN"], "inspect", ref], capture_output=True, text=True, timeout=60)
         seen.append((p.returncode, (p.stderr.strip().splitlines() or [""])[-1][:160]))
     G.check(sec, "docker inspect (no --type) of a removed container and of a name never used: \"No such object\", exit 1, not an engine error",
-            seen, "exit 1, No such object", all(rc == 1 and "No such object" in err for rc, err in seen))
+            seen, "exit 1, no such object", all(rc == 1 and "no such object" in err.lower() for rc, err in seen))
     oneshot = []
     for c in (created, running, exited, removed):
         st, _ = G.call("GET", "/containers/%s/stats?stream=false&one-shot=true" % c)

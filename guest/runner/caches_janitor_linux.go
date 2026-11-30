@@ -374,11 +374,11 @@ func describeShortfall(short *cacheShortfall) string {
 			sep := " "
 			if h.OverShareBytes > 0 {
 				fmt.Fprintf(&b, "%s%s over its share %s", sep, gib(h.OverShareBytes), gib(short.ShareBytes))
-				sep = ","
+				sep = ", "
 			}
 			if h.InUseBytes > 0 {
 				fmt.Fprintf(&b, "%s%s in use", sep, gib(h.InUseBytes))
-				sep = ","
+				sep = ", "
 			}
 			if h.DirtyBytes > 0 {
 				fmt.Fprintf(&b, "%s%s marked by the crash fence", sep, gib(h.DirtyBytes))
