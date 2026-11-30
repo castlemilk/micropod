@@ -310,9 +310,17 @@ final class RigResourceStatsTests: XCTestCase {
         let now = RigFixture.statsSampledAt
         let rows = RigResourceGrouping.groups(snapshot, now: now, order: RigResourceOrder()).flatMap(\.rows)
         let attempt = try XCTUnwrap(rows.first { $0.name == "cf-attempt-gha7c1e2a40b" })
-        XCTAssertEqual(RigStatsFormat.state(attempt, now: now), "up 24 m 59 s")
+        XCTAssertEqual(RigStatsFormat.state(attempt, now: now), "up 24 m")
         let build = try XCTUnwrap(rows.first { $0.name == "cf-run-4243-go-build" })
-        XCTAssertEqual(RigStatsFormat.state(build, now: now), "exited 137 · 4 m 10 s ago")
+        XCTAssertEqual(RigStatsFormat.state(build, now: now), "exited 137 · 4 m ago")
+        var removed = build
+        removed.phase = .removed
+        removed.finished = nil
+        removed.oomKilled = false
+        XCTAssertEqual(RigStatsFormat.state(removed, now: now), "removed")
+        XCTAssertEqual(removed.endReason, "removed while running")
+        XCTAssertEqual(RigStatsFormat.age(42), "42 s")
+        XCTAssertEqual(RigStatsFormat.age(7_500), "2 h 5 m")
     }
 
     // MARK: Views' helpers

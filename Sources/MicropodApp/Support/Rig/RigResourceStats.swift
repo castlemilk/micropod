@@ -471,7 +471,7 @@ struct RigResourceRow: Identifiable, Equatable, Sendable {
         guard !isRunning else { return nil }
         if guardState?.state == .killed { return "killed: memory pressure" }
         if oomKilled { return exitCode == 137 ? "OOM killed (137)" : "OOM kill (exit \(exitCode))" }
-        if finished == nil { return phase == .removed ? "removed" : nil }
+        if finished == nil { return phase == .removed ? "removed while running" : nil }
         return exitCode == 0 ? nil : "exit \(exitCode)"
     }
 
@@ -964,16 +964,25 @@ enum RigStatsFormat {
         return minutes >= 120 && minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes) min"
     }
 
-    /// "running · 12 m 3 s", "exited 137 · 3 m ago".
+    /// An age as a list cell has room for: 42 s, 6 m, 2 h 5 m, 3 d 4 h.
+    static func age(_ seconds: TimeInterval) -> String {
+        let s = Swift.max(0, Int(seconds))
+        if s < 60 { return "\(s) s" }
+        if s < 3600 { return "\(s / 60) m" }
+        if s < 86_400 { return "\(s / 3600) h \(s % 3600 / 60) m" }
+        return "\(s / 86_400) d \(s % 86_400 / 3600) h"
+    }
+
+    /// "up 12 m", "exited 137 · 3 m ago", "removed" (one removed while it
+    /// ran has no exit to date).
     static func state(_ row: RigResourceRow, now: Date) -> String {
-        let age = row.age(now: now).map(RigFormat.duration)
+        let age = row.age(now: now).map(age)
         switch row.phase {
         case .running, .starting: return age.map { "up \($0)" } ?? row.state
         case .paused: return "paused"
         case .stopped, .removed:
-            let what = row.phase == .removed ? "removed" : row.state
-            let code = row.finished == nil ? "" : " \(row.exitCode)"
-            return "\(what)\(code)\(age.map { " · \($0) ago" } ?? "")"
+            guard row.finished != nil else { return row.phase == .removed ? "removed" : row.state }
+            return "\(row.phase == .removed ? "removed" : row.state) \(row.exitCode)\(age.map { " · \($0) ago" } ?? "")"
         }
     }
 }

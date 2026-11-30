@@ -174,10 +174,11 @@ enum AppInstance {
         case .held(let lock):
             held = lock
         case .taken(let pid):
+            let who =
+                mode == .normal
+                ? "another Micropod app is running for this user" : "another test copy is watching this machine"
             FileHandle.standardError.write(
-                Data(
-                    "micropod: another Micropod app is running for this user\(pid.map { " (pid \($0))" } ?? ""); showing it instead\n"
-                        .utf8))
+                Data("micropod: \(who)\(pid.map { " (pid \($0))" } ?? ""); showing it instead\n".utf8))
             DistributedNotificationCenter.default().postNotificationName(
                 activateNotification, object: notificationObject(for: mode), userInfo: nil, deliverImmediately: true)
             exit(0)

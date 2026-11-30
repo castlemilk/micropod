@@ -431,6 +431,7 @@ struct RigResourceRowView: View {
         .accessibilityValue(accessibilitySummary)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint("Shows its charts, limits and labels")
+        .accessibilityIdentifier("rig-container-\(row.name)")
     }
 
     private var background: Color {
@@ -532,6 +533,7 @@ struct RigStateCell: View {
 
     private var note: (text: String, symbol: String, color: Color)? {
         if let reason = row.endReason {
+            if row.finished == nil { return (reason, "trash", Tokens.Palette.secondary) }
             let kill = row.oomKilled || row.guardState?.state == .killed
             return (reason, kill ? "xmark.octagon" : "xmark.circle", Tokens.Palette.danger)
         }
