@@ -157,11 +157,22 @@ func (s *dockerEngine) bindDockerRootFS(ctx context.Context, c *dockerContainer,
 	// containerd can attach the layer to a task or remove it during cleanup.
 	// It also puts the start's intent (Phase) on the disk before the task runs.
 	s.mu.Lock()
+	previousRoot := c.RootFS
 	c.RootFS = &dockerRootFS{Parent: root.Parent, Ready: true}
 	err = saveRootFSBinding(c, binding, true)
+	if err != nil {
+		c.RootFS = previousRoot
+	}
 	s.mu.Unlock()
 	if err != nil {
-		return binding, fmt.Errorf("record writable rootfs attachment: %w", err)
+		// Nothing has asked containerd to attach the layer: the CRI container
+		// still names its own scratch snapshot, so the run's ordinary cleanup
+		// removes its pod as for any failed start. Returning the binding here
+		// fenced that cleanup as an unconfirmed attach ("Reboot the guest
+		// before cleanup"), and the pod, its shim and its scratch layer stayed
+		// until the next boot: a start on a full OS disk (ENOSPC on this
+		// save) leaked one each time.
+		return nil, fmt.Errorf("record writable rootfs attachment: %w", err)
 	}
 	if err := s.node.setSnapshotKey(ctx, id, dockerRootFSKey(c.ID)); err != nil {
 		return binding, fmt.Errorf("attach writable rootfs: %w", err)

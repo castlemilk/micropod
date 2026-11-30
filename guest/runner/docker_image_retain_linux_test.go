@@ -609,3 +609,46 @@ func TestSystemDFCountsRetainedPullsOnTheMachineSocket(t *testing.T) {
 		}
 	}
 }
+
+// slowLeases is containerd's leases service with a moment's wait in each
+// AddResource, as a real one has, so renewals that run at once interleave.
+type slowLeases struct{ *fakeLeases }
+
+func (s slowLeases) AddResource(ctx context.Context, req *leases.AddResourceRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	time.Sleep(200 * time.Microsecond)
+	return s.fakeLeases.AddResource(ctx, req, opts...)
+}
+
+// Families' pulls of one image answer together, and each renews the image's
+// one lease. However they interleave, every renewal succeeds and the image
+// stays held whole by that one lease; before, they deleted each other's lease
+// mid-fill and the image could end under none.
+func TestPullsOfOneImageAtOnceKeepItUnderOneLease(t *testing.T) {
+	fl := newFakeLeases()
+	n := node{pulledLeases: slowLeases{fl}}
+	r := &retainFixture{blobs: map[digest.Digest][]byte{}}
+	root := r.image(t, "same", 1<<20)
+	errs := make(chan error, 32)
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- n.retainPulled(context.Background(), "same", root, root, r.fetch)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("a renewal failed: %v", err)
+		}
+	}
+	got := fl.retained()
+	if len(got) != 1 || got["same"] == nil {
+		t.Fatalf("held %v, want the image under one lease", slices.Collect(maps.Keys(got)))
+	}
+	if res := fl.resourceIDs(got["same"].GetID()); len(res) != 4 {
+		t.Errorf("lease resources %q, want the manifest, config, layer and the layer's snapshot", res)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	leases "github.com/containerd/containerd/api/services/leases/v1"
@@ -81,6 +82,18 @@ type pulledLeaseClient interface {
 
 // retainNow is the clock retention dates its leases by (tests set it).
 var retainNow = time.Now
+
+// pulledLeaseMu serialises every change to the retention leases. Family
+// pulls of one image answer together (containerd fetches its blobs once and
+// the waiters find them), and each then renews the image's one lease by
+// deleting, creating and filling it: two at once deleted each other's lease
+// while it was being filled, and a third's cleanup after its failed fill
+// deleted the next one's. On a throwaway machine 32 families' pulls of one
+// image logged 40 "lease ... not found" and kept it under no lease, and the
+// next family's pull fetched 81 % of the image again (scripts/gates/battle.sh
+// --only pulls). A renewal takes milliseconds, so one at a time costs a
+// burst of pulls nothing it would notice.
+var pulledLeaseMu sync.Mutex
 
 // pulledDiskLow reports whether the OS disk (the image store's) is short
 // enough of free space that retention yields (tests set it).
@@ -163,6 +176,8 @@ func (n node) retainPulled(ctx context.Context, name string, root, manifest ocis
 	}
 	storeCtx := imageMetadataContext(ctx)
 	id := pulledLeaseID(root.Digest)
+	pulledLeaseMu.Lock()
+	defer pulledLeaseMu.Unlock()
 	// The family's record holds everything until the pull's answer, so the
 	// moment between the old lease and the new one loses nothing.
 	if _, err := n.pulledLeases.Delete(storeCtx, &leases.DeleteRequest{ID: id}); err != nil && status.Code(err) != codes.NotFound {
@@ -279,6 +294,8 @@ func (n node) releasePulled(ctx context.Context) int {
 // it released.
 func (n node) releasePulledLeases(ctx context.Context, held []*leases.Lease) int {
 	ctx = imageMetadataContext(ctx)
+	pulledLeaseMu.Lock()
+	defer pulledLeaseMu.Unlock()
 	released := 0
 	for _, l := range held {
 		if _, err := n.pulledLeases.Delete(ctx, &leases.DeleteRequest{ID: l.GetID()}); err != nil && status.Code(err) != codes.NotFound {

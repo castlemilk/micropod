@@ -7,8 +7,10 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -374,4 +376,32 @@ func (nopTasks) Pause(context.Context, *tasks.PauseTaskRequest, ...grpc.CallOpti
 
 func (nopTasks) Resume(context.Context, *tasks.ResumeTaskRequest, ...grpc.CallOption) (*emptypb.Empty, error) {
 	return &emptypb.Empty{}, nil
+}
+
+// A container process that exited after CRI named it (its /proc entry gone)
+// is a container no longer running, which top and update answer as Docker
+// does for a stopped one, not a 500 naming /proc; a process in another
+// cgroup is still refused.
+func TestProcessCgroupOfAnExitedProcess(t *testing.T) {
+	proc := t.TempDir()
+	id := strings.Repeat("a", 64)
+	if err := os.MkdirAll(filepath.Join(proc, "41"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, "41", "cgroup"), []byte("0::/k8s.io/"+id+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cg, err := processCgroup(proc, 41, id); err != nil || cg != "/k8s.io/"+id {
+		t.Errorf("a live process: %q %v", cg, err)
+	}
+	if _, err := processCgroup(proc, 42, id); !errors.Is(err, errProcessGone) {
+		t.Errorf("a process whose /proc entry is gone: %v, want errProcessGone", err)
+	}
+	if _, err := processCgroup(proc, 41, strings.Repeat("b", 64)); err == nil || errors.Is(err, errProcessGone) {
+		t.Errorf("a process in another container's cgroup: %v", err)
+	}
+	// top of a cgroup that went with its process.
+	if _, err := cgroupPIDs(filepath.Join(proc, "gone")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("cgroupPIDs of a removed cgroup: %v, want fs.ErrNotExist", err)
+	}
 }

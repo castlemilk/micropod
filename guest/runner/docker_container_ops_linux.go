@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -50,15 +51,41 @@ func (s *dockerEngine) containerCgroup(ctx context.Context, c *dockerContainer) 
 	if json.Unmarshal([]byte(status.Info["info"]), &task) != nil || task.Pid <= 1 {
 		return "", 0, fail(http.StatusConflict, "Container "+c.ID+" is not running")
 	}
-	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(task.Pid), "cgroup"))
+	cg, err := processCgroup("/proc", task.Pid, id)
+	if errors.Is(err, errProcessGone) {
+		return "", 0, fail(http.StatusConflict, "Container "+c.ID+" is not running")
+	}
 	if err != nil {
 		return "", 0, err
 	}
+	return filepath.Join("/sys/fs/cgroup", cg), task.Pid, nil
+}
+
+// errProcessGone is a container process that exited after CRI named it: its
+// /proc entry, or its cgroup directory, is gone. The engine learns of the
+// exit a moment later (its task event), so a request in that window (docker
+// top or update while a job's container exits; a dashboard polls top every
+// 100 ms) finds the container still running in its record. Docker answers
+// such a request as for any stopped container (409 "is not running"); before,
+// it was a 500 "open /proc/<pid>/cgroup: no such file or directory", several
+// for every exit under a poll.
+var errProcessGone = errors.New("the container's process has exited")
+
+// processCgroup is the cgroup v2 path of pid, read under procRoot, checked to
+// be the cgroup CRI made for runtime container id.
+func processCgroup(procRoot string, pid int, id string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cgroup"))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return "", errProcessGone
+	}
+	if err != nil {
+		return "", err
+	}
 	cg, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "0::")
 	if !ok || !filepath.IsAbs(cg) || filepath.Base(cg) != id || filepath.Clean(cg) != cg {
-		return "", 0, errors.New("the container's process is not in its cgroup")
+		return "", errors.New("the container's process is not in its cgroup")
 	}
-	return filepath.Join("/sys/fs/cgroup", cg), task.Pid, nil
+	return cg, nil
 }
 
 // pauseContainer is POST /containers/{id}/pause and /unpause.
@@ -135,6 +162,9 @@ func (s *dockerEngine) topContainer(w http.ResponseWriter, r *http.Request, c *d
 		return err
 	}
 	pids, err := cgroupPIDs(cgroup)
+	if errors.Is(err, fs.ErrNotExist) { // the process exited and its cgroup went: errProcessGone
+		return fail(http.StatusConflict, "Container "+c.ID+" is not running")
+	}
 	if err != nil {
 		return err
 	}
@@ -469,12 +499,18 @@ func (s *dockerEngine) updateContainer(w http.ResponseWriter, r *http.Request, c
 	s.mu.Unlock()
 	warnings := []string{}
 	if running {
+		// A container whose process exited since (errProcessGone) has the
+		// update in its record, as a stopped one does, and nothing to apply.
 		cgroup, _, err := s.containerCgroup(r.Context(), c)
-		if err != nil {
+		var refused apiError
+		switch {
+		case err == nil:
+			if err := writeCgroupLimits(cgroup, h); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("apply the new limits: %w", err)
+			}
+		case errors.As(err, &refused) && refused.code == http.StatusConflict:
+		default:
 			return err
-		}
-		if err := writeCgroupLimits(cgroup, h); err != nil {
-			return fmt.Errorf("apply the new limits: %w", err)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"Warnings": warnings})
