@@ -124,6 +124,36 @@ final class RigPanelSnapshotTests: XCTestCase {
         XCTAssertEqual(store.rig.runningCount(machine: store.hvfMachine), 8)
     }
 
+    /// The status item keeps only the label's image and text, so the state
+    /// is drawn into the image: each state a different shape, none blank.
+    func testRigIconDrawsEachStateIntoTheTemplateImage() throws {
+        var seen: [Data] = []
+        for indicator in [RigIndicator.running, .idle, .busy, .unhealthy, .stopped] {
+            let image = MenuBarImages.rig(indicator)
+            XCTAssertTrue(image.isTemplate)
+            XCTAssertTrue(image === MenuBarImages.rig(indicator), "cached")
+            let bitmap = try XCTUnwrap(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: 66, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
+                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 66 * 4,
+                    bitsPerPixel: 32))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+            image.draw(in: NSRect(x: 0, y: 0, width: 66, height: 32))
+            NSGraphicsContext.restoreGraphicsState()
+            // The state mark's column (right of the brand mark) has ink.
+            let ink = (52..<66).reduce(0) { total, x in
+                total + (0..<32).count { y in (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 }
+            }
+            XCTAssertGreaterThan(ink, 8, "\(indicator) mark is drawn")
+            let mark = (52..<66).flatMap { x in
+                (0..<32).map { y in (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 ? UInt8(1) : 0 }
+            }
+            XCTAssertFalse(seen.contains(Data(mark)), "\(indicator) looks like another state")
+            seen.append(Data(mark))
+        }
+    }
+
     func testRigTabRendersEverySection() throws {
         let store = try rigStore()
         try populate(store)

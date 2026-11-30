@@ -231,7 +231,9 @@ struct MainPanelView: View {
             .scrollIndicators(.hidden)
             // Runtime status stays one glance away in rail mode.
             Button {
-                if store.isRuntimeRunning {
+                if store.role.isRigMonitor {
+                    store.activeTab = .rig
+                } else if store.isRuntimeRunning {
                     store.activeTab = .settings
                 } else if store.clientAvailable {
                     Task { await store.startRuntime() }
@@ -275,7 +277,43 @@ struct MainPanelView: View {
 
     // MARK: - Runtime status
 
-    private var runtimeStatusCard: some View {
+    /// A rig monitor's card is the rig's: its state and the containers on
+    /// the machine, opening the Rig tab (it has no Apple runtime to start).
+    @ViewBuilder private var runtimeStatusCard: some View {
+        if store.role.isRigMonitor {
+            rigStatusCard
+        } else {
+            appleStatusCard
+        }
+    }
+
+    private var rigStatusCard: some View {
+        let health = store.rig.health(machine: store.hvfMachine)
+        let count = store.rig.runningCount(machine: store.hvfMachine)
+        return Button {
+            store.activeTab = .rig
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: health.indicator.symbol).font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(health.indicator.color)
+                    Text("Rig \(health.indicator.title)").font(.caption2.weight(.medium))
+                    Spacer()
+                }
+                Text(count.map { "\($0) running · hvf machine" } ?? "hvf machine")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(health.reasons.joined(separator: "\n"))
+        .padding(10)
+        .cardSurface(cornerRadius: 10, fillOpacity: 0.8)
+        .padding(8)
+    }
+
+    private var appleStatusCard: some View {
         let count = store.workloadItems.count(where: \.isRunning)
         let available = store.clientAvailable && store.isRuntimeRunning
         return VStack(alignment: .leading, spacing: 4) {

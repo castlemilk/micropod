@@ -813,6 +813,8 @@ final class AppStore {
 
     /// User-initiated bounce of the container runtime (stop + start).
     func restartRuntime() async {
+        // A rig monitor never restarts Apple's runtime.
+        guard role.managesDesktop else { return }
         runtimeAutomationPaused = true
         guard !runtimeOperationInProgress else { return }
         guard dependencies.client.usesManagedLifecycle
@@ -834,6 +836,8 @@ final class AppStore {
     }
 
     private func attemptRuntimeStart(reason: String) async {
+        // A rig monitor never starts Apple's runtime.
+        guard role.managesDesktop else { return }
         if dependencies.client.usesIsolatedTransport {
             guard let status = try? await IsolatedRuntimeClient().call(.init(action: .status)), status.action != .stop,
                 status.phase != "recoveryRequired"
@@ -1064,6 +1068,8 @@ final class AppStore {
     }
 
     func startRuntime() async {
+        // A rig monitor never starts Apple's runtime, whatever a view asks.
+        guard role.managesDesktop else { return }
         if dependencies.client.usesManagedLifecycle {
             _ = try? await ManagedRuntimeController.shared.begin(.start)
             return
@@ -1107,6 +1113,8 @@ final class AppStore {
     }
 
     func installRecommendedKernel() async {
+        // A rig monitor installs nothing.
+        guard role.managesDesktop else { return }
         guard dependencies.client.isAvailable(), RuntimeDependencyStatus.hostSupported,
             !runtimeOperationInProgress
         else { return }

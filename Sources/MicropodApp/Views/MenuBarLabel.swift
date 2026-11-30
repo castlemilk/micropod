@@ -18,19 +18,14 @@ struct MenuBarLabel: View {
         .task { startBootstrapIfNeeded() }
     }
 
-    /// The rig: its state as a mark beside the brand (a dot while it runs,
-    /// a ring while idle or stopped, a triangle when unhealthy) and the
-    /// containers running on the machine.
+    /// The rig: its state drawn beside the brand in one template image
+    /// (`MenuBarImages.rig`) and the containers running on the machine.
     private var rigLabel: some View {
         let health = store.rig.health(machine: store.hvfMachine)
         let count = store.rig.runningCount(machine: store.hvfMachine)
         return HStack(spacing: 3) {
-            Image(nsImage: MenuBarImages.brandMark)
+            Image(nsImage: MenuBarImages.rig(health.indicator))
                 .renderingMode(.template)
-            Image(systemName: health.indicator.symbol)
-                .font(.system(size: health.indicator == .unhealthy ? 8 : 6, weight: .bold))
-                .foregroundStyle(health.indicator.color)
-                .accessibilityHidden(true)
             if showMenuBarCount, let count {
                 Text("\(count)")
                     .font(.caption2.weight(.semibold).monospacedDigit())

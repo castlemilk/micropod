@@ -222,17 +222,18 @@ struct RigMenuBarPanel: View {
     }
 
     private func sealedLine(_ sealed: RigSealedFacts) -> String {
-        var parts = [sealed.mode]
+        var parts: [String] = []
         if let used = sealed.usedBytes {
             parts.append("\(RigFormat.bytes(used))\(sealed.maxBytes.map { " / \(RigFormat.bytes($0))" } ?? "")")
         }
         if sealed.queued > 0 { parts.append("\(sealed.queued) queued") }
         if !sealed.failed.isEmpty { parts.append("\(sealed.failed.count) failed") }
-        return parts.joined(separator: " · ")
+        return parts.isEmpty ? sealed.mode : parts.joined(separator: " · ")
     }
 
     private func sealedHelp(_ sealed: RigSealedFacts) -> String {
-        var lines = sealed.toolchains.map {
+        var lines = ["Mode \(sealed.mode)"]
+        lines += sealed.toolchains.map {
             "\($0.pinned ? "Pinned" : "Not pinned"): \($0.goVersion ?? "?") \($0.reference)"
         }
         lines.append(
