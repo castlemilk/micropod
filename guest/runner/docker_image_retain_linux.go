@@ -33,7 +33,7 @@ import (
 // moby/buildkit:buildx-stable-1 in 8.3-8.8 s), each the same digest as the
 // pull before it.
 //
-// The lease names content and the unpacked snapshot only: no image record,
+// The lease names content and the unpacked snapshots only: no image record,
 // no name. No family lists, resolves or runs the image by it: a later pull
 // still asks the registry what its tag names, with the puller's own
 // credentials, and only the bytes of that digest come from the store
@@ -43,10 +43,20 @@ import (
 // credentials; an image pulled with a job's credentials goes with its family
 // as before.
 //
-// Bounded: the newest pulledRetainMax images and pulledRetainBytes of their
-// compressed layers, each for pulledRetainFor after its last pull
-// (containerd's gc.expire); a machine-wide `docker image prune -a` releases
-// them all.
+// Bounded, and the first thing to go:
+//   - the newest pulledRetainMax images and pulledRetainBytes of the disk
+//     they take (their blobs and their unpacked layer snapshots), each for
+//     pulledRetainFor after its last pull (containerd's gc.expire);
+//   - none while the OS disk is short of free space (pulledRetentionYields:
+//     twice the reserve under which /micropod/capacity refuses starts):
+//     a pull then keeps nothing and releases what is held, and so does a
+//     check every pulledPressureEvery, so speculative retention never holds
+//     the disk a job needs to start;
+//   - a machine-wide `docker image prune -a` releases the ones its filters
+//     take (they carry no labels; until dates each by its last pull).
+//
+// GET /system/df on the machine's socket counts what only retention holds in
+// LayersSize, so a budget read from it (the Cuttlefish HVF groom's) sees it.
 const (
 	pulledLeasePrefix  = "mp-pulled-"
 	pulledRetainFor    = 24 * time.Hour
@@ -55,6 +65,9 @@ const (
 	pulledLeaseName    = "io.micropod.pulled"
 	pulledLeaseBytes   = "io.micropod.pulled.bytes"
 	containerdGCExpire = "containerd.io/gc.expire"
+	// pulledPressureEvery is how often the engine checks the OS disk for
+	// pressure that retention must yield to.
+	pulledPressureEvery = 30 * time.Second
 )
 
 // pulledLeaseClient is the part of containerd's leases client retention needs.
@@ -63,22 +76,45 @@ type pulledLeaseClient interface {
 	AddResource(context.Context, *leases.AddResourceRequest, ...grpc.CallOption) (*emptypb.Empty, error)
 	Delete(context.Context, *leases.DeleteRequest, ...grpc.CallOption) (*emptypb.Empty, error)
 	List(context.Context, *leases.ListRequest, ...grpc.CallOption) (*leases.ListResponse, error)
+	ListResources(context.Context, *leases.ListResourcesRequest, ...grpc.CallOption) (*leases.ListResourcesResponse, error)
 }
 
 // retainNow is the clock retention dates its leases by (tests set it).
 var retainNow = time.Now
+
+// pulledDiskLow reports whether the OS disk (the image store's) is short
+// enough of free space that retention yields (tests set it).
+var pulledDiskLow = func() bool {
+	total, free, ok := statfsBytes(engineRoot)
+	return ok && pulledRetentionYields(total, free)
+}
+
+// pulledRetentionYields reports whether free bytes of a disk of total are
+// under twice the reserve a start needs (diskReserveBytes): retention gives
+// its space back before the capacity report would refuse starts for it.
+func pulledRetentionYields(total, free uint64) bool {
+	return total > 0 && float64(free) < 2*diskReserveBytes(total)
+}
 
 // pulledLeaseID is the lease that keeps what the root descriptor names.
 func pulledLeaseID(root digest.Digest) string { return pulledLeasePrefix + root.Encoded() }
 
 // retainPulled keeps what a family's anonymous pull of name stored, from
 // root (an index or a manifest) down to the platform manifest it pulled, its
-// config, its layers and the snapshot they unpack to, for pulledRetainFor.
+// config, its layers and the snapshots they unpack to, for pulledRetainFor.
 // fetch reads the manifest and config (from the store, where the pull just
 // put them). A pull of the same root again renews the lease. Anything that
 // cannot be read retains nothing: the pull itself has succeeded either way.
 func (n node) retainPulled(ctx context.Context, name string, root, manifest ocispec.Descriptor, fetch registryFetch) error {
 	if n.pulledLeases == nil || fetch == nil {
+		return nil
+	}
+	if pulledDiskLow() {
+		// The family's record holds what this pull stored until the family
+		// goes; nothing more is kept, and what is held goes.
+		if released := n.releasePulled(ctx); released > 0 {
+			log.Printf("retained pulls: the OS disk is short of space: released %d, keeping none of %s", released, name)
+		}
 		return nil
 	}
 	raw, err := fetch(ctx, manifest)
@@ -90,25 +126,40 @@ func (n node) retainPulled(ctx context.Context, name string, root, manifest ocis
 		return fmt.Errorf("read the manifest: %v", err)
 	}
 	resources := []*leases.Resource{{Type: "content", ID: root.Digest.String()}}
+	bytes := max(root.Size, 0)
 	if manifest.Digest != root.Digest {
 		resources = append(resources, &leases.Resource{Type: "content", ID: manifest.Digest.String()})
+		bytes += max(manifest.Size, 0)
 	}
 	resources = append(resources, &leases.Resource{Type: "content", ID: m.Config.Digest.String()})
-	bytes := m.Config.Size
+	bytes += max(m.Config.Size, 0)
 	for _, l := range m.Layers {
 		resources = append(resources, &leases.Resource{Type: "content", ID: l.Digest.String()})
-		bytes += l.Size
+		bytes += max(l.Size, 0)
 	}
 	if bytes > pulledRetainBytes {
 		return nil // larger than everything retention may hold
 	}
-	// The snapshot the layers unpacked to, so a later pull does not unpack
-	// them again either.
+	// The snapshots the layers unpacked to, so a later pull does not unpack
+	// them again either: every chain of the image, which is what its
+	// unpacked files take on the disk (the top one alone would hold the
+	// others, as each snapshot holds its parent, but the disk report and the
+	// budget count each).
 	if raw, err := fetch(ctx, m.Config); err == nil {
 		var config ocispec.Image
 		if json.Unmarshal(raw, &config) == nil && len(config.RootFS.DiffIDs) > 0 {
-			resources = append(resources, &leases.Resource{Type: snapshotLeaseType(), ID: identity.ChainID(config.RootFS.DiffIDs).String()})
+			layers := newLayerUsage(n)
+			for _, chain := range identity.ChainIDs(slices.Clone(config.RootFS.DiffIDs)) {
+				resources = append(resources, &leases.Resource{Type: snapshotLeaseType(), ID: chain.String()})
+				if n.imageUsage != nil {
+					size, _ := layers.snapshot(ctx, chain.String())
+					bytes += size
+				}
+			}
 		}
+	}
+	if bytes > pulledRetainBytes {
+		return nil
 	}
 	storeCtx := imageMetadataContext(ctx)
 	id := pulledLeaseID(root.Digest)
@@ -162,7 +213,7 @@ func (n node) pulledRetained(ctx context.Context) ([]*leases.Lease, error) {
 }
 
 // trimPulled releases the oldest retained images beyond pulledRetainMax
-// images or pulledRetainBytes of layers. What they held goes at containerd's
+// images or pulledRetainBytes of disk. What they held goes at containerd's
 // next collection, unless a name or another lease still holds it.
 func (n node) trimPulled(ctx context.Context) {
 	held, err := n.pulledRetained(ctx)
@@ -183,31 +234,51 @@ func (n node) trimPulled(ctx context.Context) {
 	}
 }
 
-// pulledRetainedCount is how many images retention holds (0 when it cannot
+// pulledPrunable lists the retained images a machine-wide prune of every
+// unused image with filters f takes: a retained image carries no labels (so
+// a label filter takes none, and label! takes every one), and until dates it
+// by its last pull, the lease's creation.
+func (n node) pulledPrunable(ctx context.Context, f pruneFilters) []*leases.Lease {
+	if n.pulledLeases == nil {
+		return nil
+	}
+	held, err := n.pulledRetained(imageMetadataContext(ctx))
+	if err != nil {
+		log.Printf("retained pulls: list leases: %v", err)
+		return nil
+	}
+	return slices.DeleteFunc(held, func(l *leases.Lease) bool {
+		return !f.keeps(nil, l.GetCreatedAt().AsTime())
+	})
+}
+
+// pulledResources lists what a retention lease holds (nil when it cannot
 // tell).
-func (n node) pulledRetainedCount(ctx context.Context) int {
+func (n node) pulledResources(ctx context.Context, id string) []*leases.Resource {
+	res, err := n.pulledLeases.ListResources(imageMetadataContext(ctx), &leases.ListResourcesRequest{ID: id})
+	if err != nil {
+		return nil
+	}
+	return res.GetResources()
+}
+
+// releasePulled releases every retained image and says how many it released.
+func (n node) releasePulled(ctx context.Context) int {
 	if n.pulledLeases == nil {
 		return 0
 	}
 	held, err := n.pulledRetained(imageMetadataContext(ctx))
 	if err != nil {
-		return 0
-	}
-	return len(held)
-}
-
-// releasePulled releases every retained image (a machine-wide image prune
-// of every unused image), and says how many it released.
-func (n node) releasePulled(ctx context.Context) int {
-	if n.pulledLeases == nil {
-		return 0
-	}
-	ctx = imageMetadataContext(ctx)
-	held, err := n.pulledRetained(ctx)
-	if err != nil {
 		log.Printf("retained pulls: list leases: %v", err)
 		return 0
 	}
+	return n.releasePulledLeases(ctx, held)
+}
+
+// releasePulledLeases releases the retention leases given and says how many
+// it released.
+func (n node) releasePulledLeases(ctx context.Context, held []*leases.Lease) int {
+	ctx = imageMetadataContext(ctx)
 	released := 0
 	for _, l := range held {
 		if _, err := n.pulledLeases.Delete(ctx, &leases.DeleteRequest{ID: l.GetID()}); err != nil && status.Code(err) != codes.NotFound {
@@ -217,4 +288,78 @@ func (n node) releasePulled(ctx context.Context) int {
 		released++
 	}
 	return released
+}
+
+// retainedLayersSize is the disk retained images take beyond what layers
+// has already measured (the images of the same report): each blob and
+// snapshot a retention lease holds, once.
+func (n node) retainedLayersSize(ctx context.Context, layers *layerUsage) int64 {
+	if n.pulledLeases == nil || n.content == nil || n.imageUsage == nil {
+		return 0
+	}
+	held, err := n.pulledRetained(imageMetadataContext(ctx))
+	if err != nil {
+		return 0
+	}
+	seenBlob, seenSnapshot := map[string]bool{}, map[string]bool{}
+	for d := range layers.blobs {
+		seenBlob[d] = true
+	}
+	for key := range layers.snapshots {
+		seenSnapshot[key] = true
+	}
+	var total int64
+	for _, l := range held {
+		for _, r := range n.pulledResources(ctx, l.GetID()) {
+			switch id := r.GetID(); {
+			case r.GetType() == "content" && !seenBlob[id]:
+				seenBlob[id] = true
+				if size, err := layers.blob(ctx, id); err == nil {
+					total += max(size, 0)
+				}
+			case r.GetType() == snapshotLeaseType() && !seenSnapshot[id]:
+				seenSnapshot[id] = true
+				if size, err := layers.snapshot(ctx, id); err == nil {
+					total += size
+				}
+			}
+		}
+	}
+	return total
+}
+
+// relievePulledPressure releases every retained image and collects what
+// they held when the OS disk is short of space, and says how many it
+// released.
+func (n node) relievePulledPressure(ctx context.Context) int {
+	if n.pulledLeases == nil || !pulledDiskLow() {
+		return 0
+	}
+	released := n.releasePulled(ctx)
+	if released == 0 {
+		return 0
+	}
+	if err := n.collectGarbage(ctx); err != nil {
+		log.Printf("retained pulls: collect what the %d released held: %v", released, err)
+	}
+	log.Printf("retained pulls: the OS disk is short of space: released %d", released)
+	return released
+}
+
+// runPulledPressure checks the OS disk now and every pulledPressureEvery
+// until ctx ends (relievePulledPressure).
+func (n node) runPulledPressure(ctx context.Context) {
+	if n.pulledLeases == nil {
+		return
+	}
+	tick := time.NewTicker(pulledPressureEvery)
+	defer tick.Stop()
+	for {
+		n.relievePulledPressure(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }

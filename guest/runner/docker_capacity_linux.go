@@ -481,6 +481,12 @@ const (
 	pressureStartP95 = 10000
 )
 
+// diskReserveBytes is the free space a disk of total bytes keeps for starts
+// (headroomDiskReserveShare of it, at least headroomDiskReserveMin).
+func diskReserveBytes(total uint64) float64 {
+	return math.Max(float64(total)*headroomDiskReserveShare, headroomDiskReserveMin)
+}
+
 type headroom struct {
 	// Containers is how many more typical containers the machine can take
 	// now: zero under pressure.
@@ -576,7 +582,7 @@ func headroomFor(k kernelSample, load containerLoad, startP95 uint32) headroom {
 		because("memory", "less memory available than the reserve")
 	}
 	low := func(total, free uint64) bool {
-		return total > 0 && float64(free) < math.Max(float64(total)*headroomDiskReserveShare, headroomDiskReserveMin)
+		return total > 0 && float64(free) < diskReserveBytes(total)
 	}
 	if low(k.osDiskTotal, k.osDiskFree) {
 		because("os-disk", "the OS disk is nearly full")

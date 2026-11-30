@@ -98,6 +98,28 @@ func TestARetainedPullOutlivesItsNamesInContainerd(t *testing.T) {
 	if listed, err := cd.leases.List(ctx, &leases.ListRequest{}); err != nil || len(listed.GetLeases()) != 0 {
 		t.Fatalf("leases after the expired one was collected: %v %v", listed.GetLeases(), err)
 	}
+
+	// A short OS disk: the engine's check releases a held image and its
+	// collection takes what it held.
+	withRetainClock(t, time.Now())
+	pressed := storePulledImage(t, cd, "pressed")
+	if err := n.retainPulled(ctx, "pressed:1", pressed.root, pressed.manifest, n.storedFirst(noFetch)); err != nil {
+		t.Fatal(err)
+	}
+	pressed.deleteRecord(t, cd)
+	collect()
+	if missing := pressed.missing(t, cd); len(missing) != 0 {
+		t.Fatalf("the retained image lost %v before the disk was short", missing)
+	}
+	oldLow := pulledDiskLow
+	pulledDiskLow = func() bool { return true }
+	t.Cleanup(func() { pulledDiskLow = oldLow })
+	if got := n.relievePulledPressure(ctx); got != 1 {
+		t.Fatalf("released %d retained images on a short disk, want 1", got)
+	}
+	if missing := pressed.missing(t, cd); len(missing) != len(pressed.all()) {
+		t.Fatalf("a retained image released on a short disk kept %d of %d", len(pressed.all())-len(missing), len(pressed.all()))
+	}
 }
 
 type pulledFixture struct {

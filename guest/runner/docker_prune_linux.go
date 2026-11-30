@@ -280,11 +280,12 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 	s.imageMu.Lock()
 	defer s.imageMu.Unlock()
 	// Every unused image includes what families pulled and the engine keeps
-	// for their next pull (docker_image_retain_linux.go): released before the
-	// collection below, so its space counts as reclaimed.
-	retained := 0
+	// for their next pull (docker_image_retain_linux.go), as far as the
+	// filters take it: released before the collection below, so its space
+	// counts as reclaimed.
+	var retained []*leases.Lease
 	if !dangling {
-		retained = s.node.pulledRetainedCount(ctx)
+		retained = s.node.pulledPrunable(ctx, f)
 	}
 	listCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -330,7 +331,7 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 		}
 		candidates = append(candidates, row)
 	}
-	if len(candidates) == 0 && retained == 0 {
+	if len(candidates) == 0 && len(retained) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"ImagesDeleted": []any{}, "SpaceReclaimed": 0})
 		return nil
 	}
@@ -347,6 +348,15 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 		for _, chain := range configs[row.GetId()].chains {
 			if _, ok := chains[chain]; !ok {
 				chains[chain], _ = layers.snapshot(ctx, chain)
+			}
+		}
+	}
+	// The layer snapshots the retained images being released hold, so their
+	// unpacked files count too once the collection takes them.
+	for _, l := range retained {
+		for _, r := range s.node.pulledResources(ctx, l.GetID()) {
+			if _, ok := chains[r.GetID()]; !ok && r.GetType() == snapshotLeaseType() && s.node.imageUsage != nil {
+				chains[r.GetID()], _ = layers.snapshot(ctx, r.GetID())
 			}
 		}
 	}
@@ -375,8 +385,8 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 		}
 		deleted = append(deleted, removed...)
 	}
-	if retained > 0 {
-		s.node.releasePulled(ctx)
+	if len(retained) > 0 {
+		s.node.releasePulledLeases(ctx, retained)
 	}
 	if err := s.node.collectGarbage(ctx); err != nil {
 		log.Printf("image prune: collect what the removed images held: %v", err)

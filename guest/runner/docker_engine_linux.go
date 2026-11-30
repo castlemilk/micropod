@@ -661,6 +661,12 @@ func serveEngine(ctx context.Context, n node) error {
 	raiseFileLimit()
 	s.capacity.proc = "/proc"
 	go s.capacity.run(ctx.Done())
+	// What the engine keeps of families' pulls yields to a short OS disk
+	// (docker_image_retain_linux.go), in the background: a collection must
+	// not hold up the socket.
+	if !privateRootless() {
+		go s.node.runPulledPressure(ctx)
+	}
 	if st, err := os.Lstat(dockerSocket); err == nil && st.Mode()&os.ModeSocket == 0 {
 		return errors.New("Docker API path is occupied")
 	}

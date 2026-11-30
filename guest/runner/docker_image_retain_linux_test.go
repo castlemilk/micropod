@@ -21,6 +21,7 @@ import (
 	leases "github.com/containerd/containerd/api/services/leases/v1"
 	snapshots "github.com/containerd/containerd/api/services/snapshots/v1"
 	"github.com/opencontainers/go-digest"
+	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -175,14 +176,15 @@ func TestAnAnonymousFamilyPullIsKeptForTheNextJob(t *testing.T) {
 	if l.GetID() != pulledLeaseID(digest.Digest(root)) {
 		t.Errorf("lease %s, want it named by the pulled root %s", l.GetID(), root)
 	}
-	// The world's manifest names a 2-byte config and no layer, and its config
-	// no diff ID, so the lease holds the manifest and the config only.
+	// The world's 512-byte manifest names a 2-byte config and no layer, and
+	// its config no diff ID, so the lease holds the manifest and the config
+	// only.
 	wantRes := []string{"content " + root, "content sha256:" + strings.Repeat("c", 64)}
 	if res := fl.resourceIDs(l.GetID()); !slices.Equal(res, wantRes) {
 		t.Errorf("lease resources %q, want %q", res, wantRes)
 	}
-	if l.GetLabels()[pulledLeaseBytes] != "2" {
-		t.Errorf("lease bytes %q, want 2", l.GetLabels()[pulledLeaseBytes])
+	if l.GetLabels()[pulledLeaseBytes] != "514" {
+		t.Errorf("lease bytes %q, want 514 (the manifest and the config)", l.GetLabels()[pulledLeaseBytes])
 	}
 
 	// The lease names nothing: the machine and the other job still find no
@@ -294,8 +296,9 @@ func TestRetainedPullsAreBounded(t *testing.T) {
 	if len(res) != 4 || !strings.HasPrefix(res[0], "content sha256:") || !strings.HasPrefix(res[3], snapshotLeaseType()+" sha256:") {
 		t.Errorf("lease resources %q, want the manifest, config, layer and the layer's snapshot", res)
 	}
-	if want := strconv.FormatInt(1<<20+int64(len(r.blobs[mustConfigOf(t, r, newest.GetID())])), 10); newest.GetLabels()[pulledLeaseBytes] != want {
-		t.Errorf("lease bytes %q, want %s (config and layer)", newest.GetLabels()[pulledLeaseBytes], want)
+	manifestBytes := int64(len(r.blobs[digest.NewDigestFromEncoded(digest.SHA256, strings.TrimPrefix(newest.GetID(), pulledLeasePrefix))]))
+	if want := strconv.FormatInt(manifestBytes+1<<20+int64(len(r.blobs[mustConfigOf(t, r, newest.GetID())])), 10); newest.GetLabels()[pulledLeaseBytes] != want {
+		t.Errorf("lease bytes %q, want %s (manifest, config and layer)", newest.GetLabels()[pulledLeaseBytes], want)
 	}
 
 	// By size: a 3 GiB image and then a 2 GiB one leave only the newer.
@@ -358,22 +361,36 @@ func (emptySnaps) List(context.Context, *snapshots.ListSnapshotsRequest, ...grpc
 }
 
 // A machine-wide `docker image prune -a` releases what retention holds and
-// collects it; a prune of dangling images, and any prune on a job's socket,
-// leave it.
+// collects it, as far as its filters take it (a retained image has no
+// labels and was created at its last pull), and counts the unpacked layers
+// it gave back; a prune of dangling images, and any prune on a job's
+// socket, leave it.
 func TestAMachineWidePruneReleasesRetainedPulls(t *testing.T) {
 	w := newImageWorld(t)
 	s := scopeEngine(t, w, familyNamesPolicy)
 	fl := newFakeLeases()
 	s.node.pulledLeases, s.node.storeLeases = fl, fl
 	s.node.content, s.node.snapStore = emptyContent{}, emptySnaps{}
+	// The layer snapshot the pull unpacked: 7000 bytes, gone after the
+	// collection (the snapshotter lists nothing).
+	chain := "sha256:" + strings.Repeat("e", 64)
+	s.node.imageUsage = &dfSnapshots{sizes: map[string]int64{chain: 7000}}
 	w.publish("moby/buildkit:buildx-stable-1", "buildkit")
 	pull(t, s, onSocket(jobF), "moby/buildkit:buildx-stable-1")
+	lease := fl.retained()["moby/buildkit:buildx-stable-1"]
+	if lease == nil {
+		t.Fatal("the pull was not retained")
+	}
+	if _, err := fl.AddResource(context.Background(), &leases.AddResourceRequest{ID: lease.GetID(),
+		Resource: &leases.Resource{Type: snapshotLeaseType(), ID: chain}}); err != nil {
+		t.Fatal(err)
+	}
 	// The family went and containerd collected its records: only the lease
 	// is left.
 	w.mu.Lock()
 	w.records = map[string]*images.Image{}
 	w.mu.Unlock()
-	prune := func(ctx context.Context, filters string) {
+	prune := func(ctx context.Context, filters string) int64 {
 		t.Helper()
 		target := "/images/prune"
 		if filters != "" {
@@ -383,14 +400,212 @@ func TestAMachineWidePruneReleasesRetainedPulls(t *testing.T) {
 		if err := s.pruneImages(rec, httptest.NewRequest(http.MethodPost, target, nil).WithContext(ctx)); err != nil || rec.Code != http.StatusOK {
 			t.Fatalf("prune %s: %v %d %s", filters, err, rec.Code, rec.Body.String())
 		}
+		var body struct{ SpaceReclaimed int64 }
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.SpaceReclaimed
 	}
+	created := lease.GetCreatedAt().AsTime()
 	prune(context.Background(), "")
 	prune(onSocket(jobF), `{"dangling":["false"]}`)
+	prune(onHeader("job-f"), `{"dangling":["false"]}`)
+	// A label filter takes no retained image; until takes one pulled
+	// before its time only.
+	prune(context.Background(), `{"dangling":["false"],"label":["keep=no"]}`)
+	prune(context.Background(), fmt.Sprintf(`{"dangling":["false"],"until":["%d"]}`, created.Add(-time.Minute).Unix()))
 	if len(fl.retained()) != 1 || fl.syncs != 0 {
-		t.Fatalf("after a dangling prune and a job's prune -a: %d retained, %d collections; want 1 and 0", len(fl.retained()), fl.syncs)
+		t.Fatalf("after a dangling prune, jobs' prunes -a and filtered ones that do not take it: %d retained, %d collections; want 1 and 0", len(fl.retained()), fl.syncs)
 	}
-	prune(context.Background(), `{"dangling":["false"]}`)
+	reclaimed := prune(context.Background(), fmt.Sprintf(`{"dangling":["false"],"label!":["keep"],"until":["%d"]}`, created.Add(time.Minute).Unix()))
 	if len(fl.retained()) != 0 || fl.syncs != 1 {
 		t.Fatalf("after the machine's prune -a: %d retained, %d collections; want 0 and 1", len(fl.retained()), fl.syncs)
+	}
+	if reclaimed != 7000 {
+		t.Errorf("SpaceReclaimed %d, want 7000 (the retained image's layer snapshot)", reclaimed)
+	}
+}
+
+// What retention holds counts what it takes on the disk: the root, manifest,
+// config and compressed layers, and every layer snapshot they unpacked to
+// (each chain of the image is a resource of the lease). An image whose
+// compressed layers fit but whose unpacked ones do not is not held.
+func TestRetainedPullsCountTheirUnpackedLayers(t *testing.T) {
+	fl := newFakeLeases()
+	usage := &dfSnapshots{sizes: map[string]int64{}}
+	n := node{pulledLeases: fl, imageUsage: usage}
+	r := &retainFixture{blobs: map[digest.Digest][]byte{}}
+	ctx := context.Background()
+	root, chains := r.layeredImage(t, "two-layers", 1000, 2000)
+	usage.sizes[chains[0].String()], usage.sizes[chains[1].String()] = 10_000, 20_000
+	if err := n.retainPulled(ctx, "two-layers", root, root, r.fetch); err != nil {
+		t.Fatal(err)
+	}
+	l := fl.retained()["two-layers"]
+	if l == nil {
+		t.Fatal("not retained")
+	}
+	res := fl.resourceIDs(l.GetID())
+	for _, c := range chains {
+		if !slices.Contains(res, snapshotLeaseType()+" "+c.String()) {
+			t.Errorf("lease resources %q lack the snapshot of chain %s", res, c)
+		}
+	}
+	var m ocispec.Manifest
+	if err := json.Unmarshal(r.blobs[root.Digest], &m); err != nil {
+		t.Fatal(err)
+	}
+	want := root.Size + m.Config.Size + 1000 + 2000 + 10_000 + 20_000
+	if got := l.GetLabels()[pulledLeaseBytes]; got != strconv.FormatInt(want, 10) {
+		t.Errorf("lease bytes %s, want %d (blobs and unpacked layers)", got, want)
+	}
+
+	// 1 GiB compressed that unpacked to 3.5 GiB: over the 4 GiB together.
+	big, bigChains := r.layeredImage(t, "unpacks-large", 1<<30)
+	usage.sizes[bigChains[0].String()] = 7 << 29
+	if err := n.retainPulled(ctx, "unpacks-large", big, big, r.fetch); err != nil {
+		t.Fatal(err)
+	}
+	if got := fl.retained(); got["unpacks-large"] != nil || got["two-layers"] == nil {
+		t.Fatalf("held %v, want two-layers only", slices.Collect(maps.Keys(got)))
+	}
+}
+
+// While the OS disk is under twice the reserve the capacity report refuses
+// starts below, retention keeps nothing: a pull leases none and releases
+// what is held, and the engine's periodic check releases and collects it.
+func TestRetainedPullsYieldToAShortDisk(t *testing.T) {
+	low := false
+	old := pulledDiskLow
+	pulledDiskLow = func() bool { return low }
+	t.Cleanup(func() { pulledDiskLow = old })
+	fl := newFakeLeases()
+	n := node{pulledLeases: fl, storeLeases: fl}
+	r := &retainFixture{blobs: map[digest.Digest][]byte{}}
+	ctx := context.Background()
+	retain := func(name string) {
+		t.Helper()
+		root := r.image(t, name, 1<<20)
+		if err := n.retainPulled(ctx, name, root, root, r.fetch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retain("a")
+	retain("b")
+	if got := n.relievePulledPressure(ctx); got != 0 || len(fl.retained()) != 2 || fl.syncs != 0 {
+		t.Fatalf("with room on the disk the check released %d (%d held, %d collections), want 0, 2, 0", got, len(fl.retained()), fl.syncs)
+	}
+	low = true
+	retain("c")
+	if got := fl.retained(); len(got) != 0 {
+		t.Fatalf("a pull on a short disk left %v held, want none", slices.Collect(maps.Keys(got)))
+	}
+	low = false
+	retain("d")
+	low = true
+	if got := n.relievePulledPressure(ctx); got != 1 || len(fl.retained()) != 0 || fl.syncs != 1 {
+		t.Fatalf("the check on a short disk released %d (%d held, %d collections), want 1, 0, 1", got, len(fl.retained()), fl.syncs)
+	}
+
+	for _, c := range []struct {
+		total, free uint64
+		yields      bool
+	}{
+		{96 << 30, 9 << 30, true},   // under 2 x 4.8 GiB
+		{96 << 30, 10 << 30, false}, // over it
+		{20 << 30, 3 << 30, true},   // under 2 x the 2 GiB minimum
+		{20 << 30, 5 << 30, false},
+		{0, 0, false}, // a disk it cannot read
+	} {
+		if got := pulledRetentionYields(c.total, c.free); got != c.yields {
+			t.Errorf("pulledRetentionYields(%d GiB, %d GiB free) = %v, want %v", c.total>>30, c.free>>30, got, c.yields)
+		}
+	}
+}
+
+// layeredImage stores a manifest of layers of the sizes given and returns it
+// with the chain IDs of its layers.
+func (r *retainFixture) layeredImage(t *testing.T, name string, sizes ...int64) (ocispec.Descriptor, []digest.Digest) {
+	t.Helper()
+	put := func(mediaType string, v any) ocispec.Descriptor {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := digest.FromBytes(b)
+		r.blobs[d] = b
+		return ocispec.Descriptor{MediaType: mediaType, Digest: d, Size: int64(len(b))}
+	}
+	var diffs []digest.Digest
+	var layers []ocispec.Descriptor
+	for i, size := range sizes {
+		diffs = append(diffs, digest.FromString(fmt.Sprintf("diff %d of %s", i, name)))
+		layers = append(layers, ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayerGzip, Digest: digest.FromString(fmt.Sprintf("blob %d of %s", i, name)), Size: size})
+	}
+	config := put(ocispec.MediaTypeImageConfig, ocispec.Image{Platform: ocispec.Platform{OS: "linux", Architecture: "arm64"},
+		RootFS: ocispec.RootFS{Type: "layers", DiffIDs: slices.Clone(diffs)}})
+	root := put(ocispec.MediaTypeImageManifest, ocispec.Manifest{MediaType: ocispec.MediaTypeImageManifest, Config: config, Layers: layers})
+	return root, identity.ChainIDs(diffs)
+}
+
+// On the machine's socket, GET /system/df counts in LayersSize the disk only
+// retention holds (what an image of the report also holds once); a job's
+// report, on its socket or by header, does not.
+func TestSystemDFCountsRetainedPullsOnTheMachineSocket(t *testing.T) {
+	f := newDFFixture(t)
+	fl := newFakeLeases()
+	f.engine.node.pulledLeases = fl
+	layersSize := func(ctx context.Context) int64 {
+		t.Helper()
+		w := httptest.NewRecorder()
+		if err := f.engine.systemDiskUsage(w, httptest.NewRequest(http.MethodGet, "/system/df?type=image", nil).WithContext(ctx)); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("df: %v %d %s", err, w.Code, w.Body)
+		}
+		var body struct{ LayersSize int64 }
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.LayersSize
+	}
+	jobs := map[string]context.Context{"socket": onSocket(jobF), "header": onHeader("job-f")}
+	jobBefore := map[string]int64{}
+	for name, ctx := range jobs {
+		jobBefore[name] = layersSize(ctx)
+	}
+	before := layersSize(context.Background())
+	// A retained image that shares base's layer (L1 and its snapshot) and has
+	// a layer and a snapshot of its own; two leases name the own ones.
+	l1 := digest.FromString("layer one").String()
+	own, ownChain := digest.FromString("retained layer").String(), "sha256:"+strings.Repeat("d", 64)
+	f.store.layers[own] = 3000
+	shared := identity.ChainIDs([]digest.Digest{digest.FromString("diff one")})[0].String()
+	f.usage.sizes[ownChain] = 30_000
+	ctx := context.Background()
+	for _, id := range []string{pulledLeasePrefix + "one", pulledLeasePrefix + "two"} {
+		if _, err := fl.Create(ctx, &leases.CreateRequest{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []*leases.Resource{{Type: "content", ID: l1}, {Type: "content", ID: own},
+			{Type: "content", ID: digest.FromString("never stored").String()},
+			{Type: snapshotLeaseType(), ID: shared}, {Type: snapshotLeaseType(), ID: ownChain}} {
+			if _, err := fl.AddResource(ctx, &leases.AddResourceRequest{ID: id, Resource: r}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Another lease of containerd's (a pull in progress) is not retention's.
+	if _, err := fl.Create(ctx, &leases.CreateRequest{ID: "transfer-123"}); err != nil {
+		t.Fatal(err)
+	}
+	inFlight := digest.FromString("a layer being pulled").String()
+	f.store.layers[inFlight] = 5000
+	_, _ = fl.AddResource(ctx, &leases.AddResourceRequest{ID: "transfer-123", Resource: &leases.Resource{Type: "content", ID: inFlight}})
+	if got, want := layersSize(context.Background()), before+3000+30_000; got != want {
+		t.Errorf("machine LayersSize %d, want %d (%d of images plus the retained layer and snapshot once)", got, want, before)
+	}
+	for name, ctx := range jobs {
+		if got := layersSize(ctx); got != jobBefore[name] {
+			t.Errorf("a job's (%s) LayersSize %d, want %d: it does not learn what other jobs pulled", name, got, jobBefore[name])
+		}
 	}
 }
