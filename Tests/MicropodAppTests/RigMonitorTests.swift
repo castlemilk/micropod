@@ -680,6 +680,30 @@ final class RigMonitorTests: XCTestCase {
         try await waitUntil { reader.calls.contains { $0.hasPrefix("stats") } }
     }
 
+    /// Stats are a counted engine route: a fresh listing first, only
+    /// containers running 10 s or more, and none once switched off.
+    func testStatsFollowAFreshListingAndSkipNewContainers() async throws {
+        let reader = FakeRigReader()
+        let now = Int64(Date().timeIntervalSince1970)
+        reader.containersAnswers = [
+            .success([
+                RigContainer(id: "settled", name: "settled", created: now - 60),
+                RigContainer(id: "new", name: "new", created: now - 2),
+            ])
+        ]
+        let monitor = RigMonitor(reader: reader)
+        await monitor.read(.stats)
+        XCTAssertEqual(reader.calls, ["containers", "stats settled"])
+        XCTAssertEqual(monitor.usage["settled"]?.memoryBytes, 997_289_984 - 942_321_664)
+        XCTAssertNil(monitor.usage["new"])
+        monitor.samplesStats = { false }
+        monitor.setVisible(true)
+        _ = await monitor.pass()
+        try await waitUntil { reader.calls.contains("caches") }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(reader.calls.count { $0.hasPrefix("stats") }, 1, "switched off: no more samples")
+    }
+
     func testAMachineThatDoesNotServeIsNotAsked() async throws {
         let reader = FakeRigReader()
         reader.reachable = false

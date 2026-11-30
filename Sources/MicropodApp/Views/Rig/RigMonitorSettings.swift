@@ -8,6 +8,7 @@ import SwiftUI
 struct RigMonitorSettings: View {
     @Bindable var store: AppStore
     @AppStorage(UserDefaultsKeys.showMenuBarCount) private var showMenuBarCount = true
+    @AppStorage(RigMonitor.sampleStatsKey) private var sampleStats = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,6 +30,14 @@ struct RigMonitorSettings: View {
                     Toggle("Show the running container count in the menu bar", isOn: $showMenuBarCount)
                         .toggleStyle(.checkbox)
                 }
+                Section("Containers") {
+                    Toggle("Sample each container's CPU and memory", isOn: $sampleStats)
+                        .toggleStyle(.checkbox)
+                    Text(
+                        "Every 15 s while the panel or the Rig tab is open: one engine request per container running for 10 s or more. Unlike the other reads the engine counts it, and a container that exits during it adds an error to the engine's recent issues."
+                    )
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Section("Machine") {
                     LabeledContent("State", value: store.hvfMachine.headline)
                     LabeledContent("Autostart", value: store.hvfMachine.autostartSummary ?? "unknown")
@@ -41,11 +50,12 @@ struct RigMonitorSettings: View {
                     Text(
                         """
                         Reads the machine through the API socket (~/.micropod/api.sock), the engine socket \
-                        (~/.micropod/hvf/run/docker.sock) and the machine's state file: every 5 s while the panel \
-                        or the Rig tab is open, every 30 s otherwise, backing off up to 2 minutes when a read fails. \
-                        It does not update itself, link the CLI, start agents, write under ~/.micropod, or start at \
-                        login. It changes the rig only when you confirm a machine start, stop or restart, or a cache \
-                        scope prune.
+                        (~/.micropod/hvf/run/docker.sock) and the machine's state file: every 5 s while the \
+                        panel or the Rig tab is open (caches and metrics every 15 s, disk usage every 2 \
+                        minutes), every 30 s otherwise, backing off up to 2 minutes when a read fails. It does \
+                        not update itself, link the CLI, start agents, write under ~/.micropod, or start at \
+                        login. It changes the rig only when you confirm a machine start, stop or restart, or a \
+                        cache scope prune.
                         """
                     )
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

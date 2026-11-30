@@ -42,7 +42,9 @@ final class RigMonitor {
             case .caches: (15, nil)
             case .update: (60, nil)
             case .diskUsage: (120, nil)
-            case .stats: (5, nil)
+            // Each sample is one recorded engine request per container, so
+            // it is the slowest of the shown reads (`sampleStats`).
+            case .stats: (15, nil)
             }
         }
 
@@ -55,6 +57,11 @@ final class RigMonitor {
     /// Running containers sampled for CPU and memory per pass, and at once.
     static let statsLimit = 48
     static let statsConcurrency = 4
+    /// A container younger than this is not sampled: a short-lived one is
+    /// the likeliest to exit under the request.
+    static let statsMinimumAge: TimeInterval = 10
+    /// Settings switch for per-container CPU and memory (on by default).
+    static let sampleStatsKey = "rig.sampleContainerStats"
     static let activityLimit = 100
 
     private(set) var record = RigSourced<RigMachineRecord>()
@@ -77,6 +84,10 @@ final class RigMonitor {
     @ObservationIgnored private var previousStats: [String: RigStatsSample] = [:]
     @ObservationIgnored private var observation = RigObservation()
     @ObservationIgnored private let clock: @Sendable () -> Date
+    /// Whether to sample per-container CPU and memory (`sampleStatsKey`).
+    @ObservationIgnored var samplesStats: @MainActor () -> Bool = {
+        UserDefaults.standard.object(forKey: RigMonitor.sampleStatsKey) as? Bool ?? true
+    }
 
     init(reader: any RigReading, clock: @escaping @Sendable () -> Date = { Date() }) {
         self.reader = reader
@@ -151,7 +162,7 @@ final class RigMonitor {
         for source in Source.allCases {
             guard let interval = visible ? source.cadence.visible : source.cadence.hidden else { continue }
             if source.needsEngine, !engineReachable { continue }
-            if source == .stats, runningContainers.isEmpty { continue }
+            if source == .stats, runningContainers.isEmpty || !samplesStats() { continue }
             let when = due[source] ?? .distantPast
             if when > now {
                 nextWake = min(nextWake, when.timeIntervalSince(now))
@@ -245,9 +256,20 @@ final class RigMonitor {
     }
 
     /// CPU and memory for the running containers, two polls apart.
+    ///
+    /// `/containers/{id}/stats` is not one of the engine's watch routes: it
+    /// is counted, and a container that exits under the request answers 409
+    /// or 500 into the engine's recent issues. So the listing is read again
+    /// first and only containers it shows running for `statsMinimumAge` are
+    /// sampled, which leaves the race to a container's last moments.
     private func sampleStats() async {
-        let ids = Array(runningContainers.sorted { $0.created > $1.created }.prefix(Self.statsLimit).map(\.id))
         let reader = reader
+        await read(.containers)
+        guard containers.failures == 0 else { return }
+        let listedAt = clock().timeIntervalSince1970
+        let ids = Array(
+            runningContainers.filter { listedAt - Double($0.created) >= Self.statsMinimumAge }
+                .sorted { $0.created > $1.created }.prefix(Self.statsLimit).map(\.id))
         var samples: [String: RigStatsSample] = [:]
         await withTaskGroup(of: (String, RigStatsSample?).self) { group in
             var next = ids.makeIterator()
