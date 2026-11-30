@@ -885,16 +885,20 @@ func lockSealedSeed() (*os.File, error) {
 	return f, nil
 }
 
-// sealedFreeSpaceFor refuses a seed that could take the cache disk below the
-// policy's free-space floor.
+// sealedFreeSpaceFor refuses a seed that could take the cache disk below its
+// reserve (cacheDiskReserve: the policy's minFreeBytes, at least what the
+// capacity report refuses starts below): the cache janitor evicts the
+// projects' stores under that reserve, and a seed must never be what makes
+// it.
 func sealedFreeSpaceFor(pol cachePolicy, need uint64) error {
 	var st unix.Statfs_t
 	if err := unix.Statfs(cacheRoot, &st); err != nil {
 		return err
 	}
 	free := st.Bavail * uint64(st.Bsize)
-	if free < pol.MinFreeBytes+need {
-		return fmt.Errorf("%d bytes free, the floor is %d plus %d for a seed", free, pol.MinFreeBytes, need)
+	floor := cacheDiskReserve(pol, st.Blocks*uint64(st.Bsize))
+	if free < floor+need {
+		return fmt.Errorf("%d bytes free, the floor is the cache disk's reserve %d plus %d for a seed", free, floor, need)
 	}
 	return nil
 }

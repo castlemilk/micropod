@@ -466,13 +466,16 @@ func seedContainerConfig(spec seedPodSpec, podID string) (*cri.ContainerConfig, 
 	return cfg, pod
 }
 
-// policyFloor is the cache disk's free-space floor a seed keeps: the policy's
-// minFreeBytes plus 2 GiB.
+// policyFloor is the cache disk's free-space floor a running seed keeps: its
+// reserve (cacheDiskReserve), under which the cache janitor evicts the
+// projects' stores, so a seed is stopped before it would make the janitor.
 func (n node) policyFloor() uint64 {
+	pol := defaultCachePolicy()
 	if sealedSeed != nil {
-		return sealedSeed.engine.cachePolicy.get().MinFreeBytes + 2<<30
+		pol = sealedSeed.engine.cachePolicy.get()
 	}
-	return 2 << 30
+	total, _, _ := statfsBytes(cacheRoot)
+	return cacheDiskReserve(pol, total)
 }
 
 // resolvePinnedToolchain is the image ID of a toolchain the policy pins by

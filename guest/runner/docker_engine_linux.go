@@ -168,9 +168,16 @@ type dockerEngine struct {
 	startSlots    chan struct{}
 	jobParents    dockerJobParents
 	metrics       dockerMetrics
-	node          node
-	imageMu       sync.RWMutex
-	healthImages  dockerImageHealthCache
+	// janitorLog is the cache janitor's last shortfall logged and when
+	// (caches_janitor_linux.go janitorReport).
+	janitorLog struct {
+		sync.Mutex
+		key string
+		at  time.Time
+	}
+	node         node
+	imageMu      sync.RWMutex
+	healthImages dockerImageHealthCache
 	// statsSeries: the per-container and machine resource series of GET
 	// /micropod/stats/* (stats_sampler_linux.go); nil until serveEngine
 	// starts the sampler.
@@ -565,6 +572,7 @@ func serveEngine(ctx context.Context, n node) error {
 		n.watchLog = logWatcher.watch
 	}
 	s := &dockerEngine{node: n, workspace: os.Getenv("MICROPOD_ENGINE_WORKSPACE"), containers: make(map[string]*dockerContainer), execs: make(map[string]*dockerExec)}
+	s.metrics.started.Store(time.Now().Unix())
 	if !privateRootless() {
 		s.machineDir = engineMachineDir()
 	}
@@ -1843,7 +1851,19 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 		mounts = append(mounts, m)
 	}
 	for kind, reason := range caches.skipped {
-		s.metrics.cache.skip(c.Cache.storeScope(kind), reason)
+		s.metrics.cache.skip(c.Cache.storeScope(kind), kind, reason)
+	}
+	if c.Cache != nil {
+		for kind, st := range c.Cache.Tools {
+			if _, gone := caches.skipped[kind]; gone || st.Mode == "skipped" {
+				continue
+			}
+			access := caches.access[kind]
+			if access == "" {
+				access = accessReadWrite
+			}
+			s.metrics.cache.attached(c.Cache.storeScope(kind), kind, access)
+		}
 	}
 	f, err := os.OpenFile(c.logPath(), os.O_APPEND|os.O_WRONLY, 0)
 	if err == nil && c.LogError != "" {

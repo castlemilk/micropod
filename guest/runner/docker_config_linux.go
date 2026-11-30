@@ -1267,6 +1267,7 @@ func releasePins(pins []cachePin) {
 	for _, p := range pins {
 		p.drop()
 		cacheDirty.release(p.scope, p.unit)
+		noteCacheRelease(p.scope, p.unit)
 	}
 }
 
@@ -1490,6 +1491,7 @@ func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st 
 		var err error
 		if lower, err = openExistingStore(scopeDir, st.Kind, st.UID); err != nil {
 			log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
+			noteCacheWriteError(err)
 			return cacheUnitView{}, skipStoreFailed
 		}
 	}
@@ -1714,6 +1716,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 		scopeDir, err := ensureScopeDir(storeScope)
 		if err != nil {
 			log.Printf("cache scope %s for %s: %v", storeScope, st.Unit, err)
+			noteCacheWriteError(err)
 			a.skip(st.Kind, skipStoreFailed)
 			continue
 		}
@@ -1732,6 +1735,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 				probe, err := openExistingStore(scopeDir, st.Kind, st.UID)
 				if err != nil {
 					log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
+					noteCacheWriteError(err)
 					a.skip(st.Kind, skipStoreFailed)
 					continue
 				}
@@ -1751,6 +1755,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 			}
 			if err := ensureScopeMeta(l, storeScope); err != nil {
 				log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
+				noteCacheWriteError(err)
 				a.skip(st.Kind, skipStoreFailed)
 				continue
 			}
@@ -1766,6 +1771,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 				reason = skipBusyExclusive
 			} else {
 				log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
+				noteCacheWriteError(err)
 			}
 			a.skip(st.Kind, reason)
 			continue
@@ -1778,6 +1784,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 		if err := unsynced[storeScope]; err != nil && pin.writer {
 			// Its mark stays, not known durable: the writer is kept out.
 			log.Printf("cache store %s/%s: sync dirty mark: %v", storeScope, st.Unit, err)
+			noteCacheWriteError(err)
 			pin.drop()
 			a.skip(st.Kind, skipStoreFailed)
 			continue
@@ -1792,6 +1799,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 				// after this release: openStore may have created or repaired
 				// part of the store.
 				log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
+				noteCacheWriteError(err)
 				a.skip(st.Kind, skipStoreFailed)
 				continue
 			}
@@ -2149,7 +2157,7 @@ func (s *dockerEngine) openMountsWith(spec dockerConfig, rules cacheVolumeRules,
 			if _, _, shared := legacyCacheVolume(m.Source); shared && m.Type == "volume" {
 				if why := cacheDiskUnavailable(); why != "" {
 					log.Printf("cache volume %s at %s: no shared caches this boot (%s); the container gets a private directory", m.Source, m.Target, why)
-					s.metrics.cache.skip("", skipNoCacheDisk)
+					s.metrics.cache.skip("", "", skipNoCacheDisk)
 				}
 			}
 		}

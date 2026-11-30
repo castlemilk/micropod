@@ -67,8 +67,10 @@ const (
 	pulledLeaseBytes   = "io.micropod.pulled.bytes"
 	containerdGCExpire = "containerd.io/gc.expire"
 	// pulledPressureEvery is how often the engine checks the OS disk for
-	// pressure that retention must yield to.
-	pulledPressureEvery = 30 * time.Second
+	// pressure that retention must yield to: one statfs, as often as the
+	// cache janitor reads the cache disk (janitorPressurePoll), so both
+	// disks' speculative holders give their space back within seconds.
+	pulledPressureEvery = 2 * time.Second
 )
 
 // pulledLeaseClient is the part of containerd's leases client retention needs.

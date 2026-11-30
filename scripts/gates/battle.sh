@@ -25,13 +25,19 @@
 #              after acknowledged creates, with jobs in flight: the supervisor
 #              relaunches it within its bound, restartCount +1, every
 #              acknowledged record present in the state the API answered
-#   diskfull   the cache disk filled by a trusted writer, then the OS disk by a
-#              volume: one janitor pass (maxBytes, 50 units) bringing the
-#              cache disk under its budget, an uncapped prune freeing it,
-#              retained pulls released when the OS disk runs short, new work
-#              refused with an error that names the disk, no pod or shim left
-#              by a refused start, the engine answering throughout, and
-#              everything working and whole once the space is back
+#   diskfull   the cache disk filled by a trusted writer that keeps running,
+#              then the OS disk by a volume: the engine's own cache janitor
+#              (no prune asked for) runs within its bound, names the writer
+#              as holding the space and evicts no other project's store while
+#              it runs; within its bound of the writer's exit it evicts the
+#              filler (the disk back to its reserve, the stores under the
+#              budget, the eviction in evictions.recent and counted by
+#              reason), and nothing else; a prune to maxBytes finds the
+#              policy met; retained pulls released when the OS disk runs
+#              short, new work refused with an error that names the disk, no
+#              pod or shim left by a refused start, the engine answering
+#              throughout, and everything working and whole once the space is
+#              back
 #   memory     a container over its limit is OOM-killed (OOMKilled true); the
 #              reclaim-thrash reproducer (battle/thrash, commit 419f721a2) is
 #              killed by the pressure rule within its window, the reason in
@@ -39,8 +45,10 @@
 #              latency within its bound; a cold `go build -a std cmd` at its
 #              limit is not killed
 #   stats      stats of a created, running, exited and removed container
-#              answer 200/200/200/404; a stream across the exit ends cleanly;
-#              no 5xx while short containers are polled every 100 ms
+#              answer 200/200/200/404; docker inspect (no --type) of a name
+#              the engine does not hold says "No such object"; a stream
+#              across the exit ends cleanly; no 5xx while short containers
+#              are polled every 100 ms
 #   pulls      one new image pulled by 32 families at once and a mix of four
 #              (one linux/amd64) by 16: none fails, the bytes the VMM received
 #              within a margin of the images' compressed size (each blob

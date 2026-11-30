@@ -51,7 +51,11 @@ BOUNDS = {
     "burst.settle_s": {"value": 150, "why": "time the machine gets after a burst to return to baseline (idle connections close in about 90 s)"},
     "restart.recover_s": {"value": 60, "why": "from `update hvf apply --force` to the new engine's _ping"},
     "vmmkill.recover_s": {"value": 30, "why": "from SIGKILL of the VMM to the relaunched engine's _ping (docs: ~2 s backoff+boot)"},
-    "diskfull.release_s": {"value": 90, "why": "retained pulls released after the OS disk runs short (the engine looks every 30 s)"},
+    "diskfull.release_s": {"value": 90, "why": "retained pulls released after the OS disk runs short (the engine looks every 2 s; 30 s before 20261204)"},
+    "diskfull.janitor_s": {"value": 20, "why": "from the cache disk filling to the engine's own janitor pass, with no prune asked for "
+                                               "(it reads the disk every 2 s and runs within 10 s of its last pass)"},
+    "diskfull.janitor_release_s": {"value": 45, "why": "from the filler's writer exiting to its store evicted by the engine's own janitor: "
+                                                       "the crash fence's sync and mark clear (2 s and up), the janitor's 10 s rate limit, one pass"},
     "memory.oom_s": {"value": 30, "why": "a container over its 64 MiB limit is OOM-killed within"},
     "memory.pressure_kill_s": {"value": [55, 180], "why": "the reproducer is killed by the pressure rule (60 s of full avg10 >= 50 %) "
                                                          "between 55 s and 180 s after it starts"},
@@ -693,20 +697,64 @@ def s_diskfull():
 
     # --- the cache disk
     cfree, ctotal = disk(G.capacity(), "cache")
+    creserve = max(ctotal * 0.05, 2 << 30)
+    pol_max = G.caches().get("budget", {}).get("maxBytes") or int(ctotal * 0.85)
+    c0 = G.caches()
+    stores0 = {(u["scope"], u["unit"]): u.get("bytes") or 0 for u in c0.get("units") or []}
+
+    def ekey(e):  # an eviction record, by its fields (the guest's clock is not the Mac's)
+        return tuple(e.get(k) for k in ("unix", "scope", "unit", "bytes", "files", "reason"))
+
+    def new_evictions(c):
+        return [e for e in (c.get("evictions") or {}).get("recent") or [] if ekey(e) not in ev0]
+
+    ev0 = {ekey(e) for e in (c0.get("evictions") or {}).get("recent") or []}
     fam_fill = "bt-%s-%s-cfill" % (RUN, sec)
-    code, out, _ = run_container(IM.golang, ["sh", "-c", FILL_SH + "mkdir -p $GOMODCACHE/bt-fill && fill $GOMODCACHE/bt-fill 0"],
-                                 labels={"bt.scn": sec, "io.micropod.cache.scope": "bt-fill", "io.micropod.cache.trust": "trusted"}, cache="auto",
-                                 family=fam_fill, timeout=600)
+    # A trusted writer fills the disk and keeps running, holding its store,
+    # until it is killed: what a runaway job does on a shared rig.
+    fill_cid = start_detached(IM.golang, ["sh", "-c", FILL_SH + "mkdir -p $GOMODCACHE/bt-fill && fill $GOMODCACHE/bt-fill 0; echo BT-FILLED; "
+                                          "while [ ! -e /tmp/bt-go ]; do sleep 0.2; done"],
+                              "bt-%s-%s-cfill" % (RUN, sec), labels={"bt.scn": sec, "io.micropod.cache.scope": "bt-fill", "io.micropod.cache.trust": "trusted"},
+                              cache="auto", family=fam_fill)
+    out = ""
+    t0 = time.time()
+    while time.time() - t0 < 900:
+        _, raw = G.call("GET", "/containers/%s/logs?stdout=1&stderr=1" % fill_cid, family=fam_fill)
+        out = frames(raw)
+        if "BT-FILLED" in out or not (inspect(fill_cid, family=fam_fill) or {}).get("State", {}).get("Running"):
+            break
+        time.sleep(2)
+    t_full = time.time()
     G.save("diskfull-cache-fill.txt", out)
     time.sleep(2)
     cfree2, _ = disk(G.capacity(), "cache")
     fill = cfree - cfree2
     G.metric(sec, "cache_free_after_fill", cfree2, "bytes")
-    G.check(sec, "a trusted writer filled the cache disk (%.1f GiB allocated)" % (fill / 2**30), "exit %s, %.0f MiB free" % (code, cfree2 / 2**20), "exit 0, < 64 MiB free",
-            code == 0 and cfree2 < (64 << 20), "evidence/diskfull-cache-fill.txt")
+    G.check(sec, "a trusted writer filled the cache disk and keeps running (%.1f GiB allocated)" % (fill / 2**30), "%s, %.0f MiB free" % (
+        "filled" if "BT-FILLED" in out else "not filled", cfree2 / 2**20), "filled, < 64 MiB free",
+            "BT-FILLED" in out and cfree2 < (64 << 20), "evidence/diskfull-cache-fill.txt")
     cap = G.capacity()
     G.check(sec, "the capacity report says the machine is under pressure for the cache disk", cap["headroom"].get("reasons"), "a disk reason, headroom 0",
             cap["headroom"]["containers"] == 0 and any("disk" in r for r in cap["headroom"].get("reasons") or []))
+    # The engine's own janitor, with no prune asked for. While the filler's
+    # writer holds its store the janitor can free nothing of it: it says so,
+    # names who holds the space, and takes nothing of the other projects,
+    # which are within their share (before 20261204 it ran every 5 minutes,
+    # least recently used first, and spent its 50 units on their stores).
+    while True:
+        short = (G.caches().get("evictions") or {}).get("shortfall")
+        passes = G.metrics().get("cache_janitor_passes") or {}
+        if short and any(h.get("scope") == "bt-fill" for h in short.get("held") or []) or time.time() - t_full >= b("diskfull.janitor_s"):
+            break
+        time.sleep(1)
+    G.save("diskfull-cache-shortfall.json", {"shortfall": short, "cache_janitor_passes": passes})
+    holder = next((h for h in (short or {}).get("held") or [] if h.get("scope") == "bt-fill"), {})
+    G.check(sec, "within %d s of the disk filling the engine's own janitor ran (no prune asked for) and reports what it could not free and who holds it"
+            % b("diskfull.janitor_s"),
+            "passes %s; holder %s" % (passes, {k: holder.get(k) for k in ("scope", "units", "inUseBytes", "dirtyBytes", "overShareBytes")} if holder else None),
+            "a pressure pass; bt-fill holding its store in use", sum((passes or {}).values()) > 0 and (holder.get("inUseBytes") or 0) > 0,
+            "evidence/diskfull-cache-shortfall.json")
+
     # New work with the cache disk full: a writer and a reader of another scope.
     fw = Family(G, sec, 1, IM, "bt-p1", True, WARM, plan=("go", "pnpm", "prune")).run()
     fr = Family(G, sec, 2, IM, "bt-p1", False, WARM, plan=("go", "pnpm", "prune")).run()
@@ -716,24 +764,54 @@ def s_diskfull():
     G.check(sec, "with the cache disk full a writer either builds or fails naming the disk (no space), never a 5xx from the engine",
             fw.errors[:1] or "ok", "ok, or 'no space left on device'", (fw.ok or "no space" in errs) and fw.http5xx == 0)
     G.check(sec, "the engine answers with the cache disk full", G.ping(), True, G.ping())
-    # Eviction. First what the janitor does every 5 minutes: one pass to the
-    # policy's maxBytes, at most 50 units (janitorMaxUnitsPerSweep), least
-    # recently used first. Then, as an operator's `micropod cache prune` with
-    # no unit cap, until the disk is under its budget.
-    pol_max = G.caches().get("budget", {}).get("maxBytes") or int(ctotal * 0.85)
-    st, p = G.call("POST", "/micropod/caches/prune", {"maxBytes": pol_max, "dryRun": False, "reason": "battle-janitor"}, timeout=600)
-    jan = json.loads(p) if st == 200 else {"_status": st, "_body": p[:300].decode(errors="replace")}
-    G.save("diskfull-cache-janitor-pass.json", jan)
-    time.sleep(3)
+
+    def others_evicted(c):
+        recent = [e for e in new_evictions(c) if e.get("scope") != "bt-fill"]
+        now = {(u["scope"], u["unit"]) for u in c.get("units") or []}
+        gone = sorted("%s/%s" % k for k, v in stores0.items() if v > 0 and k[0] != "bt-fill" and not k[0].startswith("bt-%s-" % RUN) and k not in now)
+        return recent, gone
+
+    recent, gone = others_evicted(G.caches())
+    G.check(sec, "while the filler's writer holds its store, no other project's store is evicted", {"evicted": recent[:8], "gone": gone[:8]} if recent or gone else "none",
+            "none", not recent and not gone)
+
+    # The writer goes: its exit (and the crash fence's mark clear) starts a
+    # pass, which evicts the filler and nothing else.
+    G.call("POST", "/containers/%s/kill" % fill_cid, family=fam_fill)
+    G.jcall("POST", "/containers/%s/wait?condition=not-running" % fill_cid, family=fam_fill, timeout=120)
+    t_exit = time.time()
+    evicted, c = None, {}
+    while time.time() - t_exit < b("diskfull.janitor_release_s"):
+        c = G.caches()
+        evicted = next((e for e in new_evictions(c) if e.get("scope") == "bt-fill" and e.get("unit") == "gomod"), None)
+        if evicted and disk(G.capacity(), "cache")[0] >= creserve:
+            break
+        time.sleep(1)
+    after_s = time.time() - t_exit
+    G.save("diskfull-cache-janitor-pass.json", {"evicted": evicted, "evictions": c.get("evictions"), "totals": c.get("totals"),
+                                                "metrics": {k: v for k, v in G.metrics().items() if k.startswith("cache_evict") or k.startswith("cache_janitor")}})
     cfree_j, _ = disk(G.capacity(), "cache")
-    filler_gone = any(a.get("scope") == "bt-fill" and a.get("unit") == "gomod" and a.get("action") == "evicted" for a in jan.get("actions") or [])
-    others = sorted(set(a.get("scope") for a in jan.get("actions") or [] if a.get("action", "").endswith("evicted") and a.get("scope") != "bt-fill"))
-    G.metric(sec, "janitor_pass_freed_bytes", jan.get("freedBytes"), "bytes")
-    G.metric(sec, "janitor_pass_units", jan.get("evictedUnits"))
-    G.check(sec, "one janitor pass (to maxBytes %.1f GiB, 50 units) evicts the unit that filled the cache disk and brings the disk under its budget" % (pol_max / 2**30),
-            "freed %.1f GiB in %s units (scopes %s), filler %s, %.1f GiB free" % ((jan.get("freedBytes") or 0) / 2**30, jan.get("evictedUnits"), others[:8],
-                                                                              "evicted" if filler_gone else "kept", cfree_j / 2**30),
-            "the filler evicted, under budget", st == 200 and filler_gone and (jan.get("afterBytes") or 1 << 62) <= pol_max, "evidence/diskfull-cache-janitor-pass.json")
+    stores_j = (c.get("totals") or {}).get("totalBytes") or 0
+    G.metric(sec, "janitor_release_s", round(after_s, 1), "s")
+    G.metric(sec, "janitor_freed_bytes", (evicted or {}).get("bytes"), "bytes")
+    G.check(sec, "within %d s of the filler's writer exiting the engine's own janitor evicts the filler: the cache disk has its reserve (%.1f GiB) "
+            "free and the stores are under the budget (%.1f GiB)" % (b("diskfull.janitor_release_s"), creserve / 2**30, pol_max / 2**30),
+            "%s after %.0f s (%s, %.1f GiB); %.1f GiB free, stores %.1f GiB" % (
+                "evicted" if evicted else "kept", after_s, (evicted or {}).get("reason"), ((evicted or {}).get("bytes") or 0) / 2**30, cfree_j / 2**30,
+                stores_j / 2**30),
+            "evicted, >= %.1f GiB free, stores <= budget" % (creserve / 2**30),
+            evicted is not None and cfree_j >= creserve and stores_j <= pol_max, "evidence/diskfull-cache-janitor-pass.json")
+    rec_ok = bool(evicted) and evicted.get("reason") in ("quota", "pressure") and all(k in evicted for k in ("unix", "scope", "unit", "bytes", "files", "reason"))
+    by_reason = G.metrics().get("cache_evictions_by_reason") or {}
+    G.check(sec, "the eviction is in evictions.recent (time, scope, unit, bytes, files, reason) and counted in cache_evictions_by_reason",
+            {"record": evicted, "by_reason": by_reason}, "a quota or pressure record, counted",
+            rec_ok and (by_reason.get(evicted.get("reason")) or {}).get("units", 0) >= 1 if rec_ok else False)
+    recent, gone = others_evicted(G.caches())
+    G.check(sec, "and no other project's store went", {"evicted": recent[:8], "gone": gone[:8]} if recent or gone else "none", "none", not recent and not gone)
+    remove(fill_cid, family=fam_fill)
+
+    # An operator's `micropod cache prune` to the policy's maxBytes, no unit
+    # cap, finds the policy met.
     t0 = time.time()
     st, p = G.call("POST", "/micropod/caches/prune", {"maxBytes": pol_max, "maxUnits": 100000, "dryRun": False, "reason": "battle"}, timeout=600)
     res = json.loads(p) if st == 200 else {}
@@ -741,17 +819,11 @@ def s_diskfull():
     time.sleep(3)
     cfree3, _ = disk(G.capacity(), "cache")
     G.metric(sec, "cache_prune_freed_bytes", res.get("freedBytes"), "bytes")
-    # The budget counts the scopes' units; the policy is met once they fit
-    # under maxBytes, which leaves the filler when it alone fits (a machine
-    # whose other stores are larger), and the disk then has what the budget
-    # leaves free. Either way the capacity report must stop refusing work for
-    # the cache disk: at least its reserve, max(5 %, 2 GiB), free.
-    reserve = max(ctotal * 0.05, 2 << 30)
     G.check(sec, "a prune to the policy's maxBytes with no unit cap brings the stores under the budget and frees at least the cache disk's reserve",
             "HTTP %d, freed %.1f GiB, stores %.1f GiB (budget %.1f), %.1f GiB free in %.0f s" % (
                 st, (res.get("freedBytes") or 0) / 2**30, (res.get("afterBytes") or 0) / 2**30, pol_max / 2**30, cfree3 / 2**30, time.time() - t0),
-            "stores <= budget, >= %.1f GiB free" % (reserve / 2**30),
-            st == 200 and (res.get("afterBytes") or 1 << 62) <= pol_max and cfree3 >= reserve, "evidence/diskfull-cache-prune.json")
+            "stores <= budget, >= %.1f GiB free" % (creserve / 2**30),
+            st == 200 and (res.get("afterBytes") or 1 << 62) <= pol_max and cfree3 >= creserve, "evidence/diskfull-cache-prune.json")
     for s in ("bt-p1",):
         f = Family(G, sec, 3, IM, s, False, WARM, plan=("go", "pnpm", "prune")).run()
         G.check(sec, "after the eviction a reader of %s builds" % s, f.errors or "ok", "ok", f.ok)
@@ -1023,6 +1095,16 @@ def s_stats():
     G.call("DELETE", "/containers/%s" % removed)
     got = [stats_once(c) for c in (created, running, exited, removed)]
     G.check(sec, "stats of a created, a running, an exited and a removed container answer 200/200/200/404", got, [200, 200, 200, 404], got == [200, 200, 200, 404])
+    # docker inspect without --type walks container, image, network, volume
+    # and plugin, and says "No such object" only when each answers 404.
+    if not os.environ.get("DOCKER_HOST", "").endswith(ROOT + "/run/docker.sock"):
+        raise RuntimeError("refusing the docker CLI: DOCKER_HOST is %r" % os.environ.get("DOCKER_HOST"))
+    seen = []
+    for ref in (removed, "bt-%s-nosuch" % RUN):
+        p = subprocess.run([os.environ["GATE_DOCKER_BIN"], "inspect", ref], capture_output=True, text=True, timeout=60)
+        seen.append((p.returncode, (p.stderr.strip().splitlines() or [""])[-1][:160]))
+    G.check(sec, "docker inspect (no --type) of a removed container and of a name never used: \"No such object\", exit 1, not an engine error",
+            seen, "exit 1, No such object", all(rc == 1 and "No such object" in err for rc, err in seen))
     oneshot = []
     for c in (created, running, exited, removed):
         st, _ = G.call("GET", "/containers/%s/stats?stream=false&one-shot=true" % c)

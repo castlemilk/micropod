@@ -108,6 +108,7 @@ func (a *cacheAttachment) openWriterView(plan *cachePlan, store *os.File, storeS
 	if err := os.MkdirAll(viewDir, 0700); err != nil {
 		releaseSealedPins(sealed)
 		log.Printf("cache store %s/%s: writer view: %v", storeScope, st.Unit, err)
+		noteCacheWriteError(err)
 		return cacheUnitView{}, false
 	}
 	upper, work := filepath.Join(viewDir, "upper"), filepath.Join(viewDir, "work")
@@ -142,6 +143,7 @@ func (a *cacheAttachment) openWriterView(plan *cachePlan, store *os.File, storeS
 		releaseSealedPins(sealed)
 		a.goView = &goViewState{SealedReason: sealedNoOverlay}
 		log.Printf("cache store %s/%s: writer view: %v", storeScope, st.Unit, err)
+		noteCacheWriteError(err)
 		return cacheUnitView{}, false
 	}
 	dup, err := unix.Dup(int(store.Fd()))

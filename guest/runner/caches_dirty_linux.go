@@ -315,11 +315,11 @@ func (t *cacheDirtyTracker) syncOnce() error {
 		t.requeue(snap)
 		return err
 	}
-	cleared := 0
+	var cleared [][2]string
 	for _, c := range cands {
 		switch removed, err := clearMarkIfRetired(c.scope, c.unit, c.mark, clearerLockWait); {
 		case removed:
-			cleared++
+			cleared = append(cleared, [2]string{c.scope, c.unit})
 		case errors.Is(err, errUnitHeld):
 			if c.left > 1 {
 				t.mu.Lock()
@@ -332,10 +332,16 @@ func (t *cacheDirtyTracker) syncOnce() error {
 			log.Printf("cache %s/%s: clear dirty mark: %v", c.scope, c.unit, err)
 		}
 	}
-	if cleared > 0 {
+	if len(cleared) > 0 {
 		// Commit the removals now rather than at the next journal commit, so
 		// a crash seconds later does not discard units that were clean.
-		return syncCacheFS()
+		err := syncCacheFS()
+		// A unit the cache janitor found marked and waits for is now its to
+		// evict (caches_janitor_linux.go).
+		for _, u := range cleared {
+			noteCacheRelease(u[0], u[1])
+		}
+		return err
 	}
 	return nil
 }

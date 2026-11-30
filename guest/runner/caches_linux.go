@@ -849,6 +849,12 @@ type cachePolicy struct {
 	MaxBytes     uint64 `json:"maxBytes,omitempty"`
 	MaxAgeDays   int    `json:"maxAgeDays,omitempty"`
 	MinFreeBytes uint64 `json:"minFreeBytes,omitempty"`
+	// ScopeQuotaBytes is each scope's share of the stores' budget
+	// (caches_janitor_linux.go): when a pass must free space, the scopes
+	// over their share give it up first, and while one of them holds its
+	// excess (in use or marked) the scopes within theirs keep their stores.
+	// 0 is the default share (cacheDefaultScopeSharePct of the budget).
+	ScopeQuotaBytes uint64 `json:"scopeQuotaBytes,omitempty"`
 	// DefaultTrust is the tier of a container that names none: "" (trusted,
 	// the shipped default for a developer's own machine, where an unlabeled
 	// docker run warms the caches) or trustUntrusted (a rig). Host-owned:
@@ -991,6 +997,7 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 		MaxBytes      *uint64         `json:"maxBytes"`
 		MaxAgeDays    *int            `json:"maxAgeDays"`
 		MinFreeBytes  *uint64         `json:"minFreeBytes"`
+		ScopeQuota    *uint64         `json:"scopeQuotaBytes"`
 		DefaultTrust  *string         `json:"defaultTrust"`
 		ProxyUntrust  *bool           `json:"proxyUntrusted"`
 		DockerSocket  *string         `json:"dockerSocket"`
@@ -1128,6 +1135,9 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 	}
 	if wire.MinFreeBytes != nil {
 		pol.MinFreeBytes = *wire.MinFreeBytes
+	}
+	if wire.ScopeQuota != nil {
+		pol.ScopeQuotaBytes = *wire.ScopeQuota
 	}
 	return pol, nil
 }
