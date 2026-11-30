@@ -263,6 +263,21 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		}
 	case path == "commit" && method == "POST":
 		return fail(501, dockerCommitUnavailable)
+	case path == "plugins" && method == "GET":
+		writeJSON(w, 200, []any{})
+		return nil
+	case strings.HasPrefix(path, "plugins/") && strings.HasSuffix(path, "/json") && method == "GET":
+		// This engine runs no plugins, and it is the only engine behind its
+		// socket (the VMM relays the host's socket to it alone; a delegated
+		// socket is a view of it): a plugin it does not hold is no plugin
+		// at all, so it answers as dockerd with none installed, 404. docker
+		// inspect without --type asks for a plugin of the name after the
+		// container, image, network and volume (and, on a swarm manager,
+		// the swarm objects), and goes on only past a 404: the 501 this
+		// answered before ended the walk with "operation is unavailable"
+		// where Compose, Testcontainers and an Actions container step wait
+		// for "No such object".
+		return fail(404, fmt.Sprintf("plugin %q not found", strings.TrimSuffix(strings.TrimPrefix(path, "plugins/"), "/json")))
 	default:
 		for _, route := range extraRoutes {
 			// An error counts as handled: the route recognised the request.

@@ -155,9 +155,10 @@ type delegatedAPI struct{ engine *dockerEngine }
 func (d delegatedAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !delegatedRoute(r.Method, r.URL.Path) {
 		start := time.Now()
-		// As the engine answers a route it does not implement, so a client
-		// that probes (docker inspect walks plugins, swarm objects) behaves
-		// as on the host's socket; the engine's own routes say why.
+		// As the engine answers a route it does not implement (501); the
+		// engine's own routes say why. The reads docker inspect walks are
+		// served (a plugin's: 404, as on the host's socket), since a 501
+		// would end its walk.
 		code, msg := http.StatusNotImplemented, "operation is unavailable on the Micropod native engine"
 		if strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/commit") {
 			msg = dockerCommitUnavailable
@@ -215,11 +216,18 @@ func delegatedRoute(method, raw string) bool {
 		return method == http.MethodPost
 	case "networks", "volumes":
 		return true
+	case "plugins":
+		// The engine's answer (no plugins): the same on both sockets.
+		return method == http.MethodGet
 	}
 	first, _, _ := strings.Cut(path, "/")
 	switch first {
 	case "containers", "exec", "images", "networks", "volumes":
 		return true
+	case "plugins":
+		// A plugin's inspect (404: the engine runs none), which docker
+		// inspect without --type asks for.
+		return method == http.MethodGet && strings.HasSuffix(path, "/json")
 	}
 	// The one engine route a family sees, scoped to it (stats_routes_linux.go).
 	return read && delegatedStatsRoute(path)

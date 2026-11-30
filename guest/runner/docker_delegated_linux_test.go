@@ -140,10 +140,18 @@ func TestDelegatedSocketSeesOnlyItsFamily(t *testing.T) {
 	if code := getJSON(t, client, "/_ping", nil); code != 200 {
 		t.Errorf("_ping: %d", code)
 	}
-	// A route it does not serve answers as an unimplemented one does on the
-	// host's socket, so a client's probe (docker inspect walks plugins) skips it.
-	if code := getJSON(t, client, "/v1.47/plugins/x/json", nil); code != 501 {
-		t.Errorf("plugins: %d, want 501", code)
+	// docker inspect's walk past the containers, images, networks and
+	// volumes: a plugin it does not hold is not found, as on the host's
+	// socket; a route it does not serve is unimplemented.
+	if code := getJSON(t, client, "/v1.47/plugins/x/json", nil); code != 404 {
+		t.Errorf("plugins/x/json: %d, want 404", code)
+	}
+	var plugins []any
+	if code := getJSON(t, client, "/plugins", &plugins); code != 200 || len(plugins) != 0 {
+		t.Errorf("plugins: %d %v, want 200 []", code, plugins)
+	}
+	if code := getJSON(t, client, "/v1.47/swarm", nil); code != 501 {
+		t.Errorf("swarm: %d, want 501", code)
 	}
 
 	// Events: only the owner's family's.
@@ -197,7 +205,8 @@ func TestDelegatedRoute(t *testing.T) {
 		{"POST", "/micropod/caches/debug", false}, {"GET", "/micropod/containers/summary", false}, {"POST", "/micropod/traces/clear", false},
 		{"GET", "/micropod/metrics", false}, {"GET", "/micropod/storage", false}, {"POST", "/commit", false}, {"POST", "/build", true},
 		{"POST", "/v1.47/build", true}, {"GET", "/build", false},
-		{"POST", "/_ping", false}, {"DELETE", "/events", false}, {"GET", "/plugins", false}, {"POST", "/swarm/init", false},
+		{"POST", "/_ping", false}, {"DELETE", "/events", false}, {"GET", "/plugins", true}, {"GET", "/v1.47/plugins/vieux/sshfs:latest/json", true}, {"POST", "/plugins/pull", false},
+		{"POST", "/plugins/x/enable", false}, {"GET", "/plugins/privileges", false}, {"POST", "/swarm/init", false},
 	} {
 		if got := delegatedRoute(tc.method, tc.path); got != tc.ok {
 			t.Errorf("%s %s: served %v, want %v", tc.method, tc.path, got, tc.ok)
@@ -512,5 +521,48 @@ func TestDelegatedChildGetsAtMostItsOwnersLimits(t *testing.T) {
 	var api apiError
 	if !errors.As(err, &api) || api.code != http.StatusConflict {
 		t.Fatalf("a create past the family's %d containers: %v", delegatedFamilyContainers, err)
+	}
+}
+
+// docker inspect without --type asks for a container, an image, a network, a
+// volume and then a plugin of the name, and reports "No such object" only
+// when every one is a 404: the engine runs no plugins and is the only engine
+// behind its socket, so a plugin it does not hold is not found (as dockerd
+// with none installed answers), on the host's socket and a container's.
+func TestPluginInspectOfANameTheEngineDoesNotHoldIsNotFound(t *testing.T) {
+	s, owner, _, _, _ := delegatedFixture(t)
+	for _, target := range []string{"/v1.47/plugins/nosuch/json", "/plugins/vieux/sshfs:latest/json"} {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest("GET", target, nil))
+		var body struct{ Message string }
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if rec.Code != 404 || !strings.Contains(body.Message, "not found") {
+			t.Errorf("host socket %s: %d %s", target, rec.Code, rec.Body)
+		}
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "/v1.47/plugins", nil))
+	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Errorf("host socket plugin list: %d %s", rec.Code, rec.Body)
+	}
+	// The container step before it in the walk is a 404 too.
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "/v1.47/containers/nosuch/json", nil))
+	if rec.Code != 404 {
+		t.Errorf("host socket container: %d %s", rec.Code, rec.Body)
+	}
+	// What the engine still does not implement stays 501.
+	for _, target := range []string{"/v1.47/plugins/privileges", "/v1.47/nothing/here"} {
+		rec = httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest("GET", target, nil))
+		if rec.Code != 501 {
+			t.Errorf("host socket %s: %d %s", target, rec.Code, rec.Body)
+		}
+	}
+	client := delegatedClient(t, s, owner.ID)
+	for _, path := range []string{"/v1.47/containers/nosuch/json", "/v1.47/plugins/nosuch/json"} {
+		if code := getJSON(t, client, path, nil); code != 404 {
+			t.Errorf("container socket %s: %d, want 404", path, code)
+		}
 	}
 }
