@@ -16,7 +16,7 @@ The supervisor logs the same line at every start (`logs/supervisor.log`), and a 
 
 ### `dockerSocket: any` (default `trusted`)
 
-As shipped, only a trusted container may bind `/var/run/docker.sock`. With `any`, a container of any tier that binds it gets the same socket a trusted one gets: a socket of its own, on which it sees and acts on only itself and what it created there (its family: containers, networks, volumes), binds only paths of its own mounts, publishes ports on its own loopback ([below](#what-a-jobs-containers-bind-and-publish)), and reaches none of the engine's own routes (`/micropod/*` is refused). What this relaxes, plainly:
+As shipped, only a trusted container may bind `/var/run/docker.sock`. With `any`, a container of any tier that binds it gets the same socket a trusted one gets: a socket of its own, on which it sees and acts on only itself and what it created there (its family: containers, networks, volumes), binds only paths of its own mounts, publishes ports on its own loopback ([below](#what-a-jobs-containers-bind-and-publish)), and reaches none of the engine's own routes (`/micropod/*` is refused, but for its own family's [resource series](#resource-series-per-container-and-machine-stats)). What this relaxes, plainly:
 
 - Jobs share one kernel. There is no VM between two jobs, only namespaces and cgroups.
 - Jobs share one image store. As shipped, a job can pull, build, tag and remove images, and another job that runs an image by tag gets whatever the tag points at then. [`imageNames: family`](#imagenames-family-default-shared) gives each job family names of its own, so a tag one job writes is never what another job runs.
@@ -145,6 +145,389 @@ The relay carries BuildKit's gRPC as well, so it never writes an HTTP status of 
 ### Which projects' caches are empty
 
 `GET /micropod/caches` reports `metrics.cache_skip` (skips by reason since boot) and, beside it, `metrics.cache_skip_by_scope`: `{scope: {reason: count}}`, the same skips by the scope of the store left out (a tool's own store scope, such as `global` for an L0 store, or the plan's). A skip with no scope, such as a legacy alias volume's, is only in the total. A scope whose untrusted readers keep counting `no-store-to-read` has no store at all: only a trusted run writes one. At most 1024 scopes are named; later ones count under `(other)`.
+
+## Resource series: per-container and machine stats
+
+The engine samples every container's cgroup and its own kernel every 5 s and keeps the result, so a client draws CPU, memory and disk per container and for the whole machine, as sparklines, from one request instead of polling `docker stats` for each container. Nothing is asked of containerd or of the containers to answer: every answer comes from the engine's own store (`guest/runner/stats_*.go`). Schema `micropod.stats.v1`: within it a field is only ever added, never renamed, removed or given another unit; every answer carries `schema`, and the host's decoder refuses another major version rather than misread it.
+
+### Where to read it
+
+| surface | how |
+| --- | --- |
+| the engine, on the machine's socket (`~/.micropod/hvf/run/docker.sock`) | `GET /micropod/stats/containers`, `/micropod/stats/containers/{id}`, `/micropod/stats/families`, `/micropod/stats/machine` (any `/v1.NN` prefix) |
+| the engine, on a job's delegated socket | the same, scoped to the job's family; `/micropod/stats/machine` is refused ([below](#scoping)) |
+| the host API (Connect, gRPC and REST on `:45454` and `~/.micropod/api.sock`) | `RigService/ListEngineContainerStats`, `GetEngineContainerStats`, `ListEngineFamilyStats`, `GetEngineMachineStats` (`proto/micropod/v1/stats.proto`); REST `GET /v1/rig/stats/containers`, `/v1/rig/stats/containers/{id}`, `/v1/rig/stats/families`, `/v1/rig/stats/machine` |
+| Go (Cuttlefish) | `micropodv1connect.RigServiceClient` from `sdk/go/gen` |
+| MCP | `engine_stats` (`view`: containers, container, families, machine) |
+| CLI | `micropod machine top [<container>] [--families \| --machine] [--since 10m] [--step 30s] [--watch] [--json]` (`machine stats <name>` stays Apple's machines') |
+
+The host API is a pass-through: each call is one guest request, and the guest's JSON decodes into the proto messages as it is (their field names are the engine's JSON keys). It never boots the machine: `unavailable` while the machine does not serve, while its engine predates the routes (HTTP 501 from the guest), or while the sampler is off; `not_found` for a container the engine has no stats for; `invalid_argument` for a query the engine refuses.
+
+### Cadence and retention
+
+| what | value | setting (machine.json `cache.stats`) |
+| --- | --- | --- |
+| a sample of every running container and of the machine | every 5 s, on multiples of 5 s of the guest's clock | `intervalSeconds` 1 to 60 |
+| full resolution | the last hour (720 samples at 5 s) | |
+| one point a minute | the last 24 hours (1440 points) | |
+| a container's writable layer and its volumes' size | each at most once a minute, and never again sooner than 50 times what its last measurement took | `diskIntervalSeconds` 10 to 3600; 0 turns sizes off |
+| a container that stopped running (exited, or removed) | its series is kept 30 minutes after it stopped, 512 such series at most (the oldest stop goes first) | `retainExitedMinutes` 1 to 1440 |
+| all series together | at most 32 MiB | `maxMemoryMiB` 4 to 1024 |
+| everything | on | `mode`: `on`, `off` |
+
+Each minute point holds that minute's samples: the mean of a rate or a share, the max of memory, pids and sizes, the min of free space and available memory (each field's own rule is in the tables below). A request's buckets aggregate the same way.
+
+Retention, precisely:
+
+- A container is listed while the engine has it (created, running, exited), and once removed while its series is kept. After that a stopped container still in the engine is listed with its identity and exit, `latest` null and every bucket null; a removed one is gone.
+- A restart (by its policy or `docker restart`) continues the container's series. The buckets while it was down are null, and the first sample after the start has no rates (its new cgroup's counters start again).
+- A container that ran for less than one interval may have no sample at all: it is listed with its state, exit code and OOM flag, `latest` null.
+- At the memory budget, the series of containers that no longer run go first (the oldest stop first), then the running series with the most points give up their oldest quarter, minute points first. A container never loses its latest sample. `sampler.evicted_points` counts what went.
+- The series live in the engine's memory: a machine restart or a payload apply starts them empty.
+
+### Scoping
+
+| socket | sees |
+| --- | --- |
+| the machine's own socket, no family named | every container, the families, the machine and the sampler |
+| the machine's socket with `X-Micropod-Family: <name>` or `?family=<name>` | that family's containers and family row (both given and different: 403); the machine and the sampler too. The header attributes, it is no boundary, as everywhere on that socket |
+| a job's delegated socket | only its own family (the containers `docker ps` there shows, removed ones included), never the machine's figures or the sampler (`/micropod/stats/machine` answers 403, the list has no `machine` or `sampler`); another family's container is 404 by ID, name and prefix. Every other `/micropod/*` route stays refused there |
+| the host API | as the machine's own socket |
+
+### The query
+
+Every route takes the same parameters; the host API's `EngineStatsQuery` has a field for each (seconds as integers).
+
+| parameter | meaning | default |
+| --- | --- | --- |
+| `since` | the series window, back from the latest sample: a Go duration (`10m`, `90s`, `2h`) or seconds; more than 0 and at most `24h` | the list: no series at all; the other routes: `10m` |
+| `after` | Unix ms: buckets from the one holding `after + 1` on, for a client that polls and appends. It replaces its buckets from the answer's `start_unix_ms` on (the first may have grown) | |
+| `step` | bucket width, a duration or seconds | the resolution the window needs: the interval within the last hour, 1 minute beyond it. Always rounded up to a whole number of that resolution, and widened so a series has at most 720 buckets |
+| `fields` | series columns, comma-separated, by the sample field names below (the machine route: the machine's) | every column |
+| `machine_fields` | the list's machine columns | every column |
+| `state` | `running`, `exited` (exited, dead or removed) or `all` | `all` |
+| `family` | only that family | every family the socket sees |
+| `labels` | `default` (keys starting `io.micropod.`, `cuttle.`, `cuttlefish.`, `com.docker.compose.project`, `com.docker.compose.service`, `org.testcontainers`; values cut to 256 bytes), `all` or `none` | `default` |
+
+An unknown field name, parameter value, or a window past 24 h is HTTP 400 naming the problem; an ambiguous ID prefix 409; no such container 404; a sampler that is off (or not running yet) 503; any other method than GET or HEAD 405.
+
+Every series of one answer is on the same grid: bucket `i` covers `[start_unix_ms + i*step_ms, start_unix_ms + (i+1)*step_ms)`, `start_unix_ms` is a multiple of `step_ms`, and the last bucket holds the latest sample (`sampled_unix_ms`). So families' series add up bucket for bucket, and two answers with the same step line up.
+
+### The answers
+
+Every answer starts with `schema` (`"micropod.stats.v1"`), `sampled_unix_ms` (the latest sample, Unix ms) and `interval_seconds`.
+
+| route | then |
+| --- | --- |
+| `/containers` | `containers` (newest created first), `families` (the most running first), and on the machine's socket `machine` and `sampler` |
+| `/containers/{id}` | `container`. `{id}` is a full ID, a name (one still in the engine first, else the latest to stop) or a unique ID prefix of at least 4 |
+| `/families` | `families` |
+| `/machine` | `machine`, `sampler` |
+
+A container:
+
+| field | |
+| --- | --- |
+| `id`, `name`, `image`, `image_id` | as `docker inspect` has them |
+| `family` | the family it counts under, as in the [capacity report](#admission-the-capacity-report): a delegated socket's owner and what it created, named by the owner's `io.micropod.family` label or its name; or the host's containers with the same `io.micropod.family` (`X-Micropod-Family`); `""` for the host's own, unattributed |
+| `owner_id` | the container whose delegated socket created it; `""` when the host did |
+| `trust`, `cache_scope` | its tier (`trusted`, `untrusted`, `readonly`) and dependency-cache scope; `""` without a cache plan |
+| `stand_in` | `buildkitd` or `binfmt` for a [stand-in](#builds-buildx-builders-the-classic-builder-privileged-containers); absent otherwise |
+| `labels` | per `labels`; absent when none |
+| `limits` | `cpus` (CPU quota in CPUs, 0 for none), `memory_bytes`, `pids`: what the engine gave it |
+| `state` | `created`, `running`, `paused`, `restarting`, `exited`, `dead`, or `removed` |
+| `created_unix_ms`, `started_unix_ms`, `finished_unix_ms` | 0 for never; `finished` is the latest exit |
+| `exit_code`, `oom_killed`, `restarts` | the latest exit, whether the kernel's OOM killer ended it, starts by its restart policy |
+| `latest` | the newest sample, the last one for a container that stopped; null before the first and once its series went |
+| `series` | with a window: `start_unix_ms`, `step_ms`, `count`, then one array of `count` values per column |
+
+A container sample (`latest`, and the series columns but the four latest-only fields). Rates are over the interval before `t_unix_ms`; gauges are the value at it. `null` is a value the sample does not have.
+
+| field | unit | from (the container's cgroup v2) | bucket | null when |
+| --- | --- | --- | --- | --- |
+| `t_unix_ms` | Unix ms | | | |
+| `cpu_cores` | CPU-seconds per second (1 = one CPU busy) | `cpu.stat` `usage_usec` | mean | the first sample of a start |
+| `cpu_throttled_cores` | throttled CPU-seconds per second, summed over CPUs | `cpu.stat` `throttled_usec` | mean | the first sample |
+| `mem_bytes` | bytes: anonymous memory and page cache | `memory.current` | max | |
+| `mem_working_set_bytes` | bytes: `memory.current` less `inactive_file`, what `docker stats` calls usage | `memory.current`, `memory.stat` | max | |
+| `mem_pressure_some_pct`, `mem_pressure_full_pct` | share of the interval, 0 to 100, in which some (all) of its tasks waited on memory | `memory.pressure` totals | mean | the first sample |
+| `cpu_pressure_some_pct`, `io_pressure_some_pct` | the same for CPU and IO | `cpu.pressure`, `io.pressure` | mean | the first sample |
+| `io_read_bps`, `io_write_bps` | bytes per second to and from block devices | `io.stat` | mean | always on the shipped guest: its cgroups do not enable the io controller (guest init and `start.sh` enable cpu, memory, pids and cpuset). The machine's disk IO is in the machine sample |
+| `pids` | processes and threads | `pids.current` | max | |
+| `rootfs_bytes` | bytes on disk of its writable layer | the snapshotter's usage, as `docker system df` | max | not measured yet, or sizes off |
+| `volumes_bytes` | bytes on disk of the named volumes it mounts, shared dependency caches left out | a walk of each volume, as `docker system df -v` | max | not measured yet, or sizes off |
+| `mem_peak_bytes` | latest only: the most since this start | `memory.peak` | | |
+| `mem_max_bytes` | latest only: its memory limit | `memory.max` | | no limit (`max`) |
+| `oom_kills` | latest only: processes the OOM killer ended in this start | `memory.events` `oom_kill` | | |
+| `disk_unix_ms` | latest only: when the sizes were measured | | | |
+
+A family: `name`, `containers` (how many the answer lists), `running`, `latest` (the running members' latest samples summed; null with none running) and with a window `series` (every listed member's buckets summed: a bucket where no member had a value is null).
+
+The machine: `cpus`, `memory_bytes`, `os_disk_total_bytes`, `cache_disk_total_bytes` (0 without a cache disk), `latest`, and with a window `series`. Its sample:
+
+| field | unit | from | bucket |
+| --- | --- | --- | --- |
+| `cpu_cores` | busy CPUs over the interval | `/proc/stat` | mean |
+| `mem_used_bytes`, `mem_available_bytes` | bytes | `/proc/meminfo` (`MemTotal - MemAvailable`, `MemAvailable`) | max, min |
+| `cpu_pressure_some_pct`, `mem_pressure_some_pct`, `mem_pressure_full_pct`, `io_pressure_some_pct`, `io_pressure_full_pct` | share of the interval, 0 to 100 | `/proc/pressure/*` totals | mean |
+| `os_disk_free_bytes`, `cache_disk_free_bytes` | bytes (`cache_*` null without a cache disk) | `statfs` | min |
+| `os_disk_read_bps`, `os_disk_write_bps`, `cache_disk_read_bps`, `cache_disk_write_bps` | bytes per second, whoever caused them | `/proc/diskstats` | mean |
+| `containers_running` | containers sampled in the pass | | max |
+| `containers_cpu_cores`, `containers_mem_bytes`, `containers_mem_working_set_bytes`, `containers_io_read_bps`, `containers_io_write_bps`, `containers_pids` | the containers' samples of the same pass, summed: 0 with none running, null when none of them has the value (`containers_io_*` on the shipped guest) | | mean for rates, max for the rest |
+| `load1` | | `/proc/loadavg` | mean |
+
+The sampler: its policy (`interval_seconds`, `disk_interval_seconds`, `retain_exited_seconds`, `max_memory_bytes`), what it holds (`memory_bytes`, `series`, `points`, `evicted_points`), and what it costs (`passes`, `containers_sampled`, `last_pass_unix_ms`; of the latest pass `last_pass_ms`, `last_pass_cpu_ms` and `last_pass_lock_ms`, how long it held the engine's lock; `cpu_seconds_total`; `disk_passes`, `last_disk_pass_ms`, `disk_cpu_seconds_total` for the sizes).
+
+Through the host API the same fields arrive in the proto messages: a null value is an unset `optional` field (`hasCpuCores` false in Swift), a null bucket is NaN, and the REST and Connect JSON spell field names in lowerCamelCase, NaN as `"NaN"` and 64-bit integers as strings, as proto3 JSON does. The MCP tool and `machine top --json` keep the engine's snake_case names.
+
+### One request for every container's latest sample and a 10-minute sparkline
+
+On the machine's socket, a client that draws a row per container with three sparklines asks once:
+
+```
+curl -s --unix-socket ~/.micropod/hvf/run/docker.sock \
+  'http://d/micropod/stats/containers?since=10m&step=30s&fields=cpu_cores,mem_working_set_bytes,volumes_bytes&machine_fields=cpu_cores,mem_used_bytes'
+```
+
+The answer below is a throwaway machine's (6 vCPUs, the engine of this change), with one Cuttlefish-like job family: an attempt container with a 4-CPU, 2 GiB limit and a workspace volume, busy on one CPU, holding 48 MiB of shared memory and with a 96 MiB file in its volume; a service container; and a step that ran 12 s at one CPU and exited 0. The third container (`cf-run-4242-postgres`, idle) is left out here; nothing else is edited. The attempt's `mem_bytes` (154 MB) is mostly its volume file's page cache; `mem_working_set_bytes` (52 MB) is what it holds. The family's last `cpu_cores` bucket adds the step's CPU to the attempt's. The machine's buckets before the engine started are null.
+
+```json
+{
+  "schema": "micropod.stats.v1",
+  "sampled_unix_ms": 1796038700001,
+  "interval_seconds": 5,
+  "containers": [
+    {
+      "id": "c6ee664575f6136677f8bf0d0f49cf3f01c4970295be9f01ec9748fa8d51b46a",
+      "name": "cf-run-4242-migrate",
+      "image": "alpine:3.20",
+      "image_id": "sha256:ab3fe4defd29ba6231229a4d41440ac8bde8218e85870e53876277faa24b35c4",
+      "family": "cf-run-4242",
+      "owner_id": "",
+      "trust": "untrusted",
+      "cache_scope": "default",
+      "labels": {
+        "io.micropod.family": "cf-run-4242"
+      },
+      "limits": {
+        "cpus": 0,
+        "memory_bytes": 8397287424,
+        "pids": 65536
+      },
+      "state": "exited",
+      "created_unix_ms": 1796038685347,
+      "started_unix_ms": 1796038685410,
+      "finished_unix_ms": 1796038697442,
+      "exit_code": 0,
+      "oom_killed": false,
+      "restarts": 0,
+      "latest": {
+        "t_unix_ms": 1796038695000,
+        "cpu_cores": 1,
+        "cpu_throttled_cores": 0,
+        "mem_bytes": 1064960,
+        "mem_working_set_bytes": 1064960,
+        "mem_pressure_some_pct": 0,
+        "mem_pressure_full_pct": 0,
+        "cpu_pressure_some_pct": 0,
+        "io_pressure_some_pct": 0,
+        "io_read_bps": null,
+        "io_write_bps": null,
+        "pids": 3,
+        "rootfs_bytes": 8192,
+        "volumes_bytes": 0,
+        "mem_peak_bytes": 5459968,
+        "mem_max_bytes": 8397287424,
+        "oom_kills": 0,
+        "disk_unix_ms": 1796038691430
+      },
+      "series": {
+        "start_unix_ms": 1796038080000,
+        "step_ms": 30000,
+        "count": 21,
+        "cpu_cores": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 1],
+        "mem_working_set_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 1101824],
+        "volumes_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0]
+      }
+    },
+    {
+      "id": "3cf2b81eed66099cc944545dafc7cc0c3ea8564d4d361b21cfc8dcb189000f69",
+      "name": "cf-attempt-4242",
+      "image": "alpine:3.20",
+      "image_id": "sha256:ab3fe4defd29ba6231229a4d41440ac8bde8218e85870e53876277faa24b35c4",
+      "family": "cf-run-4242",
+      "owner_id": "",
+      "trust": "untrusted",
+      "cache_scope": "default",
+      "labels": {
+        "cuttle.kind": "attempt",
+        "cuttle.owner": "agent-desktop",
+        "cuttle.run_id": "4242",
+        "io.micropod.family": "cf-run-4242"
+      },
+      "limits": {
+        "cpus": 4,
+        "memory_bytes": 2147483648,
+        "pids": 65536
+      },
+      "state": "running",
+      "created_unix_ms": 1796038601638,
+      "started_unix_ms": 1796038601781,
+      "finished_unix_ms": 0,
+      "exit_code": 0,
+      "oom_killed": false,
+      "restarts": 0,
+      "latest": {
+        "t_unix_ms": 1796038700001,
+        "cpu_cores": 1,
+        "cpu_throttled_cores": 0,
+        "mem_bytes": 153554944,
+        "mem_working_set_bytes": 52412416,
+        "mem_pressure_some_pct": 0,
+        "mem_pressure_full_pct": 0,
+        "cpu_pressure_some_pct": 0,
+        "io_pressure_some_pct": 0,
+        "io_read_bps": null,
+        "io_write_bps": null,
+        "pids": 2,
+        "rootfs_bytes": 12288,
+        "volumes_bytes": 100667392,
+        "mem_peak_bytes": 155426816,
+        "mem_max_bytes": 2147483648,
+        "oom_kills": 0,
+        "disk_unix_ms": 1796038671431
+      },
+      "series": {
+        "start_unix_ms": 1796038080000,
+        "step_ms": 30000,
+        "count": 21,
+        "cpu_cores": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0.997, 0.997, 0.999, 1, 1],
+        "mem_working_set_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 53112832, 53112832, 53104640, 53104640, 53104640],
+        "volumes_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 100667392, 100667392, 100667392, 100667392, 100667392]
+      }
+    }
+  ],
+  "families": [
+    {
+      "name": "cf-run-4242",
+      "containers": 3,
+      "running": 2,
+      "latest": {
+        "t_unix_ms": 1796038700001,
+        "cpu_cores": 1,
+        "cpu_throttled_cores": 0,
+        "mem_bytes": 153886720,
+        "mem_working_set_bytes": 52744192,
+        "mem_pressure_some_pct": 0,
+        "mem_pressure_full_pct": 0,
+        "cpu_pressure_some_pct": 0,
+        "io_pressure_some_pct": 0,
+        "io_read_bps": null,
+        "io_write_bps": null,
+        "pids": 3,
+        "rootfs_bytes": 20480,
+        "volumes_bytes": 100667392
+      },
+      "series": {
+        "start_unix_ms": 1796038080000,
+        "step_ms": 30000,
+        "count": 21,
+        "cpu_cores": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0.997, 0.997, 0.999, 1, 2],
+        "mem_working_set_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 53690368, 53690368, 53682176, 53682176, 54784000],
+        "volumes_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 100667392, 100667392, 100667392, 100667392, 100667392]
+      }
+    }
+  ],
+  "machine": {
+    "cpus": 6,
+    "memory_bytes": 8397287424,
+    "os_disk_total_bytes": 33818648576,
+    "cache_disk_total_bytes": 8453079040,
+    "latest": {
+      "t_unix_ms": 1796038700001,
+      "cpu_cores": 1.624,
+      "mem_used_bytes": 243048448,
+      "mem_available_bytes": 8154238976,
+      "cpu_pressure_some_pct": 0.01,
+      "mem_pressure_some_pct": 0,
+      "mem_pressure_full_pct": 0,
+      "io_pressure_some_pct": 0.05,
+      "io_pressure_full_pct": 0.05,
+      "os_disk_free_bytes": 23367290880,
+      "cache_disk_free_bytes": 8436260864,
+      "containers_running": 2,
+      "containers_cpu_cores": 1,
+      "containers_mem_bytes": 153886720,
+      "containers_mem_working_set_bytes": 52744192,
+      "containers_io_read_bps": null,
+      "containers_io_write_bps": null,
+      "containers_pids": 3,
+      "load1": 1.02,
+      "os_disk_read_bps": 7372,
+      "os_disk_write_bps": 182650,
+      "cache_disk_read_bps": 0,
+      "cache_disk_write_bps": 0
+    },
+    "series": {
+      "start_unix_ms": 1796038080000,
+      "step_ms": 30000,
+      "count": 21,
+      "cpu_cores": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 1.019, 1.019, 1.008, 1.004, 1.5],
+      "mem_used_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 259170304, 259170304, 251023360, 239415296, 249798656]
+    }
+  },
+  "sampler": {
+    "interval_seconds": 5,
+    "disk_interval_seconds": 60,
+    "retain_exited_seconds": 1800,
+    "max_memory_bytes": 33554432,
+    "memory_bytes": 13038,
+    "series": 3,
+    "points": 69,
+    "passes": 20,
+    "containers_sampled": 2,
+    "last_pass_unix_ms": 1796038700001,
+    "last_pass_ms": 0.152,
+    "last_pass_cpu_ms": 0.149,
+    "last_pass_lock_ms": 0.011,
+    "cpu_seconds_total": 0.003035621,
+    "disk_passes": 3,
+    "last_disk_pass_ms": 0.37,
+    "disk_cpu_seconds_total": 0.000529292,
+    "evicted_points": 0
+  }
+}
+```
+
+Its size grows with the containers, the columns and the window, never past 720 buckets a series: with 100 running containers on the same machine this request was 143 KB and took 0.8 ms; with every column 262 KB (1.4 ms); with no window (the latest samples only) 96 KB (0.7 ms); an hour of every column at 5 s, 5.1 MB (18.6 ms). A client that polls keeps the grid and asks with `after=<its last bucket's start>` and the same `step`, so each answer is a bucket or two per series. A UI that refreshes faster than the interval gains nothing: the store changes once per interval (`sampled_unix_ms`).
+
+### Settings
+
+```
+f=~/.micropod/hvf/machine.json
+jq '.cache.stats = {"intervalSeconds": 5, "diskIntervalSeconds": 60, "retainExitedMinutes": 30, "maxMemoryMiB": 32}' "$f" > "$f.new" && mv "$f.new" "$f"
+micropod machine cache policy --docker-socket any     # re-renders run/guest-config/cache-policy.json; the engine reads it within 2 s
+curl -s --unix-socket ~/.micropod/hvf/run/docker.sock 'http://d/micropod/stats/machine?since=10s' | jq .sampler
+```
+
+(`--docker-socket any` on the rig, as for the [sealed store](#turning-it-on): pass the machine's own value.) Every key is optional; one of the wrong type or out of range keeps its default and is logged (`cache policy: stats.…: the stats sampler keeps that setting's default`), never failing the rest of the cache policy. `{"mode": "off"}` stops sampling and drops what is held; every route then answers 503. A new interval applies from the next sample; the full-resolution ring of a series already held is resized to an hour at the new interval (the minute points stay). An engine without this change ignores the key.
+
+### What it costs
+
+Measured on a throwaway 6-vCPU, 8 GiB machine (this payload, the rig's policy) on 30 Nov 2026:
+
+| what | figure |
+| --- | --- |
+| one pass over 100 running containers, every 5 s | 2.28 ms median (3.50 max), of which 2.27 ms CPU (`last_pass_ms`, `last_pass_cpu_ms`, over 24 passes): about 23 µs a container, 0.05 % of one CPU |
+| the engine lock a pass holds (the copy of a few fields per container) | 0.035 ms median, 0.053 ms max (`last_pass_lock_ms`): what a start or stop can wait for the sampler |
+| the engine process in all, 100 idle containers, 180 s windows (`/micropod/metrics?host=1`) | 0.156 % and 0.139 % of one CPU with the sampler, 0.050 % with `stats.mode: off`: the sampler, its size walks and its garbage cost about 0.1 % of one CPU |
+| sizes, 100 containers' layers and volumes | 12 to 36 ms a minute (`last_disk_pass_ms`) |
+| memory | 60 bytes a container point (an 8-byte time and 13 four-byte values), 96 a machine point: at most 43 KB a container for the hour and 86 KB for the day, about 8 KB for a 10-minute job; 100 containers for an hour about 4.3 MB. The rings grow as they fill, up to those sizes; `sampler.memory_bytes` counts what is allocated. The default 32 MiB holds a full day of about 250 containers before the budget trims |
+| a pass in the unit benchmark (`BenchmarkStatsPass100`, 100 containers' cgroup files on the test container's disk) | 1.17 ms, 28 KB and 1119 allocations |
+
+Checked against each container's own cgroup files, read from inside it over the same minute: a container running two busy loops read 2.0007 cores against its `cpu.stat`'s 1.9990; one holding 500 MiB of `/dev/shm` 524,357,632 bytes of working set against its `memory.current` of 525,012,992; a writer of 8 MiB with `oflag=direct` every half second gave a mean `os_disk_write_bps` of 16.46 MB/s against the guest's `/proc/diskstats` 16.35 MB/s; its writable layer read 268,451,840 bytes for a 268,435,456-byte file, and its volume 402,653,184 bytes against `du`'s 402,657,280. A container that exited 3 kept its state, exit code and series after `docker rm` (`state: removed`); one OOM-killed within its first second was listed with `exit_code` 137 and `oom_killed` true, and no sample.
+
+Not covered: per-container block IO bytes (the io controller, above); network bytes (`docker stats` still has them); GPU or other devices. The series do not survive an engine restart.
 
 ## The sealed Go build store
 
