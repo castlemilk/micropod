@@ -155,6 +155,18 @@ func TestStatsSamplerRatesFromCgroupCounters(t *testing.T) {
 	if m[mfRunning] != 1 || !near(float64(m[mfContainersCPU]), 2, 1e-4) || m[mfContainersMem] != 520<<20 || m[mfMemUsed] != 4<<30 {
 		t.Fatalf("machine: running %v cpu %v mem %v used %v", m[mfRunning], m[mfContainersCPU], m[mfContainersMem], m[mfMemUsed])
 	}
+	// Without the io controller (no io.stat) the containers' IO sum is
+	// unknown, not 0.
+	if err := os.Remove(filepath.Join(r.cgroupRoot, statsRuntimeID(1), "io.stat")); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(5 * time.Second)
+	if _, m, _ = r.cs.machine.latest(); !isUnknown(m[mfContainersIOWrite]) || !near(float64(m[mfContainersCPU]), 0, 1e-6) {
+		t.Fatalf("machine without io.stat: io %v cpu %v", m[mfContainersIOWrite], m[mfContainersCPU])
+	}
+	if v := r.latest(a.ID); !isUnknown(v[cfIOWrite]) {
+		t.Fatalf("container without io.stat: %v", v[cfIOWrite])
+	}
 }
 
 // A restart runs the container in a new cgroup whose counters start again:

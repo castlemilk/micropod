@@ -568,6 +568,7 @@ func (cs *containerStats) pass(now time.Time, pol statsPolicy) {
 	disk := cs.disk
 	cs.diskMu.Unlock()
 	var sums [containerFieldCount]float32
+	var have [containerFieldCount]bool
 	running := 0
 	for i := range targets {
 		t := &targets[i]
@@ -594,7 +595,15 @@ func (cs *containerStats) pass(now time.Time, pol statsPolicy) {
 		for f, v := range t.point {
 			if !isUnknown(v) {
 				sums[f] += v
+				have[f] = true
 			}
+		}
+	}
+	// A sum over running containers none of which has the value (the io
+	// controller is off) is unknown, not 0; over no container it is 0.
+	for f := range sums {
+		if running > 0 && !have[f] {
+			sums[f] = unknown
 		}
 	}
 	machinePoint := cs.readMachine(now, running, &sums)
