@@ -9,6 +9,7 @@ struct RigMonitorSettings: View {
     @Bindable var store: AppStore
     @AppStorage(UserDefaultsKeys.showMenuBarCount) private var showMenuBarCount = true
     @AppStorage(RigMonitor.sampleStatsKey) private var sampleStats = true
+    @AppStorage(RigMonitor.readCacheHistoryKey) private var readCacheHistory = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,6 +39,14 @@ struct RigMonitorSettings: View {
                     )
                     .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                Section("Caches") {
+                    Toggle("Read each job's cache record from the local Cuttlefish agent", isOn: $readCacheHistory)
+                        .toggleStyle(.checkbox)
+                    Text(
+                        "Every minute while the Rig tab or the panel is open: the records after the last one read from 127.0.0.1:5555/cache/history (the newest 640 on the first read), kept in memory for 24 hours. They say which stores each job found, attached or skipped. Off, cache health shows the stores alone."
+                    )
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Section("Machine") {
                     LabeledContent("State", value: store.hvfMachine.headline)
                     LabeledContent("Autostart", value: store.hvfMachine.autostartSummary ?? "unknown")
@@ -52,7 +61,8 @@ struct RigMonitorSettings: View {
                         Reads the machine through the API socket (~/.micropod/api.sock), the engine socket \
                         (~/.micropod/hvf/run/docker.sock) and the machine's state file: every 5 s while the \
                         panel or the Rig tab is open (caches and metrics every 15 s, disk usage every 2 \
-                        minutes), every 30 s otherwise, backing off up to 2 minutes when a read fails. It does \
+                        minutes), every 30 s otherwise, backing off up to 2 minutes when a read fails. While \
+                        shown it also reads the local Cuttlefish agent's cache records once a minute. It does \
                         not update itself, link the CLI, start agents, write under ~/.micropod, or start at \
                         login. It changes the rig only when you confirm a machine start, stop or restart, or a \
                         cache scope prune.

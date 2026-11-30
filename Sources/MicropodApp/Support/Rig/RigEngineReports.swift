@@ -184,6 +184,12 @@ struct RigEngineMetrics: Decodable, Equatable, Sendable {
     var cacheEvictedBytes: Int64?
     var cacheLastSweepUnix: Int64?
     var cachePruneSkippedDirty: Int?
+    /// Jobs' views over the sealed Go store since the engine started, by
+    /// what they stacked ("sealed", "sealed+scope").
+    var cacheSealedViewsTotal: [String: Int]?
+    /// What happened to a view's writes at exit (`queued`, `not-pinned`…).
+    var cacheSealedHarvestTotal: [String: Int]?
+    var cacheSealedViewUpperBytesTotal: Int64?
     var api: API?
 
     static func decode(_ data: Data) throws -> RigEngineMetrics {
@@ -308,6 +314,36 @@ struct RigCacheReport: Decodable, Equatable, Sendable {
         var heldBytes: UInt64?
     }
 
+    /// The attach counters since the engine started, as the cache route
+    /// carries them (decoded without key conversion: the keys are scopes).
+    struct Counters: Decodable, Equatable, Sendable {
+        /// Tool kind → attaches.
+        var attach: [String: Int]?
+        /// Skip reason → count.
+        var skip: [String: Int]?
+        /// Scope → skip reason → count. No tool kind: the engine counts
+        /// a scope's skips together.
+        var skipByScope: [String: [String: Int]]?
+        var pruneSkippedDirty: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case attach = "cache_attach"
+            case skip = "cache_skip"
+            case skipByScope = "cache_skip_by_scope"
+            case pruneSkippedDirty = "cache_prune_skipped_dirty"
+        }
+
+        init(
+            attach: [String: Int]? = nil, skip: [String: Int]? = nil, skipByScope: [String: [String: Int]]? = nil,
+            pruneSkippedDirty: Int? = nil
+        ) {
+            self.attach = attach
+            self.skip = skip
+            self.skipByScope = skipByScope
+            self.pruneSkippedDirty = pruneSkippedDirty
+        }
+    }
+
     var units: [Unit]?
     var totals: Totals?
     var budget: Budget?
@@ -316,6 +352,7 @@ struct RigCacheReport: Decodable, Equatable, Sendable {
     var policy: Policy?
     var policyDigest: String?
     var sealed: Sealed?
+    var metrics: Counters?
     /// Why this boot has no shared caches (no cache disk).
     var unavailable: String?
 
@@ -331,10 +368,12 @@ struct RigDiskUsage: Decodable, Equatable, Sendable {
         var id: String?
         var size: Int64?
         var containers: Int64?
+        var repoTags: [String]?
         private enum CodingKeys: String, CodingKey {
             case id = "Id"
             case size = "Size"
             case containers = "Containers"
+            case repoTags = "RepoTags"
         }
     }
 
@@ -349,15 +388,42 @@ struct RigDiskUsage: Decodable, Equatable, Sendable {
         }
         var name: String?
         var usage: Usage?
+        /// `cuttle.*` labels: a Cuttlefish cache volume's project, trust,
+        /// scope (dep, tool, build), ecosystem and mount path.
+        var labels: [String: String]?
+        var createdAt: String?
         private enum CodingKeys: String, CodingKey {
             case name = "Name"
             case usage = "UsageData"
+            case labels = "Labels"
+            case createdAt = "CreatedAt"
         }
     }
 
     struct Container: Decodable, Equatable, Sendable {
+        struct Mount: Decodable, Equatable, Sendable {
+            var name: String?
+            var destination: String?
+            private enum CodingKeys: String, CodingKey {
+                case name = "Name"
+                case destination = "Destination"
+            }
+        }
         var sizeRw: Int64?
-        private enum CodingKeys: String, CodingKey { case sizeRw = "SizeRw" }
+        var names: [String]?
+        var state: String?
+        var labels: [String: String]?
+        /// The named volumes it mounts. Only the names are read: the engine
+        /// records a cache store's bind source and flag, not the
+        /// copy-on-write view an untrusted start gets over it.
+        var mounts: [Mount]?
+        private enum CodingKeys: String, CodingKey {
+            case sizeRw = "SizeRw"
+            case names = "Names"
+            case state = "State"
+            case labels = "Labels"
+            case mounts = "Mounts"
+        }
     }
 
     struct BuildRecord: Decodable, Equatable, Sendable {
@@ -365,11 +431,13 @@ struct RigDiskUsage: Decodable, Equatable, Sendable {
         var size: Int64?
         var inUse: Bool?
         var shared: Bool?
+        var lastUsedAt: String?
         private enum CodingKeys: String, CodingKey {
             case id = "ID"
             case size = "Size"
             case inUse = "InUse"
             case shared = "Shared"
+            case lastUsedAt = "LastUsedAt"
         }
     }
 

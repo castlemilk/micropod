@@ -26,6 +26,16 @@ protocol RigReading: Sendable {
     func inspect(id: String) async throws -> Data
     /// CacheService `PruneCaches` over the API socket.
     func prune(_ request: Micropod_V1_PruneCachesRequest) async throws -> Micropod_V1_PruneCachesResponse
+    /// One page of the local Cuttlefish agent's per-job cache history
+    /// (`127.0.0.1:5555/cache/history`), the records after `after`.
+    func cacheHistory(after: UInt64) async throws -> RigCacheHistoryPage
+}
+
+extension RigReading {
+    /// A reader with no agent beside it has no history.
+    func cacheHistory(after: UInt64) async throws -> RigCacheHistoryPage {
+        throw RigCacheHistoryError.unavailable("absent")
+    }
 }
 
 /// The rig's routes as this Mac serves them: the engine socket under the
@@ -147,6 +157,10 @@ struct LiveRigReader: RigReading {
         // a running janitor first.
         try await api.unary(
             "CacheService", "PruneCaches", request, as: Micropod_V1_PruneCachesResponse.self, timeout: 120)
+    }
+
+    func cacheHistory(after: UInt64) async throws -> RigCacheHistoryPage {
+        try await RigCacheHistoryReader.page(after: after)
     }
 
     // MARK: Plumbing

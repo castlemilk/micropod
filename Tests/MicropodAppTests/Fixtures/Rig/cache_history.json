@@ -1,0 +1,170 @@
+{
+  "schemaVersion": "cache-history-v1",
+  "historyId": "20028064-745a-4e52-8990-b420769a49ba",
+  "createdAt": "2026-11-28T10:22:25.64085Z",
+  "lastSequence": 106,
+  "sessions": 2,
+  "evictedRecords": 99,
+  "lostRecords": 0,
+  "retainedBytes": 40960,
+  "retainedRecords": 7,
+  "status": "available",
+  "complete": false,
+  "leaseCoverage": "unavailable",
+  "coverageReasons": ["partial-instrumentation"],
+  "sessionId": "103e7d1d-f7ac-4854-a4c8-8afdaa003d75",
+  "pendingRecords": 0,
+  "unpersistedLoss": 0,
+  "oldestSequence": 100,
+  "nextAfter": 106,
+  "truncatedBefore": true,
+  "events": [
+    {
+      "sequence": 100,
+      "sessionId": "103e7d1d-f7ac-4854-a4c8-8afdaa003d75",
+      "recordedAt": "2026-11-30T00:50:00Z",
+      "kind": "session-start"
+    },
+    {
+      "sequence": 101,
+      "sessionId": "103e7d1d-f7ac-4854-a4c8-8afdaa003d75",
+      "recordedAt": "2026-11-30T00:53:20Z",
+      "kind": "attempt",
+      "attempt": {
+        "runId": "be58949a-3cfd-482e-95bc-fbf0ca517307",
+        "projectId": "api",
+        "runnerId": "e0cd6f6c-690c-45d7-8b86-5eaa7335a978",
+        "observedAt": "2026-11-30T00:53:20Z",
+        "attemptId": "09306ad4-85d7-460a-a451-f7842e1c1d38",
+        "nodeId": "go",
+        "report": {
+          "proxy": {"requests": 188, "localHits": 188, "upstreamFetches": 0, "upstreamMetadataFetches": 0, "upstreamBytes": 0, "servedBytes": 7658477},
+          "phases": {"prepareMs": 71, "runtimeQueueMs": 0, "executionMs": 6093},
+          "guest": {
+            "plan": "recorded", "scope": "cf-api-9926f7900283", "trust": "untrusted", "trustFrom": "label",
+            "policyDigest": "0add7e981691a7d7",
+            "proxy": [{"kind": "gomod", "decision": "reader-tier"}],
+            "tools": [
+              {"kind": "cargo", "mode": "skipped", "reason": "not-installed", "layer": "L0", "path": "/root/.cargo"},
+              {"kind": "corepack", "mode": "skipped", "reason": "no-store-to-read", "path": "/micropod/cache/corepack"},
+              {"kind": "gobuild", "mode": "skipped", "reason": "no-store-to-read", "path": "/micropod/cache/gobuild"},
+              {"kind": "gomod", "mode": "env", "layer": "L0", "scope": "global", "access": "copy-on-write", "path": "/micropod/cache-l0/gomod"},
+              {"kind": "npm", "mode": "env", "layer": "L0", "scope": "global", "access": "copy-on-write", "path": "/micropod/cache-l0/npm"},
+              {"kind": "pip", "mode": "skipped", "reason": "no-store-to-read", "path": "/micropod/cache/pip/u0"},
+              {"kind": "uv", "mode": "skipped", "reason": "no-store-to-read", "path": "/micropod/cache/uv"},
+              {"kind": "yarn", "mode": "path", "layer": "L0", "scope": "cf-api-9926f7900283", "access": "copy-on-write", "path": "/usr/local/share/.cache/yarn"},
+              {"kind": "yarnberry", "mode": "skipped", "reason": "not-installed", "layer": "L0", "path": "/root/.yarn/berry"}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "sequence": 102,
+      "sessionId": "103e7d1d-f7ac-4854-a4c8-8afdaa003d75",
+      "recordedAt": "2026-11-30T01:53:20Z",
+      "kind": "attempt",
+      "attempt": {
+        "runId": "8b87846a-098b-4ec6-8f16-0763775ba703",
+        "projectId": "api",
+        "runnerId": "e0cd6f6c-690c-45d7-8b86-5eaa7335a978",
+        "observedAt": "2026-11-30T01:53:20Z",
+        "attemptId": "7d5288d8-5af1-42c9-b4fe-0fead04e8d83",
+        "nodeId": "gosec-scan",
+        "report": {
+          "proxy": {
+            "clients": [
+              {"client": "go-mod", "requests": 976, "localHits": 751, "staleHits": 0, "upstream": 221, "errors": 4},
+              {"client": "npm", "requests": 0, "localHits": 0, "staleHits": 0, "upstream": 0, "errors": 0}
+            ],
+            "requests": 976, "localHits": 751, "upstreamFetches": 164, "upstreamMetadataFetches": 57,
+            "upstreamBytes": 69195004, "servedBytes": 385371820
+          },
+          "phases": {"prepareMs": 177, "runtimeQueueMs": 0, "executionMs": 7204241},
+          "guest": {
+            "plan": "recorded", "scope": "cf-api-9926f7900283", "trust": "untrusted", "trustFrom": "label",
+            "policyDigest": "3a4dbfd09a1debd8",
+            "tools": [
+              {"kind": "cargo", "mode": "skipped", "reason": "not-installed", "layer": "L0", "path": "/root/.cargo"},
+              {"kind": "corepack", "mode": "skipped", "reason": "no-store-to-read", "path": "/micropod/cache/corepack"},
+              {"kind": "gobuild", "mode": "env", "layer": "L1", "scope": "cf-api-9926f7900283", "access": "copy-on-write",
+                "path": "/micropod/cache/gobuild",
+                "lowers": ["sealed:9bbd1b0ecc87/std@gen-000003", "sealed:9bbd1b0ecc87/mod@gen-000002"],
+                "trimStamp": true, "upperEntries": 6272, "upperBytes": 1337163776, "upperWhiteouts": 0, "harvest": "not-pinned"},
+              {"kind": "gomod", "mode": "env", "layer": "L0", "scope": "global", "access": "copy-on-write", "path": "/micropod/cache-l0/gomod"},
+              {"kind": "npm", "mode": "env", "layer": "L0", "scope": "global", "access": "copy-on-write", "path": "/micropod/cache-l0/npm"},
+              {"kind": "pip", "mode": "skipped", "reason": "no-store-to-read", "path": "/micropod/cache/pip/u0"},
+              {"kind": "uv", "mode": "skipped", "reason": "no-store-to-read", "path": "/micropod/cache/uv"},
+              {"kind": "yarn", "mode": "skipped", "reason": "user-env", "layer": "L0", "path": "/usr/local/share/.cache/yarn"}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "sequence": 103,
+      "sessionId": "103e7d1d-f7ac-4854-a4c8-8afdaa003d75",
+      "recordedAt": "2026-11-30T02:16:40Z",
+      "kind": "attempt",
+      "attempt": {
+        "runId": "11111111-098b-4ec6-8f16-0763775ba703",
+        "projectId": "cuttlefish",
+        "runnerId": "e0cd6f6c-690c-45d7-8b86-5eaa7335a978",
+        "observedAt": "2026-11-30T02:16:40Z",
+        "attemptId": "22222222-5af1-42c9-b4fe-0fead04e8d83",
+        "nodeId": "test",
+        "report": {
+          "trust": "trusted",
+          "phases": {"prepareMs": 346, "executionMs": 60273},
+          "proxy": {"requests": 0, "localHits": 0, "upstreamFetches": 0, "upstreamMetadataFetches": 0, "upstreamBytes": 0, "servedBytes": 0},
+          "stores": [
+            {"cacheId": "1110c654289bd56f1bc74bd16f019da1edea956c08e9ec98f39d076208513d53", "volumeName": "cf-cache-trusted-dep-4b298d0f4b95-72fa91255c09f0b3", "resolveMs": 2, "ecosystem": "go-mod", "kind": "dep", "mountPath": "/cache/dep/go-mod", "golden": "hit", "commit": "skipped-unchanged"},
+            {"cacheId": "151ff533db93f85fbd5de5ee5d17691f115eb7d09bc74e76b7093a18a968e3e8", "volumeName": "cf-cache-trusted-dep-2cd1f3262e5b-db89a43036d178db", "resolveMs": 3, "ecosystem": "npm", "kind": "dep", "mountPath": "/cache/dep/npm", "golden": "hit", "commit": "queued"},
+            {"cacheId": "07b729573fed695f0f92f5b3f035ded47ff9058f16ee5fb6bfc51ad7cc6dd64d", "volumeName": "cf-cache-trusted-tool-bb68a3082c5a-1add515628f46674", "resolveMs": 2, "kind": "path", "mountPath": "/cache/git", "golden": "cold"}
+          ]
+        }
+      }
+    },
+    {
+      "sequence": 104,
+      "sessionId": "103e7d1d-f7ac-4854-a4c8-8afdaa003d75",
+      "recordedAt": "2026-11-30T02:33:20Z",
+      "kind": "attempt",
+      "attempt": {
+        "projectId": "api",
+        "attemptId": "33333333-5af1-42c9-b4fe-0fead04e8d83",
+        "nodeId": "lint",
+        "report": {"guest": {"plan": "unreadable"}}
+      }
+    },
+    {
+      "sequence": 105,
+      "sessionId": "103e7d1d-f7ac-4854-a4c8-8afdaa003d75",
+      "recordedAt": "2026-11-30T02:40:00Z",
+      "kind": "attempt",
+      "attempt": {"projectId": "api", "attemptId": "44444444-5af1-42c9-b4fe-0fead04e8d83", "nodeId": "broken"}
+    },
+    {
+      "sequence": 106,
+      "sessionId": "103e7d1d-f7ac-4854-a4c8-8afdaa003d75",
+      "recordedAt": "2026-11-30T02:50:00Z",
+      "kind": "attempt",
+      "attempt": {
+        "projectId": "api",
+        "attemptId": "55555555-5af1-42c9-b4fe-0fead04e8d83",
+        "nodeId": "go",
+        "report": {
+          "guest": {
+            "plan": "recorded", "scope": "cf-api-9926f7900283", "trust": "untrusted", "trustFrom": "label",
+            "tools": [
+              {"kind": "corepack", "mode": "skipped", "reason": "no-store-to-read", "path": "/micropod/cache/corepack"},
+              {"kind": "gobuild", "mode": "skipped", "reason": "no-store-to-read", "path": "/micropod/cache/gobuild"},
+              {"kind": "gomod", "mode": "env", "layer": "L0", "scope": "global", "access": "copy-on-write", "path": "/micropod/cache-l0/gomod"},
+              {"kind": "pip", "mode": "skipped", "reason": "no-store-to-read", "path": "/micropod/cache/pip/u0"}
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

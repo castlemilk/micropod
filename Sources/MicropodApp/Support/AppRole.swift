@@ -9,7 +9,8 @@ import Foundation
 /// `rigMonitor` is a local build for a CI rig whose workloads run in the hvf
 /// machine (`MicropodAppRole` = `rig-monitor` in Info.plist, or
 /// `MICROPOD_APP_ROLE=rig-monitor`). It reads the machine through the API
-/// socket, the engine socket and the machine's own state file, and writes
+/// socket, the engine socket and the machine's own state file (and, while
+/// shown, the local Cuttlefish agent's per-job cache records), and writes
 /// nothing outside its own preferences: no CLI links, no agents, no
 /// `~/.micropod` files, no Apple runtime, no updates, no login item. The only
 /// requests that change the rig are the controls an operator confirms (a

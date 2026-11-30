@@ -92,6 +92,20 @@ enum Tokens {
         static let diskWrite = networkRx
     }
 
+    /// Cache health states (RigCacheHealthState). Each state also has its
+    /// own symbol, so none is told apart by colour alone.
+    enum CacheHealth {
+        static let warm = Palette.success
+        static let idle = adaptive(light: 0x6D51B7, dark: 0xB7A6F7)
+        static let empty = adaptive(light: 0x6B7585, dark: 0x9AA5B5)
+        static let missed = Palette.warning
+        static let failing = Palette.danger
+        static let bypassed = adaptive(light: 0x0067CF, dark: 0x73B6FF)
+        static let unused = adaptive(light: 0xC3C9D1, dark: 0x4A525E)
+        /// A cell's fill under its state colour.
+        static let fillOpacity = 0.16
+    }
+
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(
             nsColor: NSColor(name: nil) { appearance in

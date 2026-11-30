@@ -16,6 +16,7 @@ struct RigView: View {
 
     var body: some View {
         let now = Date()
+        let health = monitor.cacheHealth(now: now)
         ScrollView {
             VStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
                 header(now: now)
@@ -26,8 +27,11 @@ struct RigView: View {
                 machineCard(now: now)
                 containersCard(now: now)
                 startsCard
+                cacheHealthCard(health, now: now)
+                cacheTimelineCard(health, now: now)
+                cacheBudgetCard(health, now: now)
+                sealedCard(health, now: now)
                 cachesCard(now: now)
-                sealedCard(now: now)
                 storageCard
                 activityCard
             }
@@ -176,19 +180,44 @@ struct RigView: View {
         }
     }
 
+    // MARK: Cache health
+
+    private func cacheHealthCard(_ health: RigCacheHealthReport, now: Date) -> some View {
+        PanelCard(
+            title: "Cache health by workload", icon: "cache",
+            subtitle:
+                "Each CI workload (project and trust tier) against each kind of cache: what its latest job found, and the store's size now. Click a cell for its stores, jobs and skips."
+        ) {
+            RigCacheHealthSection(report: health, growth: monitor.cacheGrowth, now: now)
+            if let error = monitor.caches.error {
+                RigStaleNote(error: error, since: monitor.caches.updatedAt, now: now)
+            }
+        }
+    }
+
+    private func cacheTimelineCard(_ health: RigCacheHealthReport, now: Date) -> some View {
+        PanelCard(
+            title: "Jobs by hour", icon: "activity",
+            subtitle:
+                "Each workload's jobs over the last 24 hours: the green share of an hour is the share of the cache stores they wanted that they found to attach."
+        ) {
+            RigCacheTimelineSection(monitor: monitor, report: health, now: now)
+        }
+    }
+
+    private func cacheBudgetCard(_ health: RigCacheHealthReport, now: Date) -> some View {
+        PanelCard(title: "Cache budget", icon: "storage") {
+            RigCacheBudgetSection(budget: health.budget, now: now)
+        }
+    }
+
     // MARK: Caches
 
     private func cachesCard(now: Date) -> some View {
         let facts = RigCacheFacts.make(monitor.caches.value, now: now)
-        return PanelCard(title: "Caches", icon: "cache", subtitle: facts.totalLine) {
+        return PanelCard(title: "Cache stores and pruning", icon: "cache", subtitle: facts.totalLine) {
             if let unavailable = facts.unavailable {
                 Text("No shared caches this boot: \(unavailable)").foregroundStyle(Tokens.Palette.warning)
-            }
-            if let utilization = facts.utilization {
-                ProgressView(value: utilization) {
-                    Text("\(Int(utilization * 100))% of the budget").font(Tokens.Typography.metadata)
-                }
-                .tint(utilization > 0.9 ? Tokens.Palette.warning : Tokens.Palette.accent)
             }
             Text(
                 "L0 \(RigFormat.bytes(facts.l0Bytes)) · L1 \(RigFormat.bytes(facts.l1Bytes)) · \(facts.scopeCount ?? 0) scopes · \(facts.unitCount ?? 0) units · \(facts.inUse ?? 0) in use · \(facts.dirty ?? 0) dirty"
@@ -207,7 +236,7 @@ struct RigView: View {
                         Text("Scope")
                         Text("Bytes").gridColumnAlignment(.trailing)
                         Text("Files").gridColumnAlignment(.trailing)
-                        Text("Last written")
+                        Text("Last used")
                         Text("In use")
                         Text("Tools")
                         Text("")
@@ -260,48 +289,9 @@ struct RigView: View {
         }
     }
 
-    private func sealedCard(now: Date) -> some View {
-        let sealed = RigCacheFacts.make(monitor.caches.value, now: now).sealed
-        return PanelCard(title: "Sealed Go build store", icon: "cache-pin") {
-            if let sealed {
-                Grid(alignment: .leading, horizontalSpacing: Tokens.Spacing.lg, verticalSpacing: Tokens.Spacing.xs) {
-                    gridRow("Mode", sealed.mode + (sealed.whyNot.map { " (\($0))" } ?? ""))
-                    gridRow(
-                        "Bytes",
-                        "\(RigFormat.bytes(sealed.usedBytes)) of \(RigFormat.bytes(sealed.maxBytes)) · held \(RigFormat.bytes(sealed.heldBytes))"
-                    )
-                    gridRow(
-                        "Seeds",
-                        "\(sealed.published) published · \(sealed.queued) queued · \(sealed.running ?? "none running") · \(sealed.failed.count) failed"
-                    )
-                    gridRow("Last publish", sealed.lastPublish.map { RigFormat.ago($0, now: now) } ?? "never")
-                }
-                .font(Tokens.Typography.body.monospacedDigit())
-                ForEach(sealed.toolchains) { toolchain in
-                    Text(
-                        "\(toolchain.pinned ? "Pinned" : "Not pinned"): \(toolchain.goVersion ?? "?") · \(toolchain.reference)"
-                    )
-                    .font(Tokens.Typography.metadata).textSelection(.enabled)
-                }
-                ForEach(sealed.generations) { generation in
-                    Text(
-                        "\(generation.series) \(generation.current ?? "—") · \(RigFormat.bytes(generation.bytes)) · \((generation.files ?? 0).formatted()) files · published \(RigFormat.ago(generation.published, now: now))"
-                    )
-                    .font(Tokens.Typography.metadata.monospacedDigit()).foregroundStyle(Tokens.Palette.secondary)
-                }
-                ForEach(sealed.queue, id: \.self) { entry in
-                    Text("Queued: \(entry)").font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.secondary)
-                }
-                ForEach(sealed.failed) { failure in
-                    Text(
-                        "Failed: \(failure.what): \(failure.reason)\(failure.failures.map { " · \($0) tries" } ?? "")\(failure.retryAt.map { " · retry after \(RigFormat.clock($0))" } ?? "")"
-                    )
-                    .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.danger).textSelection(.enabled)
-                }
-            } else {
-                Text(monitor.caches.value == nil ? "Not read yet." : "The engine reports no sealed store.")
-                    .foregroundStyle(Tokens.Palette.secondary)
-            }
+    private func sealedCard(_ health: RigCacheHealthReport, now: Date) -> some View {
+        PanelCard(title: "Sealed Go build store", icon: "cache-pin") {
+            RigSealedStoreSection(sealed: health.sealed, read: monitor.caches.value != nil, now: now)
         }
     }
 

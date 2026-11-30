@@ -159,13 +159,14 @@ final class RigPanelSnapshotTests: XCTestCase {
         try populate(store)
         let name = "micropod-rig-tab"
         _ = try render(
-            RigView(store: store).frame(width: 1180, height: 2600), scheme: .light, name: name,
-            size: NSSize(width: 1180, height: 2600))
+            RigView(store: store).frame(width: 1180, height: 4600), scheme: .light, name: name,
+            size: NSSize(width: 1180, height: 4600))
         // Vision reads a tall page poorly in one pass: read it in bands.
-        let text = try recognizedText(name, bands: 4).lowercased()
+        let text = try recognizedText(name, bands: 8).lowercased()
         for label in [
             "rig", "machine", "containers", "starts and failures", "caches", "by scope", "prune", "by tool",
-            "sealed go build store", "storage", "activity", "decision", "pinned",
+            "sealed go build store", "storage", "activity", "decision", "pinned", "cache health by workload",
+            "jobs by hour", "cache budget", "first out", "seeds",
         ] {
             XCTAssertTrue(text.contains(label), "\(label) in \(text)")
         }

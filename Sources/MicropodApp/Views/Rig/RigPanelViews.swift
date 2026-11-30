@@ -12,7 +12,9 @@ struct RigMenuBarPanel: View {
     let open: (AppStore.ActiveTab) -> Void
 
     static let groupsShown = 4
-    static let activityShown = 3
+    /// Two: the caches' health line took the third one's height (seeds and
+    /// failures are in it), and the panel's height stays bounded.
+    static let activityShown = 2
 
     private var monitor: RigMonitor { store.rig }
     private var controls: RigControls { store.rigControls }
@@ -182,17 +184,15 @@ struct RigMenuBarPanel: View {
                         RigPlaceholder(text: "No shared caches this boot: \(unavailable)")
                     } else if let total = facts.totalLine {
                         RigValueRow(title: "Shared caches", value: total)
+                            .help(
+                                "L0 \(RigFormat.bytes(facts.l0Bytes)) · L1 \(RigFormat.bytes(facts.l1Bytes)) · \(facts.inUse ?? 0) of \(facts.unitCount ?? 0) units in use"
+                            )
                         if let utilization = facts.utilization {
                             ProgressView(value: utilization).progressViewStyle(.linear)
                                 .tint(utilization > 0.9 ? Tokens.Palette.warning : Tokens.Palette.accent)
                                 .accessibilityLabel("Cache budget used")
                                 .accessibilityValue("\(Int(utilization * 100)) percent")
                         }
-                        RigValueRow(
-                            title: "L0 · L1 · in use",
-                            value:
-                                "\(RigFormat.bytes(facts.l0Bytes)) · \(RigFormat.bytes(facts.l1Bytes)) · \(facts.inUse ?? 0) of \(facts.unitCount ?? 0)"
-                        )
                         if let sealed = facts.sealed {
                             RigValueRow(title: "Sealed Go", value: sealedLine(sealed))
                                 .help(sealedHelp(sealed))
@@ -215,6 +215,11 @@ struct RigMenuBarPanel: View {
                     }
                     if let error = monitor.caches.error, monitor.caches.value != nil {
                         RigStaleNote(error: error, since: monitor.caches.updatedAt, now: now)
+                    }
+                    if facts.unavailable == nil, monitor.caches.value != nil {
+                        Divider()
+                        RigCacheHealthCompact(report: monitor.cacheHealth(now: now))
+                            .help("Cache health by workload: open Rig details for the matrix")
                     }
                 }
             }

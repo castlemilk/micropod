@@ -27,7 +27,7 @@ struct RigSourced<Value: Sendable>: Sendable {
 @Observable
 final class RigMonitor {
     enum Source: String, CaseIterable, Sendable {
-        case record, containers, capacity, version, metrics, caches, update, diskUsage, stats
+        case record, containers, capacity, version, metrics, caches, update, diskUsage, stats, cacheHistory
 
         /// Seconds between reads while the panel or window shows, and while
         /// neither does (nil: not read then). The icon needs the record, the
@@ -45,11 +45,15 @@ final class RigMonitor {
             // Each sample is one recorded engine request per container, so
             // it is the slowest of the shown reads (`sampleStats`).
             case .stats: (15, nil)
+            // The local Cuttlefish agent's per-job cache records: only the
+            // ones after the last read, a page or so a minute.
+            case .cacheHistory: (60, nil)
             }
         }
 
         /// Needs the guest engine (skipped while the machine does not serve).
-        var needsEngine: Bool { ![.record, .update].contains(self) }
+        /// The agent's history is on the Mac and outlives the machine.
+        var needsEngine: Bool { ![.record, .update, .cacheHistory].contains(self) }
     }
 
     /// The longest a failing source waits before it is read again.
@@ -62,6 +66,8 @@ final class RigMonitor {
     static let statsMinimumAge: TimeInterval = 10
     /// Settings switch for per-container CPU and memory (on by default).
     static let sampleStatsKey = "rig.sampleContainerStats"
+    /// Settings switch for the Cuttlefish agent's cache history (on).
+    static let readCacheHistoryKey = "rig.readCacheHistory"
     static let activityLimit = 100
 
     private(set) var record = RigSourced<RigMachineRecord>()
@@ -72,6 +78,9 @@ final class RigMonitor {
     private(set) var caches = RigSourced<RigCacheReport>()
     private(set) var update = RigSourced<Micropod_V1_HVFUpdateStatus>()
     private(set) var diskUsage = RigSourced<RigDiskUsage>()
+    private(set) var cacheHistory = RigSourced<RigCacheHistoryWindow>()
+    /// Cache sizes as this process has seen them, for growth.
+    private(set) var cacheGrowth = RigCacheGrowth()
     private(set) var usage: [String: RigContainerUsage] = [:]
     private(set) var activity: [RigActivity] = []
     private(set) var engineReachable = false
@@ -87,6 +96,10 @@ final class RigMonitor {
     /// Whether to sample per-container CPU and memory (`sampleStatsKey`).
     @ObservationIgnored var samplesStats: @MainActor () -> Bool = {
         UserDefaults.standard.object(forKey: RigMonitor.sampleStatsKey) as? Bool ?? true
+    }
+    /// Whether to read the agent's cache history (`readCacheHistoryKey`).
+    @ObservationIgnored var readsCacheHistory: @MainActor () -> Bool = {
+        UserDefaults.standard.object(forKey: RigMonitor.readCacheHistoryKey) as? Bool ?? true
     }
 
     init(reader: any RigReading, clock: @escaping @Sendable () -> Date = { Date() }) {
@@ -163,6 +176,7 @@ final class RigMonitor {
             guard let interval = visible ? source.cadence.visible : source.cadence.hidden else { continue }
             if source.needsEngine, !engineReachable { continue }
             if source == .stats, runningContainers.isEmpty || !samplesStats() { continue }
+            if source == .cacheHistory, !readsCacheHistory() { continue }
             let when = due[source] ?? .distantPast
             if when > now {
                 nextWake = min(nextWake, when.timeIntervalSince(now))
@@ -200,10 +214,12 @@ final class RigMonitor {
                 observe()
             case .caches:
                 caches = succeeded(caches, try await reader.caches())
+                if let report = caches.value { cacheGrowth.record(report, at: clock()) }
                 observe()
             case .update: update = succeeded(update, try await reader.updateStatus())
             case .diskUsage: diskUsage = succeeded(diskUsage, try await reader.diskUsage())
             case .stats: await sampleStats()
+            case .cacheHistory: cacheHistory = succeeded(cacheHistory, try await readCacheHistory())
             }
         } catch {
             let message = MachineModel.describe(error)
@@ -216,6 +232,7 @@ final class RigMonitor {
             case .caches: caches = failed(caches, message)
             case .update: update = failed(update, message)
             case .diskUsage: diskUsage = failed(diskUsage, message)
+            case .cacheHistory: cacheHistory = failed(cacheHistory, message)
             case .stats: break
             }
             let failures = failureCount(source)
@@ -240,6 +257,7 @@ final class RigMonitor {
         case .caches: caches.failures
         case .update: update.failures
         case .diskUsage: diskUsage.failures
+        case .cacheHistory: cacheHistory.failures
         case .stats: 0
         }
     }
@@ -293,6 +311,31 @@ final class RigMonitor {
         usage = fresh
     }
 
+    /// The records after the window's cursor: a first read jumps to the
+    /// newest `backfillRecords`, later reads take at most a few pages.
+    private func readCacheHistory() async throws -> RigCacheHistoryWindow {
+        var window = cacheHistory.value ?? RigCacheHistoryWindow()
+        let reader = reader
+        var page = try await reader.cacheHistory(after: window.cursor)
+        var limit = RigCacheHistoryWindow.laterReadPages
+        if let jump = window.jump(for: page) {
+            let requested = window.cursor
+            window.reset(historyId: page.historyId, from: jump)
+            limit = RigCacheHistoryWindow.firstReadPages
+            // The page in hand holds the records after the jump when it
+            // was read from before the jump and reaches past it.
+            if !(requested <= jump && jump < page.nextAfter) {
+                page = try await reader.cacheHistory(after: jump)
+            }
+        }
+        var pages = 1
+        while window.apply(page, now: clock()), pages < limit {
+            page = try await reader.cacheHistory(after: window.cursor)
+            pages += 1
+        }
+        return window
+    }
+
     /// Records what changed since the last poll as activity.
     private func observe() {
         let next = RigObservation.make(
@@ -312,7 +355,9 @@ final class RigMonitor {
         capacity: Micropod_V1_MachineCapacity? = nil,
         version: RigEngineVersion? = nil, metrics: RigEngineMetrics? = nil, caches: RigCacheReport? = nil,
         update: Micropod_V1_HVFUpdateStatus? = nil, diskUsage: RigDiskUsage? = nil,
-        usage: [String: RigContainerUsage] = [:], activity: [RigActivity] = [], containersError: String? = nil
+        usage: [String: RigContainerUsage] = [:], activity: [RigActivity] = [], containersError: String? = nil,
+        cacheHistory: RigCacheHistoryWindow? = nil, cacheHistoryError: String? = nil,
+        cacheGrowth: RigCacheGrowth? = nil
     ) {
         let now = clock()
         self.record = RigSourced(value: record, updatedAt: record == nil ? nil : now)
@@ -325,6 +370,10 @@ final class RigMonitor {
         self.caches = RigSourced(value: caches, updatedAt: caches == nil ? nil : now)
         self.update = RigSourced(value: update, updatedAt: update == nil ? nil : now)
         self.diskUsage = RigSourced(value: diskUsage, updatedAt: diskUsage == nil ? nil : now)
+        self.cacheHistory = RigSourced(
+            value: cacheHistory, updatedAt: cacheHistory == nil ? nil : now, error: cacheHistoryError,
+            failures: cacheHistoryError == nil ? 0 : 1)
+        if let cacheGrowth { self.cacheGrowth = cacheGrowth }
         self.usage = usage
         self.activity = activity
         engineReachable = containers != nil
