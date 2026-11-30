@@ -469,7 +469,10 @@ type processHooks struct {
 	started       func(string)
 	// tornDown is told how long the pod's teardown took (retireProcess).
 	tornDown func(time.Duration)
-	output   outputSink
+	// exited is told once the process's exit is known, before the pod's
+	// teardown removes its CRI container.
+	exited func()
+	output outputSink
 }
 
 func (n node) run(ctx context.Context, j job, hooks processHooks) (res result, err error) {
@@ -606,6 +609,9 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	logSource := criLogSource{path: filepath.Join(pod.LogDirectory, container.LogPath), diskBacked: hooks.runtimeLogDir != ""}
 	res.ExitCode, res.Reason, err = n.follow(ctx, res.Container, logSource, writeRuntimeLog, handler == "crun")
 	res.ExitKnown = err == nil
+	if res.ExitKnown && hooks.exited != nil {
+		hooks.exited()
+	}
 	return res, err
 }
 

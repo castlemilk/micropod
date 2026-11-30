@@ -188,7 +188,8 @@ func systemCPU() (uint64, error) {
 
 // GET /containers/{id}/stats as Docker answers it. A container that does
 // not exist is 404 (the route's lookup). One that exists but has no running
-// task (created and not started, exited, being removed, or one whose task
+// task (created and not started, exited, being removed, one whose process
+// the engine knows has exited while its teardown runs, or one whose task
 // went between the engine's record and CRI's answer: CRI then says its
 // container is not found, or lists no metrics for it) is 200 with Docker's
 // empty sample (idleStats), never an error: a client that samples a
@@ -287,7 +288,7 @@ type statsRead struct {
 func (s *dockerEngine) readStats(r *http.Request, c *dockerContainer, previous map[string]any, preRead time.Time) (statsRead, error) {
 	s.mu.Lock()
 	out := statsRead{id: c.ID, name: c.Name}
-	runtimeID, removed := c.RuntimeID, c.removed
+	runtimeID, removed, ended := c.RuntimeID, c.removed, c.taskEnded
 	// A restart's start is "starting" too; a failed start is "dead".
 	notStarted := c.Phase == "created" || c.Phase == "starting"
 	limit := c.Config.HostConfig.Memory
@@ -299,14 +300,14 @@ func (s *dockerEngine) readStats(r *http.Request, c *dockerContainer, previous m
 	case runtimeID == "" && notStarted:
 		out.state = statsNotStarted
 		return out, nil
-	case runtimeID == "":
+	case runtimeID == "", ended:
 		out.state = statsStopped
 		return out, nil
 	}
 	res, err := s.node.runtime.ContainerStats(r.Context(), &cri.ContainerStatsRequest{ContainerId: runtimeID})
 	cpu, mem := res.GetStats().GetCpu(), res.GetStats().GetMemory()
 	if err != nil || cpu.GetUsageCoreNanoSeconds() == nil || mem.GetUsageBytes() == nil {
-		if s.statsTaskGone(r.Context(), c, runtimeID) {
+		if s.statsTaskGone(r.Context(), c, runtimeID, err) {
 			out.state = statsStopped
 			return out, nil
 		}
@@ -337,16 +338,22 @@ func (s *dockerEngine) readStats(r *http.Request, c *dockerContainer, previous m
 	return out, nil
 }
 
-// statsTaskGone reports whether CRI's failure to sample runtimeID is the
-// container's task having gone since the engine's record said it ran: the
-// record has moved on (an exit, a removal), or CRI no longer has the
-// container or does not have it running. A CRI that cannot say is not
-// taken for an exit.
-func (s *dockerEngine) statsTaskGone(ctx context.Context, c *dockerContainer, runtimeID string) bool {
+// statsTaskGone reports whether CRI's failure to sample runtimeID (err,
+// or no counters) is the container's task having gone since the engine's
+// record said it ran: the record has moved on (an exit, a removal); CRI no
+// longer has the container (NotFound); containerd has no task by that ID
+// (CRI's "unexpected metrics response: []", the answer when the task
+// service lists no metrics for it, which comes before CRI's own status
+// catches up with the exit); or CRI's status says it is not running. A CRI
+// that cannot say is not taken for an exit.
+func (s *dockerEngine) statsTaskGone(ctx context.Context, c *dockerContainer, runtimeID string, err error) bool {
 	s.mu.Lock()
-	moved := c.removed || c.RuntimeID != runtimeID
+	moved := c.removed || c.taskEnded || c.RuntimeID != runtimeID
 	s.mu.Unlock()
-	if moved {
+	switch {
+	case moved, status.Code(err) == codes.NotFound:
+		return true
+	case status.Code(err) == codes.Unknown && strings.HasPrefix(status.Convert(err).Message(), "unexpected metrics response: []"):
 		return true
 	}
 	st, err := s.node.runtime.ContainerStatus(ctx, &cri.ContainerStatusRequest{ContainerId: runtimeID})

@@ -163,8 +163,25 @@ func TestStatsOfAContainerThatIsNotRunningIsDockersEmptySample(t *testing.T) {
 		{name: "starting", c: statsContainer("starting", "")},
 		{name: "exited", c: statsContainer("exited", "")},
 		{name: "dead", c: statsContainer("dead", "")},
+		// The engine knows the process exited; its teardown is under way
+		// and the record still says running: CRI is not asked.
+		{name: "task ended, teardown under way", c: func() *dockerContainer {
+			c := statsContainer("running", "rt")
+			c.taskEnded = true
+			return c
+		}()},
 		{name: "task gone: empty metrics, CRI exited", c: statsContainer("running", "rt"),
 			stats: func(int) (*cri.ContainerStatsResponse, error) { return nil, taskGoneMetrics },
+			state: criState(cri.ContainerState_CONTAINER_EXITED), wantCRI: true},
+		// containerd's task is gone before CRI's status catches up with the
+		// exit (the two 500s the throwaway machine still answered).
+		{name: "task gone: empty metrics, CRI still says running", c: statsContainer("running", "rt"),
+			stats: func(int) (*cri.ContainerStatsResponse, error) { return nil, taskGoneMetrics },
+			state: criState(cri.ContainerState_CONTAINER_RUNNING), wantCRI: true},
+		{name: "task gone: CRI exited, other error", c: statsContainer("running", "rt"),
+			stats: func(int) (*cri.ContainerStatsResponse, error) {
+				return nil, status.Error(codes.Unknown, "failed to decode metrics")
+			},
 			state: criState(cri.ContainerState_CONTAINER_EXITED), wantCRI: true},
 		{name: "task gone: CRI container not found", c: statsContainer("running", "rt"),
 			stats: func(int) (*cri.ContainerStatsResponse, error) { return nil, criContainerGone },
@@ -259,7 +276,7 @@ func TestStatsStreamAcrossAnExitEndsCleanly(t *testing.T) {
 				if how == "record" {
 					return nil, errors.New("CRI was asked after the record said exited")
 				}
-				rt.state = criState(cri.ContainerState_CONTAINER_EXITED)
+				// containerd's task went; CRI's status still says running.
 				return nil, status.Error(codes.Unknown, "unexpected metrics response: []")
 			}
 			s = statsEngine(t, rt, c)

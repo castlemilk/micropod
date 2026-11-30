@@ -129,6 +129,11 @@ type dockerContainer struct {
 	readersDone        chan struct{}
 	generationLogError string
 	removed            bool
+	// taskEnded: the running start's process has exited and its teardown
+	// (CRI container, pod, caches) is under way; RuntimeID and Phase still
+	// say running until the exit is recorded. Stats does not ask CRI for the
+	// counters of a task it knows has gone (docker_stats_linux.go).
+	taskEnded bool
 	// binds are the descriptors the running start opened, from before the
 	// container runs until it has exited: what a child of its delegated
 	// socket is held to by identity (creatorHoldLocked).
@@ -1458,6 +1463,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 				}
 				s.mu.Lock()
 				c.RuntimeID = id
+				c.taskEnded = false
 				c.archive = newDockerLiveArchive(files, mounts)
 				c.Started = time.Now().UTC()
 				c.Phase = "running"
@@ -1489,6 +1495,11 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			hooks.runtimeLogDir = c.dir()
 		}
 		hooks.tornDown = s.metrics.teardownPhase.observe
+		hooks.exited = func() {
+			s.mu.Lock()
+			c.taskEnded = true
+			s.mu.Unlock()
+		}
 		if c.retainsRootFS() {
 			hooks.bindRootFS = func(ctx context.Context, pod ownedPod, id string) (*dockerRootFSBinding, error) {
 				return s.bindDockerRootFS(ctx, c, pod, id)
