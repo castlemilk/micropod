@@ -166,9 +166,10 @@ enum MachineTopCommand {
     static func samplerLine(_ s: Micropod_V1_EngineStatsSampler) -> String {
         String(
             format:
-                "sampler: every %.0f s; last pass %.2f ms (%.2f ms CPU) over %u containers; %.1f CPU-s in %llu passes; %u series, %llu points, %@ of %@",
-            s.intervalSeconds, s.lastPassMs, s.lastPassCpuMs, s.containersSampled, s.cpuSecondsTotal, s.passes,
-            s.series, s.points, ByteFormat.string(s.memoryBytes), ByteFormat.string(s.maxMemoryBytes))
+                "sampler: every %.0f s; last pass %.2f ms (%.2f ms CPU, %.3f ms holding the engine lock) over %u "
+                + "containers; %.1f CPU-s in %llu passes; %u series, %llu points, %@ of %@",
+            s.intervalSeconds, s.lastPassMs, s.lastPassCpuMs, s.lastPassLockMs, s.containersSampled, s.cpuSecondsTotal,
+            s.passes, s.series, s.points, ByteFormat.string(s.memoryBytes), ByteFormat.string(s.maxMemoryBytes))
     }
 
     static func familyLines(_ families: [Micropod_V1_EngineFamilyStats]) -> String {

@@ -1169,6 +1169,13 @@ public nonisolated struct Micropod_V1_EngineStatsSampler: @unchecked Sendable {
     set {_uniqueStorage()._evictedPoints = newValue}
   }
 
+  /// How long the latest pass held the engine's lock (copying a few fields
+  /// of each container): what a container start or stop could have waited.
+  public var lastPassLockMs: Double {
+    get {_storage._lastPassLockMs}
+    set {_uniqueStorage()._lastPassLockMs = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2650,7 +2657,7 @@ nonisolated extension Micropod_V1_EngineMachineSeries: SwiftProtobuf.Message, Sw
 
 nonisolated extension Micropod_V1_EngineStatsSampler: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EngineStatsSampler"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}interval_seconds\0\u{3}disk_interval_seconds\0\u{3}retain_exited_seconds\0\u{3}max_memory_bytes\0\u{3}memory_bytes\0\u{1}series\0\u{1}points\0\u{1}passes\0\u{3}containers_sampled\0\u{3}last_pass_unix_ms\0\u{3}last_pass_ms\0\u{3}last_pass_cpu_ms\0\u{3}cpu_seconds_total\0\u{3}disk_passes\0\u{3}last_disk_pass_ms\0\u{3}disk_cpu_seconds_total\0\u{3}evicted_points\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}interval_seconds\0\u{3}disk_interval_seconds\0\u{3}retain_exited_seconds\0\u{3}max_memory_bytes\0\u{3}memory_bytes\0\u{1}series\0\u{1}points\0\u{1}passes\0\u{3}containers_sampled\0\u{3}last_pass_unix_ms\0\u{3}last_pass_ms\0\u{3}last_pass_cpu_ms\0\u{3}cpu_seconds_total\0\u{3}disk_passes\0\u{3}last_disk_pass_ms\0\u{3}disk_cpu_seconds_total\0\u{3}evicted_points\0\u{3}last_pass_lock_ms\0")
 
   fileprivate class _StorageClass {
     var _intervalSeconds: Double = 0
@@ -2670,6 +2677,7 @@ nonisolated extension Micropod_V1_EngineStatsSampler: SwiftProtobuf.Message, Swi
     var _lastDiskPassMs: Double = 0
     var _diskCpuSecondsTotal: Double = 0
     var _evictedPoints: UInt64 = 0
+    var _lastPassLockMs: Double = 0
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -2697,6 +2705,7 @@ nonisolated extension Micropod_V1_EngineStatsSampler: SwiftProtobuf.Message, Swi
       _lastDiskPassMs = source._lastDiskPassMs
       _diskCpuSecondsTotal = source._diskCpuSecondsTotal
       _evictedPoints = source._evictedPoints
+      _lastPassLockMs = source._lastPassLockMs
     }
   }
 
@@ -2732,6 +2741,7 @@ nonisolated extension Micropod_V1_EngineStatsSampler: SwiftProtobuf.Message, Swi
         case 15: try { try decoder.decodeSingularDoubleField(value: &_storage._lastDiskPassMs) }()
         case 16: try { try decoder.decodeSingularDoubleField(value: &_storage._diskCpuSecondsTotal) }()
         case 17: try { try decoder.decodeSingularUInt64Field(value: &_storage._evictedPoints) }()
+        case 18: try { try decoder.decodeSingularDoubleField(value: &_storage._lastPassLockMs) }()
         default: break
         }
       }
@@ -2791,6 +2801,9 @@ nonisolated extension Micropod_V1_EngineStatsSampler: SwiftProtobuf.Message, Swi
       if _storage._evictedPoints != 0 {
         try visitor.visitSingularUInt64Field(value: _storage._evictedPoints, fieldNumber: 17)
       }
+      if _storage._lastPassLockMs.bitPattern != 0 {
+        try visitor.visitSingularDoubleField(value: _storage._lastPassLockMs, fieldNumber: 18)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2817,6 +2830,7 @@ nonisolated extension Micropod_V1_EngineStatsSampler: SwiftProtobuf.Message, Swi
         if _storage._lastDiskPassMs != rhs_storage._lastDiskPassMs {return false}
         if _storage._diskCpuSecondsTotal != rhs_storage._diskCpuSecondsTotal {return false}
         if _storage._evictedPoints != rhs_storage._evictedPoints {return false}
+        if _storage._lastPassLockMs != rhs_storage._lastPassLockMs {return false}
         return true
       }
       if !storagesAreEqual {return false}

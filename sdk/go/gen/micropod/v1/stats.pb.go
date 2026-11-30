@@ -1812,8 +1812,11 @@ type EngineStatsSampler struct {
 	DiskCpuSecondsTotal float64 `protobuf:"fixed64,16,opt,name=disk_cpu_seconds_total,json=diskCpuSecondsTotal,proto3" json:"disk_cpu_seconds_total,omitempty"`
 	// Points the memory budget took back.
 	EvictedPoints uint64 `protobuf:"varint,17,opt,name=evicted_points,json=evictedPoints,proto3" json:"evicted_points,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// How long the latest pass held the engine's lock (copying a few fields
+	// of each container): what a container start or stop could have waited.
+	LastPassLockMs float64 `protobuf:"fixed64,18,opt,name=last_pass_lock_ms,json=lastPassLockMs,proto3" json:"last_pass_lock_ms,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *EngineStatsSampler) Reset() {
@@ -1961,6 +1964,13 @@ func (x *EngineStatsSampler) GetDiskCpuSecondsTotal() float64 {
 func (x *EngineStatsSampler) GetEvictedPoints() uint64 {
 	if x != nil {
 		return x.EvictedPoints
+	}
+	return 0
+}
+
+func (x *EngineStatsSampler) GetLastPassLockMs() float64 {
+	if x != nil {
+		return x.LastPassLockMs
 	}
 	return 0
 }
@@ -2191,7 +2201,7 @@ const file_micropod_v1_stats_proto_rawDesc = "" +
 	"\x10os_disk_read_bps\x18\x16 \x03(\x01R\rosDiskReadBps\x12)\n" +
 	"\x11os_disk_write_bps\x18\x17 \x03(\x01R\x0eosDiskWriteBps\x12-\n" +
 	"\x13cache_disk_read_bps\x18\x18 \x03(\x01R\x10cacheDiskReadBps\x12/\n" +
-	"\x14cache_disk_write_bps\x18\x19 \x03(\x01R\x11cacheDiskWriteBps\"\xb5\x05\n" +
+	"\x14cache_disk_write_bps\x18\x19 \x03(\x01R\x11cacheDiskWriteBps\"\xe0\x05\n" +
 	"\x12EngineStatsSampler\x12)\n" +
 	"\x10interval_seconds\x18\x01 \x01(\x01R\x0fintervalSeconds\x122\n" +
 	"\x15disk_interval_seconds\x18\x02 \x01(\x01R\x13diskIntervalSeconds\x122\n" +
@@ -2212,7 +2222,8 @@ const file_micropod_v1_stats_proto_rawDesc = "" +
 	"diskPasses\x12)\n" +
 	"\x11last_disk_pass_ms\x18\x0f \x01(\x01R\x0elastDiskPassMs\x123\n" +
 	"\x16disk_cpu_seconds_total\x18\x10 \x01(\x01R\x13diskCpuSecondsTotal\x12%\n" +
-	"\x0eevicted_points\x18\x11 \x01(\x04R\revictedPointsBBZ@github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1b\x06proto3"
+	"\x0eevicted_points\x18\x11 \x01(\x04R\revictedPoints\x12)\n" +
+	"\x11last_pass_lock_ms\x18\x12 \x01(\x01R\x0elastPassLockMsBBZ@github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1b\x06proto3"
 
 var (
 	file_micropod_v1_stats_proto_rawDescOnce sync.Once

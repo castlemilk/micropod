@@ -326,4 +326,7 @@ message EngineStatsSampler {
   double disk_cpu_seconds_total = 16;
   // Points the memory budget took back.
   uint64 evicted_points = 17;
+  // How long the latest pass held the engine's lock (copying a few fields
+  // of each container): what a container start or stop could have waited.
+  double last_pass_lock_ms = 18;
 }

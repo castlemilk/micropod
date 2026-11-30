@@ -260,6 +260,7 @@ type statsSamplerInfo struct {
 	LastPassUnixMs      int64   `json:"last_pass_unix_ms"`
 	LastPassMs          float64 `json:"last_pass_ms"`
 	LastPassCPUMs       float64 `json:"last_pass_cpu_ms"`
+	LastPassLockMs      float64 `json:"last_pass_lock_ms"`
 	CPUSecondsTotal     float64 `json:"cpu_seconds_total"`
 	DiskPasses          uint64  `json:"disk_passes"`
 	LastDiskPassMs      float64 `json:"last_disk_pass_ms"`
@@ -545,6 +546,7 @@ func (cs *containerStats) pass(now time.Time, pol statsPolicy) {
 	s := cs.engine
 	targets := cs.targets[:0]
 	s.mu.Lock()
+	locked := time.Now()
 	for id, c := range s.containers {
 		if c.removed {
 			continue
@@ -560,6 +562,7 @@ func (cs *containerStats) pass(now time.Time, pol statsPolicy) {
 		targets = append(targets, t)
 	}
 	s.mu.Unlock()
+	held := time.Since(locked)
 
 	cs.diskMu.Lock()
 	disk := cs.disk
@@ -663,6 +666,7 @@ func (cs *containerStats) pass(now time.Time, pol statsPolicy) {
 	cs.info.LastPassUnixMs = ms
 	cs.info.LastPassMs = float64(took.Microseconds()) / 1000
 	cs.info.LastPassCPUMs = float64(cpu.Microseconds()) / 1000
+	cs.info.LastPassLockMs = float64(held.Microseconds()) / 1000
 	cs.info.CPUSecondsTotal += cpu.Seconds()
 	cs.info.EvictedPoints += uint64(evicted)
 	clear(targets)
