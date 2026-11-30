@@ -976,9 +976,9 @@ private struct RigPanelTopList: View {
             Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(Tokens.Palette.secondary)
             ForEach(rows) { row in
                 HStack(spacing: 4) {
-                    if row.guardState?.state == .hot {
-                        Image(systemName: "flame").font(.system(size: 8)).foregroundStyle(Tokens.Palette.warning)
-                            .accessibilityLabel("thrashing at its memory limit")
+                    if let state = row.guardState, state.state == .hot || state.state == .wouldKill {
+                        Image(systemName: state.symbol).font(.system(size: 8)).foregroundStyle(Tokens.Palette.warning)
+                            .accessibilityLabel(state.title)
                     }
                     Text(row.name).foregroundStyle(Tokens.Palette.primary).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 2)
