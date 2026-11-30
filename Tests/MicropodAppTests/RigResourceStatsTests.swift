@@ -169,7 +169,7 @@ final class RigResourceStatsTests: XCTestCase {
         let busy = try XCTUnwrap(groups.first { $0.title == "cf-attempt-gha7c1e2a40b" })
         XCTAssertEqual(busy.rows.count, 3, "the step that exited 2 minutes ago stays")
         XCTAssertEqual(busy.running, 2)
-        XCTAssertEqual(busy.facts, ["acme_api", "untrusted", "run 4242", "attempt"])
+        XCTAssertEqual(busy.facts, ["acme_api", "untrusted", "run 4242"], "the attempt's, whatever is listed first")
         XCTAssertEqual(busy.rows.last?.name, "cf-run-4242-migrate", "a stopped row sorts after running ones on CPU")
         XCTAssertNil(busy.rows.last?.endReason, "a clean exit needs no reason")
 
@@ -301,6 +301,8 @@ final class RigResourceStatsTests: XCTestCase {
         XCTAssertEqual(RigStatsFormat.percent(4.12), "4.1%")
         XCTAssertEqual(RigStatsFormat.percent(62.4), "62%")
         XCTAssertEqual(RigStatsFormat.count(65_536), 65_536.formatted())
+        XCTAssertEqual(RigStatsFormat.minutes(1800), "30 min")
+        XCTAssertEqual(RigStatsFormat.minutes(86_400), "24 h")
     }
 
     func testStateLinesSayAgeAndExit() throws {
@@ -326,7 +328,7 @@ final class RigResourceStatsTests: XCTestCase {
     }
 
     func testColumnsDropImageThenPIDsAsThePaneNarrows() {
-        let wide = RigResourceColumns.compute(width: 1150)
+        let wide = RigResourceColumns.compute(width: 1200)
         XCTAssertNotNil(wide.image)
         XCTAssertTrue(wide.pids)
         let medium = RigResourceColumns.compute(width: 900)

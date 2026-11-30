@@ -134,6 +134,8 @@ struct RigResourceColumns: Equatable {
     static let spacing: CGFloat = 12
     static let state: CGFloat = 132
     static let rowHeight: CGFloat = 42
+    /// Kept clear at each row's end for the list's scroller.
+    static let scrollerInset: CGFloat = 16
 
     var name: CGFloat
     var image: CGFloat?
@@ -149,7 +151,8 @@ struct RigResourceColumns: Equatable {
     var pidsWidth: CGFloat { 34 + 6 + 40 }
 
     static func compute(width: CGFloat) -> RigResourceColumns {
-        let usable = max(0, width - 16)
+        // The row's leading inset and the list's scroller.
+        let usable = max(0, width - 8 - RigResourceColumns.scrollerInset)
         func fixed(image: CGFloat?, spark: CGFloat, pids: Bool) -> CGFloat {
             let probe = RigResourceColumns(name: 0, image: image, spark: spark, pids: pids)
             var total = state + probe.cpu + probe.memory + probe.disk + (pids ? probe.pidsWidth : 0) + (image ?? 0)
@@ -249,7 +252,7 @@ private struct RigResourceHeader: View {
             if columns.pids { button(.pids, width: columns.pidsWidth, alignment: .trailing) }
         }
         .font(Tokens.Typography.metadata.weight(.semibold)).foregroundStyle(Tokens.Palette.secondary)
-        .padding(.leading, 8).padding(.vertical, 6)
+        .padding(.leading, 8).padding(.trailing, RigResourceColumns.scrollerInset).padding(.vertical, 6)
     }
 
     private func button(_ key: RigResourceSort, width: CGFloat, alignment: Alignment) -> some View {
@@ -342,7 +345,7 @@ private struct RigResourceGroupHeader: View {
                     sparkWidth: 34, valueWidth: 40, emphasized: true)
             }
         }
-        .padding(.leading, 8).padding(.vertical, 5)
+        .padding(.leading, 8).padding(.trailing, RigResourceColumns.scrollerInset).padding(.vertical, 5)
         .frame(height: RigResourceColumns.rowHeight)
         .background(Tokens.Palette.canvas)
         .overlay(alignment: .bottom) { Divider() }
@@ -412,7 +415,7 @@ struct RigResourceRowView: View {
                         valueWidth: 40)
                 }
             }
-            .padding(.leading, 8).padding(.vertical, 4)
+            .padding(.leading, 8).padding(.trailing, RigResourceColumns.scrollerInset).padding(.vertical, 4)
             .frame(height: RigResourceColumns.rowHeight)
             .background(background)
             .overlay(alignment: .leading) {

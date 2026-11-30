@@ -114,7 +114,7 @@ struct RigView: View {
                     Text(limits).font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.secondary)
                 }
                 Text(
-                    "· stopped ones stay \(RigFormat.duration(snapshot.retainExitedSeconds)) after they exit · click a row for its charts"
+                    "· stopped ones stay \(RigStatsFormat.minutes(snapshot.retainExitedSeconds)) after they exit · click a row for its charts"
                 )
                 .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.tertiary).lineLimit(1)
                 Spacer()

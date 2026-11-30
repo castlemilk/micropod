@@ -655,6 +655,14 @@ enum RigResourceGrouping {
             }
             grouped[key.id]?.rows.append(row)
         }
+        // A job is described by its attempt (or the container it is named
+        // after), not by whichever step was listed first.
+        for id in grouped.keys {
+            guard let rows = grouped[id]?.rows,
+                let lead = rows.first(where: { $0.kind == "attempt" || $0.name == $0.family })
+            else { continue }
+            grouped[id]?.facts = facts(of: lead)
+        }
         return sort(Array(grouped.values), by: order, now: now)
     }
 
@@ -663,7 +671,6 @@ enum RigResourceGrouping {
         if let project = row.project { facts.append(project) }
         if !row.trust.isEmpty { facts.append(row.trust) }
         if let run = row.run { facts.append("run \(run)") }
-        if let kind = row.kind { facts.append(kind) }
         if facts.isEmpty, !row.cacheScope.isEmpty { facts.append(row.cacheScope) }
         return facts
     }
@@ -949,6 +956,12 @@ enum RigStatsFormat {
     /// 4 → "4", 1.5 → "1.5".
     static func trimmed(_ value: Double) -> String {
         value == value.rounded() ? String(Int(value)) : String(format: "%.2g", value)
+    }
+
+    /// A retention as it is set: 1800 → "30 min", 5400 → "90 min", 86400 → "24 h".
+    static func minutes(_ seconds: Double) -> String {
+        let minutes = Int((seconds / 60).rounded())
+        return minutes >= 120 && minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes) min"
     }
 
     /// "running · 12 m 3 s", "exited 137 · 3 m ago".
