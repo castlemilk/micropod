@@ -85,6 +85,18 @@ n() {
 }
 raw() { "$@" 2>&1 | tr -d '\r'; }
 out() { "$@" 2>&1 | tr -d '\r' | sed -e 's/[[:space:]]*$//' | tr '\n' ' ' | sed -e 's/ $//'; }
+within() { # SECONDS CMD...: CMD's exit code, or a signal's once SECONDS pass
+    secs=$1
+    shift
+    "$@" &
+    pid=$!
+    (sleep "$secs" && kill "$pid" 2>/dev/null) &
+    guard=$!
+    wait "$pid"
+    rc=$?
+    kill "$guard" 2>/dev/null
+    return "$rc"
+}
 eventually() { # SECONDS WANT CMD...: CMD's output, once it is WANT or the time is up
     secs=$1 want=$2
     shift 2
@@ -303,6 +315,9 @@ t cp.archive-out ok $D cp -a "$E:/own" "$W/own"
 t cp.archive-in ok $D cp -a "$W/cp-in.txt" "$E:/tmp/cp-a.txt"
 t cp.stream-out ok sh -c "$D cp $E:/etc/os-release - | tar -t | grep -q os-release"
 t cp.stream-in ok sh -c "tar -C $W -cf - cp-in.txt | $D cp - $E:/tmp/"
+# The runtime's /etc files: read out as the container sees them, never written.
+c cp.etc.out "$(out sh -c "$D cp $E:/etc/hostname - | tar -xO")" "$(out $D exec "$E" cat /etc/hostname)"
+t cp.etc.in "refuse:managed by the runtime" $D cp "$W/cp-in.txt" "$E:/etc/hostname"
 S="$P-stopped"
 t cp.stopped.create ok $D create --name "$S" $L "$I" true
 t cp.stopped-in ok $D cp "$W/cp-in.txt" "$S:/cp-in.txt"
@@ -488,6 +503,10 @@ t compose.top ok DC top app
 t compose.port note DC port db 6379
 t compose.wait.start ok DC --profile wait up -d waiter
 c compose.wait "$(DC --profile wait wait waiter >/dev/null 2>&1; echo $?)" 4
+# In the foreground compose 5 subscribes to the project's events from the
+# daemon's clock (info.SystemTime) and exits with the service's code.
+c compose.up.foreground "$(within 120 DC --profile wait up --no-color --abort-on-container-exit --exit-code-from waiter waiter >"$W/logs/compose.up.foreground.out" 2>&1; echo $?)" 4
+c compose.up.foreground.exit "$(grep -c 'exited with code 4' "$W/logs/compose.up.foreground.out")" 1
 t compose.restart ok DC restart -t 1 app
 t compose.stop ok DC stop -t 1 built
 t compose.start ok DC start built

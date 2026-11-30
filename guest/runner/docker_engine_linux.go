@@ -2430,6 +2430,10 @@ func (s *dockerEngine) info() map[string]any {
 	}
 	info["OperatingSystem"] = "Micropod"
 	info["OSVersion"] = ""
+	// The guest's clock, the one event times are stamped with: compose's
+	// foreground `up` subscribes to /events from it (since=SystemTime) and
+	// refuses a daemon that reports none.
+	info["SystemTime"] = time.Now().Format(time.RFC3339Nano)
 	var sys unix.Sysinfo_t
 	if unix.Sysinfo(&sys) == nil {
 		info["MemTotal"] = sys.Totalram * uint64(sys.Unit)
