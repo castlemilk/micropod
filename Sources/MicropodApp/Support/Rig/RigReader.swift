@@ -1,6 +1,7 @@
 import Foundation
 import MicropodCore
 import MicropodRuntime
+import SwiftProtobuf
 
 /// Where the rig's facts come from. Reads only, except `prune`, which the
 /// monitor sends only for a preview the operator confirmed.
@@ -29,12 +30,30 @@ protocol RigReading: Sendable {
     /// One page of the local Cuttlefish agent's per-job cache history
     /// (`127.0.0.1:5555/cache/history`), the records after `after`.
     func cacheHistory(after: UInt64) async throws -> RigCacheHistoryPage
+    /// The engine's resource series of every container, its families and
+    /// the machine (`GET /micropod/stats/containers`): a watch route that
+    /// answers from the engine's own store.
+    func engineStats(_ query: Micropod_V1_EngineStatsQuery) async throws -> Micropod_V1_EngineContainerStatsList
+    /// One container's series (`GET /micropod/stats/containers/{id}`).
+    func engineContainerStats(id: String, _ query: Micropod_V1_EngineStatsQuery) async throws
+        -> Micropod_V1_EngineContainerStatsReply
 }
 
 extension RigReading {
     /// A reader with no agent beside it has no history.
     func cacheHistory(after: UInt64) async throws -> RigCacheHistoryPage {
         throw RigCacheHistoryError.unavailable("absent")
+    }
+
+    /// A reader without the routes: the monitor samples `docker stats`.
+    func engineStats(_ query: Micropod_V1_EngineStatsQuery) async throws -> Micropod_V1_EngineContainerStatsList {
+        throw RigEngineStatsError.unsupported("not read")
+    }
+
+    func engineContainerStats(id: String, _ query: Micropod_V1_EngineStatsQuery) async throws
+        -> Micropod_V1_EngineContainerStatsReply
+    {
+        throw RigEngineStatsError.unsupported("not read")
     }
 }
 
@@ -161,6 +180,44 @@ struct LiveRigReader: RigReading {
 
     func cacheHistory(after: UInt64) async throws -> RigCacheHistoryPage {
         try await RigCacheHistoryReader.page(after: after)
+    }
+
+    func engineStats(_ query: Micropod_V1_EngineStatsQuery) async throws -> Micropod_V1_EngineContainerStatsList {
+        try await stats("/micropod/stats/containers", query)
+    }
+
+    func engineContainerStats(id: String, _ query: Micropod_V1_EngineStatsQuery) async throws
+        -> Micropod_V1_EngineContainerStatsReply
+    {
+        guard RigContainerReference.isValid(id) else { throw MicropodError.message("invalidArgument: container id") }
+        return try await stats("/micropod/stats/containers/\(id)", query)
+    }
+
+    /// A stats route: decoded as the host API decodes it (null is unset, or
+    /// NaN in a series; another schema version is refused), with the
+    /// status mapped to why there is no answer.
+    private func stats<M: SwiftProtobuf.Message>(_ path: String, _ query: Micropod_V1_EngineStatsQuery)
+        async throws -> M
+    {
+        let docker = docker
+        guard docker.reachable else {
+            throw MicropodError.message(
+                "unavailable: the machine's engine socket is not there (\(layout.dockerSocket.lastPathComponent))")
+        }
+        let parameters = RigResourceQuery.parameters(query)
+        let response = try await withDeadline(Deadline.fast) {
+            try await docker.request("GET", path, query: parameters, timeout: Deadline.fast)
+        }
+        guard response.status == 200 else {
+            let message =
+                ((try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any])?["message"] as? String
+                ?? String(decoding: response.body.prefix(512), as: UTF8.self)
+            throw RigEngineStatsError.from(status: response.status, message: message)
+        }
+        let body = response.body
+        return try await Task.detached(priority: .utility) {
+            try HVFMachineClient.decodeEngineStats(body, as: M.self)
+        }.value
     }
 
     // MARK: Plumbing

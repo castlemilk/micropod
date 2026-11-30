@@ -446,8 +446,10 @@ final class AppStore {
         // A rig monitor never observes or starts Apple's runtime.
         self.appleRuntimeEnabled = role.isRigMonitor ? false : appleRuntimeEnabled ?? Self.appleRuntimeEnabledAtLaunch()
         hvfMachine = MachineModel(client: machineClient ?? LocalAPIMachineClient())
-        let layout = HVFMachineLayout(
-            root: HVFMachineLayout.standardRoot(home: FileManager.default.homeDirectoryForCurrentUser))
+        // The machine root as the CLI finds it: MICROPOD_HVF_ROOT names a
+        // throwaway machine (with MICROPOD_API_SOCK and MICROPOD_API_PORT for
+        // its API), else ~/.micropod/hvf.
+        let layout = HVFMachineLayout(environment: ProcessInfo.processInfo.environment)
         rig = RigMonitor(reader: rigReader ?? LiveRigReader(layout: layout))
         rigControls = RigControls(monitor: rig, machine: hvfMachine, layout: layout)
         runtimeAutoStartEnabled = runtimeDefaults.bool(forKey: UserDefaultsKeys.runtimeAutoStart)

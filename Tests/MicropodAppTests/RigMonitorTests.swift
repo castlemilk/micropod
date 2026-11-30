@@ -40,6 +40,16 @@ enum RigFixture {
         try proto(Micropod_V1_HVFUpdateStatus.self, "api_update_status")
     }
     static func caches() throws -> RigCacheReport { try RigCacheReport.decode(data("caches")) }
+    /// GET /micropod/stats/containers?since=10m&step=15s with the list's
+    /// fields, decoded as the reader decodes it.
+    static func engineStats() throws -> Micropod_V1_EngineContainerStatsList {
+        try HVFMachineClient.decodeEngineStats(data("stats_containers"))
+    }
+    static func resources() throws -> RigResourceSnapshot {
+        RigResourceMerge.merge(previous: nil, answer: try engineStats(), legacy: false)
+    }
+    /// The fixture's latest sample time.
+    static let statsSampledAt = Date(timeIntervalSince1970: 1_796_038_700.001)
     static func metrics() throws -> RigEngineMetrics { try RigEngineMetrics.decode(data("metrics")) }
     static func version() throws -> RigEngineVersion {
         try JSONDecoder().decode(RigEngineVersion.self, from: data("version"))
@@ -628,6 +638,37 @@ final class FakeRigReader: RigReading, @unchecked Sendable {
         note("prune \(request.scope)")
         lock.withLock { pruneRequests.append(request) }
         return pruneResult
+    }
+
+    /// The engine's stats answers, in order (the last repeats); none: an
+    /// engine without the routes.
+    var engineStatsAnswers: [Result<Micropod_V1_EngineContainerStatsList, Error>] = []
+    private(set) var engineStatsQueries: [Micropod_V1_EngineStatsQuery] = []
+
+    func engineStats(_ query: Micropod_V1_EngineStatsQuery) async throws -> Micropod_V1_EngineContainerStatsList {
+        note("engineStats")
+        return try lock.withLock { () -> Result<Micropod_V1_EngineContainerStatsList, Error> in
+            engineStatsQueries.append(query)
+            return engineStatsAnswers.count > 1
+                ? engineStatsAnswers.removeFirst()
+                : engineStatsAnswers.first ?? .failure(RigEngineStatsError.unsupported("HTTP 501: unavailable"))
+        }.get()
+    }
+
+    func engineContainerStats(id: String, _ query: Micropod_V1_EngineStatsQuery) async throws
+        -> Micropod_V1_EngineContainerStatsReply
+    {
+        note("engineContainerStats \(id)")
+        let list = try RigFixture.engineStats()
+        guard let container = list.containers.first(where: { $0.id == id || $0.name == id }) else {
+            throw RigEngineStatsError.notFound("no stats for container: \(id)")
+        }
+        return .with {
+            $0.schema = list.schema
+            $0.sampledUnixMs = list.sampledUnixMs
+            $0.intervalSeconds = list.intervalSeconds
+            $0.container = container
+        }
     }
 }
 

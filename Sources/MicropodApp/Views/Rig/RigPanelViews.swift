@@ -115,7 +115,12 @@ struct RigMenuBarPanel: View {
                                 : "The machine's engine is not serving")
                     } else {
                         HStack(spacing: 6) {
-                            Text(counts.summary).foregroundStyle(Tokens.Palette.primary)
+                            Text(
+                                monitor.resources.value != nil && !groups.isEmpty
+                                    ? "\(counts.summary) · \(groups.count) job\(groups.count == 1 ? "" : "s")"
+                                    : counts.summary
+                            )
+                            .foregroundStyle(Tokens.Palette.primary)
                             Spacer(minLength: 4)
                             if let headroom = counts.headroom {
                                 Text("room for \(headroom)").foregroundStyle(Tokens.Palette.tertiary)
@@ -126,7 +131,14 @@ struct RigMenuBarPanel: View {
                         if let error = monitor.containers.error {
                             RigStaleNote(error: error, since: monitor.containers.updatedAt, now: now)
                         }
-                        if groups.isEmpty {
+                        if let snapshot = monitor.resources.value {
+                            // The engine's series: the machine's sparklines and
+                            // the busiest containers stand in for the job lines
+                            // (every job is in Rig details).
+                            Divider()
+                            RigResourcePanelContent(snapshot: snapshot)
+                                .help(groups.map { "\($0.title): \($0.running) running" }.joined(separator: "\n"))
+                        } else if groups.isEmpty {
                             Text("No containers running").font(Tokens.Typography.metadata)
                                 .foregroundStyle(Tokens.Palette.secondary).padding(.vertical, 4)
                         } else {

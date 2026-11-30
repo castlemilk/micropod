@@ -27,7 +27,8 @@ struct RigSourced<Value: Sendable>: Sendable {
 @Observable
 final class RigMonitor {
     enum Source: String, CaseIterable, Sendable {
-        case record, containers, capacity, version, metrics, caches, update, diskUsage, stats, cacheHistory
+        case record, containers, capacity, version, metrics, caches, update, diskUsage, stats, cacheHistory,
+            engineStats
 
         /// Seconds between reads while the panel or window shows, and while
         /// neither does (nil: not read then). The icon needs the record, the
@@ -48,6 +49,11 @@ final class RigMonitor {
             // The local Cuttlefish agent's per-job cache records: only the
             // ones after the last read, a page or so a minute.
             case .cacheHistory: (60, nil)
+            // The engine's resource series: one watch-route request for
+            // every container's latest sample and sparkline, polled with
+            // `after` so each answer is a bucket or two. The engine samples
+            // every 5 s; reading faster gains nothing.
+            case .engineStats: (10, nil)
             }
         }
 
@@ -69,6 +75,24 @@ final class RigMonitor {
     /// Settings switch for the Cuttlefish agent's cache history (on).
     static let readCacheHistoryKey = "rig.readCacheHistory"
     static let activityLimit = 100
+    /// How long an engine without the stats routes (or with its sampler
+    /// off) waits before it is asked again: a payload update brings them.
+    static let engineStatsReprobe: TimeInterval = 300
+
+    /// Whether the engine keeps resource series (`/micropod/stats/*`).
+    enum EngineStatsSupport: Equatable, Sendable {
+        case unknown
+        case supported
+        /// An older engine (no routes) or a sampler switched off: CPU and
+        /// memory come from `docker stats` instead.
+        case unsupported(String)
+
+        var isSupported: Bool { self == .supported }
+        var isUnsupported: Bool {
+            if case .unsupported = self { return true }
+            return false
+        }
+    }
 
     private(set) var record = RigSourced<RigMachineRecord>()
     private(set) var containers = RigSourced<[RigContainer]>()
@@ -79,6 +103,9 @@ final class RigMonitor {
     private(set) var update = RigSourced<Micropod_V1_HVFUpdateStatus>()
     private(set) var diskUsage = RigSourced<RigDiskUsage>()
     private(set) var cacheHistory = RigSourced<RigCacheHistoryWindow>()
+    /// The engine's resource series on the 10-minute grid.
+    private(set) var resources = RigSourced<RigResourceSnapshot>()
+    private(set) var engineStatsSupport = EngineStatsSupport.unknown
     /// Cache sizes as this process has seen them, for growth.
     private(set) var cacheGrowth = RigCacheGrowth()
     private(set) var usage: [String: RigContainerUsage] = [:]
@@ -173,11 +200,20 @@ final class RigMonitor {
         engineReachable = await reader.engineReachable()
         var nextWake = visible ? 1.0 : 30.0
         for source in Source.allCases {
-            guard let interval = visible ? source.cadence.visible : source.cadence.hidden else { continue }
+            guard let cadence = visible ? source.cadence.visible : source.cadence.hidden else { continue }
             if source.needsEngine, !engineReachable { continue }
-            if source == .stats, runningContainers.isEmpty || !samplesStats() { continue }
+            // Per-container CPU and memory come from the engine's series
+            // when it keeps them; `docker stats` only for an older engine.
+            if source == .stats,
+                runningContainers.isEmpty || !samplesStats() || !engineStatsSupport.isUnsupported
+            {
+                continue
+            }
             if source == .cacheHistory, !readsCacheHistory() { continue }
             let when = due[source] ?? .distantPast
+            let interval =
+                source == .engineStats && engineStatsSupport.isUnsupported
+                ? max(cadence, Self.engineStatsReprobe) : cadence
             if when > now {
                 nextWake = min(nextWake, when.timeIntervalSince(now))
                 continue
@@ -220,6 +256,7 @@ final class RigMonitor {
             case .diskUsage: diskUsage = succeeded(diskUsage, try await reader.diskUsage())
             case .stats: await sampleStats()
             case .cacheHistory: cacheHistory = succeeded(cacheHistory, try await readCacheHistory())
+            case .engineStats: try await readEngineStats()
             }
         } catch {
             let message = MachineModel.describe(error)
@@ -233,6 +270,7 @@ final class RigMonitor {
             case .update: update = failed(update, message)
             case .diskUsage: diskUsage = failed(diskUsage, message)
             case .cacheHistory: cacheHistory = failed(cacheHistory, message)
+            case .engineStats: resources = failed(resources, message)
             case .stats: break
             }
             let failures = failureCount(source)
@@ -258,6 +296,7 @@ final class RigMonitor {
         case .update: update.failures
         case .diskUsage: diskUsage.failures
         case .cacheHistory: cacheHistory.failures
+        case .engineStats: resources.failures
         case .stats: 0
         }
     }
@@ -311,6 +350,58 @@ final class RigMonitor {
         usage = fresh
     }
 
+    /// The engine's list answer merged into the 10-minute grid. The first
+    /// read asks for the whole window; later ones only for the buckets from
+    /// the grid's last on. An engine without the routes, or whose sampler
+    /// is off, is asked again every `engineStatsReprobe` and `docker stats`
+    /// is sampled meanwhile; one that does not know the avg10 columns is
+    /// asked with the older ones.
+    private func readEngineStats() async throws {
+        let reader = reader
+        let previous = resources.value
+        var legacy = previous?.legacy ?? false
+        let after = previous.flatMap { $0.grid.count > 0 ? $0.grid.lastBucketMs : nil }
+        var answer: Micropod_V1_EngineContainerStatsList
+        do {
+            do {
+                answer = try await reader.engineStats(RigResourceQuery.list(legacy: legacy, after: after))
+            } catch let error as RigEngineStatsError where error.isUnknownField && !legacy {
+                legacy = true
+                answer = try await reader.engineStats(RigResourceQuery.list(legacy: true, after: nil))
+            }
+        } catch let error as RigEngineStatsError {
+            switch error {
+            case .unsupported(let message), .off(let message):
+                engineStatsSupport = .unsupported(message)
+                resources = RigSourced()
+                due[.engineStats] = clock().addingTimeInterval(Self.engineStatsReprobe)
+                return
+            default: throw error
+            }
+        }
+        let snapshot = RigResourceMerge.merge(previous: previous, answer: answer, legacy: legacy)
+        resources = succeeded(resources, snapshot)
+        if !engineStatsSupport.isSupported {
+            engineStatsSupport = .supported
+            previousStats = [:]
+        }
+        usage = Self.usage(from: snapshot, at: clock())
+    }
+
+    /// CPU and working set by container from the series' latest samples,
+    /// for the views that show `usage`.
+    nonisolated static func usage(from snapshot: RigResourceSnapshot, at now: Date) -> [String: RigContainerUsage] {
+        var out: [String: RigContainerUsage] = [:]
+        for container in snapshot.containers where container.state == "running" && container.hasLatest {
+            let latest = container.latest
+            guard latest.hasMemWorkingSetBytes || latest.hasCpuCores else { continue }
+            out[container.id] = RigContainerUsage(
+                cores: latest.hasCpuCores ? latest.cpuCores : nil,
+                memoryBytes: latest.hasMemWorkingSetBytes ? latest.memWorkingSetBytes : 0, sampledAt: now)
+        }
+        return out
+    }
+
     /// The records after the window's cursor: a first read jumps to the
     /// newest `backfillRecords`, later reads take at most a few pages.
     private func readCacheHistory() async throws -> RigCacheHistoryWindow {
@@ -357,7 +448,7 @@ final class RigMonitor {
         update: Micropod_V1_HVFUpdateStatus? = nil, diskUsage: RigDiskUsage? = nil,
         usage: [String: RigContainerUsage] = [:], activity: [RigActivity] = [], containersError: String? = nil,
         cacheHistory: RigCacheHistoryWindow? = nil, cacheHistoryError: String? = nil,
-        cacheGrowth: RigCacheGrowth? = nil
+        cacheGrowth: RigCacheGrowth? = nil, resources: RigResourceSnapshot? = nil
     ) {
         let now = clock()
         self.record = RigSourced(value: record, updatedAt: record == nil ? nil : now)
@@ -374,7 +465,9 @@ final class RigMonitor {
             value: cacheHistory, updatedAt: cacheHistory == nil ? nil : now, error: cacheHistoryError,
             failures: cacheHistoryError == nil ? 0 : 1)
         if let cacheGrowth { self.cacheGrowth = cacheGrowth }
-        self.usage = usage
+        self.resources = RigSourced(value: resources, updatedAt: resources == nil ? nil : now)
+        engineStatsSupport = resources == nil ? .unknown : .supported
+        self.usage = resources.map { Self.usage(from: $0, at: now) } ?? usage
         self.activity = activity
         engineReachable = containers != nil
     }

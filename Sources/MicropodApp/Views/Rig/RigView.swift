@@ -10,6 +10,9 @@ struct RigView: View {
     @State private var showStopped = false
     @State private var inspecting: RigInspectRequest?
     @State private var expanded: Set<String> = []
+    @State private var selection: String?
+    @State private var order = RigResourceOrder()
+    @State private var allStopped = false
 
     private var monitor: RigMonitor { store.rig }
     private var controls: RigControls { store.rigControls }
@@ -25,7 +28,12 @@ struct RigView: View {
                         .font(Tokens.Typography.body)
                 }
                 machineCard(now: now)
-                containersCard(now: now)
+                if let snapshot = monitor.resources.value {
+                    resourcesCard(snapshot, now: now)
+                    resourceContainersCard(snapshot, now: now)
+                } else {
+                    containersCard(now: now)
+                }
                 startsCard
                 cacheHealthCard(health, now: now)
                 cacheTimelineCard(health, now: now)
@@ -49,6 +57,73 @@ struct RigView: View {
         }
         .sheet(item: $inspecting) { request in
             RigContainerSheet(row: request.row, reader: monitor.reader, pane: request.pane)
+        }
+        .inspector(isPresented: detailPresented) {
+            detailPane
+                .inspectorColumnWidth(min: 340, ideal: 400, max: 560)
+        }
+    }
+
+    // MARK: Resources
+
+    private var detailPresented: Binding<Bool> {
+        Binding(get: { selection != nil && monitor.resources.value != nil }, set: { if !$0 { selection = nil } })
+    }
+
+    @ViewBuilder private var detailPane: some View {
+        if let id = selection {
+            let snapshot = monitor.resources.value
+            let row = snapshot?.containers.first { $0.id == id }.map {
+                RigResourceRow.make($0, machineCPUs: nil, machineMemory: snapshot?.machine?.memoryBytes)
+            }
+            RigResourceDetailPane(
+                containerID: id, row: row, reader: monitor.reader,
+                guardPolicy: snapshot?.machine.flatMap { $0.hasPressureGuard ? $0.pressureGuard : nil },
+                close: { selection = nil },
+                inspect: { pane in
+                    guard let row else { return }
+                    inspecting = RigInspectRequest(
+                        row: RigContainerRow(
+                            id: row.id, name: row.name, image: row.image, state: row.state,
+                            status: RigStatsFormat.state(row, now: Date()), age: nil, cores: row.cpu,
+                            memoryBytes: row.memory, trust: row.trust, trustFromLabel: true,
+                            scope: row.cacheScope.isEmpty ? nil : row.cacheScope, kind: row.kind, owner: row.project,
+                            exitCode: Int(row.exitCode)),
+                        pane: pane)
+                }
+            )
+            .id(id)
+        }
+    }
+
+    private func resourcesCard(_ snapshot: RigResourceSnapshot, now: Date) -> some View {
+        PanelCard(title: "Resources", icon: "activity") {
+            RigMachineResourcesSection(snapshot: snapshot, now: now)
+            if let error = monitor.resources.error {
+                RigStaleNote(error: error, since: monitor.resources.updatedAt, now: now)
+            }
+        }
+    }
+
+    private func resourceContainersCard(_ snapshot: RigResourceSnapshot, now: Date) -> some View {
+        let containers = monitor.containers.value ?? []
+        let counts = RigContainerGrouping.counts(containers, capacity: monitor.capacity.value)
+        return PanelCard(title: "Containers", icon: "container", subtitle: counts.summary) {
+            HStack(spacing: Tokens.Spacing.sm) {
+                if let limits = counts.limits {
+                    Text(limits).font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.secondary)
+                }
+                Text(
+                    "· stopped ones stay \(RigFormat.duration(snapshot.retainExitedSeconds)) after they exit · click a row for its charts"
+                )
+                .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.tertiary).lineLimit(1)
+                Spacer()
+                Toggle("Older stopped", isOn: $allStopped).toggleStyle(.checkbox)
+                    .font(Tokens.Typography.metadata)
+                    .help("Also list containers that stopped longer ago, or never started")
+            }
+            RigResourceList(
+                snapshot: snapshot, now: now, selection: $selection, order: $order, allStopped: $allStopped)
         }
     }
 
@@ -124,6 +199,12 @@ struct RigView: View {
             }
             if let error = monitor.containers.error {
                 RigStaleNote(error: error, since: monitor.containers.updatedAt, now: now)
+            }
+            if case .unsupported(let why) = monitor.engineStatsSupport {
+                Text(
+                    "This engine keeps no resource series (\(why)): CPU and memory are sampled from docker stats every 15 s instead, with no history."
+                )
+                .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.tertiary).lineLimit(2)
             }
             if groups.isEmpty {
                 Text(monitor.containers.value == nil ? "Not listed yet." : "No containers.")

@@ -19,7 +19,7 @@ final class RigPanelSnapshotTests: XCTestCase {
         return store
     }
 
-    private func populate(_ store: AppStore, containersError: String? = nil) throws {
+    private func populate(_ store: AppStore, containersError: String? = nil, resources: Bool = true) throws {
         var containers = try RigFixture.containers()
         containers += (1...6).map { index in
             RigContainer(
@@ -55,7 +55,7 @@ final class RigPanelSnapshotTests: XCTestCase {
                         "Seed failed: modules cgo1 cf-x: proxy: the dependency proxy holds none of the 1 required modules"
                 ),
             ],
-            containersError: containersError)
+            containersError: containersError, resources: resources ? try RigFixture.resources() : nil)
     }
 
     func testRigPanelFromLiveFixtures() throws {
@@ -69,16 +69,114 @@ final class RigPanelSnapshotTests: XCTestCase {
             XCTAssertLessThanOrEqual(size.width, 360.5, name)
             XCTAssertGreaterThanOrEqual(size.width, 359.5, name)
             XCTAssertLessThanOrEqual(size.height, 760, "MenuBarExtra needs a bounded height: \(size)")
+            print("rig panel \(name): \(size)")
             let text = try recognizedText(name)
             for label in [
                 "Machine running", "Containers", "Caches", "Sealed Go", "p50", "Restart", "Stop", "Watchdog",
-                "Host reach", "refused", "Rig details", "Copy status",
+                "Host reach", "refused", "Rig details", "Copy status", "Top CPU", "Top memory", "Mem stall",
             ] {
                 XCTAssertTrue(text.contains(label), "\(label) in \(text)")
             }
-            XCTAssertTrue(text.contains("more job"), "the groups past the first are counted, not listed: \(text)")
+            XCTAssertTrue(text.contains("jobs"), "the jobs are counted, not listed: \(text)")
             XCTAssertFalse(text.contains("Run…"), "a rig monitor does not run Apple containers: \(text)")
             XCTAssertFalse(text.contains("/Users/"), "no paths: \(text)")
+        }
+    }
+
+    /// An engine without the stats routes: the panel as before.
+    func testRigPanelOnAnOlderEngine() throws {
+        let store = try rigStore()
+        try populate(store, resources: false)
+        let name = "micropod-rig-tray-older-engine"
+        let size = try render(
+            MenuBarPanelView(store: store, activateRuntimeObservation: false), scheme: .light, name: name)
+        XCTAssertLessThanOrEqual(size.height, 760)
+        let text = try recognizedText(name)
+        XCTAssertFalse(text.contains("Top CPU"), text)
+        XCTAssertTrue(text.contains("Containers"), text)
+    }
+
+    /// The Rig tab's resource cards with 60 containers in 20 jobs: the list
+    /// keeps its bounded height (it scrolls inside the card), light and dark.
+    func testResourceCardsWithSixtyContainers() throws {
+        let base = try RigFixture.engineStats()
+        var many = base
+        many.containers = (0..<60).map { index in
+            var c = base.containers[index % base.containers.count]
+            c.id = String(format: "%064x", index + 1)
+            c.name = "\(c.name)-\(index)"
+            if !c.family.isEmpty { c.family = "cf-attempt-job\(index / 3)" }
+            return c
+        }
+        let snapshot = RigResourceMerge.merge(previous: nil, answer: many, legacy: false)
+        let now = RigFixture.statsSampledAt
+        XCTAssertEqual(
+            RigResourceGrouping.groups(snapshot, now: now, order: RigResourceOrder()).flatMap(\.rows).count, 60)
+        for scheme in [ColorScheme.light, .dark] {
+            let name = "micropod-rig-resources-\(scheme == .dark ? "dark" : "light")"
+            let page = VStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
+                PanelCard(title: "Resources", icon: "activity") {
+                    RigMachineResourcesSection(snapshot: snapshot, now: now)
+                }
+                PanelCard(title: "Containers", icon: "container") {
+                    RigResourceList(
+                        snapshot: snapshot, now: now, selection: .constant(many.containers[4].id),
+                        order: .constant(RigResourceOrder()), allStopped: .constant(false))
+                }
+            }
+            .padding(Tokens.Spacing.xl).frame(width: 1180).background(Tokens.Palette.canvas)
+            let size = try render(page, scheme: scheme, name: name, size: NSSize(width: 1180, height: 1400))
+            print("rig resources \(name): \(size)")
+            XCTAssertLessThan(size.height, 1300, "the list scrolls inside its card: \(size)")
+            let text = try recognizedText(name, bands: 3).lowercased()
+            for label in [
+                "cpu", "memory", "pressure", "disk write", "running", "of 12", "thrashing now", "of 2.00 gib",
+            ] {
+                XCTAssertTrue(text.contains(label), "\(label) in \(text)")
+            }
+        }
+    }
+
+    /// The detail pane reads its container's series while it shows; drawn
+    /// here from the answer it would read.
+    func testDetailPaneShowsChartsLimitsAndTheKillReason() async throws {
+        let reader = FakeRigReader()
+        let snapshot = try RigFixture.resources()
+        let list = try RigFixture.engineStats()
+        for name in ["cf-attempt-ghae55a10f7b", "cf-attempt-gha9b0d41c2e"] {
+            let container = try XCTUnwrap(list.containers.first { $0.name == name })
+            for scheme in [ColorScheme.light, .dark] {
+                let pane = RigResourceDetailPane(
+                    containerID: container.id, row: RigResourceRow.make(container, machineCPUs: 12, machineMemory: nil),
+                    reader: reader, guardPolicy: snapshot.machine?.pressureGuard, close: {}, inspect: { _ in },
+                    initial: container
+                )
+                .frame(width: 420)
+                _ = try render(
+                    pane, scheme: scheme, name: "micropod-rig-detail-\(name)-\(scheme == .dark ? "dark" : "light")",
+                    size: NSSize(width: 420, height: 1400))
+            }
+        }
+        let killed = try recognizedText("micropod-rig-detail-cf-attempt-ghae55a10f7b-light", bands: 3).lowercased()
+        for label in ["killed: sustained memory pressure", "limits", "memory", "cpu", "pids", "labels", "kill at"] {
+            XCTAssertTrue(killed.contains(label), "\(label) in \(killed)")
+        }
+        let hot = try recognizedText("micropod-rig-detail-cf-attempt-gha9b0d41c2e-light", bands: 3).lowercased()
+        XCTAssertTrue(hot.contains("thrashing at its memory limit"), hot)
+
+        // Shown, it reads its container's series.
+        let live = RigResourceDetailPane(
+            containerID: list.containers[0].id, row: nil, reader: reader, guardPolicy: nil, close: {}, inspect: { _ in }
+        )
+        let hosting = NSHostingView(rootView: live.frame(width: 420, height: 600))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 600), styleMask: [.borderless], backing: .buffered,
+            defer: false)
+        window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        try await waitUntil(timeout: .seconds(5)) {
+            reader.calls.contains("engineContainerStats \(list.containers[0].id)")
         }
     }
 
@@ -164,7 +262,8 @@ final class RigPanelSnapshotTests: XCTestCase {
         // Vision reads a tall page poorly in one pass: read it in bands.
         let text = try recognizedText(name, bands: 8).lowercased()
         for label in [
-            "rig", "machine", "containers", "starts and failures", "caches", "by scope", "prune", "by tool",
+            "rig", "machine", "containers", "resources", "memory pressure", "starts and failures", "caches",
+            "by scope", "prune", "by tool",
             "sealed go build store", "storage", "activity", "decision", "pinned", "cache health by workload",
             "jobs by hour", "cache budget", "first out", "seeds",
         ] {
