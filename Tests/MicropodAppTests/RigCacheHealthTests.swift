@@ -207,6 +207,7 @@ final class RigCacheHealthTests: XCTestCase {
             outcome: .attached(shared: false))
         XCTAssertEqual(sealed.state, .warm)
         XCTAssertEqual(sealed.bytes, 346_321_310 + 82_925_501)
+        XCTAssertNil(sealed.agesOut, "the janitor's age limit is not the sealed store's")
     }
 
     func testCompactSizesAndAges() {
@@ -264,6 +265,8 @@ final class RigCacheHealthTests: XCTestCase {
 
         let shared = try XCTUnwrap(report.workload("shared:global"))
         XCTAssertEqual(shared.cell(.goMod).state, .warm)
+        XCTAssertEqual(shared.cell(.goMod).tally.shared, 3)
+        XCTAssertEqual(shared.cell(.goMod).tally.copyOnWrite, 0, "not the readers' other attaches")
         XCTAssertEqual(shared.jobs, 3, "the jobs that read a shared store")
 
         XCTAssertFalse(report.columns.contains(.jvm), "no store and no job: no column")

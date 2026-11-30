@@ -978,7 +978,6 @@ enum RigCacheHealth {
                         shared.tally.jobs += cell.tally.shared
                         shared.tally.attached += cell.tally.shared
                         shared.tally.shared += cell.tally.shared
-                        shared.tally.copyOnWrite += cell.tally.copyOnWrite
                         if let at = cell.tally.lastAt, shared.tally.lastAt.map({ at > $0 }) ?? true {
                             shared.tally.lastAt = at
                             shared.tally.lastOutcome = .attached(shared: true)
@@ -1151,8 +1150,11 @@ enum RigCacheHealth {
             sizes.contains(nil) && !sizes.contains { ($0 ?? 0) > 0 } ? nil : sizes.compactMap { $0 }.reduce(0, &+)
         cell.bytes = stores.isEmpty ? nil : bytes
         cell.lastUsed = ([tally.lastAt] + stores.map(\.lastUsed)).compactMap { $0 }.max()
+        // Only the engine's stores are the shared-cache janitor's: the
+        // sealed store and Cuttlefish goldens have their own lifecycles.
         if let maxAgeDays, maxAgeDays > 0,
-            let oldest = stores.filter({ ($0.bytes ?? 0) > 0 }).compactMap(\.lastUsed).min()
+            let oldest = stores.filter({ [.scope, .shared].contains($0.source) && ($0.bytes ?? 0) > 0 })
+                .compactMap(\.lastUsed).min()
         {
             cell.agesOut = oldest.addingTimeInterval(TimeInterval(maxAgeDays) * 86_400)
         }
