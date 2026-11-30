@@ -1525,18 +1525,37 @@ def sealed_crash(sec):
             rec = G.wait_engine(pid, 300)
             if rec is None:
                 raise RuntimeError("the engine did not come back after the seed kill")
+            # Start-up collects generations no longer current while we read,
+            # so the store is read again until two readings 3 s apart agree.
             hash1 = sealed_hash()
-            time.sleep(2)
+            for _ in range(20):
+                time.sleep(3)
+                again = sealed_hash()
+                if again == hash1:
+                    break
+                hash1 = again
             text, _ = console_since(off)
             pub = sealed_published(config)
-            G.save("cachecrash-sealed-c%d.json" % i, {"hash_before": hash0, "hash_after_kill": hash1, "published_after_kill": pub,
-                                                      "console": [l for l in text.splitlines() if "sealed" in l][-40:]})
-            landed = "after the publish" if pub else "before the publish"
-            G.check(sec, "(c%d) after the kill (%.1f s into the seed, %s) the store's hash answers and is the published generations' (no partial one)" % (
-                i, delay + 0.5, landed), hash1[0], 200, hash1[0] == 200 and (hash1[1] == hash0[1] or bool(pub)), "evidence/cachecrash-sealed-c%d.json" % i)
-            G.check(sec, "(c%d) start-up removed the killed seed's staging, or it had published" % i,
+            h0, h1 = json.loads(hash0[1] or "{}"), json.loads(hash1[1] or "{}") if hash1[0] == 200 else {}
+            cur0 = {k: v for k, v in h0.items() if k.endswith("/current")}
+            cur1 = {k: v for k, v in h1.items() if k.endswith("/current")}
+            moved = cur1 != cur0
+            # The current generation is whole: the one that was current with
+            # its bytes unchanged, or (the kill came after the publish) a new
+            # one that the seeder had renamed into place.
+            whole = all((h1.get(k.rsplit("/", 1)[0] + "/" + g) is not None) for k, g in cur1.items()) and \
+                all(h1.get(k.rsplit("/", 1)[0] + "/" + g) == h0.get(k.rsplit("/", 1)[0] + "/" + g) for k, g in cur1.items() if cur0.get(k) == g)
+            landed = "after the publish (current %s)" % sorted(cur1.values()) if moved else "before the publish"
+            G.save("cachecrash-sealed-c%d.json" % i, {"hash_before": hash0, "hash_after_kill_settled": hash1, "published_after_kill": pub,
+                                                      "landed": landed, "console": [l for l in text.splitlines() if "sealed" in l][-40:]})
+            G.metric(sec, "c%d.kill_after_s" % i, delay + 0.5, "s")
+            G.metric(sec, "c%d.landed" % i, landed)
+            G.check(sec, "(c%d) after the kill (%.1f s into the seed, %s) the store's current generation is whole: the same bytes, or a generation renamed in whole" % (
+                i, delay + 0.5, landed), "%s current %s" % (hash1[0], sorted(cur1.values())), "200, whole", hash1[0] == 200 and whole,
+                "evidence/cachecrash-sealed-c%d.json" % i)
+            G.check(sec, "(c%d) start-up removed the killed seed's staging, or the seed had published" % i,
                     "removed staging" if "start-up removed .staging" in text else landed, "removed or published",
-                    "start-up removed .staging" in text or bool(pub))
+                    "start-up removed .staging" in text or moved or bool(pub))
             t0 = time.time()
             while time.time() - t0 < 600 and not sealed_published(config):
                 time.sleep(5)
@@ -1568,7 +1587,8 @@ def s_soak():
     t_end = time.time() + dur
     idle = []
     rnd = 0
-    G.snapshot("soak-before")
+    quiesce(120)
+    base = G.snapshot("soak-before")
     while time.time() < t_end:
         if not G.guard_load(sec, budget=max(60, t_end - time.time())):
             break
@@ -1597,7 +1617,10 @@ def s_soak():
         stop.set()
         pth.join()
         st = family_stats(fams)
-        settle_t = quiesce(120)
+        # An idle point once the round's idle registry connections have
+        # closed (settle), so the descriptors compare round to round.
+        settle_t = settle(base, 150)
+        settle_t += quiesce(60)
         snap = G.snapshot("soak-%03d-idle" % rnd)
         m1 = snap["metrics"]
         point = {"round": rnd, "t": time.time(), "families": n, "failed": st["failed"], "start_p95_s": st["start_p95_s"], "wall_s": time.time() - t0,
