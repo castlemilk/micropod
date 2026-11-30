@@ -12,7 +12,8 @@ import Foundation
 /// socket, the engine socket and the machine's own state file (and, while
 /// shown, the local Cuttlefish agent's per-job cache records), and writes
 /// nothing outside its own preferences: no CLI links, no agents, no
-/// `~/.micropod` files, no Apple runtime, no updates, no login item. The only
+/// `~/.micropod` files, no Apple runtime, no updates, no login item (it takes
+/// the per-user single-instance lock every build takes, AppInstance). The only
 /// requests that change the rig are the controls an operator confirms (a
 /// machine start, stop or restart, and a cache scope prune).
 ///

@@ -41,7 +41,8 @@ struct RigMenuBarPanel: View {
         return HStack(spacing: 10) {
             BrandMark(size: 34)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Micropod").font(.system(size: 16, weight: .semibold))
+                Text(AppInstance.marker.map { "Micropod \($0)" } ?? "Micropod")
+                    .font(.system(size: 16, weight: .semibold))
                 HStack(spacing: 5) {
                     Image(systemName: health.indicator.symbol).font(.system(size: 7, weight: .bold))
                         .foregroundStyle(health.indicator.color)

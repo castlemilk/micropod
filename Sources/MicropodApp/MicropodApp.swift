@@ -9,6 +9,10 @@ struct MicropodApp: App {
     @Environment(\.openWindow) private var openWindow
 
     init() {
+        // One Micropod app per user, whatever the bundle: a second launch
+        // shows the running one and exits here, before any scene or
+        // menu-bar item exists.
+        AppInstance.enforceSingleInstance()
         // A rig monitor build (AppRole) writes nothing outside its own
         // preferences: none of the desktop's launch work below runs.
         let desktop = AppRole.current.managesDesktop

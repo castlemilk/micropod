@@ -9,13 +9,21 @@ struct MenuBarLabel: View {
     @State private var didBootstrap = false
     @AppStorage(UserDefaultsKeys.showMenuBarCount) private var showMenuBarCount = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Group {
+        HStack(spacing: 3) {
             if store.showsRigPanel { rigLabel } else { desktopLabel }
+            // A verification copy (AppInstance) says so in the menu bar.
+            if let marker = AppInstance.marker {
+                Text(marker).font(.caption2.weight(.heavy)).accessibilityLabel("test copy")
+            }
         }
         .onAppear { startBootstrapIfNeeded() }
-        .task { startBootstrapIfNeeded() }
+        .task {
+            startBootstrapIfNeeded()
+            MainWindowPresenter.shared.register { openWindow(id: MainWindowPresenter.sceneID) }
+        }
     }
 
     /// The rig: its state drawn beside the brand in one template image

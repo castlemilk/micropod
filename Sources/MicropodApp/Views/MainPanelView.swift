@@ -39,7 +39,7 @@ struct MainPanelView: View {
                             OperationsDrawerView(store: store, maximumListHeight: min(150, geo.size.height * 0.24))
                         }
                     }
-                    .navigationTitle("Micropod")
+                    .navigationTitle(AppInstance.windowTitle)
                     .toolbar {
                         if width < railThreshold {
                             ToolbarItem(placement: .navigation) {
