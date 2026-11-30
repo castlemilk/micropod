@@ -1,0 +1,94 @@
+{
+ "cacheDisk": {
+  "freeBytes": "98096250880",
+  "totalBytes": "101328064512"
+ },
+ "containers": {
+  "families": [
+   {
+    "name": "cf-attempt-gha06c972a58",
+    "requestedMemoryBytes": "17179869184",
+    "running": 1,
+    "total": 1
+   },
+   {
+    "name": "cf-attempt-gha3f8dd7a4f",
+    "requestedMemoryBytes": "17179869184",
+    "running": 1,
+    "total": 1
+   }
+  ],
+  "requestedMemoryBytes": "34359738368",
+  "running": 2,
+  "total": 2,
+  "withoutCpuLimit": 2
+ },
+ "cpus": 16,
+ "engine": {
+  "startP50Ms": 177,
+  "startP95Ms": 481,
+  "startsSampled": 256
+ },
+ "familyContainersMax": 256,
+ "headroom": {
+  "byContainers": 1022,
+  "byCpu": 57,
+  "byMemory": 100,
+  "byTasks": 52422,
+  "containers": 57,
+  "limitedBy": "cpu",
+  "unitCpu": 0.25,
+  "unitMemoryBytes": "470282240"
+ },
+ "host": {
+  "cpus": 18,
+  "load1": 29.69580078125,
+  "memoryAvailableBytes": "58601619456",
+  "memoryBytes": "137438953472",
+  "memoryPressure": "normal"
+ },
+ "maxContainers": 1024,
+ "memoryBytes": "50502500352",
+ "osDisk": {
+  "freeBytes": "60233957376",
+  "totalBytes": "101328064512"
+ },
+ "pidMax": "4194304",
+ "pressure": {
+  "available": true,
+  "cpu": {
+   "full": {},
+   "some": {
+    "avg300": 8.57,
+    "avg60": 0.41
+   }
+  },
+  "io": {
+   "full": {
+    "avg300": 0.1
+   },
+   "some": {
+    "avg300": 0.11
+   }
+  },
+  "memory": {
+   "full": {},
+   "some": {}
+  }
+ },
+ "relayConnectionsMax": 4096,
+ "sampledUnixMs": "1796004359883",
+ "usage": {
+  "conntrackEntries": "2",
+  "cpuBusyCpus": 0.039628482972136225,
+  "cpuBusyFraction": 0.002476780185758514,
+  "load1": 0.4,
+  "load15": 5.08,
+  "load5": 6.71,
+  "memoryAvailableBytes": "49561935872",
+  "memoryUsedBytes": "940564480",
+  "openFiles": "425",
+  "runnable": 1,
+  "tasks": 420
+ }
+}

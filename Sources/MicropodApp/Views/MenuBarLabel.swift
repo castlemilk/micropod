@@ -11,6 +11,40 @@ struct MenuBarLabel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        Group {
+            if store.showsRigPanel { rigLabel } else { desktopLabel }
+        }
+        .onAppear { startBootstrapIfNeeded() }
+        .task { startBootstrapIfNeeded() }
+    }
+
+    /// The rig: its state drawn beside the brand in one template image
+    /// (`MenuBarImages.rig`) and the containers running on the machine.
+    private var rigLabel: some View {
+        let health = store.rig.health(machine: store.hvfMachine)
+        let count = store.rig.runningCount(machine: store.hvfMachine)
+        return HStack(spacing: 3) {
+            Image(nsImage: MenuBarImages.rig(health.indicator))
+                .renderingMode(.template)
+            if showMenuBarCount, let count {
+                Text("\(count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: count)
+            }
+        }
+        .help(Self.rigAccessibilityLabel(health: health, running: count))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.rigAccessibilityLabel(health: health, running: count))
+    }
+
+    nonisolated static func rigAccessibilityLabel(health: RigHealth, running: Int?) -> String {
+        let count = running.map { "\($0) container\($0 == 1 ? "" : "s") running" } ?? "running containers unknown"
+        let why = health.reasons.first.map { " (\($0))" } ?? ""
+        return "Micropod rig \(health.indicator.title)\(why), \(count)"
+    }
+
+    private var desktopLabel: some View {
         HStack(spacing: 4) {
             Image(nsImage: MenuBarImages.brandMark)
                 .renderingMode(.template)
@@ -30,8 +64,6 @@ struct MenuBarLabel: View {
                 }
             }
         }
-        .onAppear { startBootstrapIfNeeded() }
-        .task { startBootstrapIfNeeded() }
         .help(accessibilityLabel)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)

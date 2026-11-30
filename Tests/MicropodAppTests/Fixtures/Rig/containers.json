@@ -1,0 +1,72 @@
+[
+ {
+  "Command": "/bin/sh /tmp/cuttle_inline.sh",
+  "Created": 1796003428,
+  "Id": "f0d358c9b210e045477b8c5a004ed40c45a1ad07cab80463116e68343cad2504",
+  "Image": "registry.example/cuttlefish/gha-job:0.1.15@sha256:acc64bec2fab8a090433d7821ccccd2424f20dbc5388c949d562c5e4c419f1c6",
+  "ImageID": "sha256:9562ab4c9dcfaa8b8804b6049201dea6328658651333c3cf4cb70242dee305b7",
+  "Labels": {
+   "cuttle.kind": "attempt",
+   "cuttle.owner": "rig.local:~/.cuttlefish/gha-runner-pool/acme_web",
+   "io.micropod.cache": "auto",
+   "io.micropod.cache.readonly": "true",
+   "io.micropod.cache.scope": "cf-web-02d5540b2b74",
+   "io.micropod.cache.trust": "untrusted"
+  },
+  "Mounts": [],
+  "Names": [
+   "/cf-attempt-gha3f8dd7a4f"
+  ],
+  "NetworkSettings": {
+   "Networks": {
+    "bridge": {
+     "Aliases": null,
+     "EndpointID": "",
+     "Gateway": "",
+     "IPAddress": "10.88.90.188",
+     "IPPrefixLen": 0,
+     "MacAddress": "",
+     "NetworkID": ""
+    }
+   }
+  },
+  "Ports": [],
+  "State": "running",
+  "Status": "Up 12 minutes"
+ },
+ {
+  "Command": "/bin/sh /tmp/cuttle_inline.sh",
+  "Created": 1796003395,
+  "Id": "999b533e2ce56a6816e1a9c94c90aaf2e4f8142344cdb09339c1816b94cc924b",
+  "Image": "registry.example/cuttlefish/gha-job:0.1.15@sha256:acc64bec2fab8a090433d7821ccccd2424f20dbc5388c949d562c5e4c419f1c6",
+  "ImageID": "sha256:9562ab4c9dcfaa8b8804b6049201dea6328658651333c3cf4cb70242dee305b7",
+  "Labels": {
+   "cuttle.kind": "attempt",
+   "cuttle.owner": "rig.local:~/.cuttlefish/gha-runner-pool/acme_web",
+   "io.micropod.cache": "auto",
+   "io.micropod.cache.readonly": "true",
+   "io.micropod.cache.scope": "cf-web-02d5540b2b74",
+   "io.micropod.cache.trust": "untrusted"
+  },
+  "Mounts": [],
+  "Names": [
+   "/cf-attempt-gha06c972a58"
+  ],
+  "NetworkSettings": {
+   "Networks": {
+    "bridge": {
+     "Aliases": null,
+     "EndpointID": "",
+     "Gateway": "",
+     "IPAddress": "10.88.90.185",
+     "IPPrefixLen": 0,
+     "MacAddress": "",
+     "NetworkID": ""
+    }
+   }
+  },
+  "Ports": [],
+  "State": "running",
+  "Status": "Up 12 minutes"
+ }
+]

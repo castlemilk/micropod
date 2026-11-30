@@ -52,6 +52,14 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        if store.role.isRigMonitor {
+            RigMonitorSettings(store: store)
+        } else {
+            desktopBody
+        }
+    }
+
+    private var desktopBody: some View {
         VStack(spacing: 0) {
             WorkspacePageHeader(
                 title: "Settings", subtitle: "Runtime, appearance and app preferences",

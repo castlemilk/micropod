@@ -20,6 +20,52 @@ enum MenuBarImages {
         image.accessibilityDescription = "Micropod"
         return image
     }()
+
+    /// The rig's icon: the brand mark with the rig's state drawn into the
+    /// same template image, because the status item keeps only the label's
+    /// image and text (an overlay or a second image never reaches the menu
+    /// bar). A dot while it runs, a ring while idle, a dot in a ring when
+    /// busy, a triangle when unhealthy and a square when stopped: shapes,
+    /// so the state reads in a monochrome menu bar.
+    @MainActor static func rig(_ indicator: RigIndicator) -> NSImage {
+        if let cached = rigCache[indicator] { return cached }
+        let image = NSImage(size: NSSize(width: 33, height: 16), flipped: true) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.setStrokeColor(NSColor.black.cgColor)
+            context.setFillColor(NSColor.black.cgColor)
+            context.setLineWidth(7 * 16 / 64)
+            context.setLineCap(.square)
+            context.setLineJoin(.round)
+            context.addPath(MicropodGlyph.PodShape().path(in: CGRect(x: 0, y: 0, width: 24, height: 16)).cgPath)
+            context.strokePath()
+            let mark = CGRect(x: 26, y: 4.5, width: 7, height: 7)
+            context.setLineWidth(1.4)
+            switch indicator {
+            case .running:
+                context.fillEllipse(in: mark)
+            case .idle:
+                context.strokeEllipse(in: mark.insetBy(dx: 0.7, dy: 0.7))
+            case .busy:
+                context.strokeEllipse(in: mark.insetBy(dx: 0.7, dy: 0.7))
+                context.fillEllipse(in: mark.insetBy(dx: 2.2, dy: 2.2))
+            case .unhealthy:
+                context.move(to: CGPoint(x: mark.midX, y: mark.minY - 1))
+                context.addLine(to: CGPoint(x: mark.maxX + 0.5, y: mark.maxY + 0.5))
+                context.addLine(to: CGPoint(x: mark.minX - 0.5, y: mark.maxY + 0.5))
+                context.closePath()
+                context.fillPath()
+            case .stopped:
+                context.fill(mark.insetBy(dx: 1, dy: 1))
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Micropod rig \(indicator.title)"
+        rigCache[indicator] = image
+        return image
+    }
+
+    @MainActor private static var rigCache: [RigIndicator: NSImage] = [:]
 }
 
 /// The pod/terminal identity, drawn directly at its display scale.

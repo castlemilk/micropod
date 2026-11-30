@@ -1,0 +1,226 @@
+import AppKit
+import MicropodCore
+import SwiftUI
+import Vision
+import XCTest
+
+@testable import MicropodApp
+
+/// The rig panel and the Rig tab rendered from the live route fixtures:
+/// tray width, a bounded height, and the sections an operator looks for.
+/// PNGs land in /tmp for review; they are not golden images.
+@MainActor
+final class RigPanelSnapshotTests: XCTestCase {
+    private func rigStore(machine: Micropod_V1_HVFMachineStatus? = nil) throws -> AppStore {
+        let store = AppStore(
+            dependencies: AppDependencies(client: AppTestCLI.makeFailing()), machineClient: FakeMachineControl(),
+            role: .rigMonitor, rigReader: FakeRigReader())
+        store.hvfMachine.applyForPreview(try machine ?? RigFixture.machineStatus())
+        return store
+    }
+
+    private func populate(_ store: AppStore, containersError: String? = nil) throws {
+        var containers = try RigFixture.containers()
+        containers += (1...6).map { index in
+            RigContainer(
+                id: "job-\(index)", name: "cf-attempt-gha\(index)0000000",
+                image: "registry.example/cuttlefish/gha-job:0.1.15",
+                created: 1_796_003_000 + Int64(index),
+                labels: [
+                    "cuttle.kind": "attempt", "cuttle.owner": "rig.local:~/.cuttlefish/gha-runner-pool/acme_api",
+                    "io.micropod.cache.scope": "cf-api-9926f7900283", "io.micropod.cache.trust": "untrusted",
+                ])
+        }
+        let now = Date()
+        store.rig.applyForPreview(
+            record: try RigFixture.record(), containers: containers, capacity: try RigFixture.capacity(),
+            version: try RigFixture.version(), metrics: try RigFixture.metrics(), caches: try RigFixture.caches(),
+            update: try RigFixture.updateStatus(), diskUsage: try RigFixture.diskUsage(),
+            usage: Dictionary(
+                uniqueKeysWithValues: containers.enumerated().map {
+                    (
+                        $0.element.id,
+                        RigContainerUsage(cores: Double($0.offset) * 0.4, memoryBytes: 600_000_000, sampledAt: now)
+                    )
+                }),
+            activity: [
+                RigActivity(
+                    at: now.addingTimeInterval(-20), level: .success, category: "seed",
+                    message: "Seeded std cgo1 · 158 MB"),
+                RigActivity(
+                    at: now.addingTimeInterval(-60), category: "container", message: "Started cf-attempt-gha3f8dd7a4f"),
+                RigActivity(
+                    at: now.addingTimeInterval(-90), level: .error, category: "seed",
+                    message:
+                        "Seed failed: modules cgo1 cf-x: proxy: the dependency proxy holds none of the 1 required modules"
+                ),
+            ],
+            containersError: containersError)
+    }
+
+    func testRigPanelFromLiveFixtures() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let store = try rigStore()
+            try populate(store)
+            XCTAssertTrue(store.showsRigPanel)
+            let name = "micropod-rig-tray-\(scheme == .dark ? "dark" : "light")"
+            let size = try render(
+                MenuBarPanelView(store: store, activateRuntimeObservation: false), scheme: scheme, name: name)
+            XCTAssertLessThanOrEqual(size.width, 360.5, name)
+            XCTAssertGreaterThanOrEqual(size.width, 359.5, name)
+            XCTAssertLessThanOrEqual(size.height, 760, "MenuBarExtra needs a bounded height: \(size)")
+            let text = try recognizedText(name)
+            for label in [
+                "Machine running", "Containers", "Caches", "Sealed Go", "p50", "Restart", "Stop", "Watchdog",
+                "Host reach", "refused", "Rig details", "Copy status",
+            ] {
+                XCTAssertTrue(text.contains(label), "\(label) in \(text)")
+            }
+            XCTAssertTrue(text.contains("more job"), "the groups past the first are counted, not listed: \(text)")
+            XCTAssertFalse(text.contains("Run…"), "a rig monitor does not run Apple containers: \(text)")
+            XCTAssertFalse(text.contains("/Users/"), "no paths: \(text)")
+        }
+    }
+
+    func testRigPanelWhenTheEngineStopsAnswering() throws {
+        let store = try rigStore()
+        try populate(store, containersError: "no answer within 4 s")
+        let name = "micropod-rig-tray-unhealthy"
+        let size = try render(
+            MenuBarPanelView(store: store, activateRuntimeObservation: false), scheme: .light, name: name)
+        XCTAssertLessThanOrEqual(size.height, 760)
+        XCTAssertEqual(store.rig.health(machine: store.hvfMachine).indicator, .unhealthy)
+        let text = try recognizedText(name)
+        XCTAssertTrue(text.contains("unhealthy"), text)
+        XCTAssertTrue(text.contains("Stale"), "the last listing stays, marked stale: \(text)")
+    }
+
+    func testRigPanelForAStoppedMachine() throws {
+        let stopped = Micropod_V1_HVFMachineStatus.with {
+            $0.installed = true
+            $0.phase = "stopped"
+            $0.readiness = "stopped"
+            $0.stoppedOnRequest = true
+        }
+        let store = try rigStore(machine: stopped)
+        store.rig.applyForPreview(record: try RigFixture.record())
+        let name = "micropod-rig-tray-stopped"
+        let size = try render(
+            MenuBarPanelView(store: store, activateRuntimeObservation: false), scheme: .light, name: name)
+        XCTAssertLessThanOrEqual(size.height, 760)
+        let text = try recognizedText(name)
+        XCTAssertTrue(text.contains("Machine stopped"), text)
+        XCTAssertTrue(text.contains("Start"), text)
+        XCTAssertTrue(text.contains("not serving"), text)
+    }
+
+    func testRigLabelShowsStateAndCount() throws {
+        let store = try rigStore()
+        try populate(store)
+        let size = try render(
+            MenuBarLabel(store: store, activateRuntimeObservation: false).padding(8), scheme: .light,
+            name: "micropod-rig-label")
+        XCTAssertLessThanOrEqual(size.width, 120)
+        XCTAssertEqual(store.rig.runningCount(machine: store.hvfMachine), 8)
+    }
+
+    /// The status item keeps only the label's image and text, so the state
+    /// is drawn into the image: each state a different shape, none blank.
+    func testRigIconDrawsEachStateIntoTheTemplateImage() throws {
+        var seen: [Data] = []
+        for indicator in [RigIndicator.running, .idle, .busy, .unhealthy, .stopped] {
+            let image = MenuBarImages.rig(indicator)
+            XCTAssertTrue(image.isTemplate)
+            XCTAssertTrue(image === MenuBarImages.rig(indicator), "cached")
+            let bitmap = try XCTUnwrap(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: 66, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
+                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 66 * 4,
+                    bitsPerPixel: 32))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+            image.draw(in: NSRect(x: 0, y: 0, width: 66, height: 32))
+            NSGraphicsContext.restoreGraphicsState()
+            // The state mark's column (right of the brand mark) has ink.
+            let ink = (52..<66).reduce(0) { total, x in
+                total + (0..<32).count { y in (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 }
+            }
+            XCTAssertGreaterThan(ink, 8, "\(indicator) mark is drawn")
+            let mark = (52..<66).flatMap { x in
+                (0..<32).map { y in (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 ? UInt8(1) : 0 }
+            }
+            XCTAssertFalse(seen.contains(Data(mark)), "\(indicator) looks like another state")
+            seen.append(Data(mark))
+        }
+    }
+
+    func testRigTabRendersEverySection() throws {
+        let store = try rigStore()
+        try populate(store)
+        let name = "micropod-rig-tab"
+        _ = try render(
+            RigView(store: store).frame(width: 1180, height: 4600), scheme: .light, name: name,
+            size: NSSize(width: 1180, height: 4600))
+        // Vision reads a tall page poorly in one pass: read it in bands.
+        let text = try recognizedText(name, bands: 8).lowercased()
+        for label in [
+            "rig", "machine", "containers", "starts and failures", "caches", "by scope", "prune", "by tool",
+            "sealed go build store", "storage", "activity", "decision", "pinned", "cache health by workload",
+            "jobs by hour", "cache budget", "first out", "seeds",
+        ] {
+            XCTAssertTrue(text.contains(label), "\(label) in \(text)")
+        }
+    }
+
+    // MARK: Rendering
+
+    private func recognizedText(_ name: String, bands: Int = 1) throws -> String {
+        let url = URL(fileURLWithPath: "/tmp/\(name).png")
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { throw NSError(domain: "RigSnapshot", code: 3) }
+        var text: [String] = []
+        let height = image.height / bands
+        for band in 0..<bands {
+            // Overlap the bands so a line on a boundary is read whole once.
+            let top = max(0, band * height - 40)
+            let rect = CGRect(x: 0, y: top, width: image.width, height: min(image.height - top, height + 80))
+            guard let slice = image.cropping(to: rect) else { continue }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["en-US"]
+            request.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: slice, options: [:]).perform([request])
+            text += (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        }
+        return text.joined(separator: " ")
+    }
+
+    private func render<Content: View>(
+        _ view: Content, scheme: ColorScheme, name: String, size: NSSize = NSSize(width: 360, height: 640)
+    ) throws -> NSSize {
+        let hosting = NSHostingView(rootView: view.environment(\.colorScheme, scheme))
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        hosting.layoutSubtreeIfNeeded()
+        let fitting = hosting.fittingSize
+        let final = fitting.width > 0 && fitting.height > 0 ? fitting : size
+        hosting.frame = NSRect(origin: .zero, size: final)
+        window.setContentSize(final)
+        hosting.layoutSubtreeIfNeeded()
+        hosting.display()
+        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
+            throw NSError(domain: "RigSnapshot", code: 1)
+        }
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "RigSnapshot", code: 2)
+        }
+        try png.write(to: URL(fileURLWithPath: "/tmp/\(name).png"))
+        return fitting
+    }
+}
