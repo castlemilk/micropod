@@ -158,6 +158,7 @@ The engine samples every container's cgroup and its own kernel every 5 s and kee
 | the engine, on a job's delegated socket | the same, scoped to the job's family; `/micropod/stats/machine` is refused ([below](#scoping)) |
 | the host API (Connect, gRPC and REST on `:45454` and `~/.micropod/api.sock`) | `RigService/ListEngineContainerStats`, `GetEngineContainerStats`, `ListEngineFamilyStats`, `GetEngineMachineStats` (`proto/micropod/v1/stats.proto`); REST `GET /v1/rig/stats/containers`, `/v1/rig/stats/containers/{id}`, `/v1/rig/stats/families`, `/v1/rig/stats/machine` |
 | Go (Cuttlefish) | `micropodv1connect.RigServiceClient` from `sdk/go/gen` |
+| the Micropod app (Rig tab, menu bar) | the engine's socket: `/micropod/stats/containers?since=600&step=15&fields=…&machine_fields=…` every 10 s while the panel or the Rig tab shows, then with `after=` its grid's last bucket; one container's series (`/containers/{id}`, 10 min, 1 h or 24 h) while its detail pane shows. An engine without the routes (501) is asked again every 5 minutes and `docker stats` is sampled meanwhile |
 | MCP | `engine_stats` (`view`: containers, container, families, machine) |
 | CLI | `micropod machine top [<container>] [--families \| --machine] [--since 10m] [--step 30s] [--watch] [--json]` (`machine stats <name>` stays Apple's machines') |
 
@@ -521,55 +522,86 @@ The answer below is a throwaway machine's (6 vCPUs, the engine of this change), 
 }
 ```
 
-The memory-pressure rule's fields, in the same answer (the shape only, not a measurement: a container at its 512 MiB limit under `action: report`, its series asked for with `fields=mem_pressure_full_avg10,mem_events_max`; the other fields as above):
+The memory-pressure rule's fields, measured on a throwaway machine (4 vCPUs, 8 GiB, this engine) on 30 Nov 2026. Two containers at a 512 MiB limit each held 440 MiB in `/dev/shm` while 12 readers cycled through 160 MiB of files in their writable layer: reclaim at the limit always found a file page to take, and every reader refaulted it. Their own `full` avg10 held at 13-18 %, so the rule was set to `{"fullAvg10": 10, "seconds": 60}` (its floor; the default 50 % is for the livelock above). The first ran under `action: kill` and was killed 60 s into its run; the second under `action: report`. Asked with `?since=5m&step=30s&fields=mem_pressure_full_avg10,mem_events_max,mem_events_oom_kill&labels=none&state=all`, trimmed to these two (and the other fields of `latest` left out):
 
 ```json
 {
   "containers": [
     {
-      "name": "cf-attempt-4243",
+      "name": "cf-run-5102-build-3",
       "state": "running",
+      "exit_code": 0,
+      "oom_killed": false,
       "latest": {
-        "t_unix_ms": 1796038700001,
-        "mem_pressure_some_avg10": 95.12,
-        "mem_pressure_full_avg10": 91.87,
-        "mem_events_max": 6312,
+        "t_unix_ms": 1796043055000,
+        "mem_working_set_bytes": 498761728,
+        "mem_max_bytes": 536870912,
+        "mem_pressure_some_avg10": 16.31,
+        "mem_pressure_full_avg10": 15.37,
+        "mem_events_max": 115336,
         "mem_events_oom": 0,
         "mem_events_oom_kill": 0
       },
       "series": {
-        "start_unix_ms": 1796038080000,
+        "start_unix_ms": 1796042730000,
         "step_ms": 30000,
-        "count": 21,
-        "mem_pressure_full_avg10": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, 0.4, 48.3, 88.9, 91.2, 91.87],
-        "mem_events_max": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, 120, 30411, 37902, 38117, 37760]
+        "count": 11,
+        "mem_pressure_full_avg10": [15.84, 16.61, 17.4, 17.2, 17.5, 16.68, 16.03, 17.31, 16.63, 16.45, 15.58],
+        "mem_events_max": [653087, 657059, 672212, 653107, 625355, 657887, 765788, 672840, 633338, 569806, 628947],
+        "mem_events_oom_kill": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
       },
       "pressure_guard": {
         "state": "would_kill",
-        "hot_since_unix_ms": 1796038636001,
-        "hot_seconds": 64,
-        "peak_full_avg10": 93.05,
-        "reason": "killed: sustained memory pressure at its 512 MiB limit (memory stall full avg10 50 % or more for 60 s; last 91.9 %, 511.4 MiB in use)",
-        "updated_unix_ms": 1796038699410
+        "hot_since_unix_ms": 1796042698962,
+        "hot_seconds": 356,
+        "peak_full_avg10": 18.49,
+        "reason": "killed: sustained memory pressure at its 512 MiB limit (memory stall full avg10 10 % or more for 60 s; last 14.9 %, 511.98 MiB in use)",
+        "updated_unix_ms": 1796043054966
+      }
+    },
+    {
+      "name": "cf-run-5102-build",
+      "state": "exited",
+      "exit_code": 137,
+      "oom_killed": true,
+      "latest": {
+        "t_unix_ms": 1796042670001,
+        "mem_working_set_bytes": 502796288,
+        "mem_max_bytes": 536870912,
+        "mem_pressure_some_avg10": 14.73,
+        "mem_pressure_full_avg10": 13.5,
+        "mem_events_max": 96334,
+        "mem_events_oom": 0,
+        "mem_events_oom_kill": 0
+      },
+      "pressure_guard": {
+        "state": "killed",
+        "hot_since_unix_ms": 1796042610966,
+        "hot_seconds": 58,
+        "peak_full_avg10": 15.81,
+        "reason": "killed: sustained memory pressure at its 512 MiB limit (memory stall full avg10 10 % or more for 60 s; last 12.6 %, 511.88 MiB in use)",
+        "updated_unix_ms": 1796042668963
       }
     }
   ],
   "machine": {
     "pressure_guard": {
       "action": "report",
-      "full_avg10": 50,
+      "full_avg10": 10,
       "seconds": 60,
-      "watched": 3,
+      "watched": 47,
       "hot": 1,
-      "kills_total": 0,
+      "kills_total": 1,
       "kill_failures_total": 0,
       "reports_total": 1,
-      "runs_total": 1,
-      "eased_total": 0
+      "runs_total": 3,
+      "eased_total": 1
     }
   }
 }
 ```
+
+`mem_events_max` is about 21 000 a second at the limit (a bucket sums 6 samples); the killed container's series is null in this window (it stopped before it). Two things the figures do not say: a stopped container's `hot_seconds` is of the sampler's last read while it ran, up to one interval before the kill (58 here against the rule's 60, which the reason states); and a container the kernel OOM-killed in its last interval keeps `oom_kills` and `mem_events_oom_kill` 0 in `latest` (its cgroup went with it; a third container here, whose `tail /dev/zero` the kernel OOM-killed at its 128 MiB limit between two samples, reads `oom_killed: true` and both 0). `oom_killed` is the flag to read.
 
 Its size grows with the containers, the columns and the window, never past 720 buckets a series: with 100 running containers on the same machine this request was 143 KB and took 0.8 ms; with every column 262 KB (1.4 ms); with no window (the latest samples only) 96 KB (0.7 ms); an hour of every column at 5 s, 5.1 MB (18.6 ms). A client that polls keeps the grid and asks with `after=<its last bucket's start>` and the same `step`, so each answer is a bucket or two per series. A UI that refreshes faster than the interval gains nothing: the store changes once per interval (`sampled_unix_ms`).
 
