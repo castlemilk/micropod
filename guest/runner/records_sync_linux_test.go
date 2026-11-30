@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	containers "github.com/containerd/containerd/api/services/containers/v1"
@@ -284,5 +285,57 @@ func TestWriteOutNeedsAJournal(t *testing.T) {
 	}
 	if err := writeOut(f); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// On an OS disk so full that the removed volumes' directory cannot be made, a
+// removal still frees the name and the space: it deletes the data in place
+// rather than failing, and the engine makes that directory at start, while
+// the disk has room (battle gate diskfull: DELETE /volumes answered 500
+// "mkdir .../volume-trash: no space left on device" and the space never came
+// back).
+func TestRemovingAVolumeOnAFullDiskDeletesItInPlace(t *testing.T) {
+	old, oldMake := volumeStore, makeVolumeTrash
+	volumeStore = t.TempDir()
+	t.Cleanup(func() { volumeStore, makeVolumeTrash = old, oldMake })
+	for _, d := range []string{"volumes", "volume-meta"} {
+		if err := os.Mkdir(filepath.Join(volumeStore, d), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweepVolumeTrash()
+	if st, err := os.Stat(volumeTrash()); err != nil || !st.IsDir() {
+		t.Fatalf("the engine's start did not make the removed volumes' directory: %v", err)
+	}
+	if err := os.Remove(volumeTrash()); err != nil {
+		t.Fatal(err)
+	}
+	makeVolumeTrash = func() error { return &os.PathError{Op: "mkdir", Path: volumeTrash(), Err: syscall.ENOSPC} }
+	if err := ensureVolume("filler", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(volumePath("filler"), "fill.0"), make([]byte, 1<<20), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := &dockerEngine{}
+	rec := httptest.NewRecorder()
+	if err := s.volumes(rec, httptest.NewRequest("DELETE", "/volumes/filler", nil), "/filler"); err != nil || rec.Code != http.StatusNoContent {
+		t.Fatalf("removal on a full disk: %v %d %s", err, rec.Code, rec.Body)
+	}
+	for _, p := range []string{volumePath("filler"), volumeMeta("filler"), volumeTrash()} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s is still there (%v)", p, err)
+		}
+	}
+	// Another error making the directory still fails the removal.
+	makeVolumeTrash = func() error { return &os.PathError{Op: "mkdir", Path: volumeTrash(), Err: syscall.EIO} }
+	if err := ensureVolume("other", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.volumes(httptest.NewRecorder(), httptest.NewRequest("DELETE", "/volumes/other", nil), "/other"); err == nil {
+		t.Fatal("a removal whose trash failed with EIO succeeded")
+	}
+	if _, err := os.Stat(volumePath("other")); err != nil {
+		t.Fatalf("the volume went on EIO: %v", err)
 	}
 }
