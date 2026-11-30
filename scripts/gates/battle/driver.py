@@ -741,9 +741,17 @@ def s_diskfull():
     time.sleep(3)
     cfree3, _ = disk(G.capacity(), "cache")
     G.metric(sec, "cache_prune_freed_bytes", res.get("freedBytes"), "bytes")
-    G.check(sec, "a prune to the policy's maxBytes with no unit cap evicts the filler and frees the cache disk", "HTTP %d, freed %.1f GiB, %.1f GiB free in %.0f s" % (
-        st, (res.get("freedBytes") or 0) / 2**30, cfree3 / 2**30, time.time() - t0), ">= 90 %% of the %.1f GiB filled" % (fill / 2**30),
-        st == 200 and cfree3 >= fill * 0.9, "evidence/diskfull-cache-prune.json")
+    # The budget counts the scopes' units; the policy is met once they fit
+    # under maxBytes, which leaves the filler when it alone fits (a machine
+    # whose other stores are larger), and the disk then has what the budget
+    # leaves free. Either way the capacity report must stop refusing work for
+    # the cache disk: at least its reserve, max(5 %, 2 GiB), free.
+    reserve = max(ctotal * 0.05, 2 << 30)
+    G.check(sec, "a prune to the policy's maxBytes with no unit cap brings the stores under the budget and frees at least the cache disk's reserve",
+            "HTTP %d, freed %.1f GiB, stores %.1f GiB (budget %.1f), %.1f GiB free in %.0f s" % (
+                st, (res.get("freedBytes") or 0) / 2**30, (res.get("afterBytes") or 0) / 2**30, pol_max / 2**30, cfree3 / 2**30, time.time() - t0),
+            "stores <= budget, >= %.1f GiB free" % (reserve / 2**30),
+            st == 200 and (res.get("afterBytes") or 1 << 62) <= pol_max and cfree3 >= reserve, "evidence/diskfull-cache-prune.json")
     for s in ("bt-p1",):
         f = Family(G, sec, 3, IM, s, False, WARM, plan=("go", "pnpm", "prune")).run()
         G.check(sec, "after the eviction a reader of %s builds" % s, f.errors or "ok", "ok", f.ok)
