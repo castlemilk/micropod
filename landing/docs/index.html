@@ -63,7 +63,7 @@
       <div class="docs-content">
         <section class="docs-section" id="install" data-doc-topic="install dmg curl headless setup macos silicon">
           <h2>Quick install</h2>
-          <p>Micropod ships as a signed macOS app bundle (DMG) and a single-command shell installer. Both bundle the CLI, the Rust HVF VMM, Linux kernel, compressed ext4 rootfs, e2fsprogs, and the 74-tool MCP server so installations finish offline without Homebrew or extra downloads.</p>
+          <p>Micropod ships as a signed macOS app bundle (DMG) and a single-command shell installer. Both bundle the CLI, the Rust HVF VMM, Linux kernel, compressed ext4 rootfs, e2fsprogs, and the 75-tool MCP server so installations finish offline without Homebrew or extra downloads.</p>
           <div class="graphite code-pane">
 <pre><span class="c-dim"># 1. Interactive shell installer (verifies Ed25519 manifest signature)</span>
 $ curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | sh
@@ -181,7 +181,7 @@ $ npx skills add castlemilk/micropod
 $ npx skills add castlemilk/micropod -g -y
 $ npx skills add castlemilk/micropod --skill micropod-cache-optimizer
 
-<span class="c-dim"># Register the 74-tool MCP server in Claude Code</span>
+<span class="c-dim"># Register the 75-tool MCP server in Claude Code</span>
 $ claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"</pre>
           </div>
           <div class="table-wrap">
@@ -197,7 +197,7 @@ $ claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"</pre>
                 <tr>
                   <td><code>micropod</code></td>
                   <td>Core engine &amp; APIs</td>
-                  <td>74 MCP tools, 12 Connect/gRPC services, REST <code>/v1/*</code>, SDKs, sandboxes, and routing to specialized skills</td>
+                  <td>75 MCP tools, 12 Connect/gRPC services, REST <code>/v1/*</code>, SDKs, sandboxes, and routing to specialized skills</td>
                 </tr>
                 <tr>
                   <td><code>micropod-setup</code></td>
@@ -212,7 +212,7 @@ $ claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"</pre>
                 <tr>
                   <td><code>micropod-cache-optimizer</code></td>
                   <td>Cache audit &amp; options</td>
-                  <td>Runs read-only audits across <code>caches.ext4</code>, dedupe, build-context, SharedFS, and disks; produces a ranked Options Report and observability gaps</td>
+                  <td>Runs read-only audits across <code>caches.ext4</code>, dedupe, HVF <code>df</code>, Prometheus/depproxy metrics, and disks; outputs an Options Report and observability gaps</td>
                 </tr>
               </tbody>
             </table>

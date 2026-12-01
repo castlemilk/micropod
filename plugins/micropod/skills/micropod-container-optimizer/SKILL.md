@@ -30,9 +30,10 @@ Before suggesting changes, measure the real engine and workload state (via CLI o
 ```bash
 micropod machine status --json
 micropod machine capacity --json       # CPU, mem_avail, PSI (cpu/mem/io), containers by family, headroom
-micropod machine top --families        # Live per-container & family CPU/mem/IO/disk sparklines
+micropod machine top --families        # Live per-container & family CPU/mem/IO/disk sparklines (MCP: engine_stats)
+micropod df --json                     # HVF images, containers, volumes, BuildKit, caches.ext4 & APFS disks
 micropod ps -a -s --json               # Running + stopped containers and resource snapshot
-micropod telemetry issues --json       # Slow guest API calls, Ryuk issues, Virtio-FS stalls
+micropod telemetry issues --json       # Slow guest API calls, Ryuk issues, Virtio-FS stalls, actionable cache skips
 ```
 
 For deep per-operation latency breakdowns (zero overhead when disabled — toggles live without restarting the VM):
