@@ -643,7 +643,9 @@ final class APIHandlers: Sendable {
                     ]
                     var disk = Micropod_V1_DiskUsage()
                     disk.containers.sizeBytes =
-                        (try? FileManager.default.attributesOfItem(atPath: machine.layout.disk.path)[.size] as? UInt64)
+                        HVFMachineDisks.sizes(of: machine.layout.disk)?.allocatedBytes
+                        ?? (try? FileManager.default.attributesOfItem(atPath: machine.layout.disk.path)[.size]
+                            as? UInt64)
                         ?? 0
                     body["diskUsage"] = projection(disk)
                     return .json(200, body)

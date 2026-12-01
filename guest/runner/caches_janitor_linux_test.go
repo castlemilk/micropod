@@ -512,3 +512,95 @@ func TestScopeShareReserveAndTargetDefaults(t *testing.T) {
 		t.Fatalf("sealedFreeSpaceFor under the reserve: %v", err)
 	}
 }
+
+func TestPruneEmptyCacheScopesReapsIdleZeroByteUnitsAndScopes(t *testing.T) {
+	origRoot := cacheRoot
+	cacheRoot = t.TempDir()
+	defer func() { cacheRoot = origRoot }()
+
+	now := time.Now()
+	oldTime := now.Add(-48 * time.Hour)
+	freshTime := now.Add(-2 * time.Hour)
+
+	mkDir := func(rel string, mod time.Time) string {
+		t.Helper()
+		p := filepath.Join(cacheRoot, rel)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	touchMeta := func(scope, unit string, mod time.Time) {
+		t.Helper()
+		p := filepath.Join(cacheRoot, ".meta", scope, unit+".used")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Old scope with empty nested pip/u0 + gobuild units -> both units & scope reaped.
+	oldScope := mkDir("scopes/stale-probe", oldTime)
+	mkDir("scopes/stale-probe/gobuild", oldTime)
+	mkDir("scopes/stale-probe/pip/u0", oldTime)
+	touchMeta("stale-probe", "gobuild", oldTime)
+	touchMeta("stale-probe", "pip.u0", oldTime)
+	_ = os.Chtimes(oldScope, oldTime, oldTime)
+
+	// 2. Fresh empty scope -> preserved.
+	freshScope := mkDir("scopes/fresh-probe", freshTime)
+	mkDir("scopes/fresh-probe/uv", freshTime)
+	touchMeta("fresh-probe", "uv", freshTime)
+
+	// 3. Old scope with one real file -> non-empty unit & scope preserved; sibling empty unit reaped.
+	liveScope := mkDir("scopes/live-repo", oldTime)
+	liveGo := mkDir("scopes/live-repo/gobuild", oldTime)
+	if err := os.WriteFile(filepath.Join(liveGo, "obj.a"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	emptySib := mkDir("scopes/live-repo/uv", oldTime)
+	touchMeta("live-repo", "uv", oldTime)
+
+	// 4. Protected "default" scope: empty unit reaped, scope dir itself preserved.
+	defScope := mkDir("scopes/default", oldTime)
+	defUnit := mkDir("scopes/default/uv", oldTime)
+	touchMeta("default", "uv", oldTime)
+	_ = os.Chtimes(defScope, oldTime, oldTime)
+
+	_, units := discoverCacheUnits()
+	for i := range units {
+		units[i].Bytes, units[i].LogicalBytes, units[i].Files, units[i].LastWrittenUnix =
+			walkDirUsage(filepath.Join(cacheRoot, units[i].Path))
+	}
+
+	removed := pruneEmptyCacheScopes(units, now, emptyScopeRetention)
+	if removed < 5 {
+		t.Fatalf("removed = %d, want at least 5 (4 empty units + 1 empty scope)", removed)
+	}
+	if _, err := os.Stat(oldScope); !os.IsNotExist(err) {
+		t.Fatalf("stale-probe scope should be removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(freshScope); err != nil {
+		t.Fatalf("fresh-probe scope should be preserved: %v", err)
+	}
+	if _, err := os.Stat(liveScope); err != nil {
+		t.Fatalf("live-repo scope should be preserved: %v", err)
+	}
+	if _, err := os.Stat(emptySib); !os.IsNotExist(err) {
+		t.Fatalf("live-repo/uv empty unit should be removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(defUnit); !os.IsNotExist(err) {
+		t.Fatalf("default/uv empty unit should be removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(defScope); err != nil {
+		t.Fatalf("default scope dir itself must never be removed: %v", err)
+	}
+}

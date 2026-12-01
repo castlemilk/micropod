@@ -73,7 +73,7 @@ enum SystemCommands {
             ]
             let data = try JSONSerialization.data(
                 withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
-            print(try String(data: data, encoding: .utf8) ?? "{}")
+            print(String(data: data, encoding: .utf8) ?? "{}")
             return
         }
 

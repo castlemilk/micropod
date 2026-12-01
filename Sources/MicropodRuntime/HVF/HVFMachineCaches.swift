@@ -512,4 +512,23 @@ public struct HVFSystemDFReport: Codable, Sendable, Equatable {
             imageEntries: imageEntries,
             volumeEntries: volumeEntries)
     }
+
+    public func toProto() -> Micropod_V1_DiskUsage {
+        func mapCategory(_ cat: Category) -> Micropod_V1_DiskCategory {
+            Micropod_V1_DiskCategory.with {
+                $0.total = UInt64(max(0, cat.totalCount))
+                $0.active = UInt64(max(0, cat.activeCount))
+                $0.sizeBytes = cat.sizeBytes
+                $0.reclaimableBytes = cat.reclaimableBytes
+            }
+        }
+        return Micropod_V1_DiskUsage.with {
+            $0.containers = mapCategory(containers)
+            $0.images = mapCategory(images)
+            $0.volumes = mapCategory(volumes)
+            $0.totalReclaimableBytes =
+                containers.reclaimableBytes + images.reclaimableBytes
+                + volumes.reclaimableBytes + buildCache.reclaimableBytes
+        }
+    }
 }

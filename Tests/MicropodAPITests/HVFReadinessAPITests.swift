@@ -195,6 +195,53 @@ final class HVFReadinessAPITests: XCTestCase {
             "no `container` child: \((try? String(contentsOf: log, encoding: .utf8)) ?? "")")
     }
 
+    /// `SystemService.GetDiskUsage` (and MCP `df`) must query HVF `/system/df`
+    /// when `hvf` is the default runtime rather than failing on a stopped Apple CLI.
+    func testGetDiskUsageWithHVFDefaultReadsSystemDFWithoutAppleCLI() async throws {
+        try install()
+        let dfBody = Data(
+            """
+            {
+              "Images": [
+                {"Id": "sha256:a", "RepoTags": ["img:1"], "Size": 2000, "Containers": 1, "Created": 100},
+                {"Id": "sha256:b", "RepoTags": ["img:2"], "Size": 3000, "Containers": 0, "Created": 90}
+              ],
+              "Containers": [
+                {"Id": "c1", "State": "running", "SizeRw": 500}
+              ],
+              "Volumes": [
+                {"Name": "v1", "UsageData": {"Size": 4000, "RefCount": 0}}
+              ],
+              "BuildCache": [
+                {"Size": 1000, "InUse": false}
+              ]
+            }
+            """.utf8)
+        _ = try serve { req in
+            if req.path == "/system/df" { return (200, dfBody) }
+            return (404, Data())
+        }
+        let log = root.appendingPathComponent("cli-df.log")
+        let cli = root.appendingPathComponent("bin/container-df")
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\necho \"$*\" >> \"\(log.path)\"\nexit 1\n".utf8).write(to: cli)
+        XCTAssertEqual(chmod(cli.path, 0o755), 0)
+        let api = handlers(registry(defaultRuntime: "hvf"), cli: cli)
+
+        let usage = try await call(api, "GetDiskUsage", Micropod_V1_Empty(), as: Micropod_V1_DiskUsage.self)
+        XCTAssertEqual(usage.images.total, 2)
+        XCTAssertEqual(usage.images.active, 1)
+        XCTAssertEqual(usage.images.sizeBytes, 5000)
+        XCTAssertEqual(usage.images.reclaimableBytes, 3000)
+        XCTAssertEqual(usage.containers.total, 1)
+        XCTAssertEqual(usage.containers.active, 1)
+        XCTAssertEqual(usage.containers.sizeBytes, 500)
+        XCTAssertEqual(usage.volumes.total, 1)
+        XCTAssertEqual(usage.volumes.reclaimableBytes, 4000)
+        XCTAssertEqual(usage.totalReclaimableBytes, 8000)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path))
+    }
+
     /// REST `GET /v1/system` is a request any web page can send without a
     /// preflight (`<img src=…/v1/system>`, no Origin): it reports a down
     /// default machine as it is and never starts it. Ping and GetSystem,

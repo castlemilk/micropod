@@ -147,6 +147,14 @@ extension APIHandlers {
                 return unary(RigProto.dependency(report, status: status), binary: binary)
 
             case "GetDiskUsage":
+                if let machine = defaultHVFMachine {
+                    do {
+                        let df = try await HVFMachineClient(layout: machine.layout).systemDF()
+                        return unary(df.toProto(), binary: binary)
+                    } catch {
+                        throw ConnectDecodeError(code: .unavailable, message: error.localizedDescription)
+                    }
+                }
                 return unary(try await system.diskUsage(), binary: binary)
 
             case "GetSandboxStatus":
