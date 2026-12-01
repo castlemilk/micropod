@@ -240,7 +240,8 @@ tasks:
       - actionlint .github/workflows/*.yml
       - bash scripts/gen-sdk.sh --check
       - cd vmm && cargo check --locked
-      - node --test scripts/release_publication.test.mjs scripts/stage_hvf_base_disk.test.mjs scripts/verify_release_payload.test.mjs
+      - node --test scripts/release_publication.test.mjs scripts/stage_hvf_base_disk.test.mjs scripts/verify_release_payload.test.mjs scripts/write_qualified_record.test.mjs
+      - python3 -m unittest discover -s scripts -p 'test_appcast_policy.py'
 
   release:kernel:publish:
     desc: Upload a local ARM64 HVF kernel Image to immutable GCS storage (IMAGE=~/.micropod/hvf/Image LABEL=7.3.5-...)
@@ -280,55 +281,110 @@ tasks:
       - scripts/release_hvf_runtime.sh {{.CLI_ARGS}}
 
   release:cut:
-    desc: Tag vX.Y.Z on master (requiring matching HVF pin) and watch release.yml (VERSION=X.Y.Z)
+    desc: "Tag build vX.Y.Z that NO update feed offers (requires -- --no-feed; use release:all instead) (VERSION=X.Y.Z)"
     summary: |
       Verifies master is clean, synced, and pinned to a successful same-commit
       hvf-runtime.yml run, creates and pushes annotated tag vX.Y.Z, and watches
       .github/workflows/release.yml build, sign, notarize, verify, and publish
       Micropod.dmg, Micropod.X.Y.Z.tgz, release-manifest.json/.sig, and SDKs.
+      The release is Latest on GitHub but on no appcast feed, and the version
+      can never be qualified afterwards. Reachable releases: task release:all.
 
-        task release:cut VERSION=0.14.0
-        task release:cut VERSION=0.14.0 -- --no-watch
+        task release:cut VERSION=0.14.0 -- --no-feed
     requires:
       vars: [VERSION]
     cmds:
       - scripts/release_cut.sh {{.CLI_ARGS}} "{{.VERSION}}"
 
-  release:verify:
-    desc: Read-only verification of a live Micropod release, Ed25519 manifest, SDK tag, and website (VERSION=X.Y.Z)
+  release:qualify:
+    desc: Build signed vX.Y.Z as a qualified draft on master's head (VERSION=X.Y.Z)
     summary: |
-      Verifies GitHub Release assets, cryptographically checks release-manifest.json
-      against Micropod's embedded Ed25519 key, confirms hvf-base-disk.ext4.zst is
-      bundled, verifies sdk/go/vX.Y.Z, and checks all live GitHub Pages routes.
+      Dispatches release.yml with qualification_version=vX.Y.Z on master (CI
+      must have passed there), which reserves the tag and leaves a draft with
+      qualification-source.txt and qualification-appcast.xml. Nothing is public.
 
-        task release:verify VERSION=0.14.0
-        task release:verify VERSION=0.14.0 -- --check-dmg
+        task release:qualify VERSION=0.14.2
     requires:
       vars: [VERSION]
     cmds:
-      - scripts/release_verify.sh {{.CLI_ARGS}} "{{.VERSION}}"
+      - scripts/release_qualify.sh {{.CLI_ARGS}} "{{.VERSION}}"
+
+  release:record:
+    desc: Write docs/qualified-releases/vX.Y.Z.json from the qualified draft (VERSION=X.Y.Z [POLICY=...] [EVIDENCE=...])
+    summary: |
+      POLICY picks the feed: workload-preserving-candidate (default) publishes
+      to the qualification feed; informational announces on the stable feed
+      with a link only; hvf-v1 / workload-preserving-v1 install from the stable
+      feed and need EVIDENCE (docs/hvf-qualification/vX.Y.Z.json or
+      docs/updater-acceptance/vX.Y.Z.json). Review and merge the record.
+
+        task release:record VERSION=0.14.2
+        task release:record VERSION=0.14.2 POLICY=hvf-v1 EVIDENCE=docs/hvf-qualification/v0.14.2.json
+    vars:
+      POLICY: '{{.POLICY | default "workload-preserving-candidate"}}'
+    requires:
+      vars: [VERSION]
+    cmds:
+      - scripts/release_record.sh --policy "{{.POLICY}}" {{if .EVIDENCE}}--evidence "{{.EVIDENCE}}"{{end}} {{.CLI_ARGS}} "{{.VERSION}}"
+
+  release:publish:
+    desc: Publish the reviewed record's draft and its feed entry, then verify the feed offers it (VERSION=X.Y.Z)
+    summary: |
+      Requires docs/qualified-releases/vX.Y.Z.json on origin/master and ci.yml
+      passed there. Dispatches release.yml publication_version=vX.Y.Z (the
+      release-publication environment may ask for approval), then runs
+      release:verify for the policy's channel, waiting for Pages.
+
+        task release:publish VERSION=0.14.2
+    requires:
+      vars: [VERSION]
+    cmds:
+      - scripts/release_publish.sh {{.CLI_ARGS}} "{{.VERSION}}"
+
+  release:verify:
+    desc: Read-only verification of a live release, its Ed25519 manifest, SDK tag, website, and that a feed offers it (VERSION=X.Y.Z [CHANNEL=auto|stable|qualification])
+    summary: |
+      Verifies GitHub Release assets, cryptographically checks release-manifest.json
+      against Micropod's embedded Ed25519 key, confirms hvf-base-disk.ext4.zst is
+      bundled, verifies sdk/go/vX.Y.Z, checks all live GitHub Pages routes, and
+      fails unless an appcast offers vX.Y.Z (an installable item must match the
+      signed manifest's DMG signature, length and source).
+
+        task release:verify VERSION=0.14.2
+        task release:verify VERSION=0.14.2 CHANNEL=qualification -- --check-dmg
+    vars:
+      CHANNEL: '{{.CHANNEL | default "auto"}}'
+    requires:
+      vars: [VERSION]
+    cmds:
+      - scripts/release_verify.sh --channel "{{.CHANNEL}}" {{.CLI_ARGS}} "{{.VERSION}}"
 
   release:all:
-    desc: "End-to-end Micropod release: preflight -> hvf runtime -> tag/release -> verify (VERSION=X.Y.Z)"
+    desc: "Feed-reachable Micropod release, part 1: preflight -> hvf runtime -> qualify -> record (VERSION=X.Y.Z [POLICY=...])"
     summary: |
-      Runs the complete Micropod release pipeline for current master:
+      Runs the release pipeline for current master up to the reviewed record:
         1. task release:preflight
         2. task release:hvf
-        3. task release:cut VERSION=X.Y.Z
-        4. task release:verify VERSION=X.Y.Z
+        3. task release:qualify VERSION=X.Y.Z
+        4. task release:record VERSION=X.Y.Z [POLICY=...] [EVIDENCE=...]
+      Then merge docs/qualified-releases/vX.Y.Z.json to master through a pull
+      request and, once ci.yml has passed on it:
+        5. task release:publish VERSION=X.Y.Z   (publishes, then release:verify)
 
-        task release:all VERSION=0.14.1
+        task release:all VERSION=0.14.2
     requires:
       vars: [VERSION]
     cmds:
       - task: release:preflight
       - task: release:hvf
-      - task: release:cut
+      - task: release:qualify
         vars:
           VERSION: '{{.VERSION}}'
-      - task: release:verify
+      - task: release:record
         vars:
           VERSION: '{{.VERSION}}'
+          POLICY: '{{.POLICY}}'
+          EVIDENCE: '{{.EVIDENCE}}'
 
   site:blog:
     desc: Rebuild static blog posts (blog/posts/*.mdx -> landing/blog/)

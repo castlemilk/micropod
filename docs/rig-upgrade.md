@@ -32,7 +32,36 @@ must carry Micropod's sealed Developer ID signature and the version and source
 revision the feed declares (`micropodSourceRevision` is required). The bundle
 lands in `~/.micropod/releases/<version>-<revision>/` with a `staged.json`
 marker, and `UpdateState` reports `KIND_STAGED`. Every network and
-verification failure happens here.
+verification failure happens here. When `apply` then cannot resolve the
+release (no network), it applies the newest staged release that is newer
+than the installed app, provided it is the `--version` asked for, if one was.
+A `--manifest` given without `--version` matches nothing staged.
+
+The installed app need not declare its revision. Apps before 0.13 shipped
+without `MicropodSourceRevision`. The journal records such an app's
+revision as `unknown`, adds a note saying so, and identifies the app by its
+version, build and main executable digest, so resume and rollback recognise
+exactly that bundle. It is kept as `releases/<version>-unknown/`. A
+revision that is declared but malformed is still refused.
+
+No updater floor applies. `minimumUpdateVersion` names the oldest app whose
+Sparkle updater keeps workloads running across its own replacement. This
+path stops the workloads and never runs the installed app's updater, so a
+0.12.x app is replaced directly.
+
+## Refusals and exit status
+
+`apply --disruptive` exits 0 when the upgrade completed or there was nothing
+to do, 3 when it was refused and nothing changed, and 1 otherwise (rolled
+back, recovery required, or failed).
+
+Every refusal leaves a terminal `refused` journal naming the target:
+refusals by `prepare` or the drain as before, and failures before `prepare`
+recorded anything (resolving the release, reading the installed app,
+staging, an unavailable helper). A supervisor that reads the journal always
+finds an outcome for its target. A refusal never overwrites a journal that
+is unfinished or unreadable, and never one an engine holds: that journal
+stays the record, and the command still exits 3.
 
 ## Phases
 

@@ -379,7 +379,7 @@ enum RigUpgradeCommands {
             manifestURL: manifestURL,
             version: parsed.value("--version"),
             channel: parsed.value("--channel"))
-        let installed = try? RigBundleIdentity.read(layout.appPath)
+        let installed = try? RigBundleIdentity.read(layout.appPath, requireRevision: false)
         if parsed.value("--version") == nil, parsed.value("--manifest") == nil,
             let installed, let running = ReleaseVersion(installed.version), release.version <= running
         {
@@ -434,20 +434,6 @@ enum RigUpgradeCommands {
             return try await handOff(journal, layout: layout, engine: engine, request: request, json: json)
         }
         let stager = RigReleaseStager(layout: layout)
-        let release = try await SelfUpdate.resolveRelease(
-            feed: request.manifestURL == nil ? request.feed : nil,
-            manifestURL: request.manifestURL,
-            version: request.version,
-            channel: nil)
-        let installed = try RigBundleIdentity.read(layout.appPath)
-        if request.version == nil, request.manifestURL == nil,
-            let running = ReleaseVersion(installed.version), release.version <= running
-        {
-            print("Micropod \(installed.version) is up to date (the feed's newest is \(release.version)).")
-            return ExitCode.ok
-        }
-        try SelfUpdate.checkPolicy(release, currentVersion: installed.version)
-        let staged = try await stager.stage(release)
         var options = RigUpgradeOptions.standard(home: layout.home)
         options.drainTimeout = request.drainTimeout
         options.healthTimeout = request.healthTimeout
@@ -455,14 +441,112 @@ enum RigUpgradeCommands {
         options.forceUndrained = request.forceUndrained
         options.alreadyDrained = request.alreadyDrained
         options.drainSocket = request.drainSocket
-        let probe = RigUpgradeHelper.readProbe(
-            staged.bundle(in: layout).appendingPathComponent("Contents/MacOS/micropod-cli"))
-        let journal = try await engine.prepare(staged, options: options, services: probe?.services)
+        // Until `prepare` records the journal nothing on this host changes:
+        // any failure up to there is a refusal, recorded as one (exit 3).
+        var release: SelfUpdate.Release?
+        var installed: RigBundleIdentity?
+        var staged: RigStagedRelease?
+        let journal: RigUpgradeJournal
+        do {
+            // An app from before 0.13 declares no source revision: it is
+            // replaced all the same, and the journal records it as unknown.
+            let current = try RigBundleIdentity.read(layout.appPath, requireRevision: false)
+            installed = current
+            let stagedRelease: RigStagedRelease
+            var resolved: SelfUpdate.Release?
+            do {
+                resolved = try await SelfUpdate.resolveRelease(
+                    feed: request.manifestURL == nil ? request.feed : nil,
+                    manifestURL: request.manifestURL,
+                    version: request.version,
+                    channel: nil)
+            } catch let usage as UsageError {
+                throw usage
+            } catch {
+                // `update stage` verified a release so that apply needs no
+                // network: when the feed or manifest cannot be read, apply that.
+                guard
+                    let fallback = stagedFallback(
+                        RigStagedRelease.newest(in: layout), installedVersion: current.version,
+                        requestedVersion: request.version, manifestURL: request.manifestURL)
+                else { throw error }
+                print(
+                    "The release could not be resolved (\(errorMessage(error))); applying the staged "
+                        + "\(fallback.identity.version), verified when it was staged.")
+                staged = fallback
+            }
+            if let resolved {
+                release = resolved
+                if request.version == nil, request.manifestURL == nil,
+                    let running = ReleaseVersion(current.version), resolved.version <= running
+                {
+                    print("Micropod \(current.version) is up to date (the feed's newest is \(resolved.version)).")
+                    return ExitCode.ok
+                }
+                // No updater floor applies here: `minimumUpdateVersion` names
+                // the oldest app whose Sparkle updater keeps workloads running,
+                // and this path stops them. The installed app's updater is
+                // never used.
+                stagedRelease = try await stager.stage(resolved)
+            } else if let fallback = staged {
+                stagedRelease = fallback
+            } else {
+                throw MicropodError.message("No release was resolved or staged")
+            }
+            staged = stagedRelease
+            let probe = RigUpgradeHelper.readProbe(
+                stagedRelease.bundle(in: layout).appendingPathComponent("Contents/MacOS/micropod-cli"))
+            journal = try await engine.prepare(stagedRelease, options: options, services: probe?.services)
+        } catch let usage as UsageError {
+            throw usage
+        } catch {
+            return refuseBeforePreparing(
+                error, engine: engine, layout: layout, options: options, installed: installed,
+                target: staged?.identity
+                    ?? .described(
+                        version: release?.version.description ?? request.version, revision: release?.sourceRevision),
+                json: json)
+        }
         print(
             "Prepared rig upgrade \(journal.operation.uuidString): \(journal.source.version) → \(journal.target.version). "
                 + "Jobs on this host may be interrupted.")
         if journal.dedicatedRuntime { print(RigUpgradeEngine.dedicatedNote) }
         return try await handOff(journal, layout: layout, engine: engine, request: request, json: json)
+    }
+
+    /// `apply --disruptive` exits with this when it refused and changed
+    /// nothing; the journal (if one could be written) is `refused`.
+    static let refusedExitCode: Int32 = 3
+
+    /// The staged release `apply` takes when the release cannot be resolved
+    /// (no network): one newer than the installed app and, when a version
+    /// was asked for, that version. A manifest named without a version
+    /// cannot be matched to anything staged. `prepare` verifies the staged
+    /// bundle's seal and identity again either way.
+    static func stagedFallback(
+        _ staged: RigStagedRelease?, installedVersion: String, requestedVersion: String?, manifestURL: URL?
+    ) -> RigStagedRelease? {
+        guard let staged, staged.isNewer(than: installedVersion) else { return nil }
+        if let requestedVersion { return staged.identity.version == requestedVersion ? staged : nil }
+        return manifestURL == nil ? staged : nil
+    }
+
+    /// A refusal before the journal existed: recorded as a `refused` journal
+    /// for this target, unless another upgrade's journal is unfinished or
+    /// unreadable (that one stays the record).
+    static func refuseBeforePreparing(
+        _ error: Error, engine: RigUpgradeEngine, layout: RigUpgradeLayout, options: RigUpgradeOptions,
+        installed: RigBundleIdentity?, target: RigBundleIdentity, json: Bool
+    ) -> Int32 {
+        let reason = errorMessage(error)
+        let source =
+            installed ?? (try? RigBundleIdentity.read(layout.appPath, requireRevision: false))
+            ?? .described(version: (try? ComponentProbe.bundleStamp(layout.appPath))?.version)
+        if let journal = engine.recordRefusal(source: source, target: target, options: options, reason: reason) {
+            return report(journal, json: json)
+        }
+        FileHandle.standardError.write(Data("refused: \(reason) Nothing was changed.\n".utf8))
+        return refusedExitCode
     }
 
     /// Runs the journal here (`--foreground`) or hands it to the launchd
@@ -484,9 +568,13 @@ enum RigUpgradeCommands {
             try await RigUpgradeHelper.launch(
                 journal, layout: layout, source: RigUpgradeHelper.source(for: journal), launch: launch)
         } catch {
-            if [.prepared, .draining].contains(journal.phase) {
-                _ = try? await engine.abandon(
-                    reason: "The upgrade helper could not be started: \(errorMessage(error)).")
+            // Nothing has stopped yet: the upgrade is refused, and says so.
+            if [.prepared, .draining].contains(journal.phase),
+                let refused = try? await engine.abandon(
+                    reason: "The upgrade helper could not be started: \(errorMessage(error))."),
+                refused.operation == journal.operation, refused.phase == .refused
+            {
+                return report(refused, json: json)
             }
             throw error
         }
@@ -538,7 +626,11 @@ enum RigUpgradeCommands {
             print(journal.reason ?? journal.phase.rawValue)
             for note in journal.notes { print("  - " + note) }
         }
-        return journal.phase == .completed ? ExitCode.ok : ExitCode.failure
+        switch journal.phase {
+        case .completed: return ExitCode.ok
+        case .refused: return refusedExitCode
+        default: return ExitCode.failure
+        }
     }
 
     @Sendable static func log(_ line: String) {

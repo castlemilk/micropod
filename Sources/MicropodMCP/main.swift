@@ -171,7 +171,14 @@ actor MCPServer {
         if let error = report["error"] as? String {
             line += " — \(error)"
         }
-        if let reason = report["restartBlockedReason"] as? String { line += " | installation blocked: \(reason)" }
+        let path = UpdateInstallationPath.resolve(report: report, policy: RigUpgradePolicy.read())
+        if path.preferenceDecides {
+            if let reason = report["restartBlockedReason"] as? String { line += " | installation blocked: \(reason)" }
+            line += " | automatic installation \(path.automatic ? "on" : "off")"
+        } else {
+            line += " | automatic installation: not on this host — \(path.reason ?? "unavailable")"
+            line += " | update this host with: \(path.command)"
+        }
         return line
     }
 

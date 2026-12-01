@@ -89,8 +89,10 @@ def update_feed(xml, options):
     if informational:
         ET.SubElement(item, "link").text = url
         ET.SubElement(item, SPARKLE + "informationalUpdate")
+        # Release-neutral: the same text serves every announcement (0.12.6
+        # shipped with its own cache-fix wording, which stays in its item).
         ET.SubElement(item, "description", {SPARKLE + "format": "plain-text"}).text = (
-            "Cache visibility fixes are available. Installation requires stopping Micropod and its workloads; "
+            "Micropod " + version + " is available. Installation requires stopping Micropod and its workloads; "
             "automatic replacement remains disabled.")
     else:
         source = options.get("source")
@@ -126,6 +128,24 @@ def update_feed(xml, options):
     parse_feed(result)
     return result
 
+def offered(xml, version):
+    """What the feed offers for `version`: None, an informational link, or an
+    installable enclosure (url, EdDSA signature, length, source revision)."""
+    _, _, versions = parse_feed(xml)
+    found = versions.get(version.removeprefix("v"))
+    if found is None:
+        return None
+    item, informational = found
+    if informational:
+        return {"version": version.removeprefix("v"), "kind": "informational", "link": item.findtext("link", "")}
+    enclosure = item.find("enclosure")
+    return {
+        "version": version.removeprefix("v"), "kind": "installable", "url": enclosure.get("url", ""),
+        "signature": enclosure.get(SPARKLE + "edSignature", ""), "length": int(enclosure.get("length", "0") or 0),
+        "source": enclosure.get("micropodSourceRevision"),
+        "minimumUpdateVersion": item.findtext(SPARKLE + "minimumUpdateVersion"),
+    }
+
 if __name__ == "__main__":
     try:
         text = sys.stdin.read(2 * 1024 * 1024 + 1)
@@ -134,6 +154,12 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["--update"]:
             request = json.loads(text)
             print(update_feed(request["xml"], request["options"]), end="")
+        elif len(sys.argv) == 3 and sys.argv[1] == "--offers":
+            # Exit 3 when the feed does not list the version at all.
+            offer = offered(text, sys.argv[2])
+            print(json.dumps(offer))
+            if offer is None:
+                sys.exit(3)
         else:
             parse_feed(text)
     except (KeyError, TypeError, ValueError, ET.ParseError) as error:

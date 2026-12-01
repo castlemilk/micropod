@@ -73,7 +73,10 @@ enum UpdateCommands {
         when the wait ends), runs as a launchd helper outside the app it replaces,
         and resumes from its journal after a crash or reboot. The dedicated
         runtime (setup helper, dedicated API, Apple engine) then follows the new
-        app in its own coordinated update (`micropod runtime update`).
+        app in its own coordinated update (`micropod runtime update`). It exits
+        0 when the upgrade completed or there was nothing to do, 3 when it was
+        refused and nothing changed, and 1 otherwise; every outcome, a refusal
+        before staging included, is in ~/.micropod/rig-upgrade/journal.json.
         """
 
     static func main(_ args: [String], json: Bool) async -> Int32 {
@@ -194,7 +197,10 @@ enum UpdateCommands {
             }
             if let latest { cli["latestVersion"] = latest }
             var out: [String: Any] = ["cli": cli, "policy": policy.rawValue]
-            if let app { out["app"] = app }
+            if let app {
+                out["app"] = app
+                out["installation"] = UpdateInstallationPath.resolve(report: app, policy: policy).dictionary
+            }
             if let hvfObj = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(hvfStatus)) {
                 out["hvf"] = hvfObj
             }
@@ -209,12 +215,7 @@ enum UpdateCommands {
             return
         }
         if let app {
-            print(appLine(app))
-            if let automatic = app["automaticInstallation"] as? Bool {
-                print(
-                    "Automatic installation: \(automatic ? "on" : "off"); channel: \(app["channel"] as? String ?? "stable")"
-                )
-            }
+            for line in statusLines(app: app, policy: policy) { print(line) }
         } else {
             print("Micropod app — not running")
         }
@@ -227,6 +228,16 @@ enum UpdateCommands {
         let line = appStateLine(status)
         guard let reason = status["restartBlockedReason"] as? String else { return line }
         return line + " — installation blocked: " + reason
+    }
+
+    /// The app's lines in `update status`: its state, then whether it installs
+    /// by itself on this host and the command that updates the host. Where
+    /// guarded installation can never run, that is said once, in words that
+    /// name the host, not as a block on every check.
+    static func statusLines(app: [String: Any], policy: RigUpgradePolicy) -> [String] {
+        let path = UpdateInstallationPath.resolve(report: app, policy: policy)
+        let first = path.guardedAvailable || path.hostKind == .development ? appLine(app) : appStateLine(app)
+        return [first] + path.lines(channel: app["channel"] as? String ?? "stable")
     }
 
     private static func appStateLine(_ status: [String: Any]) -> String {
@@ -293,6 +304,14 @@ enum UpdateCommands {
         }
         guard let target = report["downloadedVersion"] as? String ?? report["availableVersion"] as? String else {
             throw MicropodError.message(appLine(report))
+        }
+        // Where the app can never install (no workload admission on this
+        // host kind), say what does, instead of failing on its guard.
+        let path = UpdateInstallationPath.resolve(report: report, policy: RigUpgradePolicy.read())
+        if !path.guardedAvailable, path.command == UpdateInstallationPath.disruptiveCommand {
+            throw MicropodError.message(
+                "Micropod \(target) is available, but the app cannot install it on this host: \(path.reason ?? "")."
+                    + " `\(path.command)` installs it (running jobs are interrupted).")
         }
         for _ in 0..<10 where report["canCheckForUpdates"] as? Bool == false {
             try await Task.sleep(for: .milliseconds(200))

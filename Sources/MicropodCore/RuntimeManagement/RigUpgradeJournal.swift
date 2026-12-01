@@ -90,7 +90,21 @@ public struct RigBundleIdentity: Codable, Equatable, Sendable {
     /// `<version>-<revision prefix>`: the release directory's name.
     public var key: String { version + "-" + String(revision.prefix(12)) }
 
-    public static func read(_ bundle: URL) throws -> Self {
+    /// The revision recorded for an installed bundle that predates
+    /// `MicropodSourceRevision` (releases before 0.13): the same sentinel
+    /// version manifests report for an unknown revision.
+    public static let unknownRevision = ComponentProbe.unknown
+
+    /// False for an installed bundle that predates `MicropodSourceRevision`.
+    /// Such a bundle is still one build: its version, build and main
+    /// executable's digest identify it.
+    public var revisionIsKnown: Bool { revision != Self.unknownRevision }
+
+    /// Reads a bundle's identity. A release the upgrade installs must declare
+    /// its source revision. The installed app it replaces may predate the key
+    /// (`requireRevision: false`): its revision is then `unknownRevision`. A
+    /// declared revision that is malformed is refused either way.
+    public static func read(_ bundle: URL, requireRevision: Bool = true) throws -> Self {
         let plist = bundle.appendingPathComponent("Contents/Info.plist")
         guard let data = FileManager.default.contents(atPath: plist.path),
             let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
@@ -99,9 +113,15 @@ public struct RigBundleIdentity: Codable, Equatable, Sendable {
             version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil,
             let executable = info["CFBundleExecutable"] as? String, !executable.contains("/")
         else { throw MicropodError.message("\(bundle.path) does not declare a Micropod release") }
-        let revision = info["MicropodSourceRevision"] as? String ?? ""
-        guard revision.range(of: #"^[0-9a-f]{7,40}$"#, options: .regularExpression) != nil else {
-            throw MicropodError.message("\(bundle.path) does not declare its source revision")
+        let declared = info["MicropodSourceRevision"] as? String ?? ""
+        let revision: String
+        if declared.isEmpty, !requireRevision {
+            revision = unknownRevision
+        } else {
+            guard declared.range(of: #"^[0-9a-f]{7,40}$"#, options: .regularExpression) != nil else {
+                throw MicropodError.message("\(bundle.path) does not declare its source revision")
+            }
+            revision = declared
         }
         let main = bundle.appendingPathComponent("Contents/MacOS/" + executable)
         return Self(
@@ -110,7 +130,19 @@ public struct RigBundleIdentity: Codable, Equatable, Sendable {
     }
 
     /// Whether `bundle` is this build; false when it is absent or unreadable.
-    public func matches(_ bundle: URL) -> Bool { (try? Self.read(bundle)) == self }
+    /// An identity whose revision is unknown matches only a bundle that also
+    /// declares none, with the same version, build and executable digest.
+    public func matches(_ bundle: URL) -> Bool {
+        (try? Self.read(bundle, requireRevision: revisionIsKnown)) == self
+    }
+
+    /// A release known only by what a feed or the request named, never
+    /// unpacked: it matches no bundle. Used only in a refusal record.
+    public static func described(version: String?, revision: String? = nil) -> Self {
+        Self(
+            version: version ?? ComponentProbe.unknown, build: version ?? ComponentProbe.unknown,
+            revision: revision ?? unknownRevision, executable: "", executableSHA256: "")
+    }
 }
 
 /// The marker a verified, unpacked release leaves beside its bundle in
@@ -467,6 +499,26 @@ public struct RigUpgradeJournal: Codable, Equatable, Sendable {
         failure = try c.decodeIfPresent(String.self, forKey: .failure)
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         notes = try c.decode([String].self, forKey: .notes)
+    }
+
+    /// The terminal record of an upgrade refused before it was prepared
+    /// (resolving, identifying the installed app, staging or preparing
+    /// failed): nothing on the host changed, nothing was drained, and no
+    /// helper runs it. A supervisor reading the journal sees `refused` for
+    /// this target instead of no journal at all.
+    public static func refusedBeforePreparing(
+        operation: UUID = UUID(), at date: Date, source: RigBundleIdentity, target: RigBundleIdentity,
+        appPath: String, options: RigUpgradeOptions, dedicatedRuntime: Bool, reason: String
+    ) -> Self {
+        var journal = Self(
+            operation: operation, createdAt: date, source: source, target: target, appPath: appPath,
+            stagedBundle: "", previousBundle: "", targetPayload: "", appWasRunning: false,
+            dedicatedRuntime: dedicatedRuntime, services: [], files: [], baseline: RigHealthBaseline(),
+            options: options,
+            notes: ["Refused before the upgrade was prepared: no service was stopped and no file was replaced."])
+        journal.phase = .refused
+        journal.reason = reason.hasSuffix(".") ? reason + " Nothing was changed." : reason + ". Nothing was changed."
+        return journal
     }
 }
 
