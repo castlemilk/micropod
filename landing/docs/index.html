@@ -39,7 +39,7 @@
         <p class="lead">Everything required to install the macOS app or headless CLI, run shared containers and VM sandboxes, wire GitHub Actions runners, tune 15-tool caches, and manage signed self-updates.</p>
         <div style="margin-top: var(--space-lg)">
           <label class="sr-only" for="docs-search">Filter documentation sections</label>
-          <input id="docs-search" class="search-input" type="search" placeholder="Filter topics (install, sandbox, runners, cache, update, cuttlefish)..." autocomplete="off" />
+          <input id="docs-search" class="search-input" type="search" placeholder="Filter topics (install, skills, npx, sandbox, runners, cache, update, cuttlefish)..." autocomplete="off" />
         </div>
       </div>
     </section>
@@ -54,6 +54,7 @@
         <a href="#runners">GitHub Actions runners</a>
         <a href="#caches">15-tool shared caches</a>
         <span class="docs-nav-group">Operations</span>
+        <a href="#skills">Agent skills (npx)</a>
         <a href="#updates">Self-updating &amp; releases</a>
         <a href="#cuttlefish">Cuttlefish rig integration</a>
         <a href="../api/">API &amp; MCP reference</a>
@@ -84,7 +85,7 @@ $ docker info</pre>
 <pre><span class="c-dim"># Start, stop, resize disk, or read live capacity (0.2 ms RPC)</span>
 $ micropod machine start
 $ micropod machine capacity
-$ micropod machine disk grow 128GiB
+$ micropod machine disk grow --os 128g
 
 <span class="c-dim"># Multi-arch builds and linux/amd64 via QEMU 10.0.13 binfmt_misc</span>
 $ docker run --rm --platform linux/amd64 ubuntu:24.04 uname -m</pre>
@@ -99,14 +100,13 @@ $ docker run --rm --platform linux/amd64 ubuntu:24.04 uname -m</pre>
           <p>When workloads run untrusted code or autonomous agents, <code>micropod sandbox</code> allocates a separate micro-VM instead of sharing the container kernel. Snapshots save sparse memory via <code>mincore(2)</code> and clone over APFS copy-on-write in 10.7 ms median.</p>
           <div class="graphite code-pane">
 <pre><span class="c-dim"># Run an isolated sandbox with host-side TLS secret substitution</span>
-$ micropod sandbox run \
-    --image ghcr.io/org/devbox:latest \
-    --egress api.openai.com:443,registry.npmjs.org:443 \
-    --secret OPENAI_API_KEY=env:OPENAI_API_KEY \
-    -- npm test
+$ micropod sandbox run --allow-net \
+    --allow-host api.openai.com --allow-host registry.npmjs.org \
+    --secret OPENAI_API_KEY=OPENAI_API_KEY@api.openai.com \
+    ghcr.io/org/devbox:latest -- npm test
 
 <span class="c-dim"># Save and fork warm checkpoints</span>
-$ micropod sandbox checkpoint create warm-node
+$ micropod sandbox checkpoint create warm-node --allow-net node:22 -- npm ci
 $ micropod sandbox run --from warm-node -- node script.js</pre>
           </div>
           <p>Host-side TLS substitution injects real credentials on outbound requests matching the allowlist while exposing only placeholder tokens inside the guest, so compromised guest code cannot exfiltrate raw API keys.</p>
@@ -116,8 +116,9 @@ $ micropod sandbox run --from warm-node -- node script.js</pre>
           <h2>GitHub Actions runners</h2>
           <p>Micropod exposes a full Docker Engine API over Unix sockets with delegated family sockets for runner containers, <code>dockerSocket: any</code> policies, and full Testcontainers + Ryuk 0.13.0 support (5/5 qualification suites passing).</p>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Point /var/run/docker.sock at the shared HVF engine</span>
-$ micropod rig link-socket
+<pre><span class="c-dim"># Wire the Docker context and link ~/.micropod/docker.sock</span>
+$ micropod docker install --use
+$ micropod machine link-socket
 
 <span class="c-dim"># Inspect runner health, metrics, and live tracing</span>
 $ curl --unix-socket ~/.micropod/api.sock http://localhost/v1/rig/health
@@ -165,8 +166,58 @@ $ curl --unix-socket ~/.micropod/api.sock http://localhost/v1/ci/metrics</pre>
           <div class="graphite code-pane">
 <pre>$ micropod cache status
 $ micropod cache explain my-runner-container
-$ micropod cache prune --target-gib 16</pre>
+$ micropod cache prune --max-bytes 16g --dry-run</pre>
           </div>
+        </section>
+
+        <section class="docs-section" id="skills" data-doc-topic="skills npx agent claude cursor codex antigravity optimize container cache setup onboarding mcp plugin">
+          <h2>Agent skills (npx)</h2>
+          <p>Micropod ships a four-skill library for AI coding agents (Claude Code, Cursor, Codex, Antigravity, Windsurf) under <code>plugins/micropod/skills/</code>. Install all four skills in one command with <code>npx skills</code>, or select individual skills with <code>--skill</code>.</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Install the complete Micropod skill library (4 skills)</span>
+$ npx skills add castlemilk/micropod
+
+<span class="c-dim"># Install globally without prompts, or pick a single skill</span>
+$ npx skills add castlemilk/micropod -g -y
+$ npx skills add castlemilk/micropod --skill micropod-cache-optimizer
+
+<span class="c-dim"># Register the 74-tool MCP server in Claude Code</span>
+$ claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"</pre>
+          </div>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Skill</th>
+                  <th>Focus</th>
+                  <th>What it automates</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>micropod</code></td>
+                  <td>Core engine &amp; APIs</td>
+                  <td>74 MCP tools, 12 Connect/gRPC services, REST <code>/v1/*</code>, SDKs, sandboxes, and routing to specialized skills</td>
+                </tr>
+                <tr>
+                  <td><code>micropod-setup</code></td>
+                  <td>Setup &amp; onboarding</td>
+                  <td>Preflight checks, desktop/headless bootstrap, Docker CLI &amp; Buildx wiring, MCP registration, external APFS storage, Cuttlefish, self-updates</td>
+                </tr>
+                <tr>
+                  <td><code>micropod-container-optimizer</code></td>
+                  <td>Container performance</td>
+                  <td>Audits Dockerfiles, Compose, Testcontainers, Virtio-FS mounts, <code>linux/amd64</code> emulation, BuildKit cache mounts, and sandbox placement</td>
+                </tr>
+                <tr>
+                  <td><code>micropod-cache-optimizer</code></td>
+                  <td>Cache audit &amp; options</td>
+                  <td>Runs read-only audits across <code>caches.ext4</code>, dedupe, build-context, SharedFS, and disks; produces a ranked Options Report and observability gaps</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p><code>micropod-cache-optimizer</code> bundles a read-only collector script (<code>scripts/collect_cache_audit.sh</code>) and always simulates eviction with <code>--dry-run</code> before presenting optimization options. Claude Code users can also install <code>plugins/micropod</code> directly to load all four skills plus <code>.mcp.json</code> together.</p>
         </section>
 
         <section class="docs-section" id="updates" data-doc-topic="update self-update release manifest ed25519 signature sparkle rollback hvf payload">
@@ -181,7 +232,7 @@ $ micropod update stage
 
 <span class="c-dim"># Apply atomically (or roll back to the previous verified generation)</span>
 $ micropod update apply --disruptive
-$ micropod rig hvf rollback</pre>
+$ micropod update hvf rollback --previous --force</pre>
           </div>
           <p>On desktop Macs, Sparkle handles GUI updates automatically and defers restart while containers are active unless you choose immediate restart. On headless rigs, <code>micropod update</code> runs without Sparkle and keeps the previous HVF generation ready for single-command rollback.</p>
         </section>

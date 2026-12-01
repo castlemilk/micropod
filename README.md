@@ -38,7 +38,7 @@ agent-driven container management.
 - **Runtime setup** — missing-runtime detection, a signed managed installer under
   qualification, opt-in automatic startup, persistent manual stops and native
   readiness diagnostics. See [dependency management](docs/runtime-dependencies.md).
-- **MCP server** — STDIO JSON-RPC 2.0 (`tools/call`: status, runtime_status, list_containers,
+- **MCP server** — STDIO JSON-RPC 2.0 (74 tools: status, runtime_status, list_containers,
   start/stop/kill/delete, run, pull/push, inspect, logs, df, compose_up,
   share_mount/unmount/list/sync/gc, build_cache_stats, the HVF machine's caches
   and rig, sandboxes, telemetry). With the API daemon running it talks to it in
@@ -46,6 +46,13 @@ agent-driven container management.
   process of its own; sandboxes boot in the daemon. Without a daemon, the
   container, image, machine and sandbox tools drive the `container` CLI and
   `micropod sandbox` directly, as before.
+- **Agent skill library (`npx`)** — Install all four Micropod skills across
+  Claude Code, Cursor, Codex, and Antigravity via `npx skills add castlemilk/micropod`:
+  `micropod` (core engine, 74 MCP tools, Connect/REST APIs),
+  `micropod-setup` (desktop/headless setup, Docker CLI/Buildx, MCP, Cuttlefish, self-updates),
+  `micropod-container-optimizer` (Dockerfiles, Compose, Testcontainers, Virtio-FS, arm64 vs amd64), and
+  `micropod-cache-optimizer` (15-ecosystem cache review, dry-run reclaim, options reporting, and observability audit).
+  Lives in [`plugins/micropod/skills/`](plugins/micropod/skills/).
 
 ## Architecture
 

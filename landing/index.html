@@ -170,10 +170,10 @@ cpu=0.8/16  mem_avail=44.2GiB  containers=1000  rpc=0.2ms</pre>
           </div>
           <div class="graphite code-pane">
 <pre><span class="c-dim"># Fork a warm worker with scoped egress</span>
-$ micropod sandbox run \
-    --image ghcr.io/org/agent:latest \
-    --egress api.github.com:443 \
-    --secret GITHUB_TOKEN=env:GH_TOKEN -- make test
+$ micropod sandbox run --allow-net \
+    --allow-host api.github.com \
+    --secret GITHUB_TOKEN=GH_TOKEN@api.github.com \
+    ghcr.io/org/agent:latest -- make test
 <span class="c-ok">forked</span>  cow=10.7ms  rss=124.7MiB  PASS</pre>
           </div>
         </div>
@@ -191,7 +191,7 @@ $ micropod sandbox run \
           </div>
           <div class="graphite code-pane">
 <pre><span class="c-dim"># Stage updates before draining runner jobs</span>
-$ micropod rig link-socket
+$ micropod machine link-socket
 $ micropod update stage
 $ micropod update apply --disruptive --already-drained
 <span class="c-ok">switched</span>  hvf-payload=verified  rollback=ready</pre>
@@ -312,32 +312,41 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
     <section class="band" id="agents">
       <div class="container">
         <div class="band-head">
-          <h2>APIs, agents, and updates</h2>
-          <p>Drive one engine from Docker CLI, Connect/gRPC, REST, or MCP, and update fleets with signed manifests.</p>
+          <h2>Agent skills, APIs, and updates</h2>
+          <p>Install four skills via npx, drive 74 MCP tools or Connect/REST, and ship signed updates.</p>
         </div>
 
         <div class="ledger">
           <div class="ledger-row">
-            <h3>74 MCP tools</h3>
-            <p>Connect Claude Code over stdio to run containers, sandboxes, and cache diagnostics.</p>
+            <h3>Agent skills</h3>
+            <p>Setup, container tuning, cache audits with options reports, and core API workflows via npx.</p>
             <div class="ledger-meta">
-              <a class="ledger-link" href="https://github.com/castlemilk/micropod/tree/master/plugins/micropod" target="_blank" rel="noopener">Plugin</a>
+              <a class="ledger-link" href="docs/#skills">Skills guide</a>
               <span> / </span>
               <a class="ledger-link" href="https://github.com/castlemilk/micropod/tree/master/plugins/micropod/skills/micropod/SKILL.md" target="_blank" rel="noopener">SKILL.md</a>
             </div>
           </div>
 
           <div class="ledger-row">
-            <h3>Connect, gRPC, REST</h3>
-            <p>Twelve protobuf services over Unix socket or localhost:45454, generated straight from source.</p>
-            <div class="ledger-meta"><a class="ledger-link" href="api/">API reference</a></div>
+            <h3>74 MCP tools</h3>
+            <p>Connect Claude Code, Cursor, or Codex over stdio for containers, sandboxes, and cache diagnostics.</p>
+            <div class="ledger-meta">
+              <a class="ledger-link" href="https://github.com/castlemilk/micropod/tree/master/plugins/micropod" target="_blank" rel="noopener">Plugin</a>
+              <span> / </span>
+              <a class="ledger-link" href="api/">API reference</a>
+            </div>
           </div>
 
           <div class="ledger-row">
             <h3>Signed self-updates</h3>
-            <p>Ed25519 manifests stage host and HVF VM payloads together with instant rollback and Cuttlefish drain hooks.</p>
+            <p>Ed25519 manifests stage host and HVF payloads with rollback and Cuttlefish drain hooks.</p>
             <div class="ledger-meta"><a class="ledger-link" href="docs/#updates">Update guide</a></div>
           </div>
+        </div>
+
+        <div class="cmd-chip" style="margin-top: var(--space-lg)">
+          <code id="skills-cmd">npx skills add castlemilk/micropod</code>
+          <button class="cmd-copy" type="button" data-copy="skills-cmd">Copy</button>
         </div>
       </div>
     </section>

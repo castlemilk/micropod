@@ -1,8 +1,8 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "micropod",
-  "version": "0.8.0",
-  "description": "Apple container runtime management for agents — registers the micropod MCP server (containers, images, volumes, networks, compose, shared mounts, build cache, app updates) and adds the micropod skill covering the MCP tools, the Connect/REST API, and the Go/TS/Swift SDKs.",
+  "version": "0.14.0",
+  "description": "Micropod skill library and MCP plugin for Apple Silicon — registers the 74-tool micropod MCP server and provides skills for core engine/API control (micropod), setup and onboarding (micropod-setup), container and CI optimization (micropod-container-optimizer), and 15-ecosystem cache auditing and optimization (micropod-cache-optimizer).",
   "author": {
     "name": "castlemilk",
     "url": "https://github.com/castlemilk"
@@ -13,11 +13,17 @@
   "keywords": [
     "containers",
     "docker",
-    "apple-container",
+    "hvf",
+    "hypervisor",
+    "sandbox",
+    "cache",
+    "github-actions",
+    "runners",
     "oci",
     "compose",
     "mcp",
     "macos",
+    "apple-silicon",
     "testcontainers"
   ]
 }
