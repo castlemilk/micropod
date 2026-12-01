@@ -1,14 +1,15 @@
 import MicropodCore
 import SwiftUI
 
-/// Monochrome brand mark, observed running-workload count, and guest CPU.
-/// Sampling stays in AppStore's shared visibility-aware tasks.
+/// Monochrome brand mark with the observed running-workload count as a small
+/// superscript drawn into it (`MenuBarBadge`). Guest CPU and the full count
+/// are in the tooltip, the VoiceOver label and the panel. Sampling stays in
+/// AppStore's shared visibility-aware tasks.
 struct MenuBarLabel: View {
     let store: AppStore
     var activateRuntimeObservation = true
     @State private var didBootstrap = false
     @AppStorage(UserDefaultsKeys.showMenuBarCount) private var showMenuBarCount = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -27,20 +28,14 @@ struct MenuBarLabel: View {
     }
 
     /// The rig: its state drawn beside the brand in one template image
-    /// (`MenuBarImages.rig`) and the containers running on the machine.
+    /// (`MenuBarImages.rig`) and the containers running on the machine as
+    /// the brand's superscript; an unknown count draws none.
     private var rigLabel: some View {
         let health = store.rig.health(machine: store.hvfMachine)
         let count = store.rig.runningCount(machine: store.hvfMachine)
-        return HStack(spacing: Tokens.Spacing.xs) {
-            Image(nsImage: MenuBarImages.rig(health.indicator))
-                .renderingMode(.template)
-            if showMenuBarCount, let count {
-                Text("\(count)")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .contentTransition(.numericText())
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: count)
-            }
-        }
+        return MenuBarMark(
+            rig: health.indicator, badge: showMenuBarCount ? Self.badgeText(count, showsZero: true) : nil
+        )
         .help(Self.rigAccessibilityLabel(health: health, running: count))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.rigAccessibilityLabel(health: health, running: count))
@@ -52,33 +47,23 @@ struct MenuBarLabel: View {
         return "Micropod rig \(health.indicator.title)\(why), \(count)"
     }
 
+    /// The superscript count drawn on the menu-bar mark: whole numbers to
+    /// 99, then "99+", so the image stays within a few points of the bare
+    /// mark (the tooltip, VoiceOver and the panel keep the full count). No
+    /// count when it is unknown, and zero only where `showsZero` (the rig
+    /// shows its "0"; the desktop shows nothing).
+    nonisolated static func badgeText(_ count: Int?, showsZero: Bool) -> String? {
+        guard let count, count > 0 || (showsZero && count == 0) else { return nil }
+        return count > 99 ? "99+" : String(count)
+    }
+
+    /// The brand mark with the running count as its superscript. Guest CPU
+    /// is in the tooltip, the VoiceOver label and the panel, not the bar.
     private var desktopLabel: some View {
-        HStack(spacing: Tokens.Spacing.xs) {
-            Image(nsImage: MenuBarImages.brandMark)
-                .renderingMode(.template)
-                .overlay(alignment: .bottomTrailing) {
-                    Circle()
-                        .fill(healthColor)
-                        .frame(width: 6, height: 6)
-                        .overlay(Circle().strokeBorder(.background, lineWidth: 1))
-                        .offset(x: 2, y: 1)
-                        .accessibilityHidden(true)
-                }
-            if showMenuBarCount, runningCount > 0 {
-                Text("\(runningCount)")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .contentTransition(.numericText())
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: runningCount)
-                if let cpu = cpuLabel {
-                    Text(cpu)
-                        .font(.system(size: 11, weight: .regular).monospacedDigit())
-                        .foregroundStyle(Tokens.Palette.secondary)
-                }
-            }
-        }
-        .help(accessibilityLabel)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
+        MenuBarMark(badge: showMenuBarCount ? Self.badgeText(runningCount, showsZero: false) : nil, dot: healthColor)
+            .help(accessibilityLabel)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityLabel)
     }
 
     private var runningCount: Int {
@@ -90,6 +75,8 @@ struct MenuBarLabel: View {
         return 0
     }
 
+    /// Consumed guest cores for the tooltip and VoiceOver; the bar shows
+    /// only the count.
     private var cpuLabel: String? {
         if store.isRuntimeRunning {
             let metrics = MenuBarGuestMetrics(workloads: store.workloadItems)
@@ -145,5 +132,42 @@ struct MenuBarLabel: View {
         guard activateRuntimeObservation, !didBootstrap else { return }
         didBootstrap = true
         store.bootstrap()
+    }
+}
+
+/// The status item's image: the brand mark, or the rig's icon with its
+/// state, with the running count as a superscript drawn into the template
+/// (`MenuBarBadge`). The count is part of a static image, so it does not
+/// animate. Plain values, so it renders without a store.
+struct MenuBarMark: View {
+    var rig: RigIndicator? = nil
+    var badge: String?
+    /// The desktop's health dot, at the brand mark's bottom-trailing corner.
+    var dot: Color? = nil
+
+    var body: some View {
+        Image(nsImage: image)
+            .renderingMode(.template)
+            .overlay(alignment: .topLeading) {
+                if let dot {
+                    Circle()
+                        .fill(dot)
+                        .frame(width: 6, height: 6)
+                        .overlay(Circle().strokeBorder(.background, lineWidth: 1))
+                        // The 24 x 16 pt brand mark's bottom-trailing corner;
+                        // a count moves the mark down by MenuBarBadge.inset.
+                        .offset(x: 20, y: 11 + (badge == nil ? 0 : MenuBarBadge.inset))
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+
+    private var image: NSImage {
+        switch (rig, badge) {
+        case (let rig?, let badge?): MenuBarImages.rig(rig, badge: badge)
+        case (let rig?, nil): MenuBarImages.rig(rig)
+        case (nil, let badge?): MenuBarImages.brandMark(badge: badge)
+        case (nil, nil): MenuBarImages.brandMark
+        }
     }
 }
