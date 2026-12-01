@@ -18,22 +18,43 @@ The landing page download button always points at the stable permalink:
 https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg
 ```
 
-## Quick release (one command)
+## Releasing so that hosts can reach it
 
-From a clean, pushed `master` checkout:
+A release reaches hosts only through a feed entry, and only
+`release.yml`'s publication job writes feeds, from a reviewed
+`docs/qualified-releases/vX.Y.Z.json`. A `v*` tag build (`release:cut`)
+publishes a GitHub Release that **no feed offers**, and that version can
+never be qualified afterwards: v0.14.0 and v0.14.1 went out that way. See
+[update-system.md](update-system.md) for the whole map.
+
+From a clean, pushed `master` checkout on which `ci.yml` has passed:
 
 ```sh
-task release:all VERSION=0.14.1
+task release:all VERSION=0.14.2          # preflight -> hvf -> qualify -> record
+# review docs/qualified-releases/v0.14.2.json, merge it to master by pull request,
+# wait for ci.yml on that master commit, then:
+task release:publish VERSION=0.14.2      # publish + feed entry, then release:verify
 ```
-
-That runs the four composable stages in order:
 
 | Task | Script | What it does |
 | --- | --- | --- |
-| `task release:preflight` | inline checks | Verifies `master == origin/master`, clean tree, `swift format lint --strict`, `check_shell_syntax.sh`, `actionlint`, `gen-sdk.sh --check`, `vmm` `cargo check --locked`, and Node release tests. |
+| `task release:preflight` | inline checks | Verifies `master == origin/master`, clean tree, `swift format lint --strict`, `check_shell_syntax.sh`, `actionlint`, `gen-sdk.sh --check`, `vmm` `cargo check --locked`, and the Node and Python release tests. |
 | `task release:hvf` | [scripts/release_hvf_runtime.sh](../scripts/release_hvf_runtime.sh) | Dispatches & watches `.github/workflows/hvf-runtime.yml` on `master`, verifies `micropod-hvf-runtime.tgz` SHA-256, and pins `MICROPOD_HVF_RUN_ID` + `MICROPOD_HVF_PAYLOAD_SHA256` repo variables. |
-| `task release:cut VERSION=X.Y.Z` | [scripts/release_cut.sh](../scripts/release_cut.sh) | Confirms the pinned HVF run succeeded for `HEAD`, creates annotated tag `vX.Y.Z`, pushes it, and watches `.github/workflows/release.yml`. |
-| `task release:verify VERSION=X.Y.Z` | [scripts/release_verify.sh](../scripts/release_verify.sh) | Read-only check of all 7 GitHub Release assets, live Ed25519 verification of `release-manifest.json` + `.sig`, `hvf-base-disk.ext4.zst` presence, `sdk/go/vX.Y.Z` tag, and live GitHub Pages routes (`-- --check-dmg` also downloads and runs `spctl`). |
+| `task release:qualify VERSION=X.Y.Z` | [scripts/release_qualify.sh](../scripts/release_qualify.sh) | Dispatches `release.yml` with `qualification_version` on master's head (CI passed, HVF pin for `HEAD`, no release of that version yet). It reserves the tag and leaves a draft carrying `qualification-source.txt` and `qualification-appcast.xml`. Nothing is public. |
+| `task release:record VERSION=X.Y.Z [POLICY=…] [EVIDENCE=…]` | [scripts/release_record.sh](../scripts/release_record.sh), [write_qualified_record.mjs](../scripts/write_qualified_record.mjs) | Downloads the draft and finds its qualification run. Writes the record, pinning every asset ID, size and SHA-256, the DMG's Sparkle signature, the updater policy and the runtime security floor, and checks it as publication will. `POLICY` picks the feed: `workload-preserving-candidate` (default) the qualification feed; `informational` the stable feed, link only; `hvf-v1` or `workload-preserving-v1` the stable feed, installable, given `EVIDENCE`. |
+| `task release:publish VERSION=X.Y.Z` | [scripts/release_publish.sh](../scripts/release_publish.sh) | Requires the record on `origin/master`, with CI passed there. Dispatches `release.yml` with `publication_version` (the `release-publication` environment may ask for approval). Then runs `release:verify` for the record's channel, waiting up to 15 minutes for Pages. |
+| `task release:verify VERSION=X.Y.Z [CHANNEL=auto\|stable\|qualification]` | [scripts/release_verify.sh](../scripts/release_verify.sh) | Read-only checks: the GitHub Release assets (qualified or tag-build set), live Ed25519 verification of `release-manifest.json` + `.sig`, the bundled `hvf-base-disk.ext4.zst`, the `sdk/go/vX.Y.Z` tag and the live Pages routes. **It fails unless a feed offers the version**, and an installable item must carry the signed manifest's DMG URL, signature, length and source. `-- --check-dmg` also downloads the DMG and runs `spctl`. |
+| `task release:cut VERSION=X.Y.Z -- --no-feed` | [scripts/release_cut.sh](../scripts/release_cut.sh) | The tag build: tags `vX.Y.Z` and watches `release.yml`. It reaches no feed, so it requires `--no-feed`. |
+
+The stable feed installs only with evidence. `hvf-v1` takes
+`docs/hvf-qualification/vX.Y.Z.json` (`schema`, `source`, `targetVersion`,
+`payloadVerified`, `smokePassed`, `upgradePassed`, `rollbackPassed`).
+`workload-preserving-v1` takes `docs/updater-acceptance/vX.Y.Z.json`
+([qualified-release-publication.md](qualified-release-publication.md)). No
+tool produces either file yet. Until one exists, new releases reach rigs
+through the qualification feed, or by pinning
+(`micropod update apply --disruptive --version X.Y.Z`,
+`cuttle micropod upgrade --version X.Y.Z`).
 
 ### Updating the pinned ARM64 HVF kernel
 
@@ -61,7 +82,10 @@ to `master` automatically triggers `.github/workflows/gh-pages.yml`.
 
 ## What `.github/workflows/release.yml` does
 
-On `v*` tag push (`macos-26` runner):
+A `qualification_version` dispatch runs the build below as a draft, with no
+SDK upload. A `publication_version` dispatch rebuilds nothing: it promotes
+the frozen draft and commits its feed entry. On `v*` tag push (`macos-26`
+runner):
 
 1. Imports the Developer ID certificate into a throwaway keychain and configures `micropod-notary`.
 2. Restores the warm release `.build` cache maintained by `ci.yml`'s `release-build-cache` job.
@@ -73,7 +97,7 @@ On `v*` tag push (`macos-26` runner):
    - Inside-out signing of all Mach-O binaries in `Contents/MacOS` (including `micropod-vmm` with hypervisor entitlement), `runtime-components.json.sig`, and bundled `release-manifest.json` + `.sig`.
    - `codesign --verify --deep --strict`, UDZO DMG creation, DMG signing, Apple notarization, and stapling of both `.app` and `.dmg`.
 8. Repacks `Micropod.<version>.tgz` from the signed bundle (deduplicated `Micropod.app` + `bin/` symlinks), signs the top-level `release-manifest.json` covering both DMG and tarball, and verifies everything with `scripts/verify_release_payload.sh --developer-id`.
-9. Publishes the GitHub Release and updates `landing/appcast.xml`.
+9. Publishes the GitHub Release (Latest when it is the highest version). It computes an appcast entry in the runner's checkout but never commits it: **no feed changes**. A qualification dispatch instead uploads that entry to the draft as `qualification-appcast.xml`.
 10. In parallel, `sdk` verifies/builds/tests Go, TypeScript, and Swift SDKs, then `sdk-publish` uploads `micropod-sdk-<version>.tgz` and tags `sdk/go/v<version>`.
 
 For staged qualification and feed-policy promotion, see [qualified-release-publication.md](qualified-release-publication.md).
