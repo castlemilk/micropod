@@ -410,10 +410,12 @@ enum TelemetryCommands {
         }
         if let api = report.runtimeEngine?.api {
             let maxMs = Double(api.maxDurationUsec) / 1000.0
+            let probeSuffix =
+                (api.notFound404Probes ?? 0) > 0 ? " (404_probes=\(api.notFound404Probes!))" : ""
             print(
                 String(
-                    format: "DOCKER API: reqs=%llu 4xx=%llu 5xx=%llu 409=%llu 501=%llu slow(>50ms)=%llu max=%.1fms",
-                    api.requestsTotal, api.errors4xx, api.errors5xx, api.conflicts409,
+                    format: "DOCKER API: reqs=%llu 4xx=%llu%@ 5xx=%llu 409=%llu 501=%llu slow(>50ms)=%llu max=%.1fms",
+                    api.requestsTotal, api.errors4xx, probeSuffix, api.errors5xx, api.conflicts409,
                     api.notImplemented501, api.slowRequestsTotal, maxMs))
         }
         if let r = report.runtimeEngine?.reaper {

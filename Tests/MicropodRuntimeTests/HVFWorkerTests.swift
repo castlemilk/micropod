@@ -887,7 +887,7 @@ struct HVFWorkerTests {
               "pod_ms_total": 12, "create_ms_total": 34, "start_ms_total": 56,
               "start_parallelism_limit": 8, "setup_slots_in_use": 0, "setup_wait_usec_total": 0,
               "api": {
-                "requests_total": 42, "errors_4xx": 2, "errors_5xx": 0, "conflicts_409": 1,
+                "requests_total": 42, "errors_4xx": 2, "not_found_404_probes": 1, "errors_5xx": 0, "conflicts_409": 1,
                 "not_implemented_501": 0, "slow_requests_total": 1, "duration_usec_total": 80000,
                 "max_duration_usec": 55000,
                 "routes": { "GET /_ping": { "count": 5, "errors": 0, "duration_usec_total": 500, "max_duration_usec": 200 } }
@@ -918,6 +918,7 @@ struct HVFWorkerTests {
         let decodedEngine = try CIWorker.makeRuntimeMetricsDecoder().decode(
             CIWorker.RuntimeEngineMetrics.self, from: Data(rawEngineJSON.utf8))
         #expect(decodedEngine.api?.errors4xx == 2)
+        #expect(decodedEngine.api?.notFound404Probes == 1)
         #expect(decodedEngine.api?.conflicts409 == 1)
         #expect(decodedEngine.api?.routes?["GET /_ping"]?.count == 5)
         #expect(decodedEngine.reaper?.containersReaped == 8)
@@ -949,6 +950,7 @@ struct HVFWorkerTests {
         let reencoded = String(decoding: try JSONEncoder().encode(decodedEngine), as: UTF8.self)
         #expect(reencoded.contains("\"containersCreated\":9"))
         #expect(reencoded.contains("\"errors4xx\":2"))
+        #expect(reencoded.contains("\"notFound404Probes\":1"))
 
         // Verify HTTP/1.1 chunked transfer-encoding decoder (used by Go /micropod/traces)
         let chunked = Data("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".utf8)

@@ -172,6 +172,7 @@ extension CIWorker {
     public struct DockerAPIMetrics: Codable, Sendable, Equatable {
         public let requestsTotal: UInt64
         public let errors4xx: UInt64
+        public let notFound404Probes: UInt64?
         public let errors5xx: UInt64
         public let conflicts409: UInt64
         public let notImplemented501: UInt64
@@ -179,6 +180,24 @@ extension CIWorker {
         public let durationUsecTotal: Int64
         public let maxDurationUsec: Int64
         public let routes: [String: DockerRouteMetrics]?
+
+        public init(
+            requestsTotal: UInt64, errors4xx: UInt64, notFound404Probes: UInt64? = nil,
+            errors5xx: UInt64, conflicts409: UInt64, notImplemented501: UInt64,
+            slowRequestsTotal: UInt64, durationUsecTotal: Int64, maxDurationUsec: Int64,
+            routes: [String: DockerRouteMetrics]?
+        ) {
+            self.requestsTotal = requestsTotal
+            self.errors4xx = errors4xx
+            self.notFound404Probes = notFound404Probes
+            self.errors5xx = errors5xx
+            self.conflicts409 = conflicts409
+            self.notImplemented501 = notImplemented501
+            self.slowRequestsTotal = slowRequestsTotal
+            self.durationUsecTotal = durationUsecTotal
+            self.maxDurationUsec = maxDurationUsec
+            self.routes = routes
+        }
     }
 
     public struct ReaperMetrics: Codable, Sendable, Equatable {
@@ -1233,6 +1252,11 @@ extension CIWorker {
                 lines.append("# TYPE micropod_docker_api_errors_total counter")
                 lines.append(
                     "micropod_docker_api_errors_total{worker=\"\(workerLabel)\",class=\"4xx\"} \(api.errors4xx)")
+                if let probes = api.notFound404Probes {
+                    lines.append(
+                        "micropod_docker_api_errors_total{worker=\"\(workerLabel)\",class=\"404_probe\"} \(probes)"
+                    )
+                }
                 lines.append(
                     "micropod_docker_api_errors_total{worker=\"\(workerLabel)\",class=\"5xx\"} \(api.errors5xx)")
                 lines.append(

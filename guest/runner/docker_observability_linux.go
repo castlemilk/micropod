@@ -51,6 +51,7 @@ type guestTraceSpan struct {
 type apiMetrics struct {
 	requestsTotal     atomic.Uint64
 	errors4xx         atomic.Uint64
+	notFound404Probes atomic.Uint64
 	errors5xx         atomic.Uint64
 	conflicts409      atomic.Uint64
 	notImplemented501 atomic.Uint64
@@ -130,18 +131,23 @@ func isStreamingRoute(method, route string) bool {
 // route key; any other path there is "/micropod/other", so requests for
 // made-up paths cannot fill the route table.
 var micropodRouteKeys = map[string]bool{
-	"micropod/buildkit":           true,
-	"micropod/caches":             true,
-	"micropod/caches/debug":       true,
-	"micropod/caches/dedupe":      true,
-	"micropod/caches/prune":       true,
-	"micropod/capacity":           true,
-	"micropod/families/prune":     true,
-	"micropod/containers/summary": true,
-	"micropod/metrics":            true,
-	"micropod/storage":            true,
-	"micropod/traces":             true,
-	"micropod/traces/clear":       true,
+	"micropod/buildkit":            true,
+	"micropod/caches":              true,
+	"micropod/caches/debug":        true,
+	"micropod/caches/dedupe":       true,
+	"micropod/caches/prune":        true,
+	"micropod/caches/sealed/hash":  true,
+	"micropod/caches/sealed/retry": true,
+	"micropod/capacity":            true,
+	"micropod/families/prune":      true,
+	"micropod/containers/summary":  true,
+	"micropod/metrics":             true,
+	"micropod/stats/containers":    true,
+	"micropod/stats/families":      true,
+	"micropod/stats/machine":       true,
+	"micropod/storage":             true,
+	"micropod/traces":              true,
+	"micropod/traces/clear":        true,
 }
 
 // watchRequest reports whether a request only reads the engine's own state:
@@ -182,11 +188,43 @@ func normalizeDockerRoute(rawPath string) string {
 	}
 	parts := strings.Split(path, "/")
 	switch parts[0] {
-	case "_ping", "version", "info", "events", "auth", "grpc", "session":
+	case "_ping", "version", "info", "events", "auth", "grpc", "session", "commit":
 		return "/" + parts[0]
+	case "system":
+		if len(parts) >= 2 && parts[1] == "df" {
+			return "/system/df"
+		}
+		return "/system/other"
+	case "build":
+		if len(parts) >= 2 && parts[1] == "prune" {
+			return "/build/prune"
+		}
+		return "/build"
+	case "plugins":
+		if len(parts) == 1 {
+			return "/plugins"
+		}
+		if len(parts) >= 3 && parts[len(parts)-1] == "json" {
+			return "/plugins/{id}/json"
+		}
+		return "/plugins/{id}"
+	case "distribution":
+		if len(parts) >= 3 && parts[len(parts)-1] == "json" {
+			return "/distribution/{id}/json"
+		}
+		return "/distribution/{id}"
 	case "micropod":
 		if micropodRouteKeys[path] {
 			return "/" + path
+		}
+		if strings.HasPrefix(path, "micropod/stats/containers/") {
+			return "/micropod/stats/containers/{id}"
+		}
+		if path == "micropod/debug/pprof" || strings.HasPrefix(path, "micropod/debug/pprof/") {
+			return "/micropod/debug/pprof"
+		}
+		if path == "micropod/debug/containerd/pprof" || strings.HasPrefix(path, "micropod/debug/containerd/pprof/") {
+			return "/micropod/debug/containerd/pprof"
 		}
 		return "/micropod/other"
 	case "containers":
@@ -266,6 +304,7 @@ func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, star
 	streaming := isStreamingRoute(method, route)
 	isErr := status >= 400
 	isSlow := !streaming && dur >= slowAPIThreshold
+	routineProbe404 := source == "docker_api" && method == http.MethodGet && status == http.StatusNotFound
 
 	if source == "docker_api" {
 		m.requestsTotal.Add(1)
@@ -275,6 +314,9 @@ func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, star
 		}
 		if status >= 400 && status < 500 {
 			m.errors4xx.Add(1)
+			if routineProbe404 {
+				m.notFound404Probes.Add(1)
+			}
 		} else if status >= 500 {
 			m.errors5xx.Add(1)
 		}
@@ -313,7 +355,6 @@ func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, star
 	}
 
 	// Record non-routine issues (skip routine GET 404 existence probes like Ryuk cleanup polling).
-	routineProbe404 := source == "docker_api" && method == http.MethodGet && status == http.StatusNotFound
 	recordIssue := (isErr && !routineProbe404) || isSlow || (source == "ryuk_reaper" && isErr)
 	if recordIssue {
 		kind := "slow"
@@ -386,15 +427,16 @@ func (m *apiMetrics) snapshot() (map[string]any, []apiIssue) {
 	m.mu.Unlock()
 
 	summary := map[string]any{
-		"requests_total":      m.requestsTotal.Load(),
-		"errors_4xx":          m.errors4xx.Load(),
-		"errors_5xx":          m.errors5xx.Load(),
-		"conflicts_409":       m.conflicts409.Load(),
-		"not_implemented_501": m.notImplemented501.Load(),
-		"slow_requests_total": m.slowRequests.Load(),
-		"duration_usec_total": m.durationUSTotal.Load(),
-		"max_duration_usec":   m.maxDurationUS.Load(),
-		"routes":              routesCopy,
+		"requests_total":       m.requestsTotal.Load(),
+		"errors_4xx":           m.errors4xx.Load(),
+		"not_found_404_probes": m.notFound404Probes.Load(),
+		"errors_5xx":           m.errors5xx.Load(),
+		"conflicts_409":        m.conflicts409.Load(),
+		"not_implemented_501":  m.notImplemented501.Load(),
+		"slow_requests_total":  m.slowRequests.Load(),
+		"duration_usec_total":  m.durationUSTotal.Load(),
+		"max_duration_usec":    m.maxDurationUS.Load(),
+		"routes":               routesCopy,
 	}
 	return summary, issuesCopy
 }
