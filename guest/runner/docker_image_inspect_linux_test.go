@@ -151,3 +151,60 @@ func TestDockerImageInspectPreservesLookupErrors(t *testing.T) {
 		})
 	}
 }
+
+// RepoDigests of an image inspected by name are what dockerd's containerd
+// image store gives: <repository>@<the name's target> for each repository
+// with a record of that target, the inspected one first. Another reference
+// of the same config ID with another target (a cached rebuild under another
+// provenance attestation, which an earlier job tagged and never pushed) is
+// not among them, so `{{index .RepoDigests 0}}` after a push is the pushed
+// digest. By ID they are every reference's, as before.
+func TestDockerImageInspectRepoDigestsAreTheNamesTarget(t *testing.T) {
+	const config = `{"Cmd":["/app"]}`
+	rawConfig := []byte(`{"config":` + config + `}`)
+	imageID := healthConfigDigest(rawConfig)
+	older, pushed := "sha256:"+strings.Repeat("1", 64), "sha256:"+strings.Repeat("2", 64)
+	index := func(digest string) *types.Descriptor {
+		return &types.Descriptor{Digest: digest, MediaType: "application/vnd.oci.image.index.v1+json", Size: 855}
+	}
+	refs := map[string]*images.Image{}
+	for name, target := range map[string]string{
+		"docker.io/library/app:pr-12":        older,
+		"docker.io/library/app@" + older:     older,
+		"docker.io/library/app:main":         pushed,
+		"registry.example/team/app:main":     pushed,
+		"registry.example/team/app@" + older: older,
+		imageID:                              older,
+	} {
+		refs[name] = &images.Image{Name: name, Target: index(target)}
+	}
+	for _, tc := range []struct{ reference, want string }{
+		{"app:main", `["docker.io/library/app@` + pushed + `","registry.example/team/app@` + pushed + `"]`},
+		{"registry.example/team/app:main", `["registry.example/team/app@` + pushed + `","docker.io/library/app@` + pushed + `"]`},
+		{"app:pr-12", `["docker.io/library/app@` + older + `","registry.example/team/app@` + older + `"]`},
+		{"registry.example/team/app@" + older, `["registry.example/team/app@` + older + `","docker.io/library/app@` + older + `"]`},
+	} {
+		t.Run(tc.reference, func(t *testing.T) {
+			engine := &dockerEngine{node: node{
+				images: inspectImageStatus{t: t, reference: tc.reference, response: &cri.ImageStatusResponse{
+					Image: &cri.Image{Id: imageID, RepoTags: []string{"docker.io/library/app:main", "docker.io/library/app:pr-12", "registry.example/team/app:main"},
+						RepoDigests: []string{"docker.io/library/app@" + older, "registry.example/team/app@" + older}},
+					Info: map[string]string{"info": `{"imageSpec":{"config":` + config + `}}`},
+				}},
+				imageStore: &fakeImageMetadata{t: t, refs: refs},
+				content: healthContentFixture{read: func(context.Context, *content.ReadContentRequest) (content.Content_ReadClient, error) {
+					return &healthContentStream{data: rawConfig}, nil
+				}},
+			}}
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1.47/images/"+tc.reference+"/json", nil))
+			var got map[string]json.RawMessage
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &got) != nil {
+				t.Fatalf("inspect: %d %s", response.Code, response.Body)
+			}
+			if string(got["RepoDigests"]) != tc.want {
+				t.Fatalf("RepoDigests = %s, want %s", got["RepoDigests"], tc.want)
+			}
+		})
+	}
+}

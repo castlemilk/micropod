@@ -46,6 +46,14 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	reachPorts := os.Getenv("TC_PORTS") != "skip"
+	if flowsMode() == "short" {
+		shortFlows(ctx)
+		if failed {
+			os.Exit(1)
+		}
+		return
+	}
+	reportHost(ctx)
 
 	// Redis: a port wait, a mapped port, exec, file copy.
 	logs := &consumer{}
@@ -165,6 +173,7 @@ func main() {
 		report("wait.http", err)
 		_ = web
 	}
+	inspectWhileStarting(ctx)
 	// The session's containers go with the reaper; terminate one directly.
 	if redis != nil {
 		report("terminate", redis.Terminate(ctx))

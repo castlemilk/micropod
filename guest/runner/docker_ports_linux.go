@@ -761,7 +761,7 @@ func (s *dockerEngine) publish(ctx context.Context, c *dockerContainer, podID st
 		// A job's child: its ports are the job's (docker_ports_family_linux.go).
 		open, actual, held, err := s.publishFamilyPorts(ctx, c, ports, target, network)
 		s.mu.Lock()
-		c.Ports, c.gatewayPorts = actual, held
+		c.Ports, c.gatewayPorts, c.familyRelaysOpen = actual, held, err == nil
 		s.mu.Unlock()
 		return open, err
 	}

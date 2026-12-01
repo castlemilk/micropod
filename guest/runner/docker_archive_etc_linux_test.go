@@ -2,9 +2,11 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -156,5 +158,55 @@ func TestDockerArchiveReadsARunningContainersEtcFilesInItsOwnRoot(t *testing.T) 
 		if code, _, _, _ := archiveEtcGet(t, s, id, path); code != http.StatusConflict {
 			t.Fatalf("a process in another cgroup: %d", code)
 		}
+	}
+}
+
+// An upload whose entry lands on one of the runtime's three files is refused
+// as a copy that names the file is: `docker cp FILE ctr:/etc/hostname` sends
+// FILE to /etc as an entry named hostname, once the CLI has read the file's
+// stat (which a copy out may). Any other entry there is written.
+func TestDockerArchiveUploadOntoAnEtcFileIsTheRuntimes(t *testing.T) {
+	ws := t.TempDir()
+	etc := filepath.Join(ws, "etc")
+	if err := os.MkdirAll(etc, 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := &dockerEngine{workspace: ws}
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("e", 64), Phase: "created",
+		Config: dockerConfig{Image: "alpine", HostConfig: dockerHost{Binds: []string{etc + ":/etc"}}}}, changed: make(chan struct{})}
+	upload := func(name string) error {
+		t.Helper()
+		var b bytes.Buffer
+		w := tar.NewWriter(&b)
+		if err := w.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0644, Size: 2}); err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(w, "x\n")
+		w.Close()
+		p, err := parseArchivePath("/etc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, closeView, err := s.pinArchive(context.Background(), c, p.absolute, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeView()
+		return serveArchiveView(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, "/", &b), view, p, false)
+	}
+	for _, name := range []string{"hostname", "hosts", "resolv.conf"} {
+		var api apiError
+		if err := upload(name); !errors.As(err, &api) || api.code != http.StatusForbidden || api.message != "the archive path is managed by the runtime: /etc/"+name {
+			t.Errorf("an upload onto /etc/%s: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(etc, name)); !os.IsNotExist(err) {
+			t.Errorf("/etc/%s was written: %v", name, err)
+		}
+	}
+	if err := upload("app.conf"); err != nil {
+		t.Fatalf("another file in /etc: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(etc, "app.conf")); err != nil || string(b) != "x\n" {
+		t.Fatalf("/etc/app.conf: %q %v", b, err)
 	}
 }

@@ -178,7 +178,9 @@ func (p *cleanupAPI) handle(w http.ResponseWriter, r *http.Request) error {
 			}
 			p.engine.mu.Lock()
 			c := p.engine.containers[key]
-			owned := c != nil && p.owns(c.Config.Labels) && seesContainer(p.family, c)
+			// Never the delegated socket's owner itself: that socket does
+			// not remove it (refuseOwnerSelf), nor does a reaper made there.
+			owned := c != nil && p.owns(c.Config.Labels) && seesContainer(p.family, c) && (p.family == "" || c.ID != p.family)
 			p.engine.mu.Unlock()
 			if !owned {
 				return fail(404, "unknown session container")

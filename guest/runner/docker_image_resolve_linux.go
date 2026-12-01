@@ -207,3 +207,72 @@ func (n node) inspectDockerRepoDigests(ctx context.Context, image *cri.Image) ([
 	slices.Sort(named)
 	return append(slices.Clone(digests), named...), nil
 }
+
+// inspectedTarget is the descriptor digest the inspected reference names:
+// a digested reference's own digest, or the target of a tag's image
+// record; "" for an image ID, or a name the store holds no record of. ref
+// is the reference as resolveImageRef returned it. repository is the
+// reference's repository as the store names it.
+func (n node) inspectedTarget(ctx context.Context, ref string) (target, repository string, err error) {
+	if possibleImageID.MatchString(ref) {
+		return "", "", nil
+	}
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil {
+		return "", "", nil
+	}
+	if digested, ok := named.(reference.Digested); ok {
+		return digested.Digest().String(), named.Name(), nil
+	}
+	record, err := n.imageStore.Get(imageMetadataContext(ctx), &images.GetImageRequest{Name: reference.TagNameOnly(named).String()})
+	if status.Code(err) == codes.NotFound {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read the image record of %s: %w", ref, err)
+	}
+	return record.GetImage().GetTarget().GetDigest(), named.Name(), nil
+}
+
+// repoDigestsOfTarget is RepoDigests as dockerd's containerd image store
+// answers an inspect by name: <repository>@<target> for each repository with
+// an image record whose target is the inspected reference's, the inspected
+// repository first and the rest by name. CRI's list
+// (inspectDockerRepoDigests) is every reference of the image's config ID,
+// whatever its target: a rebuild of cached content (another provenance
+// attestation, so another index) or a pull of the same image as another
+// manifest would put another target's digest first, and `docker inspect
+// --format '{{index .RepoDigests 0}}'` after a push would pin a digest that
+// is not the one pushed. nil when no record names target.
+func (n node) repoDigestsOfTarget(ctx context.Context, target, repository string) ([]string, error) {
+	rows, err := n.imageIDTargetRecords(imageMetadataContext(ctx), target)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, row := range rows {
+		if row.GetTarget().GetDigest() != target || fullDockerImageID(row.GetName()) {
+			continue
+		}
+		named, err := reference.ParseNormalizedNamed(row.GetName())
+		if err != nil {
+			continue
+		}
+		if d := named.Name() + "@" + target; !slices.Contains(out, d) {
+			out = append(out, d)
+		}
+	}
+	first := repository + "@" + target
+	slices.SortFunc(out, func(a, b string) int {
+		switch {
+		case a == b:
+			return 0
+		case a == first:
+			return -1
+		case b == first:
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	return out, nil
+}

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -254,5 +255,102 @@ func TestAFixedPortAtTheGatewayIsNeverAnotherJobsService(t *testing.T) {
 	s.mu.Unlock()
 	if got, err := dialIn(nil, "tcp4", "127.0.0.1:5432"); err != nil || got != "postgres of job A" {
 		t.Fatalf("job A's client at the gateway: %q %v", got, err)
+	}
+}
+
+// A family's published port is relayed at the gateways a client of the
+// family may take for the Docker host's address, besides the default
+// network's and the child's own: those of the networks its owner is on (the
+// owner's default route) and of the networks the family created; never at
+// another job's network, nor at one being removed.
+func TestFamilyGateways(t *testing.T) {
+	id := func(c byte) string { return strings.Repeat(string(c), 64) }
+	mkNet := func(c byte, subnet, createdBy string) *workerNetwork {
+		return &workerNetwork{Name: "n" + string(c), ID: id(c), Driver: "bridge", Subnet: netip.MustParsePrefix(subnet), CreatedBy: createdBy}
+	}
+	owner := &dockerContainer{dockerRecord: dockerRecord{ID: id('a'), Phase: "running", NetworkID: id('1'),
+		SecondaryNetworks: []dockerSecondaryEndpoint{{NetworkID: id('2'), IP: "10.90.2.5"}}}}
+	going := mkNet('5', "10.90.5.0/24", owner.ID)
+	going.deleting = true
+	s := &dockerEngine{containers: map[string]*dockerContainer{owner.ID: owner}, namedNetworks: map[string]*workerNetwork{}}
+	for _, n := range []*workerNetwork{
+		mkNet('1', "10.91.250.0/24", ""),     // the job network the host put the owner on
+		mkNet('2', "10.90.2.0/24", ""),       // one the owner joined
+		mkNet('3', "10.90.0.0/24", owner.ID), // reaper_default, which the family created
+		mkNet('4', "10.90.4.0/24", id('b')),  // another job's
+		going,
+	} {
+		s.namedNetworks[n.ID] = n
+	}
+	s.mu.Lock()
+	got, gone := s.familyGatewaysLocked(owner.ID), s.familyGatewaysLocked(id('z'))
+	s.mu.Unlock()
+	if want := []string{"10.90.0.1", "10.90.2.1", "10.91.250.1"}; !slices.Equal(got, want) {
+		t.Fatalf("family gateways %v, want %v", got, want)
+	}
+	if len(gone) != 0 {
+		t.Fatalf("a family with no owner and no networks: %v", gone)
+	}
+}
+
+// A port a family published before its socket created a network is relayed
+// at that network's gateway from its creation, for the family alone, until
+// the network goes or the container's start retires: testcontainers-go, in
+// the second process of a test session, looks the session's reaper up,
+// creates a reaper_default network on the socket and dials the reaper's port
+// at that network's gateway ("reaper: from container ...: external check").
+func TestAFamilysPortIsRelayedAtANetworkItCreatesLater(t *testing.T) {
+	target, accepted := echoTarget(t)
+	ip, containerPort, _ := net.SplitHostPort(target)
+	id := func(c byte) string { return strings.Repeat(string(c), 64) }
+	owner := &dockerContainer{IP: "127.0.0.5", dockerRecord: dockerRecord{ID: id('a'), Phase: "running"}}
+	other := &dockerContainer{IP: "127.0.0.6", dockerRecord: dockerRecord{ID: id('c'), Phase: "running"}}
+	hostPort := strconv.Itoa(int(freePort(t)))
+	reaper := &dockerContainer{IP: ip, familyPorts: true, familyRelaysOpen: true,
+		Ports:        portMap{containerPort + "/tcp": {{HostIP: "127.0.0.1", HostPort: hostPort}}},
+		dockerRecord: dockerRecord{ID: id('b'), Phase: "running", CreatedBy: owner.ID}}
+	s := &dockerEngine{containers: map[string]*dockerContainer{owner.ID: owner, other.ID: other, reaper.ID: reaper}, namedNetworks: map[string]*workerNetwork{}}
+	// Any 127/8 address is the test's own, as a gateway is the engine's.
+	n := &workerNetwork{Name: "reaper_default", ID: id('3'), Driver: "bridge", Subnet: netip.MustParsePrefix("127.77.0.0/24"), CreatedBy: owner.ID}
+	s.namedNetworks[n.ID] = n
+	s.relayFamilyPortsAt(owner.ID, n)
+	defer s.closeLateRelays(reaper, "")
+	dial := func(from string) string {
+		t.Helper()
+		d := net.Dialer{Timeout: 2 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(from)}}
+		c, err := d.Dial("tcp4", net.JoinHostPort("127.77.0.1", hostPort))
+		if err != nil {
+			return "dial: " + err.Error()
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(2 * time.Second))
+		c.Write([]byte("hello"))
+		got, _ := io.ReadAll(c)
+		return string(got)
+	}
+	if got := dial(owner.IP); got != "echo:hello" {
+		t.Fatalf("the owner at the new network's gateway: %q", got)
+	}
+	if got := dial(other.IP); got != "" || accepted.Load() != 1 {
+		t.Fatalf("another job at the family's gateway relay: %q (target accepted %d)", got, accepted.Load())
+	}
+	// The network's removal closes what was relayed at its gateway.
+	if err := s.closeLateRelays(reaper, "127.77.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := dial(owner.IP); !strings.HasPrefix(got, "dial:") {
+		t.Fatalf("after the network went: %q", got)
+	}
+	// A start that retired takes no relay, and its retirement closes all.
+	s.relayFamilyPortsAt(owner.ID, n)
+	if err := s.closeLateRelays(reaper, ""); err != nil || reaper.familyRelaysOpen || len(reaper.lateRelays) != 0 {
+		t.Fatalf("retirement: %v open %v relays %d", err, reaper.familyRelaysOpen, len(reaper.lateRelays))
+	}
+	if got := dial(owner.IP); !strings.HasPrefix(got, "dial:") {
+		t.Fatalf("after the start retired: %q", got)
+	}
+	s.relayFamilyPortsAt(owner.ID, n)
+	if got := dial(owner.IP); !strings.HasPrefix(got, "dial:") || len(reaper.lateRelays) != 0 {
+		t.Fatalf("a retired start got a relay: %q", got)
 	}
 }

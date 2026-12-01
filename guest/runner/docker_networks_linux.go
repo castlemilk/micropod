@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/netip"
 	"os"
@@ -356,6 +357,11 @@ func (s *dockerEngine) createNetwork(w http.ResponseWriter, r *http.Request) err
 		}
 		return errors.Join(gone, os.RemoveAll(n.dir()), syncDir(filepath.Dir(n.dir())))
 	}
+	if n.CreatedBy != "" {
+		// A client of the family may dial the new network's gateway for a
+		// port its family already published (docker_ports_family_linux.go).
+		s.relayFamilyPortsAt(n.CreatedBy, n)
+	}
 	writeJSON(w, 201, map[string]string{"Id": n.ID, "Warning": ""})
 	return nil
 }
@@ -421,7 +427,19 @@ func (s *dockerEngine) removeNetwork(key string, canRemove func(*workerNetwork) 
 	}
 	s.mu.Lock()
 	delete(s.namedNetworks, n.ID)
+	var relayed []*dockerContainer
+	for _, c := range s.containers {
+		if len(c.lateRelays) > 0 {
+			relayed = append(relayed, c)
+		}
+	}
 	s.mu.Unlock()
+	// Its gateway is gone, and with it what was relayed there for a family.
+	for _, c := range relayed {
+		if err := s.closeLateRelays(c, n.gateway().String()); err != nil {
+			log.Printf("close the relays of %.12s at %s: %v", c.ID, n.gateway(), err)
+		}
+	}
 	return syncDir(filepath.Dir(n.dir()))
 }
 func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path string) error {
