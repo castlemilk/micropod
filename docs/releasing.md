@@ -1,216 +1,118 @@
 # Releasing Micropod
 
-The Release workflow builds, signs (Developer ID), notarizes, staples and
-attaches a DMG. Desktop update feeds use the separate
-[qualified publication policy](qualified-release-publication.md). A tag or a
-human release publication does not enable automatic installation. The landing page's download button points at the stable
-permalink, so it always serves the newest release with no site changes:
+Micropod ships signed, notarized, offline-capable releases driven from `Taskfile.yml`
+and GitHub Actions (`.github/workflows/hvf-runtime.yml`, `.github/workflows/release.yml`,
+and `.github/workflows/gh-pages.yml`).
 
-```
+Every release produces:
+
+- `Micropod.dmg` + `Micropod.dmg.sha256` — Developer ID signed, Apple notarized, stapled `.app` and `.dmg`.
+- `Micropod.<version>.tgz` + `.sha256` — deduplicated signed `Micropod.app` + `bin/` symlinks (CLI, MCP, API, Docker shim, SharedFS) + bundled offline HVF runtime (`micropod-vmm`, `vmlinux-hvf`, `mp-hvf-init.cpio`, `micropod-oci-tools`, `hvf-base-disk.ext4.zst`).
+- `release-manifest.json` + `release-manifest.json.sig` — `schema: 1` manifest signed with Micropod's Ed25519 release key, hashing every host binary, HVF payload file, sandbox asset, DMG, and tarball. Consumed by `scripts/install.sh`, `micropod update`, and `cuttle micropod install` / `upgrade`.
+- `micropod-sdk-<version>.tgz` + Go module tag `sdk/go/v<version>`.
+- Updated Sparkle `landing/appcast.xml` + GitHub Pages deploy (`https://castlemilk.github.io/micropod/`).
+
+The landing page download button always points at the stable permalink:
+
+```text
 https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg
 ```
 
-## Release checklist
+## Quick release (one command)
 
-1. Merge your work to `master` (pre-push hook runs build+test locally;
-   the `CI` workflow re-runs lint + build + test on GitHub).
-2. Build the HVF runtime for that commit: dispatch the **HVF runtime**
-   workflow (`.github/workflows/hvf-runtime.yml`) on it with the kernel's
-   https URL and SHA-256, and note the run ID and archive digest its summary
-   prints. Set them as the `MICROPOD_HVF_RUN_ID` and
-   `MICROPOD_HVF_PAYLOAD_SHA256` repository variables (or pass them as the
-   dispatch's `hvf_run_id` and `hvf_payload_sha256`). A release without the
-   pin fails at "Fetch qualified native runtime": every package carries
-   `micropod-vmm`, `vmlinux-hvf`, `mp-hvf-init.cpio` and `micropod-oci-tools`.
-3. Pick the next semver and tag the merge commit:
+From a clean, pushed `master` checkout:
 
-   ```sh
-   git checkout master && git pull --ff-only
-   git tag -a v0.13.0 -m "v0.13.0"
-   git push origin v0.13.0
-   ```
+```sh
+task release:all VERSION=0.14.1
+```
 
-4. Watch the run: `gh run watch` (or Actions → Release). ~5 min.
-5. Verify:
+That runs the four composable stages in order:
 
-   ```sh
-   gh release view v0.13.0 --json assets --jq '.assets[].name'
-   # expect: Micropod.dmg, Micropod.dmg.sha256, Micropod.<ver>.tgz
+| Task | Script | What it does |
+| --- | --- | --- |
+| `task release:preflight` | inline checks | Verifies `master == origin/master`, clean tree, `swift format lint --strict`, `check_shell_syntax.sh`, `actionlint`, `gen-sdk.sh --check`, `vmm` `cargo check --locked`, and Node release tests. |
+| `task release:hvf` | [scripts/release_hvf_runtime.sh](../scripts/release_hvf_runtime.sh) | Dispatches & watches `.github/workflows/hvf-runtime.yml` on `master`, verifies `micropod-hvf-runtime.tgz` SHA-256, and pins `MICROPOD_HVF_RUN_ID` + `MICROPOD_HVF_PAYLOAD_SHA256` repo variables. |
+| `task release:cut VERSION=X.Y.Z` | [scripts/release_cut.sh](../scripts/release_cut.sh) | Confirms the pinned HVF run succeeded for `HEAD`, creates annotated tag `vX.Y.Z`, pushes it, and watches `.github/workflows/release.yml`. |
+| `task release:verify VERSION=X.Y.Z` | [scripts/release_verify.sh](../scripts/release_verify.sh) | Read-only check of all 7 GitHub Release assets, live Ed25519 verification of `release-manifest.json` + `.sig`, `hvf-base-disk.ext4.zst` presence, `sdk/go/vX.Y.Z` tag, and live GitHub Pages routes (`-- --check-dmg` also downloads and runs `spctl`). |
 
-   curl -sLO https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg
-   spctl --assess --type open --context context:primary-signature Micropod.dmg
-   # expect: "accepted — source=Notarized Developer ID"
-   ```
+### Updating the pinned ARM64 HVF kernel
 
-6. Qualify the signed payload, review its frozen manifest and publish its
-   approved feed policy. The updater floor and workload protocol live in
-   `release/updater-policy.json`; see the
-   [qualified publication policy](qualified-release-publication.md).
+`task release:hvf` defaults to the pinned immutable kernel URL and SHA-256 in
+`scripts/release_hvf_runtime.sh`. When shipping a new kernel built with
+`ci/build-worker-kernel.sh`, upload it once with immutable cache headers:
 
-## What the workflow does
+```sh
+task release:kernel:publish IMAGE=~/.micropod/hvf/Image LABEL=7.3.5-micropod-cc-5a3cb6b86c7b
+```
 
-`.github/workflows/release.yml`, on `v*` tag push, `macos-26` runner:
+Then either pass `KERNEL_URL=... KERNEL_SHA256=... task release:hvf` or update the
+defaults in `scripts/release_hvf_runtime.sh`.
 
-1. Imports the Developer ID certificate into a throwaway keychain.
-2. Stores a `micropod-notary` notarytool profile (App Store Connect API key).
-3. Fetches the pinned HVF runtime (`scripts/fetch_hvf_distribution.sh`: the
-   run must be a successful push or dispatch of this commit, and the archive
-   must have the pinned digest), then `scripts/package_app.sh` — release
-   build + `.app` assembly + `.tgz`, which fails unless
-   `scripts/verify_release_payload.sh` passes on both. The verifier checks
-   the VMM (arm64, signed, hypervisor entitlement; Developer ID and
-   hardened runtime once signed), the kernel's ARM64 Image header, the
-   initramfs, and the guest tools (crun, containerd, the shim, `runner/bin/job`
-   and `buildkitd`, built from this commit in a clean tree). It runs again on
-   the signed app and DMG and on the repacked tarball. `task package` locally
-   needs `MICROPOD_HVF_DISTRIBUTION` or `MICROPOD_VMM_DIR`;
-   `MICROPOD_PACKAGE_WITHOUT_HVF=1` builds a development package without the
-   runtime, and CI refuses it.
-4. `scripts/make_dmg.sh --sign … --notarize --key-profile micropod-notary`:
-   - inside-out signing: every Mach-O in `Contents/MacOS`, then the bundle,
-     with `--options runtime` (hardened runtime) + `--timestamp`
-   - `codesign --verify --deep --strict` gate
-   - UDZO DMG with `/Applications` symlink
-   - DMG signing, `notarytool submit --wait`, `stapler staple`
-5. The tarball is repacked from the signed bundle, so its standalone
-   `micropod` and `micropod-mcp-bin` are the same Developer ID binaries the
-   app carries (`Contents/MacOS/micropod-cli`, `MicropodMCP`). The job fails
-   if the bundle lacks them, because the CLI's self-update and the app's
-   `~/.local/bin` links depend on them.
-6. `gh release create` with the DMG + sha256 + tgz (or `--clobber` upload if
-   the release already exists).
+### Rebuilding the website and API docs locally
 
-If the signing secrets are absent, the workflow publishes
-`Micropod-unsigned.dmg` instead — deliberately a different name so it can
-never overwrite a signed `Micropod.dmg` attached by a local run.
+```sh
+task site:api     # regenerates OpenAPI specs, proto reference, rest-routes.json, mcp-tools.json
+task site:blog    # compiles blog/posts/*.mdx -> landing/blog/
+task site:build   # runs site:api, site:blog, and builds the Next.js API explorer (web/)
+```
 
-The `sdk` job (proto drift check, Go/TypeScript/Swift SDK builds and the
-npm tarball) runs **in parallel** with the app build. `sdk-publish` then
-attaches the tarball and tags `sdk/go/vX.Y.Z` once the release exists, so a
-failed release never gets SDK artifacts. A qualified release gets
-`sdk/go/vX.Y.Z` at its frozen source when it is published, just before it
-becomes public, so an unpublished candidate never becomes a Go module version;
-its frozen asset set does not include the npm tarball.
+Pushing changes under `landing/`, `blog/`, `web/`, `proto/`, or `Sources/MicropodAPI/APIHandlers.swift`
+to `master` automatically triggers `.github/workflows/gh-pages.yml`.
 
-### Where the time goes
+## What `.github/workflows/release.yml` does
 
-Measured on v0.10.x, before these changes:
+On `v*` tag push (`macos-26` runner):
 
-| step | time |
-|---|---|
-| pre-push hook on the tag push (local build + full test) | ~5 min |
-| `swift build -c release` in "Build + package app" | 11 min of the job's 13 |
-| sign + notarize + staple + DMG | ~1 min |
-| `sdk` job, waiting for the release job | ~3 min |
-| Pages deploy of the appcast | ~1 min, in parallel |
+1. Imports the Developer ID certificate into a throwaway keychain and configures `micropod-notary`.
+2. Restores the warm release `.build` cache maintained by `ci.yml`'s `release-build-cache` job.
+3. Runs `node --test scripts/verify_release_payload.test.mjs` to qualify the payload verifier itself.
+4. Fetches the pinned `micropod-hvf-runtime` and optional `micropod-hvf-base-disk` (`hvf-base-disk.ext4.zst`) from `MICROPOD_HVF_RUN_ID`, verifying both SHA-256 digests and exact commit match (`scripts/fetch_hvf_distribution.sh`).
+5. Runs `scripts/package_app.sh` and `scripts/verify_release_payload.sh --source "$GITHUB_SHA"`.
+6. Fetches and verifies Sparkle's pinned `sign_update` binary (`scripts/verify_sparkle_tools.sh`).
+7. Runs `scripts/make_dmg.sh --sign ... --notarize --key-profile micropod-notary`:
+   - Inside-out signing of all Mach-O binaries in `Contents/MacOS` (including `micropod-vmm` with hypervisor entitlement), `runtime-components.json.sig`, and bundled `release-manifest.json` + `.sig`.
+   - `codesign --verify --deep --strict`, UDZO DMG creation, DMG signing, Apple notarization, and stapling of both `.app` and `.dmg`.
+8. Repacks `Micropod.<version>.tgz` from the signed bundle (deduplicated `Micropod.app` + `bin/` symlinks), signs the top-level `release-manifest.json` covering both DMG and tarball, and verifies everything with `scripts/verify_release_payload.sh --developer-id`.
+9. Publishes the GitHub Release and updates `landing/appcast.xml`.
+10. In parallel, `sdk` verifies/builds/tests Go, TypeScript, and Swift SDKs, then `sdk-publish` uploads `micropod-sdk-<version>.tgz` and tags `sdk/go/v<version>`.
 
-What's changed:
-- **Tag pushes skip the local rebuild.** A tag names a commit that already
-  passed CI and the branch-push hook.
-- **A warm release build cache.** Every push to master runs CI's
-  `release-build-cache` job, which saves the release `.build` (~1 GB). The
-  Release workflow restores it, so only changed modules compile. The cache
-  lives on master because a tag-triggered run can only restore caches from
-  its own tag or the default branch. The key includes the Swift toolchain
-  fingerprint and `Package.resolved`, so a toolchain or dependency change
-  starts cold.
-- **The SDK job is off the critical path.**
+For staged qualification and feed-policy promotion, see [qualified-release-publication.md](qualified-release-publication.md).
 
-Measured on v0.11.1, the first warm run:
-- 5.0 min of Actions time, down from 16–18
-- the release build took 131 s instead of 658 s
-- the cache restored in 18 s
-- the tag push took 3 s instead of ~5 min
+## Self-update & Cuttlefish integration
 
-The first release after a toolchain or dependency bump builds cold.
+- **Desktop app (`Micropod.app`)**: Sparkle reads `https://castlemilk.github.io/micropod/appcast.xml` and verifies `SUPublicEDKey`. Rootless HVF installs defer restarts only while desktop windows or HVF/sandbox workloads are active.
+- **Standalone CLI / headless rigs**: `micropod update check`, `micropod update stage`, and `micropod update apply --disruptive` verify `release-manifest.json` + `.sig` against the embedded Ed25519 key, atomically swap host binaries (retaining a rollback snapshot), and stage/activate/roll back the HVF payload (`micropod rig hvf rollback`).
+- **Cuttlefish fleets**: `cuttle micropod install` and `cuttle micropod upgrade` verify the same signed `release-manifest.json`, stage updates *before* draining runner jobs, and run `micropod update apply --disruptive --already-drained`.
 
-Releases are serialized (`concurrency: release`). Two tags pushed
-together once raced: v0.10.2 and v0.11.1 named the same commit, and one
-lost the appcast push to master while the other lost GitHub's "Latest"
-flag. The qualified publication step re-applies its entry on master's tip and
-retries. `gh release create` marks a release "Latest" only when no higher
-version is already released, so the landing page never downgrades.
-
-## Secrets (configured in repo → Settings → Secrets → Actions)
+## Secrets (repo → Settings → Secrets → Actions)
 
 | Secret | Value |
-|---|---|
+| --- | --- |
 | `MACOS_CERTIFICATE` | base64 `.p12` export of the Developer ID Application identity |
-| `MACOS_CERTIFICATE_PASSWORD` | the `.p12` export password |
+| `MACOS_CERTIFICATE_PASSWORD` | `.p12` export password |
 | `APPLE_SIGNING_IDENTITY` | `Developer ID Application: Ben Ebsworth (WFTX6CN23F)` |
-| `NOTARY_API_KEY_BASE64` | base64 `AuthKey_NDW5V25889.p8` |
-| `NOTARY_KEY_ID` | `NDW5V25889` |
-| `NOTARY_ISSUER` | `f4c22181-b343-4e92-8fb3-e90dab991b8f` |
+| `NOTARY_API_KEY_BASE64` | base64 `AuthKey_*.p8` (App Store Connect API) |
+| `NOTARY_KEY_ID` | App Store Connect key ID |
+| `NOTARY_ISSUER` | App Store Connect issuer UUID |
 | `APPLE_TEAM_ID` | `WFTX6CN23F` |
-| `SPARKLE_ED25519_KEY` | base64 EdDSA private key for appcast signing (`generate_keys -x keyfile && base64 -i keyfile`) |
+| `SPARKLE_ED25519_KEY` | base64 Ed25519 private key for Sparkle appcast and `release-manifest.json` signing |
 
-Rotating: re-export the p12 / regenerate the ASC key, `gh secret set` the
-new values. No code changes needed. **Do not rotate the Sparkle key** —
-it is paired with `SUPublicEDKey` baked into shipped apps; rotating it
-breaks update signature verification for every installed client. If the
-private key is ever lost, generate a new pair, update `SUPublicEDKey` in
-`scripts/package_app.sh`, and ship a build whose feed items are signed
-with the new key.
+> **Do not rotate `SPARKLE_ED25519_KEY`**: it is paired with `MicropodReleaseSigning.publicKey` (`SUPublicEDKey`) embedded in shipped apps, CLIs, and Cuttlefish.
 
-## Auto-update (Sparkle)
-
-The app embeds Sparkle (`SUFeedURL` → `https://castlemilk.github.io/micropod/appcast.xml`,
-`SUPublicEDKey` in the packaged Info.plist, hourly checks). Users can also
-trigger checks from the app menu, menu-bar panel, or Settings → Updates.
-
-The appcast item is added automatically after the DMG ships:
-
-- **Tag-push releases** (`release.yml`): signs the DMG with the Sparkle
-  EdDSA key and pushes the updated `landing/appcast.xml` to `master`,
-  which triggers the gh-pages deploy. (It lives in release.yml because
-  `GITHUB_TOKEN`-created releases do not trigger `release:` workflows.)
-- **Locally published releases**: `update-feed.yml` fires on
-  `release: published`, downloads `Micropod.dmg` (verifying the `.sha256`
-  sidecar), signs it, and does the same appcast push.
-
-`scripts/update_appcast.mjs` inserts items newest-first and replaces an
-existing item for the same version, so re-runs are safe.
-
-The private key also lives in the local login keychain
-(`generate_keys` already imported it) for local `sign_update` runs:
+## Local fallback & rollback
 
 ```sh
-/tmp/sparkle/bin/sign_update dist/Micropod.dmg   # prints edSignature+length
+# Local unsigned dev bundle + install
+task package
+task install
+
+# Remove a bad release and tag
+gh release delete v0.14.1 --yes --cleanup-tag
 ```
 
-Update signing is separate from codesigning/notarization: the EdDSA
-signature proves the DMG came from whoever holds the appcast key, and
-Sparkle additionally verifies the updated app's codesign identity matches
-the running app before installing.
+## Git hooks
 
-## Local release (fallback / testing)
+Install the local hooks once with `task hooks`:
 
-```sh
-scripts/package_app.sh 0.5.0          # dist/Micropod.app + .tgz
-scripts/make_dmg.sh \
-  --sign "Developer ID Application: Ben Ebsworth (WFTX6CN23F)" \
-  --notarize --key-profile micropod-notary   # dist/Micropod.dmg + .sha256
-gh release upload v0.13.0 dist/Micropod.dmg dist/Micropod.dmg.sha256
-```
-
-(`micropod-notary` keychain profile exists on Ben's machine; recreate with
-`xcrun notarytool store-credentials micropod-notary --key <p8> --key-id
-NDW5V25889 --issuer f4c22181-…`.)
-
-## Rollback
-
-```sh
-gh release delete v0.13.0 --yes --cleanup-tag   # removes release + tag
-git push origin :refs/tags/v0.13.0              # if tag pushed but no release
-```
-
-## Local git hooks
-
-`task hooks` installs `.githooks/` via `core.hooksPath`:
-
-- **pre-commit** — `bash -n` on staged shell scripts, `actionlint` on staged
-  workflows, `swift format lint --strict` when Swift files are staged.
-- **pre-push** — `swift build` + `swift test` (mirrors the CI build-test job);
-  skipped when only tags are pushed (their commits were already gated).
-
-Both honor `--no-verify` for emergencies.
+- **pre-commit**: `bash -n` on staged scripts, `actionlint` on staged workflows, `swift format lint --strict` on staged Swift files.
+- **pre-push**: `swift build` + relevant `swift test` targets (automatically skipped for tag-only pushes).

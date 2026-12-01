@@ -33,7 +33,7 @@ tasks:
     cmds:
       - swift run MicropodMCP
 
-  cli:
+  cli-run:
     desc: Run the micropod CLI (debug)
     cmds:
       - swift run micropod
@@ -224,6 +224,128 @@ tasks:
     desc: Remove the installed app + MCP server (leaves app data/preferences)
     cmds:
       - ./scripts/install.sh --uninstall
+
+  # -------------------------------------------------------------------------
+  # Release & website tasks (see docs/releasing.md)
+  # -------------------------------------------------------------------------
+  release:preflight:
+    desc: Check master is clean, synced, formatted, and all release gates pass
+    cmds:
+      - test "$(git branch --show-current)" = "master"
+      - test -z "$(git status --porcelain)"
+      - git fetch origin master --quiet
+      - test "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)"
+      - swift format lint --strict --recursive Sources Tests Package.swift
+      - bash scripts/check_shell_syntax.sh
+      - actionlint .github/workflows/*.yml
+      - bash scripts/gen-sdk.sh --check
+      - cd vmm && cargo check --locked
+      - node --test scripts/release_publication.test.mjs scripts/stage_hvf_base_disk.test.mjs scripts/verify_release_payload.test.mjs
+
+  release:kernel:publish:
+    desc: Upload a local ARM64 HVF kernel Image to immutable GCS storage (IMAGE=~/.micropod/hvf/Image LABEL=7.3.5-...)
+    summary: |
+      Publishes an ARM64 Linux kernel Image to gs://cuttlefish-downloads/micropod/kernels/<LABEL>/vmlinux-hvf
+      with immutable cache headers and prints the KERNEL_URL and KERNEL_SHA256 values
+      expected by `task release:hvf`.
+    vars:
+      IMAGE: '{{.IMAGE | default "$HOME/.micropod/hvf/Image"}}'
+      BUCKET: '{{.BUCKET | default "cuttlefish-downloads"}}'
+    requires:
+      vars: [LABEL]
+    cmds:
+      - |
+        set -euo pipefail
+        img="{{.IMAGE}}"
+        test -s "$img"
+        sha="$(shasum -a 256 "$img" | awk '{print $1}')"
+        dest="gs://{{.BUCKET}}/micropod/kernels/{{.LABEL}}/vmlinux-hvf"
+        url="https://storage.googleapis.com/{{.BUCKET}}/micropod/kernels/{{.LABEL}}/vmlinux-hvf"
+        gcloud storage cp --cache-control="public, max-age=31536000, immutable" "$img" "$dest"
+        curl -fsSI "$url" | head -n 5
+        echo "KERNEL_URL=$url"
+        echo "KERNEL_SHA256=$sha"
+
+  release:hvf:
+    desc: Build + watch hvf-runtime.yml on master and pin MICROPOD_HVF_RUN_ID / SHA256
+    summary: |
+      Dispatches .github/workflows/hvf-runtime.yml on current origin/master, waits
+      for both runtime (micropod-vmm, vmlinux-hvf, mp-hvf-init.cpio, micropod-oci-tools)
+      and base-disk (hvf-base-disk.ext4.zst) jobs to pass, verifies the archive SHA-256,
+      and pins the repository variables MICROPOD_HVF_RUN_ID and MICROPOD_HVF_PAYLOAD_SHA256.
+
+        task release:hvf
+        KERNEL_URL=https://... KERNEL_SHA256=... task release:hvf
+    cmds:
+      - scripts/release_hvf_runtime.sh {{.CLI_ARGS}}
+
+  release:cut:
+    desc: Tag vX.Y.Z on master (requiring matching HVF pin) and watch release.yml (VERSION=X.Y.Z)
+    summary: |
+      Verifies master is clean, synced, and pinned to a successful same-commit
+      hvf-runtime.yml run, creates and pushes annotated tag vX.Y.Z, and watches
+      .github/workflows/release.yml build, sign, notarize, verify, and publish
+      Micropod.dmg, Micropod.X.Y.Z.tgz, release-manifest.json/.sig, and SDKs.
+
+        task release:cut VERSION=0.14.0
+        task release:cut VERSION=0.14.0 -- --no-watch
+    requires:
+      vars: [VERSION]
+    cmds:
+      - scripts/release_cut.sh {{.CLI_ARGS}} "{{.VERSION}}"
+
+  release:verify:
+    desc: Read-only verification of a live Micropod release, Ed25519 manifest, SDK tag, and website (VERSION=X.Y.Z)
+    summary: |
+      Verifies GitHub Release assets, cryptographically checks release-manifest.json
+      against Micropod's embedded Ed25519 key, confirms hvf-base-disk.ext4.zst is
+      bundled, verifies sdk/go/vX.Y.Z, and checks all live GitHub Pages routes.
+
+        task release:verify VERSION=0.14.0
+        task release:verify VERSION=0.14.0 -- --check-dmg
+    requires:
+      vars: [VERSION]
+    cmds:
+      - scripts/release_verify.sh {{.CLI_ARGS}} "{{.VERSION}}"
+
+  release:all:
+    desc: "End-to-end Micropod release: preflight -> hvf runtime -> tag/release -> verify (VERSION=X.Y.Z)"
+    summary: |
+      Runs the complete Micropod release pipeline for current master:
+        1. task release:preflight
+        2. task release:hvf
+        3. task release:cut VERSION=X.Y.Z
+        4. task release:verify VERSION=X.Y.Z
+
+        task release:all VERSION=0.14.1
+    requires:
+      vars: [VERSION]
+    cmds:
+      - task: release:preflight
+      - task: release:hvf
+      - task: release:cut
+        vars:
+          VERSION: '{{.VERSION}}'
+      - task: release:verify
+        vars:
+          VERSION: '{{.VERSION}}'
+
+  site:blog:
+    desc: Rebuild static blog posts (blog/posts/*.mdx -> landing/blog/)
+    cmds:
+      - node scripts/blog/build.mjs
+
+  site:api:
+    desc: Regenerate OpenAPI specs, proto reference, REST route table, and MCP tool manifest
+    cmds:
+      - python3 scripts/gen-api-docs.py
+
+  site:build:
+    desc: Rebuild blog, API docs, and Next.js API explorer (web/)
+    cmds:
+      - task: site:api
+      - task: site:blog
+      - cd web && npm run build
 
   bench-ci-apple:
     desc: Measure live OrbStack and the persistent Micropod worker on this Mac
