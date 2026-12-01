@@ -6,6 +6,10 @@ import SwiftUI
 /// the machine, the containers on it by job, start latency, the caches and
 /// what changed. Keep this root a plain VStack with bounded lists:
 /// MenuBarExtra needs a bounded fitting height.
+///
+/// Each section is its own view that reads only what it draws, so a read
+/// re-renders the sections it changed (the listing: the header and the
+/// containers; the resource series: the containers) and not the panel.
 struct RigMenuBarPanel: View {
     @Bindable var store: AppStore
     /// Opens the main window on a tab and closes the panel.
@@ -21,20 +25,26 @@ struct RigMenuBarPanel: View {
     private var machine: MachineModel { store.hvfMachine }
 
     var body: some View {
-        let now = Date()
         VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-            header
-            RigMachineCard(machine: machine, monitor: monitor, controls: controls, compact: true, now: now)
-            containersSection(now: now)
-            cachesSection(now: now)
-            if !monitor.activity.isEmpty { activitySection }
-            if let message = controls.message { RigMessageLine(text: message, error: controls.messageIsError) }
-            bottomActions
+            RigPanelHeader(monitor: monitor, machine: machine, controls: controls, open: open)
+            RigMachineCard(machine: machine, monitor: monitor, controls: controls, compact: true)
+            RigPanelContainers(monitor: monitor, open: open)
+            RigPanelCaches(monitor: monitor, open: open)
+            RigPanelActivity(monitor: monitor)
+            RigPanelFooter(controls: controls, open: open)
         }
         .rigMachineConfirmation(controls)
     }
+}
 
-    // MARK: Header
+/// The panel's title, the rig's health and its refresh and more menus.
+private struct RigPanelHeader: View {
+    let monitor: RigMonitor
+    let machine: MachineModel
+    let controls: RigControls
+    let open: (AppStore.ActiveTab) -> Void
+
+    var body: some View { header }
 
     private var header: some View {
         let health = monitor.health(machine: machine)
@@ -94,8 +104,14 @@ struct RigMenuBarPanel: View {
         .subtleHoverSurface(cornerRadius: Tokens.Radius.sm)
         .help("Logs, status and more").accessibilityLabel("More actions")
     }
+}
 
-    // MARK: Containers
+/// The containers on the machine by job, its resources and start latency.
+private struct RigPanelContainers: View {
+    let monitor: RigMonitor
+    let open: (AppStore.ActiveTab) -> Void
+
+    var body: some View { containersSection(now: Date()) }
 
     private func containersSection(now: Date) -> some View {
         let containers = monitor.containers.value ?? []
@@ -147,14 +163,16 @@ struct RigMenuBarPanel: View {
                                 .foregroundStyle(Tokens.Palette.secondary).padding(.vertical, 4)
                         } else {
                             VStack(spacing: 0) {
-                                ForEach(Array(groups.prefix(Self.groupsShown).enumerated()), id: \.element.id) {
+                                ForEach(
+                                    Array(groups.prefix(RigMenuBarPanel.groupsShown).enumerated()), id: \.element.id
+                                ) {
                                     index, group in
                                     if index > 0 { Divider() }
                                     RigGroupLine(group: group)
                                 }
                             }
-                            if groups.count > Self.groupsShown {
-                                let rest = groups.dropFirst(Self.groupsShown)
+                            if groups.count > RigMenuBarPanel.groupsShown {
+                                let rest = groups.dropFirst(RigMenuBarPanel.groupsShown)
                                 Text(
                                     "+\(rest.count) more job\(rest.count == 1 ? "" : "s") · \(rest.reduce(0) { $0 + $1.running }) running"
                                 )
@@ -182,8 +200,14 @@ struct RigMenuBarPanel: View {
             }
         }
     }
+}
 
-    // MARK: Caches
+/// The shared caches, the sealed Go store, storage and the caches' health.
+private struct RigPanelCaches: View {
+    let monitor: RigMonitor
+    let open: (AppStore.ActiveTab) -> Void
+
+    var body: some View { cachesSection(now: Date()) }
 
     private func cachesSection(now: Date) -> some View {
         let facts = RigCacheFacts.make(monitor.caches.value, now: now)
@@ -262,17 +286,33 @@ struct RigMenuBarPanel: View {
         for failure in sealed.failed.prefix(3) { lines.append("Failed: \(failure.what): \(failure.reason)") }
         return lines.joined(separator: "\n")
     }
+}
 
-    // MARK: Activity
+/// What changed lately: the newest entries, when there are any.
+private struct RigPanelActivity: View {
+    let monitor: RigMonitor
 
-    private var activitySection: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            Text("Recent activity").font(Tokens.Typography.metadata.weight(.semibold))
-                .foregroundStyle(Tokens.Palette.secondary)
-            ForEach(monitor.activity.prefix(Self.activityShown)) { entry in
-                RigActivityLine(entry: entry)
+    var body: some View {
+        if !monitor.activity.isEmpty {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                Text("Recent activity").font(Tokens.Typography.metadata.weight(.semibold))
+                    .foregroundStyle(Tokens.Palette.secondary)
+                ForEach(monitor.activity.prefix(RigMenuBarPanel.activityShown)) { entry in
+                    RigActivityLine(entry: entry)
+                }
             }
         }
+    }
+}
+
+/// The last control's outcome, Rig details and Copy status.
+private struct RigPanelFooter: View {
+    let controls: RigControls
+    let open: (AppStore.ActiveTab) -> Void
+
+    var body: some View {
+        if let message = controls.message { RigMessageLine(text: message, error: controls.messageIsError) }
+        bottomActions
     }
 
     private var bottomActions: some View {
@@ -311,12 +351,14 @@ struct RigMachineCard: View {
     let monitor: RigMonitor
     let controls: RigControls
     var compact: Bool
-    var now: Date
+    /// The clock the facts' ages are told against; nil: when drawn.
+    var now: Date? = nil
 
     /// The facts the menu bar shows; the Rig tab shows all of them.
     static let compactFacts: Set<String> = ["Payload", "Engine", "Uptime", "Watchdog", "Host reach", "Compute"]
 
     var body: some View {
+        let now = now ?? Date()
         let facts = RigMachineFacts.make(
             status: machine.status, record: monitor.record.value, update: monitor.update.value,
             version: monitor.version.value, capacity: monitor.capacity.value, now: now)

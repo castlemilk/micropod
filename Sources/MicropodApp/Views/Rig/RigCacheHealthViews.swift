@@ -12,12 +12,6 @@ extension RigMonitor {
             historyError: readsCacheHistory() ? cacheHistory.error : nil, metrics: metrics.value,
             growth: cacheGrowth, now: now)
     }
-
-    func cacheHealth(now: Date) -> RigCacheHealthReport {
-        var report = RigCacheHealth.make(cacheHealthInput(now: now))
-        if !readsCacheHistory() { report.history = .off }
-        return report
-    }
 }
 
 enum RigCacheLayout {

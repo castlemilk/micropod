@@ -35,7 +35,10 @@ final class RigPanelSnapshotTests: XCTestCase {
         return store
     }
 
-    private func populate(_ store: AppStore, containersError: String? = nil, resources: Bool = true) throws {
+    private func populate(
+        _ store: AppStore, containersError: String? = nil, resources: Bool = true,
+        labelled: [String: String] = [:]
+    ) throws {
         var containers = try RigFixture.containers()
         containers += (1...6).map { index in
             RigContainer(
@@ -71,7 +74,35 @@ final class RigPanelSnapshotTests: XCTestCase {
                         "Seed failed: modules cgo1 cf-x: proxy: the dependency proxy holds none of the 1 required modules"
                 ),
             ],
-            containersError: containersError, resources: resources ? try RigFixture.resources() : nil)
+            containersError: containersError, resources: resources ? try labelledResources(labelled) : nil)
+    }
+
+    /// The fixture's series with `labels` added to every container.
+    private func labelledResources(_ labels: [String: String]) throws -> RigResourceSnapshot {
+        var snapshot = try RigFixture.resources()
+        for index in snapshot.containers.indices {
+            snapshot.containers[index].labels.merge(labels) { _, new in new }
+        }
+        return snapshot
+    }
+
+    /// A job its creator linked (`io.micropod.source.*`): the panel's top
+    /// lists name it, with its page one click away.
+    func testRigPanelNamesALinkedJob() throws {
+        let store = try rigStore()
+        try populate(
+            store,
+            labelled: [
+                RigSourceLink.urlLabel: "https://github.com/acme/api/actions/runs/7/job/42",
+                RigSourceLink.titleLabel: "api test 42",
+            ])
+        let name = "micropod-rig-tray-linked"
+        let size = try render(
+            MenuBarPanelView(store: store, activateRuntimeObservation: false), scheme: .light, name: name)
+        XCTAssertLessThanOrEqual(size.height, 760)
+        let text = try recognizedText(name)
+        XCTAssertTrue(text.contains("api test 42"), text)
+        XCTAssertTrue(text.contains("Top CPU"), text)
     }
 
     func testRigPanelFromLiveFixtures() throws {

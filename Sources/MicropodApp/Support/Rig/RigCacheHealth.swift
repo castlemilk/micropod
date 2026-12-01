@@ -625,6 +625,38 @@ struct RigCacheHealthInput: Sendable {
     var now: Date
 }
 
+/// What a cache health report was built from, but the clock: two equal
+/// keys build the same report at the same time. The listing is kept
+/// without its status lines and creation times ("Up 3 minutes" changes
+/// every minute), which `RigCacheHealth.make` does not read; a change to
+/// what it reads of a container belongs here too.
+struct RigCacheHealthKey: Equatable {
+    var report: RigCacheReport?
+    var disk: RigDiskUsage?
+    var listing: [RigContainer]?
+    var history: RigCacheHistoryWindow?
+    var historyError: String?
+    var metrics: RigEngineMetrics?
+    var growth: RigCacheGrowth
+    var readsHistory: Bool
+
+    init(_ input: RigCacheHealthInput, readsHistory: Bool) {
+        report = input.report
+        disk = input.disk
+        listing = input.containers?.map {
+            var container = $0
+            container.status = ""
+            container.created = 0
+            return container
+        }
+        history = input.history
+        historyError = input.historyError
+        metrics = input.metrics
+        growth = input.growth
+        self.readsHistory = readsHistory
+    }
+}
+
 struct RigCacheHealthReport: Equatable, Sendable {
     struct Group: Identifiable, Equatable, Sendable {
         var id: String { tier.rawValue }
