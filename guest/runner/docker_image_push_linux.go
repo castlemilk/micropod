@@ -77,7 +77,7 @@ func (s *dockerEngine) pushImage(w http.ResponseWriter, r *http.Request, raw str
 	case config.Username != "":
 		credentials = registryPushCredentials{kind: transfer.AuthType_CREDENTIALS, username: config.Username, secret: config.Password}
 	}
-	targets, err := s.node.imagePushTargets(r.Context(), ref)
+	targets, err := s.pushTargets(r.Context(), ref)
 	if err != nil {
 		return err
 	}
@@ -147,6 +147,52 @@ func imagePushReference(raw, tag string) (reference.Named, error) {
 		return nil, fail(http.StatusBadRequest, "invalid image push tag")
 	}
 	return ref, nil
+}
+
+// pushTargets is imagePushTargets for the request's names: a job family
+// pushes its own image of a tag it has one of, under the tag's own name
+// (docker_image_scope_linux.go), and the machine's otherwise.
+func (s *dockerEngine) pushTargets(ctx context.Context, ref reference.Named) ([]imagePushTarget, error) {
+	sc := s.imageScopeOf(ctx)
+	if err := sc.refuseForeignImageName(ref.String()); err != nil {
+		return nil, err
+	}
+	targets, err := s.node.imagePushTargets(ctx, ref)
+	if err != nil || !sc.own {
+		return targets, err
+	}
+	private, err := sc.privateImageName(ref)
+	if err != nil {
+		return nil, err
+	}
+	privateRef, err := reference.ParseNormalizedNamed(private)
+	if err != nil {
+		return nil, fail(http.StatusBadRequest, "invalid image push repository")
+	}
+	own, err := s.node.imagePushTargets(ctx, privateRef)
+	if err != nil {
+		return nil, err
+	}
+	byTag := make(map[string]imagePushTarget, len(targets)+len(own))
+	for _, target := range targets {
+		byTag[target.ref.String()] = target
+	}
+	for _, target := range own {
+		name, kind := sc.publicImageName(target.ref.String())
+		public, err := reference.ParseNormalizedNamed(name)
+		tagged, ok := public.(reference.NamedTagged)
+		if kind != ownImageName || err != nil || !ok {
+			continue
+		}
+		target.ref = tagged
+		byTag[tagged.String()] = target // the family's own wins
+	}
+	out := make([]imagePushTarget, 0, len(byTag))
+	for _, target := range byTag {
+		out = append(out, target)
+	}
+	slices.SortFunc(out, func(a, b imagePushTarget) int { return cmp.Compare(a.ref.Tag(), b.ref.Tag()) })
+	return out, nil
 }
 
 func (n node) imagePushTargets(ctx context.Context, ref reference.Named) ([]imagePushTarget, error) {

@@ -495,6 +495,33 @@ final class APIHandlers: Sendable {
                     return .json(503, ["code": "unavailable", "message": error.message, "error": error.message])
                 }
 
+            // RigService's stats calls: the same query, as URL parameters
+            // (since, after, step, fields, machine_fields, state, family, labels).
+            case ("rig", .get) where segments.count >= 4 && segments[2] == "stats":
+                do {
+                    let query = try Micropod_V1_EngineStatsQuery.parse(request.query)
+                    switch Array(segments.dropFirst(3)) {
+                    case ["containers"]:
+                        return unary(try await engineStats { try await $0.listEngineContainerStats(query) })
+                    case let rest where rest.count == 2 && rest[0] == "containers":
+                        let id = rest[1].removingPercentEncoding ?? rest[1]
+                        return unary(try await engineStats { try await $0.engineContainerStats(id: id, query) })
+                    case ["families"]:
+                        return unary(try await engineStats { try await $0.engineFamilyStats(query) })
+                    case ["machine"]:
+                        return unary(try await engineStats { try await $0.engineMachineStats(query) })
+                    default:
+                        return .json(404, ["code": "not_found", "error": "no such stats route"])
+                    }
+                } catch let error as ConnectDecodeError {
+                    let status = [.notFound: 404, .invalidArgument: 400][error.code] ?? 503
+                    return .json(
+                        status, ["code": error.code.rawValue, "message": error.message, "error": error.message])
+                } catch let error as MicropodError {
+                    let message = error.localizedDescription
+                    return .json(400, ["code": "invalid_argument", "message": message, "error": message])
+                }
+
             case ("rig", .get) where segments == ["v1", "rig", "health"]:
                 return .json(200, Self.rigHealthBody(await rigHealthSnapshot()))
 

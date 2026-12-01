@@ -1,0 +1,395 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+// A start's Go build-cache view and the sealed store (caches_sealed_linux.go):
+// which generations it takes as lowers, the trim stamp, and what the view
+// left at the container's exit.
+
+// Why a Go build-cache view has no sealed lowers (goViewState.SealedReason).
+const (
+	sealedOff          = "off"           // cache.sealedGo is off
+	sealedNoGeneration = "no-generation" // nothing published yet
+	sealedNoOverlay    = "no-overlay"    // the view could not be mounted
+	sealedNoView       = "no-view"       // this start makes no views (a scheduler job)
+)
+
+// goViewState is a start's Go build-cache view: inspect's
+// MicropodCache.tools.gobuild.view, with what its upper held at exit.
+type goViewState struct {
+	// Lowers, top first: "sealed:<key>/<series>@<gen>" and "scope:<scope>".
+	Lowers []string `json:"lowers,omitempty"`
+	// SealedReason says why Lowers names no sealed generation.
+	SealedReason string `json:"sealedReason,omitempty"`
+	TrimStamp    bool   `json:"trimStamp,omitempty"`
+	// Writer: a trusted writer's view, whose new entries went into its store.
+	Writer bool `json:"writer,omitempty"`
+	// At exit: the <64 hex>-a|-d files in the upper (what the start compiled,
+	// or copied up, itself), the bytes the upper took, its whiteouts.
+	UpperEntries *uint64 `json:"upperEntries,omitempty"`
+	UpperBytes   *uint64 `json:"upperBytes,omitempty"`
+	Whiteouts    *uint64 `json:"whiteouts,omitempty"`
+	// Moved: a writer's entries moved into its store.
+	Moved *uint64 `json:"moved,omitempty"`
+	// Harvest: what the sealed store's seeder made of this reader's exit
+	// (caches_seed_linux.go).
+	Harvest string `json:"harvest,omitempty"`
+
+	merged, upper string
+	// writerUpper: a writer view's upper on the cache disk (its parent is
+	// the view's directory there); store: the writer's store.
+	writerUpper string
+	store       *os.File
+}
+
+func (a *cacheAttachment) goViewReason(why string) {
+	if a.goView == nil {
+		a.goView = &goViewState{}
+	}
+	if a.goView.SealedReason == "" && len(a.goView.Lowers) == 0 {
+		a.goView.SealedReason = why
+	}
+}
+
+func (a *cacheAttachment) goViewMounted(lowers []string, stamp bool, merged, upper string) {
+	v := &goViewState{Lowers: lowers, TrimStamp: stamp, merged: merged, upper: upper}
+	if a.goView != nil && !strings.HasPrefix(strings.Join(lowers, ","), "sealed:") {
+		v.SealedReason = a.goView.SealedReason
+	}
+	a.goView = v
+}
+
+// sealedLowers pins the sealed generations a Go build-cache view takes: all
+// current ones, when the policy turns the store on and the start makes
+// views. Every container whose plan has the Go build cache gets them, with
+// or without a project store and whether or not its image has a go command
+// on its PATH: a job that installs Go as it runs (actions/setup-go in a
+// GitHub Actions runner image) builds as much from them as its Go shares
+// with a pinned toolchain. The cost to a container that runs no Go is one
+// overlay mount over the generations.
+func (a *cacheAttachment) sealedLowers(plan *cachePlan, shimRoot string) []sealedGenPin {
+	switch {
+	case !plan.views.sealed:
+		a.goViewReason(sealedOff)
+		return nil
+	case shimRoot == "":
+		a.goViewReason(sealedNoView)
+		return nil
+	}
+	pins := pinSealedLowers()
+	if len(pins) == 0 {
+		a.goViewReason(sealedNoGeneration)
+	}
+	return pins
+}
+
+// openWriterView gives a trusted writer of a Go build cache a view whose
+// lowers are the sealed generations and its own store, and whose upper is a
+// directory of its own on the cache disk: it reads what the seeder compiled,
+// and its own writes go to its store at its exit (closeGoView), where it
+// holds the store pinned and marked as before. ok is false when there is no
+// sealed generation (or no overlay): the store is then bound as before.
+func (a *cacheAttachment) openWriterView(plan *cachePlan, store *os.File, storeScope string, st cacheStoreRef, shimRoot string) (cacheUnitView, bool) {
+	sealed := a.sealedLowers(plan, shimRoot)
+	if len(sealed) == 0 {
+		return cacheUnitView{}, false
+	}
+	viewDir := filepath.Join(cacheRoot, ".views", randomHex(12))
+	if err := os.MkdirAll(viewDir, 0700); err != nil {
+		releaseSealedPins(sealed)
+		log.Printf("cache store %s/%s: writer view: %v", storeScope, st.Unit, err)
+		noteCacheWriteError(err)
+		return cacheUnitView{}, false
+	}
+	upper, work := filepath.Join(viewDir, "upper"), filepath.Join(viewDir, "work")
+	var lowers, labels []string
+	for _, p := range sealed {
+		lowers = append(lowers, dockerMountFDPath(p.dir))
+		labels = append(labels, p.label())
+	}
+	lowers = append(lowers, dockerMountFDPath(store))
+	labels = append(labels, "scope:"+storeScope)
+	err := os.Mkdir(upper, 0777)
+	if err == nil {
+		err = errors.Join(os.Chmod(upper, 0777), os.Mkdir(work, 0700))
+	}
+	if err == nil {
+		// New entries take the store's 0666/0777 for every uid, as entries
+		// made in the store itself do (cacheACL).
+		err = unix.Setxattr(upper, aclDefaultXattr, cacheACL, 0)
+	}
+	var merged string
+	if err == nil {
+		merged, err = cacheOverlayMount(lowers, filepath.Join(shimRoot, "cow-"+storeScope+"-"+st.Unit), cacheViewOptions{upperDir: upper, workDir: work})
+	}
+	var root *os.File
+	if err == nil {
+		if root, err = openDirNoFollow(unix.AT_FDCWD, merged, merged); err != nil {
+			removeCacheOverlay(merged)
+		}
+	}
+	if err != nil {
+		os.RemoveAll(viewDir)
+		releaseSealedPins(sealed)
+		a.goView = &goViewState{SealedReason: sealedNoOverlay}
+		log.Printf("cache store %s/%s: writer view: %v", storeScope, st.Unit, err)
+		noteCacheWriteError(err)
+		return cacheUnitView{}, false
+	}
+	dup, err := unix.Dup(int(store.Fd()))
+	if err != nil {
+		root.Close()
+		removeCacheOverlay(merged)
+		os.RemoveAll(viewDir)
+		releaseSealedPins(sealed)
+		return cacheUnitView{}, false
+	}
+	a.overlays = append(a.overlays, merged)
+	a.viewFiles = append(a.viewFiles, root)
+	a.files = append(a.files, root)
+	a.sealedPins = append(a.sealedPins, sealed...)
+	a.goView = &goViewState{Lowers: labels, Writer: true, merged: merged, upper: upper, writerUpper: upper, store: os.NewFile(uintptr(dup), store.Name())}
+	return cacheUnitView{base: root}, true
+}
+
+// closeGoView ends this start's Go build-cache view after its container
+// exited, before release removes it: it takes the view out of the mount table
+// and closes what was opened in it, counts what the upper holds, and then
+// either moves a trusted writer's new entries into its store (still held and
+// marked) or hands a reader's view to exit (the sealed store's harvest, which
+// may take the upper away). It returns the view's record, nil for a start
+// without a Go build-cache view.
+func (a *cacheAttachment) closeGoView(exit func(*goViewState) string) *goViewState {
+	v := a.goView
+	if v == nil {
+		return nil
+	}
+	if v.merged != "" {
+		closeMounts(a.viewFiles)
+		a.viewFiles = nil
+		if err := unmountCacheView(v.merged); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+			log.Printf("cache view %s: unmount: %v", v.merged, err)
+		}
+		entries, used, whiteouts := countGoUpper(v.upper)
+		v.UpperEntries, v.UpperBytes, v.Whiteouts = &entries, &used, &whiteouts
+		switch {
+		case v.Writer && v.store != nil:
+			var lowers []*os.File
+			for _, p := range a.sealedPins {
+				lowers = append(lowers, p.dir)
+			}
+			moved, err := harvestWriterUpper(v.upper, v.store, lowers)
+			if err != nil {
+				log.Printf("cache view %s: move into the store: %v", v.merged, err)
+			}
+			v.Moved = &moved
+		case exit != nil:
+			v.Harvest = exit(v)
+		}
+	}
+	out := *v
+	out.store = nil
+	return &out
+}
+
+// countGoUpper counts a Go build-cache view's upper: entry files, the bytes
+// every regular file takes, whiteouts. It stops after goUpperCountLimit
+// files.
+func countGoUpper(upper string) (entries, used, whiteouts uint64) {
+	top, err := os.Open(upper)
+	if err != nil {
+		return 0, 0, 0
+	}
+	defer top.Close()
+	names, _ := top.Readdirnames(-1)
+	seen := 0
+	account := func(dir *os.File, name string) {
+		seen++
+		var st unix.Stat_t
+		if unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			return
+		}
+		switch st.Mode & unix.S_IFMT {
+		case unix.S_IFREG:
+			used += uint64(st.Blocks) * 512
+			if sealedEntryName.MatchString(name) {
+				entries++
+			}
+		case unix.S_IFCHR:
+			if st.Rdev == 0 {
+				whiteouts++
+			}
+		}
+	}
+	for _, name := range names {
+		if seen >= goUpperCountLimit {
+			break
+		}
+		if !sealedShardName.MatchString(name) {
+			account(top, name)
+			continue
+		}
+		shard, err := openDirNoFollow(int(top.Fd()), name, filepath.Join(upper, name))
+		if err != nil {
+			account(top, name)
+			continue
+		}
+		list, _ := shard.Readdirnames(-1)
+		for _, e := range list {
+			if seen >= goUpperCountLimit {
+				break
+			}
+			account(shard, e)
+		}
+		shard.Close()
+	}
+	return entries, used, whiteouts
+}
+
+const goUpperCountLimit = 1 << 20
+
+// harvestWriterUpper moves what a trusted writer's view wrote into its store:
+// each new <64 hex>-a|-d entry of a shard and Go's trim.txt and
+// testexpire.txt, renamed in (the upper is on the store's filesystem) at 0666
+// without any overlay xattr; an entry a sealed generation already holds is
+// left out (the sealed lower shadows it for every view anyway, and the store
+// would only hold a duplicate). A metadata-only copy-up (Go refreshing an
+// entry's mtime) gives the store's entry that mtime instead of replacing it
+// with the empty stub; a whiteout (Go's trim) removes the store's entry.
+// Nothing else of the upper is looked at. It returns how many entries moved.
+func harvestWriterUpper(upper string, store *os.File, sealed []*os.File) (uint64, error) {
+	up, err := openDirNoFollowPath(upper)
+	if err != nil {
+		return 0, err
+	}
+	defer up.Close()
+	names, err := readDirFd(up)
+	if err != nil {
+		return 0, err
+	}
+	var moved uint64
+	inSealed := func(shard, name string) bool {
+		for _, d := range sealed {
+			if _, ok := statInLower(d, shard, name); ok {
+				return true
+			}
+		}
+		return false
+	}
+	var errs []error
+	move := func(from *os.File, to *os.File, name string, st unix.Stat_t) {
+		rel := name
+		if isMetacopy(int(from.Fd()), name) {
+			ts := []unix.Timespec{st.Atim, st.Mtim}
+			_ = unix.UtimesNanoAt(int(to.Fd()), rel, ts, unix.AT_SYMLINK_NOFOLLOW)
+			return
+		}
+		if err := stripOverlayXattrs(int(from.Fd()), name); err != nil {
+			errs = append(errs, err)
+			return
+		}
+		if err := unix.Renameat(int(from.Fd()), name, int(to.Fd()), name); err != nil {
+			errs = append(errs, fmt.Errorf("move %s: %w", name, err))
+			return
+		}
+		_ = unix.Fchmodat(int(to.Fd()), name, 0666, 0)
+		moved++
+	}
+	for _, name := range names {
+		var st unix.Stat_t
+		if unix.Fstatat(int(up.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			continue
+		}
+		if st.Mode&unix.S_IFMT == unix.S_IFREG && (name == "trim.txt" || name == "testexpire.txt") {
+			move(up, store, name, st)
+			continue
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR || !sealedShardName.MatchString(name) {
+			continue
+		}
+		shard, err := openDirNoFollow(int(up.Fd()), name, filepath.Join(upper, name))
+		if err != nil {
+			continue
+		}
+		entries, _ := readDirFd(shard)
+		var dst *os.File
+		for _, e := range entries {
+			if !sealedEntryName.MatchString(e) || e[:2] != name {
+				continue
+			}
+			var est unix.Stat_t
+			if unix.Fstatat(int(shard.Fd()), e, &est, unix.AT_SYMLINK_NOFOLLOW) != nil {
+				continue
+			}
+			if dst == nil {
+				if dst, err = ensureDirAt(store, name, 0777, true, nil); err != nil {
+					errs = append(errs, err)
+					break
+				}
+			}
+			switch {
+			case est.Mode&unix.S_IFMT == unix.S_IFCHR && est.Rdev == 0:
+				if !inSealed(name, e) {
+					_ = unix.Unlinkat(int(dst.Fd()), e, 0)
+				}
+			case est.Mode&unix.S_IFMT == unix.S_IFREG && !inSealed(name, e):
+				move(shard, dst, e, est)
+			}
+		}
+		if dst != nil {
+			dst.Close()
+		}
+		shard.Close()
+	}
+	return moved, errors.Join(errs...)
+}
+
+func isMetacopy(dirfd int, name string) bool {
+	_, err := unix.Lgetxattr(fmt.Sprintf("/proc/self/fd/%d/%s", dirfd, name), "trusted.overlay.metacopy", nil)
+	return err == nil || errors.Is(err, unix.ERANGE)
+}
+
+func stripOverlayXattrs(dirfd int, name string) error {
+	p := fmt.Sprintf("/proc/self/fd/%d/%s", dirfd, name)
+	buf := make([]byte, 4096)
+	n, err := unix.Llistxattr(p, buf)
+	if err != nil {
+		if errors.Is(err, unix.ENOTSUP) {
+			return nil
+		}
+		return err
+	}
+	for _, x := range bytes.Split(buf[:n], []byte{0}) {
+		if bytes.HasPrefix(x, []byte("trusted.overlay.")) || bytes.HasPrefix(x, []byte("user.overlay.")) {
+			if err := unix.Lremovexattr(p, string(x)); err != nil && !errors.Is(err, unix.ENODATA) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// sweepWriterViews removes what a crash left of trusted writers' view
+// directories on the cache disk (engine start, before any container: none is
+// in use). Their stores were marked dirty while they ran, so the crash fence
+// has already dealt with what they wrote.
+func sweepWriterViews() {
+	dir := filepath.Join(cacheRoot, ".views")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		os.RemoveAll(filepath.Join(dir, e.Name()))
+	}
+}

@@ -13,6 +13,9 @@ import (
 type dockerEndpointOptions struct {
 	NetworkID string
 	Aliases   []string
+	// IPv4 is the address the endpoint asks for (--ip, compose's
+	// ipv4_address); "" for the next free one.
+	IPv4 string `json:",omitempty"`
 }
 
 type dockerSecondaryEndpoint struct {
@@ -36,6 +39,23 @@ func parseDockerEndpoint(v any) (dockerEndpointOptions, error) {
 	fields, ok := v.(map[string]any)
 	if !ok {
 		return endpoint, errors.New("invalid Docker endpoint settings")
+	}
+	// Computed by dockerd, or empty in what the CLI and compose send.
+	for _, k := range []string{"DNSNames", "EndpointID", "Gateway", "IPAddress", "IPPrefixLen", "IPv6Gateway", "GlobalIPv6Address", "GlobalIPv6PrefixLen", "GwPriority", "Links"} {
+		delete(fields, k)
+	}
+	if ipam, ok := fields["IPAMConfig"].(map[string]any); ok {
+		if err := supportedOptions(ipam, "IPv4Address"); err != nil {
+			return endpoint, fmt.Errorf("endpoint IPAM option: %w (this engine's networks are IPv4 only)", err)
+		}
+		if raw, _ := ipam["IPv4Address"].(string); raw != "" {
+			ip, err := netip.ParseAddr(raw)
+			if err != nil || !ip.Is4() {
+				return endpoint, fmt.Errorf("invalid IPv4 address %q", raw)
+			}
+			endpoint.IPv4 = ip.String()
+		}
+		delete(fields, "IPAMConfig")
 	}
 	if err := supportedOptions(fields, "NetworkID Aliases"); err != nil {
 		return endpoint, err
@@ -107,6 +127,9 @@ func (spec *dockerConfig) parseDockerEndpoints(v any) error {
 			if len(endpoint.Aliases) != 0 {
 				return errors.New("aliases require a named network")
 			}
+			if endpoint.IPv4 != "" {
+				return errors.New("user specified IP address is supported only when connecting to networks with user configured subnets")
+			}
 		}
 		spec.Endpoints[key] = endpoint
 	}
@@ -121,6 +144,30 @@ func (c *dockerContainer) secondaryEndpoint(networkID string) int {
 	return slices.IndexFunc(c.SecondaryNetworks, func(endpoint dockerSecondaryEndpoint) bool {
 		return endpoint.NetworkID == networkID
 	})
+}
+
+// reserveDockerAddressAt is reserveDockerAddress for an endpoint that asks
+// for want ("" for any). Called with s.mu.
+func (s *dockerEngine) reserveDockerAddressAt(n *workerNetwork, want string) (string, error) {
+	if want == "" {
+		return s.reserveDockerAddress(n)
+	}
+	if !n.ownsDockerAddress(want) {
+		return "", fail(http.StatusBadRequest, fmt.Sprintf("Address %s is not in the network %s's range (%s, after its gateway)", want, n.Name, n.Subnet))
+	}
+	for _, c := range s.containers {
+		taken := c.NetworkID == n.ID && c.NetworkIP == want
+		if index := c.secondaryEndpoint(n.ID); index >= 0 && c.SecondaryNetworks[index].IP == want {
+			taken = true
+		}
+		if c.bridge != nil && c.bridge.pending != nil && c.bridge.pending.NetworkID == n.ID && c.bridge.pending.IP == want {
+			taken = true
+		}
+		if taken {
+			return "", fail(http.StatusConflict, "Address already in use: "+want+" on network "+n.Name)
+		}
+	}
+	return want, nil
 }
 
 // Called with s.mu. Pending joins hold their address across netlink and save.
@@ -145,8 +192,8 @@ func (s *dockerEngine) reserveDockerAddress(n *workerNetwork) (string, error) {
 	return "", fail(http.StatusConflict, "network has no free addresses")
 }
 
-func (s *dockerEngine) allocateDockerEndpoint(n *workerNetwork, aliases []string) (dockerSecondaryEndpoint, error) {
-	ip, err := s.reserveDockerAddress(n)
+func (s *dockerEngine) allocateDockerEndpoint(n *workerNetwork, aliases []string, want string) (dockerSecondaryEndpoint, error) {
+	ip, err := s.reserveDockerAddressAt(n, want)
 	if err != nil {
 		return dockerSecondaryEndpoint{}, err
 	}
@@ -176,6 +223,7 @@ func (s *dockerEngine) selectNetworkFor(spec *dockerConfig, viewer string) (id, 
 		return "", "", nil, fail(http.StatusNotFound, "no such network: "+spec.HostConfig.NetworkMode)
 	}
 	seen := make(map[string]bool, len(spec.Endpoints))
+	wantPrimary := ""
 	for key, config := range spec.Endpoints {
 		n, err := s.findNetworkFor(viewer, key, false)
 		if err != nil {
@@ -193,12 +241,13 @@ func (s *dockerEngine) selectNetworkFor(spec *dockerConfig, viewer string) (id, 
 		seen[n.ID] = true
 		if n == primary {
 			spec.Aliases = config.Aliases
+			wantPrimary = config.IPv4
 			continue
 		}
 		if !primary.secondaryBridge() || !n.secondaryBridge() {
 			return "", "", nil, unsupportedDockerSecondaryNetwork()
 		}
-		endpoint, err := s.allocateDockerEndpoint(n, config.Aliases)
+		endpoint, err := s.allocateDockerEndpoint(n, config.Aliases, config.IPv4)
 		if err != nil {
 			return "", "", nil, err
 		}
@@ -207,7 +256,7 @@ func (s *dockerEngine) selectNetworkFor(spec *dockerConfig, viewer string) (id, 
 	slices.SortFunc(endpoints, func(a, b dockerSecondaryEndpoint) int { return strings.Compare(a.NetworkID, b.NetworkID) })
 	spec.HostConfig.NetworkMode = primary.Name
 	spec.Endpoints = nil
-	address, err = s.reserveDockerAddress(primary)
+	address, err = s.reserveDockerAddressAt(primary, wantPrimary)
 	return primary.ID, address, endpoints, err
 }
 

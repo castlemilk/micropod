@@ -9,8 +9,50 @@ struct MenuBarLabel: View {
     @State private var didBootstrap = false
     @AppStorage(UserDefaultsKeys.showMenuBarCount) private var showMenuBarCount = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        HStack(spacing: Tokens.Spacing.xs) {
+            if store.showsRigPanel { rigLabel } else { desktopLabel }
+            // A verification copy (AppInstance) says so in the menu bar.
+            if let marker = AppInstance.marker {
+                Text(marker).font(.caption2.weight(.heavy)).accessibilityLabel("test copy")
+            }
+        }
+        .onAppear { startBootstrapIfNeeded() }
+        .task {
+            startBootstrapIfNeeded()
+            MainWindowPresenter.shared.register { openWindow(id: MainWindowPresenter.sceneID) }
+        }
+    }
+
+    /// The rig: its state drawn beside the brand in one template image
+    /// (`MenuBarImages.rig`) and the containers running on the machine.
+    private var rigLabel: some View {
+        let health = store.rig.health(machine: store.hvfMachine)
+        let count = store.rig.runningCount(machine: store.hvfMachine)
+        return HStack(spacing: Tokens.Spacing.xs) {
+            Image(nsImage: MenuBarImages.rig(health.indicator))
+                .renderingMode(.template)
+            if showMenuBarCount, let count {
+                Text("\(count)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: count)
+            }
+        }
+        .help(Self.rigAccessibilityLabel(health: health, running: count))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.rigAccessibilityLabel(health: health, running: count))
+    }
+
+    nonisolated static func rigAccessibilityLabel(health: RigHealth, running: Int?) -> String {
+        let count = running.map { "\($0) container\($0 == 1 ? "" : "s") running" } ?? "running containers unknown"
+        let why = health.reasons.first.map { " (\($0))" } ?? ""
+        return "Micropod rig \(health.indicator.title)\(why), \(count)"
+    }
+
+    private var desktopLabel: some View {
         HStack(spacing: Tokens.Spacing.xs) {
             Image(nsImage: MenuBarImages.brandMark)
                 .renderingMode(.template)
@@ -34,8 +76,6 @@ struct MenuBarLabel: View {
                 }
             }
         }
-        .onAppear { startBootstrapIfNeeded() }
-        .task { startBootstrapIfNeeded() }
         .help(accessibilityLabel)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)

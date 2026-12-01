@@ -4,10 +4,16 @@ import SwiftUI
 /// The hvf machine at the top of the menu-bar panel (and Overview): its state
 /// and why, engine, containers, live capacity/headroom strip, cache disk, disk
 /// flush, interactive staged payload update, and Start, Stop and Restart.
-/// Everything goes through `MachineModel` over the API. A deferred stop,
-/// restart, or update apply asks first and retries with `force`.
+/// Everything goes through `MachineModel` over the API. With `controls`,
+/// each action asks first and names the running containers a stop or
+/// restart interrupts (`RigControls`); without, a stop or restart the API
+/// defers asks before it is retried with `force`. A deferred update apply
+/// asks first too. Without `appliesUpdate` (a rig monitor, AppRole) a staged
+/// update is shown but not applied from here.
 struct MachineStatusCard: View {
     @Bindable var model: MachineModel
+    var controls: RigControls? = nil
+    var appliesUpdate = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
@@ -149,7 +155,7 @@ struct MachineStatusCard: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(Tokens.Palette.secondary)
                 }
-            } else {
+            } else if appliesUpdate {
                 Button("Apply update") {
                     Task { await model.applyUpdate() }
                 }
@@ -170,26 +176,37 @@ struct MachineStatusCard: View {
                         .strokeBorder(Tokens.Palette.warning.opacity(0.28), lineWidth: 1)
                 }
         )
-        .help("Activate the staged HVF machine payload")
+        .help(
+            appliesUpdate
+                ? "Activate the staged HVF machine payload" : "A staged HVF machine payload waits to be activated")
     }
 
     @ViewBuilder private var actions: some View {
         HStack(spacing: Tokens.Spacing.xs) {
             if model.canStart {
-                Button("Start") { Task { await model.perform(.start) } }
+                Button(controls == nil ? "Start" : "Start…") { request(.start) }
                     .accessibilityLabel("Start the machine")
             }
             if model.canStop {
-                Button("Stop") { Task { await model.perform(.stop) } }
+                Button(controls == nil ? "Stop" : "Stop…") { request(.stop) }
                     .accessibilityLabel("Stop the machine")
             }
             if model.canRestart {
-                Button("Restart") { Task { await model.perform(.restart) } }
+                Button(controls == nil ? "Restart" : "Restart…") { request(.restart) }
                     .accessibilityLabel("Restart the machine")
             }
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .disabled(controls?.busy == true)
+    }
+
+    private func request(_ action: MachineModel.Action) {
+        if let controls {
+            Task { await controls.requestMachine(action) }
+        } else {
+            Task { await model.perform(action) }
+        }
     }
 
     /// The card asks about its own control and update requests; Settings asks about autostart.

@@ -1,0 +1,173 @@
+{
+  "comment": "Pinned toolchain references (cache.sealedGo.toolchains) and what the guest makes of them: canonical is the normalized reference guest/runner sealedToolchainRef returns, absent when it refuses the reference. The host (HVFMachineCachePolicy.SealedGo.canonicalDigestReference) must give the same answer for each, so a policy the host accepts never fails closed in the guest. Read by TestSealedPolicyParsing and HVFSealedGoPolicyTests.",
+  "refs": [
+    {
+      "ref": "docker.io/library/golang@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/library/golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "golang@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/library/golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "library/golang@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/library/golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "index.docker.io/library/golang@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/library/golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "docker.io/golang@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/library/golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "ghcr.io/actions/go@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "ghcr.io/actions/go@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "localhost/go@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "localhost/go@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "localhost:5000/team/go@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "localhost:5000/team/go@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "registry.example.com:5000/a.b/c_d__e-f/g--h@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "registry.example.com:5000/a.b/c_d__e-f/g--h@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "Registry.Example.com/team/go@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "Registry.Example.com/team/go@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "Team/go@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "Team/go@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "a/b@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/a/b@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "[::1]:5000/go@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "[::1]:5000/go@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "127.0.0.1:5000/go@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "127.0.0.1:5000/go@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "Golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "docker.io/library/Golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "ghcr.io/Actions/go@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "docker.io//golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "docker.io/library/golang/@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "-golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "golang-@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "golang..x@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "golang___x@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "go_lang@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/library/go_lang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "go__lang@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/library/go__lang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "go.lang@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/library/go.lang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "go---lang@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/library/go---lang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "/golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "docker.io:abc/golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "golang:1@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "docker.io/library/golang:1@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "localhost:5000/go:tag@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "golang@sha256:abababababababababababababababababababababababababababababababab@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": " golang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "gol ang@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "a/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "a/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/x@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "docker.io/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/x@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "example.com/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@sha256:abababababababababababababababababababababababababababababababab",
+      "canonical": "example.com/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "café/go@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "docker.io/library/golang\t@sha256:abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "ref": "golang@sha256:abc"
+    },
+    {
+      "ref": "golang@sha256:ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB"
+    },
+    {
+      "ref": "golang@md5:abababababababababababababababab"
+    },
+    {
+      "ref": "golang:1"
+    },
+    {
+      "ref": "golang@sha512:abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+    }
+  ],
+  "duplicates": [
+    [
+      "golang@sha256:abababababababababababababababababababababababababababababababab",
+      "docker.io/library/golang@sha256:abababababababababababababababababababababababababababababababab"
+    ],
+    [
+      "library/golang@sha256:abababababababababababababababababababababababababababababababab",
+      "index.docker.io/library/golang@sha256:abababababababababababababababababababababababababababababababab"
+    ]
+  ]
+}

@@ -123,6 +123,26 @@ func (c *controlPlane) SetupMachine(_ context.Context, r *connect.Request[microp
 	return connect.NewResponse(&micropodv1.SetupMachineResult{Ok: true, Steps: []*micropodv1.SetupMachineStep{{Id: "disk", State: "kept", Detail: r.Msg.GetDiskFrom()}}}), nil
 }
 
+func (c *controlPlane) ListEngineContainerStats(_ context.Context, r *connect.Request[micropodv1.EngineStatsQuery]) (*connect.Response[micropodv1.EngineContainerStatsList], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.EngineContainerStatsList{Containers: []*micropodv1.EngineContainerStats{{Id: "c1", Family: r.Msg.GetFamily()}}}), nil
+}
+
+func (c *controlPlane) GetEngineContainerStats(_ context.Context, r *connect.Request[micropodv1.GetEngineContainerStatsRequest]) (*connect.Response[micropodv1.EngineContainerStatsReply], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.EngineContainerStatsReply{IntervalSeconds: float64(r.Msg.GetQuery().GetStepSeconds()), Container: &micropodv1.EngineContainerStats{Id: r.Msg.GetId()}}), nil
+}
+
+func (c *controlPlane) ListEngineFamilyStats(_ context.Context, r *connect.Request[micropodv1.EngineStatsQuery]) (*connect.Response[micropodv1.EngineFamilyStatsList], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.EngineFamilyStatsList{Families: []*micropodv1.EngineFamilyStats{{Name: r.Msg.GetFamily(), Running: 2}}}), nil
+}
+
+func (c *controlPlane) GetEngineMachineStats(_ context.Context, r *connect.Request[micropodv1.EngineStatsQuery]) (*connect.Response[micropodv1.EngineMachineStatsReply], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.EngineMachineStatsReply{SampledUnixMs: r.Msg.GetAfterUnixMs() + 1}), nil
+}
+
 func (c *controlPlane) GetTelemetryHealth(_ context.Context, r *connect.Request[micropodv1.Empty]) (*connect.Response[micropodv1.TelemetryHealth], error) {
 	c.saw(r.Spec().Procedure)
 	return connect.NewResponse(&micropodv1.TelemetryHealth{Verdict: "healthy"}), nil
@@ -257,6 +277,27 @@ func TestClientReachesEveryControlPlaneRPC(t *testing.T) {
 			must(err)
 			if !setup.Msg.GetOk() || setup.Msg.GetSteps()[0].GetDetail() != "/base.ext4" {
 				t.Fatalf("SetupMachine: %v", setup.Msg)
+			}
+
+			list, err := c.ListEngineContainerStats(ctx, connect.NewRequest(&micropodv1.EngineStatsQuery{Family: "job-1"}))
+			must(err)
+			if list.Msg.GetContainers()[0].GetFamily() != "job-1" {
+				t.Fatalf("ListEngineContainerStats: %v", list.Msg)
+			}
+			one, err := c.GetEngineContainerStats(ctx, connect.NewRequest(&micropodv1.GetEngineContainerStatsRequest{Id: "web-1", Query: &micropodv1.EngineStatsQuery{StepSeconds: 30}}))
+			must(err)
+			if one.Msg.GetContainer().GetId() != "web-1" || one.Msg.GetIntervalSeconds() != 30 {
+				t.Fatalf("GetEngineContainerStats: %v", one.Msg)
+			}
+			families, err := c.ListEngineFamilyStats(ctx, connect.NewRequest(&micropodv1.EngineStatsQuery{Family: "job-1"}))
+			must(err)
+			if families.Msg.GetFamilies()[0].GetName() != "job-1" || families.Msg.GetFamilies()[0].GetRunning() != 2 {
+				t.Fatalf("ListEngineFamilyStats: %v", families.Msg)
+			}
+			machine, err := c.GetEngineMachineStats(ctx, connect.NewRequest(&micropodv1.EngineStatsQuery{AfterUnixMs: 1 << 40}))
+			must(err)
+			if machine.Msg.GetSampledUnixMs() != 1<<40+1 {
+				t.Fatalf("GetEngineMachineStats: %v", machine.Msg)
 			}
 
 			_, err = c.GetTelemetryHealth(ctx, empty())

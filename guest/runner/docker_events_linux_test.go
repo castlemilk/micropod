@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -141,5 +143,82 @@ func TestDockerKillPublishesOnlyAnAcknowledgedRequest(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 		})
+	}
+}
+
+// Compose's foreground `up` (v5) reads the daemon's clock from /info and
+// subscribes to the project's container events from it, then counts each
+// container out by its die event's exitCode. The clock is the one the
+// events are stamped with; an event before it is not replayed, every one
+// after it is, through either spelling of since the Docker client sends.
+func TestComposeForegroundSubscribesFromTheDaemonClock(t *testing.T) {
+	engine := &dockerEngine{}
+	server := httptest.NewServer(engine)
+	t.Cleanup(server.Close)
+	project := func(name, service string) *dockerContainer {
+		return &dockerContainer{dockerRecord: dockerRecord{ID: name + "0123456789", Name: name,
+			Config: dockerConfig{Image: "alpine:3.20", Labels: map[string]string{
+				"com.docker.compose.project": "demo", "com.docker.compose.service": service}}}}
+	}
+	app, worker := project("demo-app-1", "app"), project("demo-worker-1", "worker")
+	other := &dockerContainer{dockerRecord: dockerRecord{ID: "other0123456789", Name: "other",
+		Config: dockerConfig{Image: "alpine:3.20", Labels: map[string]string{"com.docker.compose.project": "other"}}}}
+	engine.mu.Lock()
+	engine.containerEvent(app, "create", nil)
+	engine.mu.Unlock()
+	time.Sleep(2 * time.Millisecond)
+
+	res, err := http.Get(server.URL + "/v1.47/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info struct{ SystemTime string }
+	err = json.NewDecoder(res.Body).Decode(&info)
+	res.Body.Close()
+	clock, parseErr := time.Parse(time.RFC3339Nano, info.SystemTime)
+	if err != nil || parseErr != nil || time.Since(clock).Abs() > 10*time.Second {
+		t.Fatalf("/info SystemTime %q: %v %v", info.SystemTime, err, parseErr)
+	}
+	filters := `{"type":["container"],"label":["com.docker.compose.project=demo"]}`
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	// The Docker client sends since as seconds.nanoseconds; a raw client the
+	// RFC 3339 time itself.
+	var decoders []*json.Decoder
+	for _, since := range []string{fmt.Sprintf("%d.%09d", clock.Unix(), clock.Nanosecond()), info.SystemTime} {
+		query := url.Values{"since": {since}, "filters": {filters}}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/v1.47/events?"+query.Encode(), nil)
+		stream, err := http.DefaultClient.Do(req)
+		if err != nil || stream.StatusCode != 200 {
+			t.Fatalf("events since %s: %v %v", since, stream, err)
+		}
+		defer stream.Body.Close()
+		decoders = append(decoders, json.NewDecoder(stream.Body))
+	}
+	engine.mu.Lock()
+	engine.containerEvent(app, "start", nil)
+	engine.containerEvent(other, "die", map[string]string{"exitCode": "9"})
+	engine.containerEvent(worker, "start", nil)
+	engine.containerEvent(app, "die", map[string]string{"exitCode": "3", "execDuration": "1"})
+	engine.mu.Unlock()
+	// The create before the clock is not replayed, the other project's die
+	// is filtered out, and the die says how the container ended.
+	want := []string{"demo-app-1 start ", "demo-worker-1 start ", "demo-app-1 die 3"}
+	for i, decoder := range decoders {
+		var got []string
+		for len(got) < len(want) {
+			var event dockerEvent
+			if err := decoder.Decode(&event); err != nil {
+				t.Fatalf("stream %d after %v: %v", i, got, err)
+			}
+			if event.TimeNano < clock.UnixNano() || event.Time != event.TimeNano/1e9 || event.Scope != "local" ||
+				event.Type != "container" || event.Actor.ID != event.ID || event.Actor.Attributes["com.docker.compose.service"] == "" {
+				t.Fatalf("stream %d: event %+v", i, event)
+			}
+			got = append(got, event.Actor.Attributes["name"]+" "+event.Action+" "+event.Actor.Attributes["exitCode"])
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("stream %d: events %v, want %v", i, got, want)
+		}
 	}
 }

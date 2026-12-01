@@ -230,6 +230,8 @@ let package = Package(
         .testTarget(
             name: "MicropodAppTests",
             dependencies: ["MicropodApp", "MicropodCore", "MicropodRuntime"],
+            // The rig panel's fixtures: live route answers, scrubbed.
+            resources: [.copy("Fixtures")],
             swiftSettings: [
                 .enableUpcomingFeature("StrictConcurrency")
             ]

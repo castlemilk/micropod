@@ -56,8 +56,10 @@ enum UpdateCommands {
           micropod update hvf rollback [--force] [--previous]
                                        return to the last known-good HVF payload; deferred
                                        (exit 75) while containers run, unless --force.
-                                       --previous boots, probes and activates the payload
-                                       before the current one, as `apply` would
+                                       A successful apply made its payload known-good, so
+                                       this alone changes nothing then: --previous boots,
+                                       probes and activates the payload before the current
+                                       one, as `apply` would (the revert of an apply)
           micropod update hvf prune [--keep N]
                                        remove old HVF payload versions (never current,
                                        staged, known-good or the running one)

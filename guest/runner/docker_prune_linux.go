@@ -279,6 +279,14 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 	}
 	s.imageMu.Lock()
 	defer s.imageMu.Unlock()
+	// Every unused image includes what families pulled and the engine keeps
+	// for their next pull (docker_image_retain_linux.go), as far as the
+	// filters take it: released before the collection below, so its space
+	// counts as reclaimed.
+	var retained []*leases.Lease
+	if !dangling {
+		retained = s.node.pulledPrunable(ctx, f)
+	}
 	listCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	listed, err := s.node.images.ListImages(listCtx, &cri.ListImagesRequest{})
@@ -323,7 +331,7 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 		}
 		candidates = append(candidates, row)
 	}
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && len(retained) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"ImagesDeleted": []any{}, "SpaceReclaimed": 0})
 		return nil
 	}
@@ -340,6 +348,15 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 		for _, chain := range configs[row.GetId()].chains {
 			if _, ok := chains[chain]; !ok {
 				chains[chain], _ = layers.snapshot(ctx, chain)
+			}
+		}
+	}
+	// The layer snapshots the retained images being released hold, so their
+	// unpacked files count too once the collection takes them.
+	for _, l := range retained {
+		for _, r := range s.node.pulledResources(ctx, l.GetID()) {
+			if _, ok := chains[r.GetID()]; !ok && r.GetType() == snapshotLeaseType() && s.node.imageUsage != nil {
+				chains[r.GetID()], _ = layers.snapshot(ctx, r.GetID())
 			}
 		}
 	}
@@ -367,6 +384,9 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 			continue
 		}
 		deleted = append(deleted, removed...)
+	}
+	if len(retained) > 0 {
+		s.node.releasePulledLeases(ctx, retained)
 	}
 	if err := s.node.collectGarbage(ctx); err != nil {
 		log.Printf("image prune: collect what the removed images held: %v", err)
@@ -449,10 +469,14 @@ var buildCacheFields = []string{"id", "parent", "type", "description", "inuse", 
 // nothing: BuildKit's records are the machine's.
 func (s *dockerEngine) pruneBuildCache(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
-	values, err := dockerFilterValues(q.Get("filters"), nil, append([]string{"until", "unused-for"}, buildCacheFields...))
+	values, err := dockerFilterValues(q.Get("filters"), []string{"label", "label!"}, append([]string{"until", "unused-for", "label", "label!"}, buildCacheFields...))
 	if err != nil {
 		return err
 	}
+	// dockerd accepts label filters here (`docker system prune --filter
+	// label=...` sends them) and does not apply them. No build record has a
+	// label: label= keeps every record, label!= keeps none of them.
+	_, labelled := values["label"]
 	req := &control.PruneRequest{}
 	if raw := q.Get("all"); raw != "" {
 		if req.All, err = strconv.ParseBool(raw); err != nil {
@@ -501,7 +525,7 @@ func (s *dockerEngine) pruneBuildCache(w http.ResponseWriter, r *http.Request) e
 	if len(fields) != 0 {
 		req.Filter = []string{strings.Join(fields, ",")}
 	}
-	if familyScoped(r.Context()) {
+	if familyScoped(r.Context()) || labelled {
 		writeJSON(w, http.StatusOK, map[string]any{"CachesDeleted": []string{}, "SpaceReclaimed": 0})
 		return nil
 	}

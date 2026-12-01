@@ -1,0 +1,67 @@
+{
+ "availableVersions": [
+  "legacy-a4e13363b3ea",
+  "master-13852615",
+  "master-1adfee9e",
+  "master-2fdda7d2",
+  "master-3de8a6a8",
+  "master-4ebf4b85",
+  "master-54732c4f",
+  "master-65856a76",
+  "master-6c47d9b3",
+  "master-72373764",
+  "master-72faad28",
+  "master-8f45138c",
+  "master-9e1f4a36",
+  "master-dbbeb9c1",
+  "master-debf4513",
+  "master-e6126c1a",
+  "master-e730129b",
+  "master-f95316de"
+ ],
+ "current": {
+  "digests": {
+   "Image": "5a3cb6b86c7bdf12edf034a6fcacf54e02fca88d21d0eff42b1870413a757735",
+   "micropod-vmm": "f9f28352475bea20eb9d8ae7281304dac4db2f4e2939663a1bd22d5104bb939c",
+   "mp-hvf-init.cpio": "ef01cb2ed9ebd71b8e7f19294a70ef4a8ffb22132489575724d3782383c44f03",
+   "tools/runner/bin/job": "580a8682385d8e0cfe39a97afaae638a4bb9b9dea2a1916236559cfe44f464e7",
+   "tools/runner/start.sh": "9a1e7d4f366ce7929d7684fdafb500834a21dacf94486dbce746733d77838916"
+  },
+  "installedAt": "2026-11-29T23:43:21Z",
+  "revision": "13852615",
+  "schema": 1,
+  "version": "master"
+ },
+ "currentPath": "~/.micropod/hvf/versions/master-13852615",
+ "knownGood": {
+  "digests": {
+   "Image": "5a3cb6b86c7bdf12edf034a6fcacf54e02fca88d21d0eff42b1870413a757735",
+   "micropod-vmm": "f9f28352475bea20eb9d8ae7281304dac4db2f4e2939663a1bd22d5104bb939c",
+   "mp-hvf-init.cpio": "ef01cb2ed9ebd71b8e7f19294a70ef4a8ffb22132489575724d3782383c44f03",
+   "tools/runner/bin/job": "580a8682385d8e0cfe39a97afaae638a4bb9b9dea2a1916236559cfe44f464e7",
+   "tools/runner/start.sh": "9a1e7d4f366ce7929d7684fdafb500834a21dacf94486dbce746733d77838916"
+  },
+  "installedAt": "2026-11-29T23:43:21Z",
+  "revision": "13852615",
+  "schema": 1,
+  "version": "master"
+ },
+ "knownGoodPath": "~/.micropod/hvf/versions/master-13852615",
+ "previous": {
+  "digests": {
+   "Image": "5a3cb6b86c7bdf12edf034a6fcacf54e02fca88d21d0eff42b1870413a757735",
+   "micropod-vmm": "91f928d3fa47535242795211acc162bde13bfd6efa5f064cdbdfaccf2686c55d",
+   "mp-hvf-init.cpio": "ef01cb2ed9ebd71b8e7f19294a70ef4a8ffb22132489575724d3782383c44f03",
+   "tools/runner/bin/job": "ee36100a9bb19f09687d06f04fca7e74310e9b3a777ee79ff5583ab7bf773ccf",
+   "tools/runner/start.sh": "9a1e7d4f366ce7929d7684fdafb500834a21dacf94486dbce746733d77838916"
+  },
+  "installedAt": "2026-11-29T00:06:03Z",
+  "revision": "1adfee9e",
+  "schema": 1,
+  "version": "master"
+ },
+ "previousPath": "~/.micropod/hvf/versions/master-1adfee9e",
+ "runningPath": "~/.micropod/hvf/versions/master-13852615",
+ "runningRevision": "13852615",
+ "runningVersion": "master"
+}

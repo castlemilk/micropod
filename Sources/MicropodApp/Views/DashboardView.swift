@@ -42,7 +42,14 @@ struct DashboardView: View {
                     }
                 }
                 if store.hvfMachine.isShown {
-                    MachineStatusCard(model: store.hvfMachine)
+                    if store.role.isRigMonitor {
+                        // A rig monitor's machine actions ask first, as its
+                        // panel's do, and it applies no update (AppRole).
+                        MachineStatusCard(model: store.hvfMachine, controls: store.rigControls, appliesUpdate: false)
+                            .rigMachineConfirmation(store.rigControls)
+                    } else {
+                        MachineStatusCard(model: store.hvfMachine)
+                    }
                     if let capacity = store.hvfMachine.capacity {
                         hvfCapacityCard(capacity)
                     }

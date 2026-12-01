@@ -47,6 +47,12 @@ final class MainWindowPresenter {
         }
     }
 
+    /// Keeps how to open the window without opening it: a request from a
+    /// second launch may come before anything has shown it.
+    func register(open: @escaping () -> Void) {
+        if openWindow == nil { openWindow = open }
+    }
+
     /// Returns false before SwiftUI has supplied an opening action, allowing
     /// AppKit's ordinary first-launch behavior to continue.
     @discardableResult
@@ -69,6 +75,16 @@ final class MainWindowPresenter {
 @MainActor
 final class MicropodApplicationDelegate: NSObject, NSApplicationDelegate {
     private let presenter: MainWindowPresenter
+    private var activationObserver: NSObjectProtocol?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // A second launch of the app (any copy, AppInstance) asks this one
+        // to show itself, then exits.
+        let presenter = presenter
+        activationObserver = AppInstance.observeActivationRequests {
+            if !presenter.show() { NSApplication.shared.activate(ignoringOtherApps: true) }
+        }
+    }
 
     override init() {
         presenter = .shared

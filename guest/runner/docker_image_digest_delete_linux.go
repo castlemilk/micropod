@@ -13,7 +13,12 @@ import (
 
 // The caller holds imageMu. Independent containerd writers are guarded by
 // each target-specific delete, while the config record stays until the end.
-func (s *dockerEngine) removeImageDigest(ctx context.Context, ref reference.Canonical, force bool) ([]map[string]string, error) {
+//
+// A job family matches ref against the names it has (sc.publicImageName):
+// its own records under the names it gave, never another family's, and,
+// when its names are its own, never the machine's, which it may not remove
+// (machineImageConflict).
+func (s *dockerEngine) removeImageDigest(ctx context.Context, ref reference.Canonical, force bool, sc imageScope) ([]map[string]string, error) {
 	storeCtx := imageMetadataContext(ctx)
 	digest := ref.Digest().String()
 	records, err := s.node.imageIDTargetRecords(storeCtx, digest)
@@ -22,7 +27,7 @@ func (s *dockerEngine) removeImageDigest(ctx context.Context, ref reference.Cano
 	}
 	var selected []*images.Image
 	var config *images.Image
-	otherReference := false
+	otherReference, machine := false, false
 	selectedNames := make(map[string]bool)
 	for _, row := range records {
 		if row.GetTarget().GetDigest() != digest {
@@ -36,13 +41,26 @@ func (s *dockerEngine) removeImageDigest(ctx context.Context, ref reference.Cano
 			config = row
 			continue
 		}
-		parsed, err := reference.ParseNormalizedNamed(name)
-		if err != nil || !sameImageDigestRemovalReference(ref, parsed) {
+		public, kind := sc.publicImageName(name)
+		parsed, err := reference.ParseNormalizedNamed(public)
+		if kind == hiddenImageName || err != nil || !sameImageDigestRemovalReference(ref, parsed) {
+			otherReference = true
+			continue
+		}
+		if sc.family() && sc.own && kind == machineImageName {
+			otherReference, machine = true, true
+			continue
+		}
+		record, err := reference.ParseNormalizedNamed(name)
+		if err != nil {
 			otherReference = true
 			continue
 		}
 		selected = append(selected, row)
-		selectedNames[reference.TagNameOnly(parsed).String()] = true
+		selectedNames[reference.TagNameOnly(record).String()] = true
+	}
+	if len(selected) == 0 && machine {
+		return nil, machineImageConflict(reference.FamiliarString(ref))
 	}
 	if len(selected) == 0 {
 		return nil, fail(http.StatusNotFound, "No such image: "+reference.FamiliarString(ref))
@@ -73,7 +91,7 @@ func (s *dockerEngine) removeImageDigest(ctx context.Context, ref reference.Cano
 			return nil, err
 		}
 		name, _ := reference.ParseNormalizedNamed(row.GetName())
-		familiar := reference.FamiliarString(reference.TagNameOnly(name))
+		familiar := sc.familiarImageName(reference.TagNameOnly(name).String())
 		if !reported[familiar] {
 			removed = append(removed, map[string]string{"Untagged": familiar})
 			reported[familiar] = true

@@ -9,20 +9,28 @@ struct MicropodApp: App {
     @Environment(\.openWindow) private var openWindow
 
     init() {
+        // One Micropod app per user, whatever the bundle: a second launch
+        // shows the running one and exits here, before any scene or
+        // menu-bar item exists.
+        AppInstance.enforceSingleInstance()
+        // A rig monitor build (AppRole) writes nothing outside its own
+        // preferences: none of the desktop's launch work below runs.
+        let desktop = AppRole.current.managesDesktop
         // First, before the store or anything else can write under
         // ~/.micropod: that would make a fresh install look like an
         // existing one.
-        InstallOrigin.resolve()
+        if desktop { InstallOrigin.resolve() }
         _store = State(initialValue: AppStore())
         // Before any desktop command can start, retain a fence left by an
         // interrupted installer. Other processes keep serving their jobs.
-        DesktopActivity.shared.enable(closed: UpdateContinuityStore.standard.requiresRecovery)
+        if desktop { DesktopActivity.shared.enable(closed: UpdateContinuityStore.standard.requiresRecovery) }
         if let url = Bundle.micropodResources.url(
             forResource: "app-tile", withExtension: "svg", subdirectory: "uplift"),
             let image = NSImage(contentsOf: url)
         {
             NSApplication.shared.applicationIconImage = image
         }
+        guard desktop else { return }
         // Control socket for the API server / MCP to reach app-process
         // features (Sparkle update checks today).
         AppControlServer.shared.start()
@@ -47,6 +55,8 @@ struct MicropodApp: App {
                 .preferredColorScheme(store.appearance.colorScheme)
         }
         .defaultSize(width: 1280, height: 820)
+        // A rig monitor starts in the menu bar; the window opens from it.
+        .defaultLaunchBehavior(AppRole.current.isRigMonitor ? .suppressed : .automatic)
         .windowStyle(.titleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
@@ -61,10 +71,12 @@ struct MicropodApp: App {
                     showMainWindow()
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-                Button("Check for Updates…") {
-                    UpdateController.shared.checkForUpdates()
+                if AppRole.current.managesDesktop {
+                    Button("Check for Updates…") {
+                        UpdateController.shared.checkForUpdates()
+                    }
+                    .disabled(!UpdateController.shared.canCheckForUpdates)
                 }
-                .disabled(!UpdateController.shared.canCheckForUpdates)
             }
             CommandMenu("View") {
                 ForEach(AppStore.ActiveTab.allCases) { tab in
@@ -82,20 +94,8 @@ struct MicropodApp: App {
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             }
-            CommandMenu("Container") {
-                Button("Start Runtime") {
-                    Task { await store.startRuntime() }
-                }
-                .disabled(store.isRuntimeRunning)
-                Button("Stop Runtime") {
-                    showMainWindow()
-                    store.requestRuntimeStop()
-                }
-                .disabled(!store.isRuntimeRunning)
-                Divider()
-                Button("Prune Stopped Containers") {
-                    Task { await store.pruneContainers() }
-                }
+            if AppRole.current.managesDesktop {
+                containerMenu
             }
         }
 
@@ -113,6 +113,25 @@ struct MicropodApp: App {
         }
     }
 
+    /// Apple's runtime: a desktop's menu only.
+    @CommandsBuilder private var containerMenu: some Commands {
+        CommandMenu("Container") {
+            Button("Start Runtime") {
+                Task { await store.startRuntime() }
+            }
+            .disabled(store.isRuntimeRunning)
+            Button("Stop Runtime") {
+                showMainWindow()
+                store.requestRuntimeStop()
+            }
+            .disabled(!store.isRuntimeRunning)
+            Divider()
+            Button("Prune Stopped Containers") {
+                Task { await store.pruneContainers() }
+            }
+        }
+    }
+
     private func showMainWindow() {
         MainWindowPresenter.shared.show { openWindow(id: MainWindowPresenter.sceneID) }
     }
@@ -120,6 +139,7 @@ struct MicropodApp: App {
     private func shortcut(for tab: AppStore.ActiveTab) -> KeyEquivalent? {
         switch tab {
         case .dashboard: "1"
+        case .rig: nil
         case .containers: "2"
         case .images: "3"
         case .volumes: "4"

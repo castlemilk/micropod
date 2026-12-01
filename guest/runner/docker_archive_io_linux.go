@@ -2,6 +2,10 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/bzip2"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -362,7 +366,11 @@ func (v dockerArchiveView) extract(ctx context.Context, p dockerArchivePath, sou
 		return fail(http.StatusBadRequest, "the archive destination must be a directory")
 	}
 
-	in := tar.NewReader(archiveContextReader{ctx, source})
+	plain, err := decompressedArchive(archiveContextReader{ctx, source})
+	if err != nil {
+		return err
+	}
+	in := tar.NewReader(plain)
 	directories := make(map[string]archiveMetadata)
 	for {
 		h, err := in.Next()
@@ -405,9 +413,18 @@ func (v dockerArchiveView) extract(ctx context.Context, p dockerArchivePath, sou
 	return v.restoreArchiveDirectories(ctx, destination, directories)
 }
 
+// archiveEntryPath is an upload entry's path below the destination. An
+// absolute name is below it too, as dockerd extracts one: compose injects a
+// service's configs and secrets as entries named by their absolute target
+// (/etc/app.conf, /run/secrets/db) into "/".
 func archiveEntryPath(raw string) (string, error) {
-	if raw == "" || len(raw) > maxArchivePath || path.IsAbs(raw) || strings.IndexByte(raw, 0) >= 0 {
+	if raw == "" || len(raw) > maxArchivePath || strings.IndexByte(raw, 0) >= 0 {
 		return "", fail(http.StatusBadRequest, "invalid tar entry path")
+	}
+	if path.IsAbs(raw) {
+		if raw = strings.TrimLeft(raw, "/"); raw == "" {
+			raw = "."
+		}
 	}
 	for part := range strings.SplitSeq(raw, "/") {
 		if part == ".." {
@@ -651,4 +668,28 @@ func archivePathError(path string, err error) error {
 		return fail(http.StatusBadRequest, "invalid archive path: "+path)
 	}
 	return fmt.Errorf("archive %s: %w", path, err)
+}
+
+// decompressedArchive is an upload as dockerd reads one: a tar, or a tar
+// compressed with gzip (testcontainers sends its copies so) or bzip2. xz
+// and zstd uploads are named, not read.
+func decompressedArchive(r io.Reader) (io.Reader, error) {
+	b := bufio.NewReaderSize(r, 64<<10)
+	magic, _ := b.Peek(6)
+	switch {
+	case bytes.HasPrefix(magic, []byte{0x1f, 0x8b}):
+		z, err := gzip.NewReader(b)
+		if err != nil {
+			return nil, fail(http.StatusBadRequest, "invalid gzip archive: "+err.Error())
+		}
+		z.Multistream(true)
+		return z, nil
+	case bytes.HasPrefix(magic, []byte("BZh")):
+		return bzip2.NewReader(b), nil
+	case bytes.HasPrefix(magic, []byte{0xfd, '7', 'z', 'X', 'Z', 0x00}):
+		return nil, fail(http.StatusBadRequest, "xz-compressed archives are not read by this engine: send a tar, or one compressed with gzip or bzip2")
+	case bytes.HasPrefix(magic, []byte{0x28, 0xb5, 0x2f, 0xfd}):
+		return nil, fail(http.StatusBadRequest, "zstd-compressed archives are not read by this engine: send a tar, or one compressed with gzip or bzip2")
+	}
+	return b, nil
 }

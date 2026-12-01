@@ -25,11 +25,24 @@ import (
 // other route this file does not name is answered as one the engine does not
 // implement (501). What the owner creates is capped at its tier
 // (cacheOrigin), stays in its cache scope (decideCachesFor) and binds only
-// paths inside the owner's own binds (delegatedBinds).
+// paths of the owner's own mounts: a path as the owner sees it in one of
+// its binds or volumes (ownerViewBinds), or inside one of its bind sources
+// (delegatedBinds). Under `dockerSocket: any` (a shared-engine rig) its
+// published ports are the owner's, at 127.0.0.1 in the owner's network
+// namespace, not the Mac's (docker_ports_family_linux.go).
 //
 // Images and the BuildKit cache are the machine's: a pull, build, load, tag
 // or image removal through the socket changes them for every job, as a
 // trusted job's writes to the shared stores reach the jobs that read them.
+
+// What GET /info says on a delegated socket, for a client that must know
+// where its binds resolve and where its ports listen: a bind source is a
+// path in the socket owner's own mounts as the owner sees them, and (under
+// `dockerSocket: any`) a published port is on the owner's loopback.
+const (
+	delegatedBindsLabel = "io.micropod.binds=owner-mounts"
+	delegatedPortsLabel = "io.micropod.ports=owner-loopback"
+)
 
 // delegatedFamilyContainers is how many containers, in any state, a
 // delegated socket's owner may have created and not removed.
@@ -142,10 +155,14 @@ type delegatedAPI struct{ engine *dockerEngine }
 func (d delegatedAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !delegatedRoute(r.Method, r.URL.Path) {
 		start := time.Now()
-		// As the engine answers a route it does not implement, so a client
-		// that probes (docker inspect walks plugins, swarm objects) behaves
-		// as on the host's socket; the engine's own routes say why.
+		// As the engine answers a route it does not implement (501); the
+		// engine's own routes say why. The reads docker inspect walks are
+		// served (a plugin's: 404, as on the host's socket), since a 501
+		// would end its walk.
 		code, msg := http.StatusNotImplemented, "operation is unavailable on the Micropod native engine"
+		if strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/commit") {
+			msg = dockerCommitUnavailable
+		}
 		if engineOwnRoute(r.URL.Path) {
 			code, msg = http.StatusForbidden, "the engine's own routes are unavailable on a container's Docker socket"
 		}
@@ -189,26 +206,40 @@ func delegatedRoute(method, raw string) bool {
 		return method == http.MethodGet
 	case "auth", "grpc", "session":
 		return method == http.MethodPost
+	case "build":
+		// The classic builder's API, served by BuildKit as the owner's own
+		// build through the same proxy as /grpc (classicBuild).
+		return method == http.MethodPost
 	case "build/prune":
 		// Scopes itself: BuildKit's records are the machine's, so a
 		// family's prune removes none (pruneBuildCache).
 		return method == http.MethodPost
 	case "networks", "volumes":
 		return true
+	case "plugins":
+		// The engine's answer (no plugins): the same on both sockets.
+		return method == http.MethodGet
 	}
 	first, _, _ := strings.Cut(path, "/")
 	switch first {
 	case "containers", "exec", "images", "networks", "volumes":
 		return true
+	case "plugins":
+		// A plugin's inspect (404: the engine runs none), which docker
+		// inspect without --type asks for.
+		return method == http.MethodGet && strings.HasSuffix(path, "/json")
 	}
-	return false
+	// The one engine route a family sees, scoped to it (stats_routes_linux.go).
+	return read && delegatedStatsRoute(path)
 }
 
 // delegatedCreateLocked holds a create through viewer's socket to what the
 // owner may hand its children: volumes it sees (a new one becomes its own;
 // one it sees only because it mounts it is read-only unless it mounts it
-// writable) and binds inside its own (delegatedBinds, whose roots it returns
-// and which it may make read-only in spec). The networks are the ones it
+// writable) and binds of its own mounts (ownerViewBinds, then
+// delegatedBinds, whose roots it returns; both may make a bind read-only in
+// spec, and a bind of a path in the owner's volume becomes that volume's
+// mount at the path). The networks are the ones it
 // sees: selectNetworkFor found no other. A child gets at most the owner's
 // own CPU, memory and process limits (clampTo), and the owner's family at
 // most delegatedFamilyContainers containers, so the host's limits on the
@@ -228,6 +259,9 @@ func (s *dockerEngine) delegatedCreateLocked(viewer string, spec *dockerConfig) 
 		return nil, fail(http.StatusConflict, fmt.Sprintf("this Docker socket has created %d containers, as many as it may hold at once; remove one first", family))
 	}
 	spec.HostConfig.clampTo(owner.Config.HostConfig.limits())
+	if err := ownerViewBinds(owner, spec); err != nil {
+		return nil, err
+	}
 	roots, err := delegatedBinds(owner, spec)
 	if err != nil {
 		return nil, err

@@ -393,14 +393,15 @@ the same time on one machine need project names of their own (`-p` or `COMPOSE_P
 there is no other container's to join or mount, not even through the machine's own socket (409), and the engine's own routes
 (`/micropod/*`: caches, metrics, traces, the BuildKit probe, which `GET /version` answers too) are refused (403). What it creates there is never more trusted than it is, gets
 at most the container's own CPU, memory and process limits (a request for more, or for none, is lowered to them; at
-most 256 such containers at a time, HTTP 409 past that), is in its cache scope (naming another is refused, HTTP 403, as is mounting another's alias volume, HTTP 400), may bind only paths inside the container's own binds
+most 256 such containers at a time, HTTP 409 past that), is in its cache scope (naming another is refused, HTTP 403, as is mounting another's alias volume, HTTP 400), may bind only paths of the container's own mounts: a path in one of its binds or named volumes as the container sees it
+(a path in its volume is that volume mounted at the path, resolved beneath the volume through no link out of it; docs/shared-engine-rig.md), or one inside its bind sources
 (read-only where it reaches them only read-only, as under a read-only bind nested in a writable one; anything else, the rest of the workspace included, is refused, HTTP 403;
 the create, every start and a `docker cp` into it stopped decide this again by what the bind resolves to, against the running container's own
 binds, so a bind of a renamed parent of one of its read-only binds, or of a symlink to one, is refused while it would reach it writable; a request
 on its socket that needs this check while the container is not running is refused, HTTP 409; such a bind resolves
 below what the running container binds, whatever symlink the path of its own bind runs through, and the host's own
 start of the child while the container is stopped refuses one whose path does, HTTP 403), mounts a volume
-the container was given read-only only read-only, and cannot be given a socket in turn. What it created there goes
+the container was given read-only only read-only, publishes its ports on the container's own loopback under `dockerSocket: any` (127.0.0.1 in its network namespace, never on the Mac; under the default policy, on the Mac as before), and cannot be given a socket in turn. What it created there goes
 with the container: its removal stops and removes those containers, then the networks and volumes it created there
 (data included) once nothing uses them, so the next job of the same compose project finds the names free (an engine
 start does the same for anything whose creator is gone; what cannot be removed at once, such as a container a `docker
@@ -496,7 +497,7 @@ the next start uses.
 
 `machine.json` outlives a payload, and a micropod-vmm built before `--disk-flush-os` exits 2 on it. So before each
 launch the supervisor asks the payload's own binary (`micropod-vmm --help`, which names every flag; the answer is kept
-per file). A VMM that does not name the flag, after `micropod update hvf rollback` to an older payload say, or one
+per file). A VMM that does not name the flag, after `micropod update hvf rollback --previous --force` to an older payload say, or one
 that does not answer, is started without it: the OS disk keeps the ordering both disks have (barrier unless
 `extraArguments` carry `--disk-flush`), the supervisor log has a `WARNING: osDiskFlush fsync is not in effect: …`
 line, and `machine status` says the same after the modes (`notInEffect` in `--json`, beside `configured`, what

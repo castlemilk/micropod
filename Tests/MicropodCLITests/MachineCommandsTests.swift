@@ -196,6 +196,119 @@ final class MachineCommandsTests: XCTestCase {
         XCTAssertTrue(text.contains("headroom:   0 — under pressure: the cache disk is nearly full"), text)
     }
 
+    /// `machine top`: one sparkline character a bucket, a space where the
+    /// engine had no sample; the table names what each container is.
+    func testMachineTopRendersTheEngineSeries() {
+        XCTAssertEqual(MachineTopCommand.sparkline([0, 1, 2, .nan, 4], ceiling: 4), "▁▃▅ █")
+        XCTAssertEqual(MachineTopCommand.sparkline([3, 3]), "██", "scaled to the largest without a ceiling")
+        XCTAssertEqual(MachineTopCommand.sparkline([0, 0]), "▁▁")
+        XCTAssertEqual(MachineTopCommand.sparkline([9], ceiling: 2), "█", "held to the ceiling")
+        let list = Micropod_V1_EngineContainerStatsList.with {
+            $0.intervalSeconds = 5
+            $0.containers = [
+                .with {
+                    $0.id = String(repeating: "a", count: 64)
+                    $0.name = "burn"
+                    $0.family = "run-1"
+                    $0.state = "running"
+                    $0.limits = .with {
+                        $0.cpus = 2
+                        $0.memoryBytes = 1 << 30
+                    }
+                    $0.latest = .with {
+                        $0.cpuCores = 1.98
+                        $0.memWorkingSetBytes = 500 << 20
+                        $0.pids = 3
+                    }
+                    $0.series = .with {
+                        $0.count = 3
+                        $0.cpuCores = [.nan, 1, 2]
+                    }
+                },
+                .with {
+                    $0.id = String(repeating: "b", count: 64)
+                    $0.name = "oomer"
+                    $0.state = "exited"
+                    $0.exitCode = 137
+                    $0.oomKilled = true
+                },
+                .with {
+                    $0.id = String(repeating: "c", count: 64)
+                    $0.name = "thrasher"
+                    $0.state = "running"
+                    $0.pressureGuard = .with {
+                        $0.state = "hot"
+                        $0.hotSeconds = 24
+                        $0.peakFullAvg10 = 91.5
+                    }
+                },
+                .with {
+                    $0.id = String(repeating: "d", count: 64)
+                    $0.name = "calm"
+                    $0.state = "running"
+                    $0.pressureGuard = .with { $0.state = "cool" }
+                },
+            ]
+            $0.machine = .with {
+                $0.cpus = 6
+                $0.memoryBytes = 8 << 30
+                $0.latest = .with { $0.cpuCores = 2.05 }
+                $0.pressureGuard = .with {
+                    $0.action = "kill"
+                    $0.fullAvg10 = 50
+                    $0.seconds = 60
+                    $0.watched = 2
+                    $0.hot = 1
+                    $0.runsTotal = 3
+                    $0.easedTotal = 2
+                }
+            }
+            $0.sampler = .with {
+                $0.intervalSeconds = 5
+                $0.lastPassMs = 0.4
+                $0.passes = 12
+            }
+        }
+        let text = MachineTopCommand.listLines(list).joined(separator: "\n")
+        XCTAssertTrue(text.contains("machine: 6 CPUs, cpu 2.05"), text)
+        XCTAssertTrue(text.contains("burn"), text)
+        XCTAssertTrue(text.contains("run-1"), text)
+        XCTAssertTrue(text.contains("1.98"), text)
+        XCTAssertTrue(text.contains(" ▅█"), "the CPU sparkline against its 2-CPU limit: \(text)")
+        XCTAssertTrue(text.contains("exited (oom)"), text)
+        XCTAssertTrue(text.contains("running, hot 24 s"), "the memory-pressure rule's run: \(text)")
+        XCTAssertFalse(text.contains("running, cool"), "cool says nothing: \(text)")
+        XCTAssertTrue(
+            text.contains("memory-pressure rule: kill at full avg10 50% for 60 s; 2 watched, 1 hot; 0 killed"), text)
+        XCTAssertTrue(text.contains("sampler: every 5 s; last pass 0.40 ms"), text)
+        let killed = MachineTopCommand.containerLines(
+            .with {
+                $0.name = "gosec"
+                $0.state = "exited"
+                $0.exitCode = 137
+                $0.oomKilled = true
+                $0.latest = .with {
+                    $0.memPressureFullAvg10 = 90
+                    $0.memEventsMax = 1200
+                }
+                $0.pressureGuard = .with {
+                    $0.state = "killed"
+                    $0.hotSinceUnixMs = 1_796_037_000_000
+                    $0.hotSeconds = 60
+                    $0.peakFullAvg10 = 93.4
+                    $0.reason = "killed: sustained memory pressure at its 8 GiB limit (…)"
+                }
+            }
+        ).joined(separator: "\n")
+        XCTAssertTrue(killed.contains("full 90.0%; events since the sample before: max 1200, oom -"), killed)
+        XCTAssertTrue(
+            killed.contains(
+                "pressure:   killed, hot 60 s (peak full avg10 93.4%); killed: sustained memory pressure at its 8 GiB limit"
+            ),
+            killed)
+        XCTAssertTrue(MachineCommands.handles(["top"]))
+    }
+
     func testDockerSocketFlag() throws {
         let rig = try policy(["--docker-socket", "any", "--default-trust", "untrusted"])
         XCTAssertEqual(rig.dockerSocket, .any)
@@ -375,5 +488,34 @@ final class MachineCommandsTests: XCTestCase {
         let hint = CacheCommands.skipHint("cache-disk-unavailable")
         XCTAssertNotEqual(hint, "cache-disk-unavailable")
         XCTAssertTrue(hint.contains("caches.ext4"), hint)
+    }
+
+    /// `cache status` shows the sealed Go build store: its mode and budget,
+    /// then one line per toolchain key with its current generations.
+    func testCacheStatusShowsTheSealedGoStore() throws {
+        let json = #"""
+            {"root":"/r","mountPoint":"/micropod/cache","policyDigest":"d","scopes":{},
+             "sealed":{"mode":"modules","maxBytes":8589934592,"usedBytes":441450496,"heldBytes":0,"queueDepth":1,
+              "overlay":{"metacopy":"Y","index":"Y"},
+              "keys":[{"key":"9bbd1b0ecc87070a73e69b6f23f2857b","pinned":true,"goVersion":"go1.27.4",
+               "series":{"std":{"current":"gen-000003","files":6722,"bytes":345320000,"held":["gen-000002"]},
+                         "mod":{"current":"gen-000001","files":1236,"bytes":74994086}},
+               "batches":[{"id":"a","kind":"std","config":"cgo1","status":"published"},
+                          {"id":"b","kind":"modules","config":"cgo1","status":"failed","reason":"no-package-selected"}]}]}}
+            """#
+        let inspection = try JSONDecoder().decode(HVFCacheInspection.self, from: Data(json.utf8))
+        let lines = CacheCommands.sealedLines(inspection.sealed)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0].hasPrefix("modules, "), lines[0])
+        XCTAssertTrue(lines[0].contains("queue 1"), lines[0])
+        XCTAssertTrue(lines[0].contains("overlay metacopy=Y"), lines[0])
+        XCTAssertTrue(lines[1].hasPrefix("9bbd1b0ecc87; go1.27.4; std gen-000003 (6722 files"), lines[1])
+        XCTAssertTrue(lines[1].contains("+ held gen-000002"), lines[1])
+        XCTAssertTrue(lines[1].contains("mod gen-000001 (1236 files"), lines[1])
+        XCTAssertTrue(lines[1].hasSuffix("2 batch(es): 1 published, 1 failed"), lines[1])
+        let older = try JSONDecoder().decode(
+            HVFCacheInspection.self,
+            from: Data(#"{"root":"/r","mountPoint":"/micropod/cache","policyDigest":"d","scopes":{}}"#.utf8))
+        XCTAssertEqual(CacheCommands.sealedLines(older.sealed), [])
     }
 }

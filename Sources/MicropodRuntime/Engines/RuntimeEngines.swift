@@ -27,6 +27,11 @@ public protocol RuntimeEngine: Sendable {
     func probe() async -> EngineProbe
     /// Cheap ownership test used to route id-based calls.
     func owns(_ id: String) async -> Bool
+    /// `owns` with a third answer, for an engine that can fail to answer
+    /// (hvf: a serving guest that did not answer and an index without the
+    /// id). The router routes on `holds` only; `unknown` keeps another
+    /// engine's "not running" from becoming "not found".
+    func ownership(_ id: String) async -> ContainerOwnership
     /// Park until container `id` may have changed state (it exited) or
     /// `timeout` passes; false when the engine has no such signal and the
     /// caller should poll instead.
@@ -36,7 +41,20 @@ public protocol RuntimeEngine: Sendable {
     func exitCode(_ id: String) async -> Int32?
 }
 
+/// What an engine says when asked whether it holds a container.
+public enum ContainerOwnership: Sendable, Equatable {
+    /// It holds the container.
+    case holds
+    /// It said it does not.
+    case doesNotHold
+    /// It gave no answer: the container may be on it.
+    case unknown
+}
+
 extension RuntimeEngine {
+    public func ownership(_ id: String) async -> ContainerOwnership {
+        await owns(id) ? .holds : .doesNotHold
+    }
     public func awaitStateChange(_ id: String, timeout: Duration) async -> Bool { false }
     public func exitCode(_ id: String) async -> Int32? { nil }
     public var volumeStore: (any EngineVolumeServing)? { nil }
@@ -454,15 +472,38 @@ public struct AppleEngine: RuntimeEngine {
 
     /// The `container` CLI a CLI-backed probe looks for; injectable for tests.
     private let cliPath: String
+    /// Whether the runtime keeps a bundle for a container id on disk,
+    /// answered without the runtime; injectable for tests.
+    private let bundleOnDisk: @Sendable (String) -> Bool
 
     public init(
         services: RuntimeServices, cliInstalled: @escaping @Sendable () -> Bool = AppleEngine.cliIsInstalled,
-        cliPath: String = AppleEngine.defaultCLIPath()
+        cliPath: String = AppleEngine.defaultCLIPath(),
+        bundleOnDisk: @escaping @Sendable (String) -> Bool = AppleEngine.bundleIsOnDisk
     ) {
         self.services = services
         self.cliInstalled = cliInstalled
         self.cliPath = cliPath
+        self.bundleOnDisk = bundleOnDisk
     }
+
+    /// The runtime's default app root; it keeps each container as a bundle
+    /// under `containers/<id>` there, while it runs and while it is stopped.
+    public static let defaultAppRoot = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/com.apple.container")
+
+    /// A bundle for `id` under the default app root (a runtime started with
+    /// another `--app-root` is not seen). Never a path outside it.
+    @Sendable public static func bundleIsOnDisk(_ id: String) -> Bool {
+        guard !id.isEmpty, id != ".", id != "..", !id.contains("/") else { return false }
+        var isDirectory: ObjCBool = false
+        let bundle = defaultAppRoot.appendingPathComponent("containers").appendingPathComponent(id)
+        return FileManager.default.fileExists(atPath: bundle.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// The runtime holds container `id` (it has its bundle), whether or not
+    /// it is running.
+    func keepsBundle(_ id: String) -> Bool { bundleOnDisk(id) }
 
     /// `MICROPOD_CONTAINER_CLI_PATH`, else `/usr/local/bin/container`.
     public static func defaultCLIPath() -> String {
@@ -496,10 +537,13 @@ public struct AppleEngine: RuntimeEngine {
 }
 
 /// What an id-based call reaches when no enabled engine owns the id and
-/// the Apple runtime is not asked: every call says it is not found.
+/// the Apple runtime is not asked: every call says it is not found, or,
+/// when an engine gave no answer about it (`unanswered`), that it is
+/// unavailable, so the caller tries again instead of forgetting it.
 struct UnownedContainer: RuntimeEngine, ContainerServing, LogStreaming {
     let id: String
     let searched: [String]
+    var unanswered: [String] = []
 
     var name: String { "none" }
     var kind: String { "none" }
@@ -512,6 +556,9 @@ struct UnownedContainer: RuntimeEngine, ContainerServing, LogStreaming {
     func owns(_ id: String) async -> Bool { false }
 
     var notFound: MicropodError {
+        guard unanswered.isEmpty else {
+            return RuntimeRouter.noAnswer(about: id, from: unanswered, apple: "the Apple runtime is not enabled")
+        }
         let where_ = searched.isEmpty ? "no runtime is enabled" : "not on \(searched.joined(separator: ", "))"
         return .message(
             "notFound: no such container '\(id)' (\(where_); the Apple runtime is not enabled: "
@@ -621,17 +668,38 @@ public struct RuntimeRouter: ContainerServing, LogStreaming, StatsSampling {
     /// enabled engines (a guest round trip for hvf); a caller that observes
     /// one container repeatedly resolves it once.
     public func owner(_ id: String) async -> any RuntimeEngine {
+        await resolve(id).engine
+    }
+
+    /// `owner`, with the engines asked before it that gave no answer about
+    /// `id` (`ContainerOwnership.unknown`).
+    func resolve(_ id: String) async -> (engine: any RuntimeEngine, unanswered: [String]) {
         let engines = registry.extraEngines()
-        for engine in engines where await engine.owns(id) {
-            return engine
+        var unanswered: [String] = []
+        for engine in engines {
+            switch await engine.ownership(id) {
+            case .holds: return (engine, unanswered)
+            case .unknown: unanswered.append(engine.name)
+            case .doesNotHold: continue
+            }
         }
         // Apple's runtime is the fallback only when it may be asked: with it
         // disabled (a fresh install) an id no engine owns is not found,
         // rather than a `container` command against a runtime that is off.
         if registry.skipsApple(installed: apple.isInstalled) {
-            return UnownedContainer(id: id, searched: engines.map(\.name))
+            return (UnownedContainer(id: id, searched: engines.map(\.name), unanswered: unanswered), unanswered)
         }
-        return apple
+        return (apple, unanswered)
+    }
+
+    /// An id no engine claimed while `engines` gave no answer about it and
+    /// Apple's runtime cannot be asked (`apple` says why): `unavailable`, so
+    /// a client tries again rather than forgetting a container that may be
+    /// running on an engine that is slow to answer.
+    static func noAnswer(about id: String, from engines: [String], apple: String) -> MicropodError {
+        .message(
+            "unavailable: \(engines.joined(separator: ", ")) gave no answer about container '\(id)' and \(apple): "
+                + "try again once \(engines.count == 1 ? "it answers" : "they answer")")
     }
 
     /// The Apple runtime is not running or cannot be reached: the errors
@@ -739,8 +807,46 @@ public struct RuntimeRouter: ContainerServing, LogStreaming, StatsSampling {
         try await owner(id).containers.kill(id, signal: signal)
     }
 
+    /// A delete no other engine claims falls back to the Apple runtime. When
+    /// that runtime is not the default and is down, the id is not found, as
+    /// `list` (which leaves a down non-default Apple runtime out) already
+    /// says: a container whose runtime is not running is not in any
+    /// listing, and "The container runtime is not running" (`unavailable`)
+    /// told a client to retry the delete of a container that is gone
+    /// forever. A Cuttlefish agent on an hvf machine whose Apple runtime is
+    /// stopped retried seven such names every few minutes for a day
+    /// (Gamma, 28-29 Nov 2026, 1,700 warnings).
+    ///
+    /// Only when every other engine said no: an engine that gave no answer
+    /// (a serving hvf guest that did not answer, with the id not in its
+    /// index) may hold the container, so the delete stays `unavailable` and
+    /// is retried. Not found there let a Cuttlefish agent release the
+    /// workspace of an attempt whose container was still running. Nor when
+    /// the Apple runtime keeps a bundle for the id on disk: that container
+    /// is Apple's, and the runtime's "not running" is still the answer.
     public func delete(_ id: String, force: Bool) async throws {
-        try await owner(id).containers.delete(id, force: force)
+        let (engine, unanswered) = await resolve(id)
+        do {
+            try await engine.containers.delete(id, force: force)
+        } catch {
+            guard engine.name == apple.name, registry.defaultName != apple.name, Self.appleRuntimeIsDown(error) else {
+                throw error
+            }
+            guard unanswered.isEmpty else {
+                throw Self.noAnswer(
+                    about: id, from: unanswered, apple: "the Apple runtime, not the default here, is not running")
+            }
+            // A bundle on disk is a container the stopped runtime still
+            // holds: its own answer stands (start it, then delete). Gamma's
+            // runner-pool queue kept one such name from before its move to
+            // hvf; not found would have dropped it.
+            guard !apple.keepsBundle(id) else { throw error }
+            let searched = registry.extraEngines().map(\.name)
+            let where_ = searched.isEmpty ? "no other runtime is enabled" : "not on \(searched.joined(separator: ", "))"
+            throw MicropodError.message(
+                "notFound: no such container '\(id)' (\(where_); the Apple runtime, not the default here, is not "
+                    + "running: if the container is Apple's, start that runtime and delete it again)")
+        }
     }
 
     public func deleteAll(force: Bool) async throws {

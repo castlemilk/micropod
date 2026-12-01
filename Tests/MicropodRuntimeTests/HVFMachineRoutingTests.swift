@@ -253,6 +253,118 @@ final class HVFMachineRoutingTests: XCTestCase {
         XCTAssertNil(index.load().entry(for: "ghost"), "a guest 404 drops a stale entry")
     }
 
+    /// A serving guest that gives no answer about a container (a timeout, a
+    /// failure status) has not said it is not there: the host-side index
+    /// decides, so a slow machine's containers stay with hvf instead of
+    /// falling through to a stopped Apple runtime. A 404 is still a no.
+    func testAServingGuestThatGivesNoAnswerLeavesOwnershipToTheIndex() async throws {
+        _ = try serving { request in
+            switch (request.method, request.path) {
+            case ("GET", "/containers/slow/json"):
+                Thread.sleep(forTimeInterval: 3.5)  // past the 3 s ownership probe
+                return (200, Self.json(["Id": "5105105105105"]))
+            case ("GET", "/containers/busy/json"), ("GET", "/containers/stranger/json"):
+                return (500, Self.json(["message": "engine busy"]))
+            case ("GET", "/containers/gone/json"):
+                return (404, Self.json(["message": "no such container: gone"]))
+            default: return (500, Self.json(["message": "unexpected \(request.method) \(request.path)"]))
+            }
+        }
+        index.update {
+            $0.record(id: "5105105105105", name: "slow")
+            $0.record(id: "b05b05b05b05", name: "busy")
+            $0.record(id: "607e607e607e", name: "gone")
+        }
+        let engine = self.engine
+        let slow = await engine.owns("slow")
+        XCTAssertTrue(slow, "a probe that timed out is not a no: the index holds it")
+        let busy = await engine.owns("busy")
+        XCTAssertTrue(busy, "a failure status is not a no: the index holds it")
+        let stranger = await engine.owns("stranger")
+        XCTAssertFalse(stranger, "no answer and no index entry: another engine may hold it")
+        let gone = await engine.owns("gone")
+        XCTAssertFalse(gone, "the guest's 404 is a no, whatever the index says")
+
+        let answers = [
+            await engine.ownership("busy"), await engine.ownership("stranger"), await engine.ownership("gone"),
+        ]
+        XCTAssertEqual(
+            answers, [.holds, .unknown, .doesNotHold],
+            "no answer and no index entry is unknown, not a no: the index is best-effort")
+    }
+
+    /// A router whose default is hvf, over this test's machine root, with an
+    /// Apple runtime that is down (`FailingContainers`); `appleInstalled`
+    /// false makes the router skip Apple (`UnownedContainer`).
+    private func hvfDefaultRouter(appleInstalled: Bool) -> RuntimeRouter {
+        let registry = EngineRegistry(
+            environment: [
+                "MICROPOD_RUNTIMES_CONFIG": configURL.path, "DOCKER_HOST": "unix:///nonexistent.sock",
+                "MICROPOD_HVF_ROOT": root.path, "MICROPOD_DEFAULT_RUNTIME": "hvf",
+                "MICROPOD_CI_HOME": "/nonexistent/micropod-ci",
+            ],
+            sandbox: SandboxEngine(root: FileManager.default.temporaryDirectory.appendingPathComponent("sbx-\(UUID())"))
+        )
+        return RuntimeRouter(
+            apple: AppleEngine(
+                services: RuntimeServices(
+                    kind: .cli, containers: FailingContainers(), logs: NoLogs(), stats: NoStats(),
+                    volumes: VolumeService(
+                        client: ContainerCLIClient(executableURL: URL(fileURLWithPath: "/usr/bin/true"))),
+                    api: nil, health: nil, exitCodes: nil),
+                cliInstalled: { appleInstalled }, bundleOnDisk: { _ in false }),
+            registry: registry)
+    }
+
+    /// The delete of an id hvf does not claim reaches the Apple fallback,
+    /// which is down. While the serving guest gives no answer about the id
+    /// and the index has no entry (a create the host gave up on that the
+    /// guest completed, an index update skipped on its lock), the container
+    /// may be running in the guest: the delete stays `unavailable` (the
+    /// Cuttlefish agent queues it and keeps the workspace held), never
+    /// `not_found` (the agent forgets it and releases the workspace). The
+    /// guest's own 404 is still not found. Gamma's setup: hvf the default,
+    /// Apple enabled and stopped.
+    func testADeleteOfAnIdTheSilentGuestMayHoldStaysRetryable() async throws {
+        _ = try serving { request in
+            switch (request.method, request.path) {
+            case ("GET", "/containers/cf-attempt-silent/json"):
+                Thread.sleep(forTimeInterval: 3.5)  // past the 3 s ownership probe
+                return (200, Self.json(["Id": "5113e75113e7"]))
+            case ("GET", "/containers/cf-attempt-busy/json"):
+                return (500, Self.json(["message": "engine busy"]))
+            case ("GET", "/containers/cf-attempt-gone/json"):
+                return (404, Self.json(["message": "no such container: cf-attempt-gone"]))
+            default: return (500, Self.json(["message": "unexpected \(request.method) \(request.path)"]))
+            }
+        }
+        XCTAssertNil(index.load().entry(for: "cf-attempt-silent"), "the index has no entry")
+        let router = hvfDefaultRouter(appleInstalled: true)
+
+        let silent = await code { try await router.delete("cf-attempt-silent", force: true) }
+        XCTAssertEqual(silent?.code, "unavailable", silent?.message ?? "the delete succeeded")
+        XCTAssertTrue(
+            silent?.message.contains("hvf gave no answer about container 'cf-attempt-silent'") ?? false,
+            silent?.message ?? "")
+        XCTAssertFalse(
+            silent?.message.contains("The container runtime is not running") ?? true,
+            "not the Apple runtime's own answer, which the Cuttlefish agent reads as \"not here\" on hvf")
+        let busy = await code { try await router.delete("cf-attempt-busy", force: true) }
+        XCTAssertEqual(busy?.code, "unavailable", busy?.message ?? "the delete succeeded")
+        let gone = await code { try await router.delete("cf-attempt-gone", force: true) }
+        XCTAssertEqual(gone?.code, "not_found", "the guest said no and Apple is down: not found")
+
+        // Apple not installed or disabled: no Apple fallback at all. Every
+        // id-based call about an id hvf gave no answer about is retryable.
+        let noApple = hvfDefaultRouter(appleInstalled: false)
+        let skipped = await code { try await noApple.delete("cf-attempt-busy", force: true) }
+        XCTAssertEqual(skipped?.code, "unavailable", skipped?.message ?? "the delete succeeded")
+        let inspected = await code { _ = try await noApple.inspect("cf-attempt-busy") }
+        XCTAssertEqual(inspected?.code, "unavailable", inspected?.message ?? "the inspect succeeded")
+        let unowned = await code { try await noApple.delete("cf-attempt-gone", force: true) }
+        XCTAssertEqual(unowned?.code, "not_found", "the guest said no: not found, as before")
+    }
+
     func testPruneRemovesWhatItCanAndReportsTheRest() async throws {
         let server = try serving { request in
             switch (request.method, request.path) {

@@ -92,9 +92,12 @@ type node struct {
 	leases     archiveLeaseClient
 	// storeLeases lists leases and their resources (image recovery).
 	storeLeases recoveryLeases
-	tasks       taskWaitClient
-	execTasks   tasks.TasksClient
-	watchLog    func(string) (<-chan struct{}, func())
+	// pulledLeases keep what families pulled anonymously
+	// (docker_image_retain_linux.go).
+	pulledLeases pulledLeaseClient
+	tasks        taskWaitClient
+	execTasks    tasks.TasksClient
+	watchLog     func(string) (<-chan struct{}, func())
 	// probeKeys lists what sweepProbes looks for (image_facts_linux.go).
 	probeKeys probeKeyLister
 	// reconnect lets a connection to containerd that failed be retried at
@@ -112,19 +115,20 @@ func connect() (*grpc.ClientConn, node, error) {
 	leaseClient := leases.NewLeasesClient(conn)
 	n := node{
 		runtime: cri.NewRuntimeServiceClient(conn), images: cri.NewImageServiceClient(conn),
-		imageStore:  images.NewImagesClient(conn),
-		imagePush:   newDockerRegistryPusher(conn),
-		content:     content.NewContentClient(conn),
-		containers:  containers.NewContainersClient(conn),
-		snapshots:   snapshotClient,
-		snapStore:   snapshotClient,
-		imageUsage:  snapshotClient,
-		leases:      leaseClient,
-		storeLeases: leaseClient,
-		tasks:       taskClient,
-		execTasks:   taskClient,
-		probeKeys:   grpcProbeKeys{leases: leaseClient, snapshots: snapshotClient},
-		reconnect:   conn.ResetConnectBackoff,
+		imageStore:   images.NewImagesClient(conn),
+		imagePush:    newDockerRegistryPusher(conn),
+		content:      content.NewContentClient(conn),
+		containers:   containers.NewContainersClient(conn),
+		snapshots:    snapshotClient,
+		snapStore:    snapshotClient,
+		imageUsage:   snapshotClient,
+		leases:       leaseClient,
+		storeLeases:  leaseClient,
+		pulledLeases: leaseClient,
+		tasks:        taskClient,
+		execTasks:    taskClient,
+		probeKeys:    grpcProbeKeys{leases: leaseClient, snapshots: snapshotClient},
+		reconnect:    conn.ResetConnectBackoff,
 	}
 	n.registry, n.platformPull = dockerRegistryResolver{}, newDockerRegistryPusher(conn)
 	n.unpacker = newLayerUnpacker(conn, n)
@@ -465,7 +469,10 @@ type processHooks struct {
 	started       func(string)
 	// tornDown is told how long the pod's teardown took (retireProcess).
 	tornDown func(time.Duration)
-	output   outputSink
+	// exited is told once the process's exit is known, before the pod's
+	// teardown removes its CRI container.
+	exited func()
+	output outputSink
 }
 
 func (n node) run(ctx context.Context, j job, hooks processHooks) (res result, err error) {
@@ -602,6 +609,9 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	logSource := criLogSource{path: filepath.Join(pod.LogDirectory, container.LogPath), diskBacked: hooks.runtimeLogDir != ""}
 	res.ExitCode, res.Reason, err = n.follow(ctx, res.Container, logSource, writeRuntimeLog, handler == "crun")
 	res.ExitKnown = err == nil
+	if res.ExitKnown && hooks.exited != nil {
+		hooks.exited()
+	}
 	return res, err
 }
 
@@ -675,6 +685,17 @@ func run() error {
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == dockerPID1Command {
 		os.Exit(launchDockerPID1(os.Args[2:]))
+	}
+	if filepath.Base(os.Args[0]) == dockerInitName {
+		os.Exit(runDockerInit(os.Args[1:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == standInCommand {
+		os.Exit(runStandIn(os.Args[2:]))
+	}
+	// Inside a sealed Go store seed pod (caches_seed_helper_linux.go): no
+	// containerd, no engine.
+	if len(os.Args) > 1 && os.Args[1] == seedHelperCommand {
+		os.Exit(runSeedHelper(os.Args[2:]))
 	}
 	if err := run(); err != nil {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": err.Error()})

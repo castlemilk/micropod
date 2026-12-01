@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/distribution/reference"
 	"golang.org/x/sys/unix"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
@@ -27,6 +28,9 @@ import (
 // any /v1.NN prefix removed. POST and DELETE requests already hold an
 // engineLease for the handler's lifetime (a hijacked connection included).
 var extraRoutes []func(s *dockerEngine, w http.ResponseWriter, r *http.Request, method, path string) (handled bool, err error)
+
+// dockerCommitUnavailable is the answer to POST /commit on either socket.
+const dockerCommitUnavailable = "docker commit is not available on this engine: build the image with docker build instead"
 
 // engineCommit is set at link time by ci/build-runner-tools.sh to the commit
 // recorded in the bundle's runner/manifest.json, and reported as GitCommit.
@@ -108,6 +112,9 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		metrics["start_parallelism_limit"] = cap(s.startSlots)
 		metrics["setup_slots_in_use"] = len(s.startSlots)
 		metrics["setup_wait_usec_total"] = s.metrics.setupWaitUS.Load()
+		for k, v := range s.memoryPressure.metrics.snapshot(s.cachePolicy.get().memoryPressure()) {
+			metrics[k] = v
+		}
 		if r.URL.Query().Get("host") == "1" {
 			// Walks every process: asked for by a scale run, not by the
 			// host's health polls.
@@ -140,6 +147,17 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		return s.containersSummary(w, r)
 	case path == "info" && method == "GET":
 		info := s.info()
+		if viewerOf(r.Context()) != "" && !privateRootless() {
+			// A container's socket: a bind names a path as that container
+			// sees it, in its own mounts (ownerViewBinds), and, on a
+			// shared-engine rig (portsOnOwnerLoopback), a published port is
+			// on its own loopback. A client that binds its own files
+			// (cf-steps) keeps them in its mounts on such an engine.
+			info["Labels"] = append(info["Labels"].([]string), delegatedBindsLabel)
+			if s.cachePolicy.get().socketForAnyTier() {
+				info["Labels"] = append(info["Labels"].([]string), delegatedPortsLabel)
+			}
+		}
 		info["MicropodCapabilities"] = []string{"restart"}
 		info["NEventsListener"] = s.events.subscribers()
 		writeJSON(w, 200, info)
@@ -170,16 +188,29 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		// A buildx builder or tonistiigi/binfmt asks for a privileged
+		// container: the engine serves it unprivileged (docker_standin_linux.go).
+		b, standIn := standInCreate(r.URL.Query().Get("name"), b)
+		if err := s.standInUnavailable(standIn); err != nil {
+			return err
+		}
 		spec, err := parseDockerConfig(b)
 		if err != nil {
 			return fail(400, err.Error())
 		}
+		spec.standIn = standIn
 		c, err := s.createFor(r.Context(), spec, r.URL.Query().Get("name"), platform)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
+		warnings := s.familyPortWarnings(c)
+		if warnings == nil {
+			warnings = []string{}
+		}
+		writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": warnings})
 		return nil
+	case path == "build" && method == "POST":
+		return s.classicBuild(w, r)
 	case path == "containers/json" && method == "GET":
 		return s.list(w, r)
 	case path == "containers/prune" && method == "POST":
@@ -211,11 +242,42 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 			return s.stream(w, r, c, op == "attach")
 		case "POST resize":
 			return s.resizeContainer(w, r, c)
+		case "POST rename":
+			return s.renameContainer(w, r, c)
+		case "POST pause", "POST unpause":
+			return s.pauseContainer(w, r, c, op == "pause")
+		case "GET top":
+			return s.topContainer(w, r, c)
+		case "GET export":
+			return s.exportContainer(w, r, c)
+		case "GET changes":
+			return s.changesContainer(w, r, c)
+		case "POST update":
+			return s.updateContainer(w, r, c)
+		case "POST attach/ws", "GET attach/ws":
+			return fail(501, "the WebSocket attach is not available on this engine: use POST /containers/{id}/attach")
 		case "POST exec":
 			return s.createExec(w, r, c)
 		default:
 			return fail(501, "unsupported container operation: "+op)
 		}
+	case path == "commit" && method == "POST":
+		return fail(501, dockerCommitUnavailable)
+	case path == "plugins" && method == "GET":
+		writeJSON(w, 200, []any{})
+		return nil
+	case strings.HasPrefix(path, "plugins/") && strings.HasSuffix(path, "/json") && method == "GET":
+		// This engine runs no plugins, and it is the only engine behind its
+		// socket (the VMM relays the host's socket to it alone; a delegated
+		// socket is a view of it): a plugin it does not hold is no plugin
+		// at all, so it answers as dockerd with none installed, 404. docker
+		// inspect without --type asks for a plugin of the name after the
+		// container, image, network and volume (and, on a swarm manager,
+		// the swarm objects), and goes on only past a 404: the 501 this
+		// answered before ended the walk with "operation is unavailable"
+		// where Compose, Testcontainers and an Actions container step wait
+		// for "No such object".
+		return fail(404, fmt.Sprintf("plugin %q not found", strings.TrimSuffix(strings.TrimPrefix(path, "plugins/"), "/json")))
 	default:
 		for _, route := range extraRoutes {
 			// An error counts as handled: the route recognised the request.
@@ -295,7 +357,11 @@ func (s *dockerEngine) containerListRowLocked(c *dockerContainer) dockerContaine
 func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	filters, err := dockerFilterValues(q.Get("filters"), []string{"name", "ancestor", "network"},
-		[]string{"label", "name", "id", "status", "ancestor", "network"})
+		[]string{"label", "name", "id", "status", "ancestor", "network", "exited", "health", "volume", "before", "since", "publish", "expose", "is-task"})
+	if err != nil {
+		return err
+	}
+	more, err := s.parseListFilters(r.Context(), filters)
 	if err != nil {
 		return err
 	}
@@ -311,7 +377,7 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 			patterns = append(patterns, pattern)
 		}
 	}
-	all := truth(q.Get("all")) || len(filters["status"]) != 0
+	all := truth(q.Get("all")) || len(filters["status"]) != 0 || len(more.exited) != 0
 	list := []dockerContainerListRow{}
 	viewer := viewerOf(r.Context())
 	s.mu.Lock()
@@ -325,6 +391,9 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		if filterNetwork && !s.matchesDockerNetwork(c, networks) {
+			continue
+		}
+		if !more.matches(c) {
 			continue
 		}
 		match := matchesLabels(c.Config.Labels, filters["label"])
@@ -456,11 +525,12 @@ func (s *dockerEngine) wait(w http.ResponseWriter, r *http.Request, c *dockerCon
 	w.WriteHeader(200)
 	w.(http.Flusher).Flush()
 	if pending != nil {
-		select {
-		case <-r.Context().Done():
+		// A not-running wait took the receipt because c was busy, so it also
+		// ends when c stops being busy without an exit (awaitExit).
+		var completed bool
+		result, completed = s.awaitExit(r.Context(), c, pending, condition != "next-exit")
+		if !completed {
 			return nil
-		case <-pending.done:
-			result = pending.result
 		}
 	} else if !ready {
 		var completed bool
@@ -559,7 +629,7 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 	case path == "load" && r.Method == "POST":
 		s.imageMu.RLock()
 		defer s.imageMu.RUnlock()
-		return importImages(w, r)
+		return s.importImages(w, r, s.imageScopeOf(r.Context()))
 	case path == "get" && r.Method == "GET":
 		return s.exportImages(w, r, q["names"])
 	case strings.HasSuffix(path, "/get") && r.Method == "GET":
@@ -569,7 +639,11 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 	case strings.HasSuffix(path, "/json") && r.Method == "GET":
 		s.imageMu.RLock()
 		defer s.imageMu.RUnlock()
-		i, err := s.node.dockerImageStatus(r.Context(), strings.TrimSuffix(path, "/json"), true)
+		ref, sc, err := s.resolveImageRef(r.Context(), strings.TrimSuffix(path, "/json"))
+		if err != nil {
+			return err
+		}
+		i, err := s.node.dockerImageStatus(r.Context(), ref, true)
 		if err != nil {
 			return err
 		}
@@ -580,8 +654,12 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		if err != nil {
 			return err
 		}
-		v := imgMap(i.Image)
-		v["RepoDigests"] = digests
+		view, err := s.viewOneImage(r.Context(), sc, i.Image)
+		if err != nil {
+			return err
+		}
+		v := imgMap(view)
+		v["RepoDigests"] = sc.viewImageNames(digests, nil)
 		if p, ok := imagePlatform(i); ok {
 			v["Os"], v["Architecture"] = p.OS, p.Architecture
 			if p.Variant != "" {
@@ -647,6 +725,13 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		}
 		if !isNativePlatform(platform) {
 			return s.pullEmulatedImage(w, r, ref, *platform, auth)
+		}
+		if sc := s.imageScopeOf(r.Context()); sc.own {
+			if named, err := reference.ParseNormalizedNamed(ref); err == nil {
+				if _, digested := named.(reference.Digested); !digested {
+					return s.pullFamilyImage(w, r, sc, reference.TagNameOnly(named).(reference.NamedTagged), auth)
+				}
+			}
 		}
 		// An explicit Docker pull refreshes a tag. Credentials are scoped to this call.
 		s.imageMu.RLock()

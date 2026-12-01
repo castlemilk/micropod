@@ -286,6 +286,12 @@ With `flock` in the image, a cache scope admits one producer at a time. Overlapp
 
 The native worker exposes `micropod ci metrics --kernel` over its control socket. Sample it twice on the same boot to calculate changes in CPU, memory and I/O pressure or OOM kills. This read works independently of Docker and the cache size scan. [Twenty-job Gamma measurements](benchmarks/2026-11-20/go-cache-fanout.md) · [Linux pressure accounting](https://docs.kernel.org/accounting/psi.html)
 
+### The hvf machine's sealed Go build store
+
+On an hvf machine whose policy turns it on (`cache.sealedGo`, [shared-engine-rig.md](shared-engine-rig.md#the-sealed-go-build-store)), every container that gets the Go build cache reads it through a copy-on-write view whose lowers are, top first, the sealed store's generations (the standard library and public third-party packages the engine compiled itself, per pinned toolchain) and then the project scope's own store. What a job sees at `GOCACHE` is unchanged; what it no longer compiles is anything those generations hold. A reader's writes stay in its private upper and go with it. A trusted writer's view has its upper on the cache disk beside its store, and at its exit the new entries move into its store, except those a sealed generation already holds: its store fills only with what is the project's own. A project with no store yet gets the sealed lowers alone, where before it got no Go build cache at all, when its image has `go` on its PATH.
+
+Every Go view's upper also gets a fresh `trim.txt` (`cache.goViewTrimStamp`, on by default), so Go does not scan an aged store and white out its old entries in each view. The guest kernel's overlay defaults are reported in `GET /micropod/caches` (`sealed.overlay`); on the shipped 7.3.5 kernel `metacopy` is on, so the mtime Go refreshes on an entry older than an hour copies up its metadata only (3,056 entries, 12.5 MB per reader of a two-hour-old store, measured).
+
 ## Fresh Go jobs from a prepared checkout
 
 `micropod ci snapshot BASE_IMAGE DIRECTORY` loads the checkout into the worker's image store and prints an immutable local image ID. BuildKit applies the checkout's `.dockerignore`. Prepare it once per revision. A fresh container sees its own writable layer at `/workspace`, while the lower source layer is shared. File access follows the image user's normal Linux permissions. An edit or build in one job is private to that job. [Docker build contexts](https://docs.docker.com/build/concepts/context/)

@@ -1,0 +1,47 @@
+{
+ "autostart": {
+  "enabled": true,
+  "exitTimeoutSeconds": 25,
+  "label": "com.acme.micropod.machine",
+  "loaded": true,
+  "plistPath": "~/Library/LaunchAgents/com.acme.micropod.machine.plist",
+  "program": "~/.local/bin/micropod",
+  "summary": "on (launchd com.acme.micropod.machine, loaded, program ~/.local/bin/micropod, exit timeout 25 s)"
+ },
+ "cacheDisk": {
+  "configured": true,
+  "device": "/dev/vdb",
+  "freeBytes": "98096250880",
+  "mounted": true,
+  "sharedCaches": "on",
+  "sizeBytes": "101328064512",
+  "source": "guest",
+  "state": "mounted",
+  "summary": "mounted (caches.ext4 on /dev/vdb, 91.4 GiB free of 94.4 GiB)"
+ },
+ "containersRunning": 2,
+ "containersTotal": 2,
+ "diskFlush": "OS disk fsync, cache disk barrier: a host power loss or kernel panic can corrupt the OS disk; recover with `micropod machine install --replace-disk`, which loses the images, containers and volumes on it (the cache disk keeps barrier ordering)",
+ "dockerEndpoint": "unix://~/.micropod/hvf/run/docker.sock",
+ "engineApiVersion": "1.47",
+ "engineMinApiVersion": "1.44",
+ "engineVersion": "micropod",
+ "installed": true,
+ "payloadVersion": "master",
+ "phase": "running",
+ "readiness": "running",
+ "root": "~/.micropod/hvf",
+ "socket": "~/.micropod/hvf/run/docker.sock",
+ "state": {
+  "loadedPayloadPath": "~/.micropod/hvf/versions/master-13852615",
+  "loadedPayloadVersion": "master",
+  "phase": "running",
+  "readyAt": "2026-11-29T23:43:32Z",
+  "startedAt": "2026-11-29T23:43:32Z",
+  "supervisorPid": 3581,
+  "updatedAt": "2026-11-29T23:43:43Z",
+  "vmmPid": 3587
+ },
+ "summary": "running (vmm pid 3587, restarts 0)",
+ "supervisorAlive": true
+}

@@ -40,6 +40,13 @@ enum MachineCommands {
                                                   CPUs, memory, containers by family, the guest's
                                                   pressure (PSI), disk space, start latency and the
                                                   recommended headroom (RigService/GetMachineCapacity)
+          micropod machine top [<container>] [--families | --machine] [--since 10m] [--step 30s]
+                               [--state running|exited|all] [--family NAME] [--fields a,b] [--watch] [--json]
+                                                  each running container's CPU, memory, IO and disk
+                                                  with sparklines (--state all: stopped ones too), from
+                                                  the series the engine samples every 5 s
+                                                  (RigService/ListEngineContainerStats); --watch
+                                                  refreshes. `machine stats <name>` is Apple machines'
           micropod machine disk [--json]          each disk's size: the image the guest sees, the
                                                   filesystem on it, and what it takes on the Mac
           micropod machine disk grow [--os 64g] [--cache 64g]
@@ -108,7 +115,7 @@ enum MachineCommands {
         """
 
     static let hvfOnly: Set<String> = [
-        "install", "start", "restart", "status", "capacity", "serve", "docker-endpoint", "buildkit-endpoint",
+        "install", "start", "restart", "status", "capacity", "top", "serve", "docker-endpoint", "buildkit-endpoint",
         "link-socket",
         "help", "cache", "builder", "autostart", "disk",
     ]
@@ -174,6 +181,7 @@ enum MachineCommands {
             case "capacity":
                 _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "machine capacity")
                 try await capacity(client, json: json)
+            case "top": try await MachineTopCommand.run(rest, client: client, json: json)
             case "logs": try await logs(rest, layout: client.layout)
             case "docker-endpoint":
                 _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "machine docker-endpoint")
@@ -324,6 +332,9 @@ enum MachineCommands {
         var dockerBuild: String
         /// Host loopback ports open to the guest now and at the next start.
         var hostPorts: HVFHostPortStatus
+        /// The `host reach:` line: whether containers reach this Mac's own
+        /// addresses (`HVFHostReachPlan`).
+        var hostReach: String
         /// Each disk's flush mode now and at the next start.
         var diskFlush: HVFDiskFlushStatus
         /// The guest's account of its cache disk and whether shared caches
@@ -345,6 +356,8 @@ enum MachineCommands {
         let cachesLine = cachesLine(capabilities, policy: policy)
         let buildLine = dockerBuildLine(capabilities, fallbackInstalled: fallbackInstalled)
         let hostPorts = HVFHostPortStatus(config: config, state: status.state, supervisorAlive: status.supervisorAlive)
+        let hostReach = HVFHostReachPlan.statusLine(
+            layout: client.layout, config: config, state: status.state, supervisorAlive: status.supervisorAlive)
         // machine.json read on its own: a file that does not load refuses
         // the next start, and the line says so instead of the defaults.
         let diskFlush = HVFDiskFlushStatus.current(
@@ -361,7 +374,8 @@ enum MachineCommands {
                 problem: status.problem, phase: status.phase.rawValue, supervisorAlive: status.supervisorAlive,
                 summary: status.summary, state: status.state, stateError: status.stateError,
                 capabilities: capabilities, cachePolicy: policy, caches: cachesLine, dockerBuild: buildLine,
-                hostPorts: hostPorts, diskFlush: diskFlush, cacheDisk: cacheDisk, diskSizes: diskSizes)
+                hostPorts: hostPorts, hostReach: hostReach, diskFlush: diskFlush, cacheDisk: cacheDisk,
+                diskSizes: diskSizes)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
@@ -385,6 +399,7 @@ enum MachineCommands {
             print("docker build: \(buildLine)")
             print("host ports: \(hostPorts.summary)")
             for refusal in hostPorts.refused { print("            \(refusal.message)") }
+            print("host reach: \(hostReach)")
             print("disk flush: \(diskFlush.summary)")
             print("disks:      \(diskSizesLine(diskSizes))")
         }
@@ -397,6 +412,11 @@ enum MachineCommands {
             }
             print("restarts:   \(state.restartCount)")
             if let reason = state.lastExitReason { print("last exit:  \(reason)") }
+            // The guest watchdog (machine.json `watchdog`): its mode, the
+            // guest's last reading and the restarts it made.
+            if let watchdog = HVFGuestWatchdog.statusLine(state: state, supervisorAlive: status.supervisorAlive) {
+                print("watchdog:   \(watchdog)")
+            }
         }
         return ExitCode.ok
     }

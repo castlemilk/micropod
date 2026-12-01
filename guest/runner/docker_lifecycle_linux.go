@@ -51,6 +51,45 @@ func (c *dockerContainer) completeExitReceipt() {
 	}
 }
 
+// noExitComing is, for a waiter that saw c busy and whose exit receipt is
+// still pending, that c will not exit before it runs again: c is neither busy
+// nor created. A start that fails after its claim gives c back the phase it
+// had (prepareStart's unclaim) without an exit; one it gives back created is
+// ended dead by start's deferred handler, which completes the receipt.
+func (c *dockerContainer) noExitComing() bool { return !c.busy() && c.Phase != "created" }
+
+// awaitExit waits for receipt, the exit of the run c is in, or ctx. With
+// idle (a waiter that took the receipt because c was busy: a not-running
+// wait) it also answers, with the exit c has, once no exit is coming
+// (noExitComing). The receipt may be one another waiter took before that
+// start (`docker start -a`, a next-exit wait); it stays pending for that
+// waiter.
+func (s *dockerEngine) awaitExit(ctx context.Context, c *dockerContainer, receipt *dockerExitReceipt, idle bool) (dockerWaitStatus, bool) {
+	for {
+		s.mu.Lock()
+		select {
+		case <-receipt.done:
+			s.mu.Unlock()
+			return receipt.result, true
+		default:
+		}
+		if idle && c.noExitComing() {
+			result := c.waitStatus()
+			s.mu.Unlock()
+			return result, true
+		}
+		changed := c.changed
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return dockerWaitStatus{}, false
+		case <-receipt.done:
+			return receipt.result, true
+		case <-changed:
+		}
+	}
+}
+
 func dockerRestartTimeout(q url.Values) (int64, error) {
 	timeout := int64(defaultDockerStopTimeout)
 	if raw := q.Get("t"); raw != "" {
@@ -181,7 +220,13 @@ func (s *dockerEngine) containerLifecycle(w http.ResponseWriter, r *http.Request
 	var mutate func() error
 	switch op {
 	case "start":
-		mutate = func() error { return s.start(c, false, viewerOf(ctx)) }
+		mutate = func() error {
+			s.mu.Lock()
+			c.manualStop = false
+			c.cancelRestartLocked()
+			s.mu.Unlock()
+			return s.start(c, false, viewerOf(ctx))
+		}
 	case "kill":
 		signal, err := dockerPID1Signal(q.Get("signal"))
 		if err != nil {
@@ -200,15 +245,29 @@ func (s *dockerEngine) containerLifecycle(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return err
 		}
+		if op == "stop" {
+			timeout = c.dockerDefaultStopTimeout(q, timeout)
+		}
 		mutate = func() error { return s.stop(ctx, c, timeout, op) }
 	case "restart":
 		timeout, err := dockerRestartTimeout(q)
 		if err != nil {
 			return err
 		}
+		if q.Get("signal") == "" {
+			timeout = c.dockerDefaultStopTimeout(q, timeout)
+		}
 		mutate = func() error { return s.restart(ctx, c, timeout) }
 	case "":
-		mutate = func() error { return s.remove(ctx, c, truth(q.Get("force"))) }
+		dropVolumes := truth(q.Get("v"))
+		mutate = func() error {
+			if dropVolumes {
+				s.mu.Lock()
+				c.dropVolumes = true
+				s.mu.Unlock()
+			}
+			return s.remove(ctx, c, truth(q.Get("force")))
+		}
 	default:
 		return fail(501, "unsupported container operation: "+op)
 	}
@@ -255,5 +314,8 @@ func (s *dockerEngine) restart(ctx context.Context, c *dockerContainer, timeout 
 	if err := s.restartable(c); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	c.manualStop = false
+	s.mu.Unlock()
 	return s.start(c, true, viewerOf(ctx))
 }

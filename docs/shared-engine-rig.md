@@ -4,7 +4,7 @@ One hvf machine can run every job of a CI rig: Cuttlefish attempts, the containe
 
 ## What the opt-in is
 
-Two settings in the machine's policy (`machine.json` `cache`, where `defaultTrust` lives). Only the machine's owner changes them: the `micropod` CLI, or `SetCachePolicy` / `PUT /v1/caches/policy` on the owner's private API socket (`~/.micropod/api.sock`). The same call over loopback TCP is refused with `permission_denied`, and nothing is written.
+Settings in the machine's policy (`machine.json` `cache`, where `defaultTrust` lives). Only the machine's owner changes them: the `micropod` CLI, or `SetCachePolicy` / `PUT /v1/caches/policy` on the owner's private API socket (`~/.micropod/api.sock`). The same call over loopback TCP is refused with `permission_denied`, and nothing is written. The third, `imageNames`, has no CLI flag yet and is set in machine.json ([below](#imagenames-family-default-shared)).
 
 ```
 micropod machine cache policy --docker-socket any --default-limits none
@@ -16,10 +16,10 @@ The supervisor logs the same line at every start (`logs/supervisor.log`), and a 
 
 ### `dockerSocket: any` (default `trusted`)
 
-As shipped, only a trusted container may bind `/var/run/docker.sock`. With `any`, a container of any tier that binds it gets the same socket a trusted one gets: a socket of its own, on which it sees and acts on only itself and what it created there (its family: containers, networks, volumes), binds only paths inside its own binds, and reaches none of the engine's own routes (`/micropod/*` is refused). What this relaxes, plainly:
+As shipped, only a trusted container may bind `/var/run/docker.sock`. With `any`, a container of any tier that binds it gets the same socket a trusted one gets: a socket of its own, on which it sees and acts on only itself and what it created there (its family: containers, networks, volumes), binds only paths of its own mounts, publishes ports on its own loopback ([below](#what-a-jobs-containers-bind-and-publish)), and reaches none of the engine's own routes (`/micropod/*` is refused, but for its own family's [resource series](#resource-series-per-container-and-machine-stats)). What this relaxes, plainly:
 
 - Jobs share one kernel. There is no VM between two jobs, only namespaces and cgroups.
-- Jobs share one image store. A job can pull, build, tag and remove images, and another job that runs an image by tag gets whatever the tag points at then. Refer to images by digest where that matters.
+- Jobs share one image store. As shipped, a job can pull, build, tag and remove images, and another job that runs an image by tag gets whatever the tag points at then. [`imageNames: family`](#imagenames-family-default-shared) gives each job family names of its own, so a tag one job writes is never what another job runs.
 - Jobs share one BuildKit and its layer cache. A build step whose inputs are identical to another job's reuses that job's layer.
 
 What it does not relax:
@@ -34,7 +34,59 @@ A container made on such a socket that binds `docker.sock` in turn (a GitHub Act
 
 As shipped, a container that names no limit gets one CPU, 1 GiB and 512 processes. With `none` it gets no CPU quota, the machine's memory and 65536 processes, which is what a Docker daemon gives and what a GitHub Actions runner, a compose file or Testcontainers assume (none of them names a limit). A limit a create names is always kept, and a container made on a delegated socket still gets at most its family owner's limits. The values are written into the container at create, so `docker inspect` shows them and a later policy change leaves running containers alone.
 
-With no per-container ceiling, what protects the machine is admission: send it work by its capacity report, below.
+With no per-container ceiling, what protects the machine is admission: send it work by its capacity report, below. A container that does have a memory limit and thrashes at it is killed after a minute ([below](#a-container-that-thrashes-at-its-memory-limit)).
+
+### `imageNames: family` (default `shared`)
+
+The image store has one set of names. As shipped, a `docker tag`, `docker build -t`, `docker load` or `docker pull` on any socket changes what that name means for every job. On a rig that gives untrusted jobs a socket, an untrusted job can put its own image under `golang:1` or under a pipeline image (`cuttlefish-registry.benebsworth.com/pipeline/checkout:0.6.1`), and the next trusted job that runs that tag runs it, with its secrets and a writable cache. The Cuttlefish agent creates by tag and pulls only a tag the machine does not have (`RUNNER_DOCKER_PULL` unset, as on the rig), so it would not replace such a tag either: on the rig, 45 pulls of a missing image in 2689 attempts from 18 to 29 Nov, and no refresh pull.
+
+With `imageNames: family`, a job family's names are its own:
+
+- A request's family is its delegated socket's (a Cuttlefish attempt, a GitHub Actions runner container and its `container:` jobs), or on the machine's socket its `X-Micropod-Family` header's (a macOS runner's job, through `cuttle rig gha-docker`). A request on the machine's socket with no header (the agent, Micropod's API, an operator) has the machine's names.
+- What a family writes under a tag is a record of its own: the same name under `micropod.invalid/<family key>/`, a registry name nothing serves. That holds for `docker tag`, a build's names (the default builder's `moby` exporter and a raw `image` exporter), `docker load` (every name the archive gives, read from `index.json` and `manifest.json` into the same types and with the same JSON decoding as containerd's importer, so a name under `repotags`, `Manifests` or `Annotations` is renamed like any other; what the archive leaves unnamed is under the family's prefix too; and should the importer still write a name of the machine's, the load puts that name back as it was and fails with 400) and `docker pull` (the tag is resolved at its registry and what it names is pulled by that digest straight into the family's record, by containerd's transfer service as a linux/amd64 pull already was; a linux/amd64 pull by tag stores its image under the family's names too). The image a family pulled gets its config-ID record (`sha256:<id>`) from CRI, as a build's or a load's does, so everything that finds a container's image by its ID works for it as for an image the machine pulled: `docker cp` into a created container (buildx's bootstrap copies `buildkitd.toml` into its builder before the start; Testcontainers copies files in before its start), `docker export`, `docker image inspect` of a container's `Image`, a run, tag, save or `rmi` by ID, and `rmi`'s refusal of an image a container holds. An ID is no way into another family's images: it resolves only for a family that may list the image (below). A build with no `-t` is stored under BuildKit's dangling name (`moby-dangling@<digest>`), and that name is the family's own too. A family never writes a tag of the machine's, so those are only what the machine's own socket pulled, loaded, built or tagged.
+- A family's tag resolves to its own record when it has one, else to the machine's: for `create` and `run`, `inspect`, `history`, `tag`, `push`, `save`, `rmi` and `ps --filter ancestor`. Another family's records are not there: not listed, not resolved by any name, not removed. A family that names one by its `micropod.invalid` name is answered as for a missing image (404), and such a name is refused as a destination (400).
+- A digest names its own content, so it resolves as before for every family, and a pull by digest stores the machine's `repo@digest` record, as before: anyone who names that digest gets those bytes.
+- An image ID, or a prefix of one, resolves only among the images the family may list: those a name of its own or of the machine's names, and those a container of its own holds (on a delegated socket the containers it sees, for a header family the containers the host created with its label). An image only another family names, or one nothing names, is a missing image to it (404) by its full ID and by every prefix, and a prefix it shares with such an image is not ambiguous (409) to it. This holds for everything that takes an ID: `create` and `run`, `inspect`, `history`, `tag`, `save`, `rmi` and `ps --filter ancestor`. Before, every family's ID lookup searched every image CRI had a config-ID record for, so a family could read another family's full ID by asking for prefixes (404 for none, 200 for one, 409 for several; 32 requests on the throwaway machine), then run, tag and read the image, one the other family had pulled with its own registry credentials included.
+- A family's `docker save` names each image as the machine's socket's save does: in full in `index.json` (`io.containerd.image.name: docker.io/library/app:1`, which containerd's importer takes as it is) and familiar in `manifest.json` (`app:1`). An image of the family's own is saved under the name it gave, and another family's names are left out. So `docker save app:1 | docker load` through a family socket gives `app:1` back, with `imageNames` unset (the load imports the names as they are, as on the machine's socket) and with `family` (the load renames them into the family's own). On any socket, `docker save <image id>` saves the image under no name, as Docker's does (`manifest.json` with no `RepoTags`, no name in `index.json`); before, it failed on every socket (`ctr: image "docker.io/library/sha256:<id>": not found`).
+- `docker images` in a family lists its own records under the names it gave, the machine's names it has not shadowed with its own, and the images its own containers hold. It lists no image only other families name, and none that nothing names (an untagged image of the machine's, or one whose names went with another family). The machine's socket lists every record under its real name.
+- A family cannot remove the machine's images: `docker rmi` of a tag of the machine's, of the machine's image by digest, or by ID while the machine names it answers 409 and removes nothing. (A removal would have the agent's next create miss the name and pull it from its registry, whoever owns that repository; for an image only an operator loaded, that is a registry the rig never chose.) It removes the names it gave, after which its tag resolves to the machine's again. When the name it removes was the image's last and no container holds the image, the image goes too, and the answer is Docker's for an image's last tag (`Untagged`, then `Deleted: sha256:<id>`).
+- A family's build that pushes (`--push` with the default builder, or `docker buildx build --push` as `docker/build-push-action` runs it, which sends its exporter both in the list and in the deprecated field) runs two exporters: one pushes under the names the build gave and stores nothing, one stores the family's copy. The request's own exporters are all a family's build runs: BuildKit's session exporter (`EnableSessionExporter`, which has buildkitd ask the client's session for exporters the engine never sees; only Docker Build Cloud's driver sets it) is refused, and of the request fields the engine's BuildKit API does not know, only the two buildkitd v0.34 reads that name no image (`CompatibilityVersion`, `ProxyNetwork`) reach buildkitd. A native build of the family gets each tag the family has as a named context (`context:<name>=docker-image://<own record>`, unless the build names that context), so `FROM app:ci` after the family built `app:ci` is its own. BuildKit looks any other FROM up at the registry and, only when that fails, by name in the store, where the family's records have other names. A build for another platform gets no such contexts.
+- A family's names go with it: when a delegated socket's owner is removed (and at an engine start that finds the owner gone), and with `POST /micropod/families/prune?family=<name>` for a header family, whose report lists them under `images`. An image those names were the last to name goes with them (its config-ID record, and its layers at the next collection) unless another name or a container holds it, so it does not stay behind as an untagged image on the disk. What a family pulled without registry credentials is the exception for its bytes, not its names: below. At an engine start, the names of a removed socket whose children are still there go with the reap of that family, after its children. A header family's key is derived with a secret the engine keeps in `/var/lib/micropod/engine/image-scope.key`, so no other family can name its records.
+
+So the image a job runs for a tag is the one its registry publishes, as the machine's socket pulled it, or one its own family put there, never one another job, family or tier put in the store. Workflows refer to images by tag as before, and images still reach other jobs through a registry.
+
+What a workflow sees change: a job no longer runs an image another job built, loaded, tagged or pulled on the machine (two jobs at once that each build `app:ci` now each run their own; before, one could run the other's). A job's own `docker pull` of a tag still asks the registry what the tag names (a HEAD, which Docker Hub does not count as a pull); the index, manifest, config and layers the store already has are read from the store, so a pull of an image the machine has fetches nothing from the registry. A tag the store does not have costs what any first pull costs: on Docker Hub without credentials, 100 manifest fetches per 6 hours for the machine's address; a create of a tag the job never pulled runs the machine's, as before.
+
+Each job pulls its service images under its own names, so before, the image went with the job and the next job downloaded it again, manifest fetch included (on the rig on 30 Nov 2026, twelve family pulls of the same two digests: `testcontainers/ryuk:0.14.0` in 4.2-4.6 s and `moby/buildkit:buildx-stable-1` in 8.3-8.8 s each). Now what a family pulled anonymously (no `X-Registry-Auth` credentials) stays on the disk for 24 hours after its last pull, under a containerd lease of the engine's own (`mp-pulled-<root digest>`, `docker_image_retain_linux.go`) that holds the index, the manifest, the config, the layers and the unpacked layer snapshots, and names nothing: no family lists, resolves or runs the image by it, and a later pull asks the registry what the tag names with its own credentials as before, so only the two lookups (HEAD) reach the registry and the bytes of that digest come from the store. What it keeps is what anyone may pull from that registry without credentials; an image pulled with a job's credentials goes with the job as before. It keeps the newest 32 such images and at most 4 GiB of the disk they take, blobs and unpacked layers together (an older one goes first; one image larger than that is not kept). It keeps none while the OS disk has less free space than twice the reserve under which `/micropod/capacity` refuses starts (twice 5 % of the disk, at least twice 2 GiB): a pull then keeps nothing and releases what is held, and the engine checks every 30 s and collects what it released, so what it keeps never costs a job its start. `GET /system/df` on the machine's socket counts what only it holds in `LayersSize` (so the Cuttlefish HVF groom's budget sees it; a job's report does not), and a machine-wide `docker image prune -a` on the machine's socket releases what its filters take (a kept image carries no labels, and `until` dates it by its last pull) and counts its space, unpacked layers included, as reclaimed. A build's progress says `naming to micropod.invalid/<key>/…`; its result (`image.name`, the Buildx metadata file) carries the names the job gave.
+
+What it does not cover:
+
+- BuildKit's layer cache is still the machine's. A step's cache key covers its inputs, not what a `RUN` reads from a secret mount, an SSH agent or the network, so an untrusted job can store a layer that a trusted build with the same inputs reuses. That is another mechanism than names, and it is open. The `RUN --mount=type=cache` directories are already apart by tier.
+- A process that reaches the machine's socket directly without the header has the machine's names: anything that runs as the rig's macOS user can, a macOS runner's job included. The header attributes; it is no boundary.
+- A tag of the machine's is as fresh as the machine's last pull of it: a tag the registry moved is picked up when the agent pulls it again (after its image prune).
+- A pull by digest is the machine's: an image a family pulled as `repo@sha256:…`, with its own registry credentials or not, is a machine's name, so every job lists it and runs it by that digest or by its ID. Pull private images by tag on a family's socket.
+
+The key lives in machine.json `cache` and the host passes it to the guest as a key it does not know (no CLI flag yet). Any `machine cache policy` edit renders the guest's copy again, which the guest reads within 2 s:
+
+```
+f=~/.micropod/hvf/machine.json
+jq '.cache.imageNames = "family"' "$f" > "$f.new" && mv "$f.new" "$f"
+micropod machine cache policy --docker-socket any                    # re-renders run/guest-config/cache-policy.json
+jq .imageNames ~/.micropod/hvf/run/guest-config/cache-policy.json    # "family"
+```
+
+`jq 'del(.cache.imageNames)'` and the same re-render turn it off. Records a family wrote while it was on stay until the family goes, and nothing resolves them meanwhile. An engine without this change ignores the key. A policy file the guest cannot parse fails closed, which includes `imageNames: family`; an unknown value of the key reads as `family`.
+
+Turning the key on leaves the machine's tags as they are, and until then any job could write them: the store keeps no record of who did. Once it is on, pull every tag the machine has again from the machine's own socket, so that each names what its registry publishes now. The docker CLI sends the operator's registry credentials:
+
+```
+sock=unix://$HOME/.micropod/hvf/run/docker.sock
+DOCKER_HOST=$sock docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | grep -v '<none>' | sort > /tmp/machine-tags.before
+for t in $(cut -d' ' -f1 /tmp/machine-tags.before); do DOCKER_HOST=$sock docker pull -q "$t" || echo "NOT PULLED: $t"; done
+DOCKER_HOST=$sock docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | grep -v '<none>' | sort | diff /tmp/machine-tags.before - && echo "every tag already named its registry's image"
+```
+
+A line `diff` prints is a tag that named another image than its registry's: look at what ran it. A tag that prints `NOT PULLED` is in no registry the machine reaches: load it again from its source, or remove it (`docker rmi`). Nothing needs undoing: a pull only makes a tag name its registry's image.
 
 ## Admission: the capacity report
 
@@ -94,6 +146,598 @@ The relay carries BuildKit's gRPC as well, so it never writes an HTTP status of 
 
 `GET /micropod/caches` reports `metrics.cache_skip` (skips by reason since boot) and, beside it, `metrics.cache_skip_by_scope`: `{scope: {reason: count}}`, the same skips by the scope of the store left out (a tool's own store scope, such as `global` for an L0 store, or the plan's). A skip with no scope, such as a legacy alias volume's, is only in the total. A scope whose untrusted readers keep counting `no-store-to-read` has no store at all: only a trusted run writes one. At most 1024 scopes are named; later ones count under `(other)`.
 
+Beside them (since 1 Dec 2026, additive; the keys above keep their shape):
+
+- `metrics.cache_skip_by_scope_kind`: `{scope: {kind: {reason: count}}}`, the same skips by scope and by tool kind. A plan-level skip, which names no tool (`policy-off`, `label-off`, `no-scope`…), counts under kind `*`.
+- `metrics.cache_attach_by_scope`: `{scope: {kind: {access: count}}}`, each start's attaches by the store's scope, its kind and how the start reached it: `read-write` (the store itself, a trusted writer), `copy-on-write` (a reader's overlay view, or an exclusive kind another container writes) or `read-only`. Counted at every start, where `cache_attach` counts the create-time decision by tool.
+- `units[].lastWrittenUnix`: the newest modification time of a file or directory in the store, from the walk that measures it (absent with `stats=0` or for an empty store), where `lastUsedUnix` is when a container last attached.
+- `GET /micropod/metrics` `started_unix`: when this engine started (Unix seconds). Every counter there and in `/micropod/caches` counts from then.
+
+Both maps name at most 1024 scopes; later ones count under `(other)`.
+
+### When the cache disk fills: the janitor
+
+The janitor keeps the shared stores within the policy's budget (`maxBytes`) and age (`maxAgeDays`), and the cache disk out of the range where starts are refused. The battle gate (`scripts/gates/battle.sh`, runs `full-ae1af142` and `diskfull-ae1af142`) filled the cache disk with one trusted writer's 28.4 GiB module store: the janitor ran every 5 minutes and one pass evicted at most 50 units least recently used first, so it spent its cap on other projects' stores (38 of the 50 empty), freed 2.1 GiB from 9 scopes, kept the filler and left the disk over its budget and below its reserve. Since 1 Dec 2026:
+
+| | |
+| --- | --- |
+| when a pass runs | every 5 minutes; within 2 s of the cache disk falling below its reserve (one `statfs` every 2 s); when the engine's own write to the disk fails with `ENOSPC`; and when a unit a pass found held is let go (its container exits, or the crash fence clears its mark after the sync). At most one pass every 10 s for any but the timer; after a pass under pressure that freed nothing, the 2 s check alone waits 2 minutes, a release does not. |
+| the reserve | `max(5 %, 2 GiB)` of the cache disk, the free space under which `/micropod/capacity` refuses starts, or the policy's `minFreeBytes` when that is more. |
+| the target under pressure | the reserve again above it, at most a tenth of the disk more (32 GiB disk: below 2 GiB free, frees to 4 GiB; 94 GiB: below 4.7, to 9.4). Measured on the disk, so every byte there counts: the scopes' stores, the sealed Go store, writers' Go views and the trash. |
+| a round | at most 50 units that hold bytes; empty units do not count and are dropped as they come. A pass goes on round after round while a round stopped at that cap and the target is not met. |
+| victims | age first (units unused for `maxAgeDays`, least recently used first). Then, when the pass must free space, the scopes over their share give it up first, each down to its share (`quota`); then any scope's (`budget`, or `pressure`). Under pressure the victims are the units that free the most for how long ago they were used (bytes × (time since last use + 10 min); a scope a running container uses counts as used now), and units that hold nothing are skipped; otherwise least recently used first. A unit in use or marked by the crash fence is never touched; a Go build cache is trimmed oldest entries first rather than evicted whole (except for its age). |
+| the share | `cache.scopeQuotaBytes` in `machine.json` (passed to the guest as a key the host does not know), else half the stores' budget (`maxBytes`, else the cache disk less its reserve). While a scope over its share holds its excess (a running container, a crash-fence mark, entries too recent to trim), the scopes within their share keep their stores: one project cannot take the disk while the others are emptied. Half, because a runaway writer is then cut to half the budget before any other project loses a store, while the largest project on the rig (under 1 GiB of 28 GiB in the captured `Tests/MicropodAppTests/Fixtures/Rig/caches.json`) is far within it. The share applies only when a pass must free space; with room on the disk and the stores within `maxBytes` a project may hold more. |
+| the other holders | retained pulls give the OS disk back under twice its reserve, now checked every 2 s (was 30 s); a sealed Go seed must leave the cache disk its reserve plus 3 GiB to start and is stopped at the reserve, so a seed never makes the janitor evict a project's store. The sealed store has its own budget (`sealedGo.maxBytes`) and is never evicted by the janitor; a shortfall names its bytes. |
+
+What it reports (additive):
+
+- `GET /micropod/caches` `evictions.recent[]`: the latest 256 units evicted or trimmed, oldest first: `{unix, scope, unit, bytes, files, reason, partial}` with `reason` `age`, `budget`, `pressure`, `quota` (the janitor's) or `prune` (`POST /micropod/caches/prune`, `DELETE /micropod/caches`), and `partial: true` for a Go build-cache trim. `evictions.byReason`: `{reason: {units, files, bytes}}` since the engine started.
+- `evictions.shortfall`, while the latest janitor pass could not meet its target: `{unix, trigger, needBytes, shortBytes, freeBytes, reserveBytes, targetFreeBytes, shareBytes, storesBytes, sealedBytes, otherBytes, held: [{scope, inUseBytes, dirtyBytes, overShareBytes, protectedBytes, units}]}`, the largest holders first. Gone once a pass meets its target. The engine logs it once (again when who holds it changes, or 10 minutes later); from the battle gate's quick run (receipt `quick-96a1b089`), the filler's writer still running: `cache janitor (pressure): could not free 4.2 GiB of the 4.2 GiB it needed (cache disk 0 MiB free, reserve 2.0 GiB, target 4.0 GiB); bt-fill holds 14.5 GiB over its share 13.6 GiB, 28.1 GiB in use (gomod); kept 3.3 GiB of 11 scopes within their share while another holds its excess; scope stores 31.4 GiB, sealed Go store 0 MiB, other 66 MiB`; 12 s later, 5 s after the writer exited, `cache janitor (release) freed 30180122624 bytes (1 units; …)` and `cache janitor: the shortfall is over`.
+- `GET /micropod/metrics`: `cache_evictions_by_reason` (`{reason: {units, files, bytes}}`), `cache_janitor_passes` (`{timer|pressure|enospc|release: count}`), `cache_janitor_shortfalls`. The older `cache_evictions`, `cache_evicted_*` and `cache_last_sweep_unix` are unchanged.
+- `POST /micropod/caches/prune` answers `actions[].reason` and, where they apply, `pressure`, `scopeShareBytes`, `needBytes`, `shortBytes`, `held` and `capReached`. A requester's prune with `maxBytes` chooses its victims as the janitor does (the share, and under pressure by size and recency); one that names only a scope or a tool evicts all of it, as before.
+
+Not covered: a cache disk out of inodes with bytes free (the target is in bytes); the sealed store above its own budget is the seeder's to trim.
+
+## Resource series: per-container and machine stats
+
+The engine samples every container's cgroup and its own kernel every 5 s and keeps the result, so a client draws CPU, memory and disk per container and for the whole machine, as sparklines, from one request instead of polling `docker stats` for each container. Nothing is asked of containerd or of the containers to answer: every answer comes from the engine's own store (`guest/runner/stats_*.go`). Schema `micropod.stats.v1`: within it a field is only ever added, never renamed, removed or given another unit; every answer carries `schema`, and the host's decoder refuses another major version rather than misread it.
+
+### Where to read it
+
+| surface | how |
+| --- | --- |
+| the engine, on the machine's socket (`~/.micropod/hvf/run/docker.sock`) | `GET /micropod/stats/containers`, `/micropod/stats/containers/{id}`, `/micropod/stats/families`, `/micropod/stats/machine` (any `/v1.NN` prefix) |
+| the engine, on a job's delegated socket | the same, scoped to the job's family; `/micropod/stats/machine` is refused ([below](#scoping)) |
+| the host API (Connect, gRPC and REST on `:45454` and `~/.micropod/api.sock`) | `RigService/ListEngineContainerStats`, `GetEngineContainerStats`, `ListEngineFamilyStats`, `GetEngineMachineStats` (`proto/micropod/v1/stats.proto`); REST `GET /v1/rig/stats/containers`, `/v1/rig/stats/containers/{id}`, `/v1/rig/stats/families`, `/v1/rig/stats/machine` |
+| Go (Cuttlefish) | `micropodv1connect.RigServiceClient` from `sdk/go/gen` |
+| the Micropod app (Rig tab, menu bar) | the engine's socket: `/micropod/stats/containers?since=600&step=15&fields=…&machine_fields=…` every 10 s while the panel or the Rig tab shows, then with `after=` its grid's last bucket; one container's series (`/containers/{id}`, 10 min, 1 h or 24 h) while its detail pane shows. An engine without the routes (501) is asked again every 5 minutes and `docker stats` is sampled meanwhile |
+| MCP | `engine_stats` (`view`: containers, container, families, machine) |
+| CLI | `micropod machine top [<container>] [--families \| --machine] [--since 10m] [--step 30s] [--watch] [--json]` (`machine stats <name>` stays Apple's machines') |
+
+The host API is a pass-through: each call is one guest request, and the guest's JSON decodes into the proto messages as it is (their field names are the engine's JSON keys). It never boots the machine: `unavailable` while the machine does not serve, while its engine predates the routes (HTTP 501 from the guest), or while the sampler is off; `not_found` for a container the engine has no stats for; `invalid_argument` for a query the engine refuses.
+
+### Cadence and retention
+
+| what | value | setting (machine.json `cache.stats`) |
+| --- | --- | --- |
+| a sample of every running container and of the machine | every 5 s, on multiples of 5 s of the guest's clock | `intervalSeconds` 1 to 60 |
+| full resolution | the last hour (720 samples at 5 s) | |
+| one point a minute | the last 24 hours (1440 points) | |
+| a container's writable layer and its volumes' size | each at most once a minute, and never again sooner than 50 times what its last measurement took | `diskIntervalSeconds` 10 to 3600; 0 turns sizes off |
+| a container that stopped running (exited, or removed) | its series is kept 30 minutes after it stopped, 512 such series at most (the oldest stop goes first) | `retainExitedMinutes` 1 to 1440 |
+| all series together | at most 32 MiB | `maxMemoryMiB` 4 to 1024 |
+| everything | on | `mode`: `on`, `off` |
+
+Each minute point holds that minute's samples: the mean of a rate or a share, the max of memory, pids, sizes and the kernel's avg10 shares, the min of free space and available memory, the sum of event counts (each field's own rule is in the tables below). A request's buckets aggregate the same way. A bucket takes minute points only for the minutes before the one holding the oldest full-resolution sample, so the minute a container started (or the ring was cut in) is counted once.
+
+Retention, precisely:
+
+- A container is listed while the engine has it (created, running, exited), and once removed while its series is kept. After that a stopped container still in the engine is listed with its identity and exit, `latest` null and every bucket null; a removed one is gone.
+- A restart (by its policy or `docker restart`) continues the container's series. The buckets while it was down are null, and the first sample after the start has no rates (its new cgroup's counters start again).
+- A container that ran for less than one interval may have no sample at all: it is listed with its state, exit code and OOM flag, `latest` null.
+- At the memory budget, the series of containers that no longer run go first (the oldest stop first), then the running series with the most points give up their oldest quarter, minute points first. A container never loses its latest sample. `sampler.evicted_points` counts what went.
+- The series live in the engine's memory: a machine restart or a payload apply starts them empty.
+
+### Scoping
+
+| socket | sees |
+| --- | --- |
+| the machine's own socket, no family named | every container, the families, the machine and the sampler |
+| the machine's socket with `X-Micropod-Family: <name>` or `?family=<name>` | that family's containers and family row (both given and different: 403); the machine and the sampler too. The header attributes, it is no boundary, as everywhere on that socket |
+| a job's delegated socket | only its own family (the containers `docker ps` there shows, removed ones included), never the machine's figures or the sampler (`/micropod/stats/machine` answers 403, the list has no `machine` or `sampler`); another family's container is 404 by ID, name and prefix. Every other `/micropod/*` route stays refused there |
+| the host API | as the machine's own socket |
+
+### The query
+
+Every route takes the same parameters; the host API's `EngineStatsQuery` has a field for each (seconds as integers).
+
+| parameter | meaning | default |
+| --- | --- | --- |
+| `since` | the series window, back from the latest sample: a Go duration (`10m`, `90s`, `2h`) or seconds; more than 0 and at most `24h` | the list: no series at all; the other routes: `10m` |
+| `after` | Unix ms: buckets from the one holding `after + 1` on, for a client that polls and appends. It replaces its buckets from the answer's `start_unix_ms` on (the first may have grown) | |
+| `step` | bucket width, a duration or seconds | the resolution the window needs: the interval within the last hour, 1 minute beyond it. Always rounded up to a whole number of that resolution, and widened so a series has at most 720 buckets |
+| `fields` | series columns, comma-separated, by the sample field names below (the machine route: the machine's) | every column |
+| `machine_fields` | the list's machine columns | every column |
+| `state` | `running`, `exited` (exited, dead or removed) or `all` | `all` |
+| `family` | only that family | every family the socket sees |
+| `labels` | `default` (keys starting `io.micropod.`, `cuttle.`, `cuttlefish.`, `com.docker.compose.project`, `com.docker.compose.service`, `org.testcontainers`; values cut to 256 bytes), `all` or `none` | `default` |
+
+An unknown field name, parameter value, or a window past 24 h is HTTP 400 naming the problem; an ambiguous ID prefix 409; no such container 404; a sampler that is off (or not running yet) 503; any other method than GET or HEAD 405.
+
+Every series of one answer is on the same grid: bucket `i` covers `[start_unix_ms + i*step_ms, start_unix_ms + (i+1)*step_ms)`, `start_unix_ms` is a multiple of `step_ms`, and the last bucket holds the latest sample (`sampled_unix_ms`). So families' series add up bucket for bucket, and two answers with the same step line up.
+
+### The answers
+
+Every answer starts with `schema` (`"micropod.stats.v1"`), `sampled_unix_ms` (the latest sample, Unix ms) and `interval_seconds`.
+
+| route | then |
+| --- | --- |
+| `/containers` | `containers` (newest created first), `families` (the most running first), and on the machine's socket `machine` and `sampler` |
+| `/containers/{id}` | `container`. `{id}` is a full ID, a name (one still in the engine first, else the latest to stop) or a unique ID prefix of at least 4 |
+| `/families` | `families` |
+| `/machine` | `machine`, `sampler` |
+
+A container:
+
+| field | |
+| --- | --- |
+| `id`, `name`, `image`, `image_id` | as `docker inspect` has them |
+| `family` | the family it counts under, as in the [capacity report](#admission-the-capacity-report): a delegated socket's owner and what it created, named by the owner's `io.micropod.family` label or its name; or the host's containers with the same `io.micropod.family` (`X-Micropod-Family`); `""` for the host's own, unattributed |
+| `owner_id` | the container whose delegated socket created it; `""` when the host did |
+| `trust`, `cache_scope` | its tier (`trusted`, `untrusted`, `readonly`) and dependency-cache scope; `""` without a cache plan |
+| `stand_in` | `buildkitd` or `binfmt` for a [stand-in](#builds-buildx-builders-the-classic-builder-privileged-containers); absent otherwise |
+| `labels` | per `labels`; absent when none |
+| `limits` | `cpus` (CPU quota in CPUs, 0 for none), `memory_bytes`, `pids`: what the engine gave it |
+| `state` | `created`, `running`, `paused`, `restarting`, `exited`, `dead`, or `removed` |
+| `created_unix_ms`, `started_unix_ms`, `finished_unix_ms` | 0 for never; `finished` is the latest exit |
+| `exit_code`, `oom_killed`, `restarts` | the latest exit, whether the kernel's OOM killer (or the [memory-pressure rule](#a-container-that-thrashes-at-its-memory-limit)) ended it, starts by its restart policy |
+| `latest` | the newest sample, the last one for a container that stopped; null before the first and once its series went |
+| `series` | with a window: `start_unix_ms`, `step_ms`, `count`, then one array of `count` values per column |
+| `pressure_guard` | what the [memory-pressure rule](#a-container-that-thrashes-at-its-memory-limit) makes of it ([below](#the-memory-pressure-rules-state)); null for a container the rule never read (one that never ran, or a kernel without PSI) |
+
+A container sample (`latest`, and the series columns but the four latest-only fields). Rates are over the interval before `t_unix_ms`; gauges are the value at it; counts are since the sample before. `null` is a value the sample does not have.
+
+| field | unit | from (the container's cgroup v2) | bucket | null when |
+| --- | --- | --- | --- | --- |
+| `t_unix_ms` | Unix ms | | | |
+| `cpu_cores` | CPU-seconds per second (1 = one CPU busy) | `cpu.stat` `usage_usec` | mean | the first sample of a start |
+| `cpu_throttled_cores` | throttled CPU-seconds per second, summed over CPUs | `cpu.stat` `throttled_usec` | mean | the first sample |
+| `mem_bytes` | bytes: anonymous memory and page cache | `memory.current` | max | |
+| `mem_working_set_bytes` | bytes: `memory.current` less `inactive_file`, what `docker stats` calls usage | `memory.current`, `memory.stat` | max | |
+| `mem_pressure_some_pct`, `mem_pressure_full_pct` | share of the time between two reads of `memory.pressure` (about the interval), 0 to 100, in which some (all) of its tasks waited on memory | `memory.pressure` totals, as the memory-pressure rule read them (below) | mean | the first sample |
+| `cpu_pressure_some_pct`, `io_pressure_some_pct` | the same for CPU and IO | `cpu.pressure`, `io.pressure` | mean | the first sample |
+| `io_read_bps`, `io_write_bps` | bytes per second to and from block devices | `io.stat` | mean | always on the shipped guest: its cgroups do not enable the io controller (guest init and `start.sh` enable cpu, memory, pids and cpuset). The machine's disk IO is in the machine sample |
+| `pids` | processes and threads | `pids.current` | max | |
+| `rootfs_bytes` | bytes on disk of its writable layer | the snapshotter's usage, as `docker system df` | max | not measured yet, or sizes off |
+| `volumes_bytes` | bytes on disk of the named volumes it mounts, shared dependency caches left out | a walk of each volume, as `docker system df -v` | max | not measured yet, or sizes off |
+| `mem_peak_bytes` | latest only: the most since this start | `memory.peak` | | |
+| `mem_max_bytes` | latest only: its memory limit | `memory.max` | | no limit (`max`) |
+| `oom_kills` | latest only: processes the OOM killer ended in this start | `memory.events` `oom_kill` | | |
+| `disk_unix_ms` | latest only: when the sizes were measured | | | |
+| `mem_pressure_some_avg10`, `mem_pressure_full_avg10` | the kernel's own running share of the last ~10 s, 0 to 100, in which some (all) of its tasks waited on memory: `full` is what the memory-pressure rule judges | `memory.pressure` `avg10`, as the rule read it | max | the file could not be read |
+| `mem_events_max` | count: charges that met `memory.max` since the sample before (a container at its limit) | `memory.events` `max` | sum | the first sample of a start; a counter that went back |
+| `mem_events_oom` | count: times the limit was hit and reclaim failed | `memory.events` `oom` | sum | as above |
+| `mem_events_oom_kill` | count: processes the OOM killer ended | `memory.events` `oom_kill` | sum | as above |
+
+`memory.pressure` and `memory.events` are the memory-pressure rule's reads: it reads both files of every running container every 2 s (`memory.events` only for the stats; on its own it reads it only for a container over its threshold), and the sampler takes its latest read instead of opening them again. It opens them itself only when the rule has no read of that container from the last 5 s that is newer than the one its previous sample used: a container the rule does not follow, a kernel without PSI, or a sampler `intervalSeconds` under the rule's 2 s (every other sample there). A share is then over the time between the rule's two reads, the later of which may be up to 2 s before the sample's `t_unix_ms`.
+
+#### The memory-pressure rule's state
+
+A container's `pressure_guard`:
+
+| field | |
+| --- | --- |
+| `state` | `cool` (followed, not thrashing); `hot` (`full` avg10 at or over the threshold while at its own limit: a run is being counted); `would_kill` (a run reached its verdict under `action: report`; held until the run eases); `killed` (the rule killed it: exit 137, `oom_killed` true, the reason in `State.Error`); `kill_failed` (the kill was refused; the run is not judged again until it eases); `off` (not judged: the action is `off`, or the container is paused) |
+| `hot_since_unix_ms` | when the current hot run began (of a container that stopped, its last); 0 outside one |
+| `hot_seconds` | the run's observed length (a gap of more than 10 s between two reads counts 10 s), to 0.1 s |
+| `peak_full_avg10` | the run's highest `full` avg10 |
+| `reason` | `would_kill`, `killed`, `kill_failed`: the kill's reason (`killed: sustained memory pressure at its 8 GiB limit (…)`), as the container's stderr and `State.Error` have it |
+| `updated_unix_ms` | the rule's read the state is from |
+
+A container that stopped keeps the state of the rule's last read while it ran, except that `killed` is given whenever the rule's kill ended its latest start, and a `killed` whose exit was not that kill (it exited another way first) reads `hot`. A start in a new runtime container (a restart) begins with no state until the rule's first read of it.
+
+A family: `name`, `containers` (how many the answer lists), `running`, `latest` (the running members' latest samples summed; null with none running) and with a window `series` (every listed member's buckets summed: a bucket where no member had a value is null). Every column is summed, the shares and avg10 shares too: a family's share is not a share of anything (read its members' for that); its event counts are the family's events.
+
+The machine: `cpus`, `memory_bytes`, `os_disk_total_bytes`, `cache_disk_total_bytes` (0 without a cache disk), `latest`, with a window `series`, and `pressure_guard`: the memory-pressure rule's policy in force (`action`, `full_avg10`, `seconds`), the running containers it follows (`watched`) and of them hot now (`hot`), and since the engine started `kills_total`, `kill_failures_total`, `reports_total` (verdicts under `report`), `runs_total` (hot runs begun) and `eased_total` (runs that eased before a verdict), as `/micropod/metrics` counts them. Its sample:
+
+| field | unit | from | bucket |
+| --- | --- | --- | --- |
+| `cpu_cores` | busy CPUs over the interval | `/proc/stat` | mean |
+| `mem_used_bytes`, `mem_available_bytes` | bytes | `/proc/meminfo` (`MemTotal - MemAvailable`, `MemAvailable`) | max, min |
+| `cpu_pressure_some_pct`, `mem_pressure_some_pct`, `mem_pressure_full_pct`, `io_pressure_some_pct`, `io_pressure_full_pct` | share of the interval, 0 to 100 | `/proc/pressure/*` totals | mean |
+| `os_disk_free_bytes`, `cache_disk_free_bytes` | bytes (`cache_*` null without a cache disk) | `statfs` | min |
+| `os_disk_read_bps`, `os_disk_write_bps`, `cache_disk_read_bps`, `cache_disk_write_bps` | bytes per second, whoever caused them | `/proc/diskstats` | mean |
+| `containers_running` | containers sampled in the pass | | max |
+| `containers_cpu_cores`, `containers_mem_bytes`, `containers_mem_working_set_bytes`, `containers_io_read_bps`, `containers_io_write_bps`, `containers_pids` | the containers' samples of the same pass, summed: 0 with none running, null when none of them has the value (`containers_io_*` on the shipped guest) | | mean for rates, max for the rest |
+| `load1` | | `/proc/loadavg` | mean |
+
+The sampler: its policy (`interval_seconds`, `disk_interval_seconds`, `retain_exited_seconds`, `max_memory_bytes`), what it holds (`memory_bytes`, `series`, `points`, `evicted_points`), and what it costs (`passes`, `containers_sampled`, `last_pass_unix_ms`; of the latest pass `last_pass_ms`, `last_pass_cpu_ms` and `last_pass_lock_ms`, how long it held the engine's lock; `cpu_seconds_total`; `disk_passes`, `last_disk_pass_ms`, `disk_cpu_seconds_total` for the sizes).
+
+Through the host API the same fields arrive in the proto messages: a null value is an unset `optional` field (`hasCpuCores` false in Swift), a null bucket is NaN, and the REST and Connect JSON spell field names in lowerCamelCase, NaN as `"NaN"` and 64-bit integers as strings, as proto3 JSON does. The MCP tool and `machine top --json` keep the engine's snake_case names.
+
+### One request for every container's latest sample and a 10-minute sparkline
+
+On the machine's socket, a client that draws a row per container with three sparklines asks once:
+
+```
+curl -s --unix-socket ~/.micropod/hvf/run/docker.sock \
+  'http://d/micropod/stats/containers?since=10m&step=30s&fields=cpu_cores,mem_working_set_bytes,volumes_bytes&machine_fields=cpu_cores,mem_used_bytes'
+```
+
+The answer below is a throwaway machine's (6 vCPUs, the engine of this change), with one Cuttlefish-like job family: an attempt container with a 4-CPU, 2 GiB limit and a workspace volume, busy on one CPU, holding 48 MiB of shared memory and with a 96 MiB file in its volume; a service container; and a step that ran 12 s at one CPU and exited 0. The third container (`cf-run-4242-postgres`, idle) is left out here; nothing else is edited. The attempt's `mem_bytes` (154 MB) is mostly its volume file's page cache; `mem_working_set_bytes` (52 MB) is what it holds. The family's last `cpu_cores` bucket adds the step's CPU to the attempt's. The machine's buckets before the engine started are null.
+
+```json
+{
+  "schema": "micropod.stats.v1",
+  "sampled_unix_ms": 1796038700001,
+  "interval_seconds": 5,
+  "containers": [
+    {
+      "id": "c6ee664575f6136677f8bf0d0f49cf3f01c4970295be9f01ec9748fa8d51b46a",
+      "name": "cf-run-4242-migrate",
+      "image": "alpine:3.20",
+      "image_id": "sha256:ab3fe4defd29ba6231229a4d41440ac8bde8218e85870e53876277faa24b35c4",
+      "family": "cf-run-4242",
+      "owner_id": "",
+      "trust": "untrusted",
+      "cache_scope": "default",
+      "labels": {
+        "io.micropod.family": "cf-run-4242"
+      },
+      "limits": {
+        "cpus": 0,
+        "memory_bytes": 8397287424,
+        "pids": 65536
+      },
+      "state": "exited",
+      "created_unix_ms": 1796038685347,
+      "started_unix_ms": 1796038685410,
+      "finished_unix_ms": 1796038697442,
+      "exit_code": 0,
+      "oom_killed": false,
+      "restarts": 0,
+      "latest": {
+        "t_unix_ms": 1796038695000,
+        "cpu_cores": 1,
+        "cpu_throttled_cores": 0,
+        "mem_bytes": 1064960,
+        "mem_working_set_bytes": 1064960,
+        "mem_pressure_some_pct": 0,
+        "mem_pressure_full_pct": 0,
+        "cpu_pressure_some_pct": 0,
+        "io_pressure_some_pct": 0,
+        "io_read_bps": null,
+        "io_write_bps": null,
+        "pids": 3,
+        "rootfs_bytes": 8192,
+        "volumes_bytes": 0,
+        "mem_peak_bytes": 5459968,
+        "mem_max_bytes": 8397287424,
+        "oom_kills": 0,
+        "disk_unix_ms": 1796038691430
+      },
+      "series": {
+        "start_unix_ms": 1796038080000,
+        "step_ms": 30000,
+        "count": 21,
+        "cpu_cores": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 1],
+        "mem_working_set_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 1101824],
+        "volumes_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0]
+      }
+    },
+    {
+      "id": "3cf2b81eed66099cc944545dafc7cc0c3ea8564d4d361b21cfc8dcb189000f69",
+      "name": "cf-attempt-4242",
+      "image": "alpine:3.20",
+      "image_id": "sha256:ab3fe4defd29ba6231229a4d41440ac8bde8218e85870e53876277faa24b35c4",
+      "family": "cf-run-4242",
+      "owner_id": "",
+      "trust": "untrusted",
+      "cache_scope": "default",
+      "labels": {
+        "cuttle.kind": "attempt",
+        "cuttle.owner": "agent-desktop",
+        "cuttle.run_id": "4242",
+        "io.micropod.family": "cf-run-4242"
+      },
+      "limits": {
+        "cpus": 4,
+        "memory_bytes": 2147483648,
+        "pids": 65536
+      },
+      "state": "running",
+      "created_unix_ms": 1796038601638,
+      "started_unix_ms": 1796038601781,
+      "finished_unix_ms": 0,
+      "exit_code": 0,
+      "oom_killed": false,
+      "restarts": 0,
+      "latest": {
+        "t_unix_ms": 1796038700001,
+        "cpu_cores": 1,
+        "cpu_throttled_cores": 0,
+        "mem_bytes": 153554944,
+        "mem_working_set_bytes": 52412416,
+        "mem_pressure_some_pct": 0,
+        "mem_pressure_full_pct": 0,
+        "cpu_pressure_some_pct": 0,
+        "io_pressure_some_pct": 0,
+        "io_read_bps": null,
+        "io_write_bps": null,
+        "pids": 2,
+        "rootfs_bytes": 12288,
+        "volumes_bytes": 100667392,
+        "mem_peak_bytes": 155426816,
+        "mem_max_bytes": 2147483648,
+        "oom_kills": 0,
+        "disk_unix_ms": 1796038671431
+      },
+      "series": {
+        "start_unix_ms": 1796038080000,
+        "step_ms": 30000,
+        "count": 21,
+        "cpu_cores": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0.997, 0.997, 0.999, 1, 1],
+        "mem_working_set_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 53112832, 53112832, 53104640, 53104640, 53104640],
+        "volumes_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 100667392, 100667392, 100667392, 100667392, 100667392]
+      }
+    }
+  ],
+  "families": [
+    {
+      "name": "cf-run-4242",
+      "containers": 3,
+      "running": 2,
+      "latest": {
+        "t_unix_ms": 1796038700001,
+        "cpu_cores": 1,
+        "cpu_throttled_cores": 0,
+        "mem_bytes": 153886720,
+        "mem_working_set_bytes": 52744192,
+        "mem_pressure_some_pct": 0,
+        "mem_pressure_full_pct": 0,
+        "cpu_pressure_some_pct": 0,
+        "io_pressure_some_pct": 0,
+        "io_read_bps": null,
+        "io_write_bps": null,
+        "pids": 3,
+        "rootfs_bytes": 20480,
+        "volumes_bytes": 100667392
+      },
+      "series": {
+        "start_unix_ms": 1796038080000,
+        "step_ms": 30000,
+        "count": 21,
+        "cpu_cores": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0.997, 0.997, 0.999, 1, 2],
+        "mem_working_set_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 53690368, 53690368, 53682176, 53682176, 54784000],
+        "volumes_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 100667392, 100667392, 100667392, 100667392, 100667392]
+      }
+    }
+  ],
+  "machine": {
+    "cpus": 6,
+    "memory_bytes": 8397287424,
+    "os_disk_total_bytes": 33818648576,
+    "cache_disk_total_bytes": 8453079040,
+    "latest": {
+      "t_unix_ms": 1796038700001,
+      "cpu_cores": 1.624,
+      "mem_used_bytes": 243048448,
+      "mem_available_bytes": 8154238976,
+      "cpu_pressure_some_pct": 0.01,
+      "mem_pressure_some_pct": 0,
+      "mem_pressure_full_pct": 0,
+      "io_pressure_some_pct": 0.05,
+      "io_pressure_full_pct": 0.05,
+      "os_disk_free_bytes": 23367290880,
+      "cache_disk_free_bytes": 8436260864,
+      "containers_running": 2,
+      "containers_cpu_cores": 1,
+      "containers_mem_bytes": 153886720,
+      "containers_mem_working_set_bytes": 52744192,
+      "containers_io_read_bps": null,
+      "containers_io_write_bps": null,
+      "containers_pids": 3,
+      "load1": 1.02,
+      "os_disk_read_bps": 7372,
+      "os_disk_write_bps": 182650,
+      "cache_disk_read_bps": 0,
+      "cache_disk_write_bps": 0
+    },
+    "series": {
+      "start_unix_ms": 1796038080000,
+      "step_ms": 30000,
+      "count": 21,
+      "cpu_cores": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 1.019, 1.019, 1.008, 1.004, 1.5],
+      "mem_used_bytes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 259170304, 259170304, 251023360, 239415296, 249798656]
+    }
+  },
+  "sampler": {
+    "interval_seconds": 5,
+    "disk_interval_seconds": 60,
+    "retain_exited_seconds": 1800,
+    "max_memory_bytes": 33554432,
+    "memory_bytes": 13038,
+    "series": 3,
+    "points": 69,
+    "passes": 20,
+    "containers_sampled": 2,
+    "last_pass_unix_ms": 1796038700001,
+    "last_pass_ms": 0.152,
+    "last_pass_cpu_ms": 0.149,
+    "last_pass_lock_ms": 0.011,
+    "cpu_seconds_total": 0.003035621,
+    "disk_passes": 3,
+    "last_disk_pass_ms": 0.37,
+    "disk_cpu_seconds_total": 0.000529292,
+    "evicted_points": 0
+  }
+}
+```
+
+The memory-pressure rule's fields, measured on a throwaway machine (4 vCPUs, 8 GiB, this engine) on 30 Nov 2026. Two containers at a 512 MiB limit each held 440 MiB in `/dev/shm` while 12 readers cycled through 160 MiB of files in their writable layer: reclaim at the limit always found a file page to take, and every reader refaulted it. Their own `full` avg10 held at 13-18 %, so the rule was set to `{"fullAvg10": 10, "seconds": 60}` (its floor; the default 50 % is for the livelock above). The first ran under `action: kill` and was killed 60 s into its run; the second under `action: report`. Asked with `?since=5m&step=30s&fields=mem_pressure_full_avg10,mem_events_max,mem_events_oom_kill&labels=none&state=all`, trimmed to these two (and the other fields of `latest` left out):
+
+```json
+{
+  "containers": [
+    {
+      "name": "cf-run-5102-build-3",
+      "state": "running",
+      "exit_code": 0,
+      "oom_killed": false,
+      "latest": {
+        "t_unix_ms": 1796043055000,
+        "mem_working_set_bytes": 498761728,
+        "mem_max_bytes": 536870912,
+        "mem_pressure_some_avg10": 16.31,
+        "mem_pressure_full_avg10": 15.37,
+        "mem_events_max": 115336,
+        "mem_events_oom": 0,
+        "mem_events_oom_kill": 0
+      },
+      "series": {
+        "start_unix_ms": 1796042730000,
+        "step_ms": 30000,
+        "count": 11,
+        "mem_pressure_full_avg10": [15.84, 16.61, 17.4, 17.2, 17.5, 16.68, 16.03, 17.31, 16.63, 16.45, 15.58],
+        "mem_events_max": [653087, 657059, 672212, 653107, 625355, 657887, 765788, 672840, 633338, 569806, 628947],
+        "mem_events_oom_kill": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+      },
+      "pressure_guard": {
+        "state": "would_kill",
+        "hot_since_unix_ms": 1796042698962,
+        "hot_seconds": 356,
+        "peak_full_avg10": 18.49,
+        "reason": "killed: sustained memory pressure at its 512 MiB limit (memory stall full avg10 10 % or more for 60 s; last 14.9 %, 511.98 MiB in use)",
+        "updated_unix_ms": 1796043054966
+      }
+    },
+    {
+      "name": "cf-run-5102-build",
+      "state": "exited",
+      "exit_code": 137,
+      "oom_killed": true,
+      "latest": {
+        "t_unix_ms": 1796042670001,
+        "mem_working_set_bytes": 502796288,
+        "mem_max_bytes": 536870912,
+        "mem_pressure_some_avg10": 14.73,
+        "mem_pressure_full_avg10": 13.5,
+        "mem_events_max": 96334,
+        "mem_events_oom": 0,
+        "mem_events_oom_kill": 0
+      },
+      "pressure_guard": {
+        "state": "killed",
+        "hot_since_unix_ms": 1796042610966,
+        "hot_seconds": 58,
+        "peak_full_avg10": 15.81,
+        "reason": "killed: sustained memory pressure at its 512 MiB limit (memory stall full avg10 10 % or more for 60 s; last 12.6 %, 511.88 MiB in use)",
+        "updated_unix_ms": 1796042668963
+      }
+    }
+  ],
+  "machine": {
+    "pressure_guard": {
+      "action": "report",
+      "full_avg10": 10,
+      "seconds": 60,
+      "watched": 47,
+      "hot": 1,
+      "kills_total": 1,
+      "kill_failures_total": 0,
+      "reports_total": 1,
+      "runs_total": 3,
+      "eased_total": 1
+    }
+  }
+}
+```
+
+`mem_events_max` is about 21 000 a second at the limit (a bucket sums 6 samples); the killed container's series is null in this window (it stopped before it). Two things the figures do not say: a stopped container's `hot_seconds` is of the sampler's last read while it ran, up to one interval before the kill (58 here against the rule's 60, which the reason states); and a container the kernel OOM-killed in its last interval keeps `oom_kills` and `mem_events_oom_kill` 0 in `latest` (its cgroup went with it; a third container here, whose `tail /dev/zero` the kernel OOM-killed at its 128 MiB limit between two samples, reads `oom_killed: true` and both 0). `oom_killed` is the flag to read.
+
+Its size grows with the containers, the columns and the window, never past 720 buckets a series: with 100 running containers on the same machine this request was 143 KB and took 0.8 ms; with every column 262 KB (1.4 ms); with no window (the latest samples only) 96 KB (0.7 ms); an hour of every column at 5 s, 5.1 MB (18.6 ms). A client that polls keeps the grid and asks with `after=<its last bucket's start>` and the same `step`, so each answer is a bucket or two per series. A UI that refreshes faster than the interval gains nothing: the store changes once per interval (`sampled_unix_ms`).
+
+### Settings
+
+```
+f=~/.micropod/hvf/machine.json
+jq '.cache.stats = {"intervalSeconds": 5, "diskIntervalSeconds": 60, "retainExitedMinutes": 30, "maxMemoryMiB": 32}' "$f" > "$f.new" && mv "$f.new" "$f"
+micropod machine cache policy --docker-socket any     # re-renders run/guest-config/cache-policy.json; the engine reads it within 2 s
+curl -s --unix-socket ~/.micropod/hvf/run/docker.sock 'http://d/micropod/stats/machine?since=10s' | jq .sampler
+```
+
+(`--docker-socket any` on the rig, as for the [sealed store](#turning-it-on): pass the machine's own value.) Every key is optional; one of the wrong type or out of range keeps its default and is logged (`cache policy: stats.…: the stats sampler keeps that setting's default`), never failing the rest of the cache policy. `{"mode": "off"}` stops sampling and drops what is held; every route then answers 503. A new interval applies from the next sample; the full-resolution ring of a series already held is resized to an hour at the new interval (the minute points stay). An engine without this change ignores the key.
+
+### What it costs
+
+Measured on a throwaway 6-vCPU, 8 GiB machine (the payload of a9a2bb8d, the rig's policy) on 30 Nov 2026, before the sampler took `memory.pressure` and `memory.events` from the memory-pressure rule and gained five columns: a pass now opens two files fewer a container while the rule's reads are fresh, and the rule opens `memory.events` of every container every 2 s while the sampler runs (one file more a container every 2 s); the figures below were not measured again on a machine:
+
+| what | figure |
+| --- | --- |
+| one pass over 100 running containers, every 5 s | 2.28 ms median (3.50 max), of which 2.27 ms CPU (`last_pass_ms`, `last_pass_cpu_ms`, over 24 passes): about 23 µs a container, 0.05 % of one CPU |
+| the engine lock a pass holds (the copy of a few fields per container) | 0.035 ms median, 0.053 ms max (`last_pass_lock_ms`): what a start or stop can wait for the sampler |
+| the engine process in all, 100 idle containers, 180 s windows (`/micropod/metrics?host=1`) | 0.156 % and 0.139 % of one CPU with the sampler, 0.050 % with `stats.mode: off`: the sampler, its size walks and its garbage cost about 0.1 % of one CPU |
+| sizes, 100 containers' layers and volumes | 12 to 36 ms a minute (`last_disk_pass_ms`) |
+| memory | 80 bytes a container point (an 8-byte time and 18 four-byte values), 96 a machine point: at most 58 KB a container for the hour and 115 KB for the day, about 10 KB for a 10-minute job; 100 containers for an hour about 5.8 MB. The rings grow as they fill, up to those sizes; `sampler.memory_bytes` counts what is allocated. The default 32 MiB holds a full day of about 190 containers before the budget trims |
+| a pass in the unit benchmark (`BenchmarkStatsPass100`, 100 containers' cgroup files on the test container's disk) | 1.17 ms, 28 KB and 1119 allocations. Measured again on 30 Nov 2026 in a 4-vCPU sandbox micro-VM, median of 5: a9a2bb8d 0.99 ms, 31 KB, 1120 allocations; with the five new columns, reading every file itself, 1.07 ms, 36 KB, 1121; with the rule's reads fresh (`BenchmarkStatsPass100WithTheRulesReads`, the rule's own round not counted) 0.88 ms, 30 KB, 920 |
+
+Checked against each container's own cgroup files, read from inside it over the same minute: a container running two busy loops read 2.0007 cores against its `cpu.stat`'s 1.9990; one holding 500 MiB of `/dev/shm` 524,357,632 bytes of working set against its `memory.current` of 525,012,992; a writer of 8 MiB with `oflag=direct` every half second gave a mean `os_disk_write_bps` of 16.46 MB/s against the guest's `/proc/diskstats` 16.35 MB/s; its writable layer read 268,451,840 bytes for a 268,435,456-byte file, and its volume 402,653,184 bytes against `du`'s 402,657,280. A container that exited 3 kept its state, exit code and series after `docker rm` (`state: removed`); one OOM-killed within its first second was listed with `exit_code` 137 and `oom_killed` true, and no sample.
+
+Not covered: per-container block IO bytes (the io controller, above); network bytes (`docker stats` still has them); GPU or other devices. The series do not survive an engine restart.
+
+## The sealed Go build store
+
+A project with no trusted writer has no Go build store, so every one of its Go steps compiles cold: the standard library and every third-party package, about 35 CPU-seconds a reader on the gate's fixture. The sealed store is a Go build cache the engine fills itself and every Go build-cache view of every container reads, of any project and tier, under the project's own store. Nothing a job does writes it: not a label, not a Docker API call, not a trusted writer.
+
+What it holds, per pinned toolchain image (by digest):
+
+- `std`: the standard library, one batch per build configuration (`cgo1`, `cgo0`, `notrimpath`, opt-in `race`), compiled from nothing but the toolchain. About 31 CPU-s and 158 MB for the first configuration, much less for each after (the second shares most entries).
+- `mod`: the public third-party packages readers compiled themselves, from module source the rig's dependency proxy holds and the checksum database verifies. A batch is made from a reader that missed: at its exit the engine reads its `go.mod` (through the descriptors its start bound its mounts from, never by resolving a path again; data, 64 KiB at most, `replace` and `exclude` refused) and recovers the import paths of the third-party packages it compiled from its own private upper; the seed then compiles exactly those packages' closure. On the gate's fixture that is 125 packages, 10 CPU-s and 75 MB, after which a new project's reader compiles only its own 3 packages.
+
+Measured on a throwaway 8-vCPU machine ([performance.md](performance.md#sealed-go-build-store-and-reader-views-2026-11-29)): a fresh project's untrusted reader went from 357 compiles, 28-30 CPU-s and 4.9-5.3 s to 3 compiles, 0.7-0.9 CPU-s and 0.35-0.43 s; 32 such readers at once from 148-163 s to 3.8-5.3 s.
+
+### Turning it on
+
+In `machine.json` `cache` (the host renders it into the guest's policy; a running machine applies it within 2 s):
+
+```json
+"sealedGo": {
+  "mode": "std",
+  "toolchains": ["docker.io/library/golang@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666"]
+}
+```
+
+then re-render it by setting a flag to the value the machine already has. On the rig, whose policy is `docker socket: any`, that is:
+
+```
+micropod machine cache policy --docker-socket any                     # prints "applied (…/run/guest-config/cache-policy.json)"
+jq .sealedGo.mode ~/.micropod/hvf/run/guest-config/cache-policy.json  # "std": the host rendered it
+micropod cache status | grep -E '^(POLICY|SEALED GO):'                # "sealed Go store std" once the guest read it (2 s)
+```
+
+With no flag, `micropod machine cache policy` only shows the policy and renders nothing: the guest keeps the policy it had, `sealedGo` absent included. Its `docker socket:` line names the value to pass back; on a machine whose policy is `trusted`, pass `--docker-socket trusted` instead, since `any` would change it. Every other key is optional: `configs` (default `cgo1`, `cgo0`, `notrimpath`), `maxBytes` (8 GiB, counted apart from the scopes' `maxBytes`), `scopeQuotaBytes` (2 GiB a requesting scope), `seedCPUs` (4, or half the machine's CPUs if fewer), `seedIdleBusyCPUs` (4), `seedFreezeBusyCPUs` (8), `seedsPerHour` (6), `seedsPerScopeHour` (2). A value the guest does not know fails the whole policy closed, as for the other host-owned keys. A toolchain must be named by its digest: `docker image inspect golang:1 --format '{{index .RepoDigests 0}}'` on the machine's socket gives it. The host checks each reference by the guest's own grammar (lowercase repository path; `golang@sha256:…` and `docker.io/library/golang@sha256:…` are one toolchain, named twice if both are listed), so a policy the host accepts never fails closed in the guest; `guest/runner/testdata/sealed_toolchain_refs.json` is the table both are tested against. The seeder takes a pinned toolchain only when the machine's record of that reference points at the digest itself and the image CRI runs for it is the one that digest's own content names (an index's linux/arm64 manifest's config): a job's `docker load` under `imageNames` shared can write a record of any name, `golang@sha256:<pin>` included, pointing at its own image, and such a record is refused (`sealed gobuild: toolchain …: the image record … points at …`), so nothing is seeded from it. With `sealedGo` not `off`, the seeder then pulls the reference by digest again, which has CRI write the record back at the digest's own content, and checks it again, so a job's load costs the key one pass (logged `…; pulled it again by digest, and it is the pinned toolchain`). If that pull fails (the registry unreachable), the key stays refused, and the next pass, 5 s later, tries again; with `sealedGo.mode: off` nothing is pulled. Under `imageNames: family` a job's names never reach the machine's records at all; the pinned image is always the machine's own record of the digest, never a family's.
+
+Switching it off: `mode: off` with the toolchains still listed stops seeding and takes the store out of every new view, and keeps the store. A policy the guest did not read from the host's file (a missing or invalid `cache-policy.json`, a share that did not mount, a value this engine does not know, all of which fail closed) never removes anything. A policy read from the file that pins no toolchain (the `sealedGo` section removed) removes the store only after a key has gone unpinned for 24 hours; one that pins other toolchains, every one of them resolved, removes the keys it no longer names at the next collection.
+
+Rollout order: ship with `sealedGo` absent; run the gate; set `mode: std` and run Cuttlefish's Phase A gate with `--require-sealed std`; once the depproxy has the cache-only mode below and `proxyUntrusted` is on, set `mode: modules` and run the gate with `--require-sealed modules`. Each switch is the re-render above, checked the same way. `mode: modules` without either runs as `std`, and `GET /micropod/caches` says why (`sealed.modulesWhyNot`: `no-go-proxy`, `proxy-untrusted-off`; a harvest says `depproxy-no-cache-only`).
+
+`"goViewTrimStamp": false` turns off the other change to Go views: each one's private upper gets a fresh `trim.txt`, so Go does not scan an aged store and white out its old entries in every view (on by default, with or without the sealed store).
+
+### What the dependency proxy must do for `mode: modules`
+
+The seed pod has loopback only; the engine relays its GOPROXY requests to the dependency proxy, nothing else, and only `GET`s of the GOPROXY protocol and the checksum database, and only to the proxy's cache-only path. The policy's `goProxy` must end in `/go` (`http://10.42.0.1:7677/go`, or `…/t/<token>/go`): the seed's `/go/<request>` goes to `<root>/cache-only/go/<request>`, where `<root>` is `goProxy` without its final `/go`. This is Cuttlefish depproxy's cache-only mode (`internal/runner/depproxy/cacheonly.go`):
+
+- `GET <root>/cache-only/healthz` answers 200 with `X-Cuttle-Depproxy-Cache-Only: go`. The engine asks it before each modules batch (the answer is kept 5 minutes); an older proxy answers 401 or 404, and the batch waits (`harvest=depproxy-no-cache-only`).
+- `GET <root>/cache-only/go/<module request>` answers from the proxy's store (200) or 404 with that header, and never asks an upstream: a separate path cannot reach one even if a header were dropped on the way. Any other answer to a module request (a 404 without the header, a 401, a 5xx) is a miss and marks the proxy as not serving the mode.
+- `GET <root>/cache-only/go/sumdb/sum.golang.org/…` is the checksum database as under `/go/sumdb/` (`supported`, `latest`, tiles), counted apart from the jobs' traffic. A `lookup` is relayed only for a module version the relay served from the store in that seed.
+
+The proxy's store fills from the jobs' own module fetches through `/go/`, so readers must use it from their first run. With `proxyUntrusted` on, an untrusted reader gets `GOPROXY=<goProxy>|direct` (and npm's registry) whether or not the shared module store exists yet: a start that has no module store to read (a fresh cache disk, where only a trusted job writes one) leaves out the store and its `GOMODCACHE`, never the proxy its create decided. Before, the proxy went with the store, so on a fresh cache disk every untrusted reader fetched from proxy.golang.org until a trusted job had made the store, the depproxy held none of it, and modules seeds failed with `proxy: holds none`. A proxy that does not answer at the start is still left out, as for any container.
+
+So a seed never sends a module path anywhere that a job of the rig had not already fetched publicly through the proxy, and a module a job fetched privately (GOPRIVATE set in its script) is not in the store: its packages drop out of the batch and the rest is seeded. The depproxy's `/stats` counts the seeder's requests as `go_cache_only_hits`, `go_cache_only_misses`, `go_cache_only_sumdb_requests` and `go_cache_only_sumdb_upstream`, none of them in the jobs' `upstream_requests`.
+
+### What runs, and when
+
+The engine is the seeder. A seed is a pod it creates itself (in the scheduler's job namespace, never in the Docker API's table): the pinned image by image ID, uid 64000, a read-only root filesystem, no capability, no new privileges, the runtime's default seccomp, `cpu.weight` 1 and a CPU quota, 4 GiB, 4096 processes, loopback only. It runs `go list`, `go test -c -o /dev/null` and `go vet` (never a test, `go generate`, `-toolexec` or a shell), with every package path after `--`. Third-party packages with cgo, SWIG or assembly that includes a file by an absolute path or through `..` are left out, with everything that imports them.
+
+It starts only after 30 s in which the machine's other work keeps fewer than `seedIdleBusyCPUs` busy, CPU pressure (PSI `some` avg10) is under 20 and no container is being created or started; while it runs it is frozen (`cgroup.freeze`) as soon as the others reach `seedFreezeBusyCPUs`, pressure rises or a start begins, and thawed after 10 s of quiet. A seed runs beside the seeder's loop, so the keys, collection and retirement keep up with the policy while it runs; a seed whose toolchain the policy stops pinning, or whose mode is switched off, is stopped within 100 ms, frozen or not (`killed=unpinned|off`), and the policy is read again under the publish lock, so nothing of it is published. Limits per batch: 600 CPU-s, 60 min of unfrozen time, 6 h in all, 1 GiB downloaded, 2 GiB written (what the seed's own staging directory holds, not what the cache disk lost meanwhile), the cache disk's reserve free (`max(5 %, 2 GiB)`, or `minFreeBytes` when that is more: the free space under which the janitor evicts the projects' stores; before 1 Dec, `minFreeBytes` plus 2 GiB), and a batch starts only with that reserve plus 3 GiB free. Before its pod starts, a batch is checked against the budget with an estimate (its own last size, else the key's bytes per package times its packages, within `scopeQuotaBytes`); one that could not be published after every eviction the budget allows, or while the modules generation an eviction would leave is still held by a running view, waits 10 minutes (`sealed seed deferred …`), with no pod and no failure counted. A batch stopped at a limit publishes what it built and is tried again later; one refused by validation, or whose input is refused, is not tried again for 24 h; a transient failure (frozen out, the proxy, the disk, the pod) is retried with backoff from 5 min to 6 h. Std batches go first; modules batches round-robin by the scope that asked, at most `seedsPerScopeHour` a scope and `seedsPerHour` in all.
+
+Which modules batches go when the store is full: least recently used first. A reader's exit stamps every published batch that holds a package of a module version its `go.mod` requires, whichever `go.mod` the batch was made for, so a project's first batch goes on counting as used after a dependency bump made a second, smaller one. A batch records the batches it was seeded over that hold its modules' versions; evicting one evicts those built over it too, so no published batch is left relying on entries that are gone. Of two used as recently, the later one goes first. The batch records live in memory (`.meta/<key>/state.json` is read once and written on change, never at a reader's exit); records of batches that are no longer published go 7 days after they last mattered, at most 512 a key.
+
+Before anything is published the engine checks the seed's upper: nothing but `<64 hex>-a|-d` files in their shards (no whiteout, device, symlink, directory, second link or overlay state), each `-a` well formed and naming its own action, each new `-d` hashing to its name, and no name with other content that a generation the batch was built on holds, or that any toolchain's std generation holds (for a modules batch, any toolchain's current generation). A batch only adds; every view has every toolchain's std above every toolchain's mod, so a modules batch cannot replace or shadow a standard-library entry of its own toolchain or another's. Then a new generation is built from the old by hardlink, the entries are moved in root-owned, 0666 and dated 2100-01-01 (Go then never refreshes or trims them in a view), synced, and `current` is renamed onto it. A generation holds those entries and nothing else: no `trim.txt`, so a trusted writer's view (whose upper has no stamp) follows its own store's `trim.txt` below the generations, and Go trims a writer's store once a day as before. A view holds the generations it mounted until its container exits; old ones go when nothing holds them.
+
+### What to watch
+
+- `docker inspect` of a container: `MicropodCache.tools.gobuild.view`: `lowers` (`sealed:<key>/<series>@<gen>`, then `scope:<scope>`), or `sealedReason` (`off`, `no-generation`, `no-overlay`, `no-view`); after its exit `upperEntries` (what it compiled or copied up itself), `upperBytes`, `whiteouts` and `harvest`.
+- The engine log, one line a view at exit: `gobuild view exit container=… scope=… lowers=… trim_stamp=… upper_entries=… upper_bytes=… whiteouts=… harvest=…`; and `sealed harvest …`, `sealed seed published|failed|deferred …`, `sealed gobuild …: published gen-…`, `sealed gobuild: removed …`.
+- `GET /micropod/caches`: `sealed` (mode, keys, each series' current generation, files, bytes and held generations, the batches with their reason, the queue, bytes used and held, and the guest kernel's overlay defaults). `micropod cache status` prints it as `SEALED GO:` lines.
+- `GET /micropod/metrics`: `cache_sealed_views_total` (by lowers: `sealed+scope`, `sealed`, `scope`, `none`), `cache_sealed_view_upper_entries_total`, `cache_sealed_view_upper_bytes_total`, `cache_sealed_view_whiteouts_total`, `cache_sealed_seed_total` (`kind/outcome/reason`), `cache_sealed_seed_cpu_seconds_total`, `cache_sealed_seed_frozen_seconds_total`, `cache_sealed_harvest_total`, `cache_sealed_readers_unpinned_toolchain` (readers of a Go image no key pins: `golang:1` moved), `cache_sealed_queue_depth`, `cache_sealed_evictions_total`.
+- `GET /micropod/caches/sealed/hash`: a content hash of every generation, to compare before and after anything.
+- `POST /micropod/caches/sealed/retry`: every failed batch is due again (after the cause is fixed). Like every engine route, refused on a container's socket.
+
+### Changing the toolchain
+
+Pin the new digest beside the old one; its std batches seed at the next idle window, and readers of it get its generations from then on. Running views keep the generations they mounted. Then drop the old one: its `current` links go at the next collection (after a seed, or every 5 minutes), so no new view takes it, and its generations follow once no view holds them. A reader of an image no key pins still mounts every current generation: a different Go version simply misses (Go's action IDs name the compiler), and nothing is seeded for it. Every container whose plan has the Go build cache gets the generations, whether or not its image has a `go` command on its PATH: a GitHub Actions job that installs Go with `setup-go` into a runner image reads them too, and builds from them what its Go shares with a pinned toolchain (measured in [performance.md](performance.md#sealed-go-build-store-and-reader-views-2026-11-29)). Such a reader is never harvested: v1 seeds only for readers of pinned images. A container that runs no Go pays one overlay mount for its view.
+
 ## Families: whose containers are whose
 
 A family is the unit the report counts by and cleanup works on.
@@ -112,26 +756,96 @@ A family is the unit the report counts by and cleanup works on.
   curl --unix-socket ~/.micropod/hvf/run/docker.sock -X POST 'http://d/micropod/families/prune?family=<name>'
   ```
 
-  It stops and removes the host-made containers carrying exactly that label (32 at a time), then the label's networks and volumes that nothing uses, and answers with what it removed, any errors, and whether anything remains. `&dry-run=1` only lists. It never takes an unlabelled object, another family's, or a container made on a delegated socket.
+  It stops and removes the host-made containers carrying exactly that label (32 at a time), then the label's networks and volumes that nothing uses, then the image names the family wrote as its own (`imageNames: family`), and answers with what it removed (`containers`, `networks`, `volumes`, `images`), any errors, and whether anything remains. `&dry-run=1` only lists. It never takes an unlabelled object, another family's, or a container made on a delegated socket.
 
 The label attributes and cleans up; it grants nothing. The header is read only on the machine's own socket.
 
-Docker's own prunes (`docker system prune`, `docker container|image|volume|builder prune`) are scoped the same way. On a delegated socket they take only what that family created; on the machine's socket with `X-Micropod-Family`, only that family's host-made containers, networks and volumes. Images and the build cache belong to no family, so those two requests remove nothing from them and report 0. A plain request on the machine's socket, with no header, prunes only host-made objects, never a delegated socket's, but its image and build-cache prunes are machine-wide, as on any Docker daemon: `docker system prune -af` from a host job that sends no header removes every image no container uses, and every job then pulls again. A host-side Docker proxy for CI jobs should send the header on every request.
+Docker's own prunes (`docker system prune`, `docker container|image|volume|builder prune`) are scoped the same way. On a delegated socket they take only what that family created; on the machine's socket with `X-Micropod-Family`, only that family's host-made containers, networks and volumes. Images and the build cache belong to no family, so those two requests remove nothing from them and report 0; under `imageNames: family` a family's own image names go with the family instead. A plain request on the machine's socket, with no header, prunes only host-made objects, never a delegated socket's, but its image and build-cache prunes are machine-wide, as on any Docker daemon: `docker system prune -af` from a host job that sends no header removes every image no container uses, and every job then pulls again. A host-side Docker proxy for CI jobs should send the header on every request.
+
+## What a job's containers bind and publish
+
+A container made on a family socket binds and publishes as it would on the job's own engine, for the paths and ports that are the job's.
+
+**Binds.** A bind source is a path as the family owner sees it. A path in one of the owner's mounts (a bind or a named volume) binds what the owner has there, below it, read-only where the owner's mount is. A Cuttlefish attempt's workspace is the volume `cf-ws-<run>` at `/workspace`, so `docker run -v "$PWD/sub:/data"`, `--mount type=bind`, compose's relative binds and a container action's `-v /workspace/_work:/github/workspace` bind the job's own files, both ways. The child gets a mount of that volume at the path (`docker inspect` shows `Type: volume`, the volume's name and the path below its root). A missing `-v` source is made in the owner's volume, as Docker makes one; a missing `--mount` source is refused. A path is also accepted by its spelling in the workspace share inside one of the owner's bind sources, as before.
+
+Nothing else is: not `/` or any other path of the owner's own root filesystem, not its tmpfs, not a cache volume (mount the volume itself), not another job's volume by name or by its path on the machine, not the machine's own paths (HTTP 403). A source is cleaned first (`/workspace/../etc` is `/etc`, refused), and the path below the owner's volume resolves beneath that volume at the create and again at every start and `docker cp`, through no link out of it: a symlink in the workspace to `/etc`, or to `../cf-ws-<other run>`, is refused. The owner's own mounts below a bound directory are mounted at the same place in the child, as Docker's recursive bind shows them. A container on a shared family socket (a runner's `container:` job) is held to the family owner's mounts, not its own. `GET /info` on a family socket carries `io.micropod.binds=owner-mounts`, so a client that binds its own files (cf-steps) can keep them in its mounts.
+
+**Published ports.** Under `dockerSocket: any`, the shared-engine rig's policy, a port a family's container publishes is the family owner's: the engine listens at `127.0.0.1:<port>` (and `[::1]` where the owner has it) in the owner's network namespace and relays each connection to the container from the engine's namespace, so the owner reaches it at `localhost:<port>` whatever network the container is on (a GitHub Actions job's `services:` on its own network). The engine already serves a container's embedded DNS the same way. A loopback address is reachable only inside its namespace, so two jobs can each publish 5432, and no other job, no CI pod and nothing on the Mac can connect to it; the port is not published on the Mac. `docker port` shows `127.0.0.1:<port>`. A port already taken in the owner's namespace is refused as Docker refuses an allocated one (HTTP 500 "port is already allocated"). `GET /info` carries `io.micropod.ports=owner-loopback`.
+
+The port is also relayed at the container networks' gateways, where a client in a container dials a sibling's mapped port (Testcontainers and its reaper). There it serves the family alone, or a container that shares a network with the target other than the default one, which every container is on. The gateways are the machine's, so a fixed port there is the first family's to take it. A second job that publishes the same fixed port has it on its own loopback, and its create answers with a warning (`docker run` and compose print it) that the gateway's port is another job's; a client of the second job that dials the gateway for it is refused there, never handed the first job's service. A container the machine's own socket made keeps the machine's rule at the gateway (a container on its network, the default one included); when it holds the port there, the warning says so, and the job's client that dials the gateway reaches that container. A port the engine picks (`-p 5432`, `-P`, Testcontainers) is free at the owner's loopback and every gateway, so it is reachable at both.
+
+Under `dockerSocket: trusted`, the default, only a trusted container has a family socket (a devcontainer that runs `docker compose up`), and its containers' ports are the machine's, on the Mac's `127.0.0.1` and at the gateways, as Docker Desktop publishes them; `GET /info` does not carry the ports label.
+
+A DNAT rule in the owner's namespace was the other way to put the port on its loopback. It needs `route_localnet` there, which also opens the owner's loopback services to its network, and the translated packets would cross from the owner's network into the container's, which the rules that keep networks apart drop.
+
+Not held apart yet: the default network is one network. A container that names no network, a job's or a family's, reaches the others' addresses on it, as on a Docker host (the gateway relay no longer adds to that for a family's port). Until families are held apart on it, a service that must stay a job's own goes on a network of the job's (compose makes one per project; a GitHub Actions job's `services:` are on a per-job network).
 
 ## A GitHub Actions runner on the machine
 
 A runner that runs as a container on the machine, with `-v /var/run/docker.sock:/var/run/docker.sock`, drives `container:` jobs and `services:` through its family socket with the stock docker CLI. `scripts/gates/scale/runner-job.sh` runs the runner's command sequence for one job, command for command, and a step that uses the socket (run, build with the default builder and `cache-to`/`cache-from` `type=local` and inline, compose with health checks, `docker wait`, the Testcontainers reaper). Two things the runner's container must be given, as with any Docker daemon a runner container shares:
 
-- its work directory (`_work`) and its `externals` directory as binds from the machine's workspace share, at the same path inside the runner container. The runner hands the job container binds of those paths, and a bind source is a path on the machine. A child may bind only paths inside its family owner's binds, so a work directory that lives in the runner container's own filesystem is refused (HTTP 403).
+- its work directory (`_work`), its `externals` directory and its tool cache in mounts of its own (binds from the machine's workspace share, or volumes), at the paths the runner uses. The runner hands the job container binds of those paths, and a child may bind only paths in its family owner's mounts ([above](#what-a-jobs-containers-bind-and-publish)), so one that lives in the runner container's own filesystem (the image's `externals`, a `_work` that is no volume) is refused (HTTP 403).
 - `dockerSocket: any` when the runner container is untrusted, and for any `container:` job, because the runner binds the socket into the job container.
 
 A runner that runs as a macOS process uses the machine's own socket (`DOCKER_HOST`); the runner itself supports `container:` jobs only on Linux, so on such a runner only the docker commands of its steps reach the machine. Attribute them with a per-job `DOCKER_CONFIG` as above.
 
-`cache-to`/`cache-from` `type=gha` and `type=registry` are BuildKit's own and reach their service from the machine, not from the job's network. They are not exercised by the gate.
+What the engine answers for each Docker CLI, compose and Testcontainers operation, measured against dockerd, and what it refuses on a shared kernel with the reason, is in [docker-api-coverage.md](docker-api-coverage.md); `scripts/gates/docker-api.sh` measures it again on a throwaway machine.
+
+`cache-to`/`cache-from` `type=gha` and `type=registry` are BuildKit's own and reach their service from the machine, not from the job's network. They are not exercised by the gate; see "Builds" below.
+
+## Builds: buildx builders, the classic builder, privileged containers
+
+No job gets a privileged container, an added capability, a device or a weaker security profile: every job's containers share the machine's kernel. A create that asks for one is refused with HTTP 400 naming the Docker option and its value (`--privileged is not available on a shared engine: ...`, `--cap-add NET_ADMIN is not available on a shared engine ...`, `--security-opt seccomp=unconfined ...`, `--device /dev/kvm ...`, `--gpus ...`). `--security-opt no-new-privileges` and `--cap-add` of a capability every container already has (CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID) are accepted: alone they change nothing, and after `--cap-drop ALL` (compose's `cap_drop: [ALL]` with `cap_add: [CHOWN, SETGID, SETUID]`) the container keeps exactly those, as on Docker. Two privileged containers that CI tooling asks for are served instead, unprivileged (guest/runner `docker_standin_linux.go`):
+
+- **A buildx docker-container builder** (`docker/setup-buildx-action` with its defaults, `docker buildx create --driver docker-container`): buildx creates `buildx_buildkit_<node>` from moby/buildkit, privileged, and talks to it by exec (`buildctl debug workers`, then `buildctl dial-stdio`). The engine creates that container offline (`NetworkMode none`), with no mount, no capability and no dependency cache, running its own idle launcher instead of buildkitd, labelled `io.micropod.stand-in=buildkitd`. It answers the builder's `buildctl dial-stdio` with the machine's buildkitd, through the same proxy as the socket's `/grpc`: a build there is the caller's (its own builds only, its family's cache-mount namespace, its image names), as with the default builder. `buildctl debug workers` and `buildkitd --version` answer for the machine's buildkitd; any other exec runs in the container. inspect, start, stop, logs, `docker cp`, `buildx inspect --bootstrap`, `buildx ls`, `buildx stop` and `buildx rm` work as on Docker, and the builder goes with its family. A builder's name is its job's, as with an engine for each job: two jobs at once whose workflow names its builder (setup-buildx-action's `name` with `cleanup: false`, as shorted's build-images does) each get a `buildx_buildkit_<name>0` of their own, and each socket finds only its own by that name: the host's socket finds its own builder by the name, and a job's by its ID, so a buildx on the Mac with the same builder name makes and removes its own. Any other container's name is still the machine's. What the create asked of its own buildkitd does not apply: its flags (setup-buildx-action's `--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host`), `network=host`, a config file. The machine's buildkitd grants no insecure entitlement, so `--allow security.insecure` or `--allow network.host` fails in buildkitd, as with a builder started without those flags. An image such a builder exports (`--push`, `--output type=image`) stays in the builder (`store=false`), as a builder container's own buildkitd keeps it; `--load` puts it in Docker's store through `docker load`.
+- **tonistiigi/binfmt** (`docker/setup-qemu-action`, or a script that runs it) registers QEMU in the kernel's binfmt_misc, which is the machine's. The engine answers what binfmt prints (`--version`; the status JSON setup-qemu-action reads, whose `supported` is the machine's platforms) and registers nothing: `--install` of a platform the machine runs (`amd64`, `arm64`, `all`) succeeds, `--install riscv64` (any platform the machine cannot run) fails naming it, and `--uninstall` leaves the machine's emulators in place.
+
+A Docker client without buildx, or with `DOCKER_BUILDKIT=0`, and compose's classic build send `POST /build` with the context as a tar. BuildKit builds it as the caller's build through the same proxy (`docker_build_classic_linux.go`): the body reaches buildkitd through the build's session as the Dockerfile frontend's remote context, `X-Registry-Config` answers its registry credentials, the tags are named and loaded as a buildx `--load` of the default builder loads them, and BuildKit's progress comes back as the classic JSON stream, ending with the image ID and `Successfully built`/`Successfully tagged` (`-q`: the ID alone). `--network host`, `--squash`, `--output` and the old session-based classic build (`version=2`) are refused, naming what to use.
+
+`docker load` of an archive that holds only linux/amd64 images (`docker save` of an emulated image, a docker-container builder's `--platform linux/amd64 --load`) is imported for linux/amd64 and made runnable, as an emulated build's load is (`docker_image_load_emulated_linux.go`); before, ctr's linux/arm64 import filtered it out. Under `imageNames: family` the second import goes through the family's rename and the machine-name check as the first does, and what it makes runnable is the family's own record of each name the archive gives.
+
+What BuildKit reaches is the machine's, not the job's network. The engine refuses every connection the machine itself starts into a container network (`docker_host_output_linux.go`), buildkitd's included, so a push, a `type=registry` cache or a `FROM` cannot name a job's own registry container by its container address (`no route to host`); a registry reached as one outside the machine is (a remote one, or the published port of a container made on the machine's own socket, or under `dockerSocket: trusted`, at the VMM's host gateway `10.42.0.1` where `allowHostPorts` lists it). A job's own registry container is not reachable that way under `dockerSocket: any`: a job's child publishes on its job's loopback and at the guest gateways for its family only, never on the Mac, so `docker run -d -p 5000:5000 registry:2` followed by `docker buildx build --push -t <any address>:5000/app` from the job reaches it by no address (the end-to-end proof saw `127.0.0.1:15000` refused, `10.88.0.1:15000` EOF, `10.42.0.1:15000` refused and the container's own address `no route to host`). Push such a build to a registry outside the machine, or `--load` it and use the image from the job's own store. A `localhost:5000` registry with `driver-opts: network=host`, Docker's usual local-registry example, does not work either: BuildKit's localhost is the machine's. `type=gha` reaches the rig's runtime services at `ACTIONS_CACHE_URL` (the v1 protocol, unless `ACTIONS_CACHE_SERVICE_V2` is set); BuildKit requires the runtime token's `ac` claim, which Cuttlefish's runtime services issue from the same branch.
+
+A process on the Mac that creates a docker-container builder on the machine's own socket is attributed only when its requests carry `X-Micropod-Family`. The builder container that buildx v0.38.1 created from the Mac's CLI with a per-job `DOCKER_CONFIG` carried no family label; Cuttlefish's gha-docker proxy sets the header on every request, so a runner behind it is attributed.
 
 ### linux/amd64 jobs
 
 A job pinned to `linux/amd64`, which is how the control plane sends GitHub-compatibility Linux jobs, runs through x86-64 emulation when the payload's tool bundle ships `runner/emulators/qemu-x86_64` ([amd64-emulation.md](amd64-emulation.md)). `docker pull --platform linux/amd64` and `docker create --platform linux/amd64` then work for the job image, and its steps' own `docker` commands with no platform still get linux/arm64 images. The engine's `/version` lists `platform-linux-amd64` among `MicropodCapabilities` while emulation is on. A scheduler can gate a job kind that asks for linux/amd64 (Cuttlefish's `docker-in-vm`) on that capability. Expect such a job's CPU-bound steps to take 5 to 15 times as long as on the job's linux/arm64 form. `micropod machine install --amd64 off` turns emulation off at the next boot, and the capability goes with it.
+
+## The Mac's own services
+
+A container's outbound connections leave the machine through micropod-vmm's own sockets on the Mac, so whatever a container connects to, the Mac connects to as a local client, from the Mac's own address on whichever interface the route leaves by. micropod-vmm therefore refuses guest TCP, UDP and ICMP to:
+
+- every address of the Mac's interfaces (en0, bridges such as bridge100, a VPN's utun, aliases on lo0) and their broadcast addresses, as well as loopback, link-local and multicast, as before;
+- every network only the Mac reaches: a destination whose route leaves the Mac by an interface other than the one the IPv4 default route leaves by. That is a vmnet bridge with other VMs on it (a Micropod VZ sandbox running another job, OrbStack, Docker Desktop or Apple `container` guests), a VPN tunnel (a tailnet's 100.64.0.0/10, a corporate range), or a second network interface. The vmnet guard does not cover these: its pf rules filter what comes in from VMs, and this is the Mac's own outbound traffic. No firewall on the LAN can sit on a bridge or a tunnel either.
+
+A TCP connect gets a reset (`curl: (7)`) before any SYN leaves the Mac, and a datagram or a ping is dropped before it is sent. What stays reachable is the default route's LAN and, through it, the internet. The one way to the Mac itself is the host gateway `10.42.0.1` (`host.micropod.internal`), which forwards DNS and each port in `allowHostPorts` (and the cache policy's depproxy port) to the Mac's loopback, and refuses every other port.
+
+- **How the route is judged**: by the kernel's own route lookup. Before a TCP connect the VMM connects a UDP socket to the destination (which sends nothing) and reads the source address the kernel chose. A source on an interface other than the LAN's means another network. A UDP or ICMP flow is judged the same way on its own socket before its first datagram. A destination's verdict is kept until the next re-read or routing message: the first connection to a new destination costs about 13 µs more in the VMM, and a later one costs nothing measurable.
+- **When the Mac's addresses or routes change** (a laptop moves networks, a VPN comes up, a VM bridge appears, an address is added after boot): the VMM reads them again on every routing-socket address, interface or (non-host) route message, and every 5 s. A source address it does not know yet makes it read them at once. A connection whose source address the kernel chose equal to its destination (which it does for every local address) is refused, so an address added since the last read is refused too.
+- **A full-tunnel VPN or an exit node** carries the default route itself. The internet through it stays reachable; its private and shared (CGNAT) destinations, which are the tunnel's peers, are refused, and so is the physical LAN, which is then another interface.
+- **DNS names** resolve in the guest and are refused by address: `192.168.0.66.nip.io` is refused like `192.168.0.66`.
+- **IPv6** is not forwarded at all: the guest has no IPv6 route out, so the Mac's IPv6 addresses (and every other) are unreachable.
+- **Other hosts on the default route's LAN stay reachable**, on purpose: jobs reach LAN registries, caches and package mirrors. This is not the vmnet guard's policy for a Cuttlefish VM on a vmnet bridge, which blocks the private ranges too. A rig that must keep jobs off that LAN needs a firewall on the LAN side; a LAN behind a second interface is refused.
+- **The Mac's public address reached back through the LAN router** (NAT hairpin) cannot be told apart from another host: a service the router forwards to the Mac is reachable from a container exactly as from the internet.
+- **DNS upstream**: the gateway's port 53 goes to the Mac's resolver (`/etc/resolv.conf`), whatever address that is, a VPN's resolver too.
+
+`machine.json` `hostReach: "allow"` turns the refusal off (micropod-vmm `--host-reach allow`), for a development machine whose containers must reach a service on the Mac by its LAN address; prefer `allowHostPorts`. A payload whose micropod-vmm predates the refusal reaches the Mac whatever `hostReach` says. `machine status` says which on its `host reach:` line, and the supervisor logs it at each start (a warning when the Mac is reachable).
+
+Refusals are counted on the VMM's telemetry socket, `micropod_vmm_egress_refused_total{target="host_address"}` (the Mac's addresses), `{target="host_network"}` (a network only the Mac reaches) and `{target="gateway_port"}` (the gateway on a port it does not forward):
+
+```
+curl -s --unix-socket ~/.micropod/hvf/run/vmm-telemetry.sock http://t/metrics | grep egress_refused
+grep 'egress: refused' ~/.micropod/hvf/logs/console.log    # at most one line per 10 s, with the count since the last
+```
+
+Cuttlefish's GitHub runner pool and a shared-engine Cuttlefish rig both run a canary before running pull-request code here: a listener on a random port on every Mac interface, and a container that tries it at every one of the Mac's addresses. It passes only when every address refuses. It does not probe other VMs on a bridge, because a free address there answers like a refusal or a timeout depending on the Mac's ARP state. A VMM that passes it refuses those networks too: both refusals come with the same `--host-reach refuse`.
+
+Measured on throwaway machines (4 vCPU) on Gamma, 29 Nov 2026:
+
+- With the payload 1adfee9e VMM, a container fetched a page from a listener at en0 192.168.0.66 and bridge100 192.168.139.3 and through `192.168.0.66.nip.io`. It connected to `cf-runner-machine` on :5560, ControlCenter on :5000 and a node server on :3000, delivered UDP to both addresses and got ping replies from them. With a VMM that refuses the Mac's addresses only, all of those were refused. A peer Micropod VZ sandbox on its own vmnet bridge (bridge101) still served the container a page, received its UDP datagram and answered its ping, from the Mac's bridge101 address.
+- With this VMM all of that was refused, the bridge having come up after the VMM started (`host_network` 4: TCP, UDP, ICMP, and a free bridge100 address). The gateway's allowed ports, the depproxy (`10.42.0.1:7677/healthz`), port 7678, DNS, HTTPS to the internet by name and by address, and the LAN router (HTTP, TCP 53, ping) worked as before. `hostReach: "allow"` reached the Mac and the peer again.
+- Cost: about 10 ns a connection for the address list and 0.2 µs for the source-address check. A guest SYN's whole path in the VMM took 41.7 µs to a new destination (the route probe's connect(2) is about 13 µs), 29.0 µs to a destination whose verdict is kept, and 29.1 µs allowing (medians of 10 batches of 400; the last two ranges overlap).
 
 ## Limits that scale with the machine
 
@@ -148,6 +862,182 @@ The guest raises these at boot, since each one stops containers well before CPU 
 | neighbour table (`gc_thresh3`) | 1024 | 8192 |
 | containers per delegated socket | 64 | 256 |
 | gateway relay connections | 128 a port, 128 a family, 512 in all | 512 a port, 512 a family, 4096 in all |
+
+## A container that thrashes at its memory limit
+
+On 30 Nov 2026 (17:00-19:00 AEDT) a Cuttlefish attempt (gosec for uptime, `golang:1`, an 8 GiB limit, no CPU limit) sat at 7.95 of its 8 GiB on 12 CPUs for two hours, until the agent's 2 h attempt timeout killed it (137, `oom_killed: false`). The kernel never OOM-killed anything that boot (no `Memory cgroup out of memory` line in `logs/console.log`, which records every such kill), and the VMM read 680 GB from the OS disk in the boot's 3.6 h, against 0.1-1.2 GB an hour on the other long boots. From 17:08 it was the only attempt in flight, so the machine's memory PSI the agent's admission read was, in effect, its stall: admission refused work as `critical` ("guest memory pressure (PSI)") from 17:01 for most of the two hours.
+
+That is the cgroup v2 reclaim livelock. At `memory.max` the kernel reclaims the container's file pages before it considers the OOM killer, and calls the OOM killer only when reclaim frees nothing. A container whose anonymous memory fills its limit (the machine has no swap, so that memory stays) and whose file working set (its programs' text, the sources and export data it reads) no longer fits beside it always has a file page to reclaim, and faults it back in a moment later, with readahead. Reclaim always makes progress, so no OOM kill comes, and every task of the container waits on memory most of the time.
+
+### The rule
+
+The engine reads every running container's `memory.pressure` every 2 s (and, while the [stats sampler](#resource-series-per-container-and-machine-stats) runs, its `memory.events`, which the sampler reuses rather than reading the two files again). A container whose stall "full" avg10 (the share of the last ~10 s in which all of its runnable tasks waited on memory) is 50 % or more while it is at its own limit (its `memory.events` `max` count rose since the last sample, or it uses 95 % of `memory.max` or more), for 60 s in a row, is killed:
+
+- the engine writes `micropod: killed: sustained memory pressure at its 8 GiB limit (memory stall full avg10 50 % or more for 60 s; last 90.0 %, 7.95 GiB in use)` to the container's stderr, which `docker logs`, an attached client and the job's log show;
+- it kills the container's cgroup (`cgroup.kill`: every process of the container at once, `docker exec` sessions and a nested runtime's included);
+- inspect reports `State.OOMKilled: true`, `ExitCode: 137` and the same reason in `State.Error`; the container's events are `oom`, then `die` with exit code 137; its restart policy applies as after any OOM kill. `docker wait` answers 137 with no `Error` (the docker CLI would turn one into exit 125).
+
+What is never judged: a container under its limit whose tasks stall because the machine is short of memory (that is admission's), a container with no limit (`memory.max` is `max`), a paused one, and pressure that eases: a single sample under 50 % or off the limit starts the count again. The count is of observed time (at most 10 s for one gap between samples), so a Mac that slept does not turn two hot samples into a kill.
+
+The kernel's own OOM kill is unchanged: it kills the one largest process, as Docker's does (no `memory.oom.group`). That keeps a service container (Postgres restarts a killed backend) and a job that reports a killed step. It also lets a tool swallow a killed child: gosec over `guest/runner` at a 700 MiB limit had its `compile` children OOM-killed, exited 0 and wrote a report of 2847 lines against 3967 at 6 GiB, with `OOMKilled: true` on the container. A CI agent should fail an attempt whose container reports `OOMKilled`, whatever its exit code.
+
+### Settings
+
+`machine.json` `cache.memoryPressure`, every key optional:
+
+```json
+"memoryPressure": {"action": "kill", "fullAvg10": 50, "seconds": 60}
+```
+
+| key | values | default |
+| --- | --- | --- |
+| `action` | `kill`; `report` (log and count, never kill); `off` | `kill` |
+| `fullAvg10` | 10 to 100 (percent) | 50 |
+| `seconds` | 10 to 3600 | 60 |
+
+The host passes the key to the guest as one it does not know; any `machine cache policy` edit renders it, and a running engine reads it within 2 s and applies it to running containers too:
+
+```
+f=~/.micropod/hvf/machine.json
+jq '.cache.memoryPressure = {"action": "report"}' "$f" > "$f.new" && mv "$f.new" "$f"
+micropod machine cache policy --docker-socket any                       # re-renders run/guest-config/cache-policy.json
+jq .memoryPressure ~/.micropod/hvf/run/guest-config/cache-policy.json
+curl -s --unix-socket ~/.micropod/hvf/run/docker.sock http://d/micropod/metrics | jq 'with_entries(select(.key | startswith("memory_pressure")))'
+```
+
+A value out of range, of the wrong type, or a key it does not know keeps the defaults (logged as `cache policy: …: the memory-pressure rule keeps its defaults`), not the whole cache policy failing closed. An engine without this change ignores the key.
+
+### What to watch
+
+- The engine log (`logs/console.log`): `memory pressure: container=<id> name=<name> at its limit: limit=… used=… full_avg10=…; action=kill after 60 s of this` when a run begins, `… eased: full_avg10=…` when one ends without a verdict, and `… killed: sustained memory pressure …; peak_avg10=…` (or `would be killed …` under `report`).
+- `GET /micropod/metrics`: `memory_pressure_kills_total`, `memory_pressure_kill_failures_total`, `memory_pressure_reports_total`, `memory_pressure_runs_total` (hot runs begun), `memory_pressure_eased_total`, the gauges `memory_pressure_watched` and `memory_pressure_hot`, and the policy in force (`memory_pressure_action`, `_full_avg10`, `_seconds`).
+- The [resource series](#resource-series-per-container-and-machine-stats): each container's `pressure_guard` (`cool`, `hot` with when its run began and its peak, `would_kill`, `killed` with the reason, `kill_failed`, `off`; [its fields](#the-memory-pressure-rules-state)), its `mem_pressure_full_avg10` (what the rule judges) and `mem_events_max` (a container at its limit) series, and the machine's `pressure_guard` (the policy and the counts above). `micropod machine top` marks a container that is `hot 24 s`, `would kill`, `pressure-killed` or `kill failed`, and `machine top <container>` prints the run and the reason.
+
+### Measured
+
+On a throwaway machine of 8 vCPUs and 8 GiB, a container limited to 512 MiB holding 460 MiB of anonymous memory and reading a 56 MiB mmapped file set at random with 16 threads, beside a neighbour that does a fixed unit of work (write, drop and read 4 MiB, hash it, touch 16 MiB) every 100 ms:
+
+| | master-15dd7e58 | this engine |
+| --- | --- | --- |
+| the thrashing container | ran on for the whole 3 min: `oom` and `oom_kill` 0, its full avg10 56-64 % (the machine's 57-61 %), 1.75 CPU-s a second, 94 % of it system time, 80 000 major faults a second | its run began 20 s after its start (avg10 50.2), killed 62 s later: exit 137, `OOMKilled: true`, the reason in `State.Error` and in its log |
+| the VMM's reads from the OS disk | | 32.2 GB in those 83 s, then none |
+| the neighbour, p50 / p95 per 10 s | 3.1 / 3.3 ms before; 3.3-4.0 / 4.1-9.6 ms during (max 52 ms) | 3.3 / 3.9 ms before; 3.3-4.2 / 5.7-14.1 ms during (max 104 ms); 3.1-3.4 / 3.8-4.8 ms after the kill |
+| `docker run --rm alpine true` | 0.11-0.25 s | 0.15-0.39 s during, 0.08-0.21 s after |
+
+Inside the guest the neighbour slows but is not starved (equal CPU weights share the CPUs); what took the rig out on 30 Nov was the machine-wide PSI the admission reads and the Mac's load from the VMM's spinning vCPUs and disk reads, both of which the kill ends.
+
+A cold `go build -a -o /dev/null std cmd` (`golang:1.27.2`) at three limits:
+
+| limit | outcome | peak full avg10 | the rule |
+| --- | --- | --- | --- |
+| 2.5 GiB | built in 29 s, at its limit (7989 `max` events) | 0.7 % | nothing |
+| 2 GiB | the kernel OOM-killed 2 compiles; the build failed in 37 s | 40.8 % | nothing |
+| 1.5 GiB | 44 s at its limit at 53-93 %, then the kernel OOM-killed a compile; failed in 78 s | 92.8 % | a run began, and eased when the kill freed memory |
+
+A synthetic container that held 300 MiB and took 150 MiB more for 4 s, beside a 64 MiB set of mapped files it read constantly, was OOM-killed by the kernel at its first spike (448 MiB anonymous and 64 MiB of file pages at the kill), with the cgroup's full avg10 at 0: the kernel does kill when every file page it could take is in use, and the rule had nothing to judge.
+
+`{"action": "report", "seconds": 20}`, set in the throwaway's machine.json and rendered with the installed CLI's `machine cache policy --docker-socket any`, was in the guest's metrics 3 s later; the reproducer logged `would be killed …` 22 s into its run and kept running. Removing the key put `kill` and 60 s back.
+
+So a real build that is short of memory does stall near 90 % for tens of seconds before the kernel decides; 60 s is the window that leaves those to the kernel. Lower `seconds` only with that in mind.
+
+## When the guest hangs: the watchdog
+
+On 28 Nov the rig's guest hung for 10 min 13 s: every vCPU spun in `Hv::Vcpu::run` (about 1575 % CPU on the Mac), the VMM counted 0 MMIO exits and 0 disk, network and virtio-fs requests over 3 s, the console was silent and `_ping` went unanswered. The machine stayed `running` until a person stopped it. The supervisor now watches for that signature.
+
+### The rule
+
+Once the machine is ready, the supervisor runs a round every 10 s on a fixed cadence (a slow round skips to the next slot; rounds never pile up). A round reads the VMM's `/healthz` on `run/vmm-telemetry.sock`, asks the guest engine for `_ping` with a 5 s timeout, and, only when that fails, reads `/healthz` again.
+
+| round | what it saw | what follows |
+| --- | --- | --- |
+| `ok` | `_ping` answered | nothing |
+| `dead` | no answer for at least 2.5 s (half the ping's timeout), and none of `mmio_exits`, `blk_read_ops`, `blk_write_ops`, `net_tx_packets`, `net_rx_packets`, `fs_requests` moved between the two readings, both from the VMM this supervisor launched and in state `running` | counts toward a restart |
+| `silent` | no answer, and the counters moved: a busy or starved engine | reported only |
+| `blind` | no answer, and a reading is missing, unreadable or from another pid (a telemetry socket left by a killed VMM, another `--telemetry-socket` in `extraArguments`), or the ping failed before 2.5 s (no `run/docker.sock`, a refused connect), so it may never have reached the guest | reported only |
+| `paused` | the VMM process is stopped (SIGSTOP, a debugger) | reported only |
+
+Six `dead` rounds in a row, covering 60 s, are a hang. Any other round, or more than 30 s between two rounds (the Mac slept), starts the count again. Every guest device request reaches the VMM as an MMIO access, and a live guest takes the ping's own vsock connection with one, so a guest that is alive but slow shows activity around a ping it does not answer. `silent`, `blind` and `paused` never restart the machine, however long they last.
+
+In mode `restart`, at a hang the supervisor saves `/metrics` and the last 20 kB of `logs/console.log` in `logs/hang-<UTC>/` (owner-only, the newest 5 kept; at most 3 s), asks `_ping` once more, and if the guest is still silent sends the VMM one SIGTERM, records `guest watchdog: no _ping and no guest activity for N s` as the last exit, and relaunches it as after any unexpected exit. An answer on that last ping cancels the restart. At most 4 watchdog restarts in any hour; past that a hang is only reported and the VMM is left running. The count lives in the supervisor's memory: `machine restart` or an update switchover starts it at 0.
+
+### Modes
+
+machine.json, every key optional:
+
+```json
+"watchdog": {"mode": "report", "intervalSeconds": 10, "hungAfterSeconds": 60, "maxRestartsPerHour": 4}
+```
+
+| mode | does |
+| --- | --- |
+| `off` | no rounds |
+| `report` (the default) | rounds, records and evidence; a hang is recorded as `would-restart`. Never signals the VMM and never runs a profiler |
+| `restart` | as `report`, and a hang is restarted |
+
+What it records: in `logs/supervisor.log`, the first failed round, one line a minute while rounds fail, each decision with the failed rounds by class and the counters' change, and what followed; in `logs/incidents.log`, one JSON line per decision (`restart`, `would-restart`, `recovered-before-restart`, `suppressed` at the cap); in `run/state.json`, `health` (`ok`, `unresponsive`, `hung`, `frozen`) and since when, the mode and the watchdog's restarts. `micropod machine status` prints them as one line:
+
+```
+watchdog:   report; guest ok since 2026-11-29T03:20:11Z; 0 watchdog restarts
+```
+
+### Switching it off on a running machine
+
+The supervisor reads machine.json again whenever the file changes, so a new mode takes effect within one round, with no restart:
+
+```
+f=~/.micropod/hvf/machine.json
+jq '.watchdog.mode = "off"' "$f" > "$f.new" && mv "$f.new" "$f"
+```
+
+A machine.json that does not load keeps the last good mode (logged once), and, as for any key, keeps the next `machine start` from starting. `MICROPOD_HVF_WATCHDOG=off|report|restart` in the supervisor's environment pins the mode for that supervisor's life, whatever the file says (throwaway machines, tests); it needs a new supervisor to change. Set the mode to `off` or `report` before attaching lldb, `sample` or xctrace to the VMM: the 28 Nov hang began 0-2 s after xctrace attached.
+
+### Expected recovery
+
+On the 28 Nov timeline, in mode `restart`:
+
+| step | time |
+| --- | --- |
+| the first `dead` round ends | 5-15 s after the hang (it starts within 10 s; its `_ping` takes 5 s) |
+| the sixth | 55-65 s |
+| evidence | at most 3 s (milliseconds when `/metrics` answers) |
+| the last `_ping` | 5 s |
+| the VMM asks the hung guest to power off, then exits | 10.27 s (its `--shutdown-timeout` of 10 s, measured on 28 Nov) |
+| relaunch backoff, then boot to ready | 1 s, then about 0.8 s |
+
+Plan on 85-100 s from the hang to `ready`, the figure that also leaves 10 s for a profiler sample in the evidence step; without one the sum is 72-85 s. The Cuttlefish agent's docker gate re-probes every 30 s, so leasing resumes 1.5-2 minutes after the hang, against 10 min 13 s on 28 Nov. Work in flight is lost either way: on 28 Nov all 7 running attempts were reported failed about 33 s into the hang, before any threshold.
+
+### Before `restart` is set on a rig
+
+Three gates, in order:
+
+1. On a throwaway idle machine, with the guest engine stopped (SIGSTOP from a privileged `--pid=host` container), at least 30 rounds in a row classify `silent`, with activity above 0, and none `dead`. The rule's claim that a live guest always shows activity around a ping was read from the VMM's vsock code, not measured. The VMM does not trap WFI (0 WFI exits in every sample), so an idle guest can sit in `hv_vcpu_run` with no exits: the counters alone cannot tell it from a dead one, and the ping, which an idle guest answers, has to.
+2. Several days of `report` on the rig, through CI bursts, with no `would-restart` line in `logs/incidents.log`.
+3. One watchdog restart on a throwaway machine while a local Cuttlefish agent runs a build against it, to see how the attempts it kills count toward the agent's infrastructure breaker (5 failures in 10 minutes, 15 minutes of cooldown) before that happens on the rig.
+
+Then `"watchdog": {"mode": "restart"}` in `~/.micropod/hvf/machine.json` turns it on; a supervisor that has the watchdog needs no restart for it. Activating the payload or CLI build that brings the watchdog is one machine restart.
+
+## Rolling the payload back
+
+`micropod update hvf apply` boots the staged payload, probes it, and makes it both current and known-good. After a successful apply, `micropod update hvf rollback` (return to known-good) is therefore already where it would go: it prints `noop: already on known-good …` and changes nothing. The revert of an applied payload is
+
+```
+micropod update hvf rollback --previous --force
+```
+
+which stages the payload before the current one again and activates it through the same probe as `apply` (one machine restart, about 3 s on a throwaway machine). Without `--force` it defers with exit 75 while any container runs, as `apply` does. A deferred `rollback --previous` has already staged the previous payload, and it stays staged: `micropod update hvf status` shows it as `Staged:` with `Update pending: yes`, and the next `micropod update hvf apply` boots it (once no container runs, or at once with `--force`), whoever runs that `apply` and for whatever reason. To apply another payload after that, stage it again first. Plain `rollback` is for a payload that is current but not known-good: an apply that failed half way, or one the probe never passed.
+
+What an older engine does with this one's records. The previous rig engine (`master-1adfee9e`) reads every container record leniently, so it starts all of them, and ignores what it does not know:
+
+- `VolumeOptions.Subpath`: a job's child that bound a directory of its job's workspace volume mounts the whole volume.
+- `HostConfig.CapAdd`: a `--cap-drop ALL --cap-add CHOWN` container gets no capability at all.
+- `StandIn`: a buildx builder stand-in is an ordinary container, which runs the image's real buildkitd, unprivileged; its builds fail with EPERM.
+- the container's hostname (back to `mp-<id>`) and `/etc/hosts`; a job's child's published port moves back to the Mac; anonymous-volume records, `output.times`, `CacheGoView`.
+- image names per family: the records under `micropod.invalid` stay as names nothing resolves, so a job sees none of its own images (the machine's socket lists them under those names).
+- the policy's `imageNames`, `sealedGo` and `goViewTrimStamp` keys; image facts are probed once more per image after each switch (facts version 4 against 5).
+- the memory-pressure rule and the policy's `memoryPressure` key: a container that thrashes at its limit runs until something else stops it, as before. A container this engine killed keeps `OOMKilled: true` and exit 137, but its `State.Error` is empty (`PressureKill` is not read).
+- the sealed Go store: it never reads `sealed/`, `.views/` or the harvest directory on the cache disk. They stay there, up to `sealedGo.maxBytes` (8 GiB by default, which the scopes' `maxBytes` does not count, though the old engine's free-space checks see it), and the next engine's start-up sweep takes them back as they are.
+
+Rolling forward again does not bring those fields back. Whatever record the old engine started or changed, it wrote again without them, so on the new engine a child the old one started still mounts the whole volume, a container still lacks the capability it asked for, and a builder record still runs buildkitd until `docker buildx rm` and a new `docker buildx create` (or its family's prune). Records the old engine never saved keep everything. A container that has to have them back is removed and created again on the new engine (a Cuttlefish attempt's containers go with the attempt, so new jobs get new ones); find the others with `docker ps -a --filter label=io.micropod.stand-in=buildkitd` for builders, and `docker inspect` of a job's children (`Mounts[].Source` naming the whole volume, `HostConfig.CapAdd` empty) for the rest.
 
 ## Measured
 

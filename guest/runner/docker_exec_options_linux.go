@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -26,7 +27,48 @@ func validateDockerExecOverrides(env []string, workdir string) error {
 	return nil
 }
 
+// dockerExecUser is the user an exec runs as (docker exec -u), resolved
+// at its create.
+type dockerExecUser struct {
+	UID uint32 `json:"uid"`
+	GID uint32 `json:"gid"`
+}
+
+// execUser resolves docker exec -u for c: numbers as they are (a uid alone
+// with the group its passwd entry names, else 0), names against the image's
+// passwd and group files, as a create's --user is.
+func (s *dockerEngine) execUser(ctx context.Context, c *dockerContainer, user string) (*dockerExecUser, error) {
+	if user == "" {
+		return nil, nil
+	}
+	if err := validateDockerUser(user); err != nil {
+		return nil, fail(400, err.Error())
+	}
+	facts, _ := s.imageFacts.load(ctx, s.node.images, c.ImageID)
+	if facts.OK {
+		uid, gid, _, err := resolveUser(user, &facts)
+		if err != nil {
+			return nil, fail(400, "unable to find user "+user+": "+err.Error())
+		}
+		return &dockerExecUser{UID: uid, GID: gid}, nil
+	}
+	u, g, hasGroup := strings.Cut(user, ":")
+	uid, uNum := numericID(u)
+	gid, gNum := numericID(g)
+	if !uNum || hasGroup && !gNum {
+		return nil, fail(400, "unable to find user "+user+": the image's passwd and group files are unavailable")
+	}
+	return &dockerExecUser{UID: uid, GID: gid}, nil
+}
+
 func (e *dockerExec) applyProcessOverrides(process map[string]json.RawMessage) error {
+	if e.user != nil {
+		user, err := json.Marshal(e.user)
+		if err != nil {
+			return err
+		}
+		process["user"] = user
+	}
 	if e.workdir != "" {
 		cwd, err := json.Marshal(e.workdir)
 		if err != nil {

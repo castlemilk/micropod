@@ -63,6 +63,11 @@ type dockerRecord struct {
 	// an untrusted or read-only plan, or an exclusive kind another container
 	// writes.
 	CacheAccess map[string]string `json:",omitempty"`
+	// CacheGoView is the latest start's Go build-cache view: its lowers (the
+	// sealed store's generations, the project's store), or why it has no
+	// sealed lower, and, once the container exited, what its upper held and
+	// what the sealed store's harvest made of it (caches_sealed_view_linux.go).
+	CacheGoView *goViewState `json:",omitempty"`
 	// CacheProxy lists the dependency proxies the latest start left out
 	// although the create injected them, because they did not answer then
 	// (tool kind -> proxySkipUnreachable; cachePlan.unreachableProxies).
@@ -87,12 +92,33 @@ type dockerRecord struct {
 	// ImagePlatform is the image's platform ("linux/amd64" for an emulated
 	// container); "" for a record an older engine wrote, which is linux/arm64.
 	ImagePlatform string `json:",omitempty"`
+	// RestartCount is how many times the restart policy has started c again
+	// (docker_restart_linux.go).
+	RestartCount int `json:",omitempty"`
+	// StandIn is what the engine serves this container as, in place of the
+	// privileged one its create asked for (standInBuildkitd, standInBinfmt;
+	// docker_standin_linux.go); "" for an ordinary container.
+	StandIn string `json:",omitempty"`
+	// PressureKill is why the engine killed the latest start: it thrashed at
+	// its memory limit (docker_memory_pressure_linux.go). Inspect reports it
+	// as State.Error, with OOMKilled.
+	PressureKill string `json:",omitempty"`
 }
 type dockerContainer struct {
 	outputBytes int64
 	IP          string
 	primaryMAC  string
-	Ports       portMap
+	// pod is the running start's pod sandbox ("" when not running): whose
+	// network namespace its family's published ports listen in
+	// (publishFamilyPorts).
+	pod string
+	// familyPorts: the running start published its ports as its job's
+	// (portsOnOwnerLoopback), and gatewayPorts are the ones of them it
+	// holds at the default network's gateway, which another job's fixed
+	// port then is not (familyPortWarnings).
+	familyPorts  bool
+	gatewayPorts []uint16
+	Ports        portMap
 	dockerRecord
 	changed            chan struct{}
 	lifecycle          chan struct{}
@@ -107,6 +133,11 @@ type dockerContainer struct {
 	readersDone        chan struct{}
 	generationLogError string
 	removed            bool
+	// taskEnded: the running start's process has exited and its teardown
+	// (CRI container, pod, caches) is under way; RuntimeID and Phase still
+	// say running until the exit is recorded. Stats does not ask CRI for the
+	// counters of a task it knows has gone (docker_stats_linux.go).
+	taskEnded bool
 	// binds are the descriptors the running start opened, from before the
 	// container runs until it has exited: what a child of its delegated
 	// socket is held to by identity (creatorHoldLocked).
@@ -114,6 +145,16 @@ type dockerContainer struct {
 	// reaped closes once what c's delegated socket created is gone, after
 	// c's removal (reapFamily); nil for a container that owns no family.
 	reaped chan struct{}
+	// The restart policy's state (docker_restart_linux.go): a stop asked for
+	// (no restart follows the exit it causes), the pending restart and its
+	// backoff.
+	manualStop     bool
+	restartPending *time.Timer
+	restartDelay   time.Duration
+	// paused: the container's processes are frozen (docker_pause_linux.go).
+	paused bool
+	// dropVolumes: its removal takes its anonymous volumes (`rm -v`).
+	dropVolumes bool
 }
 type dockerEngine struct {
 	buildkitSocket string
@@ -127,9 +168,20 @@ type dockerEngine struct {
 	startSlots    chan struct{}
 	jobParents    dockerJobParents
 	metrics       dockerMetrics
-	node          node
-	imageMu       sync.RWMutex
-	healthImages  dockerImageHealthCache
+	// janitorLog is the cache janitor's last shortfall logged and when
+	// (caches_janitor_linux.go janitorReport).
+	janitorLog struct {
+		sync.Mutex
+		key string
+		at  time.Time
+	}
+	node         node
+	imageMu      sync.RWMutex
+	healthImages dockerImageHealthCache
+	// statsSeries: the per-container and machine resource series of GET
+	// /micropod/stats/* (stats_sampler_linux.go); nil until serveEngine
+	// starts the sampler.
+	statsSeries *containerStats
 	// imageConfigs remembers each listed image's config creation time and
 	// layer chain (docker_image_list_linux.go).
 	imageConfigs dockerImageConfigCache
@@ -150,6 +202,9 @@ type dockerEngine struct {
 	// capacity: the kernel's figures and the start latencies GET
 	// /micropod/capacity answers from (docker_capacity_linux.go).
 	capacity capacityState
+	// memoryPressure: the running containers the memory-pressure rule
+	// follows (docker_memory_pressure_linux.go).
+	memoryPressure memoryPressureWatch
 }
 
 type dockerCPUGroup struct {
@@ -271,6 +326,15 @@ func (s *dockerEngine) recoverCPUGroupPlacements() error {
 
 func engineID() string                 { var id [32]byte; rand.Read(id[:]); return hex.EncodeToString(id[:]) }
 func (c *dockerContainer) dir() string { return filepath.Join(engineRoot, "containers", c.ID) }
+
+// stateError is inspect's State.Error: why the runtime failed c, else why the
+// engine killed it.
+func (c *dockerContainer) stateError() string {
+	if c.Failure != "" {
+		return c.Failure
+	}
+	return c.PressureKill
+}
 func (c *dockerContainer) signal() {
 	c.completeExitReceipt()
 	close(c.changed)
@@ -508,6 +572,7 @@ func serveEngine(ctx context.Context, n node) error {
 		n.watchLog = logWatcher.watch
 	}
 	s := &dockerEngine{node: n, workspace: os.Getenv("MICROPOD_ENGINE_WORKSPACE"), containers: make(map[string]*dockerContainer), execs: make(map[string]*dockerExec)}
+	s.metrics.started.Store(time.Now().Unix())
 	if !privateRootless() {
 		s.machineDir = engineMachineDir()
 	}
@@ -598,6 +663,16 @@ func serveEngine(ctx context.Context, n node) error {
 		// scheduler job still holds is left alone).
 		sweepProbes(ctx, n.probeKeys, unmountProbe)
 		sweepCacheViews()
+		if cacheDiskUnavailable() == "" {
+			// A seed or a trusted writer's view a crash left; the sealed
+			// store's own recovery (caches_sealed_linux.go). The seed pods
+			// themselves went with the jobs' recovery (n.recover).
+			sweepWriterViews()
+			if removed := sweepSealedStore(); len(removed) > 0 {
+				log.Printf("sealed gobuild: start-up removed %s", strings.Join(removed, ", "))
+			}
+		}
+		os.RemoveAll(filepath.Join(engineRoot, "sealed-harvest"))
 		// The crash fence's recovery completes before the janitor exists:
 		// it discards what an unclean stop left marked, then empties .trash
 		// (earlier boots' and its own) in the background. Recovery and every
@@ -613,10 +688,25 @@ func serveEngine(ctx context.Context, n node) error {
 		discardDirtyCaches()
 		go cacheDirty.run(ctx)
 		go s.runCacheJanitor(ctx)
+		sealedSeed = newSealedSeeder(s)
+		go sealedSeed.run(ctx)
 	}
 	raiseFileLimit()
 	s.capacity.proc = "/proc"
 	go s.capacity.run(ctx.Done())
+	// What the engine keeps of families' pulls yields to a short OS disk
+	// (docker_image_retain_linux.go), in the background: a collection must
+	// not hold up the socket.
+	if !privateRootless() {
+		go s.node.runPulledPressure(ctx)
+	}
+	// Per-container and machine resource series (stats_sampler_linux.go):
+	// it reads the engine's table and the cgroups, never a start or stop.
+	s.statsSeries = newContainerStats(s)
+	go s.statsSeries.run(ctx)
+	// After the sampler is set: the rule reads s.statsSeries to tell
+	// whether to read memory.events for the sampler.
+	go s.runMemoryPressure(ctx)
 	if st, err := os.Lstat(dockerSocket); err == nil && st.Mode()&os.ModeSocket == 0 {
 		return errors.New("Docker API path is occupied")
 	}
@@ -713,7 +803,9 @@ func (s *dockerEngine) lookup(key string) (*dockerContainer, error) {
 	}
 	var found *dockerContainer
 	for _, c := range s.containers {
-		if c.Name == key {
+		// A buildx builder made through a job's socket is that job's by its
+		// name (builderOfAnotherSocket): this socket names it by its ID.
+		if c.Name == key && (c.StandIn != standInBuildkitd || c.CreatedBy == "") {
 			return c, nil
 		}
 		if len(key) >= 4 && strings.HasPrefix(c.ID, key) {
@@ -741,10 +833,15 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	s.capacity.creating.Add(1)
 	defer s.capacity.creating.Add(-1)
 	spec.Labels = stampFamily(ctx, spec.Labels)
+	if len(spec.HostConfig.VolumesFrom) > 0 {
+		if err := s.resolveVolumesFrom(ctx, &spec); err != nil {
+			return nil, err
+		}
+	}
 	spec.HostConfig.applyDefaultLimits(s.cachePolicy.get())
 	s.imageMu.RLock()
 	defer s.imageMu.RUnlock()
-	img, err := s.node.dockerPlatformImageStatus(ctx, spec.Image, platform)
+	img, err := s.createImage(ctx, spec.Image, platform)
 	if err != nil {
 		return nil, err
 	}
@@ -783,10 +880,16 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if name == "" {
 		name = "mp-" + id[:12]
 	}
+	// A create through a container's delegated socket: its child sees only
+	// what that container may hand it (docker_delegated_linux.go).
+	var createdBy string
+	if viewer := viewerOf(ctx); viewer != "" && !privateRootless() {
+		createdBy = viewer
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.containers {
-		if c.Name != name {
+		if c.Name != name || builderOfAnotherSocket(spec.standIn, createdBy, c) {
 			continue
 		}
 		if !seesContainer(viewerOf(ctx), c) {
@@ -799,12 +902,18 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err != nil {
 		return nil, err
 	}
-	// A create through a container's delegated socket: its child sees only
-	// what that container may hand it (docker_delegated_linux.go).
-	var createdBy string
 	var bindRoots map[string]string
-	if viewer := viewerOf(ctx); viewer != "" && !privateRootless() {
-		createdBy = viewer
+	anonymous, err := s.makeAnonymousVolumesLocked(ctx, spec)
+	created := false
+	defer func() {
+		if !created {
+			s.discardAnonymousVolumesLocked(anonymous)
+		}
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if viewer := viewerOf(ctx); createdBy != "" {
 		if bindRoots, err = s.delegatedCreateLocked(viewer, &spec); err != nil {
 			return nil, err
 		}
@@ -839,7 +948,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		return nil, err
 	}
 	closeMounts(files)
-	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imageEnv(img.GetInfo()["info"]), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots}, changed: make(chan struct{})}
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imageEnv(img.GetInfo()["info"]), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, StandIn: spec.standIn}, changed: make(chan struct{})}
 	if err := os.Mkdir(c.dir(), 0700); err != nil {
 		return nil, err
 	}
@@ -869,6 +978,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		}
 	}
 	s.metrics.cache.recordPlan(plan)
+	created = true
 	return c, nil
 }
 
@@ -958,9 +1068,16 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 		user = facts.User
 	}
 	var roots *childProbeRoots
+	probed := spec
 	if (pol.NpmRegistry != "" || pol.GoProxy != "") && !off {
 		roots = s.probeRoots(ctx, spec)
 		defer roots.close()
+		if roots != nil && roots.spec != nil {
+			// A child's mounts as its create will hold them: a bind of a
+			// path in its creator's workspace volume is that volume's
+			// mount there (ownerViewBinds).
+			probed = *roots.spec
+		}
 	}
 	if pol.NpmRegistry != "" && !off {
 		wd := spec.WorkingDir
@@ -969,11 +1086,11 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 		}
 		// The working directory and every one above it, as the project's
 		// own .npmrc, wherever a bind or a volume puts them.
-		req.projectNpmRegistry = s.projectNpmRegistry(spec, facts.WorkingDir, roots) ||
-			s.mountedConfigSets(spec, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
+		req.projectNpmRegistry = s.projectNpmRegistry(probed, facts.WorkingDir, roots) ||
+			s.mountedConfigSets(probed, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
 	}
 	if pol.GoProxy != "" && !off {
-		req.projectGoProxy = s.mountedConfigSets(spec, goEnvCandidates(env, facts.Passwd, user), goEnvSetsProxy, roots)
+		req.projectGoProxy = s.mountedConfigSets(probed, goEnvCandidates(env, facts.Passwd, user), goEnvSetsProxy, roots)
 	}
 	plan, err := decideCachesFor(pol, spec, facts, req)
 	if err != nil {
@@ -984,13 +1101,15 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 
 // childProbeRoots holds the config probes of a create through a delegated
 // socket (projectNpmRegistry, mountedConfigSets) to what its child may bind:
-// each bind's root (delegatedBinds on a copy of the request; empty when its
-// binds are not inside its creator's, so no probe reads outside them:
-// whether a probe found a setting shows in the child's environment), and a
+// each bind's root (ownerViewBinds, then delegatedBinds, on a copy of the
+// request; empty when its binds are not inside its creator's mounts, so no
+// probe reads outside them: whether a probe found a setting shows in the
+// child's environment), that copy (spec, nil when it was refused), and a
 // copy of the descriptor the running creator binds each root from, so a
 // probe resolves a root as the creator binds it (openMountWithin).
 type childProbeRoots struct {
 	roots map[string]string
+	spec  *dockerConfig
 	held  map[string]*os.File
 }
 
@@ -1019,11 +1138,15 @@ func (s *dockerEngine) probeRoots(ctx context.Context, spec dockerConfig) *child
 	if owner == nil {
 		return probe
 	}
+	// As delegatedCreateLocked will hold the request, making nothing.
+	if err := ownerView(owner, &spec, false); err != nil {
+		return probe
+	}
 	roots, err := delegatedBinds(owner, &spec)
 	if err != nil {
 		return probe
 	}
-	probe.roots = roots
+	probe.roots, probe.spec = roots, &spec
 	creator, err := s.creatorHoldLocked(viewer, viewer, roots)
 	if err != nil {
 		return probe
@@ -1041,8 +1164,10 @@ func (s *dockerEngine) probeRoots(ctx context.Context, spec dockerConfig) *child
 // openConfigFile opens the file at p, which the request mount m covers, for a
 // config probe: below m's root for a child of a delegated socket (roots, nil
 // for the host's), else below the workspace for a bind, and below the volume
-// itself for a named one, so a symlink a mount carries cannot lead a probe
-// into another job's files.
+// itself for a named one (p is in the volume's directory as if the mount
+// showed its root), below the mount's subpath for a mount of a volume's
+// directory, so a symlink a mount carries cannot lead a probe into another
+// job's files, nor into a part of the volume the mount does not show.
 func (s *dockerEngine) openConfigFile(m dockerMount, p string, roots *childProbeRoots) (*os.File, error) {
 	switch {
 	case m.Type == "bind" && roots != nil:
@@ -1053,6 +1178,22 @@ func (s *dockerEngine) openConfigFile(m dockerMount, p string, roots *childProbe
 		return openMountWithin(s.workspace, root, p, roots.held[root])
 	case m.Type == "bind":
 		return openMount(s.workspace, p)
+	case m.Type == "volume" && dockerName.MatchString(m.Source) && m.subpath() != "":
+		rel, err := filepath.Rel(filepath.Join(configVolumesDir, m.Source), p)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+			return nil, errors.New("config file is outside the volume")
+		}
+		dir, err := openVolumeSubpath(configVolumesDir, m.Source, m.subpath())
+		if err != nil || rel == "." {
+			return dir, err // the mount's own file (a bound go env file)
+		}
+		defer dir.Close()
+		fd, err := unix.Openat2(int(dir.Fd()), rel, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC,
+			Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV})
+		if err != nil {
+			return nil, err
+		}
+		return os.NewFile(uintptr(fd), p), nil
 	case m.Type == "volume" && dockerName.MatchString(m.Source):
 		return openMount(filepath.Join(configVolumesDir, m.Source), p)
 	}
@@ -1197,6 +1338,12 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			s.metrics.startPhase.observe(time.Since(begun))
 			return
 		}
+		// Refused because another start has c (304): that start ends c, even
+		// one that gives c back created after its cache mounts (unclaim).
+		var api apiError
+		if errors.As(startErr, &api) && api.code == 304 {
+			return
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if c.removed || c.Phase != "created" {
@@ -1214,168 +1361,19 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		}
 		c.signal()
 	}()
-	lease, err := engineLease()
+	lease, err := startLease()
 	if err != nil {
 		return err
 	}
-	// Before s.mu (a check waits up to proxyProbeTimeout): the proxies the
-	// create injected that do not answer now are left out of this start. The
-	// plan's proxy fields are written only at create.
-	proxyDown := c.Cache.unreachableProxies(dependencyProxies.up)
-	s.mu.Lock()
-	if c.removed || c.Phase == "removing" {
-		s.mu.Unlock()
-		lease.Close()
-		return fail(404, "container removed")
-	}
-	if c.busy() {
-		s.mu.Unlock()
-		lease.Close()
-		return fail(304, "already started")
-	}
-	if c.RootFSBinding != nil {
-		s.mu.Unlock()
-		lease.Close()
-		return fail(409, "previous writable rootfs attachment needs worker recovery")
-	}
-	if c.BridgeGeneration != nil {
-		s.mu.Unlock()
-		lease.Close()
-		return fail(409, "previous named network sandbox needs worker recovery")
-	}
-	namedPrimary := c.NetworkID != ""
-	bridgeEnabled := s.namedNetworks[c.NetworkID].secondaryBridge()
-	jobParent, err := s.requestedJobParent(c.Config, c.NetworkID)
+	p, err := s.prepareStart(c, viewer)
 	if err != nil {
-		s.mu.Unlock()
 		lease.Close()
 		return err
 	}
-	// A persisted container may be restarted on a differently sized worker.
-	if err := validateDockerCPUSet(c.Config.HostConfig.CpusetCpus); err != nil {
-		grouped := c.CPUGrouped
-		s.mu.Unlock()
-		lease.Close()
-		if grouped {
-			return fail(409, "CPU group placement is unavailable. Restart the worker to reconcile the group. "+err.Error())
-		}
-		return fail(400, err.Error())
-	}
-	socket, closeSocket, err := s.openCleanupSocket(c)
-	if err != nil {
-		s.mu.Unlock()
-		lease.Close()
-		return err
-	}
-	engineSocket, closeEngineSocket, err := s.openEngineSocket(c)
-	if err != nil {
-		s.mu.Unlock()
-		closeSocket()
-		lease.Close()
-		return err
-	}
-	// From here every path that closes the cleanup socket closes both.
-	if closeCleanup := closeSocket; engineSocket != "" {
-		closeSocket = func() { closeEngineSocket(); closeCleanup() }
-	}
-	pol := s.cachePolicy.get()
-	// A plan an older engine made has no tier of its own yet, or an older
-	// table's exclusive kinds.
-	c.Cache.applyCurrentRules(pol)
-	creator, err := s.creatorHoldLocked(c.CreatedBy, viewer, c.BindRoots)
-	if err != nil {
-		s.mu.Unlock()
-		closeSocket()
-		lease.Close()
-		return err
-	}
-	files, mounts, aliasPins, err := s.openMountsWith(c.Config, containerVolumeRules(pol, c.Config, c.Cache, c.CreatedBy), false,
-		mountSockets{cleanup: socket, engine: engineSocket, bindRoots: c.delegatedBindRoots(), creator: creator}, filepath.Join(c.dir(), "shim"))
-	if err != nil {
-		s.mu.Unlock()
-		closeSocket()
-		lease.Close()
-		return err
-	}
-	held := &heldBinds{byTarget: mountFiles(files, mounts)}
-	// Replay the create-time decision; never recompute it. The unit locks and
-	// pinned store directories stay open until the container exits.
-	caches := openCacheMounts(c.Cache, filepath.Join(c.dir(), "shim"))
-	caches.env = withoutProxies(caches.env, proxyDown)
-	// The attachment's descriptors close with the start's own; release()
-	// (on every failure below and after the container exits) first tears
-	// down its copy-on-write views, then drops its holds and pins.
-	caches.adopt(aliasPins)
-	files = append(files, caches.files...)
-	mounts = append(mounts, caches.mounts...)
-	if m := dockerEnvMount(c.Config); m != nil {
-		mounts = append(mounts, m)
-	}
-	for kind, reason := range caches.skipped {
-		s.metrics.cache.skip(c.Cache.storeScope(kind), reason)
-	}
-	f, err := os.OpenFile(c.logPath(), os.O_APPEND|os.O_WRONLY, 0)
-	if err == nil && c.LogError != "" {
-		// A previous failed write may have left bytes beyond the last complete
-		// frame. Remove that suffix before this generation can append.
-		err = f.Truncate(c.outputBytes)
-		if err != nil {
-			f.Close()
-		}
-	}
-	if err != nil {
-		s.mu.Unlock()
-		closeSocket()
-		caches.release()
-		closeMounts(files)
-		lease.Close()
-		return err
-	}
-	var console *dockerPID1
-	if c.Config.captureRawOutput() {
-		console, err = newDockerPID1(s.execPipeDir, c.Config)
-		if err != nil {
-			s.mu.Unlock()
-			closeSocket()
-			f.Close()
-			caches.release()
-			closeMounts(files)
-			lease.Close()
-			return err
-		}
-	}
-	previous := c.dockerRecord
-	c.CacheSkipped = caches.skipped
-	c.CacheAccess = caches.access
-	c.CacheProxy = proxyDown
-	c.Phase = "starting"
-	c.OOMKilled = false
-	c.Failure = ""
-	c.RuntimeID = ""
-	c.Finished = time.Time{}
-	c.Started = time.Time{}
-	c.Exit = 0
-	if err = c.saveStartIntent(); err != nil {
-		c.dockerRecord = previous
-		s.mu.Unlock()
-		closeSocket()
-		f.Close()
-		caches.release()
-		closeMounts(files)
-		lease.Close()
-		if console != nil {
-			_ = console.finish(context.Background())
-		}
-		return err
-	}
-	c.console = console
-	c.binds = held // until the exit below, before its files close
-	c.generationLogError = ""
-	write, sealLog := s.appendDockerOutput(c, f, c.outputBytes)
-	ctx, cancel := context.WithCancel(context.Background())
-	c.signal()
+	closeSocket, caches, files, mounts, f, console := p.closeSocket, p.caches, p.files, p.mounts, p.log, p.console
+	jobParent, namedPrimary, bridgeEnabled, held := p.jobParent, p.namedPrimary, p.bridgeEnabled, p.held
+	write, sealLog, ctx, cancel := p.write, p.sealLog, p.ctx, p.cancel
 	started := make(chan error, 1)
-	s.mu.Unlock()
 	go func() {
 		defer lease.Close()
 		defer closeSocket()
@@ -1399,11 +1397,14 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		// timer that gives the default weight back (docker_start_boost_linux.go).
 		var boosted bool
 		var boostEnd *time.Timer
+		// runtimeID is the runtime container this start runs, once started:
+		// the memory-pressure rule follows it until its exit.
+		var runtimeID string
 		var parentHeld bool
 		var bridgeRetireErr error
 		hooks := processHooks{
 			created: func(ctx context.Context, podID, id string) error {
-				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 {
+				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 && !c.Config.needsOCISpec() {
 					return nil
 				}
 				if jobParent != "" {
@@ -1471,9 +1472,12 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 				if err != nil {
 					return err
 				}
-				if resolver != "" {
-					mounts = append(mounts, &cri.Mount{HostPath: resolver, ContainerPath: "/etc/resolv.conf", Readonly: true})
+				// Its hostname, hosts and resolver (docker_etc_files_linux.go).
+				etc, err := s.dockerEtcFiles(startCtx, c, pod.pod, resolver)
+				if err != nil {
+					return err
 				}
+				mounts = append(mounts, etc...)
 				if err := c.Config.configure(cfg, mounts, containerExtras{Env: caches.env, RunAs: c.RunAs}); err != nil {
 					return err
 				}
@@ -1495,8 +1499,11 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 				if boosted {
 					boostEnd = s.scheduleStartBoostEnd(dockerRuntimeCgroup(dockerRuntimeCgroupRoot, jobParent, id), startBoostWindow)
 				}
+				runtimeID = id
+				s.memoryPressure.add(c, id, dockerRuntimeCgroup(dockerRuntimeCgroupRoot, jobParent, id), write)
 				s.mu.Lock()
 				c.RuntimeID = id
+				c.taskEnded = false
 				c.archive = newDockerLiveArchive(files, mounts)
 				c.Started = time.Now().UTC()
 				c.Phase = "running"
@@ -1512,6 +1519,11 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 				s.mu.Unlock()
 				launched = true
 				started <- nil
+				// The runtime has bound the views into the container: they
+				// leave the machine's mount table now, not at the exit, and
+				// after the start has answered (each umount waits for the
+				// kernel's namespace lock and an RCU grace period).
+				caches.detach()
 			},
 		}
 		if console != nil {
@@ -1523,6 +1535,12 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			hooks.runtimeLogDir = c.dir()
 		}
 		hooks.tornDown = s.metrics.teardownPhase.observe
+		hooks.exited = func() {
+			s.memoryPressure.remove(runtimeID)
+			s.mu.Lock()
+			c.taskEnded = true
+			s.mu.Unlock()
+		}
 		if c.retainsRootFS() {
 			hooks.bindRootFS = func(ctx context.Context, pod ownedPod, id string) (*dockerRootFSBinding, error) {
 				return s.bindDockerRootFS(ctx, c, pod, id)
@@ -1537,6 +1555,9 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			}
 		}
 		res, runErr := s.node.runProcess(ctx, j, "crun", hooks)
+		if runtimeID != "" {
+			s.memoryPressure.remove(runtimeID)
+		}
 		if boostEnd != nil {
 			boostEnd.Stop() // the container and its cgroup are gone
 		}
@@ -1551,11 +1572,21 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			runErr = errors.Join(runErr, s.jobParents.release(dockerRuntimeCgroupRoot, jobParent))
 		}
 		// Stamp the units in their own scopes while still held, then unpin
-		// them and queue their marks for a clear.
+		// them and queue their marks for a clear. The Go build-cache view
+		// first: what it left is counted, a writer's entries go into its
+		// store (still held), a reader's may be harvested by the sealed
+		// store's seeder.
 		caches.touchAll()
+		goView := caches.closeGoView(s.goViewExit(c, held, res.ExitKnown))
 		caches.release()
+		if goView != nil {
+			s.recordGoViewExit(c, goView)
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if goView != nil {
+			c.CacheGoView = goView
+		}
 		if c.binds == held {
 			c.binds = nil // its files close as this goroutine returns
 		}
@@ -1570,16 +1601,18 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		s.publishDockerBridgeNames(c, false)
 		c.IP = ""
 		c.primaryMAC = ""
+		c.pod = ""
 		c.Ports = nil
 		c.Finished = time.Now().UTC()
 		c.RuntimeID = ""
+		c.paused = false
 		c.console = nil
 		if logPersisted {
 			c.LogOffset = logOffset
 		}
 		c.Exits++
 		c.Exit = res.ExitCode
-		c.OOMKilled = res.Reason == "OOMKilled"
+		c.settleOOMKill(res)
 		c.Phase = "exited"
 		if runErr != nil {
 			c.Exit = -1
@@ -1617,6 +1650,8 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			}
 			log.Printf("save Docker container %s after exit %d: %v", c.ID, c.Exit, err)
 			runErr = errors.Join(runErr, err)
+		} else if res.ExitKnown {
+			s.scheduleRestartLocked(c, c.Exit)
 		}
 		c.signal()
 		if !launched {
@@ -1624,6 +1659,285 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		}
 	}()
 	return <-started
+}
+
+// preparedStart is what prepareStart opened for one start of a container:
+// what the goroutine that runs it uses and closes.
+type preparedStart struct {
+	closeSocket   func()
+	caches        cacheAttachment
+	files         []*os.File
+	mounts        []*cri.Mount
+	log           *os.File
+	console       *dockerPID1
+	jobParent     string
+	namedPrimary  bool
+	bridgeEnabled bool
+	held          *heldBinds
+	write         outputSink
+	sealLog       func() (int64, bool)
+	ctx           context.Context
+	cancel        context.CancelFunc
+}
+
+// startCacheMounts is openCacheMounts as a start calls it, without s.mu; a
+// variable only so tests can hold a start there.
+var startCacheMounts = openCacheMounts
+
+// startLease is engineLease as a start takes it; a variable only so tests
+// can hold a start where it gives the lease back.
+var startLease = func() (io.Closer, error) {
+	f, err := engineLease()
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+// prepareStart is a start up to its run, everything that needs no runtime.
+// Under s.mu it checks c, opens the start's sockets and mounts and claims c
+// (Phase starting); without s.mu it opens c's cache mounts; under s.mu again
+// it opens the log and console and saves the start intent. On an error it
+// has closed what it opened and given c back its phase.
+func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*preparedStart, error) {
+	// Before s.mu (a check waits up to proxyProbeTimeout): the proxies the
+	// create injected that do not answer now are left out of this start. The
+	// plan's proxy fields are written only at create.
+	proxyDown := c.Cache.unreachableProxies(dependencyProxies.up)
+	s.mu.Lock()
+	if c.removed || c.Phase == "removing" {
+		s.mu.Unlock()
+		return nil, fail(404, "container removed")
+	}
+	if c.busy() {
+		s.mu.Unlock()
+		return nil, fail(304, "already started")
+	}
+	if c.RootFSBinding != nil {
+		s.mu.Unlock()
+		return nil, fail(409, "previous writable rootfs attachment needs worker recovery")
+	}
+	if c.BridgeGeneration != nil {
+		s.mu.Unlock()
+		return nil, fail(409, "previous named network sandbox needs worker recovery")
+	}
+	namedPrimary := c.NetworkID != ""
+	bridgeEnabled := s.namedNetworks[c.NetworkID].secondaryBridge()
+	jobParent, err := s.requestedJobParent(c.Config, c.NetworkID)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	// A persisted container may be restarted on a differently sized worker.
+	if err := validateDockerCPUSet(c.Config.HostConfig.CpusetCpus); err != nil {
+		grouped := c.CPUGrouped
+		s.mu.Unlock()
+		if grouped {
+			return nil, fail(409, "CPU group placement is unavailable. Restart the worker to reconcile the group. "+err.Error())
+		}
+		return nil, fail(400, err.Error())
+	}
+	socket, closeSocket, err := s.openCleanupSocket(c)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	engineSocket, closeEngineSocket, err := s.openEngineSocket(c)
+	if err != nil {
+		s.mu.Unlock()
+		closeSocket()
+		return nil, err
+	}
+	// From here every path that closes the cleanup socket closes both.
+	if closeCleanup := closeSocket; engineSocket != "" {
+		closeSocket = func() { closeEngineSocket(); closeCleanup() }
+	}
+	pol := s.cachePolicy.get()
+	// A plan an older engine made has no tier of its own yet, or an older
+	// table's exclusive kinds.
+	c.Cache.applyCurrentRules(pol)
+	creator, err := s.creatorHoldLocked(c.CreatedBy, viewer, c.BindRoots)
+	if err != nil {
+		s.mu.Unlock()
+		closeSocket()
+		return nil, err
+	}
+	files, mounts, aliasPins, err := s.openMountsWith(c.Config, containerVolumeRules(pol, c.Config, c.Cache, c.CreatedBy), false,
+		mountSockets{cleanup: socket, engine: engineSocket, bindRoots: c.delegatedBindRoots(), creator: creator}, filepath.Join(c.dir(), "shim"))
+	if err != nil {
+		s.mu.Unlock()
+		closeSocket()
+		return nil, err
+	}
+	held := &heldBinds{byTarget: mountFiles(files, mounts)}
+	// The claim. From here c is busy, so nothing changes what this start
+	// uses while s.mu is free below: stop, remove and prune wait or refuse, a
+	// second start is 304, a network change 409, a new docker cp pin is
+	// refused. Only in memory (the start intent below is its record), and no
+	// signal: nothing a waiter waits for has happened yet. The sockets, the
+	// creator's hold and the mounts above stay in the one section, as the
+	// creator's descriptors stay open only while s.mu is held.
+	prevPhase, prevReceipt := c.Phase, c.exitReceipt
+	c.Phase = "starting"
+	plan, shimRoot := c.Cache, filepath.Join(c.dir(), "shim")
+	s.mu.Unlock()
+	// Replay the create-time decision; never recompute it. The unit locks and
+	// pinned store directories stay open until the container exits. Without
+	// s.mu: in the churn2000 profiles it was 3.81 s of the 4.18 s of CPU that
+	// start spent under the lock (reader views' overlay mounts and mkdirs),
+	// and start's unlock was 87 % of all the engine's mutex wait. It also
+	// waits up to sharedPinWait for each busy unit lock and makes a writer's
+	// dirty-mark fsync. It cannot fail: what it cannot attach it skips.
+	caches := startCacheMounts(plan, shimRoot)
+	s.mu.Lock()
+	// unclaim gives c back the phase it had before the claim, after a failure
+	// below, and nothing else of the record from before it: another path may
+	// have saved c while s.mu was free (docker cp's saveArchiveRootFS), from
+	// the live record, so with Phase starting. A retained container that was
+	// not created is saved again, or the next boot would report a run that
+	// never happened as dead (recover); a created one is saved or removed by
+	// start's deferred handler, which ends it dead. Whoever saw c busy is
+	// woken: a stop or a forced remove by the signal. A wait or a follower
+	// took an exit receipt, and no exit is coming: unless c was created, the
+	// receipt taken while s.mu was free answers with the exit c had. One from
+	// before the claim (`docker start -a`, a next-exit wait) is left for the
+	// next exit; a not-running wait or a follower that joined it while s.mu
+	// was free sees c no longer busy at the signal and answers with the exit
+	// c had (awaitExit).
+	unclaim := func(err error) error {
+		c.Phase = prevPhase
+		if prevPhase != "created" && !c.Config.HostConfig.AutoRemove {
+			if saveErr := c.save(); saveErr != nil {
+				err = errors.Join(err, saveErr)
+			}
+		}
+		if r := c.exitReceipt; r != nil && r != prevReceipt && prevPhase != "created" {
+			r.result = c.waitStatus()
+			close(r.done)
+			c.exitReceipt = nil
+		}
+		c.signal()
+		return err
+	}
+	// abandon ends the start after a failure below: called with s.mu held, it
+	// returns with s.mu free. The cache views go while c is still claimed, and
+	// only then is c given back (unclaim). Their release unmounts and removes
+	// by path (shim/cow-<scope>-<unit>), so once c is free a second start of
+	// it (an AutoRemove container takes no lifecycle lock) could mount its own
+	// views at the same paths, and this release would detach them and delete
+	// their upper directories under that start, whose binds would then name
+	// what a detached view's descriptor names: the guest's root. A forced
+	// remove woken by the unclaim could also move c's directory, views and
+	// all, to retired/ before they were unmounted. s.mu is free while they go,
+	// as it is while they are mounted: each umount waits for the kernel's
+	// namespace lock.
+	abandon := func(err error) error {
+		s.mu.Unlock()
+		caches.release()
+		s.mu.Lock()
+		err = unclaim(err)
+		s.mu.Unlock()
+		return err
+	}
+	caches.env = withoutProxies(caches.env, proxyDown)
+	// The attachment's descriptors close with the start's own; release()
+	// (on every failure below, before c is given back, and after the
+	// container exits) first tears down its copy-on-write views, then drops
+	// its holds and pins.
+	caches.adopt(aliasPins)
+	files = append(files, caches.files...)
+	mounts = append(mounts, caches.mounts...)
+	if m := dockerEnvMount(c.Config); m != nil {
+		mounts = append(mounts, m)
+	}
+	for kind, reason := range caches.skipped {
+		s.metrics.cache.skip(c.Cache.storeScope(kind), kind, reason)
+	}
+	if c.Cache != nil {
+		for kind, st := range c.Cache.Tools {
+			if _, gone := caches.skipped[kind]; gone || st.Mode == "skipped" {
+				continue
+			}
+			access := caches.access[kind]
+			if access == "" {
+				access = accessReadWrite
+			}
+			s.metrics.cache.attached(c.Cache.storeScope(kind), kind, access)
+		}
+	}
+	f, err := os.OpenFile(c.logPath(), os.O_APPEND|os.O_WRONLY, 0)
+	if err == nil && c.LogError != "" {
+		// A previous failed write may have left bytes beyond the last complete
+		// frame. Remove that suffix before this generation can append.
+		err = f.Truncate(c.outputBytes)
+		if err != nil {
+			f.Close()
+		}
+	}
+	if err != nil {
+		err = abandon(err)
+		closeSocket()
+		closeMounts(files)
+		return nil, err
+	}
+	var console *dockerPID1
+	if c.Config.captureRawOutput() || c.StandIn != "" {
+		console, err = newDockerPID1(s.execPipeDir, c.Config)
+		if err != nil {
+			err = abandon(err)
+			closeSocket()
+			f.Close()
+			closeMounts(files)
+			return nil, err
+		}
+		if c.StandIn != "" {
+			// The engine's launcher, not the image's command
+			// (docker_standin_linux.go).
+			console.command = standInArgv(c)
+		}
+	}
+	// Taken now, after s.mu was free, so that restoring it keeps what was
+	// saved meanwhile. Phase is starting since the claim.
+	previous := c.dockerRecord
+	c.CacheSkipped = caches.skipped
+	c.CacheAccess = caches.access
+	c.CacheGoView = nil
+	if caches.goView != nil {
+		v := *caches.goView
+		v.store = nil
+		c.CacheGoView = &v
+	}
+	c.CacheProxy = proxyDown
+	c.OOMKilled = false
+	c.PressureKill = ""
+	c.Failure = ""
+	c.RuntimeID = ""
+	c.Finished = time.Time{}
+	c.Started = time.Time{}
+	c.Exit = 0
+	if err = c.saveStartIntent(); err != nil {
+		c.dockerRecord = previous
+		err = abandon(err)
+		closeSocket()
+		f.Close()
+		closeMounts(files)
+		if console != nil {
+			_ = console.finish(context.Background())
+		}
+		return nil, err
+	}
+	c.console = console
+	c.binds = held // until the exit below, before its files close
+	c.generationLogError = ""
+	write, sealLog := s.appendDockerOutput(c, f, c.outputBytes)
+	ctx, cancel := context.WithCancel(context.Background())
+	c.signal()
+	s.mu.Unlock()
+	return &preparedStart{
+		closeSocket: closeSocket, caches: caches, files: files, mounts: mounts, log: f, console: console,
+		jobParent: jobParent, namedPrimary: namedPrimary, bridgeEnabled: bridgeEnabled, held: held,
+		write: write, sealLog: sealLog, ctx: ctx, cancel: cancel,
+	}, nil
 }
 
 func (n node) installDockerOCI(ctx context.Context, podID, id string, config dockerConfig, jobParent string, console *dockerPID1) error {
@@ -1649,6 +1963,14 @@ func (n node) installDockerOCI(ctx context.Context, podID, id string, config doc
 		record.Spec.Value, err = config.specWithUlimits(record.Spec.Value)
 		if err != nil {
 			return fmt.Errorf("configure OCI rlimits: %w", err)
+		}
+	}
+	// --shm-size and --init (docker_init_linux.go), before the console
+	// wraps the process.
+	if config.needsOCISpec() {
+		record.Spec.Value, err = config.specWithShmAndInit(record.Spec.Value)
+		if err != nil {
+			return fmt.Errorf("configure OCI shm and init: %w", err)
 		}
 	}
 	if jobParent != "" {
@@ -1694,6 +2016,8 @@ func (s *dockerEngine) removeLocked(c *dockerContainer) (err error) {
 	c.Phase = "removing"
 	delete(s.containers, c.ID)
 	c.removed = true
+	c.cancelRestartLocked()
+	s.dropAnonymousVolumesLocked(c)
 	for id, e := range s.execs {
 		if e.container == c {
 			delete(s.execs, id)
@@ -1723,7 +2047,11 @@ func (s *dockerEngine) removeLocked(c *dockerContainer) (err error) {
 	return errors.Join(syncDir(filepath.Dir(c.dir())), os.RemoveAll(retired))
 }
 func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int64, action string) error {
+	s.thawForStop(ctx, c)
 	s.mu.Lock()
+	// Asked for: no restart policy starts c again after this exit.
+	c.manualStop = true
+	c.cancelRestartLocked()
 	// Starting and running share the same exit count. A replacement can start
 	// before this waiter observes the original runtime's exit notification.
 	exits := c.Exits
@@ -1773,6 +2101,14 @@ func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContai
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
+	}
+	// A stop signal of c's own (--stop-signal, compose's stop_signal) goes
+	// first; CRI's stop sends the image's.
+	if sig := c.stopSignal(); sig != 0 && killDone == nil && timeout > 0 {
+		if s.stopWithSignal(ctx, c, id, sig, timeout) {
+			return nil
+		}
+		timeout = 0
 	}
 	_, err := s.node.runtime.StopContainer(ctx, &cri.StopContainerRequest{ContainerId: id, Timeout: timeout})
 	if killDone != nil {
@@ -1886,6 +2222,10 @@ func (c *dockerContainer) dockerListStatus(now time.Time) string {
 			return fmt.Sprintf("Exited (%d)", c.Exit)
 		}
 		return fmt.Sprintf("Exited (%d) %s ago", c.Exit, dockerHumanDuration(now.Sub(c.Finished)))
+	case "paused":
+		return "Up " + dockerHumanDuration(now.Sub(c.Started)) + " (Paused)"
+	case "restarting":
+		return fmt.Sprintf("Restarting (%d) %s ago", c.Exit, dockerHumanDuration(now.Sub(c.Finished)))
 	case "created":
 		return "Created"
 	case "dead":
@@ -1924,11 +2264,16 @@ func dockerHumanDuration(d time.Duration) string {
 }
 
 func (c *dockerContainer) dockerStatus() string {
-	if c.Phase == "starting" {
+	switch {
+	case c.Phase == "starting":
 		if c.Exits > 0 {
 			return "exited"
 		}
 		return "created"
+	case c.Phase == "running" && c.paused:
+		return "paused"
+	case c.Phase == "exited" && c.restartPending != nil:
+		return "restarting"
 	}
 	return c.Phase
 }
@@ -1938,11 +2283,18 @@ func (c *dockerContainer) inspect() map[string]any {
 	config := c.Config
 	config.Env = mergeEnv(mergeEnv(c.ImageEnv, c.Config.Env), withoutProxies(c.Cache.env(c.CacheSkipped), c.CacheProxy))
 	config.HostConfig.LogConfig = config.HostConfig.LogConfig.withDefault()
-	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running", "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.Failure, "LogError": c.LogError}
+	config.Hostname = c.hostname()
+	if config.HostConfig.RestartPolicy.Name == "" {
+		config.HostConfig.RestartPolicy.Name = "no"
+	}
+	if config.HostConfig.ShmSize == 0 {
+		config.HostConfig.ShmSize = dockerShmDefault
+	}
+	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running", "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.stateError(), "LogError": c.LogError}
 	if c.Health != nil {
 		state["Health"] = c.Health.snapshot()
 	}
-	v := map[string]any{"Id": c.ID, "Name": "/" + c.Name, "Created": formatTime(c.Created), "Image": c.ImageID, "Config": config, "HostConfig": config.HostConfig, "Driver": "overlayfs", "Platform": "linux",
+	v := map[string]any{"Id": c.ID, "Name": "/" + c.Name, "Created": formatTime(c.Created), "Image": c.ImageID, "Config": config, "HostConfig": config.HostConfig, "Driver": "overlayfs", "Platform": "linux", "RestartCount": c.RestartCount,
 		"State":           state,
 		"NetworkSettings": map[string]any{"Ports": c.effectivePorts(), "IPAddress": c.IP, "Networks": map[string]any{network: map[string]any{"IPAddress": c.IP, "NetworkID": c.NetworkID, "Aliases": c.Config.Aliases}}},
 		"Mounts":          c.mountList()}
@@ -1989,6 +2341,9 @@ func (c *dockerContainer) cacheToolStates() map[string]cacheToolState {
 		} else if how := c.CacheAccess[k]; how != "" && st.Mode != "skipped" {
 			st.Access = how
 		}
+		if k == "gobuild" && st.Mode != "skipped" {
+			st.View = c.CacheGoView
+		}
 		tools[k] = st
 	}
 	return tools
@@ -2003,6 +2358,9 @@ func (c *dockerContainer) mountList() []map[string]any {
 		e := map[string]any{"Type": m.Type, "Source": m.Source, "Destination": m.Target, "RW": !m.ReadOnly, "Mode": "", "Propagation": "rprivate"}
 		if m.Type == "volume" {
 			e["Name"], e["Driver"], e["Source"] = m.Source, "local", volumePath(m.Source)
+			if sub := m.subpath(); sub != "" {
+				e["Source"] = filepath.Join(volumePath(m.Source), sub)
+			}
 			if p, ok := sharedCachePath(m.Source); ok {
 				e["Source"] = p
 			}
@@ -2085,7 +2443,17 @@ func (s *dockerEngine) info() map[string]any {
 	}
 	if privateRootless() {
 		info["SecurityOptions"] = []string{"name=rootless", "name=no-new-privileges", "name=seccomp,profile=builtin"}
+	} else {
+		// Every container runs with no_new_privs and the runtime's default
+		// seccomp profile, in a cgroup namespace of its own.
+		info["SecurityOptions"] = []string{"name=seccomp,profile=builtin", "name=no-new-privileges", "name=cgroupns"}
 	}
+	info["OperatingSystem"] = "Micropod"
+	info["OSVersion"] = ""
+	// The guest's clock, the one event times are stamped with: compose's
+	// foreground `up` subscribes to /events from it (since=SystemTime) and
+	// refuses a daemon that reports none.
+	info["SystemTime"] = time.Now().Format(time.RFC3339Nano)
 	var sys unix.Sysinfo_t
 	if unix.Sysinfo(&sys) == nil {
 		info["MemTotal"] = sys.Totalram * uint64(sys.Unit)

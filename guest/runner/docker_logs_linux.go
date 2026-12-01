@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 )
 
 const dockerDefaultLogDriver = "json-file"
@@ -61,6 +62,10 @@ func (c *dockerContainer) logWatermark() dockerLogWatermark {
 	return dockerLogWatermark{c.outputBytes, c.LogError, c.generationLogError}
 }
 
+// dockerLogClock is when a frame is written; a variable only so tests can
+// set the times.
+var dockerLogClock = time.Now
+
 // appendDockerOutput owns one generation's writer. It publishes offsets only
 // after complete frames are readable by independent attached clients.
 func (s *dockerEngine) appendDockerOutput(c *dockerContainer, f dockerOutputFile, offset int64) (outputSink, func() (int64, bool)) {
@@ -68,6 +73,12 @@ func (s *dockerEngine) appendDockerOutput(c *dockerContainer, f dockerOutputFile
 	initialOffset := offset
 	dropped := false
 	var mu sync.Mutex
+	// The log's file has its times beside it (docker_log_times_linux.go); a
+	// writer that is not a file (a test's) keeps none.
+	var times *dockerLogTimesWriter
+	if file, ok := f.(*os.File); ok {
+		times = &dockerLogTimesWriter{path: file.Name() + dockerLogTimesSuffix, from: offset}
+	}
 	recordError := func(err error) {
 		log.Printf("Docker container %s log: %v", c.ID, err)
 		s.mu.Lock()
@@ -94,6 +105,7 @@ func (s *dockerEngine) appendDockerOutput(c *dockerContainer, f dockerOutputFile
 		}
 		binary.BigEndian.PutUint32(frame[4:], uint32(len(data)))
 		record := append(frame[:8], data...)
+		written := dockerLogClock()
 		if n, err := f.Write(record); err != nil || n != len(record) {
 			if err == nil {
 				err = io.ErrShortWrite
@@ -107,6 +119,9 @@ func (s *dockerEngine) appendDockerOutput(c *dockerContainer, f dockerOutputFile
 			// runtime's real exit stays available through wait and inspect.
 			return nil
 		}
+		// Before the offset is published: a reader never sees a frame
+		// without the time it was written.
+		times.note(offset, written)
 		offset += int64(len(record))
 		s.mu.Lock()
 		c.outputBytes = offset
@@ -115,6 +130,9 @@ func (s *dockerEngine) appendDockerOutput(c *dockerContainer, f dockerOutputFile
 		return nil
 	}
 	seal := func() (int64, bool) {
+		mu.Lock()
+		times.close()
+		mu.Unlock()
 		if c.Config.HostConfig.AutoRemove || offset == initialOffset {
 			return 0, false
 		}
@@ -189,6 +207,11 @@ func (c *dockerContainer) recoverDockerOutput(directory string) error {
 	if base != end {
 		if err := f.Truncate(base); err != nil {
 			return err
+		}
+		// The times of frames the log no longer has would name offsets
+		// inside the next generation's frames.
+		if err := trimDockerLogTimesIn(directory, base); err != nil {
+			log.Printf("trim the log times of %s: %v", directory, err)
 		}
 		if c.LogError == "" {
 			c.LogError = "discarded an incomplete log frame during recovery"

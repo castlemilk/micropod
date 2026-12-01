@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"net/http"
+	"strings"
 	"time"
 
 	contentapi "github.com/containerd/containerd/api/services/content/v1"
@@ -27,7 +29,7 @@ import (
 // request lifetime without imposing a maximum transfer duration.
 const dockerImageExportLeaseLifetime = 8 * time.Hour
 
-func (s *dockerEngine) exportDigestImages(w http.ResponseWriter, r *http.Request, refs []string) error {
+func (s *dockerEngine) exportDigestImages(w http.ResponseWriter, r *http.Request, refs []string, sc imageScope) error {
 	if s.node.content == nil || s.node.leases == nil {
 		return fail(http.StatusServiceUnavailable, "containerd image export is unavailable")
 	}
@@ -60,7 +62,12 @@ func (s *dockerEngine) exportDigestImages(w http.ResponseWriter, r *http.Request
 	// The archive library skips roots on Info errors when copying source
 	// labels. Pass only the read interface so missing content fails the save.
 	store := struct{ content.Provider }{proxy.NewContentStore(s.node.content)}
-	if err := archive.Export(storeCtx, store, response, options...); err != nil {
+	var out io.Writer = response
+	finish := func(cause error) error { return cause }
+	if sc.family() {
+		out, finish = renamedArchive(response, sc.saveName)
+	}
+	if err := finish(archive.Export(storeCtx, store, out, options...)); err != nil {
 		if response.started {
 			panic(http.ErrAbortHandler)
 		}
@@ -123,6 +130,32 @@ func (s *dockerEngine) imageExportOptions(ctx context.Context, refs []string, le
 }
 
 func (n node) imageExportRecord(ctx context.Context, raw string) (*images.Image, string, error) {
+	if possibleImageID.MatchString(raw) {
+		storeCtx := imageMetadataContext(ctx)
+		// A short bare hex string is a tag first, as dockerImageStatus reads it.
+		if tag := bareHexImageTag(raw); tag != nil {
+			result, err := n.imageStore.Get(storeCtx, &images.GetImageRequest{Name: tag.String()})
+			if err == nil && result.GetImage().GetName() == tag.String() {
+				return result.GetImage(), tag.String(), nil
+			}
+			if err != nil && status.Code(err) != codes.NotFound {
+				return nil, "", fmt.Errorf("read local image for export: %w", err)
+			}
+		}
+		// An image ID, a prefix of one, or a manifest or index digest
+		// (buildx's --iidfile): the image's config-ID record, exported under
+		// no name, as Docker's save of an ID gives an archive with no
+		// RepoTags. A family's ID was resolved among the images it may see
+		// (resolveImageRef) before this.
+		record, err := n.findDockerImageID(storeCtx, raw)
+		if err == nil && record == nil && fullDockerImageID("sha256:"+strings.TrimPrefix(raw, "sha256:")) {
+			record, err = n.dockerConfigRecordForTarget(storeCtx, "sha256:"+strings.TrimPrefix(raw, "sha256:"))
+		}
+		if err == nil && record == nil {
+			err = fail(http.StatusNotFound, "No such image: "+raw)
+		}
+		return record, "", err
+	}
 	ref, err := reference.ParseNormalizedNamed(raw)
 	if err == nil {
 		if canonical, ok := ref.(reference.Canonical); ok {

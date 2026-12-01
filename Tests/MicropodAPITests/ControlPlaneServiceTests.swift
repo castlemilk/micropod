@@ -667,6 +667,122 @@ final class ControlPlaneServiceTests: XCTestCase {
             (reply.json["message"] as? String ?? "").contains("update the machine's payload"), "\(reply.json)")
     }
 
+    /// RigService's stats calls are one guest request each, the query passed
+    /// as the route's parameters and the answer decoded as it is; the REST
+    /// twins answer the same. A container the engine has no stats for is
+    /// not_found, a refused query invalid_argument, an older engine
+    /// unavailable.
+    func testEngineStatsArePassThroughsOfTheGuestRoutes() async throws {
+        try installPlaceholders()
+        let api = await makeHandlers()
+        let held = try XCTUnwrap(try HVFFileLock.acquire(layout.supervisorLock, wait: .zero))
+        defer { held.release() }
+        try HVFMachineState(phase: .running, supervisorPID: getpid(), vmmPID: getpid()).save(to: layout.state)
+        let header = #""schema":"micropod.stats.v1","sampled_unix_ms":1796037375005,"interval_seconds":5"#
+        let guest = try FakeGuestDockerAPI(path: layout.dockerSocket.path) { request in
+            switch request.path {
+            case "/micropod/stats/containers":
+                return (
+                    200,
+                    Data(
+                        (#"{"# + header
+                            + #","containers":[{"id":"abc","name":"burn","family":"run-1","state":"running","limits":{"cpus":2,"memory_bytes":1073741824,"pids":512},"latest":{"t_unix_ms":1796037375005,"cpu_cores":1.999,"io_read_bps":null},"series":{"start_unix_ms":1796037370000,"step_ms":5000,"count":2,"cpu_cores":[null,1.999]}}],"families":[{"name":"run-1","containers":1,"running":1}],"machine":{"cpus":6},"sampler":{"passes":9}}"#)
+                            .utf8)
+                )
+            case "/micropod/stats/containers/abc":
+                return (
+                    200, Data((#"{"# + header + #","container":{"id":"abc","name":"burn","state":"running"}}"#).utf8)
+                )
+            case "/micropod/stats/containers/gone":
+                return (404, Data(#"{"message":"no stats for container: gone"}"#.utf8))
+            case "/micropod/stats/families":
+                return (
+                    200, Data((#"{"# + header + #","families":[{"name":"run-1","containers":1,"running":1}]}"#).utf8)
+                )
+            case "/micropod/stats/machine":
+                return request.query.contains("fields=bogus")
+                    ? (400, Data(#"{"message":"fields: unknown field "bogus""}"#.utf8))
+                    : (
+                        200,
+                        Data(
+                            (#"{"# + header
+                                + #","machine":{"cpus":6,"latest":{"t_unix_ms":1,"load1":0.5}},"sampler":{"passes":9}}"#)
+                                .utf8)
+                    )
+            default:
+                return (404, Data())
+            }
+        }
+        defer { guest.stop() }
+        let query = Micropod_V1_EngineStatsQuery.with {
+            $0.sinceSeconds = 600
+            $0.stepSeconds = 30
+            $0.fields = ["cpu_cores", "mem_working_set_bytes"]
+            $0.state = "running"
+        }
+        for binary in [true, false] {
+            let list = try decoded(
+                Micropod_V1_EngineContainerStatsList.self,
+                try await rpc(api, "RigService", "ListEngineContainerStats", query, binary: binary))
+            XCTAssertEqual(list.schema, "micropod.stats.v1")
+            XCTAssertEqual(list.containers.first?.latest.cpuCores, 1.999)
+            XCTAssertEqual(list.containers.first?.latest.hasIoReadBps, false)
+            XCTAssertEqual(list.containers.first?.series.cpuCores.first?.isNaN, true)
+            XCTAssertEqual(list.containers.first?.limits.memoryBytes, 1 << 30)
+            XCTAssertEqual(list.families.first?.name, "run-1")
+            XCTAssertEqual(list.machine.cpus, 6)
+            XCTAssertEqual(list.sampler.passes, 9)
+        }
+        let sent = try XCTUnwrap(guest.requests.first { $0.path == "/micropod/stats/containers" })
+        XCTAssertEqual(
+            Set(sent.query.split(separator: "&").map(String.init)),
+            ["fields=cpu_cores,mem_working_set_bytes", "since=600", "state=running", "step=30"])
+
+        let one = try decoded(
+            Micropod_V1_EngineContainerStatsReply.self,
+            try await rpc(
+                api, "RigService", "GetEngineContainerStats",
+                Micropod_V1_GetEngineContainerStatsRequest.with { $0.id = "abc" }))
+        XCTAssertEqual(one.container.name, "burn")
+        var reply = try await rpc(
+            api, "RigService", "GetEngineContainerStats",
+            Micropod_V1_GetEngineContainerStatsRequest.with { $0.id = "gone" })
+        XCTAssertEqual(reply.json["code"] as? String, "not_found")
+        reply = try await rpc(
+            api, "RigService", "GetEngineMachineStats", Micropod_V1_EngineStatsQuery.with { $0.fields = ["bogus"] })
+        XCTAssertEqual(reply.json["code"] as? String, "invalid_argument")
+        let families = try decoded(
+            Micropod_V1_EngineFamilyStatsList.self,
+            try await rpc(api, "RigService", "ListEngineFamilyStats", Micropod_V1_EngineStatsQuery()))
+        XCTAssertEqual(families.families.first?.running, 1)
+
+        var twin = await rest(api, .get, "/v1/rig/stats/containers", query: ["since": "10m", "fields": "cpu_cores"])
+        XCTAssertEqual(twin.status, 200)
+        XCTAssertEqual((twin.json["containers"] as? [[String: Any]])?.first?["name"] as? String, "burn")
+        XCTAssertTrue(
+            guest.requests.contains {
+                $0.path == "/micropod/stats/containers" && $0.query == "fields=cpu_cores&since=600"
+            },
+            "\(guest.requests.map(\.query))")
+        twin = await rest(api, .get, "/v1/rig/stats/machine")
+        XCTAssertEqual(twin.status, 200)
+        XCTAssertEqual((twin.json["machine"] as? [String: Any])?["cpus"] as? Int, 6)
+        twin = await rest(api, .get, "/v1/rig/stats/containers/gone")
+        XCTAssertEqual(twin.status, 404)
+        twin = await rest(api, .get, "/v1/rig/stats/containers", query: ["since": "forever"])
+        XCTAssertEqual(twin.status, 400)
+
+        guest.stop()
+        let old = try FakeGuestDockerAPI(path: layout.dockerSocket.path) { _ in
+            (501, Data(#"{"message":"operation is unavailable on the Micropod native engine"}"#.utf8))
+        }
+        defer { old.stop() }
+        reply = try await rpc(api, "RigService", "ListEngineContainerStats", Micropod_V1_EngineStatsQuery())
+        XCTAssertEqual(reply.json["code"] as? String, "unavailable")
+        XCTAssertTrue(
+            (reply.json["message"] as? String ?? "").contains("update the machine's payload"), "\(reply.json)")
+    }
+
     /// The app's Start button is an explicit start, as `machine start` is:
     /// the canonical Docker socket follows it (here the link the caller
     /// named in MICROPOD_DOCKER_SOCK).

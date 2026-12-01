@@ -35,10 +35,11 @@ import (
 // once per image ID through a read-only `ctr images mount` view and cached on
 // disk. factsVersion changes whenever the probe learns something new (version
 // 2: the mvn, gradle, bun, sccache and playwright binaries; 3: the npmrc
-// files that set a registry; 4: the go env files that set GOPROXY), so facts
-// an older engine cached are probed again.
+// files that set a registry; 4: the go env files that set GOPROXY; 5: the go
+// binary, for the sealed Go build store's views), so facts an older engine
+// cached are probed again.
 
-const factsVersion = 4
+const factsVersion = 5
 const probeRoot = "/run/micropod/probe"
 
 var imageFactsDir = filepath.Join(engineRoot, "image-facts")
@@ -414,7 +415,7 @@ func rootfsFacts(dir string, f *imageFacts) error {
 		}
 	}
 	f.Binaries = map[string]bool{}
-	for _, name := range []string{"node", "yarn", "corepack", "cargo", "mvn", "gradle", "bun", "sccache", "playwright"} {
+	for _, name := range []string{"node", "yarn", "corepack", "cargo", "mvn", "gradle", "bun", "sccache", "playwright", "go"} {
 		for _, d := range filepath.SplitList(searchPath) {
 			if !path.IsAbs(d) {
 				continue

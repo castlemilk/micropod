@@ -89,10 +89,10 @@ type registryResolver interface {
 
 type registryFetch func(context.Context, ocispec.Descriptor) ([]byte, error)
 
-// platformPuller pulls one manifest by digest into a named record, unpacked
-// for a platform.
+// platformPuller pulls the image source names at its registry (a manifest by
+// digest, or a tag) into the record name, unpacked for a platform.
 type platformPuller interface {
-	pullPlatform(ctx context.Context, name string, platform ocispec.Platform, auth *cri.AuthConfig, labels map[string]string) error
+	pullPlatform(ctx context.Context, source, name string, platform ocispec.Platform, auth *cri.AuthConfig, labels map[string]string) error
 }
 
 // registryHostDir is where CRI reads registry host configuration
@@ -270,6 +270,7 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 		return err
 	}
 	pinned := named.Name() + "@" + manifest.Digest.String()
+	source := pinned
 	labels := map[string]string{emulatedPlatformLabel: platforms.Format(platforms.Normalize(*manifestPlatform(manifest, want)))}
 	if isIndexDescriptor(root.MediaType) {
 		labels[emulatedIndexLabel] = root.Digest.String()
@@ -284,8 +285,25 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 			labels[pulledTagLabel+tag.Tag()] = "1"
 		}
 	}
+	localTag := ""
 	if byTag {
-		labels[emulatedTagLabel(tag.String())] = tag.String()
+		localTag = tag.String()
+		// A job family's pull by tag is its own: the image's record and the
+		// tag are the family's names (docker_image_scope_linux.go), and the
+		// machine's tag and its amd64 image stay as the machine pulled them.
+		if sc := s.imageScopeOf(ctx); sc.own {
+			pinnedRef, err := reference.WithDigest(reference.TrimNamed(named), manifest.Digest)
+			if err != nil {
+				return fail(http.StatusBadRequest, "invalid pull reference")
+			}
+			if pinned, err = sc.privateImageName(pinnedRef); err != nil {
+				return err
+			}
+			if localTag, err = sc.imageWriteName(tag); err != nil {
+				return err
+			}
+		}
+		labels[emulatedTagLabel(localTag)] = localTag
 	}
 	// The same lock a native pull holds: a pull may store while other pulls
 	// store, never while a tag or an ID is being removed.
@@ -303,7 +321,7 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 	} else if status.Code(err) != codes.NotFound {
 		return fmt.Errorf("read the image record %s: %w", pinned, err)
 	}
-	if err := s.node.platformPull.pullPlatform(ctx, pinned, *manifestPlatform(manifest, want), auth, stored); err != nil {
+	if err := s.node.platformPull.pullPlatform(ctx, source, pinned, *manifestPlatform(manifest, want), auth, stored); err != nil {
 		return registryPullError(ref, err)
 	}
 	// A record from an earlier pull keeps its labels: merge this pull's in.
@@ -312,10 +330,10 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 	}
 	tagMoved := false
 	if byTag {
-		if err := s.node.moveEmulatedTagLabel(ctx, tag.String(), pinned); err != nil {
+		if err := s.node.moveEmulatedTagLabel(ctx, localTag, pinned); err != nil {
 			return err
 		}
-		if tagMoved, err = s.node.pointTagAtEmulated(ctx, tag.String(), manifest); err != nil {
+		if tagMoved, err = s.node.pointTagAtEmulated(ctx, localTag, manifest); err != nil {
 			return err
 		}
 	}
@@ -328,7 +346,7 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 		if err != nil {
 			return err
 		}
-		if err := s.node.waitForDockerImageTag(ctx, tag.String(), pulled.GetImage().GetId()); err != nil {
+		if err := s.node.waitForDockerImageTag(ctx, localTag, pulled.GetImage().GetId()); err != nil {
 			return err
 		}
 	}
@@ -365,8 +383,12 @@ func (n node) labelEmulatedImage(ctx context.Context, name string, labels map[st
 	if len(paths) == 0 {
 		return nil
 	}
+	// The record's own target goes with the labels: containerd decodes the
+	// whole image before it applies the mask, and an update without a target
+	// panics containerd 2 (a nil descriptor in imageFromProto; seen on a
+	// throwaway machine, where it restarted the guest at every boot).
 	_, err = n.imageStore.Update(storeCtx, &images.UpdateImageRequest{
-		Image:      &images.Image{Name: name, Labels: labels},
+		Image:      &images.Image{Name: name, Target: record.GetTarget(), Labels: labels},
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: paths},
 	})
 	if err != nil {
@@ -518,14 +540,15 @@ func (n node) awaitEmulatedImage(ctx context.Context, name string) error {
 	})
 }
 
-// pullPlatform is a transfer-service pull of one manifest, by digest, into a
-// record of that name, unpacked for its platform. Credentials, when the
-// request carries them, go to the reference's registry only.
-func (p dockerRegistryPusher) pullPlatform(ctx context.Context, name string, platform ocispec.Platform, auth *cri.AuthConfig, labels map[string]string) error {
+// pullPlatform is a transfer-service pull of what source names at its
+// registry (one manifest by digest, or a tag) into a record named name,
+// unpacked for platform. Credentials, when the request carries them, go to
+// source's registry only.
+func (p dockerRegistryPusher) pullPlatform(ctx context.Context, source, name string, platform ocispec.Platform, auth *cri.AuthConfig, labels map[string]string) error {
 	if p.transfer == nil || p.streams == nil {
 		return status.Error(codes.Unavailable, "containerd image transfer is unavailable")
 	}
-	named, err := reference.ParseNormalizedNamed(name)
+	named, err := reference.ParseNormalizedNamed(source)
 	if err != nil {
 		return err
 	}
@@ -559,7 +582,7 @@ func (p dockerRegistryPusher) pullPlatform(ctx context.Context, name string, pla
 	} else {
 		authDone <- nil
 	}
-	source, err := registryPushAny(&transfer.OCIRegistry{Reference: name, Resolver: resolver})
+	from, err := registryPushAny(&transfer.OCIRegistry{Reference: named.String(), Resolver: resolver})
 	if err != nil {
 		return err
 	}
@@ -572,13 +595,13 @@ func (p dockerRegistryPusher) pullPlatform(ctx context.Context, name string, pla
 		return err
 	}
 	started := time.Now()
-	_, err = p.transfer.Transfer(ctx, &transferapi.TransferRequest{Source: source, Destination: destination})
+	_, err = p.transfer.Transfer(ctx, &transferapi.TransferRequest{Source: from, Destination: destination})
 	cancel()
 	if authErr := <-authDone; err == nil && authErr != nil {
 		err = authErr
 	}
 	if err == nil {
-		log.Printf("pulled %s for %s in %s", name, platforms.Format(platform), time.Since(started).Round(time.Millisecond))
+		log.Printf("pulled %s as %s for %s in %s", named, name, platforms.Format(platform), time.Since(started).Round(time.Millisecond))
 	}
 	return err
 }

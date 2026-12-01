@@ -20,7 +20,9 @@ import (
 
 	"github.com/containerd/containerd/filters"
 	control "github.com/moby/buildkit/api/services/control"
+	types "github.com/moby/buildkit/api/types"
 	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
+	"github.com/moby/buildkit/solver/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -58,6 +60,13 @@ type fakeBuildkit struct {
 	deleted   map[string]bool
 	// filters is the Filter of every ListenBuildHistory.
 	filters [][]string
+	// onSession, onSolve and onStatus, when set, answer those calls as a
+	// test's buildkitd would (after the call is recorded).
+	onSession func(grpc.ServerStream) error
+	onSolve   func(*control.SolveRequest) (*control.SolveResponse, error)
+	onStatus  func(ref string) []*control.StatusResponse
+	// onStatusStream, when set, is a Status stream, until it returns.
+	onStatusStream func(ctx context.Context, ref string, send func(*control.StatusResponse) error) error
 }
 
 // listenHistory answers a ListenBuildHistory as buildkitd's history queue
@@ -147,6 +156,7 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 		f.counts = map[string]int{}
 	}
 	f.counts[method]++
+	onSession, onStatus, onStatusStream := f.onSession, f.onStatus, f.onStatusStream
 	f.mu.Unlock()
 	switch method {
 	case control.Control_Status_FullMethodName:
@@ -157,6 +167,27 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 		var req control.StatusRequest
 		if err := proto.Unmarshal(b, &req); err != nil {
 			return err
+		}
+		if onStatusStream != nil {
+			return onStatusStream(ss.Context(), req.Ref, func(msg *control.StatusResponse) error {
+				out, err := proto.Marshal(msg)
+				if err == nil {
+					err = ss.SendMsg(&out)
+				}
+				return err
+			})
+		}
+		if onStatus != nil {
+			for _, msg := range onStatus(req.Ref) {
+				out, err := proto.Marshal(msg)
+				if err != nil {
+					return err
+				}
+				if err := ss.SendMsg(&out); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		resp, err := proto.Marshal(&control.StatusResponse{Logs: []*control.VertexLog{{Msg: []byte("log of " + req.Ref)}}})
 		if err != nil {
@@ -178,10 +209,18 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 			f.known = map[string]bool{}
 		}
 		f.known[req.Ref] = true
+		onSolve := f.onSolve
 		f.mu.Unlock()
 		_ = ss.SetHeader(metadata.Pairs("x-up-header", "h1"))
 		ss.SetTrailer(metadata.Pairs("x-up-trailer", "t1"))
-		resp, err := proto.Marshal(&control.SolveResponse{ExporterResponse: map[string]string{"test": "solved"}})
+		answer := &control.SolveResponse{ExporterResponse: map[string]string{"test": "solved"}}
+		if onSolve != nil {
+			var err error
+			if answer, err = onSolve(&req); err != nil {
+				return err
+			}
+		}
+		resp, err := proto.Marshal(answer)
 		if err != nil {
 			return err
 		}
@@ -230,9 +269,30 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 			return err
 		}
 		return ss.SendMsg(&resp)
+	case control.Control_ListWorkers_FullMethodName, control.Control_Info_FullMethodName:
+		var b []byte
+		if err := ss.RecvMsg(&b); err != nil {
+			return err
+		}
+		// Whatever the request (a probe sends opaque bytes): one arm64 worker
+		// that emulates amd64, and buildkitd's version.
+		var resp proto.Message = &control.InfoResponse{BuildkitVersion: &types.BuildkitVersion{
+			Package: "github.com/moby/buildkit", Version: "v0.34.1", Revision: "f1e2d3"}}
+		if method == control.Control_ListWorkers_FullMethodName {
+			resp = &control.ListWorkersResponse{Record: []*types.WorkerRecord{{ID: "w0", Platforms: []*pb.Platform{
+				{OS: "linux", Architecture: "arm64"}, {OS: "linux", Architecture: "amd64"}}}}}
+		}
+		out, err := proto.Marshal(resp)
+		if err != nil {
+			return err
+		}
+		return ss.SendMsg(&out)
 	case "/test.Echo/Fail":
 		return status.Error(codes.NotFound, "nope")
 	case control.Control_Session_FullMethodName:
+		if onSession != nil {
+			return onSession(ss)
+		}
 		for {
 			var b []byte
 			if err := ss.RecvMsg(&b); errors.Is(err, io.EOF) {

@@ -72,6 +72,9 @@ func (s *dockerEngine) serveArchive(w http.ResponseWriter, r *http.Request, c *d
 	if err != nil {
 		return err
 	}
+	if archiveEtcPath(requestPath.absolute) && r.Method != http.MethodPut {
+		return s.serveArchiveEtc(w, r, c, requestPath) // docker_archive_etc_linux.go
+	}
 	preserveOwner := false
 	if r.Method == http.MethodPut {
 		if raw := r.URL.Query().Get("copyUIDGID"); raw != "" {
@@ -192,7 +195,9 @@ func archivePathContains(base, absolute string) bool {
 
 func archiveReservedPath(absolute string) bool {
 	// CRI supplies these paths outside the writable layer. Access to procfs,
-	// sysfs, devices and worker-generated configuration is never archived.
+	// sysfs, devices and worker-generated configuration is never archived
+	// through the layer: the three /etc files are read out on their own
+	// (serveArchiveEtc), and never written.
 	switch absolute {
 	case "/etc/hosts", "/etc/hostname", "/etc/resolv.conf":
 		return true
@@ -354,7 +359,11 @@ func (s *dockerEngine) pinArchive(ctx context.Context, c *dockerContainer, absol
 		} else if c.Config.HostConfig.ReadonlyRootfs && !c.Config.HostConfig.AutoRemove {
 			return s.openReadOnlyArchive(ctx, c, view)
 		} else {
-			return dockerArchiveView{}, nil, fail(http.StatusNotImplemented, "archive access to this stopped container filesystem is unavailable")
+			// An AutoRemove container's layer is the runtime's scratch, made
+			// at its start and gone at its exit: before it runs there is
+			// none to copy into (compose run --rm of a service with configs
+			// or secrets, docker cp into a created --rm container).
+			return dockerArchiveView{}, nil, fail(http.StatusNotImplemented, "docker cp into or out of a container made with --rm (AutoRemove) is available only while it runs: its filesystem is the runtime's scratch, made at its start; copy into it once it runs, or create it without --rm")
 		}
 		if err != nil {
 			return dockerArchiveView{}, nil, err

@@ -366,6 +366,11 @@ func (s *dockerEngine) listDockerImages(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return err
 	}
+	// A job family sees its own names under the names it gave, and none of
+	// another family's (docker_image_scope_linux.go).
+	if all, pulled, err = s.viewImageRows(ctx, s.imageScopeOf(ctx), all, pulled); err != nil {
+		return err
+	}
 	// MicropodPulledAs (not Docker's) names the repo:tag@digest references
 	// the image was pulled as (pulledTagLabel); Docker clients ignore it.
 	withPulled := func(image *cri.Image, row map[string]any) map[string]any {
@@ -409,6 +414,7 @@ func (s *dockerEngine) listDockerImages(w http.ResponseWriter, r *http.Request, 
 			row := withPulled(image, summary(image))
 			row["Created"] = configs[image.GetId()].created
 			configs[image.GetId()].setPlatform(row)
+			filters.trimTags(row)
 			list = append(list, row)
 		}
 		writeJSON(w, http.StatusOK, list)
@@ -434,6 +440,7 @@ func (s *dockerEngine) listDockerImages(w http.ResponseWriter, r *http.Request, 
 			row["Labels"] = result.labels
 			row["Created"] = result.config.created
 			result.config.setPlatform(row)
+			filters.trimTags(row)
 			list = append(list, row)
 		}
 	}
@@ -678,4 +685,38 @@ func (n node) visibleDockerImageNames(ctx context.Context, rows []*cri.Image) ([
 		}
 	}
 	return visible, extra, nil
+}
+
+// trimTags leaves in a row's RepoTags only those a reference filter
+// matches, as dockerd does: `docker images -q --filter reference=app` prints
+// an image once, not once for each of its other tags.
+func (f dockerImageListFilters) trimTags(row map[string]any) {
+	if len(f.references) == 0 {
+		return
+	}
+	for _, field := range []string{"RepoTags", "RepoDigests"} {
+		if names, ok := row[field].([]string); ok {
+			if kept := f.matchingNames(names); len(kept) > 0 || field == "RepoDigests" {
+				row[field] = kept
+			}
+		}
+	}
+}
+
+// matchingNames are the names a reference filter matches.
+func (f dockerImageListFilters) matchingNames(tags []string) []string {
+	kept := []string{}
+	for _, tag := range tags {
+		ref, err := reference.ParseNormalizedNamed(tag)
+		if err != nil {
+			continue
+		}
+		for _, pattern := range f.references {
+			if ok, _ := reference.FamiliarMatch(pattern, ref); ok {
+				kept = append(kept, tag)
+				break
+			}
+		}
+	}
+	return kept
 }

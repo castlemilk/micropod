@@ -134,6 +134,15 @@ final class AppStore {
     let hvfMachine: MachineModel
     /// The HVF machine's shared dependency caches (`caches.ext4`) over `CacheService`.
     let hvfCache: HVFCacheModel
+    /// What this copy may do on the Mac (`AppRole`): a rig monitor build
+    /// writes nothing outside its own preferences.
+    @ObservationIgnored let role: AppRole
+    /// The rig's engine, capacity and caches (`RigMonitor`), and its guarded
+    /// controls: the menu-bar panel and the Rig tab when the hvf machine
+    /// carries the workloads.
+    let rig: RigMonitor
+    let rigControls: RigControls
+    @ObservationIgnored private var rigTabVisible = false
     /// Whether Apple's runtime is enabled (a fresh install makes it opt-in,
     /// `micropod runtime enable apple` turns it on). Without it nothing polls
     /// or starts Apple's runtime and the Docker shim agent defaults off.
@@ -159,14 +168,15 @@ final class AppStore {
     // MARK: - Navigation
 
     enum ActiveTab: String, CaseIterable, Identifiable {
-        case dashboard, workloads, containers, machines, images, cache, volumes, networks, registries, build, compose,
-            environments,
+        case dashboard, workloads, rig, containers, machines, images, cache, volumes, networks, registries, build,
+            compose, environments,
             storage, settings
         var id: String { rawValue }
         var title: String {
             switch self {
             case .dashboard: "Overview"
             case .workloads: "Workloads"
+            case .rig: "Rig"
             case .containers: "Containers"
             case .machines: "MicroVMs"
             case .images: "Images"
@@ -185,6 +195,7 @@ final class AppStore {
             switch self {
             case .dashboard: "gauge.with.dots.needle.50percent"
             case .workloads: "list.bullet.rectangle"
+            case .rig: "cpu"
             case .containers: "shippingbox"
             case .machines: "server.rack"
             case .images: "photo.stack"
@@ -367,8 +378,10 @@ final class AppStore {
     private(set) var statsHistory: [ResourceSample] = []
     /// Persists every stats sample (rolled up, pruned by age); nil in tests,
     /// which must never write the user's history.
+    /// A rig monitor keeps none: it writes nothing under `~/.micropod`.
     @ObservationIgnored let metrics: MetricsRecorder? =
-        NSClassFromString("XCTestCase") == nil ? MetricsStore.shared.map(MetricsRecorder.init) : nil
+        NSClassFromString("XCTestCase") == nil && AppRole.current.managesDesktop
+        ? MetricsStore.shared.map(MetricsRecorder.init) : nil
     @ObservationIgnored private var machinesLoaded = false
     /// Measured runtime storage buckets (app support dir), refreshed on demand.
     private(set) var storageBuckets: [StorageBucket] = []
@@ -427,13 +440,21 @@ final class AppStore {
     init(
         dependencies: AppDependencies = AppDependencies.shared, runtimeDefaults: UserDefaults = .standard,
         machineClient: (any MachineControlling)? = nil, hvfCacheClient: (any HVFCacheControlling)? = nil,
-        appleRuntimeEnabled: Bool? = nil
+        appleRuntimeEnabled: Bool? = nil, role: AppRole = .current, rigReader: (any RigReading)? = nil
     ) {
         self.dependencies = dependencies
         self.runtimeDefaults = runtimeDefaults
-        self.appleRuntimeEnabled = appleRuntimeEnabled ?? Self.appleRuntimeEnabledAtLaunch()
+        self.role = role
+        // A rig monitor never observes or starts Apple's runtime.
+        self.appleRuntimeEnabled = role.isRigMonitor ? false : appleRuntimeEnabled ?? Self.appleRuntimeEnabledAtLaunch()
         hvfMachine = MachineModel(client: machineClient ?? LocalAPIMachineClient())
         hvfCache = HVFCacheModel(client: hvfCacheClient ?? LocalAPIHVFCacheClient())
+        // The machine root as the CLI finds it: MICROPOD_HVF_ROOT names a
+        // throwaway machine (with MICROPOD_API_SOCK and MICROPOD_API_PORT for
+        // its API), else ~/.micropod/hvf.
+        let layout = HVFMachineLayout(environment: ProcessInfo.processInfo.environment)
+        rig = RigMonitor(reader: rigReader ?? LiveRigReader(layout: layout))
+        rigControls = RigControls(monitor: rig, machine: hvfMachine, layout: layout)
         runtimeAutoStartEnabled = runtimeDefaults.bool(forKey: UserDefaultsKeys.runtimeAutoStart)
         runtimeAutomationPaused = runtimeDefaults.bool(forKey: UserDefaultsKeys.runtimeAutomationPaused)
         // Restore the last visited tab (macOS convention: return to where
@@ -442,6 +463,8 @@ final class AppStore {
             let tab = ActiveTab(rawValue: raw)
         {
             activeTab = tab
+        } else if role.isRigMonitor {
+            activeTab = .rig
         }
     }
 
@@ -574,7 +597,7 @@ final class AppStore {
     func bootstrap() {
         guard containersTask == nil else { return }
         clientAvailable = dependencies.client.isAvailable()
-        if NSClassFromString("XCTestCase") == nil {
+        if NSClassFromString("XCTestCase") == nil, role.managesDesktop {
             ManagedRuntimeController.shared.didBegin = { [weak self] action in
                 guard let self else { return }
                 if action == .stop {
@@ -605,22 +628,28 @@ final class AppStore {
         // Apple's runtime is opt-in on a fresh install: nothing watches or
         // starts it until it is enabled.
         if appleRuntimeEnabled { startRuntimeSupervisor() }
-        installTerminationHookIfNeeded()
+        if role.managesDesktop { installTerminationHookIfNeeded() }
         // Unit tests drive bootstrap() — never spawn real daemons there.
         // MICROPOD_AGENTS_DISABLED=1 is the manual escape hatch.
-        if NSClassFromString("XCTestCase") == nil,
+        // A rig monitor supervises nothing: launchd owns the rig's services.
+        if NSClassFromString("XCTestCase") == nil, role.managesDesktop,
             ProcessInfo.processInfo.environment["MICROPOD_AGENTS_DISABLED"] != "1"
         {
             Task { await agentSupervisor.start() }
         }
         // Unit tests drive the machine model with a stand-in client.
         if NSClassFromString("XCTestCase") == nil {
-            hvfMachine.onUpdateStatusChange = { info in
-                UpdateController.shared.syncHVFPayloadUpdate(info)
+            // A rig monitor has no updater (AppRole): touching
+            // UpdateController would start Sparkle.
+            if role.managesDesktop {
+                hvfMachine.onUpdateStatusChange = { info in
+                    UpdateController.shared.syncHVFPayloadUpdate(info)
+                }
             }
             hvfMachine.startPolling()
+            rig.start()
         }
-        if NSClassFromString("XCTestCase") == nil {
+        if NSClassFromString("XCTestCase") == nil, role.managesDesktop {
             UpdateController.shared.restartIsSafe = { [weak self] in
                 guard let self else { return false }
                 return await self.isRestartSafeForUpdate()
@@ -691,6 +720,7 @@ final class AppStore {
         machinesRefreshTask?.cancel()
         machinesRefreshTask = nil
         machinesRefreshID = nil
+        rig.stop()
         cacheStore.cancelRefresh()
         ciCacheStore.cancelRefresh()
     }
@@ -825,6 +855,8 @@ final class AppStore {
 
     /// User-initiated bounce of the container runtime (stop + start).
     func restartRuntime() async {
+        // A rig monitor never restarts Apple's runtime.
+        guard role.managesDesktop else { return }
         runtimeAutomationPaused = true
         guard !runtimeOperationInProgress else { return }
         guard dependencies.client.usesManagedLifecycle
@@ -846,6 +878,8 @@ final class AppStore {
     }
 
     private func attemptRuntimeStart(reason: String) async {
+        // A rig monitor never starts Apple's runtime.
+        guard role.managesDesktop else { return }
         if dependencies.client.usesIsolatedTransport {
             guard let status = try? await IsolatedRuntimeClient().call(.init(action: .status)), status.action != .stop,
                 status.phase != "recoveryRequired"
@@ -907,9 +941,23 @@ final class AppStore {
         syncVisibility()
     }
 
+    /// The Rig tab is on screen (its reads speed up like the panel's).
+    func setRigTabVisible(_ visible: Bool) {
+        rigTabVisible = visible
+        syncVisibility()
+    }
+
+    /// The menu bar shows the rig rather than Apple's runtime: a rig
+    /// monitor always, a desktop when hvf carries the workloads and Apple's
+    /// runtime is off.
+    var showsRigPanel: Bool {
+        role.isRigMonitor || (hvfMachine.drivesHeader && !appleRuntimeEnabled)
+    }
+
     private func syncVisibility() {
         let anyVisible = mainWindowVisible || panelVisible
         hvfMachine.setVisible(anyVisible)
+        rig.setVisible(panelVisible || (mainWindowVisible && rigTabVisible))
         if anyVisible != wasVisible {
             wasVisible = anyVisible
             // Both pollers restart: a hidden containers loop sits in a 30s
@@ -944,7 +992,8 @@ final class AppStore {
                     if self.panelVisible || self.activeTab == .workloads || self.activeTab == .machines {
                         await self.refreshMachines()
                     }
-                    if self.panelVisible || self.activeTab == .cache || self.activeTab == .workloads,
+                    if self.role.managesDesktop,
+                        self.panelVisible || self.activeTab == .cache || self.activeTab == .workloads,
                         !self.cacheStore.isRefreshing
                     {
                         // Cache I/O has its own coalesced cadence; a slow
@@ -1061,6 +1110,8 @@ final class AppStore {
     }
 
     func startRuntime() async {
+        // A rig monitor never starts Apple's runtime, whatever a view asks.
+        guard role.managesDesktop else { return }
         if dependencies.client.usesManagedLifecycle {
             _ = try? await ManagedRuntimeController.shared.begin(.start)
             return
@@ -1104,6 +1155,8 @@ final class AppStore {
     }
 
     func installRecommendedKernel() async {
+        // A rig monitor installs nothing.
+        guard role.managesDesktop else { return }
         guard dependencies.client.isAvailable(), RuntimeDependencyStatus.hostSupported,
             !runtimeOperationInProgress
         else { return }

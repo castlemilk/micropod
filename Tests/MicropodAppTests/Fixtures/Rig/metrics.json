@@ -1,0 +1,234 @@
+{
+ "api": {
+  "conflicts_409": 184,
+  "duration_usec_total": 399704543,
+  "errors_4xx": 609,
+  "errors_5xx": 58,
+  "max_duration_usec": 11706086,
+  "not_implemented_501": 0,
+  "requests_total": 110662,
+  "slow_requests_total": 832
+ },
+ "cache_attach": {
+  "cargo": 14,
+  "corepack": 675,
+  "gobuild": 673,
+  "gomod": 640,
+  "npm": 656,
+  "pip": 668,
+  "pnpm": 668,
+  "uv": 668,
+  "yarn": 127,
+  "yarnberry": 127
+ },
+ "cache_discarded_at_start": 0,
+ "cache_evicted_bytes": 0,
+ "cache_evicted_files": 0,
+ "cache_evicted_units": 0,
+ "cache_evictions": 0,
+ "cache_kept_at_start": 0,
+ "cache_last_sweep_unix": 0,
+ "cache_probe_failures": 0,
+ "cache_probe_ms": 91,
+ "cache_probes": 4,
+ "cache_prune_skipped_dirty": 0,
+ "cache_sealed_evictions_total": 0,
+ "cache_sealed_gc_removed_total": 3,
+ "cache_sealed_harvest_total": {
+  "known": 143,
+  "no-go.mod": 9,
+  "no-third-party": 3,
+  "not-pinned": 338,
+  "off": 40,
+  "queued": 3,
+  "refused-replace": 1,
+  "scan-queued": 3,
+  "std-only": 45
+ },
+ "cache_sealed_queue_depth": 1,
+ "cache_sealed_readers_unpinned_toolchain": {},
+ "cache_sealed_seed_cpu_seconds_total": 83.32380100000002,
+ "cache_sealed_seed_frozen_seconds_total": 0,
+ "cache_sealed_seed_running": 0,
+ "cache_sealed_seed_total": {
+  "modules/failed/proxy": 5,
+  "modules/published/": 2,
+  "std/published/": 3
+ },
+ "cache_sealed_view_upper_bytes_total": 5260034048,
+ "cache_sealed_view_upper_entries_total": 81196,
+ "cache_sealed_view_whiteouts_total": 0,
+ "cache_sealed_views_total": {
+  "none": 30,
+  "scope": 40,
+  "sealed": 478,
+  "sealed+scope": 123
+ },
+ "cache_skip": {
+  "emulated-platform": 5,
+  "label-off": 58,
+  "no-store-to-read": 1182,
+  "not-installed": 5125,
+  "user-env": 63,
+  "user-mount": 16
+ },
+ "cache_skip_by_scope": {},
+ "containers_created": 733,
+ "create_ms_total": 19674,
+ "image_cache_hits": 731,
+ "image_sync_fs_usec_total": 2680257,
+ "image_sync_usec_total": 2826076,
+ "image_syncs": 53,
+ "network": {
+  "bridge": {
+   "attach_attempts": 0,
+   "attach_errors": 0,
+   "attach_usec_total": 0
+  },
+  "dns_forwarded": 0,
+  "dns_local_answers": 0,
+  "dns_name_misses": 0,
+  "dns_overload_drops": 0,
+  "dns_upstream_failures": 0,
+  "ipvlan": {
+   "attach_attempts": 0,
+   "attach_errors": 0,
+   "attach_usec_total": 0
+  },
+  "macvlan": {
+   "attach_attempts": 0,
+   "attach_errors": 0,
+   "attach_usec_total": 0
+  },
+  "macvlan_quarantined_ports": 0,
+  "published_link": {
+   "rx_bytes": 0,
+   "rx_dropped": 0,
+   "rx_errors": 0,
+   "tx_bytes": 1286,
+   "tx_dropped": 0,
+   "tx_errors": 0,
+   "tx_queue_timeouts": 0
+  },
+  "published_tcp": {
+   "kernel_leases": 0,
+   "macvlan_leases": 0,
+   "relay_leases": 12,
+   "rootless_leases": 0
+  },
+  "sandbox_dns_redirect": {
+   "attempts": 0,
+   "errors": 0,
+   "usec_total": 0
+  }
+ },
+ "pod_ms_total": 49133,
+ "prepared_pods_used": 0,
+ "reaper": {
+  "active_sessions": 0,
+  "containers_reaped": 0,
+  "last_reap_unix_secs": 0,
+  "max_reap_duration_usec": 0,
+  "networks_reaped": 0,
+  "reap_denied": 0,
+  "reap_duration_usec_total": 0,
+  "reap_errors": 0,
+  "requests_total": 12,
+  "sessions_closed": 6,
+  "sessions_started": 6,
+  "volumes_reaped": 0
+ },
+ "recent_issues": [
+  {
+   "duration_ms": 0.737,
+   "kind": "error",
+   "message": "No such image: registry.example/cuttlefish/gha-job:0.1.13@sha256:f872be78ea7950c4ce4e2eca12867cd0310e9ee0f8cfd96b7c9b954e92d55c6d",
+   "method": "DELETE",
+   "route": "/images/{id}",
+   "source": "docker_api",
+   "status": 404,
+   "ts_unix_ns": 1796004047335620439
+  },
+  {
+   "duration_ms": 0.434,
+   "kind": "error",
+   "message": "No such image: registry.example/cuttlefish/gha-job:0.1.14@sha256:4755bb79cef2dfb034473857b2b4322339433d03132877b91b07372beff1761f",
+   "method": "DELETE",
+   "route": "/images/{id}",
+   "source": "docker_api",
+   "status": 404,
+   "ts_unix_ns": 1796004047341328439
+  },
+  {
+   "duration_ms": 0.383,
+   "kind": "error",
+   "message": "No such image: amd64/golang:1@sha256:e65b9442d27a8cbb2fde9128832d75154664528d8ab6b5b6e951800d613cc12a",
+   "method": "DELETE",
+   "route": "/images/{id}",
+   "source": "docker_api",
+   "status": 404,
+   "ts_unix_ns": 1796004047345123064
+  },
+  {
+   "duration_ms": 0.186,
+   "kind": "conflict",
+   "message": "volume is in use",
+   "method": "DELETE",
+   "route": "/volumes/{id}",
+   "source": "docker_api",
+   "status": 409,
+   "ts_unix_ns": 1796004047347757106
+  }
+ ],
+ "record_commits": 2759,
+ "record_writes": 2151,
+ "runs_finished": 731,
+ "runtime_failures": 0,
+ "setup_slots_in_use": 0,
+ "setup_wait_usec_total": 0,
+ "shared_cache_attachments": 0,
+ "start_boost_restore_failures": 0,
+ "start_boost_restores": 0,
+ "start_boost_window_ms": 0,
+ "start_boosts": 0,
+ "start_ms_histogram": {
+  "count": 733,
+  "le_ms": {
+   "+Inf": 733,
+   "10": 0,
+   "100": 371,
+   "1000": 731,
+   "10000": 733,
+   "25": 5,
+   "250": 564,
+   "2500": 733,
+   "30000": 733,
+   "50": 223,
+   "500": 719,
+   "5000": 733
+  },
+  "max_ms": 1059,
+  "total_ms": 115220
+ },
+ "start_ms_total": 13775,
+ "start_parallelism_limit": 0,
+ "teardown_ms_histogram": {
+  "count": 731,
+  "le_ms": {
+   "+Inf": 731,
+   "10": 39,
+   "100": 516,
+   "1000": 714,
+   "10000": 731,
+   "25": 342,
+   "250": 680,
+   "2500": 731,
+   "30000": 731,
+   "50": 400,
+   "500": 700,
+   "5000": 731
+  },
+  "max_ms": 1208,
+  "total_ms": 77604
+ }
+}

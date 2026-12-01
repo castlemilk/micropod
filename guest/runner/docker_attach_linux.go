@@ -53,8 +53,12 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 	follow := streaming || !attach && truth(q.Get("follow"))
 	history := !attach || truth(q.Get("logs"))
 	stdout, stderr := truth(q.Get("stdout")), truth(q.Get("stderr"))
-	if !attach && ((q.Get("tail") != "" && q.Get("tail") != "all") || q.Get("since") != "" || q.Get("until") != "" || truth(q.Get("timestamps"))) {
-		return fail(400, "time and tail log selection are unavailable")
+	var sel dockerLogSelection
+	if !attach {
+		var err error
+		if sel, err = parseDockerLogSelection(q); err != nil {
+			return err
+		}
 	}
 	keys := []byte{16, 17}
 	if raw := q.Get("detachKeys"); attach && raw != "" {
@@ -79,6 +83,10 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 	}
 	prestart := c.Phase == "created" || c.Phase == "exited"
 	var generation *dockerExitReceipt
+	// A follower that came while c was busy also ends when no exit is coming
+	// (noExitComing); one that came before a start waits for the exit of the
+	// run that start begins.
+	followsRun := follow && c.busy()
 	if follow && (c.busy() || streaming && prestart) {
 		generation = c.pendingExitReceipt()
 	}
@@ -101,8 +109,28 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 	if !history {
 		offset = c.outputBytes
 	}
+	end, created := c.outputBytes, c.Created
 	tty, openStdin, stdinOnce := c.Config.Tty, c.Config.OpenStdin, c.Config.StdinOnce
 	s.mu.Unlock()
+	// A logs request that selects lines or prefixes them reads the frames'
+	// times (docker_log_select_linux.go); any other copies them as stored.
+	var selected *dockerLogCopier
+	var untilPassed <-chan time.Time
+	if sel.active() {
+		times, closeTimes := openDockerLogTimes(c.dir(), created)
+		defer closeTimes()
+		start, skip, err := sel.start(f, times, end)
+		if err != nil {
+			return err
+		}
+		offset = start
+		selected = newDockerLogCopier(sel, times, tty, start, skip)
+		if follow && sel.hasUntil {
+			timer := time.NewTimer(time.Until(time.Unix(0, sel.until)))
+			defer timer.Stop()
+			untilPassed = timer.C
+		}
+	}
 
 	contentType := dockerMuxStream
 	if tty {
@@ -182,6 +210,9 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 	if tty {
 		copyOutput = copyRawConsoleFrames
 	}
+	if selected != nil {
+		copyOutput = selected.copy
+	}
 	reportedLogError := false
 	for {
 		s.mu.Lock()
@@ -193,7 +224,7 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 			case <-generation.done:
 				watermark, done = generation.result.log, true
 			default:
-				done = false
+				done = followsRun && c.noExitComing()
 			}
 		}
 		s.mu.Unlock()
@@ -214,11 +245,13 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 			reportedLogError = true
 		}
 		_ = deadline(time.Now().Add(dockerExecWriteTimeout))
-		if err := flush(); err != nil || done {
+		if err := flush(); err != nil || done || selected != nil && selected.done {
 			return nil
 		}
 		select {
 		case <-ch:
+		case <-untilPassed:
+			return nil
 		case <-cancelled:
 			return nil
 		case <-detached:

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // The overlay tier (B11) on a real overlayfs where the kernel and the
@@ -48,9 +50,9 @@ func TestCacheViewLowerIsThePinnedStoreNotItsPath(t *testing.T) {
 	store := filepath.Join(cacheRoot, "scopes/default/gomod")
 	inner := cacheOverlayMount
 	var lower string
-	cacheOverlayMount = func(lowerDir, baseDir string) (string, error) {
+	cacheOverlayMount = func(lowers []string, baseDir string, o cacheViewOptions) (string, error) {
 		if strings.HasSuffix(baseDir, "-gomod") {
-			lower = lowerDir
+			lower = lowers[len(lowers)-1]
 			// Between the replay's open and the mount: the store's path
 			// now leads somewhere else.
 			if err := os.Rename(store, store+".pinned"); err != nil {
@@ -60,7 +62,7 @@ func TestCacheViewLowerIsThePinnedStoreNotItsPath(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return inner(lowerDir, baseDir)
+		return inner(lowers, baseDir, o)
 	}
 	t.Cleanup(func() { cacheOverlayMount = inner })
 	plan := untrustedGoPlan(t, "default")
@@ -110,7 +112,7 @@ func TestCacheViewNeverReusesAnEarlierUpper(t *testing.T) {
 	if !real {
 		// The stand-in views never mount; the real mount's own first step
 		// is what removes the earlier view, mounted or not.
-		if _, err := mountCacheOverlay("", filepath.Dir(merged)); err == nil {
+		if _, err := mountCacheOverlay(nil, filepath.Dir(merged), cacheViewOptions{}); err == nil {
 			t.Fatal("overlayfs mounted where useOverlay found none")
 		}
 		if exists(filepath.Join(stale, "marker")) {
@@ -209,6 +211,110 @@ func TestCacheUntrustedWritesLeaveWithTheContainer(t *testing.T) {
 	}
 	if left := treeBytes(t, shim); left != 0 {
 		t.Fatalf("%d bytes of the view are left in the container's directory", left)
+	}
+}
+
+// Once its container has started, a start's views leave the machine's mount
+// table (detach): each stays readable and writable through the descriptor
+// the start bound it from, its store stays held and unchanged, and release
+// removes its directory.
+func TestCacheViewLeavesTheMountTableOnceDetachedAndStaysUsable(t *testing.T) {
+	useFence(t, "boot-a")
+	real := useOverlay(t)
+	fillStore(t, "marker", "trusted")
+	stores := filepath.Join(cacheRoot, "scopes/default")
+	before := treeBytes(t, stores)
+	shim := filepath.Join(filepath.Dir(cacheRoot), "c5", "shim")
+	plan := untrustedGoPlan(t, "default")
+	a := openCacheMounts(&plan, shim)
+	m, _ := mountAt(t, a, cacheMountRoot+"/gomod")
+	var view string
+	for _, o := range a.overlays {
+		if strings.HasSuffix(filepath.Dir(o), "-gomod") {
+			view = o
+		}
+	}
+	if view == "" {
+		t.Fatalf("no gomod view among %q", a.overlays)
+	}
+	if real && !isMountPoint(t, view) {
+		t.Fatalf("%s is not mounted before the detach", view)
+	}
+	a.detach()
+	if isMountPoint(t, view) {
+		t.Fatalf("%s is still in the mount table after the detach", view)
+	}
+	if real {
+		if b, err := os.ReadFile(filepath.Join(m.HostPath, "marker")); err != nil || string(b) != "trusted" {
+			t.Fatalf("the detached view reads %q (%v) through %s", b, err, m.HostPath)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(m.HostPath, "after-detach"), []byte("reader"), 0666); err != nil {
+		t.Fatalf("the detached view takes no write through %s: %v", m.HostPath, err)
+	}
+	if got := treeBytes(t, stores); got != before {
+		t.Fatalf("store bytes %d -> %d after a write into the detached view", before, got)
+	}
+	a.detach() // again: nothing
+	a.release()
+	closeMounts(a.files)
+	if _, err := os.Stat(filepath.Dir(view)); !os.IsNotExist(err) {
+		t.Fatalf("the view's directory is left after release (%v)", err)
+	}
+	if got := treeBytes(t, stores); got != before {
+		t.Fatalf("store bytes %d -> %d after release", before, got)
+	}
+	if b, _ := os.ReadFile(filepath.Join(stores, "gomod/marker")); string(b) != "trusted" {
+		t.Fatalf("store marker %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(stores, "gomod/after-detach")); !os.IsNotExist(err) {
+		t.Fatalf("the reader's write reached the store (%v)", err)
+	}
+}
+
+// A view whose detach failed (an unmount error other than EINVAL or ENOENT)
+// is still in the mount table: release unmounts it before it removes its
+// directory, so the view does not outlive the container there, and a view
+// that did leave is unmounted again harmlessly.
+func TestCacheViewWhoseDetachFailedIsUnmountedAtRelease(t *testing.T) {
+	useFence(t, "boot-a")
+	real := useOverlay(t)
+	fillStore(t, "marker", "trusted")
+	plan := untrustedGoPlan(t, "default")
+	a := openCacheMounts(&plan, filepath.Join(filepath.Dir(cacheRoot), "c6", "shim"))
+	defer a.close()
+	views := append([]string(nil), a.overlays...)
+	if len(views) == 0 {
+		t.Fatal("the reader got no copy-on-write view")
+	}
+	failing := views[0]
+	prev := unmountCacheView
+	unmounts := map[string]int{}
+	detaching := true
+	unmountCacheView = func(merged string) error {
+		unmounts[merged]++
+		if detaching && merged == failing {
+			return unix.ENOMEM
+		}
+		return prev(merged)
+	}
+	t.Cleanup(func() { unmountCacheView = prev })
+	a.detach()
+	detaching = false
+	if real && !isMountPoint(t, failing) {
+		t.Fatalf("%s left the mount table although its detach failed", failing)
+	}
+	a.release()
+	for _, v := range views {
+		if unmounts[v] != 2 {
+			t.Fatalf("%s was unmounted %d times (its detach and its release), want 2", v, unmounts[v])
+		}
+		if isMountPoint(t, v) {
+			t.Fatalf("%s is still in the mount table after release", v)
+		}
+		if _, err := os.Stat(filepath.Dir(v)); !os.IsNotExist(err) {
+			t.Fatalf("%s's directory is left after release (%v)", v, err)
+		}
 	}
 }
 
@@ -405,5 +511,57 @@ func TestCacheReaderDoesNotKeepAWritersMark(t *testing.T) {
 	}
 	if marked("default", "gomod") {
 		t.Fatal("not cleared once the last writer exited")
+	}
+}
+
+// An untrusted reader on a fresh cache disk (no writer made the module store
+// yet, which on the rig only a trusted job does) still gets the dependency
+// proxy its create decided: GOPROXY names the rig's proxy, not anything on
+// the cache disk, so it goes with the plan, not with the store the start
+// left out. Before, it went with the gomod unit, so every such reader fetched
+// from proxy.golang.org until a trusted job made the store, the depproxy held
+// none of what they fetched, and the sealed store's modules seeds failed
+// ("proxy: holds none"). The store's own variable (GOMODCACHE) still goes.
+func TestCacheReaderOfAMissingModuleStoreKeepsTheProxy(t *testing.T) {
+	useFence(t, "boot-a")
+	useOverlay(t)
+	pol := proxyPolicy()
+	pol.ProxyUntrusted = true
+	pol.SharedL0 = true
+	spec := dockerConfig{Image: "qa", Labels: map[string]string{"io.micropod.cache": "gomod,npm", "io.micropod.cache.trust": "untrusted", "io.micropod.cache.scope": "fresh"}}
+	plan := decideFor(t, pol, spec, nodeGoFacts(), cacheRequest{origin: cacheOrigin{hostFacing: true}, proxyUp: func(string) bool { return true }})
+	if plan.Proxy["gomod"] != proxyInjected || plan.Proxy["npm"] != proxyInjected {
+		t.Fatalf("the create left the proxies out: %v", plan.Proxy)
+	}
+	a := openCacheMounts(&plan, filepath.Join(filepath.Dir(cacheRoot), "c6", "shim"))
+	defer a.close()
+	if a.skipped["gomod"] != skipNoStore || a.skipped["npm"] != skipNoStore {
+		t.Fatalf("skipped %v, want gomod and npm without a store", a.skipped)
+	}
+	if v, _ := envLookup(a.env, "GOPROXY", false); v != "http://10.42.0.1:7677/go|direct" {
+		t.Errorf("GOPROXY %q without the module store, want the rig's proxy (env %v)", v, a.env)
+	}
+	if v, _ := envLookup(a.env, "npm_config_registry", false); v != "http://10.42.0.1:7677/npm" {
+		t.Errorf("npm_config_registry %q without the npm store, want the rig's registry", v)
+	}
+	if _, set := envLookup(a.env, "GOMODCACHE", false); set {
+		t.Errorf("GOMODCACHE kept without its store: %v", a.env)
+	}
+	// What inspect shows is the same environment.
+	if v, _ := envLookup(plan.env(a.skipped), "GOPROXY", false); v == "" {
+		t.Errorf("inspect's environment has no GOPROXY")
+	}
+	// A proxy that does not answer at the start still goes (unreachableProxies).
+	if env := withoutProxies(a.env, plan.unreachableProxies(func(string) bool { return false })); envSet(env, "GOPROXY", false) || envSet(env, "npm_config_registry", true) {
+		t.Errorf("a proxy down at the start was kept: %v", env)
+	}
+	// And a container the create gave no proxy (a reader tier without
+	// proxyUntrusted) gets none from a skipped store.
+	pol.ProxyUntrusted = false
+	plain := decideFor(t, pol, spec, nodeGoFacts(), cacheRequest{origin: cacheOrigin{hostFacing: true}, proxyUp: func(string) bool { return true }})
+	b := openCacheMounts(&plain, filepath.Join(filepath.Dir(cacheRoot), "c7", "shim"))
+	defer b.close()
+	if envSet(b.env, "GOPROXY", false) || envSet(b.env, "npm_config_registry", true) {
+		t.Errorf("a reader tier without proxyUntrusted got a proxy: %v", b.env)
 	}
 }

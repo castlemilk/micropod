@@ -122,6 +122,9 @@ type cacheToolState struct {
 	// Access is set in inspect for the latest start only (accessCopyOnWrite,
 	// accessReadOnly); never in a persisted plan.
 	Access string `json:"access,omitempty"`
+	// View is the Go build cache's view of the latest start (gobuild only,
+	// inspect only): its lowers, its trim stamp and what it left at exit.
+	View *goViewState `json:"view,omitempty"`
 }
 
 // Cache trust tiers (cachePlan.Trust; "" is trustTrusted in a plan, as every
@@ -304,6 +307,7 @@ func (p *cachePlan) applyCurrentRules(pol cachePolicy) {
 	}
 	p.legacyTrust(pol)
 	p.currentExclusive()
+	p.views = pol.viewSettings()
 }
 
 // cacheReadOnly reports whether the container may only read the shared
@@ -418,12 +422,29 @@ type cachePlan struct {
 	// Proxy is the dependency proxy decision per tool kind ("gomod", "npm",
 	// "pnpm"): proxyInjected or why it was left out (decideProxies).
 	Proxy map[string]string `json:"proxy,omitempty"`
+	// GoImage: the image has a go command on its PATH (image facts), so a
+	// reader with no project store of its own still gets a Go build-cache
+	// view when the sealed store has generations (openReaderView). A plan an
+	// older engine made says false: such a reader gets a view only over a
+	// project store, as before.
+	GoImage bool `json:"goImage,omitempty"`
+	// views is the start's view settings from the policy in force at that
+	// start (applyCurrentRules); never persisted.
+	views cacheViewSettings
 }
 
 // attached reports whether the plan binds anything at all.
 func (p *cachePlan) attached() bool { return p != nil && len(p.Mounts) > 0 }
 
 // env returns the plan's variables with the tools skipped at start removed.
+// A skipped tool keeps the dependency proxy its create injected (GOPROXY for
+// gomod, npm's registry for npm and pnpm): the proxy is the rig's, on the
+// Mac, not anything the start left out on the cache disk, so a reader with
+// no store to read yet (a fresh cache disk: on the rig only a trusted job
+// writes the module store) still fetches through it. Before, the proxy went
+// with the store, every such reader fetched from the public proxies, and the
+// depproxy held none of what they fetched. A proxy down at the start goes
+// as before (unreachableProxies, withoutProxies).
 func (p *cachePlan) env(skipped map[string]string) []string {
 	if p == nil {
 		return nil
@@ -435,6 +456,14 @@ func (p *cachePlan) env(skipped map[string]string) []string {
 	for _, t := range cacheTable {
 		if _, gone := skipped[t.Kind]; !gone {
 			out = append(out, p.ToolEnv[t.Kind]...)
+			continue
+		}
+		if key := proxyKey(t.Kind); key != "" && p.Proxy[t.Kind] == proxyInjected {
+			for _, kv := range p.ToolEnv[t.Kind] {
+				if k, _, _ := strings.Cut(kv, "="); k == key {
+					out = append(out, kv)
+				}
+			}
 		}
 	}
 	return out
@@ -820,6 +849,12 @@ type cachePolicy struct {
 	MaxBytes     uint64 `json:"maxBytes,omitempty"`
 	MaxAgeDays   int    `json:"maxAgeDays,omitempty"`
 	MinFreeBytes uint64 `json:"minFreeBytes,omitempty"`
+	// ScopeQuotaBytes is each scope's share of the stores' budget
+	// (caches_janitor_linux.go): when a pass must free space, the scopes
+	// over their share give it up first, and while one of them holds its
+	// excess (in use or marked) the scopes within theirs keep their stores.
+	// 0 is the default share (cacheDefaultScopeSharePct of the budget).
+	ScopeQuotaBytes uint64 `json:"scopeQuotaBytes,omitempty"`
 	// DefaultTrust is the tier of a container that names none: "" (trusted,
 	// the shipped default for a developer's own machine, where an unlabeled
 	// docker run warms the caches) or trustUntrusted (a rig). Host-owned:
@@ -841,7 +876,42 @@ type cachePolicy struct {
 	// unlimitedPids processes: what a Docker daemon gives, for a machine
 	// whose scheduler admits work by the machine's real load). Host-owned.
 	DefaultLimits string `json:"defaultLimits,omitempty"`
+	// ImageNames says whose image names a job's tag, build, load and pull
+	// write, and which names a job's references resolve to: "" (the
+	// machine's one set of names, the shipped default) or imageNamesFamily
+	// (a job family's own names first, then the machine's, and a family
+	// never writes the machine's; docker_image_scope_linux.go). Host-owned;
+	// the host passes it from machine.json `cache` as a key it does not know.
+	ImageNames string `json:"imageNames,omitempty"`
+	// SealedGo is the sealed rig-wide Go build store
+	// (caches_sealed_policy_linux.go); nil is off. Host-owned.
+	SealedGo *sealedGoPolicy `json:"sealedGo,omitempty"`
+	// GoViewTrimStampOff turns off the fresh trim.txt a gobuild view's
+	// private upper gets (cache.goViewTrimStamp false; the default is on).
+	GoViewTrimStampOff bool `json:"goViewTrimStampOff,omitempty"`
+	// MemoryPressure tunes the rule that kills a container thrashing at its
+	// memory limit (memory_pressure.go); nil is the defaults. Host-owned;
+	// the host passes it from machine.json `cache` as a key it does not know.
+	MemoryPressure *memoryPressurePolicy `json:"memoryPressure,omitempty"`
 }
+
+// memoryPressure is the memory-pressure rule's policy: the machine's, else
+// the defaults.
+func (p cachePolicy) memoryPressure() memoryPressurePolicy {
+	if p.MemoryPressure == nil {
+		return defaultMemoryPressurePolicy()
+	}
+	return *p.MemoryPressure
+}
+
+// The values of cachePolicy.ImageNames; imageNamesShared is recorded as "".
+const (
+	imageNamesShared = "shared"
+	imageNamesFamily = "family"
+)
+
+// familyImageNames reports whether a job family's image names are its own.
+func (p cachePolicy) familyImageNames() bool { return p.ImageNames == imageNamesFamily }
 
 // The values of cachePolicy.DefaultLimits as the host writes them;
 // defaultLimitsJob is recorded as "".
@@ -873,6 +943,7 @@ func (p cachePolicy) untrustedByDefault() bool { return p.DefaultTrust == trustU
 func failClosedCachePolicy() cachePolicy {
 	pol := defaultCachePolicy()
 	pol.DefaultTrust = trustUntrusted
+	pol.ImageNames = imageNamesFamily
 	return pol
 }
 
@@ -914,25 +985,42 @@ func validProxySetting(v string) bool {
 func parseCachePolicy(b []byte) (cachePolicy, error) {
 	pol := defaultCachePolicy()
 	var wire struct {
-		Mode          *string   `json:"mode"`
-		DefaultScope  *string   `json:"defaultScope"`
-		AllowedScopes *[]string `json:"allowedScopes"`
-		Tools         *[]string `json:"tools"`
-		GoTrimpath    *bool     `json:"goTrimpath"`
-		PnpmLegacyEnv *bool     `json:"pnpmLegacyEnv"`
-		SharedL0      *bool     `json:"sharedL0"`
-		GoProxy       *string   `json:"goProxy"`
-		NpmRegistry   *string   `json:"npmRegistry"`
-		MaxBytes      *uint64   `json:"maxBytes"`
-		MaxAgeDays    *int      `json:"maxAgeDays"`
-		MinFreeBytes  *uint64   `json:"minFreeBytes"`
-		DefaultTrust  *string   `json:"defaultTrust"`
-		ProxyUntrust  *bool     `json:"proxyUntrusted"`
-		DockerSocket  *string   `json:"dockerSocket"`
-		DefaultLimits *string   `json:"defaultLimits"`
+		Mode          *string         `json:"mode"`
+		DefaultScope  *string         `json:"defaultScope"`
+		AllowedScopes *[]string       `json:"allowedScopes"`
+		Tools         *[]string       `json:"tools"`
+		GoTrimpath    *bool           `json:"goTrimpath"`
+		PnpmLegacyEnv *bool           `json:"pnpmLegacyEnv"`
+		SharedL0      *bool           `json:"sharedL0"`
+		GoProxy       *string         `json:"goProxy"`
+		NpmRegistry   *string         `json:"npmRegistry"`
+		MaxBytes      *uint64         `json:"maxBytes"`
+		MaxAgeDays    *int            `json:"maxAgeDays"`
+		MinFreeBytes  *uint64         `json:"minFreeBytes"`
+		ScopeQuota    *uint64         `json:"scopeQuotaBytes"`
+		DefaultTrust  *string         `json:"defaultTrust"`
+		ProxyUntrust  *bool           `json:"proxyUntrusted"`
+		DockerSocket  *string         `json:"dockerSocket"`
+		DefaultLimits *string         `json:"defaultLimits"`
+		ImageNames    *string         `json:"imageNames"`
+		SealedGo      json.RawMessage `json:"sealedGo"`
+		TrimStamp     *bool           `json:"goViewTrimStamp"`
+		Pressure      json.RawMessage `json:"memoryPressure"`
 	}
 	if err := json.Unmarshal(b, &wire); err != nil {
 		return pol, err
+	}
+	if wire.ImageNames != nil {
+		switch *wire.ImageNames {
+		case "", imageNamesShared:
+		case imageNamesFamily:
+			pol.ImageNames = imageNamesFamily
+		default:
+			// The stricter reading: a job's names stay its own. Failing the
+			// whole policy closed would turn every cache off for a typo here.
+			log.Printf("cache policy: unknown imageNames %q (expected shared or family): using family", *wire.ImageNames)
+			pol.ImageNames = imageNamesFamily
+		}
 	}
 	if wire.DockerSocket != nil {
 		switch *wire.DockerSocket {
@@ -963,6 +1051,23 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 	}
 	if wire.ProxyUntrust != nil {
 		pol.ProxyUntrusted = *wire.ProxyUntrust
+	}
+	if wire.SealedGo != nil {
+		sealed, err := parseSealedGoPolicy(wire.SealedGo)
+		if err != nil {
+			return failClosedCachePolicy(), err
+		}
+		pol.SealedGo = sealed
+	}
+	if wire.TrimStamp != nil {
+		pol.GoViewTrimStampOff = !*wire.TrimStamp
+	}
+	if wire.Pressure != nil && string(wire.Pressure) != "null" {
+		mp, err := parseMemoryPressurePolicy(wire.Pressure)
+		if err != nil {
+			log.Printf("cache policy: %v: the memory-pressure rule keeps its defaults (kill after %d s at full avg10 %d %%)", err, defaultMemoryPressureSeconds, defaultMemoryPressureFullAvg10)
+		}
+		pol.MemoryPressure = &mp
 	}
 	if wire.Mode != nil {
 		switch *wire.Mode {
@@ -1031,6 +1136,9 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 	if wire.MinFreeBytes != nil {
 		pol.MinFreeBytes = *wire.MinFreeBytes
 	}
+	if wire.ScopeQuota != nil {
+		pol.ScopeQuotaBytes = *wire.ScopeQuota
+	}
 	return pol, nil
 }
 
@@ -1093,6 +1201,21 @@ func (l *policyLoader) shareState() string {
 func (l *policyLoader) get() cachePolicy {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.loadLocked()
+}
+
+// getRead is get, and whether that policy was read from the file: false for
+// the defaults and for a fail-closed stand-in (a missing or invalid file, a
+// share that did not mount). What the host never wrote must not undo what it
+// did write, such as the sealed Go store it pinned.
+func (l *policyLoader) getRead() (cachePolicy, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	pol := l.loadLocked()
+	return pol, l.good
+}
+
+func (l *policyLoader) loadLocked() cachePolicy {
 	if l.loaded && time.Since(l.checked) < 2*time.Second {
 		return l.pol
 	}
@@ -1169,6 +1292,8 @@ func init() { extraRoutes = append(extraRoutes, cacheRoutes) }
 //	POST   /micropod/caches/prune  lock-safe LRU & partial gobuild eviction (supports dryRun); a
 //	                               unit a writer holds or one marked dirty is skipped
 //	DELETE /micropod/caches        alias for prune via query params
+//	POST   /micropod/caches/sealed/retry  every failed sealed Go store batch is due again
+//	GET    /micropod/caches/sealed/hash   a content hash of each sealed generation on disk
 //	POST   /micropod/caches/debug  {"scope":"qual-x","kind":"gobuild","uid":null,"acl":false}
 //	                               strips (acl=false) or restores the default ACL of a
 //	                               qual-*/debug-* store; any other scope is HTTP 400
@@ -1192,6 +1317,16 @@ func cacheRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request, method
 			buckets = n
 		}
 		writeJSON(w, 200, sampleCacheDedupe(buckets))
+		return true, nil
+	case p == "micropod/caches/sealed/hash" && method == "GET":
+		// The host's: a content hash of every generation on disk, to show
+		// nothing but the seeder changed the store.
+		writeJSON(w, 200, sealedContentHash())
+		return true, nil
+	case p == "micropod/caches/sealed/retry" && method == "POST":
+		// The host's (engine routes are refused on a container's socket):
+		// every failed batch of the sealed Go store is due again now.
+		writeJSON(w, 200, map[string]int{"retried": sealedSeed.retryFailed()})
 		return true, nil
 	case (p == "micropod/caches/prune" && method == "POST") || (p == "micropod/caches" && method == "DELETE"):
 		return true, s.handleCachePrune(w, r)
@@ -1770,6 +1905,9 @@ func decideCachesFor(pol cachePolicy, spec dockerConfig, facts imageFacts, req c
 				}
 			}
 			plan.Tools[t.Kind] = cacheToolState{Mode: "path", Path: targets[0].Target, Layer: t.Layer, Scope: effectiveScope}
+		}
+		if t.Kind == "gobuild" {
+			plan.GoImage = facts.Binaries["go"]
 		}
 		// (7) Go: -trimpath keeps build-cache keys independent of checkout paths.
 		if t.Kind == "gobuild" && trimpath {

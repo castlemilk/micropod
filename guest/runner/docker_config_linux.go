@@ -32,12 +32,34 @@ var dockerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 type dockerMount struct {
 	Type, Source, Target string
 	ReadOnly             bool
-	tmpfs                *dockerTmpfsOptions
+	// VolumeOptions.Subpath mounts a volume's directory or file below its
+	// root. Only the engine sets it: a child of a delegated socket that binds
+	// a path in a volume its creator mounts gets that volume's mount at the
+	// path (ownerViewBinds); a request that names one is refused at parse.
+	VolumeOptions *dockerVolumeOptions `json:",omitempty"`
+	tmpfs         *dockerTmpfsOptions
 	// root, when set, is the bind source of a delegated socket's owner that
 	// this child's bind lies in (dockerRecord.BindRoots): the bind resolves
 	// below it (openMountWithin), never from the workspace.
 	root string
+	// copied: --volumes-from copied the mount from another container's
+	// record (resolveVolumesFrom), so a bind's source is already the host's
+	// spelling, which ownerView leaves as it is. Only a create sets it.
+	copied bool
 }
+
+type dockerVolumeOptions struct {
+	Subpath string `json:",omitempty"`
+}
+
+// subpath is the path below the volume's root m mounts ("" for the root).
+func (m dockerMount) subpath() string {
+	if m.Type != "volume" || m.VolumeOptions == nil {
+		return ""
+	}
+	return m.VolumeOptions.Subpath
+}
+
 type dockerHost struct {
 	PortBindings                          portMap
 	PublishAllPorts                       bool
@@ -55,19 +77,61 @@ type dockerHost struct {
 	CapDrop                               []string
 	Sysctls                               map[string]string `json:",omitempty"`
 	Ulimits                               []dockerUlimit    `json:",omitempty"`
+	RestartPolicy                         dockerRestartPolicy
+	ShmSize                               int64    `json:",omitempty"`
+	Init                                  *bool    `json:",omitempty"`
+	ExtraHosts                            []string `json:",omitempty"`
+	Dns, DnsSearch, DnsOptions            []string `json:",omitempty"`
+	GroupAdd                              []string `json:",omitempty"`
+	Links                                 []string `json:",omitempty"`
+	VolumesFrom                           []string `json:",omitempty"`
+	OomScoreAdj                           int64    `json:",omitempty"`
+	// CapAdd names capabilities every container has (refusePrivilegeOptions
+	// refuses any other), by their names without CAP_: what a CapDrop of ALL
+	// keeps (configure).
+	CapAdd []string `json:",omitempty"`
 }
 type dockerConfig struct {
-	Aliases                                 []string                         `json:"MicropodAliases,omitempty"`
-	Endpoints                               map[string]dockerEndpointOptions `json:"-"`
-	ExposedPorts                            map[string]struct{}
-	Image, WorkingDir, User, Hostname       string
-	Entrypoint, Cmd, Env                    []string
+	Aliases                           []string                         `json:"MicropodAliases,omitempty"`
+	Endpoints                         map[string]dockerEndpointOptions `json:"-"`
+	ExposedPorts                      map[string]struct{}
+	Image, WorkingDir, User, Hostname string
+	Entrypoint, Cmd, Env              []string
+	Domainname                        string              `json:",omitempty"`
+	StopSignal                        string              `json:",omitempty"`
+	StopTimeout                       *int                `json:",omitempty"`
+	Volumes                           map[string]struct{} `json:",omitempty"`
+	// AnonymousVolumes are the volumes the create made for Volumes and for
+	// mounts that name no volume (docker_create_options_linux.go): they go
+	// with the container on `rm -v` and on an AutoRemove exit.
+	AnonymousVolumes                        []string            `json:"MicropodAnonymousVolumes,omitempty"`
 	Healthcheck                             *dockerHealthConfig `json:",omitempty"`
 	Shell                                   []string            `json:",omitempty"`
 	Labels                                  map[string]string
 	HostConfig                              dockerHost
 	AttachStdin, AttachStdout, AttachStderr bool
 	Tty, OpenStdin, StdinOnce               bool
+	// standIn is the stand-in a create's request is served as
+	// (dockerRecord.StandIn), set by the create route; never read from or
+	// written to JSON.
+	standIn string
+}
+
+// clearEngineFields drops what a create body said for the fields that are the
+// engine's record of a container rather than Docker options (those tagged
+// Micropod..., and a mount's VolumeOptions): the engine sets them itself, from
+// what the create asks for. Taken from a body, MicropodAnonymousVolumes would
+// name a volume, another job's or a path outside the volume store, for the
+// engine to remove with the container or when its create fails. What a
+// client may send in VolumeOptions (NoCopy) changes nothing here; a subpath
+// only the engine sets (dockerMount.VolumeOptions, ownerViewBinds), and one a
+// body names is refused with the rest of the mount's options.
+func (c *dockerConfig) clearEngineFields() {
+	c.Aliases = nil
+	c.AnonymousVolumes = nil
+	for i := range c.HostConfig.Mounts {
+		c.HostConfig.Mounts[i].VolumeOptions = nil
+	}
 }
 
 // The CLI sends many empty defaults even for a plain "docker run". A meaningful
@@ -113,7 +177,15 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return spec, err
 	}
-	if err := supportedOptions(raw, "ExposedPorts Image WorkingDir User Entrypoint Cmd Env Labels HostConfig AttachStdin AttachStdout AttachStderr Tty OpenStdin StdinOnce Hostname NetworkingConfig Healthcheck Shell"); err != nil {
+	// No Docker field, so ignored, as dockerd ignores one (and raw drops it).
+	spec.clearEngineFields()
+	dropUnknownDockerFields(raw, dockerConfigFields)
+	delete(raw, "ArgsEscaped") // Windows only
+	delete(raw, "OnBuild")     // an image's, kept by dockerd and never run
+	if err := refuseSharedKernelOptions(raw); err != nil {
+		return spec, err
+	}
+	if err := supportedOptions(raw, "ExposedPorts Image WorkingDir User Entrypoint Cmd Env Labels HostConfig AttachStdin AttachStdout AttachStderr Tty OpenStdin StdinOnce Hostname Domainname NetworkingConfig Healthcheck Shell StopSignal StopTimeout Volumes"); err != nil {
 		return spec, err
 	}
 	if err := supportedOptions(obj(raw["Healthcheck"]), "Test Interval Timeout StartPeriod StartInterval Retries"); err != nil {
@@ -152,7 +224,30 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 			return spec, fmt.Errorf("unsupported PID mode %q: a container has its own process namespace", mode)
 		}
 		delete(h, "PidMode")
-		if err := supportedOptions(h, "PortBindings PublishAllPorts Binds Mounts Tmpfs AutoRemove ReadonlyRootfs ConsoleSize Memory NanoCpus CpuQuota CpuPeriod CpuShares CpusetCpus PidsLimit NetworkMode LogConfig CapDrop Sysctls Ulimits"); err != nil {
+		dropUnknownDockerFields(h, dockerHostFields)
+		// The CLI writes the file itself; Windows-only resources.
+		for _, k := range []string{"ContainerIDFile", "CpuCount", "CpuPercent", "IOMaximumIOps", "IOMaximumBandwidth"} {
+			delete(h, k)
+		}
+		// Privileges first, by what they ask for (docker_standin_linux.go):
+		// --cap-add and --security-opt of what every container has are kept,
+		// any other is refused naming it, before the shared kernel's refusals
+		// below, which then refuse such a field in another letter case too.
+		if err := refusePrivilegeOptions(h); err != nil {
+			return spec, err
+		}
+		if err := refuseSharedKernelOptions(h); err != nil {
+			return spec, err
+		}
+		// Accepted, with no effect of their own here: the guest has no swap,
+		// and one memory node.
+		for _, k := range []string{"MemoryReservation", "MemorySwap", "MemorySwappiness"} {
+			delete(h, k)
+		}
+		if mems, _ := h["CpusetMems"].(string); mems == "" || mems == "0" {
+			delete(h, "CpusetMems")
+		}
+		if err := supportedOptions(h, "PortBindings PublishAllPorts Binds Mounts Tmpfs AutoRemove ReadonlyRootfs ConsoleSize Memory NanoCpus CpuQuota CpuPeriod CpuShares CpusetCpus PidsLimit NetworkMode LogConfig CapDrop Sysctls Ulimits RestartPolicy ShmSize Init ExtraHosts Dns DnsSearch DnsOptions GroupAdd Links VolumesFrom OomScoreAdj"); err != nil {
 			return spec, err
 		}
 		if raw, ok := h["Ulimits"].([]any); ok {
@@ -171,10 +266,28 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 			for _, v := range mounts {
 				if obj, ok := v.(map[string]any); ok {
 					if vo, ok := obj["VolumeOptions"].(map[string]any); ok && obj["Type"] == "volume" {
+						delete(vo, "Labels") // a new volume's; the engine keeps none for it
 						if err := supportedOptions(vo, "NoCopy"); err != nil {
 							return spec, err
 						}
 						delete(obj, "VolumeOptions")
+					}
+					if bo, ok := obj["BindOptions"].(map[string]any); ok && obj["Type"] == "bind" {
+						if p, _ := bo["Propagation"].(string); p == "rprivate" || p == "private" {
+							delete(bo, "Propagation")
+						}
+						delete(bo, "CreateMountpoint")
+						if err := supportedOptions(bo, ""); err != nil {
+							return spec, fmt.Errorf("bind option %w", err)
+						}
+						delete(obj, "BindOptions")
+					}
+					delete(obj, "Consistency") // macOS file sharing only
+					if to, ok := obj["TmpfsOptions"].(map[string]any); ok && obj["Type"] == "tmpfs" {
+						if err := supportedOptions(to, "SizeBytes Mode"); err != nil {
+							return spec, fmt.Errorf("tmpfs option %w", err)
+						}
+						delete(obj, "TmpfsOptions")
 					}
 					if err := supportedOptions(obj, "Type Source Target ReadOnly"); err != nil {
 						return spec, err
@@ -183,12 +296,19 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 			}
 		}
 	}
+	if err := spec.normalizeDockerMounts(body); err != nil {
+		return spec, err
+	}
+	// "NAME" with no value is one the client's environment does not set:
+	// dockerd sets nothing for it.
+	spec.Env = slices.DeleteFunc(spec.Env, func(kv string) bool { return !strings.Contains(kv, "=") })
 	if _, err := spec.requestedPorts(); err != nil {
 		return spec, err
 	}
 	if spec.Image == "" {
 		return spec, errors.New("image is required")
 	}
+	spec.HostConfig.CapAdd = capabilityNames(spec.HostConfig.CapAdd)
 	h := spec.HostConfig
 	spec.HostConfig.LogConfig = h.LogConfig.withDefault()
 	if err := spec.HostConfig.LogConfig.validate(); err != nil {
@@ -221,8 +341,46 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 		}
 		h.Sysctls[key] = strconv.FormatUint(value, 10)
 	}
-	if !dockerName.MatchString(networkName(h.NetworkMode)) || h.NetworkMode == "host" {
+	switch {
+	case h.NetworkMode == "host":
+		return spec, errors.New("--network host is not available on a shared engine: the machine's network namespace, and every port on it, is shared by every job on it (publish a port with -p instead)")
+	case strings.HasPrefix(h.NetworkMode, "container:"):
+		return spec, errors.New("--network container:NAME is not available: a container's network namespace is its own (put both containers on one network and reach the other by name)")
+	case !dockerName.MatchString(networkName(h.NetworkMode)):
 		return spec, errors.New("invalid network mode")
+	}
+	if err := h.RestartPolicy.validate(h.AutoRemove); err != nil {
+		return spec, err
+	}
+	if h.RestartPolicy.Name == "no" {
+		spec.HostConfig.RestartPolicy.Name = ""
+	}
+	if _, err := dockerStopSignal(spec.StopSignal); err != nil {
+		return spec, err
+	}
+	if spec.StopTimeout != nil && (*spec.StopTimeout < -1 || *spec.StopTimeout > 65535) {
+		return spec, errors.New("invalid stop timeout: expected -1 or 0 to 65535 seconds")
+	}
+	if err := validateDockerExtraHosts(h.ExtraHosts); err != nil {
+		return spec, err
+	}
+	if err := validateDockerDNS(h.Dns, h.DnsSearch, h.DnsOptions); err != nil {
+		return spec, err
+	}
+	if err := validateDockerGroups(h.GroupAdd); err != nil {
+		return spec, err
+	}
+	if err := validateDockerShmSize(h.ShmSize); err != nil {
+		return spec, err
+	}
+	if h.OomScoreAdj < 0 || h.OomScoreAdj > 1000 {
+		return spec, errors.New("--oom-score-adj: a container may only raise its score (0 to 1000): a lower one would make the kernel kill another job's processes first")
+	}
+	if spec.Domainname != "" && !dockerName.MatchString(spec.Domainname) {
+		return spec, errors.New("invalid domain name")
+	}
+	if spec.Hostname != "" && (len(spec.Hostname) > 63 || !dockerName.MatchString(spec.Hostname)) {
+		return spec, errors.New("invalid hostname: expected 1 to 63 of [A-Za-z0-9_.-]")
 	}
 	for _, cap := range h.CapDrop {
 		if !strings.EqualFold(cap, "all") {
@@ -543,6 +701,11 @@ func (c dockerConfig) mounts() ([]dockerMount, error) {
 			return nil, errors.New("invalid or duplicate mount target")
 		}
 		seen[m.Target] = true
+		if sub := m.subpath(); sub != "" {
+			if _, _, alias := legacyCacheVolume(m.Source); alias || !filepath.IsLocal(sub) || filepath.Clean(sub) != sub || strings.ContainsRune(sub, 0) {
+				return nil, errors.New("invalid volume subpath")
+			}
+		}
 		if m.Type == "volume" && dockerName.MatchString(m.Source) {
 			continue
 		}
@@ -751,6 +914,78 @@ func openMount(root, path string) (*os.File, error) {
 	return f, nil
 }
 
+// openVolumeSubpath opens sub, a path below the volume name's root (in the
+// volumes directory root), as an O_PATH bind source. It resolves beneath the
+// volume through no magic link and into no other mount: a symlink that
+// leaves the volume (absolute, or one whose ".." climbs above its root) is
+// refused, so a job that plants one in its workspace reaches nothing of
+// another volume's or of the machine's.
+func openVolumeSubpath(root, name, sub string) (*os.File, error) {
+	vol, err := openMount(root, filepath.Join(root, name))
+	if err != nil {
+		return nil, err
+	}
+	defer vol.Close()
+	fd, err := unix.Openat2(int(vol.Fd()), sub, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV})
+	if err != nil {
+		return nil, fmt.Errorf("bind source %s in volume %s: %w", sub, name, err)
+	}
+	f := os.NewFile(uintptr(fd), filepath.Join(name, sub))
+	st, err := f.Stat()
+	if err != nil || (!st.IsDir() && !st.Mode().IsRegular()) {
+		f.Close()
+		return nil, errors.New("bind source must be a directory or regular file")
+	}
+	return f, nil
+}
+
+// makeVolumeSubdirs creates, as Docker creates a missing -v source, the
+// directories of sub below the volume name's root that are not there yet.
+// Each is made and opened beneath the one before it through no symlink, so
+// a symlink planted in the path makes nothing anywhere.
+func makeVolumeSubdirs(root, name, sub string) error {
+	vol, err := openMount(root, filepath.Join(root, name))
+	if err != nil {
+		return err
+	}
+	resolve := unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV
+	if fd, err := unix.Openat2(int(vol.Fd()), sub, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: uint64(resolve)}); err == nil {
+		unix.Close(fd)
+		vol.Close()
+		return nil
+	} else if !errors.Is(err, unix.ENOENT) {
+		vol.Close()
+		return fmt.Errorf("bind source %s in volume %s: %w", sub, name, err)
+	}
+	dir := int(vol.Fd())
+	owned := false
+	defer func() {
+		if owned {
+			unix.Close(dir)
+		}
+		vol.Close()
+	}()
+	for _, part := range strings.Split(sub, "/") {
+		how := &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: uint64(resolve | unix.RESOLVE_NO_SYMLINKS)}
+		next, err := unix.Openat2(dir, part, how)
+		if errors.Is(err, unix.ENOENT) {
+			if err := unix.Mkdirat(dir, part, 0o755); err != nil && !errors.Is(err, unix.EEXIST) {
+				return fmt.Errorf("create bind source %s in volume %s: %w", sub, name, err)
+			}
+			next, err = unix.Openat2(dir, part, how)
+		}
+		if err != nil {
+			return fmt.Errorf("create bind source %s in volume %s: %w", sub, name, err)
+		}
+		if owned {
+			unix.Close(dir)
+		}
+		dir, owned = next, true
+	}
+	return nil
+}
+
 // A volume named micropod-ci-scoped-<scope>-<kind> (any table kind) is an
 // alias of the auto-attached store scopes/<scope>/<kind>. The volume
 // directory is a removable Docker reference; the bytes belong to the store.
@@ -793,6 +1028,7 @@ type cacheAttachment struct {
 	files     []*os.File // pinned bind sources and unit locks; closed when the container exits
 	mounts    []*cri.Mount
 	overlays  []string   // merged mount points of this start's copy-on-write views; release tears them down
+	detached  bool       // detach has run; release still unmounts each view
 	viewFiles []*os.File // descriptors opened in those views, closed before the views go
 	scratch   []string   // private read-only fallback sources (ro-file-*, ro-empty-*), removed by release
 	env       []string
@@ -801,6 +1037,13 @@ type cacheAttachment struct {
 	pins      []cachePin        // every unit this start holds, as writer or reader, alias volumes and failed stores included
 	access    map[string]string // tool -> accessCopyOnWrite or accessReadOnly, for this start only
 	skipped   map[string]string // tool -> reason, for this start only
+	// sealedPins hold the sealed Go store's generations this start's Go
+	// build-cache view has as lowers (caches_sealed_linux.go); release lets
+	// go of them after the view is gone.
+	sealedPins []sealedGenPin
+	// goView is this start's Go build-cache view (or why it has no sealed
+	// lowers), for inspect and its exit record (closeGoView).
+	goView *goViewState
 }
 
 // cachePin is one container's hold on a unit: its lock, held LOCK_SH from
@@ -951,10 +1194,28 @@ func holdUnit(scope, unit string) (cachePin, error) {
 func (a *cacheAttachment) release() {
 	closeMounts(a.viewFiles)
 	a.viewFiles = nil
+	// Detached or not, each view is unmounted here: one whose detach failed
+	// is still in the mount table, and removing its directory alone would
+	// walk into the mounted view and leave it mounted. For a view that is out
+	// already the unmount is EINVAL, which the kernel answers from the path
+	// before it takes the namespace lock.
 	for i := len(a.overlays) - 1; i >= 0; i-- {
 		removeCacheOverlay(a.overlays[i])
 	}
 	a.overlays = nil
+	a.detached = false
+	if a.goView != nil && a.goView.writerUpper != "" {
+		// A trusted writer's upper on the cache disk: harvested into its
+		// store at exit (closeGoView), removed here either way.
+		os.RemoveAll(filepath.Dir(a.goView.writerUpper))
+		a.goView.writerUpper = ""
+	}
+	if a.goView != nil && a.goView.store != nil {
+		a.goView.store.Close()
+		a.goView.store = nil
+	}
+	releaseSealedPins(a.sealedPins)
+	a.sealedPins = nil
 	for _, p := range a.scratch {
 		os.RemoveAll(p)
 	}
@@ -963,6 +1224,33 @@ func (a *cacheAttachment) release() {
 	a.pins = nil
 	a.units = nil
 	a.stamped = nil
+}
+
+// detach takes this start's copy-on-write views out of the machine's mount
+// table once the runtime has bound each into the container (call it only
+// after the container started). Every mount(2) and umount(2) on the machine
+// waits for the kernel's one namespace lock, and containerd, its shims, crun
+// and the CNI plugins read the whole table (mountinfo) under it for every
+// container they set up or tear down, so a reader's views left there for the
+// container's life (seven for a Cuttlefish attempt) made every other start
+// and teardown read and wait longer. Detached, a view lives on in the
+// container's own binds of it and in this attachment's descriptors (docker cp
+// of the running container goes through those), its store stays held, and
+// release removes its directories. Nothing may bind a view afresh after
+// this: a bind source whose mount is detached is not in the binder's mount
+// namespace, and crun then binds what the descriptor's path names instead.
+// Only this start binds its views, before the container starts. A view
+// whose unmount fails here stays in the table until release.
+func (a *cacheAttachment) detach() {
+	if a.detached {
+		return
+	}
+	for _, merged := range a.overlays {
+		if err := unmountCacheView(merged); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+			log.Printf("cache view %s: detach: %v", merged, err)
+		}
+	}
+	a.detached = true
 }
 
 // close releases the attachment and closes every descriptor it still holds
@@ -979,6 +1267,7 @@ func releasePins(pins []cachePin) {
 	for _, p := range pins {
 		p.drop()
 		cacheDirty.release(p.scope, p.unit)
+		noteCacheRelease(p.scope, p.unit)
 	}
 }
 
@@ -1014,38 +1303,63 @@ func (a *cacheAttachment) setAccess(kind, how string) {
 	a.access[kind] = how
 }
 
-// cacheOverlayMount mounts a per-container overlayfs whose only lower layer
-// is lowerDir ("" for an empty lower of its own) with upper/work/merged below
-// baseDir, and returns the merged mount point. Swapped in unit tests that
-// cannot mount.
+// cacheViewOptions are what a view needs beside its lowers.
+type cacheViewOptions struct {
+	// stamp writes a fresh trim.txt (the current Unix time) into the upper
+	// before the mount: Go then skips its cache trim for a day, so a view of
+	// a store whose last trim is over a day old does not scan every entry
+	// and white out each one older than five days, in every view, on every
+	// run (measured: 4,832 whiteouts per reader of an aged store, 0 with the
+	// stamp). Only for a Go build-cache view.
+	stamp bool
+	// upperDir and workDir, when set, are the upper and work directories to
+	// use instead of baseDir/upper and baseDir/work: a trusted writer's
+	// view keeps its upper on the cache disk, beside its store, so its exit
+	// moves the new entries into the store by rename (closeGoView). The
+	// caller made both, empty, and removes them.
+	upperDir, workDir string
+}
+
+// cacheOverlayMount mounts a per-container overlayfs over lowers (first wins:
+// a sealed generation, then the store; none: an empty lower of its own) with
+// upper/work/merged below baseDir, and returns the merged mount point.
+// Swapped in unit tests that cannot mount.
 var cacheOverlayMount = mountCacheOverlay
 
 // mountCacheOverlay starts every view from nothing: a view an earlier start of
-// the container left (a crash) is unmounted and removed first. lowerDir is the
-// /proc/<pid>/fd path of a store directory opened without following symlinks,
+// the container left (a crash) is unmounted and removed first. Each lower is
+// the /proc/<pid>/fd path of a directory opened without following symlinks,
 // so the overlay never resolves a path a container could have redirected.
-// overlayfs only ever writes to the upper directory; the store below it is
-// never changed through the view.
-func mountCacheOverlay(lowerDir, baseDir string) (string, error) {
-	if strings.ContainsAny(lowerDir+baseDir, ",:\\") {
-		return "", fmt.Errorf("overlay paths %q, %q need escaping", lowerDir, baseDir)
+// overlayfs only ever writes to the upper directory; nothing below it is ever
+// changed through the view.
+func mountCacheOverlay(lowers []string, baseDir string, o cacheViewOptions) (string, error) {
+	for _, p := range append(append([]string{}, lowers...), baseDir, o.upperDir, o.workDir) {
+		if strings.ContainsAny(p, ",:\\") {
+			return "", fmt.Errorf("overlay path %q needs escaping", p)
+		}
 	}
 	merged := filepath.Join(baseDir, "merged")
 	removeCacheOverlay(merged)
 	if err := os.MkdirAll(baseDir, 0700); err != nil {
 		return "", err
 	}
-	if lowerDir == "" {
-		lowerDir = filepath.Join(baseDir, "lower")
-		if err := os.Mkdir(lowerDir, 0755); err != nil {
+	if len(lowers) == 0 {
+		empty := filepath.Join(baseDir, "lower")
+		if err := os.Mkdir(empty, 0755); err != nil {
 			return "", err
 		}
+		lowers = []string{empty}
 	}
 	upper, work := filepath.Join(baseDir, "upper"), filepath.Join(baseDir, "work")
-	for _, d := range []struct {
+	dirs := []struct {
 		path string
 		mode uint32
-	}{{upper, 0777}, {work, 0700}, {merged, 0755}} {
+	}{{upper, 0777}, {work, 0700}, {merged, 0755}}
+	if o.upperDir != "" {
+		upper, work = o.upperDir, o.workDir
+		dirs = dirs[2:]
+	}
+	for _, d := range dirs {
 		if err := os.Mkdir(d.path, os.FileMode(d.mode)); err != nil {
 			return "", err
 		}
@@ -1053,7 +1367,13 @@ func mountCacheOverlay(lowerDir, baseDir string) (string, error) {
 			return "", err
 		}
 	}
-	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", lowerDir, upper, work)
+	if o.stamp {
+		if err := writeTrimStamp(upper); err != nil {
+			os.RemoveAll(baseDir)
+			return "", err
+		}
+	}
+	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", strings.Join(lowers, ":"), upper, work)
 	// volatile: a view's upper is discarded with the view and never mounted
 	// again (a view an earlier start left is removed above), so nothing in it
 	// needs to reach the disk. Without it every view's unmount syncs the
@@ -1075,17 +1395,37 @@ func mountCacheOverlay(lowerDir, baseDir string) (string, error) {
 	return merged, nil
 }
 
+// writeTrimStamp writes Go's trim.txt (the time of the last trim, in Unix
+// seconds) into a view's upper directory, 0666 so any uid's go command can
+// rewrite it.
+func writeTrimStamp(upper string) error {
+	p := filepath.Join(upper, "trim.txt")
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0666)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(strconv.FormatInt(time.Now().Unix(), 10))
+	if err == nil {
+		err = f.Chmod(0666)
+	}
+	return errors.Join(err, f.Close())
+}
+
 // removeCacheOverlay detaches a view (if mounted) and removes its directory
 // (merged's parent): upper, work, an empty lower. Nothing below it is a store;
 // a removal through a still-attached overlay would only whiteout in the upper.
 func removeCacheOverlay(merged string) {
-	if err := unix.Unmount(merged, unix.MNT_DETACH); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+	if err := unmountCacheView(merged); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
 		log.Printf("cache view %s: unmount: %v", merged, err)
 	}
 	if err := os.RemoveAll(filepath.Dir(merged)); err != nil {
 		log.Printf("cache view %s: remove: %v", filepath.Dir(merged), err)
 	}
 }
+
+// unmountCacheView takes a view out of the mount table (MNT_DETACH), by its
+// path; a variable only so tests can fail or hold it.
+var unmountCacheView = func(merged string) error { return unix.Unmount(merged, unix.MNT_DETACH) }
 
 // copyEphemeralCacheFile gives a read-only start a private writable copy of a
 // store file (cargo's lock files), read through its descriptor (never by
@@ -1128,12 +1468,21 @@ type cacheUnitView struct {
 // trusted container that lost an exclusive kind's writer slot is skipped as
 // busy-exclusive, as before the copy-on-write fallback.
 //
-// An env-mode unit with no store yet is left out of the start (skipNoStore):
-// its bind would go below the scope's read-only bind at /micropod/cache,
-// where the runtime cannot create the mount point (the container would fail
-// to start with EROFS), a reader may not create the store, and there is
-// nothing warm to read. A path-mode unit is bound at a path of the
-// container's own rootfs, so it still gets a view over an empty lower.
+// A Go build-cache view (gobuild) also takes the sealed store's current
+// generations as its top lowers when the policy turns it on (sealedLowers):
+// above the project's store, so nothing a project's own writer put there can
+// shadow a sealed entry, and in place of the store when the project has none
+// yet. The sealed generations are only ever lowers of an overlay: a view
+// that cannot be mounted leaves them out (the read-only fallback binds the
+// project's store alone, or nothing).
+//
+// An env-mode unit with no store yet and no sealed generation is left out of
+// the start (skipNoStore): its bind would go below the scope's read-only bind
+// at /micropod/cache, where the runtime cannot create the mount point (the
+// container would fail to start with EROFS), a reader may not create the
+// store, and there is nothing warm to read. A path-mode unit is bound at a
+// path of the container's own rootfs, so it still gets a view over an empty
+// lower.
 //
 // scopeDir nil is a reader's scope that does not exist: no store to read.
 func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st cacheStoreRef, storeScope, shimRoot string) (cacheUnitView, string) {
@@ -1142,21 +1491,33 @@ func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st 
 		var err error
 		if lower, err = openExistingStore(scopeDir, st.Kind, st.UID); err != nil {
 			log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
+			noteCacheWriteError(err)
 			return cacheUnitView{}, skipStoreFailed
 		}
 	}
-	if lower == nil && plan.Tools[st.Kind].Mode == "env" {
+	var sealed []sealedGenPin
+	if st.Kind == "gobuild" {
+		sealed = a.sealedLowers(plan, shimRoot)
+	}
+	if lower == nil && len(sealed) == 0 && plan.Tools[st.Kind].Mode == "env" {
 		return cacheUnitView{}, skipNoStore
 	}
 	if lower != nil {
 		a.files = append(a.files, lower)
 	}
 	if shimRoot != "" {
-		lowerPath := ""
-		if lower != nil {
-			lowerPath = dockerMountFDPath(lower)
+		var lowers, labels []string
+		for _, p := range sealed {
+			lowers = append(lowers, dockerMountFDPath(p.dir))
+			labels = append(labels, p.label())
 		}
-		merged, err := cacheOverlayMount(lowerPath, filepath.Join(shimRoot, "cow-"+storeScope+"-"+st.Unit))
+		if lower != nil {
+			lowers = append(lowers, dockerMountFDPath(lower))
+			labels = append(labels, "scope:"+storeScope)
+		}
+		stamp := st.Kind == "gobuild" && plan.views.trimStamp
+		base := filepath.Join(shimRoot, "cow-"+storeScope+"-"+st.Unit)
+		merged, err := cacheOverlayMount(lowers, base, cacheViewOptions{stamp: stamp})
 		if err == nil {
 			root, openErr := openDirNoFollow(unix.AT_FDCWD, merged, merged)
 			if openErr == nil {
@@ -1164,12 +1525,24 @@ func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st 
 				a.viewFiles = append(a.viewFiles, root)
 				a.files = append(a.files, root)
 				a.setAccess(st.Kind, accessCopyOnWrite)
+				if st.Kind == "gobuild" {
+					a.sealedPins = append(a.sealedPins, sealed...)
+					a.goViewMounted(labels, stamp, merged, filepath.Join(base, "upper"))
+				}
 				return cacheUnitView{base: root, reader: true, cow: true}, ""
 			}
 			removeCacheOverlay(merged)
 			err = openErr
 		}
 		log.Printf("cache store %s/%s: copy-on-write view: %v", storeScope, st.Unit, err)
+	}
+	// No overlay: the sealed generations are never bound any other way.
+	if len(sealed) > 0 {
+		releaseSealedPins(sealed)
+		a.goViewReason(sealedNoOverlay)
+	}
+	if lower == nil && plan.Tools[st.Kind].Mode == "env" {
+		return cacheUnitView{}, skipNoStore
 	}
 	if !plan.ReadOnly {
 		return cacheUnitView{}, skipBusyExclusive
@@ -1343,6 +1716,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 		scopeDir, err := ensureScopeDir(storeScope)
 		if err != nil {
 			log.Printf("cache scope %s for %s: %v", storeScope, st.Unit, err)
+			noteCacheWriteError(err)
 			a.skip(st.Kind, skipStoreFailed)
 			continue
 		}
@@ -1361,6 +1735,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 				probe, err := openExistingStore(scopeDir, st.Kind, st.UID)
 				if err != nil {
 					log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
+					noteCacheWriteError(err)
 					a.skip(st.Kind, skipStoreFailed)
 					continue
 				}
@@ -1380,6 +1755,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 			}
 			if err := ensureScopeMeta(l, storeScope); err != nil {
 				log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
+				noteCacheWriteError(err)
 				a.skip(st.Kind, skipStoreFailed)
 				continue
 			}
@@ -1395,6 +1771,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 				reason = skipBusyExclusive
 			} else {
 				log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
+				noteCacheWriteError(err)
 			}
 			a.skip(st.Kind, reason)
 			continue
@@ -1407,6 +1784,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 		if err := unsynced[storeScope]; err != nil && pin.writer {
 			// Its mark stays, not known durable: the writer is kept out.
 			log.Printf("cache store %s/%s: sync dirty mark: %v", storeScope, st.Unit, err)
+			noteCacheWriteError(err)
 			pin.drop()
 			a.skip(st.Kind, skipStoreFailed)
 			continue
@@ -1421,11 +1799,19 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 				// after this release: openStore may have created or repaired
 				// part of the store.
 				log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
+				noteCacheWriteError(err)
 				a.skip(st.Kind, skipStoreFailed)
 				continue
 			}
 			a.files = append(a.files, dir)
 			view = cacheUnitView{base: dir}
+			if st.Kind == "gobuild" {
+				// The sealed store's generations below its own writes,
+				// which reach the store at its exit (openWriterView).
+				if wv, ok := a.openWriterView(plan, dir, storeScope, st, shimRoot); ok {
+					view = wv
+				}
+			}
 		} else {
 			// The view is made while the store is held; a reader that gets
 			// none lets go of the store at once.
@@ -1771,7 +2157,7 @@ func (s *dockerEngine) openMountsWith(spec dockerConfig, rules cacheVolumeRules,
 			if _, _, shared := legacyCacheVolume(m.Source); shared && m.Type == "volume" {
 				if why := cacheDiskUnavailable(); why != "" {
 					log.Printf("cache volume %s at %s: no shared caches this boot (%s); the container gets a private directory", m.Source, m.Target, why)
-					s.metrics.cache.skip("", skipNoCacheDisk)
+					s.metrics.cache.skip("", "", skipNoCacheDisk)
 				}
 			}
 		}
@@ -1853,8 +2239,12 @@ func (s *dockerEngine) openDockerMount(m dockerMount, createVolume bool, access 
 				return nil, nil, err
 			}
 		}
-		root = filepath.Join(engineRoot, "volumes")
+		root = filepath.Join(volumeStore, "volumes")
 		source = filepath.Join(root, m.Source)
+		if sub := m.subpath(); sub != "" {
+			f, err := openVolumeSubpath(root, m.Source, sub)
+			return f, nil, err
+		}
 		if scope, kind, shared := legacyCacheVolume(m.Source); shared {
 			f, pins, err := openAliasStore(scope, kind, access, privateRoot)
 			if !errors.Is(err, errNoCacheDisk) {
@@ -2046,9 +2436,13 @@ func (s dockerConfig) configure(c *cri.ContainerConfig, mounts []*cri.Mount, ext
 		return err
 	}
 	// Trusted service images initialize files and switch to their packaged service UID.
-	sec.Capabilities.AddCapabilities = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID"}
+	sec.Capabilities.AddCapabilities = slices.Clone(defaultContainerCapabilities)
 	if len(s.HostConfig.CapDrop) > 0 {
-		sec.Capabilities.AddCapabilities = nil
+		// --cap-drop ALL, then what --cap-add names back, as Docker does:
+		// only ever ones every container has.
+		sec.Capabilities.AddCapabilities = slices.DeleteFunc(sec.Capabilities.AddCapabilities, func(c string) bool {
+			return !slices.Contains(s.HostConfig.CapAdd, c)
+		})
 	}
 	r := c.Linux.Resources
 	h := s.HostConfig
@@ -2063,6 +2457,14 @@ func (s dockerConfig) configure(c *cri.ContainerConfig, mounts []*cri.Mount, ext
 	r.CpuQuota, r.CpuPeriod = h.cpuBandwidth(r.CpuQuota, r.CpuPeriod)
 	if h.PidsLimit != nil && *h.PidsLimit > 0 {
 		r.Unified["pids.max"] = strconv.FormatInt(*h.PidsLimit, 10)
+	}
+	if h.OomScoreAdj > 0 {
+		r.OomScoreAdj = h.OomScoreAdj
+	}
+	for _, g := range h.GroupAdd {
+		if gid, err := strconv.ParseInt(g, 10, 64); err == nil {
+			sec.SupplementalGroups = append(sec.SupplementalGroups, gid)
+		}
 	}
 	return nil
 }

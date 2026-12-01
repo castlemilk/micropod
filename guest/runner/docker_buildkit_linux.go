@@ -51,8 +51,7 @@ func (s *dockerEngine) dockerBuildkitUpgrade(w http.ResponseWriter, r *http.Requ
 	if path == "session" && r.Header.Get("X-Docker-Expose-Session-Uuid") == "" {
 		return fail(http.StatusBadRequest, "missing BuildKit session ID")
 	}
-	cc, err := grpc.NewClient("unix://"+s.buildkitSocket, grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(buildkitMaxMessage), grpc.MaxCallSendMsgSize(buildkitMaxMessage)))
+	cc, err := s.dialBuildkit()
 	if err != nil {
 		return err
 	}
@@ -78,6 +77,33 @@ func (s *dockerEngine) dockerBuildkitUpgrade(w http.ResponseWriter, r *http.Requ
 	} else {
 		s.serveDockerBuildControl(r.Context(), client, bk, cc)
 	}
+	return nil
+}
+
+// dialBuildkit is a client of the machine's buildkitd, through the engine's
+// BuildKit socket (which starts buildkitd on first use).
+func (s *dockerEngine) dialBuildkit() (*grpc.ClientConn, error) {
+	return grpc.NewClient("unix://"+s.buildkitSocket, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(buildkitMaxMessage), grpc.MaxCallSendMsgSize(buildkitMaxMessage)))
+}
+
+// serveBuildkitConn serves BuildKit's control API on conn, an HTTP/2
+// connection its client opened with prior knowledge, as /grpc serves the
+// upgraded one: whose the builds are, and what of the machine's BuildKit they
+// reach, follow ctx's caller (serveDockerBuildControl). A buildx builder
+// container's `buildctl dial-stdio` (docker_standin_linux.go) and a classic
+// POST /build (docker_build_classic_linux.go) come in here, so every way into
+// BuildKit keeps one set of rules.
+func (s *dockerEngine) serveBuildkitConn(ctx context.Context, conn net.Conn) error {
+	if s.buildkitSocket == "" {
+		return fail(http.StatusServiceUnavailable, "BuildKit is unavailable")
+	}
+	cc, err := s.dialBuildkit()
+	if err != nil {
+		return err
+	}
+	defer cc.Close()
+	s.serveDockerBuildControl(ctx, conn, control.NewControlClient(cc), cc)
 	return nil
 }
 
@@ -108,7 +134,7 @@ func (s *dockerEngine) serveDockerBuildControl(ctx context.Context, conn net.Con
 	viewer := viewerOf(ctx)
 	cacheNS := s.buildCacheNamespace(viewer)
 	solver := grpc.NewServer(grpc.MaxRecvMsgSize(buildkitMaxMessage), grpc.MaxSendMsgSize(buildkitMaxMessage))
-	control.RegisterControlServer(solver, dockerBuildSolver{backend: bk, node: s.node, viewer: viewer, builds: &s.builds, cacheNS: cacheNS})
+	control.RegisterControlServer(solver, dockerBuildSolver{backend: bk, node: s.node, viewer: viewer, builds: &s.builds, cacheNS: cacheNS, scope: s.imageScopeOf(ctx)})
 	if cacheNS != "" {
 		gwpb.RegisterLLBBridgeServer(solver, dockerBuildGateway{backend: gwpb.NewLLBBridgeClient(cc), cacheNS: cacheNS})
 	}
@@ -289,6 +315,9 @@ type dockerBuildSolver struct {
 	builds *dockerBuildRefs
 	// cacheNS: see buildCacheNamespace; "" leaves the request as it is.
 	cacheNS string
+	// scope is whose image names the build's image exporters write
+	// (scopeBuildExports).
+	scope imageScope
 }
 
 // untrustedBuildCaches is the BuildKit cache-mount namespace of every build
@@ -452,8 +481,18 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 			return nil, status.Errorf(codes.InvalidArgument, "a build ref on a container's Docker socket is at most %d bytes", buildkitMaxRef)
 		}
 	}
+	// A buildx docker-container builder's images stay in its builder
+	// (docker_standin_linux.go).
+	if viaBuilderStandIn(ctx) {
+		keepImagesInBuilder(req)
+	}
 	// What the proxy refuses, it refuses before it records the build, so a
 	// refused Solve holds no ref: every claimed one reaches buildkitd.
+	if s.scope.family() {
+		if err := refuseFamilySolve(req); err != nil {
+			return nil, err
+		}
+	}
 	tags, err := dockerImageExporter(&req.ExporterDeprecated, &req.ExporterAttrsDeprecated)
 	if err != nil {
 		return nil, err
@@ -472,6 +511,13 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 				tags = current
 			}
 		}
+	}
+	// A job family's build names its images with its own names
+	// (docker_image_scope_linux.go).
+	platform := req.FrontendAttrs["platform"]
+	local := platform == "" || platform == runtime.GOOS+"/"+runtime.GOARCH
+	if tags, err = s.scopeBuildExports(ctx, req, tags, local); err != nil {
+		return nil, err
 	}
 	if s.builds != nil && ref != "" {
 		if s.viewer != "" {
@@ -495,10 +541,11 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 		grpc.Header(&header), grpc.Trailer(&trailer))
 	_ = grpc.SetHeader(ctx, buildkitMetadata(header))
 	grpc.SetTrailer(ctx, buildkitMetadata(trailer))
+	if err == nil && s.scope.family() {
+		s.scope.publicExporterResponse(result.GetExporterResponse())
+	}
 	// A successful native single-platform load is immediately usable by the next
 	// Docker request, including when the same tag previously named another image.
-	platform := req.FrontendAttrs["platform"]
-	local := platform == "" || platform == runtime.GOOS+"/"+runtime.GOARCH
 	if err == nil && local && tags != nil {
 		if err := s.finishLocalLoad(ctx, tags, result.GetExporterResponse()); err != nil {
 			return nil, status.Error(codes.Unavailable, err.Error())

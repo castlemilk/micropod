@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"slices"
@@ -119,9 +120,15 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 	}
 	s.imageMu.Lock()
 	defer s.imageMu.Unlock()
+	// A job family removes its own name of a tag when it has one; another
+	// family's names are not there for it (docker_image_scope_linux.go).
+	name, sc, err := s.resolveImageRef(r.Context(), name)
+	if err != nil {
+		return err
+	}
 	if ref, err := reference.ParseNormalizedNamed(name); err == nil {
 		if canonical, ok := ref.(reference.Canonical); ok {
-			removed, err := s.removeImageDigest(r.Context(), canonical, force)
+			removed, err := s.removeImageDigest(r.Context(), canonical, force, sc)
 			if err != nil {
 				return err
 			}
@@ -129,9 +136,27 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 			return nil
 		}
 	}
+	if err := s.refuseMachineTagRemoval(r.Context(), sc, name); err != nil {
+		return err
+	}
+	// A family's own name: when it was the image's last, the image goes with
+	// it, as Docker's rmi of an image's last tag deletes the image
+	// (dropUnnamedImageID).
+	var own *images.Image
+	var ownID string
+	if sc.family() && imageRecordKey(name) == sc.key {
+		if tag, err := namedImageTag(name); err == nil {
+			if got, err := s.node.imageStore.Get(imageMetadataContext(r.Context()), &images.GetImageRequest{Name: tag.String()}); err == nil {
+				own, ownID = got.GetImage(), s.node.imageIDOfRecord(r.Context(), tag.String())
+			}
+		}
+	}
 	untagged, err := s.removeImageTag(r.Context(), name, force)
 	var problem apiError
 	if possibleImageID.MatchString(name) && errors.As(err, &problem) && problem.code == http.StatusNotImplemented {
+		if err := s.refuseForeignImageIDRemoval(r.Context(), sc, name); err != nil {
+			return err
+		}
 		removed, err := s.removeUnusedImageID(r.Context(), name, force)
 		if err != nil {
 			return err
@@ -142,7 +167,82 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, []map[string]string{{"Untagged": untagged}})
+	removed := []map[string]string{{"Untagged": sc.familiarImageName(untagged)}}
+	if own != nil && ownID != "" {
+		if dropped, err := s.dropUnnamedImageID(r.Context(), ownID, goneImageNames(own)); err != nil {
+			log.Printf("rmi %s: keep image %s: %v", sc.familiarImageName(untagged), ownID, err)
+		} else if dropped {
+			removed = append(removed, map[string]string{"Deleted": ownID})
+		}
+	}
+	writeJSON(w, 200, removed)
+	return nil
+}
+
+// A job family whose names are its own removes only the names it gave
+// (docker_image_scope_linux.go). The machine's names are what trusted jobs
+// run: removing golang:1, or an image only an operator loaded, would have
+// the agent's next create miss it and pull the name from its registry,
+// whoever owns that repository. So a family's removal of a tag of the
+// machine's, of the machine's image by digest, or by ID while the machine
+// names it, is a conflict (409) and removes nothing.
+func machineImageConflict(name string) error {
+	return fail(http.StatusConflict, "conflict: unable to remove "+name+
+		": it is the machine's image, and a job's socket removes only the image names the job gave")
+}
+
+// refuseMachineTagRemoval refuses a family's removal of raw (as resolved:
+// its own record when it has one) when raw is a tag the machine has.
+func (s *dockerEngine) refuseMachineTagRemoval(ctx context.Context, sc imageScope, raw string) error {
+	if !sc.family() || !sc.own {
+		return nil
+	}
+	tag := bareHexImageTag(raw)
+	if tag == nil {
+		var err error
+		if tag, err = namedImageTag(raw); err != nil {
+			return nil // not a tag: an ID is refuseForeignImageIDRemoval's
+		}
+	}
+	if imageRecordKey(tag.String()) != "" {
+		return nil // a record of the engine's names: the family's own (resolveImageRef refused another's)
+	}
+	_, err := s.node.imageStore.Get(imageMetadataContext(ctx), &images.GetImageRequest{Name: tag.String()})
+	switch {
+	case status.Code(err) == codes.NotFound:
+		return nil
+	case err != nil:
+		return fmt.Errorf("read image tag: %w", err)
+	}
+	return machineImageConflict(reference.FamiliarString(tag))
+}
+
+// refuseForeignImageIDRemoval refuses a family's removal of an image by ID
+// while a name that is not the family's own names it: the machine's (when
+// the family's names are its own) or another family's.
+func (s *dockerEngine) refuseForeignImageIDRemoval(ctx context.Context, sc imageScope, raw string) error {
+	if !sc.family() {
+		return nil
+	}
+	storeCtx := imageMetadataContext(ctx)
+	idRecord, err := s.node.findDockerImageID(storeCtx, raw)
+	if err != nil || idRecord == nil {
+		return nil // removeUnusedImageID answers it
+	}
+	records, err := s.node.imageIDTargetRecords(storeCtx, idRecord.GetTarget().GetDigest())
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		name := record.GetName()
+		switch key := imageRecordKey(name); {
+		case fullDockerImageID(name) || key == sc.key:
+		case key == "" && sc.own:
+			return machineImageConflict(raw)
+		case key != "":
+			return fail(http.StatusConflict, "conflict: unable to remove "+raw+": the image has names that are not this job's")
+		}
+	}
 	return nil
 }
 

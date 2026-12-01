@@ -139,6 +139,14 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 		}
 		if want["image"] {
 			report.Images, report.LayersSize = images, total
+			// On the machine's socket, the disk also holds what the engine
+			// keeps of families' pulls for the next one
+			// (docker_image_retain_linux.go): no image, but the space is
+			// taken, and prune -a gives it back. A job's report does not
+			// learn what other jobs pulled.
+			if !familyScoped(ctx) {
+				report.LayersSize += s.node.retainedLayersSize(ctx, layers)
+			}
 		}
 	}
 	if want["container"] {

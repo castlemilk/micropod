@@ -48,6 +48,26 @@ extension APIHandlers {
             case "GetMachineCapacity":
                 return unary(try await machineCapacity(), binary: binary)
 
+            case "ListEngineContainerStats":
+                let query = try decode(Micropod_V1_EngineStatsQuery.self, body, binary: binary)
+                return unary(try await engineStats { try await $0.listEngineContainerStats(query) }, binary: binary)
+
+            case "GetEngineContainerStats":
+                let req = try decode(Micropod_V1_GetEngineContainerStatsRequest.self, body, binary: binary)
+                guard !req.id.isEmpty else {
+                    throw ConnectDecodeError(code: .invalidArgument, message: "id is required")
+                }
+                return unary(
+                    try await engineStats { try await $0.engineContainerStats(id: req.id, req.query) }, binary: binary)
+
+            case "ListEngineFamilyStats":
+                let query = try decode(Micropod_V1_EngineStatsQuery.self, body, binary: binary)
+                return unary(try await engineStats { try await $0.engineFamilyStats(query) }, binary: binary)
+
+            case "GetEngineMachineStats":
+                let query = try decode(Micropod_V1_EngineStatsQuery.self, body, binary: binary)
+                return unary(try await engineStats { try await $0.engineMachineStats(query) }, binary: binary)
+
             case "ControlMachine":
                 let req = try decode(Micropod_V1_ControlMachineRequest.self, body, binary: binary)
                 let client = hvfMachineClient()
@@ -147,6 +167,23 @@ extension APIHandlers {
             return try await hvfMachineClient().capacityMessage()
         } catch let error as HVFMachineClient.CapacityUnavailable {
             throw ConnectDecodeError(code: .unavailable, message: error.message)
+        }
+    }
+
+    /// RigService's stats calls and `GET /v1/rig/stats/…`: one guest
+    /// request each (HVFMachineStats.swift), its failure as the Connect code
+    /// it is.
+    func engineStats<M: Sendable>(_ call: (HVFMachineClient) async throws -> M) async throws -> M {
+        do {
+            return try await call(hvfMachineClient())
+        } catch let error as HVFMachineClient.StatsUnavailable {
+            let code: ConnectWireCode =
+                switch error.code {
+                case .unavailable: .unavailable
+                case .notFound: .notFound
+                case .invalidArgument: .invalidArgument
+                }
+            throw ConnectDecodeError(code: code, message: error.message)
         }
     }
 

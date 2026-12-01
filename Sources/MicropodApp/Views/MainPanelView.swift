@@ -39,7 +39,7 @@ struct MainPanelView: View {
                             OperationsDrawerView(store: store, maximumListHeight: min(150, geo.size.height * 0.24))
                         }
                     }
-                    .navigationTitle("Micropod")
+                    .navigationTitle(AppInstance.windowTitle)
                     .toolbar {
                         if width < railThreshold {
                             ToolbarItem(placement: .navigation) {
@@ -87,9 +87,13 @@ struct MainPanelView: View {
                         .background(Tokens.Palette.elevated)
                     Divider()
                 }
-                UpdateBanner(updates: UpdateController.shared, machine: store.hvfMachine)
-                    .padding(.horizontal, Tokens.Spacing.md)
-                    .padding(.top, Tokens.Spacing.sm)
+                // A rig monitor applies and rolls back no machine update
+                // (AppRole): the Rig tab shows a staged one.
+                UpdateBanner(
+                    updates: UpdateController.shared, machine: store.role.managesDesktop ? store.hvfMachine : nil
+                )
+                .padding(.horizontal, Tokens.Spacing.md)
+                .padding(.top, Tokens.Spacing.sm)
                 if let error = store.lastRefreshError {
                     ErrorBanner(message: error) { store.lastRefreshError = nil }
                         .padding(.horizontal, Tokens.Spacing.md)
@@ -138,6 +142,7 @@ struct MainPanelView: View {
                 .listRowSeparator(.hidden)
             }
             Section("Workspace") {
+                if store.showsRigPanel { tabRow(.rig) }
                 tabRow(.dashboard)
                 tabRow(.workloads)
                 tabRow(.machines)
@@ -197,7 +202,7 @@ struct MainPanelView: View {
         VStack(spacing: Tokens.Spacing.xs) {
             ScrollView(.vertical) {
                 VStack(spacing: Tokens.Spacing.xs) {
-                    ForEach(AppStore.ActiveTab.allCases) { tab in
+                    ForEach(AppStore.ActiveTab.allCases.filter { $0 != .rig || store.showsRigPanel }) { tab in
                         let isSelected = store.activeTab == tab
                         Button {
                             store.activeTab = tab
@@ -232,7 +237,11 @@ struct MainPanelView: View {
             .scrollIndicators(.hidden)
             // Runtime status stays one glance away in rail mode.
             Button {
-                if store.hvfMachine.drivesHeader {
+                if store.role.isRigMonitor {
+                    // A rig monitor's status is the rig's: its tab, where a
+                    // start asks first (RigControls).
+                    store.activeTab = .rig
+                } else if store.hvfMachine.drivesHeader {
                     if store.hvfMachine.canStart {
                         Task { await store.hvfMachine.perform(.start) }
                     } else {
@@ -265,6 +274,7 @@ struct MainPanelView: View {
         switch store.activeTab {
         case .dashboard: DashboardView(store: store)
         case .workloads: WorkloadsView(store: store)
+        case .rig: RigView(store: store)
         case .cache: CacheView(store: store)
         case .containers: ContainersView(store: store)
         case .machines: MachinesView(store: store)
@@ -282,7 +292,49 @@ struct MainPanelView: View {
 
     // MARK: - Runtime status
 
-    private var runtimeStatusCard: some View {
+    /// A rig monitor's card is the rig's: its state and the containers on
+    /// the machine, opening the Rig tab (it has no Apple runtime to start).
+    @ViewBuilder private var runtimeStatusCard: some View {
+        if store.role.isRigMonitor {
+            rigStatusCard
+        } else {
+            desktopStatusCard
+        }
+    }
+
+    private var rigStatusCard: some View {
+        let health = store.rig.health(machine: store.hvfMachine)
+        let count = store.rig.runningCount(machine: store.hvfMachine)
+        return Button {
+            store.activeTab = .rig
+        } label: {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                HStack(spacing: Tokens.Spacing.sm) {
+                    Image(systemName: health.indicator.symbol)
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(health.indicator.color)
+                    Text("Rig \(health.indicator.title)")
+                        .font(Tokens.Typography.metadata.weight(.medium))
+                        .foregroundStyle(Tokens.Palette.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: Tokens.Spacing.xs)
+                }
+                Text(count.map { "\($0) running · HVF machine" } ?? "HVF machine")
+                    .font(Tokens.Typography.micro.monospacedDigit())
+                    .foregroundStyle(Tokens.Palette.secondary)
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: count)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(health.reasons.joined(separator: "\n"))
+        .padding(Tokens.Spacing.md)
+        .cardSurface(cornerRadius: Tokens.Radius.md, fillOpacity: 1)
+        .padding(Tokens.Spacing.sm)
+    }
+
+    private var desktopStatusCard: some View {
         let hvfDriven = store.hvfMachine.drivesHeader
         let running =
             hvfDriven
@@ -357,6 +409,7 @@ struct MainPanelView: View {
     }
 
     private var railStatusHelp: String {
+        if store.role.isRigMonitor { return "Rig details" }
         if store.hvfMachine.drivesHeader {
             return store.hvfMachine.canStart ? "Start HVF machine" : "HVF machine details"
         }
@@ -367,6 +420,7 @@ struct MainPanelView: View {
     private func count(for tab: AppStore.ActiveTab) -> Int? {
         switch tab {
         case .workloads: store.workloadItems.count
+        case .rig: store.rig.runningCount(machine: store.hvfMachine)
         case .containers: store.containers.count
         case .machines: store.machines.filter(\.isRunning).count
         case .images: store.images.count
@@ -385,6 +439,7 @@ struct MainPanelView: View {
         switch tab {
         case .dashboard: "activity"
         case .workloads: "workloads"
+        case .rig: "microvm"
         case .containers: "container"
         case .machines: "microvm"
         case .images: "images"
@@ -403,6 +458,7 @@ struct MainPanelView: View {
         switch url.host {
         case "dashboard": store.activeTab = .dashboard
         case "workloads": store.activeTab = .workloads
+        case "rig": store.activeTab = .rig
         case "cache": store.activeTab = .cache
         case "containers":
             store.activeTab = .containers

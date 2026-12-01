@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type volumeInfo struct {
@@ -293,6 +295,9 @@ func volumeTrash() string { return filepath.Join(volumeStore, "volume-trash") }
 // can see when it runs.
 var deleteVolumeData = os.RemoveAll
 
+// makeVolumeTrash makes volumeTrash (tests make it fail).
+var makeVolumeTrash = func() error { return os.MkdirAll(volumeTrash(), 0700) }
+
 // removeVolumeLocked removes the volume name. Under s.mu it only moves the
 // volume's directory into volumeTrash and drops its metadata, so the name is
 // free at once; the caller deletes the data it returns (discardVolumeData)
@@ -304,7 +309,22 @@ func (s *dockerEngine) removeVolumeLocked(name string) (data string, err error) 
 	if s.volumeInUse(name) {
 		return "", fail(409, "volume is in use")
 	}
-	if err := os.MkdirAll(volumeTrash(), 0700); err != nil {
+	if err := makeVolumeTrash(); errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT) {
+		// The OS disk is full and the trash was never made (the engine makes
+		// it at start; this one could not). A new directory needs a block
+		// the disk does not have, so moving the data aside would leave every
+		// removal failing, and the space a removal is for never coming back
+		// (battle gate diskfull, run before-e31c400a-diskfull): delete it
+		// here, under s.mu, however long that takes.
+		log.Printf("volume %s: no room for the removed volumes' directory (%v): deleting its data in place", name, err)
+		if err := deleteVolumeData(volumePath(name)); err != nil {
+			return "", err
+		}
+		if err := os.Remove(volumeMeta(name)); err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+		return "", nil
+	} else if err != nil {
 		return "", err
 	}
 	data = filepath.Join(volumeTrash(), name+"."+engineID()[:16])
@@ -333,6 +353,11 @@ func discardVolumeData(data string) error {
 // anything removes a volume.
 func sweepVolumeTrash() {
 	trash := volumeTrash()
+	// Made now, while the disk has room: on a full OS disk the directory
+	// could not be made, and a removal could then not move a volume aside.
+	if err := makeVolumeTrash(); err != nil {
+		log.Printf("make the removed volumes' directory: %v", err)
+	}
 	entries, err := os.ReadDir(trash)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {

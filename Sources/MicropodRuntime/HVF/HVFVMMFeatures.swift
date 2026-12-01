@@ -27,6 +27,10 @@ public enum HVFVMMFeatures {
     /// Whether `vmm` takes `--disk-flush-os`.
     public static func osDiskFlush(vmm: URL) -> HVFVMMFlagSupport { support(for: osDiskFlushFlag, vmm: vmm) }
 
+    /// Whether `vmm` takes `--host-reach`: one that does refuses guest
+    /// connections to this Mac's own addresses unless told `allow`.
+    public static func hostReach(vmm: URL) -> HVFVMMFlagSupport { support(for: HVFHostReachPlan.flag, vmm: vmm) }
+
     /// Whether `vmm` takes `flag`. A definite answer is kept for that file:
     /// the same path, device, inode, size and modification time are not
     /// asked again (a relaunch, each `machine status` of a long-lived

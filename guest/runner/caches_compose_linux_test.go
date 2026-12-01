@@ -38,7 +38,7 @@ func useOverlay(t *testing.T) bool {
 	}
 	t.Logf("overlayfs unavailable here (%v): views are stand-ins, write isolation is not checked", err)
 	prev := cacheOverlayMount
-	cacheOverlayMount = func(_, baseDir string) (string, error) {
+	cacheOverlayMount = func(_ []string, baseDir string, _ cacheViewOptions) (string, error) {
 		merged := filepath.Join(baseDir, "merged")
 		return merged, os.MkdirAll(merged, 0755)
 	}

@@ -92,6 +92,23 @@ enum Tokens {
         static let networkTx = adaptive(light: 0x9A5B00, dark: 0xF0B44C)
         static let diskRead = networkTx
         static let diskWrite = adaptive(light: 0x0369A1, dark: 0x4CC9F0)
+        /// Bytes held on disk (the rig's disks, a container's writable layer
+        /// and volumes): drawn beside memory, so not a teal or cyan.
+        static let storage = adaptive(light: 0x6D51B7, dark: 0xB7A6F7)
+    }
+
+    /// Cache health states (RigCacheHealthState). Each state also has its
+    /// own symbol, so none is told apart by colour alone.
+    enum CacheHealth {
+        static let warm = Palette.success
+        static let idle = adaptive(light: 0x6D51B7, dark: 0xB7A6F7)
+        static let empty = adaptive(light: 0x6B7585, dark: 0x9AA5B5)
+        static let missed = Palette.warning
+        static let failing = Palette.danger
+        static let bypassed = adaptive(light: 0x0066CC, dark: 0x6BB5FF)
+        static let unused = adaptive(light: 0xC3C9D1, dark: 0x4A525E)
+        /// A cell's fill under its state colour.
+        static let fillOpacity = 0.16
     }
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
