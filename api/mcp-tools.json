@@ -304,6 +304,78 @@
     "name": "df"
   },
   {
+    "description": "The HVF machine engine's resource series (RigService stats calls): per container its identity (family, owner, trust, cache scope, limits, state, exit code, OOM), latest sample and, with since, a sparkline series of CPU (cores), memory, pressure, IO and disk; families summed; the machine. Sampled every 5 s by the engine, kept 1 h at full resolution and 24 h at 1 min; a stopped container is kept 30 min. Fields are named as in docs/shared-engine-rig.md \"Resource series\"; NaN is a value the engine does not have.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "description": "Only this family's containers.",
+          "type": "string"
+        },
+        "fields": {
+          "description": "Series columns, e.g. cpu_cores, mem_working_set_bytes (default all).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "id": {
+          "description": "Container ID, name or unique ID prefix (view container).",
+          "type": "string"
+        },
+        "labels": {
+          "description": "Which labels each container carries.",
+          "enum": [
+            "default",
+            "all",
+            "none"
+          ],
+          "type": "string"
+        },
+        "since": {
+          "description": "Series window back from the latest sample, e.g. 10m (containers: none by default).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "state": {
+          "description": "Only running or stopped containers (default all).",
+          "enum": [
+            "running",
+            "exited",
+            "all"
+          ],
+          "type": "string"
+        },
+        "step": {
+          "description": "Bucket width, e.g. 30s (default the sampler's resolution).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "view": {
+          "description": "What to read (default containers, or container when id is set).",
+          "enum": [
+            "containers",
+            "container",
+            "families",
+            "machine"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "engine_stats"
+  },
+  {
     "description": "Run a command in a running container.",
     "inputSchema": {
       "additionalProperties": false,
