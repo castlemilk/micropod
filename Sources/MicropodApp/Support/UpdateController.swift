@@ -320,6 +320,13 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
         report["cliLinked"] = CLIToolLinks.linked
         if let lastError { report["error"] = lastError }
         if let lastCheckedAt { report["checkedAt"] = ISO8601DateFormatter().string(from: lastCheckedAt) }
+        // `automaticInstallation` is the preference; whether installation
+        // can run here at all, and what updates this host, are reported
+        // beside it so no reader takes the preference for the behaviour.
+        report["installationAvailable"] = feedConfigured && restartGuard.isAvailable
+        let path = UpdateInstallationPath.resolve(report: report, policy: RigUpgradePolicy.read())
+        report["automaticInstallationEffective"] = path.automatic
+        report["installationPath"] = path.dictionary
         return report
     }
 

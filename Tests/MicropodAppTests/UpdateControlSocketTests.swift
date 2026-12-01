@@ -49,6 +49,10 @@ final class UpdateControlSocketTests: XCTestCase {
         XCTAssertEqual(report["state"] as? String, "readyToInstall")
         XCTAssertEqual(report["restartGuard"] as? String, "unavailable")
         XCTAssertEqual(report["restartBlockedReason"] as? String, UpdateRestartGuard.unavailableReason)
+        // The preference is not the behaviour: nothing installs here.
+        XCTAssertEqual(report["installationAvailable"] as? Bool, false)
+        XCTAssertEqual(report["automaticInstallationEffective"] as? Bool, false)
+        XCTAssertNotNil(report["installationPath"] as? [String: Any])
         do {
             _ = try await client.applyUpdate()
             XCTFail("An unsupported production guard must refuse apply")
