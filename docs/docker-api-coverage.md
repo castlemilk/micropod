@@ -16,6 +16,8 @@ Each sweep check is `pass` (dockerd's answer), `refused` (a named refusal this e
 
 Measured 29 Nov 2026 on a throwaway machine (engine from branch `claude/docker-api-routes`, Docker CLI 29.7.2 with compose 5.7.1 on the Mac, docker:28-cli with compose 2.40.3 in the family container): every sweep check passed or was refused by name on both sockets, and testcontainers-go and testcontainers-node passed every flow. Before these changes the same sweep failed 87 checks on the machine's socket and 84 on a family socket, and every Testcontainers container that copies a file in failed to start.
 
+Measured again 1 Dec 2026 on a throwaway machine (engine d4d86553 from branch `claude/rig-20261206`, OS disk from the default disk image `docker:29.9.3-dind`, Docker CLI 29.7.2 with compose 5.8.1 on the Mac, docker:28-cli 28.5.2 with compose 2.40.3 in the job containers): every sweep check passed or was refused by name on both sockets (241 pass, 16 refused, 14 noted each), testcontainers-go and testcontainers-node passed every flow, the job-network testcontainers-go variants passed (no settings, the host override, Ryuk off, a second process reusing the reaper), and owner.sh passed 34 checks; the same with `imageNames: family` (sections T and O). On master (72908084) the same sections failed: the second testcontainers-go process with `reaper: from container …: external check … address: 10.90.0.1:…`, and the job's own `docker stop` ended the job (exit 137).
+
 ## Containers
 
 | operation | | notes |

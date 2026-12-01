@@ -71,16 +71,21 @@ micropod machine start
 ```
 
 The machine then boots with `micropod.amd64=off`. A pull, create or run for
-linux/amd64 is refused at once with a 400 that names the setting and how to
-turn it back on (`unsupported platform linux/amd64: this engine runs
-linux/arm64 images only (x86-64 emulation is off: the machine sets
-micropod.amd64=off, which `micropod machine install --amd64 auto` on the Mac and
-a machine restart turn back on); …`), and `docker info` says
-`io.micropod.amd64=unavailable`. A `docker build --platform linux/amd64` goes to
-BuildKit as it is: a stage that only copies (a cross-compiled binary, `FROM
---platform=$BUILDPLATFORM` builders) still builds, and a `RUN` in an amd64
-stage fails there with `exec format error`. `--amd64 auto` turns emulation
-back on.
+linux/amd64, and a classic-builder build (`DOCKER_BUILDKIT=0`), is refused at
+once with a 400 that names the setting and how to turn it back on (measured 1
+Dec from a job's family socket):
+
+```
+docker: Error response from daemon: unsupported platform linux/amd64: this engine runs linux/arm64 images only (x86-64 emulation is off: the machine sets micropod.amd64=off, which `micropod machine install --amd64 auto` on the Mac and a machine restart turn back on); ask for no platform, or linux/arm64, to use a multi-platform image's linux/arm64 variant
+```
+
+`docker info` says `io.micropod.amd64=unavailable`, and `/version` leaves
+`platform-linux-amd64` out. A BuildKit build (`docker build --platform
+linux/amd64`, buildx's default) is not refused up front: a `RUN` in an amd64
+stage fails in BuildKit with `failed to solve: process "/bin/sh -c …" did not
+complete successfully: exit code: 1`, and a stage that only copies builds, but
+the image it loads is not there by its tag afterwards (`No such image`).
+`--amd64 auto` turns emulation back on.
 
 A job can tell beforehand from its own Docker socket, a family socket
 included: `docker info --format '{{range .Labels}}{{println .}}{{end}}'` lists
