@@ -183,17 +183,18 @@ class HTTP2TestCase: XCTestCase {
         _ fixture: H2Fixture, policy: HTTPServer.ConnectionPolicy = policy, limits: HTTP2Limits? = nil,
         isolatedRuntime: Bool = false, admission: RuntimeAdmission? = nil, http2Enabled: Bool = true
     ) async throws -> Served {
-        let port = try RawConnection.freePort()
-        let server = HTTPServer(
-            port: port, policy: policy, isolatedRuntime: isolatedRuntime,
-            runtimeAdmission: admission ?? RuntimeAdmission(root: dir.appendingPathComponent("admission")),
-            http2: limits, http2Enabled: http2Enabled, handler: fixture.handle)
+        // Listening before it returns: `H2Client.tcp` connects once.
+        let server = try await HTTPServer.listeningOnFreePort { port in
+            HTTPServer(
+                port: port, policy: policy, isolatedRuntime: isolatedRuntime,
+                runtimeAdmission: admission ?? RuntimeAdmission(root: dir.appendingPathComponent("admission")),
+                http2: limits, http2Enabled: http2Enabled, handler: fixture.handle)
+        }
         servers.append(server)
         let path = dir.appendingPathComponent("api.sock").path
         let started = await MicropodAPI.startOwnerSocket(server, path: path, log: { XCTFail($0) })
         XCTAssertEqual(started, path)
-        try server.startListening()
-        return Served(server: server, socket: path, port: port)
+        return Served(server: server, socket: path, port: server.port)
     }
 
     func clients(_ served: Served) async throws -> [(name: String, client: H2Client, authority: String)] {
@@ -330,7 +331,13 @@ final class HTTP2ServerTests: HTTP2TestCase {
                     H2Raw.request(path, method: "POST") + [("content-type", "application/grpc"), ("te", "trailers")],
                     endStream: false)
             }
-            let result = raw.drain(timeout: 3) { type, stream in type == 0x3 && stream == 3 }
+            // The two streams are answered concurrently, in either order:
+            // read until both are reset, not only the second one sent.
+            var reset: Set<UInt32> = []
+            let result = raw.drain(timeout: 10) { type, stream in
+                if type == 0x3 { reset.insert(stream) }
+                return reset.isSuperset(of: [1, 3])
+            }
             return (result.types, result.resets)
         }
         XCTAssertEqual(drained.types.filter { $0 == 0x1 }.count, 2, "a Trailers-Only answer for each")
@@ -553,16 +560,19 @@ final class HTTP2ServerTests: HTTP2TestCase {
                     headers: [("content-type", "application/grpc")], body: GRPCWire.message(message),
                     timeout: .seconds(20), onStream: { box.set($0) })
             }
-            try await Task.sleep(for: .milliseconds(300))
+            // Streaming once the handler has answered and the client holds the stream.
+            for _ in 0..<500 where fixture.count < round || box.get() == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             XCTAssertEqual(fixture.streamsEnded, round - 1, "round \(round): still streaming")
             if drop { client.close() } else { box.get()?.close(promise: nil) }
-            for _ in 0..<150 where fixture.streamsEnded < round { try await Task.sleep(for: .milliseconds(20)) }
+            for _ in 0..<500 where fixture.streamsEnded < round { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertEqual(fixture.streamsEnded, round, "round \(round): the source stopped")
             _ = try? await call.value
             client.close()
         }
-        for _ in 0..<100 where served.server.http2?.handlers(.owner) != 0 {
-            try await Task.sleep(for: .milliseconds(20))
+        for _ in 0..<500 where served.server.http2?.handlers(.owner) != 0 {
+            try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(served.server.http2?.handlers(.owner), 0)
     }
@@ -574,16 +584,23 @@ final class HTTP2ServerTests: HTTP2TestCase {
         let served = try await serve(fixture)
         let client = try await H2Client.unix(served.socket)
         defer { client.close() }
+        defer { fixture.open() }
         let box = LockedBox<(any Channel)?>(nil)
-        let call = Task { try await client.request(path: "/slow?ms=600", onStream: { box.set($0) }) }
-        try await Task.sleep(for: .milliseconds(200))
+        // Held at the fixture's gate, not for a fixed time: a loaded host
+        // could otherwise finish it before the reset is even read.
+        let call = Task { try await client.request(path: "/block", onStream: { box.set($0) }) }
+        for _ in 0..<500 where fixture.inFlight == 0 || box.get() == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertEqual(fixture.inFlight, 1)
         box.get()?.close(promise: nil)
         let answer = try await call.value
         XCTAssertTrue(answer.lost || answer.reset != nil, "the client reset it")
         XCTAssertEqual(served.server.http2?.handlers(.owner), 1, "the handler still runs")
-        for _ in 0..<100 where fixture.inFlight != 0 || served.server.http2?.handlers(.owner) != 0 {
-            try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(fixture.inFlight, 1, "the reset did not cut it short")
+        fixture.open()
+        for _ in 0..<500 where fixture.inFlight != 0 || served.server.http2?.handlers(.owner) != 0 {
+            try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(fixture.inFlight, 0, "it ran to its end")
         XCTAssertEqual(served.server.http2?.handlers(.owner), 0, "and freed its place")
