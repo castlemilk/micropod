@@ -93,9 +93,39 @@ if [[ -S "$API_SOCK" ]] && command -v curl >/dev/null 2>&1; then
   run_ro "GET /metrics (cache lines)" bash -c 'curl -fsS --unix-socket "$1" http://localhost/metrics | grep -iE "(cache|disk|evict|storage|build|share)" | head -n 60 || true' _ "$API_SOCK"
 fi
 
-if command -v docker >/dev/null 2>&1; then
-  section "DOCKER / BUILDKIT DISK USAGE"
-  run_ro "docker system df" docker system df
+if [[ -S "$HVF_ROOT/run/docker.sock" ]] && command -v curl >/dev/null 2>&1; then
+  section "HVF GUEST CACHE METRICS & ACTIVE CONTAINER EXPLAINS"
+  run_ro "Guest /micropod/caches?stats=0 (attach/skip/evictions/empty-scopes)" bash -c '
+    curl -fsS --unix-socket "$1" "http://localhost/micropod/caches?stats=0" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+out = {
+  \"metrics\": d.get(\"metrics\"),
+  \"evictions\": d.get(\"evictions\"),
+  \"empty_scopes\": [k for k, v in (d.get(\"scopes\") or {}).items() if not v],
+  \"sealed_mode\": (d.get(\"sealed\") or {}).get(\"mode\"),
+  \"sealed_queue_depth\": (d.get(\"sealed\") or {}).get(\"queueDepth\"),
+}
+print(json.dumps(out, indent=2))
+"' _ "$HVF_ROOT/run/docker.sock"
+
+  if command -v docker >/dev/null 2>&1; then
+    section "HVF ENGINE DOCKER / BUILDKIT / VOLUME USAGE"
+    run_ro "HVF docker system df" env DOCKER_HOST="unix://$HVF_ROOT/run/docker.sock" docker system df
+    if [[ -x "$MICROPOD_BIN" ]]; then
+      printf -- '--- Active container cache explain (up to 5 running) ---\n'
+      while IFS= read -r cname; do
+        [[ -n "$cname" ]] || continue
+        printf '\n[cache explain %s]\n' "$cname"
+        "$MICROPOD_BIN" cache explain "$cname" 2>&1 || true
+      done < <(DOCKER_HOST="unix://$HVF_ROOT/run/docker.sock" docker ps --format '{{.Names}}' 2>/dev/null | head -n 5)
+    fi
+  fi
+fi
+
+if command -v curl >/dev/null 2>&1; then
+  section "LOCAL DEPENDENCY PROXY (127.0.0.1:7677)"
+  run_ro "GET http://127.0.0.1:7677/metrics" curl -fsS --max-time 2 http://127.0.0.1:7677/metrics
 fi
 
 printf '\nAudit collection complete (read-only).\n'
