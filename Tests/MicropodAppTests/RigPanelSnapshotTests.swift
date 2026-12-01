@@ -312,9 +312,17 @@ final class RigPanelSnapshotTests: XCTestCase {
         window.setContentSize(final)
         hosting.layoutSubtreeIfNeeded()
         hosting.display()
-        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
+        // Two pixels a point whatever the screen: a CI runner's display is
+        // one pixel a point, and text recognition misses small labels there.
+        guard
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(hosting.bounds.width.rounded(.up)) * 2,
+                pixelsHigh: Int(hosting.bounds.height.rounded(.up)) * 2, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        else {
             throw NSError(domain: "RigSnapshot", code: 1)
         }
+        rep.size = hosting.bounds.size
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
         guard let png = rep.representation(using: .png, properties: [:]) else {
             throw NSError(domain: "RigSnapshot", code: 2)
