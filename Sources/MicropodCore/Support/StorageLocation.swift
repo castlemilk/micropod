@@ -26,7 +26,7 @@ public enum StorageLocation {
     /// `~/.micropod` subdirectories that move with the setting: the large,
     /// regenerable data. Sockets, config and the API daemon's binaries stay
     /// on the internal disk.
-    public static let movedMicropodDirectories = ["sandbox", "native", "k8s", "builds", "backup", "loads"]
+    public static let movedMicropodDirectories = ["hvf", "sandbox", "native", "k8s", "builds", "backup", "loads"]
 
     /// Suffix of a tree moved aside by a relocation, kept until the user
     /// removes it (`removeOldData`).

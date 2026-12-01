@@ -10,7 +10,29 @@ extension RigUpgradeEngine {
         }
     }
 
-    /// The swap is a rename, so both bundles must share a volume and be writable.
+    /// Atomically points `link` at `target` via temp symlink + `rename(2)`.
+    public static func atomicSymlinkSwap(target: String, at link: URL) throws {
+        let dir = link.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tmp = dir.appendingPathComponent(".\(link.lastPathComponent).\(getpid()).\(UUID().uuidString)")
+        defer { unlink(tmp.path) }
+        guard symlink(target, tmp.path) == 0 else {
+            throw MicropodError.message(
+                "Could not create symlink \(tmp.path) -> \(target): \(String(cString: strerror(errno)))")
+        }
+        guard rename(tmp.path, link.path) == 0 else {
+            throw MicropodError.message("Could not update symlink \(link.path): \(String(cString: strerror(errno)))")
+        }
+    }
+
+    /// True when `url` itself is a symbolic link (`lstat` -> `S_IFLNK`).
+    public static func isSymbolicLink(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && (info.st_mode & S_IFMT == S_IFLNK)
+    }
+
+    /// The swap is a rename, so both bundles must share a volume and be writable
+    /// (unless `app` is a headless symlink root, which swaps via atomic symlink rename).
     public static func requireAtomicSwap(_ staged: URL, _ app: URL) throws {
         var stagedInfo = stat()
         var appInfo = stat()
@@ -18,6 +40,22 @@ extension RigUpgradeEngine {
         let appParent = app.deletingLastPathComponent().path
         guard stat(stagedParent, &stagedInfo) == 0, stat(appParent, &appInfo) == 0 else {
             throw MicropodError.message("Cannot inspect \(stagedParent) and \(appParent)")
+        }
+        if isSymbolicLink(app) {
+            for path in [appParent, staged.path] {
+                var info = stat()
+                guard lstat(path, &info) == 0, access(path, W_OK) == 0 else {
+                    throw MicropodError.message(
+                        "This account cannot replace \(app.path) (\(path) is not writable); run as its owner")
+                }
+                if path == staged.path {
+                    guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid() else {
+                        throw MicropodError.message(
+                            "\(path) is not a directory this account owns; reinstall Micropod as this user first")
+                    }
+                }
+            }
+            return
         }
         guard stagedInfo.st_dev == appInfo.st_dev else {
             throw MicropodError.message(
@@ -157,6 +195,11 @@ extension RigUpgradeEngine {
 
     /// The swapped-out app becomes the kept previous release.
     func keepPrevious(_ journal: RigUpgradeJournal) -> [String] {
+        // Headless symlink installs point directly at the staged release directory,
+        // so the staged bundle IS the live bundle and must stay in place.
+        if journal.appIsSymlink {
+            return ["Headless symlink \(journal.appPath) now points to \(journal.stagedBundle)."]
+        }
         let fm = FileManager.default
         let staged = URL(fileURLWithPath: journal.stagedBundle)
         let previous = URL(fileURLWithPath: journal.previousBundle)
@@ -206,11 +249,21 @@ extension RigUpgradeEngine {
 
         let previousRelease = URL(fileURLWithPath: journal.previousBundle).deletingLastPathComponent().lastPathComponent
         // When the previous app could not be moved, its only copy is still
-        // in the staged directory.
+        // in the staged directory. For headless symlink installs, `stagedRelease`
+        // IS the live release and `previousSymlinkTarget`'s directory is previous.
         let stagedRelease = URL(fileURLWithPath: journal.stagedBundle).deletingLastPathComponent().lastPathComponent
+        let previousSymlinkRelease = journal.previousSymlinkTarget.map {
+            URL(fileURLWithPath: $0).deletingLastPathComponent().lastPathComponent
+        }
         let previousStayed = journal.source.matches(URL(fileURLWithPath: journal.stagedBundle))
         for directory in children(layout.releasesRoot) {
             if directory.lastPathComponent == previousRelease { continue }
+            if journal.appIsSymlink,
+                directory.lastPathComponent == stagedRelease
+                    || directory.lastPathComponent == previousSymlinkRelease
+            {
+                continue
+            }
             if previousStayed, directory.lastPathComponent == stagedRelease { continue }
             if let marker = RigStagedRelease.read(directory), marker.isNewer(than: journal.target.version) { continue }
             if inUse(directory) { continue }

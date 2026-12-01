@@ -484,3 +484,41 @@ test("stable workload publication requires untampered manual and automatic physi
         assert.throws(() => publicationOptions({ ...stable, continuityAcceptance: { path: "../evidence.json", sha256: "a".repeat(64) } }, "stable", directory), /evidence/);
     } finally { rmSync(directory, { recursive: true }); }
 });
+
+test("hvf-v1 qualification policy publishes to stable without legacy Apple continuity", () => {
+    const directory = mkdtempSync(join(tmpdir(), "micropod-hvf-qual-test-"));
+    try {
+        const path = "docs/hvf-qualification/v0.14.0.json";
+        mkdirSync(join(directory, "docs/hvf-qualification"), { recursive: true });
+        const proof = {
+            schema: 1, source: manifest.source, targetVersion: "0.14.0",
+            payloadVerified: true, smokePassed: true, upgradePassed: true, rollbackPassed: true,
+        };
+        const record = {
+            ...manifest, tag: "v0.14.0", policy: "hvf-v1", workloadProtocol: 1,
+            minimumUpdaterVersion: "0.13.6", hvfQualification: { path, sha256: "" },
+        };
+        const save = (value) => {
+            const bytes = Buffer.from(JSON.stringify(value));
+            writeFileSync(join(directory, path), bytes);
+            record.hvfQualification.sha256 = createHash("sha256").update(bytes).digest("hex");
+        };
+        save(proof);
+        const published = { ...release(), tag_name: "v0.14.0" };
+        validateMetadata(published, record);
+        const opts = publicationOptions(record, "stable", directory);
+        assert.equal(opts.version, "v0.14.0");
+        assert.equal(opts.source, manifest.source);
+        // Missing or failed HVF qualification fields are refused.
+        for (const field of ["payloadVerified", "smokePassed", "upgradePassed", "rollbackPassed"]) {
+            const bad = structuredClone(proof);
+            bad[field] = false;
+            save(bad);
+            assert.throws(() => publicationOptions(record, "stable", directory), /incomplete HVF qualification/);
+        }
+        save(proof);
+        writeFileSync(join(directory, path), JSON.stringify({ ...proof, source: "tampered" }));
+        assert.throws(() => publicationOptions(record, "stable", directory), /HVF qualification bytes changed/);
+        assert.throws(() => publicationOptions({ ...record, hvfQualification: null }, "stable", directory), /missing HVF qualification/);
+    } finally { rmSync(directory, { recursive: true }); }
+});

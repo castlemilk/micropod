@@ -29,7 +29,29 @@ MCP_BIN = ROOT / ".build" / "debug" / "MicropodMCP"
 REST_DESCRIPTIONS = {
     ("GET", "/v1/health"): "Liveness probe.",
     ("GET", "/v1/usage"): "Disk usage report (containers, images, volumes).",
+    ("GET", "/v1/ci/health"): "CI worker engine and workload health report.",
+    ("GET", "/v1/ci/metrics"): "CI worker Prometheus or OTLP (?format=otlp) metrics.",
+    ("GET", "/v1/ci/traces"): "Recent CI worker traces as OTLP JSON.",
+    ("GET", "/v1/ci/tracing"): "Current live CI tracing status.",
+    ("POST", "/v1/ci/tracing/enable"): "Enable live CI worker tracing.",
+    ("POST", "/v1/ci/tracing/disable"): "Disable live CI worker tracing.",
+    ("GET", "/v1/caches"): "Inspect 15-ecosystem persistent cache usage, health, and stats (?stats=0 to skip).",
+    ("GET", "/v1/caches/dedupe"): "Content deduplication bucket summary (?buckets=16).",
+    ("POST", "/v1/caches/prune"): "Prune persistent caches down to a target size budget.",
+    ("GET", "/v1/caches/policy"): "Read the active shared cache retention and trust policy.",
+    ("PUT", "/v1/caches/policy"): "Update the shared cache retention and trust policy.",
+    ("GET", "/v1/caches/explain/{arg}"): "Explain exact cache mounts and trust mode injected into a container.",
+    ("GET", "/v1/rig/mode"): "Inspect current rig default mode (container or sandbox) and available modes.",
+    ("PUT", "/v1/rig/mode"): "Switch rig default mode ({mode: container|sandbox}).",
+    ("GET", "/v1/rig/hvf/update"): "Inspect active, staged, and previous HVF runtime payload generations.",
+    ("POST", "/v1/rig/hvf/update/rollback"): "Roll back HVF payload to the previous verified generation ({force: true} to restart immediately).",
+    ("POST", "/v1/rig/hvf/link-socket"): "Link /var/run/docker.sock to the shared HVF Docker socket ({force: true}).",
+    ("GET", "/v1/rig/capacity"): "Live HVF guest CPU, memory, and container capacity (0.2 ms RPC).",
+    ("GET", "/v1/rig/health"): "Aggregated rig readiness, engine health, and dependency status.",
     ("GET", "/v1/system"): "Runtime status, versions, backend.",
+    ("GET", "/v1/system/runtime"): "Current managed runtime lifecycle operation status.",
+    ("POST", "/v1/system/runtime/{arg}"): "Run a managed runtime operation (install, repair, start, stop, restart, cancel, recover).",
+    ("GET", "/v1/system/dependency"): "Inspect installed runtime dependency health and provenance.",
     ("POST", "/v1/system/update"): "Check for runtime updates via the app control socket.",
     ("POST", "/v1/system/update/apply"): "Apply a pending runtime update.",
     ("GET", "/v1/system/update"): "Check for available runtime updates.",
@@ -93,6 +115,7 @@ EXTRA_ROUTES = [
 ]
 
 CASE_RE = re.compile(r'case \("(\w+)", \.(\w+)\)')
+EXACT_SEGMENTS_RE = re.compile(r'segments == \[([^\]]+)\]')
 LITERAL_RE = re.compile(r'segments\[(\d+)\] == "([^"]+)"')
 SET_RE = re.compile(r'\[([^\]]+)\]\.contains\(segments\[(\d+)\]\)')
 COUNT_RE = re.compile(r'segments\.count == (\d+)')
@@ -121,26 +144,34 @@ def extract_rest_routes():
 
         resource, method = m.group(1), m.group(2).upper()
         cond = clause[m.end():]
-        count_m = COUNT_RE.search(cond)
-        depth = int(count_m.group(1)) if count_m else 1
-        literals = {int(idx): v for idx, v in LITERAL_RE.findall(cond)}
-        sets = {int(idx): [s.strip().strip('"') for s in vals.split(",")]
-                for vals, idx in SET_RE.findall(cond)}
+        exact_matches = EXACT_SEGMENTS_RE.findall(cond)
+        if exact_matches:
+            paths = []
+            for raw_list in exact_matches:
+                segs = [s.strip().strip('"') for s in raw_list.split(",") if s.strip()]
+                if segs and segs[0] == "v1":
+                    paths.append(segs[1:])
+        else:
+            count_m = COUNT_RE.search(cond)
+            depth = int(count_m.group(1)) if count_m else 1
+            literals = {int(idx): v for idx, v in LITERAL_RE.findall(cond)}
+            sets = {int(idx): [s.strip().strip('"') for s in vals.split(",")]
+                    for vals, idx in SET_RE.findall(cond)}
 
-        # segments[0] = "v1", segments[1] = resource, tails start at 2.
-        # A `["a","b"].contains(segments[i])` set fans out into one row
-        # per literal.
-        paths = [[resource]]
-        for idx in range(2, depth):
-            if idx in literals:
-                tail = [literals[idx]]
-            elif idx in sets:
-                tail = sets[idx]
-            else:
-                name = PARAM_OVERRIDES.get((resource, idx)) \
-                    or (PARAM_NAMES.get(resource, "id") if idx == 2 else "arg")
-                tail = ["{" + name + "}"]
-            paths = [p + [t] for p in paths for t in tail]
+            # segments[0] = "v1", segments[1] = resource, tails start at 2.
+            # A `["a","b"].contains(segments[i])` set fans out into one row
+            # per literal.
+            paths = [[resource]]
+            for idx in range(2, depth):
+                if idx in literals:
+                    tail = [literals[idx]]
+                elif idx in sets:
+                    tail = sets[idx]
+                else:
+                    name = PARAM_OVERRIDES.get((resource, idx)) \
+                        or (PARAM_NAMES.get(resource, "id") if idx == 2 else "arg")
+                    tail = ["{" + name + "}"]
+                paths = [p + [t] for p in paths for t in tail]
         for p in paths:
             path = "/v1/" + "/".join(p)
             desc = REST_DESCRIPTIONS.get((method, path))

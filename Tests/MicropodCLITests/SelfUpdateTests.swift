@@ -161,4 +161,70 @@ final class SelfUpdateTests: XCTestCase {
             ["--mode", "bogus", "alpine"], boolFlags: boolFlags, valueFlags: valueFlags, commandName: "run")
         XCTAssertThrowsError(try ContainerCommands.resolveRunMode(badMode))
     }
+
+    func testUpdaterPolicyEnforcesMinimumUpdateVersionAndWorkloadProtocol() throws {
+        let release = SelfUpdate.Release(
+            version: try XCTUnwrap(ReleaseVersion("0.15.0")),
+            url: try XCTUnwrap(URL(string: "https://example.invalid/Micropod.dmg")),
+            signature: Data("sig".utf8),
+            length: 100,
+            minimumUpdateVersion: "0.13.6",
+            workloadProtocol: 1)
+        XCTAssertNoThrow(try SelfUpdate.checkPolicy(release, currentVersion: "0.14.0", supportedProtocol: 1))
+        XCTAssertThrowsError(try SelfUpdate.checkPolicy(release, currentVersion: "0.13.5", supportedProtocol: 1)) {
+            err in
+            XCTAssertTrue(err.localizedDescription.contains("requires at least 0.13.6"), "\(err)")
+        }
+        let newerProto = SelfUpdate.Release(
+            version: try XCTUnwrap(ReleaseVersion("0.15.0")),
+            url: try XCTUnwrap(URL(string: "https://example.invalid/Micropod.dmg")),
+            signature: Data("sig".utf8),
+            length: 100,
+            minimumUpdateVersion: "0.13.6",
+            workloadProtocol: 2)
+        XCTAssertThrowsError(try SelfUpdate.checkPolicy(newerProto, currentVersion: "0.14.0", supportedProtocol: 1)) {
+            err in
+            XCTAssertTrue(err.localizedDescription.contains("workload protocol v2"), "\(err)")
+        }
+    }
+
+    func testSignedManifestResolutionAndArtifactVerification() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("manifest-cli-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let key = Curve25519.Signing.PrivateKey()
+        let pub = key.publicKey.rawRepresentation.base64EncodedString()
+        let payload = Data("tarball-bytes".utf8)
+        let sha = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let tgzSig = try key.signature(for: payload).base64EncodedString()
+        let artifactURL = dir.appendingPathComponent("Micropod.0.15.0.tgz")
+        try payload.write(to: artifactURL)
+
+        let manifest = ReleaseManifest(
+            version: "0.15.0",
+            sourceRevision: String(repeating: "d", count: 40),
+            channel: "stable",
+            publishedAt: "2026-12-01T00:00:00Z",
+            protocolVersion: 1,
+            minimumUpdateVersion: "0.13.6",
+            artifacts: .init(
+                tarball: .init(
+                    url: artifactURL.absoluteString, sha256: sha, size: Int64(payload.count),
+                    edSignature: tgzSig)))
+        let manifestData = try JSONEncoder().encode(manifest)
+        let manifestSig = Data((try key.signature(for: manifestData).base64EncodedString() + "\n").utf8)
+        let manifestURL = dir.appendingPathComponent(ReleaseManifest.fileName)
+        try manifestData.write(to: manifestURL)
+        try manifestSig.write(to: dir.appendingPathComponent(ReleaseManifest.signatureFileName))
+
+        let resolved = try await SelfUpdate.resolveRelease(
+            manifestURL: manifestURL, preferTarball: true, publicKey: pub)
+        XCTAssertEqual(resolved.version.description, "0.15.0")
+        XCTAssertEqual(resolved.sourceRevision, String(repeating: "d", count: 40))
+        XCTAssertTrue(resolved.isTarball)
+        XCTAssertEqual(try SelfUpdate.verifyDownloadedArtifact(payload, for: resolved, publicKey: pub), sha)
+        XCTAssertThrowsError(
+            try SelfUpdate.verifyDownloadedArtifact(Data("tampered-byte".utf8), for: resolved, publicKey: pub))
+    }
 }

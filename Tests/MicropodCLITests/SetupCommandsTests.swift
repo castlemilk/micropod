@@ -52,6 +52,13 @@ final class SetupCommandsTests: XCTestCase {
         XCTAssertFalse(launchd.options.start, "launchd starts it once the LaunchAgent loads, not setup first")
         XCTAssertEqual(launchd.options.startedBy, "launchd starts it (--autostart, below)")
 
+        let headless = try SetupCommands.parse(["--headless"])
+        XCTAssertTrue(headless.headless)
+        XCTAssertTrue(headless.autostart)
+        XCTAssertTrue(headless.docker)
+        XCTAssertTrue(headless.use)
+        XCTAssertFalse(headless.options.start)
+
         let plain = try SetupCommands.parse([])
         XCTAssertNil(plain.options.diskImage, "nothing is downloaded unless asked")
         XCTAssertNil(plain.options.cacheDiskBytes)

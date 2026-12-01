@@ -1,47 +1,67 @@
+import MicropodCore
 import SwiftUI
 
-/// The hvf machine at the top of the menu-bar panel: its state and why,
-/// engine, containers, cache disk, disk flush, a pending update, and Start,
-/// Stop and Restart. Everything goes through `MachineModel` over the API.
-/// A deferred stop or restart (containers would be interrupted) asks first
-/// and retries with `force`.
+/// The hvf machine at the top of the menu-bar panel (and Overview): its state
+/// and why, engine, containers, live capacity/headroom strip, cache disk, disk
+/// flush, interactive staged payload update, and Start, Stop and Restart.
+/// Everything goes through `MachineModel` over the API. A deferred stop,
+/// restart, or update apply asks first and retries with `force`.
 struct MachineStatusCard: View {
     @Bindable var model: MachineModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                StatusDot(color: model.color, size: 7, active: model.transitioning)
-                Text(model.headline).font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Tokens.Palette.primary).lineLimit(1).fixedSize()
-                Spacer(minLength: 4)
+        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+            HStack(spacing: Tokens.Spacing.sm) {
+                StatusDot(color: model.color, size: 8, active: model.transitioning || model.updating)
+                Text(model.headline)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Tokens.Palette.primary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: Tokens.Spacing.xs)
                 actions
             }
             .accessibilityElement(children: .contain)
+
             if let reason = model.reason {
-                Text(reason).font(.system(size: 10)).foregroundStyle(Tokens.Palette.danger)
-                    .lineLimit(2).truncationMode(.tail).help(reason)
+                Text(reason)
+                    .font(Tokens.Typography.micro)
+                    .foregroundStyle(Tokens.Palette.danger)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .help(reason)
             }
+
             let details = [model.engineLine, model.containersLine].compactMap { $0 }
             if !details.isEmpty {
-                Text(details.joined(separator: "  ·  ")).font(.system(size: 10))
-                    .foregroundStyle(Tokens.Palette.secondary).lineLimit(1)
+                Text(details.joined(separator: "  ·  "))
+                    .font(Tokens.Typography.micro)
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.Palette.secondary)
+                    .lineLimit(1)
             }
+
+            if let cap = model.capacity {
+                capacityStrip(cap)
+            }
+
             let disks = [model.cacheDiskLine, model.diskFlushLine].compactMap { $0 }
             if !disks.isEmpty {
-                Text(disks.joined(separator: "  ·  ")).font(.system(size: 10))
-                    .foregroundStyle(Tokens.Palette.tertiary).lineLimit(1).truncationMode(.tail)
+                Text(disks.joined(separator: "  ·  "))
+                    .font(Tokens.Typography.micro)
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.Palette.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .help(disks.joined(separator: "\n"))
             }
+
             if model.updatePending {
-                Text(model.updateLabel).font(.system(size: 9, weight: .semibold))
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill(Tokens.Palette.warning.opacity(0.18)))
-                    .foregroundStyle(Tokens.Palette.warning).lineLimit(1).fixedSize()
-                    .help("A newer machine payload is staged: `micropod update hvf apply`")
+                updateBar
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
+        .padding(.horizontal, Tokens.Spacing.md)
+        .padding(.vertical, Tokens.Spacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface(cornerRadius: Tokens.Radius.lg, fillOpacity: 1)
         .confirmationDialog(
@@ -54,8 +74,107 @@ struct MachineStatusCard: View {
         }
     }
 
+    private func capacityStrip(_ cap: Micropod_V1_MachineCapacity) -> some View {
+        HStack(spacing: Tokens.Spacing.sm) {
+            telemetryCell(
+                label: "vCPU",
+                value: String(format: "%.1f/%u", cap.usage.cpuBusyCpus, cap.cpus),
+                tint: Tokens.Chart.cpu)
+            Divider().frame(height: 16)
+            telemetryCell(
+                label: "Memory",
+                value: "\(ByteFormat.string(cap.usage.memoryUsedBytes))/\(ByteFormat.string(cap.memoryBytes))",
+                tint: Tokens.Chart.memory)
+            Divider().frame(height: 16)
+            HStack(spacing: Tokens.Spacing.xs) {
+                telemetryCell(
+                    label: "Headroom",
+                    value: "+\(cap.headroom.containers)",
+                    tint: cap.headroom.underPressure ? Tokens.Palette.warning : Tokens.Palette.success)
+                if cap.headroom.underPressure {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Tokens.Palette.warning)
+                        .help(
+                            cap.headroom.reasons.isEmpty
+                                ? "Machine is under resource pressure"
+                                : cap.headroom.reasons.joined(separator: "; "))
+                }
+            }
+        }
+        .padding(.horizontal, Tokens.Spacing.sm)
+        .padding(.vertical, Tokens.Spacing.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
+                .fill(Tokens.Palette.elevated)
+                .overlay {
+                    RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
+                        .strokeBorder(Tokens.Palette.separator.opacity(0.65), lineWidth: 1)
+                }
+        )
+    }
+
+    private func telemetryCell(label: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(label)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(Tokens.Palette.tertiary)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Tokens.Palette.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label): \(value)")
+    }
+
+    private var updateBar: some View {
+        HStack(spacing: Tokens.Spacing.sm) {
+            HStack(spacing: Tokens.Spacing.xs) {
+                StatusDot(color: Tokens.Palette.warning, size: 6, active: model.updateAction == .apply)
+                Text(model.updateLabel)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Tokens.Palette.warning)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: Tokens.Spacing.xs)
+            if model.updateAction == .apply {
+                HStack(spacing: Tokens.Spacing.xs) {
+                    ProgressView().controlSize(.mini)
+                    Text("Applying…")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Tokens.Palette.secondary)
+                }
+            } else {
+                Button("Apply update") {
+                    Task { await model.applyUpdate() }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Tokens.Palette.action)
+                .controlSize(.mini)
+                .disabled(!model.canApplyUpdate)
+                .accessibilityLabel("Apply machine runtime update")
+            }
+        }
+        .padding(.horizontal, Tokens.Spacing.sm)
+        .padding(.vertical, Tokens.Spacing.xs)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
+                .fill(Tokens.Palette.warning.opacity(0.08))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
+                        .strokeBorder(Tokens.Palette.warning.opacity(0.28), lineWidth: 1)
+                }
+        )
+        .help("Activate the staged HVF machine payload")
+    }
+
     @ViewBuilder private var actions: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: Tokens.Spacing.xs) {
             if model.canStart {
                 Button("Start") { Task { await model.perform(.start) } }
                     .accessibilityLabel("Start the machine")
@@ -69,23 +188,37 @@ struct MachineStatusCard: View {
                     .accessibilityLabel("Restart the machine")
             }
         }
-        .buttonStyle(.bordered).controlSize(.small)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
     }
 
-    /// The card asks about its own requests; Settings asks about autostart.
+    /// The card asks about its own control and update requests; Settings asks about autostart.
     private var deferralShown: Binding<Bool> {
         Binding(
             get: {
-                if case .control? = model.deferral?.request { return true }
-                return false
-            }, set: { if !$0 { model.cancelDeferral() } })
+                switch model.deferral?.request {
+                case .control, .applyUpdate, .rollbackUpdate: true
+                default: false
+                }
+            },
+            set: { if !$0 { model.cancelDeferral() } })
     }
 
     private var deferralTitle: String {
-        model.deferral?.request == .control(.restart) ? "Restart the machine?" : "Stop the machine?"
+        switch model.deferral?.request {
+        case .control(.restart): "Restart the machine?"
+        case .applyUpdate: "Apply machine update?"
+        case .rollbackUpdate: "Roll back machine update?"
+        default: "Stop the machine?"
+        }
     }
 
     private var deferralConfirm: String {
-        model.deferral?.request == .control(.restart) ? "Restart anyway" : "Stop anyway"
+        switch model.deferral?.request {
+        case .control(.restart): "Restart anyway"
+        case .applyUpdate: "Apply anyway"
+        case .rollbackUpdate: "Roll back anyway"
+        default: "Stop anyway"
+        }
     }
 }

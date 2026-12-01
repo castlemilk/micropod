@@ -38,4 +38,17 @@ mkdir "$staged/payload"
 /usr/bin/tar -xzf "$archive" -C "$staged/payload"
 payload="$staged/payload"
 bash "$(dirname "$0")/stage_hvf_assets.sh" "$payload" "$payload" "$output" "$output"
+
+# Also fetch the optional deterministic HVF base disk artifact from the same
+# pinned run when present, verifying its recorded SHA-256 before staging.
+if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name micropod-hvf-base-disk --dir "$staged/base-disk" 2>/dev/null; then
+    disk_file="$staged/base-disk/hvf-base-disk.ext4.zst"
+    disk_sha_file="$staged/base-disk/hvf-base-disk.ext4.zst.sha256"
+    if [[ -f "$disk_file" && -f "$disk_sha_file" ]]; then
+        expected_disk_sha=$(awk '{print $1}' "$disk_sha_file")
+        actual_disk_sha=$(/usr/bin/shasum -a 256 "$disk_file" | awk '{print $1}')
+        [[ "$actual_disk_sha" == "$expected_disk_sha" ]] || { echo "HVF base disk digest mismatch" >&2; exit 1; }
+        install -m 644 "$disk_file" "$output/hvf-base-disk.ext4.zst"
+    fi
+fi
 finished=true

@@ -70,7 +70,7 @@ export function DataTable({ title, columns, rows, align = [], footer }) {
 /* so a 0.3 ms ping and a 9 s df can share the figure. A ratio chip    */
 /* marks the delta when one side wins by ≥1.5x.                        */
 /* ------------------------------------------------------------------ */
-export function PerfChart({ title, unit = "ms", columns, rows, scale = "row" }) {
+export function PerfChart({ title, unit = "ms", columns, rows, scale = "row", higherIsBetter = false }) {
   const globalMax = Math.max(...rows.flatMap((r) => r.values));
   return h(
     "figure",
@@ -98,10 +98,15 @@ export function PerfChart({ title, unit = "ms", columns, rows, scale = "row" }) 
       { className: "pc-rows" },
       rows.map(({ label, values, note }, ri) => {
         const rowMax = scale === "global" ? globalMax : Math.max(...values);
-        const winner =
-          values[0] <= values[1]
-            ? { w: 0, ratio: values[1] / values[0] }
-            : { w: 1, ratio: values[0] / values[1] };
+        const firstWins = higherIsBetter ? values[0] >= values[1] : values[0] <= values[1];
+        const ratio = higherIsBetter
+          ? firstWins
+            ? values[0] / values[1]
+            : values[1] / values[0]
+          : firstWins
+            ? values[1] / values[0]
+            : values[0] / values[1];
+        const winner = { w: firstWins ? 0 : 1, ratio };
         return h(
           "div",
           { className: "pc-row", key: ri },

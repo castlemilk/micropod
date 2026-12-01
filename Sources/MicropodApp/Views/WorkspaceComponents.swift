@@ -50,7 +50,8 @@ extension WorkspacePageHeader where Actions == EmptyView {
     }
 }
 
-/// Small reusable pictogram tile; the vector itself is decoded once by WorkspaceIcon.
+/// Small reusable pictogram plate; neutral hairline framing keeps icons functional
+/// instead of decorative tinted boxes.
 struct WorkspaceIconTile: View {
     let name: String
     var size: CGFloat = 32
@@ -59,10 +60,18 @@ struct WorkspaceIconTile: View {
     var fallback: String = "square"
 
     var body: some View {
+        let radius = size <= 28 ? Tokens.Radius.sm : Tokens.Radius.md
         WorkspaceIcon(name: name, size: iconSize, fallback: fallback)
             .foregroundStyle(color)
             .frame(width: size, height: size)
-            .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+            .background(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(Tokens.Palette.elevated)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .strokeBorder(Tokens.Palette.separator.opacity(0.75), lineWidth: 1)
+                    }
+            )
             .accessibilityHidden(true)
     }
 }
@@ -77,7 +86,8 @@ struct WorkspaceStatusBadge: View {
         HStack(spacing: Tokens.Spacing.xs) {
             StatusDot(color: color, size: 6)
             Text(title)
-                .font(Tokens.Typography.metadata)
+                .font(Tokens.Typography.metadata.weight(compact ? .regular : .medium))
+                .monospacedDigit()
                 .foregroundStyle(compact ? Tokens.Palette.secondary : color)
                 .lineLimit(compact ? 2 : 1)
         }
@@ -85,7 +95,11 @@ struct WorkspaceStatusBadge: View {
         .padding(.vertical, compact ? 0 : Tokens.Spacing.xs)
         .background {
             if !compact {
-                Capsule().fill(color.opacity(0.10))
+                Capsule()
+                    .fill(color.opacity(0.08))
+                    .overlay {
+                        Capsule().strokeBorder(color.opacity(0.28), lineWidth: 1)
+                    }
             }
         }
         .accessibilityElement(children: .ignore)
@@ -109,12 +123,15 @@ struct WorkspaceBudgetMeter: View {
 
     var body: some View {
         GeometryReader { geometry in
-            RoundedRectangle(cornerRadius: height / 2)
-                .fill(Tokens.Palette.separator.opacity(0.55))
+            let fraction = Self.fraction(used: used, cap: cap)
+            RoundedRectangle(cornerRadius: height / 2, style: .continuous)
+                .fill(Tokens.Palette.separator.opacity(0.45))
                 .overlay(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: height / 2)
-                        .fill(cap > 0 && used > cap ? Tokens.Palette.warning : color)
-                        .frame(width: geometry.size.width * Self.fraction(used: used, cap: cap))
+                    if fraction > 0 {
+                        RoundedRectangle(cornerRadius: height / 2, style: .continuous)
+                            .fill(cap > 0 && used > cap ? Tokens.Palette.warning : color)
+                            .frame(width: max(height, geometry.size.width * fraction))
+                    }
                 }
         }
         .frame(height: height)
@@ -142,24 +159,26 @@ struct WorkspaceMetric: View {
                 WorkspaceIcon(name: icon, size: 14, fallback: fallback)
                     .foregroundStyle(color)
                 Text(title)
-                    .font(Tokens.Typography.metadata)
+                    .font(Tokens.Typography.metadata.weight(.medium))
                     .foregroundStyle(Tokens.Palette.secondary)
             }
             Text(value)
                 .font(Tokens.Typography.metric)
+                .monospacedDigit()
                 .foregroundStyle(Tokens.Palette.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             if let detail {
                 Text(detail)
                     .font(Tokens.Typography.metadata)
+                    .monospacedDigit()
                     .foregroundStyle(Tokens.Palette.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .padding(Tokens.Spacing.md)
-        .cardSurface(fillOpacity: 1)
+        .cardSurface(cornerRadius: Tokens.Radius.lg, fillOpacity: 1)
         .accessibilityElement(children: .combine)
     }
 }

@@ -38,6 +38,8 @@ struct VersionEnvironment: Sendable {
     var dedicatedRequest: @Sendable (_ path: String, _ body: Data, _ timeout: Duration) async throws -> Data
     /// A disruptive rig upgrade's state from this account's journal, if any.
     var rigUpgrade: @Sendable () -> Micropod_V1_UpdateState? = { nil }
+    /// Pending or failed HVF payload update state, if any.
+    var hvfUpdate: @Sendable () -> UpdateStateResolver.HVFUpdateObservation? = { nil }
     /// The executables of root runtime helper processes.
     var helperPrograms: @Sendable () -> [String] = { [] }
     /// The runtime's `vminit.image` property (`container system property list`).
@@ -73,6 +75,17 @@ struct VersionEnvironment: Sendable {
                 try await IsolatedRuntimeTransport.shared.request(path: path, body: body, timeout: timeout)
             },
             rigUpgrade: { UpdateStateResolver.rig(layout: RigUpgradeLayout(home: home)) },
+            hvfUpdate: {
+                let status = HVFPayloadStore.status(layout: HVFMachineLayout(environment: environment))
+                guard status.updatePending || status.staged != nil || status.lastActivationFailure != nil else {
+                    return nil
+                }
+                return UpdateStateResolver.HVFUpdateObservation(
+                    currentVersion: status.runningVersion ?? status.current?.version ?? ComponentProbe.unknown,
+                    stagedVersion: status.staged?.version,
+                    updatePending: status.updatePending,
+                    lastActivationFailure: status.lastActivationFailure)
+            },
             helperPrograms: { RuntimeSetupInstallation.helperPrograms() },
             vminitImage: {
                 RuntimeDefaultInitImage.vminitImage(in: try await MachineService(client: client).properties())
@@ -339,12 +352,14 @@ extension APIHandlers {
         let runtimeState = UpdateStateResolver.runtime(
             admission: environment.runtimeAdmission(),
             currentVersion: environment.role == .dedicated ? build.version : ComponentProbe.unknown)
+        let hvfState = UpdateStateResolver.hvf(environment.hvfUpdate())
         return VersionManifest(
             micropodVersion: build.version, sourceRevision: build.revision,
             protocolVersion: MicropodProtocol.apiVersion, peerProtocol: MicropodProtocol.peerProtocol,
             components: MicropodComponent.allCases.compactMap { found[$0] },
             updateState: desktopState.map {
-                UpdateStateResolver.combined(desktop: $0, runtime: runtimeState, rig: environment.rigUpgrade())
+                UpdateStateResolver.combined(
+                    desktop: $0, runtime: runtimeState, rig: environment.rigUpgrade(), hvf: hvfState)
             } ?? runtimeState)
     }
 
@@ -408,7 +423,8 @@ extension APIHandlers {
         guard environment.role == .connect else { return runtimeState }
         let desktop = await desktopObserver.observe(environment, maxAge: .zero, timeout: 2)
         return UpdateStateResolver.combined(
-            desktop: desktop.updateState, runtime: runtimeState, rig: environment.rigUpgrade())
+            desktop: desktop.updateState, runtime: runtimeState, rig: environment.rigUpgrade(),
+            hvf: UpdateStateResolver.hvf(environment.hvfUpdate()))
     }
 
     private func appleComponent(_ apple: AppleObservation, digest: Bool) -> Micropod_V1_ComponentVersion {

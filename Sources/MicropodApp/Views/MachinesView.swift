@@ -2,10 +2,10 @@ import Charts
 import MicropodCore
 import SwiftUI
 
-/// Machines tab: persistent `container machine` VMs (keep-alive CI) with
-/// live metrics and logs. `container list` omits machines, so they never
-/// showed up by name; metrics come from their per-boot backing containers
-/// via the regular stats poller (see `AppStore.updateMachineStats`).
+/// Machines tab: leads with the shared rootless HVF engine (specs, payload
+/// version, live capacity/headroom/PSI, lifecycle & update controls) above
+/// persistent `container machine` MicroVMs (keep-alive CI) with live metrics
+/// and logs.
 struct MachinesView: View {
     @Bindable var store: AppStore
 
@@ -19,7 +19,7 @@ struct MachinesView: View {
             VStack(spacing: 0) {
                 WorkspacePageHeader(
                     title: "MicroVMs",
-                    subtitle: "\(store.machines.count(where: \.isRunning)) running · \(store.machines.count) total",
+                    subtitle: headerSubtitle,
                     icon: "microvm", fallback: "server.rack"
                 ) {
                     HStack(spacing: Tokens.Spacing.sm) {
@@ -46,6 +46,12 @@ struct MachinesView: View {
                 .padding(.horizontal, Tokens.Spacing.contentInset)
                 .padding(.vertical, Tokens.Spacing.lg)
                 Divider()
+                if store.hvfMachine.isShown {
+                    sharedHVFEngineSection
+                        .padding(.horizontal, Tokens.Spacing.contentInset)
+                        .padding(.vertical, Tokens.Spacing.md)
+                    Divider()
+                }
                 if compact {
                     listColumn(compact: true)
                 } else {
@@ -61,8 +67,6 @@ struct MachinesView: View {
         .background(Tokens.Palette.canvas)
         .task(id: store.mainWindowVisible) {
             guard store.mainWindowVisible else { return }
-            // Refresh is coalesced by the store with the workload and tray pollers;
-            // stats ride the container stats poller.
             let configured = UserDefaults.standard.double(forKey: UserDefaultsKeys.pollIntervalStats)
             let interval = AppStore.statsPollingCadence(configured: configured).visible
             while !Task.isCancelled {
@@ -89,7 +93,7 @@ struct MachinesView: View {
                     Spacer()
                     Button("Done") { compactDetailID = nil }.keyboardShortcut(.cancelAction)
                 }
-                .padding(12)
+                .padding(Tokens.Spacing.md)
                 Divider()
                 if let compactDetailID {
                     MachineDetailView(store: store, machineID: compactDetailID)
@@ -111,6 +115,198 @@ struct MachinesView: View {
         }
     }
 
+    private var headerSubtitle: String {
+        let vmSummary = "\(store.machines.count(where: \.isRunning)) running · \(store.machines.count) MicroVMs"
+        if store.hvfMachine.isShown {
+            return "Shared HVF engine (\(store.hvfMachine.headline.lowercased())) · \(vmSummary)"
+        }
+        return "\(store.machines.count(where: \.isRunning)) running · \(store.machines.count) total"
+    }
+
+    // MARK: - Shared HVF Engine
+
+    private var sharedHVFEngineSection: some View {
+        let hvf = store.hvfMachine
+        return PanelCard {
+            ResponsiveRow(spacing: Tokens.Spacing.md) {
+                HStack(spacing: Tokens.Spacing.sm) {
+                    StatusDot(color: hvf.color, size: 8, active: hvf.transitioning || hvf.updating)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: Tokens.Spacing.sm) {
+                            Text("Shared HVF Engine")
+                                .font(Tokens.Typography.section)
+                                .foregroundStyle(Tokens.Palette.primary)
+                            WorkspaceStatusBadge(title: hvf.headline, color: hvf.color)
+                            if let payload = hvf.runningPayloadVersion {
+                                Text("payload \(payload)")
+                                    .font(Tokens.Typography.micro.monospaced())
+                                    .foregroundStyle(Tokens.Palette.tertiary)
+                            }
+                        }
+                        let meta = [hvf.engineLine, hvf.containersLine, hvf.diskFlushLine].compactMap { $0 }
+                        if !meta.isEmpty {
+                            Text(meta.joined(separator: " · "))
+                                .font(Tokens.Typography.metadata.monospacedDigit())
+                                .foregroundStyle(Tokens.Palette.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+            } trailing: {
+                HStack(spacing: Tokens.Spacing.sm) {
+                    if hvf.canStart {
+                        Button("Start") { Task { await hvf.perform(.start) } }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Tokens.Palette.action)
+                    }
+                    if hvf.canRestart {
+                        Button("Restart") { Task { await hvf.perform(.restart) } }
+                            .buttonStyle(.bordered)
+                    }
+                    if hvf.canStop {
+                        Button("Stop") { Task { await hvf.perform(.stop) } }
+                            .buttonStyle(.bordered)
+                    }
+                    if hvf.canApplyUpdate {
+                        Button(hvf.updateAction == .apply ? "Applying…" : "Apply update") {
+                            Task { await hvf.applyUpdate() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Tokens.Palette.action)
+                    }
+                    if hvf.canRollbackUpdate {
+                        Button(
+                            hvf.updateAction == .rollback
+                                ? "Rolling back…"
+                                : "Rollback\(hvf.rollbackTargetVersion.map { " (\($0))" } ?? "")"
+                        ) {
+                            Task { await hvf.rollbackUpdate() }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .controlSize(.small)
+            }
+
+            if hvf.needsSetup {
+                Divider()
+                MachineSetupView(machine: hvf)
+            } else {
+                if let reason = hvf.reason {
+                    Text(reason)
+                        .font(Tokens.Typography.metadata)
+                        .foregroundStyle(Tokens.Palette.danger)
+                }
+                if let failure = hvf.lastActivationFailure {
+                    Label("Last update activation failed: \(failure)", systemImage: "exclamationmark.triangle")
+                        .font(Tokens.Typography.metadata)
+                        .foregroundStyle(Tokens.Palette.warning)
+                }
+                if let cap = hvf.capacity {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 150), spacing: Tokens.Spacing.sm)],
+                        spacing: Tokens.Spacing.sm
+                    ) {
+                        hvfSpecTile(
+                            "vCPU",
+                            String(format: "%.2f / %u", cap.usage.cpuBusyCpus, cap.cpus),
+                            detail: "load \(String(format: "%.2f", cap.usage.load1))")
+                        hvfSpecTile(
+                            "Memory",
+                            ByteFormat.string(cap.usage.memoryUsedBytes),
+                            detail: "of \(ByteFormat.string(cap.memoryBytes))")
+                        hvfSpecTile(
+                            "Headroom",
+                            "+\(cap.headroom.containers) containers",
+                            detail: cap.headroom.underPressure
+                                ? "under pressure"
+                                : "limited by \(cap.headroom.limitedBy.isEmpty ? "capacity" : cap.headroom.limitedBy)")
+                        if cap.pressure.available {
+                            hvfSpecTile(
+                                "PSI (10s)",
+                                String(
+                                    format: "CPU %.1f%% · Mem %.1f%%", cap.pressure.cpu.some.avg10,
+                                    cap.pressure.memory.some.avg10),
+                                detail: String(format: "I/O some %.1f%%", cap.pressure.io.some.avg10))
+                        }
+                        if cap.hasCacheDisk, cap.cacheDisk.totalBytes > 0 {
+                            hvfSpecTile(
+                                "Cache disk",
+                                "\(ByteFormat.string(cap.cacheDisk.freeBytes)) free",
+                                detail: "of \(ByteFormat.string(cap.cacheDisk.totalBytes))")
+                        }
+                    }
+                }
+            }
+        }
+        .confirmationDialog(
+            hvfDeferralTitle, isPresented: hvfDeferralShown, titleVisibility: .visible, presenting: hvf.deferral
+        ) { _ in
+            Button(hvfDeferralConfirm, role: .destructive) { Task { await hvf.confirmDeferral() } }
+            Button("Cancel", role: .cancel) { hvf.cancelDeferral() }
+        } message: { deferral in
+            Text("This interrupts \(deferral.reason).")
+        }
+    }
+
+    private func hvfSpecTile(_ label: String, _ value: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(Tokens.Typography.micro)
+                .foregroundStyle(Tokens.Palette.tertiary)
+            Text(value)
+                .font(Tokens.Typography.metadata.weight(.semibold).monospacedDigit())
+                .foregroundStyle(Tokens.Palette.primary)
+                .lineLimit(1)
+            Text(detail)
+                .font(Tokens.Typography.micro.monospacedDigit())
+                .foregroundStyle(Tokens.Palette.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, Tokens.Spacing.sm)
+        .padding(.vertical, Tokens.Spacing.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
+                .fill(Tokens.Palette.elevated)
+                .overlay {
+                    RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
+                        .strokeBorder(Tokens.Palette.separator.opacity(0.65), lineWidth: 1)
+                }
+        )
+    }
+
+    private var hvfDeferralShown: Binding<Bool> {
+        Binding(
+            get: {
+                switch store.hvfMachine.deferral?.request {
+                case .control, .applyUpdate, .rollbackUpdate: true
+                default: false
+                }
+            },
+            set: { if !$0 { store.hvfMachine.cancelDeferral() } })
+    }
+
+    private var hvfDeferralTitle: String {
+        switch store.hvfMachine.deferral?.request {
+        case .control(.restart): "Restart the HVF engine?"
+        case .applyUpdate: "Apply HVF payload update?"
+        case .rollbackUpdate: "Roll back HVF payload?"
+        default: "Stop the HVF engine?"
+        }
+    }
+
+    private var hvfDeferralConfirm: String {
+        switch store.hvfMachine.deferral?.request {
+        case .control(.restart): "Restart anyway"
+        case .applyUpdate: "Apply anyway"
+        case .rollbackUpdate: "Roll back anyway"
+        default: "Stop anyway"
+        }
+    }
+
+    // MARK: - Legacy MicroVMs split
+
     @ViewBuilder
     private var machineDetail: some View {
         if let id = store.selectedMachineID, store.machines.contains(where: { $0.name == id }) {
@@ -129,8 +325,8 @@ struct MachinesView: View {
                     .font(Tokens.Typography.metadata)
                     .foregroundStyle(Tokens.Palette.danger)
                     .lineLimit(2)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 4)
+                    .padding(.horizontal, Tokens.Spacing.sm)
+                    .padding(.bottom, Tokens.Spacing.xs)
             }
             if store.machines.isEmpty {
                 WorkspaceSelectionPlaceholder(
@@ -186,14 +382,14 @@ struct MachineRowView: View {
     let stats: Micropod_V1_MachineStats?
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Tokens.Spacing.sm) {
             WorkspaceIconTile(name: "microvm", size: 28, iconSize: 16, fallback: "server.rack")
             VStack(alignment: .leading, spacing: 2) {
                 Text(machine.name)
                     .font(Tokens.Typography.body.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                HStack(spacing: 6) {
+                HStack(spacing: Tokens.Spacing.sm) {
                     WorkspaceStatusBadge(
                         title: machine.state ?? "unknown",
                         color: ContainerStateStyle.color(for: machine.state ?? ""), compact: true)
@@ -209,14 +405,14 @@ struct MachineRowView: View {
             if let stats {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(String(format: "%.0f%%", stats.cpuPercent))
-                        .font(.caption.monospacedDigit())
+                        .font(Tokens.Typography.metadata.monospacedDigit())
                     Text(ByteFormat.string(stats.memoryUsedBytes))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .font(Tokens.Typography.micro.monospacedDigit())
+                        .foregroundStyle(Tokens.Palette.secondary)
                 }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, Tokens.Spacing.xs)
     }
 }
 
@@ -266,8 +462,8 @@ struct MachineDetailView: View {
                     }
                     .pickerStyle(.menu)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.horizontal, Tokens.Spacing.md)
+                .padding(.vertical, Tokens.Spacing.sm)
                 Divider()
                 Group {
                     switch pane {
@@ -296,8 +492,8 @@ struct MachineDetailView: View {
     }
 
     private func header(_ machine: MachineEntry) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+            HStack(spacing: Tokens.Spacing.sm) {
                 WorkspaceIconTile(name: "microvm", size: 28, iconSize: 16, fallback: "server.rack")
                 Text(machine.name)
                     .font(Tokens.Typography.section)
@@ -324,10 +520,10 @@ struct MachineDetailView: View {
                 .accessibilityLabel("Copy machine ID")
             }
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 130), spacing: 12, alignment: .leading)],
-                alignment: .leading, spacing: 4
+                columns: [GridItem(.adaptive(minimum: 130), spacing: Tokens.Spacing.md, alignment: .leading)],
+                alignment: .leading, spacing: Tokens.Spacing.xs
             ) {
-                HStack(spacing: 4) {
+                HStack(spacing: Tokens.Spacing.xs) {
                     Text("State").foregroundStyle(Tokens.Palette.secondary)
                     WorkspaceStatusBadge(
                         title: machine.state ?? "unknown",
@@ -341,16 +537,16 @@ struct MachineDetailView: View {
                     infoItem("Created", created.formatted(.relative(presentation: .named)))
                 }
             }
-            .font(.caption)
+            .font(Tokens.Typography.metadata)
         }
-        .padding(12)
+        .padding(Tokens.Spacing.md)
         .background(Tokens.Palette.canvas)
     }
 
     private func infoItem(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(label).foregroundStyle(.secondary)
-            Text(value).font(.monospaced(.caption)()).lineLimit(1).truncationMode(.middle).help(value)
+        HStack(spacing: Tokens.Spacing.xs) {
+            Text(label).foregroundStyle(Tokens.Palette.secondary)
+            Text(value).font(Tokens.Typography.log).lineLimit(1).truncationMode(.middle).help(value)
         }
     }
 }
@@ -361,7 +557,6 @@ struct MachineMetricsView: View {
     let machine: MachineEntry
 
     @State private var window: ChartTimeWindow = .fifteenMinutes
-    /// Windows past 3 h: the rolled-up history, reloaded each minute.
     @State private var stored: [MachineSample] = []
     @State private var historyTarget: String?
 
@@ -378,15 +573,15 @@ struct MachineMetricsView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: Tokens.Spacing.md) {
                 HStack {
                     Spacer()
                     ChartTimeWindowPicker(window: $window)
                 }
                 if let stats {
                     LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 120), spacing: 16, alignment: .leading)],
-                        alignment: .leading, spacing: 10
+                        columns: [GridItem(.adaptive(minimum: 120), spacing: Tokens.Spacing.lg, alignment: .leading)],
+                        alignment: .leading, spacing: Tokens.Spacing.md
                     ) {
                         statTile(
                             "CPU", String(format: "%.0f%%", stats.cpuPercent),
@@ -405,17 +600,19 @@ struct MachineMetricsView: View {
                     }
                 } else if !store.isRuntimeRunning || !store.clientAvailable {
                     Text("Live readings unavailable. Recorded history remains available.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(Tokens.Typography.metadata)
+                        .foregroundStyle(Tokens.Palette.secondary)
                 } else if machine.isRunning {
-                    HStack(spacing: 6) {
+                    HStack(spacing: Tokens.Spacing.sm) {
                         ProgressView().controlSize(.small)
-                        Text("Waiting for the next stats sample…").font(.caption).foregroundStyle(.secondary)
+                        Text("Waiting for the next stats sample…")
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.secondary)
                     }
                 } else {
                     Text("Machine is stopped — metrics resume when it runs again.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(Tokens.Typography.metadata)
+                        .foregroundStyle(Tokens.Palette.secondary)
                 }
 
                 let samples =
@@ -425,28 +622,37 @@ struct MachineMetricsView: View {
                         .filter { $0.timestamp >= Date().addingTimeInterval(-window.duration) }
                 let points = downsample(samples, maxPoints: 360)
 
-                GroupBox("CPU % (of one core)") {
+                PanelCard(title: "CPU % (of one core)", icon: "cpu") {
                     Chart(points, id: \.timestamp) { point in
                         LineMark(x: .value("Time", point.timestamp), y: .value("CPU %", point.cpuPercent))
+                            .foregroundStyle(Tokens.Chart.cpu)
                             .interpolationMethod(.catmullRom)
+                            .lineStyle(StrokeStyle(lineWidth: 1.5))
                     }
                     .chartYScale(domain: 0...max(100, (points.map(\.cpuPercent).max() ?? 0) + 10))
                     .frame(height: 120)
                 }
 
-                GroupBox("Memory") {
+                PanelCard(title: "Memory", icon: "memory") {
                     Chart(points, id: \.timestamp) { point in
+                        AreaMark(
+                            x: .value("Time", point.timestamp),
+                            y: .value("Memory", Double(point.memoryUsedBytes) / 1_048_576)
+                        )
+                        .foregroundStyle(Tokens.Chart.memory.opacity(0.16))
                         LineMark(
                             x: .value("Time", point.timestamp),
                             y: .value("Memory", Double(point.memoryUsedBytes) / 1_048_576)
                         )
+                        .foregroundStyle(Tokens.Chart.memory)
                         .interpolationMethod(.catmullRom)
+                        .lineStyle(StrokeStyle(lineWidth: 1.5))
                     }
                     .chartYAxisLabel("MiB")
                     .frame(height: 120)
                 }
 
-                GroupBox("Network") {
+                PanelCard(title: "Network", icon: "network") {
                     Chart {
                         ForEach(points, id: \.timestamp) { point in
                             LineMark(x: .value("Time", point.timestamp), y: .value("Rx", point.netRxRate / 1024))
@@ -457,13 +663,13 @@ struct MachineMetricsView: View {
                                 .interpolationMethod(.catmullRom)
                         }
                     }
-                    .chartForegroundStyleScale(["Rx": .green, "Tx": .blue])
+                    .chartForegroundStyleScale(["Rx": Tokens.Chart.networkRx, "Tx": Tokens.Chart.networkTx])
                     .chartLegend(position: .bottom)
                     .chartYAxisLabel("KiB/s")
                     .frame(height: 120)
                 }
 
-                GroupBox("Disk I/O") {
+                PanelCard(title: "Disk I/O", icon: "storage") {
                     Chart {
                         ForEach(points, id: \.timestamp) { point in
                             LineMark(
@@ -478,13 +684,13 @@ struct MachineMetricsView: View {
                             .interpolationMethod(.catmullRom)
                         }
                     }
-                    .chartForegroundStyleScale(["Read": .orange, "Write": .purple])
+                    .chartForegroundStyleScale(["Read": Tokens.Chart.diskRead, "Write": Tokens.Chart.diskWrite])
                     .chartLegend(position: .bottom)
                     .chartYAxisLabel("KiB/s")
                     .frame(height: 120)
                 }
             }
-            .padding(12)
+            .padding(Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: HistoryRequest(target: machine.name, window: window, visible: store.mainWindowVisible)) {
@@ -509,7 +715,7 @@ struct MachineMetricsView: View {
     }
 
     private func statTile(_ label: String, _ value: String, detail: String? = nil, icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             HStack(spacing: Tokens.Spacing.xs) {
                 WorkspaceIcon(name: metricIcon(icon), size: 12, fallback: icon)
                 Text(label)
@@ -517,15 +723,16 @@ struct MachineMetricsView: View {
             .font(Tokens.Typography.metadata)
             .foregroundStyle(Tokens.Palette.secondary)
             Text(value)
-                .font(.callout.weight(.semibold).monospacedDigit())
+                .font(Tokens.Typography.compactMetric)
+                .foregroundStyle(Tokens.Palette.primary)
                 .lineLimit(2)
                 .truncationMode(.middle)
                 .help(value)
                 .textSelection(.enabled)
             if let detail {
                 Text(detail)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .font(Tokens.Typography.micro.monospacedDigit())
+                    .foregroundStyle(Tokens.Palette.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

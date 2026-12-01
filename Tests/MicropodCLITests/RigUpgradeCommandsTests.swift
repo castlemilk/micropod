@@ -474,5 +474,22 @@ final class RigUpgradeHelperTests: XCTestCase {
         XCTAssertThrowsError(
             try RigUpgradeCommands.parseApply(
                 ["--force-undrained"], policy: .guarded, environment: [:], channel: { nil }))
+
+        let orchestrator = try RigUpgradeCommands.parseApply(
+            [
+                "--disruptive", "--already-drained", "--drain-socket", "/tmp/cuttlefish.sock",
+                "--version", "0.15.0", "--manifest", "https://example.invalid/release-manifest.json",
+            ], policy: .guarded, environment: [:], channel: { nil })
+        XCTAssertTrue(orchestrator.alreadyDrained)
+        XCTAssertEqual(orchestrator.drainSocket, "/tmp/cuttlefish.sock")
+        XCTAssertEqual(orchestrator.version, "0.15.0")
+        XCTAssertEqual(orchestrator.manifestURL?.absoluteString, "https://example.invalid/release-manifest.json")
+        XCTAssertThrowsError(
+            try RigUpgradeCommands.parseApply(
+                ["--disruptive", "--version", "not-a-version"], policy: .guarded, environment: [:], channel: { nil }))
+        XCTAssertThrowsError(
+            try RigUpgradeCommands.parseApply(
+                ["--disruptive", "--manifest", "http://insecure.invalid/m.json"], policy: .guarded,
+                environment: [:], channel: { nil }))
     }
 }

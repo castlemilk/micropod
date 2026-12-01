@@ -7,6 +7,27 @@ import Foundation
 public enum UpdateStateResolver {
     public static let desktopScope = "desktop"
     public static let runtimeScope = "runtime"
+    public static let hvfScope = "hvf"
+
+    /// Observable state of the rootless HVF payload store (`HVFPayloadStore.status`).
+    public struct HVFUpdateObservation: Sendable, Equatable {
+        public var currentVersion: String
+        public var stagedVersion: String?
+        public var updatePending: Bool
+        public var lastActivationFailure: String?
+
+        public init(
+            currentVersion: String,
+            stagedVersion: String? = nil,
+            updatePending: Bool = false,
+            lastActivationFailure: String? = nil
+        ) {
+            self.currentVersion = currentVersion.isEmpty ? ComponentProbe.unknown : currentVersion
+            self.stagedVersion = stagedVersion
+            self.updatePending = updatePending
+            self.lastActivationFailure = lastActivationFailure
+        }
+    }
 
     /// Transaction phases in which an update is in flight.
     static let inFlightPhases: Set<String> = ["prepared", "downloading", "extracting", "installing"]
@@ -198,19 +219,71 @@ public enum UpdateStateResolver {
             active: journal.map { RigUpgradeFence.isActive($0, layout: layout, helperProgram: helperProgram) } ?? false)
     }
 
+    /// HVF payload update state (`staged`, `updatePending`, `lastActivationFailure`),
+    /// or nil when no HVF payload update is pending or failed.
+    public static func hvf(_ observation: HVFUpdateObservation?) -> Micropod_V1_UpdateState? {
+        guard let observation else { return nil }
+        guard observation.updatePending || observation.stagedVersion != nil || observation.lastActivationFailure != nil
+        else { return nil }
+        var state = Micropod_V1_UpdateState()
+        state.scope = hvfScope
+        state.currentVersion = observation.currentVersion
+        if let staged = observation.stagedVersion, !staged.isEmpty {
+            state.targetVersion = staged
+            state.availableVersion = staged
+        }
+        if let failure = observation.lastActivationFailure, !failure.isEmpty {
+            state.kind = .rolledBack
+            state.phase = "hvf-staged"
+            state.reason = "Last HVF activation failed: \(failure)"
+            return state
+        }
+        if observation.updatePending || observation.stagedVersion != nil {
+            state.kind = .staged
+            state.phase = "hvf-staged"
+            state.reason = "HVF payload staged; run `micropod update hvf apply` to activate"
+            return state
+        }
+        return nil
+    }
+
     /// Both updaters plus a disruptive rig upgrade. An upgrade in flight wins
     /// (the app it replaces cannot report); its rollback, refusal or staged
     /// release outranks a desktop that is merely current or unobservable.
     public static func combined(
         desktop: Micropod_V1_UpdateState, runtime: Micropod_V1_UpdateState, rig: Micropod_V1_UpdateState?
     ) -> Micropod_V1_UpdateState {
+        combined(desktop: desktop, runtime: runtime, rig: rig, hvf: nil)
+    }
+
+    /// Desktop, dedicated runtime, disruptive rig upgrade, and HVF payload update state.
+    public static func combined(
+        desktop: Micropod_V1_UpdateState,
+        runtime: Micropod_V1_UpdateState,
+        rig: Micropod_V1_UpdateState?,
+        hvf: Micropod_V1_UpdateState?
+    ) -> Micropod_V1_UpdateState {
         let base = combined(desktop: desktop, runtime: runtime)
-        guard let rig else { return base }
-        if rig.kind == .upgrading || rig.kind == .recoveryRequired { return rig }
-        guard [.current, .unknown, .unspecified].contains(base.kind) else { return base }
-        var result = rig
-        if result.availableVersion.isEmpty { result.availableVersion = base.availableVersion }
-        return result
+        let afterRig: Micropod_V1_UpdateState
+        if let rig {
+            if rig.kind == .upgrading || rig.kind == .recoveryRequired { return rig }
+            if [.current, .unknown, .unspecified].contains(base.kind) {
+                var result = rig
+                if result.availableVersion.isEmpty { result.availableVersion = base.availableVersion }
+                afterRig = result
+            } else {
+                afterRig = base
+            }
+        } else {
+            afterRig = base
+        }
+        guard let hvf else { return afterRig }
+        if [.current, .unknown, .unspecified].contains(afterRig.kind) {
+            var result = hvf
+            if result.availableVersion.isEmpty { result.availableVersion = afterRig.availableVersion }
+            return result
+        }
+        return afterRig
     }
 
     private static func text(_ value: Any?) -> String? {

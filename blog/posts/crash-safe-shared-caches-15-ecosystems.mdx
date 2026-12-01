@@ -1,0 +1,84 @@
+---
+title: "Crash-safe shared caches across 15 build ecosystems"
+date: "2026-11-28"
+reading: "6 min read"
+tags: [benchmarks, caching, ci, runners]
+description: "How Micropod’s persistent caches.ext4 disk, L0 content-verified stores, POSIX default ACLs, volatile CoW views, and crash fencing accelerate full CI pipelines by 3.99x."
+standfirst: "Most container CI pipelines waste minutes re-downloading packages or maintaining fragile cache-action YAML. Micropod mounts a crash-safe, 15-ecosystem persistent cache disk directly into containers, cutting a full Go + npm + Postgres CI pass from 22.55 s to 5.65 s."
+---
+
+<StatGrid
+  title="Caching and CI Pipeline Results (Apple M5 Max, 128 GB)"
+  items={[
+    { value: "15", label: "Ecosystems cached with zero YAML" },
+    { value: "7.91x", label: "BuildKit warm rebuild (8.03 s to 1.02 s)" },
+    { value: "3.99x", label: "Faster full CI source-edit pass vs OrbStack" },
+    { value: "1.58x", label: "Faster 32-way concurrent Go CI wave" },
+  ]}
+/>
+
+## Why build caches belong inside the container engine
+
+Uploading and restoring tarball caches over the network on every workflow run turns fast local Silicon into a waiting game. Worse, naively bind-mounting host cache folders into Linux containers triggers UID permission errors, concurrent corruption, and cache poisoning when untrusted pull requests write into shared directories.
+
+Micropod solves this inside the shared HVF engine by attaching a dedicated **`caches.ext4`** virtual disk managed directly by the runtime. Fifteen ecosystems work out of the box with zero repository configuration:
+
+`gomod`, `gobuild`, `npm`, `pnpm`, `yarn`, `yarnberry`, `pip`, `uv`, `cargo`, `corepack`, `maven`, `gradle`, `bun`, `sccache`, and `playwright`.
+
+## Four-layer cache safety model
+
+<Flow
+  title="How every container receives safe, fast caches"
+  lanes={[
+    { steps: ["Container start", "Detect UID + trust", "Attach caches.ext4", "Trusted: L0/L1 ACL", "Untrusted PR: volatile CoW"], accent: 2 },
+  ]}
+/>
+
+- **L0 content-hash-verified global sharing:** Immutable artifact stores (`gomod`, `npm`, `pnpm`) are shared globally across containers and verified by content hash so every job benefits from the first download.
+- **POSIX default ACLs:** Containers routinely switch between `root`, `node`, `runner`, and arbitrary numeric UIDs. Default POSIX ACLs applied across cache namespaces eliminate `EACCES` failures without running slow recursive `chown` passes on startup.
+- **Volatile CoW views for untrusted PRs:** Fork pull requests and untrusted runner jobs read warm L0/L1 caches through an `overlayfs` lowerdir while directing all writes into an ephemeral upperdir discarded when the container exits. Untrusted code gets fast builds without any ability to poison caches for trusted branches.
+- **Crash fence and automatic recovery:** Every active mount writes a `.dirty` sentinel; clean shutdown records `.meta/clean-stop`. After a hard power cut or forced VM stop, Micropod quarantines interrupted writes into `.trash` and verifies cache integrity automatically before exposing them to the next job.
+
+## Measured CI and BuildKit speedups
+
+We benchmarked both BuildKit cache mounts and a realistic full CI pipeline combining Go compilation, npm installation, container image builds, and Postgres Testcontainers + Ryuk against OrbStack 2.2.5:
+
+<PerfChart
+  title="Full CI and Concurrent Go Pipelines vs OrbStack 2.2.5 (lower is better)"
+  unit="s"
+  columns={["Micropod HVF", "OrbStack 2.2.5"]}
+  rows={[
+    { label: "Full CI: edit", values: [5.651, 22.551] },
+    { label: "Full CI: same rev", values: [3.276, 8.73] },
+    { label: "32x Go CI jobs", values: [5.974, 9.423] },
+  ]}
+/>
+
+<DataTable
+  title="BuildKit Multi-Stage C Build (--mount=type=cache)"
+  columns={["Scenario", "Wall time", "Speedup vs cold"]}
+  align={["left", "right", "right"]}
+  rows={[
+    ["Cold build (empty cache)", "8.030 s", "1.00x"],
+    ["Warm rebuild", "1.015 s", "7.91x faster"],
+    ["1-header edit rebuild", "1.020 s", "7.87x faster"],
+    ["Post-VM-reboot rebuild (caches.ext4 persisted)", "2.833 s", "2.83x faster"],
+  ]}
+/>
+
+## Inspecting and budgeting caches from CLI, API, or menu bar
+
+You never have to guess why a job hit or missed cache, or wait for a runner disk to fill up:
+
+```bash
+# Live per-ecosystem sizes, clean-stop health, and dedupe buckets
+micropod cache status
+
+# Explain exact mounts and trust mode injected into a container
+micropod cache explain gh-runner-job-42
+
+# Reclaim space smoothly to a target budget
+micropod cache prune --target-gib 16
+```
+
+The same operations are exposed over Connect/gRPC (`micropod.v1.CacheService`), REST (`/v1/caches`, `/v1/caches/dedupe`, `/v1/caches/policy`, `/v1/caches/prune`), the 74-tool MCP server, and Micropod’s macOS menu-bar and desktop app.

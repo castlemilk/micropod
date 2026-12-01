@@ -41,6 +41,8 @@ jobs:
         run: node --test scripts/check_shell_syntax.test.mjs
       - name: Release payload verifier tests
         run: node --test scripts/verify_release_payload.test.mjs
+      - name: HVF base disk staging tests
+        run: node --test scripts/stage_hvf_base_disk.test.mjs
       - name: Lint shell scripts
         run: bash scripts/check_shell_syntax.sh
       - name: Lint protos
@@ -76,6 +78,40 @@ jobs:
         run: swift build
       - name: Test
         run: swift test
+
+  vmm-rust:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check and test Rust VMM
+        run: |
+          set -euo pipefail
+          cd vmm
+          cargo check --locked
+          cargo test --locked
+
+  guest-go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: .go-version
+          cache-dependency-path: guest/runner/go.sum
+      - name: Test vmm/guest-init
+        run: |
+          set -euo pipefail
+          cd vmm/guest-init
+          go vet ./...
+          go test ./...
+      - name: Test guest/runner
+        run: |
+          set -euo pipefail
+          cd guest/runner
+          go vet ./...
+          go test ./...
 
   cache-eval-fast:
     runs-on: ubuntu-latest

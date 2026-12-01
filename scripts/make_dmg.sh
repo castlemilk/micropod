@@ -78,13 +78,26 @@ if [ -n "$IDENTITY" ]; then
         codesign --force --options runtime --timestamp --sign "$IDENTITY" "$FW"
     fi
     # The setup app's signature is final now: pin it in the signed runtime
-    # component manifest before the outer seal covers the manifest.
+    # component manifest and release manifest before the outer seal covers both.
     bash "$ROOT/scripts/write_runtime_components.sh" "$APP"
+    bash "$ROOT/scripts/write_release_manifest.sh" "$APP"
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
     codesign --verify --deep --strict --verbose=2 "$APP"
-    # The VMM is now Developer ID signed with the hardened runtime and its
-    # Hypervisor.framework entitlement, by the app's team.
+    # The VMM and host helpers are now Developer ID signed with the hardened
+    # runtime and their entitlements, by the app's team.
     bash "$ROOT/scripts/verify_release_payload.sh" --developer-id "$APP"
+fi
+
+if [ "$NOTARIZE" = "1" ]; then
+    [ -n "$PROFILE" ] || { echo "!! --notarize needs --key-profile <profile>" >&2; exit 1; }
+    echo "==> Notarizing app bundle before DMG creation (profile: $PROFILE)"
+    APP_ZIP="$(mktemp "${TMPDIR:-/tmp}/Micropod-app-notarize.XXXXXX.zip")"
+    rm -f "$APP_ZIP"
+    /usr/bin/ditto -c -k --keepParent "$APP" "$APP_ZIP"
+    xcrun notarytool submit "$APP_ZIP" --keychain-profile "$PROFILE" --wait
+    rm -f "$APP_ZIP"
+    xcrun stapler staple "$APP"
+    xcrun stapler validate "$APP"
 fi
 
 echo "==> Staging DMG contents"
@@ -103,13 +116,22 @@ if [ -n "$IDENTITY" ]; then
 fi
 
 if [ "$NOTARIZE" = "1" ]; then
-    [ -n "$PROFILE" ] || { echo "!! --notarize needs --key-profile <profile>" >&2; exit 1; }
-    echo "==> Notarizing (profile: $PROFILE)"
+    echo "==> Notarizing DMG (profile: $PROFILE)"
     xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --wait
     xcrun stapler staple "$DMG"
 fi
 
 # Bare filename in the sidecar so `shasum -c` works next to the downloaded DMG.
 (cd "$(dirname "$DMG")" && shasum -a 256 "$(basename "$DMG")") | tee "$DMG.sha256"
+
+# Write top-level release-manifest.json (+ .sig when signing env vars are set)
+# covering the signed app bundle and the finalized DMG.
+MANIFEST_ARGS=(--output "dist/release-manifest.json" --dmg "$DMG")
+VERSION_STR="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null || true)"
+if [ -n "$VERSION_STR" ] && [ -f "dist/Micropod.$VERSION_STR.tgz" ]; then
+    MANIFEST_ARGS+=(--tarball "dist/Micropod.$VERSION_STR.tgz")
+fi
+bash "$ROOT/scripts/write_release_manifest.sh" "$APP" "${MANIFEST_ARGS[@]}"
+
 ls -lh "$DMG"
 echo "Done."

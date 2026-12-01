@@ -16,18 +16,19 @@ enum UpdateCommands {
           micropod update check        look for a newer version now
           micropod update apply        download, install and verify the app update
           micropod update apply --disruptive [--drain-timeout S] [--health-timeout S]
-                [--smoke-image IMAGE | --no-smoke] [--force-undrained] [--foreground]
-                [--detach] [--channel C] [--feed URL] [--app PATH]
-                                       rig upgrade: replace the app, CLI/MCP, docker-shim,
-                                       shared-fs and Connect API at once; jobs may be
-                                       interrupted, a failed health gate rolls back.
-                                       Refused when Cuttlefish does not drain, unless
-                                       --force-undrained
+                [--smoke-image IMAGE | --no-smoke] [--force-undrained] [--already-drained]
+                [--drain-socket PATH] [--foreground] [--detach] [--channel C]
+                [--feed URL] [--manifest URL] [--version V] [--app PATH]
+                                       rig upgrade: replace the app (or headless symlink root),
+                                       CLI/MCP, docker-shim, shared-fs, Connect API, and HVF
+                                       payload at once; jobs may be interrupted, a failed health
+                                       gate rolls back both host and HVF. Refused when Cuttlefish
+                                       does not drain, unless --force-undrained or --already-drained
           micropod update apply --abandon
                                        drop a rig upgrade that has not stopped anything
-          micropod update stage [--channel C] [--feed URL]
-                                       download and verify the newest release now, so a
-                                       later disruptive apply starts without network
+          micropod update stage [--channel C] [--feed URL] [--manifest URL] [--version V]
+                                       download and verify the target release (and pre-stage its
+                                       HVF payload) now, so a later disruptive apply starts offline
           micropod update policy [guarded|disruptive]
                                        how this host takes releases (rigs: disruptive)
           micropod update auto [on|off|status] [--idle-after SECONDS]
@@ -38,9 +39,11 @@ enum UpdateCommands {
                                        retry a rollback that gave up, release its drain
           micropod update verify [--automatic] [--image IMAGE]
                                        verify live workloads through an update
-          micropod update cli [--force]  update a standalone CLI install from the
-                                       release channel (signature-verified): the CLI, MCP
-                                       and API binaries and the HVF payload, or none
+          micropod update cli [--force] [--channel C] [--feed URL] [--manifest URL]
+                [--version V] [--no-activate-hvf] [--rollback]
+                                       update a standalone CLI install from the release channel
+                                       or signed manifest (signature-verified): the CLI, MCP, API
+                                       binaries and HVF payload, or roll back to the previous set
           micropod update hvf [status]   show the running, current, staged and known-good
                                        HVF payloads
           micropod update hvf stage --from <app-or-dir> [--version V] [--revision R]
@@ -90,7 +93,7 @@ enum UpdateCommands {
             case "rig-helper":
                 return await RigUpgradeCommands.helper(Array(args.dropFirst()))
             case "cli":
-                return try await updateCLI(force: args.contains("--force"))
+                return try await updateCLI(Array(args.dropFirst()))
             case "hvf":
                 return try await updateHVF(Array(args.dropFirst()), json: json)
             case "auto":
@@ -318,7 +321,28 @@ enum UpdateCommands {
 
     // MARK: CLI self-update
 
-    private static func updateCLI(force: Bool) async throws -> Int32 {
+    private static func updateCLI(_ args: [String]) async throws -> Int32 {
+        let parsed = try parseArgs(
+            args,
+            boolFlags: ["--force", "--rollback", "--no-activate-hvf"],
+            valueFlags: ["--channel", "--feed", "--manifest", "--version"],
+            commandName: "update cli")
+        let force = parsed.has("--force")
+        let progress: @Sendable (String) -> Void = { FileHandle.standardError.write(Data("\($0)\n".utf8)) }
+
+        if parsed.has("--rollback") {
+            let result = try await SelfUpdate.rollback(forceHVF: force, progress: progress)
+            if (try? await MicropodAPIAutostartAgent().restartIfLoaded()) == true {
+                progress("restarted \(MicropodAPIAutostartAgent.standardLabel)")
+            }
+            _ = try? SandboxVM.refreshStandaloneKernelIfAvailable()
+            let suffix = result.hvfDetail.map { "; \($0)" } ?? ""
+            print(
+                "rolled back \(result.restoredFiles.joined(separator: " + ")) "
+                    + "\(result.fromVersion) → \(result.restoredVersion)\(suffix)")
+            return ExitCode.ok
+        }
+
         let exe = CLIInstall.currentExecutable()
         switch CLIInstall.kind(of: exe) {
         case .appManaged(let app):
@@ -332,15 +356,47 @@ enum UpdateCommands {
         case .standalone:
             break
         }
-        let release = try await SelfUpdate.latest()
+
+        let manifestURL = try RigUpgradeCommands.parseManifestURL(parsed.value("--manifest"))
+        let explicitFeed: URL?
+        if let rawFeed = parsed.value("--feed") {
+            explicitFeed = try RigUpgradeCommands.feedURL(feed: rawFeed, channel: nil, environment: [:], saved: { nil })
+        } else {
+            explicitFeed = nil
+        }
+        let release = try await SelfUpdate.resolveRelease(
+            feed: explicitFeed,
+            manifestURL: manifestURL,
+            version: parsed.value("--version"),
+            channel: parsed.value("--channel"))
         UpdateNotice.save(.init(checkedAt: Date(), latest: release.version.description))
-        if let running = ReleaseVersion(MicropodBuildInfo.version), release.version <= running, !force {
+        if !force {
+            try SelfUpdate.checkPolicy(release)
+        }
+        if parsed.value("--version") == nil, parsed.value("--manifest") == nil,
+            let running = ReleaseVersion(MicropodBuildInfo.version), release.version <= running, !force
+        {
             print("micropod \(MicropodBuildInfo.version) is the latest (\(exe.path))")
             return ExitCode.ok
         }
-        try await SelfUpdate.install(release, cli: exe) { FileHandle.standardError.write(Data("\($0)\n".utf8)) }
+        try await SelfUpdate.install(release, cli: exe, progress: progress)
+        if (try? await MicropodAPIAutostartAgent().restartIfLoaded()) == true {
+            progress("restarted \(MicropodAPIAutostartAgent.standardLabel)")
+        }
+        _ = try? SandboxVM.refreshStandaloneKernelIfAvailable()
         let files = SelfUpdate.installedFiles(cli: exe).map(\.path.lastPathComponent).joined(separator: " + ")
-        print("updated \(files) \(MicropodBuildInfo.version) → \(release.version) (previous kept as .bak)")
+        print("updated \(files) \(MicropodBuildInfo.version) → \(release.version)")
+
+        let hvfLayout = HVFMachineLayout()
+        if !parsed.has("--no-activate-hvf"), SelfUpdate.hvfInstalled(hvfLayout),
+            HVFPayloadStore.status(layout: hvfLayout).staged != nil
+        {
+            let (result, signal) = try await withSignalsDeferred(notice: Self.transactionNotice) {
+                try await HVFPayloadStore.activate(layout: hvfLayout, force: force, progress: progress)
+            }
+            print("HVF payload \(result.action.rawValue): \(result.detail)")
+            return signal.map { 128 + $0 } ?? hvfExitCode(result.action)
+        }
         return ExitCode.ok
     }
 

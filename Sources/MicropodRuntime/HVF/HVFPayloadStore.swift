@@ -508,11 +508,26 @@ public enum HVFPayloadStore {
 
     // MARK: Stage
 
+    /// Critical guest binaries inside `tools/` hashed into `payload-manifest.json`
+    /// whenever present (in addition to required `micropod-vmm`, `Image`,
+    /// `mp-hvf-init.cpio`, and `tools/runner/start.sh`).
+    public static let hashedToolRelativePaths: [String] = [
+        "runner/bin/job",
+        "runner/bin/containerd",
+        "runner/bin/containerd-shim-runc-v2",
+        "runner/bin/buildkitd",
+        "crun-1.31-arm64",
+        "runner/emulators/qemu-x86_64",
+        "e2fsprogs/e2fsck",
+        "e2fsprogs/resize2fs",
+    ]
+
     /// Copies a payload into a new immutable `<root>/versions/<id>/`, verifies
     /// its digests (and, with `verifySignature`, the VMM's hypervisor
-    /// entitlement), and points `staged` at it. `current` does not move:
-    /// nothing boots the payload until `activate` has probed it. Safe while
-    /// the machine runs.
+    /// entitlement + Developer ID Team ID when signed with Developer ID, and
+    /// any bundled signed `release-manifest.json`), and points `staged` at it.
+    /// `current` does not move: nothing boots the payload until `activate` has
+    /// probed it. Safe while the machine runs.
     ///
     /// The first stage over a flat install first copies that install into
     /// `versions/legacy-<digest>` and makes it `current` and `known-good`,
@@ -524,6 +539,7 @@ public enum HVFPayloadStore {
         revision: String = "unknown",
         layout: HVFMachineLayout,
         verifySignature: Bool = true,
+        releasePublicKey: String = MicropodReleaseSigning.publicKey,
         progress: @Sendable (String) -> Void = { _ in }
     ) throws -> HVFPayloadManifest {
         try layout.validatePaths()
@@ -531,6 +547,9 @@ public enum HVFPayloadStore {
         let assets = try resolveAssets(from: source)
         if verifySignature {
             try HVFMachineInstaller.verifyHypervisorEntitlement(assets.vmm)
+            if case .directory(let rawDir) = source {
+                try verifyReleaseManifestIfPresent(in: canonicalURL(rawDir), publicKey: releasePublicKey)
+            }
         }
         try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
         let lock = try transactionLock(layout)
@@ -547,6 +566,32 @@ public enum HVFPayloadStore {
         let active = pointed(layout.currentLink, layout)?.id ?? HVFMachinePayload.flatID
         progress("staged \(name); the machine keeps booting \(active) until `micropod update hvf apply` verifies it")
         return manifest
+    }
+
+    /// When a `.app` bundle or staging directory carries `release-manifest.json`
+    /// and `release-manifest.json.sig`, verifies the Ed25519 signature against
+    /// Micropod's pinned release key and checks every HVF file digest recorded
+    /// in the manifest. Fails closed if `.sig` is present without the manifest.
+    static func verifyReleaseManifestIfPresent(
+        in directory: URL, publicKey: String = MicropodReleaseSigning.publicKey
+    ) throws {
+        let fm = FileManager.default
+        let isApp =
+            directory.pathExtension == "app"
+            || fm.fileExists(atPath: directory.appendingPathComponent("Contents/MacOS").path)
+        let resDir = isApp ? directory.appendingPathComponent("Contents/Resources") : directory
+        let manifestURL = resDir.appendingPathComponent(ReleaseManifest.fileName)
+        let sigURL = resDir.appendingPathComponent(ReleaseManifest.signatureFileName)
+        let hasManifest = fm.fileExists(atPath: manifestURL.path)
+        let hasSig = fm.fileExists(atPath: sigURL.path)
+        if hasSig, !hasManifest {
+            throw MicropodError.message(
+                "failedPrecondition: \(sigURL.path) is present without \(ReleaseManifest.fileName)")
+        }
+        guard hasManifest, hasSig else { return }
+        let manifest = try ReleaseManifest.loadVerified(
+            manifestURL: manifestURL, signatureURL: sigURL, publicKey: publicKey)
+        try manifest.verifyHVFFiles(in: directory)
     }
 
     /// Drops `staged` when it still names `manifest`: an update that staged
@@ -721,9 +766,11 @@ public enum HVFPayloadStore {
             "mp-hvf-init.cpio": try sha256File(payload.initrd),
             "tools/runner/start.sh": try sha256File(payload.tools.appendingPathComponent("runner/start.sh")),
         ]
-        let jobBin = payload.tools.appendingPathComponent("runner/bin/job")
-        if HVFMachineLayout.isRegularFile(jobBin) {
-            digests["tools/runner/bin/job"] = try sha256File(jobBin)
+        for rel in hashedToolRelativePaths {
+            let file = payload.tools.appendingPathComponent(rel)
+            if HVFMachineLayout.isRegularFile(file) {
+                digests["tools/\(rel)"] = try sha256File(file)
+            }
         }
         try HVFPayloadManifest(version: version, revision: revision, digests: digests, origin: origin).save(
             to: stageDir)
@@ -1331,5 +1378,71 @@ public enum HVFPayloadStore {
 
     private static func canonicalURL(_ url: URL) -> URL {
         URL(fileURLWithPath: HVFMachineLayout.canonicalPath(url.path))
+    }
+}
+
+/// Live `RigHVFControlling` implementation connecting `RigUpgradeEngine` to
+/// `HVFPayloadStore` so host bundle and HVF microVM payload updates stage,
+/// activate, and roll back as one coordinated transaction.
+public struct LiveRigHVFController: RigHVFControlling {
+    public let layout: HVFMachineLayout
+    public let verifySignature: Bool
+    public let environment: HVFUpdateEnvironment?
+    public let progress: @Sendable (String) -> Void
+
+    public init(
+        layout: HVFMachineLayout = HVFMachineLayout(),
+        verifySignature: Bool = true,
+        environment: HVFUpdateEnvironment? = nil,
+        progress: @escaping @Sendable (String) -> Void = { _ in }
+    ) {
+        self.layout = layout
+        self.verifySignature = verifySignature
+        self.environment = environment
+        self.progress = progress
+    }
+
+    public func isInstalled() -> Bool {
+        layout.resolvePayload().hasBootAssets || HVFPayloadStore.status(layout: layout).staged != nil
+    }
+
+    public func stage(from bundle: URL, version: String, revision: String) throws {
+        try HVFPayloadStore.stage(
+            from: .directory(bundle), version: version, revision: revision, layout: layout,
+            verifySignature: verifySignature, progress: progress)
+    }
+
+    public func activate(force: Bool, drainTimeout: TimeInterval) async throws {
+        let timeout: Duration = drainTimeout > 0 ? .seconds(Int64(drainTimeout.rounded())) : .zero
+        let result = try await HVFPayloadStore.activate(
+            layout: layout, force: force, drainTimeout: timeout, environment: environment, progress: progress)
+        switch result.action {
+        case .activated, .noop:
+            _ = try? HVFPayloadStore.pruneVersions(layout: layout, keep: 2)
+        case .deferred, .rolledBack, .failedRollback, .failed:
+            throw MicropodError.message("HVF payload activation \(result.action.rawValue): \(result.detail)")
+        }
+    }
+
+    public func rollback(fromVersion: String?, force: Bool) async throws {
+        let status = HVFPayloadStore.status(layout: layout)
+        // If activation succeeded and promoted `fromVersion` to current/known-good
+        // before the host health gate failed, step back to `previous` via restage+activate.
+        if let fromVersion, status.current?.version == fromVersion,
+            status.previous != nil, status.previousPath != status.currentPath
+        {
+            _ = try HVFPayloadStore.restagePrevious(layout: layout)
+            let result = try await HVFPayloadStore.activate(
+                layout: layout, force: force, environment: environment, progress: progress)
+            guard [.activated, .noop].contains(result.action) else {
+                throw MicropodError.message("HVF payload rollback \(result.action.rawValue): \(result.detail)")
+            }
+            return
+        }
+        let result = try await HVFPayloadStore.rollback(
+            layout: layout, force: force, environment: environment, progress: progress)
+        guard [.rolledBack, .noop].contains(result.action) else {
+            throw MicropodError.message("HVF payload rollback \(result.action.rawValue): \(result.detail)")
+        }
     }
 }

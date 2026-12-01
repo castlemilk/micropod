@@ -1250,8 +1250,31 @@ public enum SandboxVM {
             hvfLayout: hvfLayout, packagedExecutable: packagedExecutable)
     }
 
+    /// Stages or refreshes `~/.micropod/sandbox/kernels/default.kernel-arm64`
+    /// from Micropod's own HVF kernel when available, without requiring a registry pull.
+    /// Returns true when a kernel was staged/refreshed or already up to date, false if
+    /// no Micropod HVF kernel is available.
+    @discardableResult
+    public static func refreshStandaloneKernelIfAvailable(
+        sandboxRoot: URL = root,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        legacyAppSupport: URL = appSupport,
+        hvfLayout: HVFMachineLayout? = nil,
+        packagedExecutable: URL? = CLIInstall.currentExecutable(),
+        progress: @Sendable (String) -> Void = { _ in }
+    ) throws -> Bool {
+        guard
+            micropodKernel(
+                environment: environment, hvfLayout: hvfLayout, packagedExecutable: packagedExecutable) != nil
+        else { return false }
+        try stageStandaloneKernel(
+            explicit: nil, sandboxRoot: sandboxRoot, environment: environment, legacyAppSupport: legacyAppSupport,
+            hvfLayout: hvfLayout, packagedExecutable: packagedExecutable, progress: progress)
+        return true
+    }
+
     /// Installs `kernels/default.kernel-arm64` for the standalone store: from
-    /// `explicit`, else keeps the kernel Micropod staged there, else stages
+    /// `explicit`, else refreshes/keeps the kernel Micropod staged there, else stages
     /// Micropod's own (``micropodKernel(environment:hvfLayout:packagedExecutable:)``).
     static func stageStandaloneKernel(
         explicit: URL?,
@@ -1282,31 +1305,42 @@ public enum SandboxVM {
             let micropod = micropodKernel(
                 environment: environment, hvfLayout: hvfLayout, packagedExecutable: packagedExecutable)
             if fm.fileExists(atPath: targetKernel.path) {
-                if standaloneKernelIsRecorded(targetKernel, sandboxRoot: sandboxRoot) {
-                    progress("keeping \(targetKernel.path)")
-                    return
+                if let record = kernelSource(sandboxRoot: sandboxRoot),
+                    record.describes(targetKernel.resolvingSymlinksInPath())
+                {
+                    if record.origin == "hvf", let micropod,
+                        let currentDigest = try? HVFPayloadStore.sha256File(micropod),
+                        currentDigest != record.sha256
+                    {
+                        progress("refreshing \(targetKernel.path) from updated HVF kernel \(micropod.path)")
+                    } else {
+                        progress("keeping \(targetKernel.path)")
+                        return
+                    }
+                } else {
+                    // No record, or one that no longer matches: an earlier setup
+                    // copied Apple's kernel here (whether or not Apple's install
+                    // still has the same bytes), or something replaced the staged
+                    // file. Replace it with Micropod's; an Apple copy goes even
+                    // with nothing to replace it.
+                    let apple = isLegacyAppleKernel(targetKernel, legacyAppSupport: legacyAppSupport)
+                    guard micropod != nil || apple else {
+                        throw MicropodError.message(
+                            "failedPrecondition: \(targetKernel.path) has no record of where it was staged from and "
+                                + "Micropod has no kernel to replace it with; run `micropod sandbox setup --kernel "
+                                + "<ARM64 Image>` to stage and record one")
+                    }
+                    progress(
+                        "replacing \(targetKernel.path): "
+                            + (apple
+                                ? "it is the com.apple.container kernel an earlier setup copied" : "it is unrecorded"))
+                    let copied = targetKernel.resolvingSymlinksInPath()
+                    try fm.removeItem(at: targetKernel)
+                    if copied.deletingLastPathComponent().standardizedFileURL == kernels.standardizedFileURL {
+                        try? fm.removeItem(at: copied)
+                    }
+                    try? fm.removeItem(at: kernelSourceURL(sandboxRoot: sandboxRoot))
                 }
-                // No record, or one that no longer matches: an earlier setup
-                // copied Apple's kernel here (whether or not Apple's install
-                // still has the same bytes), or something replaced the staged
-                // file. Replace it with Micropod's; an Apple copy goes even
-                // with nothing to replace it.
-                let apple = isLegacyAppleKernel(targetKernel, legacyAppSupport: legacyAppSupport)
-                guard micropod != nil || apple else {
-                    throw MicropodError.message(
-                        "failedPrecondition: \(targetKernel.path) has no record of where it was staged from and "
-                            + "Micropod has no kernel to replace it with; run `micropod sandbox setup --kernel "
-                            + "<ARM64 Image>` to stage and record one")
-                }
-                progress(
-                    "replacing \(targetKernel.path): "
-                        + (apple ? "it is the com.apple.container kernel an earlier setup copied" : "it is unrecorded"))
-                let copied = targetKernel.resolvingSymlinksInPath()
-                try fm.removeItem(at: targetKernel)
-                if copied.deletingLastPathComponent().standardizedFileURL == kernels.standardizedFileURL {
-                    try? fm.removeItem(at: copied)
-                }
-                try? fm.removeItem(at: kernelSourceURL(sandboxRoot: sandboxRoot))
             }
             guard let micropod else {
                 throw MicropodError.message(missingKernelMessage(environment: environment, hvfLayout: hvfLayout))

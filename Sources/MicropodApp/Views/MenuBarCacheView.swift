@@ -6,11 +6,22 @@ import SwiftUI
 struct MenuBarCacheView: View {
     @Bindable var cache: CacheStore
     @Bindable var ci: CICacheStore
+    var hvfCache: HVFCacheModel? = nil
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
             let summary = MenuBarCacheSummary(cache: cache, ci: ci, now: context.date)
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                if let hvf = hvfCache, hvf.isAvailable {
+                    row(
+                        "HVF caches.ext4",
+                        "\(ByteFormat.string(hvf.totalBytes)) · L0 \(ByteFormat.string(hvf.l0Bytes)) / L1 \(ByteFormat.string(hvf.l1Bytes))"
+                    )
+                    .help(
+                        "Guest dependency cache store on caches.ext4 (\(hvf.unitCount) units across \(hvf.scopeCount) scopes)."
+                    )
+                    Divider()
+                }
                 row("CI volumes · \(summary.source)", summary.volumeCount)
                     .help(
                         "Named CI volumes in the selected runtime backend. Open Cache for project, owner and backing paths."
@@ -24,7 +35,7 @@ struct MenuBarCacheView: View {
                         "Measured dependency-proxy requests on this host. Local means served by the proxy cache; upstream means fetched upstream. These counters are not attributed to the selected runtime, rig or owner."
                     )
                 Text(summary.status)
-                    .font(.system(size: 10)).foregroundStyle(
+                    .font(Tokens.Typography.micro).foregroundStyle(
                         summary.hasWarning ? Tokens.Palette.warning : Tokens.Palette.tertiary
                     )
                     .fixedSize(horizontal: false, vertical: true)
@@ -38,7 +49,7 @@ struct MenuBarCacheView: View {
                         "SharedFS chunk storage and its configured cap. Zero here does not mean CI volumes or the host dependency proxy are unused."
                     )
                 Text("Guest use, reclaimable space and benefit unknown")
-                    .font(.system(size: 10)).foregroundStyle(Tokens.Palette.tertiary)
+                    .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .font(Tokens.Typography.metadata)
@@ -46,9 +57,9 @@ struct MenuBarCacheView: View {
     }
 
     private func row(_ title: String, _ value: String) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: Tokens.Spacing.xs) {
             Text(title).foregroundStyle(Tokens.Palette.secondary).lineLimit(1)
-            Spacer(minLength: 2)
+            Spacer(minLength: Tokens.Spacing.xs)
             Text(value).monospacedDigit().foregroundStyle(Tokens.Palette.primary)
                 .fixedSize(horizontal: true, vertical: false)
         }

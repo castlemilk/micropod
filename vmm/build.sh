@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 echo "=== Building and signing micropod-vmm (release) ==="
-cargo build --release
+cargo build --release --locked
 codesign --sign - --entitlements entitlements.plist --force target/release/micropod-vmm
 
 echo "=== Building Linux arm64 static mp-hvf-init + initramfs ==="

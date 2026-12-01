@@ -13,8 +13,48 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
                 WorkspacePageHeader(
                     title: "Overview", subtitle: "Containers, microVMs and local resources",
-                    icon: "activity", fallback: "waveform.path.ecg")
-                runtimeCard
+                    icon: "activity", fallback: "waveform.path.ecg"
+                ) {
+                    if store.hvfMachine.isShown {
+                        HStack(spacing: Tokens.Spacing.sm) {
+                            Button {
+                                store.activeTab = .workloads
+                                store.pendingRunSheet = true
+                            } label: {
+                                HStack(spacing: Tokens.Spacing.xs) {
+                                    WorkspaceIcon(name: "play", size: 14, fallback: "play.fill")
+                                    Text(String(localized: "Run Container…"))
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Tokens.Palette.action)
+                            Button {
+                                store.activeTab = .images
+                                store.pendingPullSheet = true
+                            } label: {
+                                HStack(spacing: Tokens.Spacing.xs) {
+                                    WorkspaceIcon(name: "download", size: 14, fallback: "arrow.down.circle")
+                                    Text(String(localized: "Pull Image…"))
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+                if store.hvfMachine.isShown {
+                    MachineStatusCard(model: store.hvfMachine)
+                    if let capacity = store.hvfMachine.capacity {
+                        hvfCapacityCard(capacity)
+                    }
+                    if store.hvfMachine.needsSetup {
+                        PanelCard(title: "First run", icon: "microvm") {
+                            MachineSetupView(machine: store.hvfMachine)
+                        }
+                    }
+                }
+                if !store.hvfMachine.isShown || store.appleRuntimeEnabled {
+                    runtimeCard
+                }
                 workloadsCard
                 liveResourcesCard
                 resourcesGrid
@@ -27,8 +67,8 @@ struct DashboardView: View {
             .frame(maxWidth: 1200, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .background(Tokens.Palette.canvas)
         .task { await store.refreshDiskUsage() }
-
         .sheet(isPresented: $showOnboarding) {
             OnboardingTourView(store: store)
         }
@@ -56,6 +96,143 @@ struct DashboardView: View {
         }
     }
 
+    // MARK: - HVF Engine Capacity & Headroom
+
+    private func hvfCapacityCard(_ cap: Micropod_V1_MachineCapacity) -> some View {
+        PanelCard {
+            ResponsiveRow(spacing: Tokens.Spacing.md) {
+                HStack(spacing: Tokens.Spacing.sm) {
+                    WorkspaceIcon(name: "cpu", size: 16, fallback: "cpu")
+                        .foregroundStyle(Tokens.Palette.secondary)
+                    Text("Engine Capacity & Headroom")
+                        .font(Tokens.Typography.section)
+                        .foregroundStyle(Tokens.Palette.primary)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            } trailing: {
+                HStack(spacing: Tokens.Spacing.sm) {
+                    if !cap.headroom.limitedBy.isEmpty {
+                        Text("Limited by \(cap.headroom.limitedBy)")
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.tertiary)
+                    }
+                    WorkspaceStatusBadge(
+                        title: cap.headroom.underPressure ? "Under pressure" : "Healthy headroom",
+                        color: cap.headroom.underPressure ? Tokens.Palette.warning : Tokens.Palette.success)
+                }
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 180), spacing: Tokens.Spacing.md)],
+                spacing: Tokens.Spacing.md
+            ) {
+                WorkspaceMetric(
+                    title: "vCPU usage",
+                    value: String(format: "%.2f / %u", cap.usage.cpuBusyCpus, cap.cpus),
+                    icon: "cpu",
+                    detail: "load \(String(format: "%.2f", cap.usage.load1)) · \(cap.usage.runnable) runnable",
+                    color: Tokens.Chart.cpu, fallback: "cpu")
+                WorkspaceMetric(
+                    title: "Guest memory",
+                    value: ByteFormat.string(cap.usage.memoryUsedBytes),
+                    icon: "memory",
+                    detail:
+                        "of \(ByteFormat.string(cap.memoryBytes)) · \(ByteFormat.string(cap.usage.memoryAvailableBytes)) free",
+                    color: Tokens.Chart.memory, fallback: "memorychip")
+                WorkspaceMetric(
+                    title: "Container headroom",
+                    value: "+\(cap.headroom.containers)",
+                    icon: "container",
+                    detail: "\(cap.containers.running) running · max \(cap.maxContainers)",
+                    color: cap.headroom.underPressure ? Tokens.Palette.warning : Tokens.Palette.success,
+                    fallback: "shippingbox")
+                WorkspaceMetric(
+                    title: "Start latency",
+                    value: cap.engine.startsSampled > 0 ? "\(cap.engine.startP50Ms) ms" : "—",
+                    icon: "activity",
+                    detail: cap.engine.startsSampled > 0
+                        ? "p50 · p95 \(cap.engine.startP95Ms) ms (\(cap.engine.startsSampled) starts)"
+                        : "No starts sampled yet",
+                    color: Tokens.Chart.networkRx, fallback: "gauge.with.dots.needle.50percent")
+            }
+
+            if cap.pressure.available {
+                Divider()
+                HStack(spacing: Tokens.Spacing.lg) {
+                    psiReadout(label: "CPU PSI", some: cap.pressure.cpu.some.avg10, full: nil, warnAt: 80)
+                    psiReadout(
+                        label: "Memory PSI", some: cap.pressure.memory.some.avg10,
+                        full: cap.pressure.memory.full.avg10, warnAt: 10)
+                    psiReadout(
+                        label: "I/O PSI", some: cap.pressure.io.some.avg10,
+                        full: cap.pressure.io.full.avg10, warnAt: 25)
+                    Spacer(minLength: 0)
+                    if !cap.host.memoryPressure.isEmpty {
+                        Text("Host pressure: \(cap.host.memoryPressure)")
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(
+                                cap.host.memoryPressure == "normal"
+                                    ? Tokens.Palette.tertiary : Tokens.Palette.warning)
+                    }
+                }
+            }
+
+            if cap.hasOsDisk || cap.hasCacheDisk {
+                Divider()
+                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                    if cap.hasOsDisk, cap.osDisk.totalBytes > 0 {
+                        hvfDiskRow(name: "OS disk", disk: cap.osDisk, color: Tokens.Chart.cpu)
+                    }
+                    if cap.hasCacheDisk, cap.cacheDisk.totalBytes > 0 {
+                        hvfDiskRow(name: "Cache disk", disk: cap.cacheDisk, color: Tokens.Chart.memory)
+                    }
+                }
+            }
+
+            if cap.headroom.underPressure, !cap.headroom.reasons.isEmpty {
+                HStack(alignment: .top, spacing: Tokens.Spacing.sm) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.Palette.warning)
+                    Text(cap.headroom.reasons.joined(separator: " · "))
+                        .font(Tokens.Typography.metadata)
+                        .foregroundStyle(Tokens.Palette.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func psiReadout(label: String, some: Double, full: Double?, warnAt: Double) -> some View {
+        let elevated = some >= warnAt || (full ?? 0) >= 2
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(Tokens.Typography.micro)
+                .foregroundStyle(Tokens.Palette.tertiary)
+            Text(
+                full.map { String(format: "some %.1f%% · full %.1f%%", some, $0) }
+                    ?? String(format: "some %.1f%%", some)
+            )
+            .font(Tokens.Typography.metadata.weight(.medium).monospacedDigit())
+            .foregroundStyle(elevated ? Tokens.Palette.warning : Tokens.Palette.secondary)
+        }
+    }
+
+    private func hvfDiskRow(name: String, disk: Micropod_V1_MachineDisk, color: Color) -> some View {
+        let used = disk.totalBytes >= disk.freeBytes ? disk.totalBytes - disk.freeBytes : 0
+        return HStack(spacing: Tokens.Spacing.sm) {
+            Text(name)
+                .font(Tokens.Typography.metadata)
+                .foregroundStyle(Tokens.Palette.secondary)
+                .frame(width: 80, alignment: .leading)
+            WorkspaceBudgetMeter(used: used, cap: disk.totalBytes, label: "\(name) usage", color: color)
+            Text("\(ByteFormat.string(disk.freeBytes)) free of \(ByteFormat.string(disk.totalBytes))")
+                .font(Tokens.Typography.micro.monospacedDigit())
+                .foregroundStyle(Tokens.Palette.secondary)
+                .fixedSize()
+        }
+    }
+
     // MARK: - Activity feed
 
     private var activityCard: some View {
@@ -65,22 +242,23 @@ struct DashboardView: View {
                     if index > 0 {
                         Divider().padding(.leading, 24)
                     }
-                    HStack(spacing: 8) {
+                    HStack(spacing: Tokens.Spacing.sm) {
                         Image(systemName: icon(for: entry))
                             .font(.system(size: 11))
                             .foregroundStyle(color(for: entry))
                             .frame(width: 16)
                         Text(entry.message)
-                            .font(.caption)
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
                         Text(entry.timestamp.formatted(.relative(presentation: .named)))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .font(Tokens.Typography.micro)
+                            .foregroundStyle(Tokens.Palette.tertiary)
                             .monospacedDigit()
                     }
-                    .padding(.vertical, 5)
+                    .padding(.vertical, Tokens.Spacing.xs)
                 }
             }
         }
@@ -107,26 +285,26 @@ struct DashboardView: View {
     private var runtimeCard: some View {
         PanelCard(title: "Runtime", icon: "workloads") {
             ResponsiveRow {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 7) {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    HStack(spacing: Tokens.Spacing.sm) {
                         StatusDot(
-                            color: runtimeStatusColor, size: 9,
+                            color: runtimeStatusColor, size: 8,
                             active: store.isStartingRuntime || store.isRestartingRuntime
                                 || store.isHealingRuntime)
                         Text(runtimeStatusTitle)
                             .font(Tokens.Typography.metric)
-                            .foregroundStyle(store.isRuntimeRunning ? Color.primary : Color.secondary)
+                            .foregroundStyle(store.isRuntimeRunning ? Tokens.Palette.primary : Tokens.Palette.secondary)
                     }
                     Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(Tokens.Typography.metadata)
+                        .foregroundStyle(Tokens.Palette.secondary)
                 }
             } trailing: {
                 if !store.isRuntimeRunning && store.clientAvailable {
                     Button {
                         Task { await store.startRuntime() }
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: Tokens.Spacing.xs) {
                             WorkspaceIcon(name: "play", size: 14, fallback: "play.fill")
                             Text(
                                 store.isStartingRuntime
@@ -134,13 +312,14 @@ struct DashboardView: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(Tokens.Palette.action)
                     .disabled(store.isStartingRuntime)
                 } else if store.isRuntimeRunning {
-                    HStack(spacing: 8) {
+                    HStack(spacing: Tokens.Spacing.sm) {
                         Button {
                             Task { await store.restartRuntime() }
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: Tokens.Spacing.xs) {
                                 WorkspaceIcon(name: "restart", size: 14, fallback: "arrow.clockwise")
                                 Text(
                                     store.isRestartingRuntime
@@ -152,7 +331,7 @@ struct DashboardView: View {
                         Button {
                             store.requestRuntimeStop()
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: Tokens.Spacing.xs) {
                                 WorkspaceIcon(name: "stop", size: 14, fallback: "stop.fill")
                                 Text(String(localized: "Stop"))
                             }
@@ -168,7 +347,7 @@ struct DashboardView: View {
                     store.activeTab = .workloads
                     store.pendingRunSheet = true
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: Tokens.Spacing.xs) {
                         WorkspaceIcon(name: "play", size: 14, fallback: "play.fill")
                         Text(String(localized: "Run Container…"))
                     }
@@ -179,7 +358,7 @@ struct DashboardView: View {
                     store.activeTab = .images
                     store.pendingPullSheet = true
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: Tokens.Spacing.xs) {
                         WorkspaceIcon(name: "download", size: 14, fallback: "arrow.down.circle")
                         Text(String(localized: "Pull Image…"))
                     }
@@ -191,12 +370,12 @@ struct DashboardView: View {
             .padding(.top, Tokens.Spacing.sm)
 
             if !store.onboardingComplete && store.hvfMachine.needsSetup {
-                Divider().padding(.vertical, 8)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
+                Divider().padding(.vertical, Tokens.Spacing.sm)
+                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                    HStack(spacing: Tokens.Spacing.sm) {
                         Text(String(localized: "First run"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .font(Tokens.Typography.metadata.weight(.semibold))
+                            .foregroundStyle(Tokens.Palette.secondary)
                         Spacer()
                         Button(String(localized: "Open tour")) { showOnboarding = true }
                             .controlSize(.small)
@@ -204,12 +383,12 @@ struct DashboardView: View {
                     MachineSetupView(machine: store.hvfMachine)
                 }
             } else if !store.onboardingComplete && store.isRuntimeRunning {
-                Divider().padding(.vertical, 8)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
+                Divider().padding(.vertical, Tokens.Spacing.sm)
+                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                    HStack(spacing: Tokens.Spacing.sm) {
                         Text(String(localized: "First run"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .font(Tokens.Typography.metadata.weight(.semibold))
+                            .foregroundStyle(Tokens.Palette.secondary)
                         Spacer()
                         Button(String(localized: "Open tour")) { showOnboarding = true }
                             .controlSize(.small)
@@ -224,7 +403,8 @@ struct DashboardView: View {
                                 localized:
                                     "The container kernel is not installed yet — containers can't run without it.")
                         )
-                        .font(.caption)
+                        .font(Tokens.Typography.metadata)
+                        .foregroundStyle(Tokens.Palette.secondary)
                         Button {
                             Task { await store.installRecommendedKernel() }
                         } label: {
@@ -233,56 +413,60 @@ struct DashboardView: View {
                                 fallback: "arrow.down.circle")
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(Tokens.Palette.action)
                         .disabled(store.isInstallingKernel)
                     }
                     if let error = store.kernelInstallError {
-                        Text(error).font(.caption).foregroundStyle(.red)
+                        Text(error)
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.danger)
                     }
                 }
             }
         }
     }
 
-    /// Blue animated bar + download indicator while the kernel downloads.
+    /// Accent animated bar + download indicator while the kernel downloads.
     private var kernelInstallProgress: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+            HStack(spacing: Tokens.Spacing.sm) {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 14))
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(Tokens.Palette.accent)
                     .symbolEffect(.pulse, isActive: !reduceMotion)
                 Text(String(localized: "Downloading the recommended kernel…"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(Tokens.Typography.metadata)
+                    .foregroundStyle(Tokens.Palette.secondary)
                 Spacer()
             }
-            kernelProgressBar(progress: store.kernelInstallFraction ?? 0.15, color: .blue, animated: true)
+            kernelProgressBar(
+                progress: store.kernelInstallFraction ?? 0.15, color: Tokens.Palette.accent, animated: true)
             DisclosureGroup(String(localized: "Details")) {
                 ScrollView {
                     Text(store.kernelInstallProgress.joined(separator: "\n"))
-                        .font(.footnote.monospaced())
+                        .font(Tokens.Typography.log)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 80)
             }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
+            .font(Tokens.Typography.micro)
+            .foregroundStyle(Tokens.Palette.secondary)
         }
     }
 
-    /// Green full bar + checkmark once the kernel is in place.
+    /// Success full bar + checkmark once the kernel is in place.
     private var kernelInstallCompleteView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+            HStack(spacing: Tokens.Spacing.sm) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 14))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(Tokens.Palette.success)
                 Text(String(localized: "Kernel installed"))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.green)
+                    .font(Tokens.Typography.metadata.weight(.medium))
+                    .foregroundStyle(Tokens.Palette.success)
                 Spacer()
             }
-            kernelProgressBar(progress: 1.0, color: .green, animated: false)
+            kernelProgressBar(progress: 1.0, color: Tokens.Palette.success, animated: false)
         }
     }
 
@@ -290,20 +474,10 @@ struct DashboardView: View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.secondary.opacity(0.15))
+                    .fill(Tokens.Palette.separator.opacity(0.45))
                 Capsule()
                     .fill(color)
-                    .frame(width: max(6, geo.size.width * min(1, max(0, progress))))
-                    .overlay {
-                        if animated {
-                            // Sweep highlight so an indeterminate install still reads as "moving".
-                            LinearGradient(
-                                colors: [.white.opacity(0.0), .white.opacity(0.35), .white.opacity(0.0)],
-                                startPoint: .leading, endPoint: .trailing
-                            )
-                            .clipShape(Capsule())
-                        }
-                    }
+                    .frame(width: max(8, geo.size.width * min(1, max(0, progress))))
             }
         }
         .frame(height: 8)
@@ -360,7 +534,7 @@ struct DashboardView: View {
     /// Rolling system-wide CPU + memory charts across all running containers.
     private var liveResourcesCard: some View {
         PanelCard {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                 HStack {
                     HStack(spacing: Tokens.Spacing.sm) {
                         WorkspaceIcon(name: "activity", size: 16, fallback: "waveform.path.ecg")
@@ -406,59 +580,42 @@ struct DashboardView: View {
         let memory = memorySummary(samples)
         let network = netSummary(samples)
         if samples.count < 2 {
-            HStack(spacing: 8) {
+            HStack(spacing: Tokens.Spacing.sm) {
                 Image(systemName: "waveform.path.ecg")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Tokens.Palette.secondary)
                     .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
-                Text(String(localized: "Sampling…")).font(.caption).foregroundStyle(.secondary)
+                Text(String(localized: "Sampling…"))
+                    .font(Tokens.Typography.metadata)
+                    .foregroundStyle(Tokens.Palette.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.vertical, 20)
+            .padding(.vertical, Tokens.Spacing.contentInset)
         } else {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 16) {
+                    HStack(spacing: Tokens.Spacing.lg) {
+                        metricSummary(label: "CPU", value: cpu, icon: "cpu", color: Tokens.Chart.cpu)
+                        metricSummary(label: "Memory", value: memory, icon: "memorychip", color: Tokens.Chart.memory)
                         metricSummary(
-                            label: "CPU",
-                            value: cpu,
-                            icon: "cpu",
-                            color: Tokens.Chart.cpu)
-                        metricSummary(
-                            label: "Memory",
-                            value: memory,
-                            icon: "memorychip",
-                            color: Tokens.Chart.memory)
-                        metricSummary(
-                            label: "Network",
-                            value: network,
-                            icon: "arrow.left.arrow.right",
+                            label: "Network", value: network, icon: "arrow.left.arrow.right",
                             color: Tokens.Chart.networkRx)
                         Spacer()
                         Text("last \(samples.count) samples · \(spanText(samples)) of data")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .font(Tokens.Typography.micro)
+                            .foregroundStyle(Tokens.Palette.tertiary)
                     }
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                        HStack(spacing: Tokens.Spacing.lg) {
+                            metricSummary(label: "CPU", value: cpu, icon: "cpu", color: Tokens.Chart.cpu)
                             metricSummary(
-                                label: "CPU",
-                                value: cpu,
-                                icon: "cpu",
-                                color: Tokens.Chart.cpu)
+                                label: "Memory", value: memory, icon: "memorychip", color: Tokens.Chart.memory)
                             metricSummary(
-                                label: "Memory",
-                                value: memory,
-                                icon: "memorychip",
-                                color: Tokens.Chart.memory)
-                            metricSummary(
-                                label: "Network",
-                                value: network,
-                                icon: "arrow.left.arrow.right",
+                                label: "Network", value: network, icon: "arrow.left.arrow.right",
                                 color: Tokens.Chart.networkRx)
                         }
                         Text("last \(samples.count) samples · \(spanText(samples)) of data")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .font(Tokens.Typography.micro)
+                            .foregroundStyle(Tokens.Palette.tertiary)
                     }
                 }
                 Chart {
@@ -480,7 +637,7 @@ struct DashboardView: View {
                             x: .value("Time", sample.timestamp),
                             y: .value("Memory", Double(sample.memoryUsedBytes))
                         )
-                        .foregroundStyle(Tokens.Chart.memory.opacity(0.2))
+                        .foregroundStyle(Tokens.Chart.memory.opacity(0.18))
                         LineMark(
                             x: .value("Time", sample.timestamp),
                             y: .value("Memory", Double(sample.memoryUsedBytes))
@@ -495,7 +652,6 @@ struct DashboardView: View {
                         AxisGridLine()
                         AxisValueLabel {
                             if let bytes = value.as(Double.self) {
-                                // ByteCountFormatter renders 0 as "Zero KB".
                                 Text(bytes <= 0 ? "0" : ByteFormat.string(Int64(bytes)))
                             }
                         }
@@ -517,17 +673,20 @@ struct DashboardView: View {
     }
 
     private func metricSummary(label: String, value: String, icon: String, color: Color) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: Tokens.Spacing.xs) {
             WorkspaceIcon(
                 name: icon == "memorychip" ? "memory" : icon == "cpu" ? "cpu" : "network", size: 16, fallback: icon
             )
             .foregroundStyle(color)
             VStack(alignment: .leading, spacing: 0) {
                 Text(value)
-                    .font(.callout.weight(.semibold).monospacedDigit())
+                    .font(Tokens.Typography.compactMetric)
+                    .foregroundStyle(Tokens.Palette.primary)
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: value)
-                Text(label).font(.caption2).foregroundStyle(.secondary)
+                Text(label)
+                    .font(Tokens.Typography.micro)
+                    .foregroundStyle(Tokens.Palette.secondary)
             }
         }
     }
@@ -571,8 +730,8 @@ struct DashboardView: View {
     /// One glance at every resource class; each tile jumps to its tab.
     private var resourcesGrid: some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 170), spacing: 10)],
-            spacing: 10
+            columns: [GridItem(.adaptive(minimum: 170), spacing: Tokens.Spacing.md)],
+            spacing: Tokens.Spacing.md
         ) {
             resourceTile(
                 title: "Containers",
@@ -609,7 +768,7 @@ struct DashboardView: View {
                 value: store.diskUsage.map { ByteFormat.string($0.totalReclaimableBytes) } ?? "—",
                 icon: "cache-clean", fallback: "externaldrive.badge.xmark",
                 color: Tokens.Palette.warning,
-                tab: .dashboard)
+                tab: .storage)
         }
     }
 
@@ -622,13 +781,11 @@ struct DashboardView: View {
 
     private func resourceTile(
         title: String, value: String, icon: String, fallback: String, color: Color, tab: AppStore.ActiveTab
-    )
-        -> some View
-    {
+    ) -> some View {
         Button {
             store.activeTab = tab
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                 HStack(spacing: Tokens.Spacing.sm) {
                     WorkspaceIconTile(name: icon, size: 28, iconSize: 16, color: color, fallback: fallback)
                     Text(title)
@@ -639,6 +796,7 @@ struct DashboardView: View {
                 }
                 Text(value)
                     .font(Tokens.Typography.body.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Tokens.Palette.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                     .help(value)
@@ -648,6 +806,7 @@ struct DashboardView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Tokens.Spacing.md)
             .cardSurface(cornerRadius: Tokens.Radius.lg, fillOpacity: 1)
+            .subtleHoverSurface(cornerRadius: Tokens.Radius.lg)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -659,13 +818,14 @@ struct DashboardView: View {
     private var diskUsageCard: some View {
         PanelCard(title: "Disk Usage", icon: "storage", subtitle: "Bars show the reclaimable share of each category.") {
             if let usage = store.diskUsage {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
                     HStack {
                         Text("Total reclaimable")
-                            .font(.caption.weight(.semibold))
+                            .font(Tokens.Typography.metadata.weight(.semibold))
+                            .foregroundStyle(Tokens.Palette.primary)
                         Spacer()
                         Text(ByteFormat.string(usage.totalReclaimableBytes))
-                            .font(.callout.weight(.semibold).monospacedDigit())
+                            .font(Tokens.Typography.compactMetric)
                             .foregroundStyle(Tokens.Palette.warning)
                     }
                     categoryRow(name: "Containers", category: usage.containers)
@@ -673,7 +833,7 @@ struct DashboardView: View {
                     categoryRow(name: "Volumes", category: usage.volumes)
                     LazyVGrid(
                         columns: [GridItem(.adaptive(minimum: 180), alignment: .leading)], alignment: .leading,
-                        spacing: 8
+                        spacing: Tokens.Spacing.sm
                     ) {
                         pruneButton("Prune Containers", destructive: false) { pendingPrune = .containers }
                         pruneButton("Prune Dangling Images", destructive: false) { pendingPrune = .imagesDangling }
@@ -683,26 +843,28 @@ struct DashboardView: View {
                 }
             } else {
                 Text("Disk usage unavailable")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(Tokens.Typography.metadata)
+                    .foregroundStyle(Tokens.Palette.secondary)
             }
         }
     }
 
     private func categoryRow(name: String, category: Micropod_V1_DiskCategory) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Tokens.Spacing.sm) {
             Text(name)
-                .font(.caption)
+                .font(Tokens.Typography.metadata)
+                .foregroundStyle(Tokens.Palette.secondary)
                 .frame(width: 80, alignment: .leading)
             WorkspaceBudgetMeter(
                 used: category.reclaimableBytes, cap: category.sizeBytes,
                 label: "\(name) reclaimable storage", color: Tokens.Palette.warning)
             Text(ByteFormat.string(category.sizeBytes))
-                .font(.caption2.monospacedDigit())
-                .frame(width: 70, alignment: .trailing)
+                .font(Tokens.Typography.micro.monospacedDigit())
+                .foregroundStyle(Tokens.Palette.primary)
+                .frame(width: 72, alignment: .trailing)
             if category.reclaimableBytes > 0 {
                 Text("\(ByteFormat.string(category.reclaimableBytes)) reclaimable")
-                    .font(.caption2)
+                    .font(Tokens.Typography.micro.monospacedDigit())
                     .foregroundStyle(Tokens.Palette.warning)
             }
         }
@@ -714,7 +876,7 @@ struct DashboardView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
-        .tint(destructive ? .red : nil)
+        .tint(destructive ? Tokens.Palette.danger : nil)
     }
 
     /// What the prune confirmation is asking about.
@@ -755,15 +917,15 @@ struct DashboardView: View {
             let visible = Array(running.prefix(8))
             if running.isEmpty {
                 Text("No running workloads")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(Tokens.Typography.metadata)
+                    .foregroundStyle(Tokens.Palette.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, Tokens.Spacing.md)
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, container in
                         if index > 0 {
-                            Divider().padding(.leading, 42)
+                            Divider().padding(.leading, 44)
                         }
                         DashboardContainerRow(
                             container: container,
@@ -775,8 +937,8 @@ struct DashboardView: View {
                             store.activeTab = .workloads
                         }
                         .buttonStyle(.borderless)
-                        .font(.caption)
-                        .padding(.top, 8)
+                        .font(Tokens.Typography.metadata)
+                        .padding(.top, Tokens.Spacing.sm)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -795,16 +957,17 @@ struct DashboardContainerRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Tokens.Spacing.md) {
             WorkspaceIconTile(name: "container", size: 32, iconSize: 18, fallback: "shippingbox")
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
+                HStack(spacing: Tokens.Spacing.sm) {
                     Text(container.id)
                         .font(Tokens.Typography.body.weight(.semibold))
+                        .foregroundStyle(Tokens.Palette.primary)
                         .lineLimit(1)
                     Text(container.image)
                         .font(Tokens.Typography.metadata)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Tokens.Palette.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -812,13 +975,13 @@ struct DashboardContainerRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let stats {
-                HStack(spacing: 10) {
+                HStack(spacing: Tokens.Spacing.md) {
                     metric("\(Int(stats.cpuPercent))%", icon: "cpu")
                     metric(ByteFormat.string(stats.memoryUsedBytes), icon: "memorychip")
                     if !container.ipv4Address.isEmpty {
                         Text(container.ipv4Address)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                            .font(Tokens.Typography.micro.monospaced())
+                            .foregroundStyle(Tokens.Palette.secondary)
                     }
                 }
             }
@@ -827,21 +990,19 @@ struct DashboardContainerRow: View {
     }
 
     private var workloadMetadata: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Tokens.Spacing.sm) {
             WorkspaceStatusBadge(title: "Running", color: Tokens.Palette.success, compact: true)
-            // Provenance is a fact, not an action — no arrow glyph for direct
-            // launches (it read as a link). Compose keeps its stack icon.
             if metadata.source == .compose {
                 Label("Compose", systemImage: "square.stack.3d.up")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Tokens.Palette.secondary)
                     .fixedSize()
             } else {
                 Text("Direct")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Tokens.Palette.secondary)
             }
             if metadata.isAgent {
                 Label("Agent", systemImage: "terminal")
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(Tokens.Palette.accentText)
                     .fixedSize()
             }
             if let jobID = metadata.jobID {
@@ -855,16 +1016,17 @@ struct DashboardContainerRow: View {
                     .truncationMode(.tail)
             }
         }
-        .font(.caption2)
-        .foregroundStyle(.tertiary)
+        .font(Tokens.Typography.micro)
+        .foregroundStyle(Tokens.Palette.tertiary)
     }
 
     private func metric(_ text: String, icon: String) -> some View {
-        HStack(spacing: 3) {
+        HStack(spacing: Tokens.Spacing.xs) {
             WorkspaceIcon(name: icon == "cpu" ? "cpu" : "memory", size: 12, fallback: icon)
                 .foregroundStyle(Tokens.Palette.secondary)
             Text(text)
-                .font(.caption2.monospacedDigit())
+                .font(Tokens.Typography.micro.monospacedDigit())
+                .foregroundStyle(Tokens.Palette.primary)
                 .contentTransition(.numericText())
                 .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: text)
         }

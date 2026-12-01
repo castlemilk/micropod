@@ -51,7 +51,7 @@ export function validateTag(listing, manifest, required = false) {
     if (!resolved || resolved[0] !== manifest.source) throw new Error("tag does not resolve to qualified source");
 }
 export function validateMetadata(release, manifest) {
-    if (!["informational", "workload-preserving-candidate", "workload-preserving-v1"].includes(manifest.policy) || !/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(manifest.tag) || !/^[0-9a-f]{40}$/.test(manifest.source)) {
+    if (!["informational", "workload-preserving-candidate", "workload-preserving-v1", "hvf-v1"].includes(manifest.policy) || !/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(manifest.tag) || !/^[0-9a-f]{40}$/.test(manifest.source)) {
         throw new Error("invalid qualified publication policy");
     }
     if (release.id !== manifest.releaseID || release.tag_name !== manifest.tag || release.target_commitish !== manifest.source || release.prerelease !== false || typeof release.draft !== "boolean") {
@@ -75,7 +75,7 @@ export function publicationOptions(manifest, channel, repository = process.cwd()
         if (channel !== "stable") throw new Error("announcements use the stable feed");
         return { version: manifest.tag, url: `https://github.com/castlemilk/micropod/releases/tag/${manifest.tag}`, informational: true };
     }
-    if (!["workload-preserving-candidate", "workload-preserving-v1"].includes(manifest.policy) ||
+    if (!["workload-preserving-candidate", "workload-preserving-v1", "hvf-v1"].includes(manifest.policy) ||
         !admitsWorkloadManifest(manifest)) {
         throw new Error("unsupported workload publication policy");
     }
@@ -83,7 +83,19 @@ export function publicationOptions(manifest, channel, repository = process.cwd()
         throw new Error("an unaccepted candidate cannot enter the stable feed");
     }
     if (!["stable", "qualification"].includes(channel)) throw new Error("unknown feed channel");
-    if (channel === "stable") {
+    if (channel === "stable" && manifest.policy === "hvf-v1") {
+        const evidence = manifest.hvfQualification;
+        if (!evidence || !/^docs\/hvf-qualification\/v\d+\.\d+\.\d+\.json$/.test(evidence.path) ||
+            !/^[0-9a-f]{64}$/.test(evidence.sha256)) throw new Error("missing HVF qualification evidence");
+        const bytes = readFileSync(join(repository, evidence.path));
+        if (createHash("sha256").update(bytes).digest("hex") !== evidence.sha256) throw new Error("HVF qualification bytes changed");
+        const proof = JSON.parse(bytes);
+        if (proof.schema !== 1 || proof.source !== manifest.source || proof.targetVersion !== manifest.tag.slice(1) ||
+            proof.payloadVerified !== true || proof.smokePassed !== true || proof.upgradePassed !== true ||
+            proof.rollbackPassed !== true) {
+            throw new Error("incomplete HVF qualification evidence");
+        }
+    } else if (channel === "stable") {
         const evidence = manifest.continuityAcceptance;
         if (!evidence || !/^docs\/updater-acceptance\/v\d+\.\d+\.\d+\.json$/.test(evidence.path) ||
             !/^[0-9a-f]{64}$/.test(evidence.sha256)) throw new Error("missing continuity acceptance evidence");

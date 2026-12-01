@@ -3,7 +3,7 @@
   "info": {
     "title": "Micropod API \u00b7 ContainerService",
     "description": "## micropod.v1.ContainerService\n\nContainer lifecycle, logs, stats, and exec against the Apple `container`\n runtime.",
-    "version": "0.11.4",
+    "version": "0.13.12",
     "contact": {
       "name": "Micropod",
       "url": "https://github.com/castlemilk/micropod"
@@ -1330,6 +1330,14 @@
             "title": "oom_kill_count",
             "format": "int64",
             "description": "Processes in the container killed by the kernel OOM killer since it\n started (cgroup `memory.events` oom_kill), read from the guest agent.\n Unset = not reported (CLI and Docker backends, a guest agent that did\n not answer in time, or one without memory-event support); a set 0\n means \"read, no OOM kills\". Native backend only."
+          },
+          "blockIoObserved": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "block_io_observed",
+            "description": "Whether the backend observed both block byte counters in this sample.\n true includes measured zero; false means unavailable. Absent is an older\n producer: a positive counter is reported, but zero has unknown presence.\n These counters cover every container device, not individual cache volumes."
           }
         },
         "title": "ContainerStats",
@@ -1891,6 +1899,18 @@
             "title": "sandbox",
             "description": "Sandbox-only behaviour \u2014 host ports the guest may reach, an egress\n allowlist, proxy-injected secrets. Honoured by `runtime: \"sandbox\"`;\n other engines fail the request with `unimplemented` rather than drop it.",
             "$ref": "#/components/schemas/micropod.v1.SandboxOptions"
+          },
+          "initImage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "examples": [
+              "registry.example.com/vminit:0.47.0-custom.1"
+            ],
+            "title": "init_image",
+            "minLength": 1,
+            "description": "Init image the micro-VM boots from in place of the runtime's default\n (`container run --init-image`), e.g. a vminit build that adds a guest\n service. The native backend of the \"apple\" engine honours it only when\n the image's config label `org.opencontainers.image.base.name` equals the\n runtime's default init image (the `vminit.image` property): an init\n image built for another runtime version may not speak the host's\n guest-agent protocol. Otherwise the VM boots the default init image and\n the container's `com.micropod.init-image.fallback` label holds the\n reason. The `com.micropod.init-image` label names the init image the VM\n booted.\n Follows `no_pull` like `image`. Servers that honour it list\n \"init_image\" in `PingResponse.features`. Other engines fail the request\n with `unimplemented`."
           }
         },
         "title": "RunContainerRequest",
@@ -2002,6 +2022,11 @@
             "minimum": 512,
             "format": "int64",
             "description": "Root disk size in MiB for image bases (0 = the default, 8192)."
+          },
+          "rootlessDocker": {
+            "type": "boolean",
+            "title": "rootless_docker",
+            "description": "Use the isolated VM as a Linux host for rootless Docker. Proc mount\n locks are omitted so child user namespaces can mount their own proc.\n Requires no host mounts, ports, exposed host services or checkpoints.\n Does not grant extra capabilities or a host Docker socket."
           }
         },
         "title": "SandboxOptions",
@@ -2156,6 +2181,11 @@
             "minimum": 0,
             "format": "int64",
             "description": "Number of lines to drop from the start of the stream (after `tail` is\n applied). Lets a client re-open a stream after a transport error\n without replaying lines it already delivered."
+          },
+          "noFollow": {
+            "type": "boolean",
+            "title": "no_follow",
+            "description": "Send the tail (`tail` lines; every line when 0), then end the stream\n instead of following the container. A client on a kept connection\n reads it to the end and reuses the connection."
           }
         },
         "title": "StreamLogsRequest",

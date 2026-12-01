@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const script = join(repo, "scripts/verify_release_payload.sh");
 const entitlements = join(repo, "signing/micropod-vmm.entitlements");
+const cliEntitlements = join(repo, "signing/micropod-cli.entitlements");
 const source = "0123456789abcdef0123456789abcdef01234567";
 let scratch;
 let vmmTemplate;
@@ -57,12 +58,15 @@ function file(path, bytes, mode = 0o644) {
     chmodSync(path, mode);
 }
 
-// signVMM(path, how): "entitled" (as release packaging signs it), "plain"
-// (validly signed without the hypervisor entitlement) or "unsigned".
-function signVMM(path, how = "entitled") {
+// signMachO(path, entitlementPath): signs with optional entitlement or removes signature.
+function signMachO(path, how = "entitled", entitlementPath = entitlements) {
     if (how === "unsigned") return run("codesign", ["--remove-signature", path]);
-    const extra = how === "entitled" ? ["--entitlements", entitlements] : [];
+    const extra = how === "entitled" && entitlementPath ? ["--entitlements", entitlementPath] : [];
     run("codesign", ["--force", "--sign", "-", ...extra, path]);
+}
+
+function signVMM(path, how = "entitled") {
+    signMachO(path, how, entitlements);
 }
 
 // The HVF runtime in one layout: the VMM in `bin`, the rest in `resources`.
@@ -75,10 +79,24 @@ function payload(bin, resources, { engineCommit = source, engineDirty = false } 
     file(join(resources, "vmlinux-hvf"), kernel());
     file(join(resources, "mp-hvf-init.cpio"), initrd());
     const tools = join(resources, "micropod-oci-tools");
-    for (const name of ["crun-1.31-arm64", "runner/bin/containerd", "runner/bin/containerd-shim-runc-v2", "runner/bin/job", "runner/bin/buildkitd"]) {
+    for (const name of [
+        "crun-1.31-arm64",
+        "runner/bin/containerd",
+        "runner/bin/containerd-shim-runc-v2",
+        "runner/bin/job",
+        "runner/bin/buildkitd",
+        "runner/emulators/qemu-x86_64",
+        "e2fsprogs/e2fsck",
+        "e2fsprogs/resize2fs",
+        "runner/cni/bridge",
+        "runner/cni/macvlan",
+        "runner/cni/host-local",
+        "runner/cni/loopback",
+    ]) {
         file(join(tools, name), elf(), 0o755);
     }
     file(join(tools, "runner/start.sh"), "#!/bin/sh\nexit 0\n", 0o755);
+    file(join(tools, "runner/cni/micropod-bridge"), "#!/bin/sh\nexit 0\n", 0o755);
     file(join(tools, "runner/buildkitd.toml"), "[grpc]\n");
     file(join(tools, "runner/containerd.toml"), "version = 3\n");
     file(join(tools, "runner/manifest.json"), JSON.stringify({ engineCommit, engineDirty, cacheApi: 1, buildkit: "v0.26.2", capabilities: ["caches", "buildkit", "grpc-build"] }));
@@ -86,7 +104,21 @@ function payload(bin, resources, { engineCommit = source, engineDirty = false } 
 
 function app(dir, options) {
     const bundle = join(dir, "Micropod.app");
-    payload(join(bundle, "Contents/MacOS"), join(bundle, "Contents/Resources"), options);
+    const bin = join(bundle, "Contents/MacOS");
+    const res = join(bundle, "Contents/Resources");
+    payload(bin, res, options);
+    for (const [name, ent] of [["MicropodAPI", cliEntitlements], ["micropod-cli", cliEntitlements], ["MicropodMCP", null]]) {
+        const dest = join(bin, name);
+        copyFileSync(vmmTemplate, dest);
+        chmodSync(dest, 0o755);
+        signMachO(dest, ent ? "entitled" : "plain", ent);
+    }
+    file(join(res, "micropod-guest"), elf(), 0o755);
+    file(join(res, "release-manifest.json"), JSON.stringify({
+        schema: 1, version: "0.14.1", sourceRevision: source, channel: "stable",
+        publishedAt: "2026-12-01T00:00:00Z", protocolVersion: 1, minimumUpdateVersion: "0.13.6",
+        hvfPayload: { digest: "a".repeat(64), files: {} },
+    }));
     file(join(bundle, "Contents/Info.plist"), "<plist/>\n");
     return bundle;
 }
@@ -115,6 +147,16 @@ const assets = [
     ["Contents/Resources/micropod-oci-tools/runner/buildkitd.toml", "HVF asset micropod-oci-tools/runner/buildkitd.toml is missing"],
     ["Contents/Resources/micropod-oci-tools/runner/containerd.toml", "HVF asset micropod-oci-tools/runner/containerd.toml is missing"],
     ["Contents/Resources/micropod-oci-tools/runner/manifest.json", "HVF asset micropod-oci-tools/runner/manifest.json is missing"],
+    ["Contents/Resources/micropod-oci-tools/runner/emulators/qemu-x86_64", "HVF asset micropod-oci-tools/runner/emulators/qemu-x86_64 is missing"],
+    ["Contents/Resources/micropod-oci-tools/e2fsprogs/e2fsck", "HVF asset micropod-oci-tools/e2fsprogs/e2fsck is missing"],
+    ["Contents/Resources/micropod-oci-tools/e2fsprogs/resize2fs", "HVF asset micropod-oci-tools/e2fsprogs/resize2fs is missing"],
+    ["Contents/Resources/micropod-oci-tools/runner/cni/bridge", "HVF asset micropod-oci-tools/runner/cni/bridge is missing"],
+    ["Contents/Resources/micropod-oci-tools/runner/cni/micropod-bridge", "HVF asset micropod-oci-tools/runner/cni/micropod-bridge is missing"],
+    ["Contents/Resources/micropod-guest", "micropod-guest is missing"],
+    ["Contents/Resources/release-manifest.json", "release-manifest.json is missing"],
+    ["Contents/MacOS/MicropodAPI", "MicropodAPI is missing"],
+    ["Contents/MacOS/micropod-cli", "micropod-cli is missing"],
+    ["Contents/MacOS/MicropodMCP", "MicropodMCP is missing"],
 ];
 
 test("a complete app bundle passes and its assets are summarised with their sizes", () => {
@@ -130,7 +172,7 @@ test("a complete app bundle passes and its assets are summarised with their size
         assert.ok(size > 0, row);
         if (bytes !== null) assert.equal(size, bytes, row);
     }
-    assert.match(table, /\| Micropod\.app \| micropod-oci-tools\/ \| [1-9][0-9]* \| 9 files \|/);
+    assert.match(table, /\| Micropod\.app \| micropod-oci-tools\/ \| [1-9][0-9]* \| 17 files \|/);
 });
 
 test("a bundle missing any one HVF asset fails and names it", () => {
@@ -145,8 +187,11 @@ test("every missing asset is reported, not just the first", () => {
     const bundle = join(fresh("empty"), "Micropod.app");
     mkdirSync(join(bundle, "Contents/MacOS"), { recursive: true });
     const result = verify(bundle);
-    assertRefused(result, "micropod-vmm is missing", "vmlinux-hvf is missing", "mp-hvf-init.cpio is missing", "micropod-oci-tools/ (guest tool bundle) is missing");
-    assert.match(result.stderr, /failed with 4 problem\(s\)/);
+    assertRefused(result, "micropod-vmm is missing", "vmlinux-hvf is missing", "mp-hvf-init.cpio is missing",
+        "micropod-oci-tools/ (guest tool bundle) is missing", "MicropodAPI is missing",
+        "micropod-cli is missing", "MicropodMCP is missing", "micropod-guest is missing",
+        "release-manifest.json is missing");
+    assert.match(result.stderr, /failed with 9 problem\(s\)/);
 });
 
 test("empty, symlinked, non-executable or foreign-architecture assets fail", () => {
@@ -201,7 +246,21 @@ test("--source pins the guest engine to the release commit, built from a clean t
     assertRefused(verify(bundle), "does not declare the buildkit capability");
 });
 
-// The release tarball: the app plus the same runtime flat beside the CLI.
+// Deduplicated release tarball: Micropod.app + relative bin/ symlinks.
+function dedupTarball(dir, mutate = () => {}) {
+    const tree = join(dir, "tree");
+    app(tree);
+    mkdirSync(join(tree, "bin"), { recursive: true });
+    symlinkSync("../Micropod.app/Contents/MacOS/micropod-cli", join(tree, "bin/micropod"));
+    symlinkSync("../Micropod.app/Contents/MacOS/MicropodMCP", join(tree, "bin/micropod-mcp"));
+    mutate(tree);
+    const archive = join(dir, "Micropod.9.9.9.tgz");
+    const members = ["Micropod.app", "bin", "micropod-vmm"].filter((m) => existsSync(join(tree, m)));
+    run("tar", ["-czf", archive, "-C", tree, ...members]);
+    return archive;
+}
+
+// Legacy flat release tarball: the app plus the same runtime flat beside the CLI.
 function tarball(dir, mutate = () => {}) {
     const tree = join(dir, "tree");
     app(tree);
@@ -213,7 +272,18 @@ function tarball(dir, mutate = () => {}) {
     return archive;
 }
 
-test("the standalone tarball carries the runtime too, identical to the app's copy", () => {
+test("the deduplicated tarball verifies Micropod.app and bin/ symlinks and refuses root duplicates", () => {
+    assert.equal(verify("--source", source, dedupTarball(fresh("dedup"))).status, 0);
+    assertRefused(verify(dedupTarball(fresh("dedup-bad-link"), (tree) => {
+        rmSync(join(tree, "bin/micropod"));
+        symlinkSync("/tmp/elsewhere", join(tree, "bin/micropod"));
+    })), "bin/micropod points to");
+    assertRefused(verify(dedupTarball(fresh("dedup-dup"), (tree) => {
+        copyFileSync(join(tree, "Micropod.app/Contents/MacOS/micropod-vmm"), join(tree, "micropod-vmm"));
+    })), "unexpectedly duplicates micropod-vmm at root");
+});
+
+test("the legacy flat tarball carries the runtime too, identical to the app's copy", () => {
     assert.equal(verify("--source", source, tarball(fresh("tgz"))).status, 0);
     assertRefused(verify(tarball(fresh("tgz-missing"), (tree) => rmSync(join(tree, "vmlinux-hvf")))), "Micropod.9.9.9.tgz: HVF asset vmlinux-hvf is missing");
     assertRefused(verify(tarball(fresh("tgz-app-missing"), (tree) => rmSync(join(tree, "Micropod.app/Contents/Resources/micropod-oci-tools/runner/bin/job")))),

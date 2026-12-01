@@ -11,22 +11,26 @@ struct MenuBarLabel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: Tokens.Spacing.xs) {
             Image(nsImage: MenuBarImages.brandMark)
                 .renderingMode(.template)
                 .overlay(alignment: .bottomTrailing) {
-                    Circle().fill(healthColor).frame(width: 5, height: 5)
-                        .overlay(Circle().strokeBorder(.background, lineWidth: 0.8))
+                    Circle()
+                        .fill(healthColor)
+                        .frame(width: 6, height: 6)
+                        .overlay(Circle().strokeBorder(.background, lineWidth: 1))
                         .offset(x: 2, y: 1)
                         .accessibilityHidden(true)
                 }
             if showMenuBarCount, runningCount > 0 {
                 Text("\(runningCount)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: runningCount)
                 if let cpu = cpuLabel {
-                    Text(cpu).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(cpu)
+                        .font(.system(size: 11, weight: .regular).monospacedDigit())
+                        .foregroundStyle(Tokens.Palette.secondary)
                 }
             }
         }
@@ -37,13 +41,26 @@ struct MenuBarLabel: View {
         .accessibilityLabel(accessibilityLabel)
     }
 
-    private var runningCount: Int { store.workloadItems.count { $0.isRunning } }
+    private var runningCount: Int {
+        let workloads = store.workloadItems.count { $0.isRunning }
+        if workloads > 0 { return workloads }
+        if store.hvfMachine.drivesHeader, let status = store.hvfMachine.status, status.hasContainersRunning {
+            return Int(status.containersRunning)
+        }
+        return 0
+    }
 
     private var cpuLabel: String? {
-        guard store.isRuntimeRunning else { return nil }
-        let metrics = MenuBarGuestMetrics(workloads: store.workloadItems)
-        guard metrics.cpuText != "—" else { return nil }
-        return metrics.cpuText.replacingOccurrences(of: " ", with: "") + "c"
+        if store.isRuntimeRunning {
+            let metrics = MenuBarGuestMetrics(workloads: store.workloadItems)
+            if metrics.cpuText != "—" {
+                return metrics.cpuText.replacingOccurrences(of: " ", with: "") + "c"
+            }
+        }
+        if store.hvfMachine.drivesHeader, store.hvfMachine.phase == .running, let cap = store.hvfMachine.capacity {
+            return String(format: "%.2fc", cap.usage.cpuBusyCpus)
+        }
+        return nil
     }
 
     private var accessibilityLabel: String {
@@ -70,7 +87,10 @@ struct MenuBarLabel: View {
     }
 
     private var healthColor: Color {
-        if store.hvfMachine.drivesHeader { return store.hvfMachine.color }
+        if store.hvfMachine.drivesHeader {
+            if store.hvfMachine.capacity?.headroom.underPressure == true { return Tokens.Palette.warning }
+            return store.hvfMachine.color
+        }
         if !store.clientAvailable { return Tokens.Palette.danger }
         if store.runtimeHealth == .wedged || store.isHealingRuntime || store.isStartingRuntime
             || store.isRestartingRuntime || store.isInstallingKernel || helpersDegraded

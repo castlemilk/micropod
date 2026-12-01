@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Documentation: Micropod</title>
+  <meta name="description" content="Install, operate, cache, isolate, and self-update Micropod on macOS Apple Silicon, including headless CI rigs and Cuttlefish runner integration." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/docs/" />
+  <link rel="icon" type="image/png" href="../icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../site.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="wordmark" href="../">
+        <span class="wordmark-mark" aria-hidden="true">M</span>
+        <span>Micropod</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-mobile-hide" href="../#features">Features</a>
+        <a href="../benchmarks/">Benchmarks</a>
+        <a href="./" aria-current="page">Docs</a>
+        <a class="nav-optional" href="../api/">API</a>
+        <a href="../blog/">Blog</a>
+        <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-intro field-band">
+      <div class="container">
+        <h1>Micropod Documentation</h1>
+        <p class="lead">Everything required to install the macOS app or headless CLI, run shared containers and VM sandboxes, wire GitHub Actions runners, tune 15-tool caches, and manage signed self-updates.</p>
+        <div style="margin-top: var(--space-lg)">
+          <label class="sr-only" for="docs-search">Filter documentation sections</label>
+          <input id="docs-search" class="search-input" type="search" placeholder="Filter topics (install, sandbox, runners, cache, update, cuttlefish)..." autocomplete="off" />
+        </div>
+      </div>
+    </section>
+
+    <div class="container docs-shell">
+      <aside class="docs-nav" aria-label="Documentation topics">
+        <span class="docs-nav-group">Getting started</span>
+        <a href="#install">Quick install</a>
+        <a href="#engine">Shared HVF engine</a>
+        <span class="docs-nav-group">Workloads</span>
+        <a href="#sandboxes">VM sandboxes</a>
+        <a href="#runners">GitHub Actions runners</a>
+        <a href="#caches">15-tool shared caches</a>
+        <span class="docs-nav-group">Operations</span>
+        <a href="#updates">Self-updating &amp; releases</a>
+        <a href="#cuttlefish">Cuttlefish rig integration</a>
+        <a href="../api/">API &amp; MCP reference</a>
+      </aside>
+
+      <div class="docs-content">
+        <section class="docs-section" id="install" data-doc-topic="install dmg curl headless setup macos silicon">
+          <h2>Quick install</h2>
+          <p>Micropod ships as a signed macOS app bundle (DMG) and a single-command shell installer. Both bundle the CLI, the Rust HVF VMM, Linux kernel, compressed ext4 rootfs, e2fsprogs, and the 74-tool MCP server so installations finish offline without Homebrew or extra downloads.</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># 1. Interactive shell installer (verifies Ed25519 manifest signature)</span>
+$ curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | sh
+
+<span class="c-dim"># 2. Headless CI or Mac mini rig bootstrap (no GUI required)</span>
+$ micropod setup --headless
+
+<span class="c-dim"># 3. Confirm readiness and Docker socket link</span>
+$ micropod status
+$ docker info</pre>
+          </div>
+          <p>On desktop Macs, open <code>Micropod.app</code> from Applications to launch the menu-bar monitor and desktop dashboard. On headless rigs, <code>micropod setup --headless</code> installs the user LaunchAgents for the shared HVF machine and the local Connect/REST API daemon (<code>com.skunkworq.micropod.api</code>).</p>
+        </section>
+
+        <section class="docs-section" id="engine" data-doc-topic="engine hvf vm machine capacity disk containerd amd64 qemu">
+          <h2>Shared HVF engine</h2>
+          <p>The core engine runs one rootless Hypervisor.framework Linux VM managed by <code>micropod-vmm</code> and containerd 2.2. Every container shares the guest kernel, page cache, Virtio-FS mount table, and containerd content store, yielding 271 ms cold boots and ~7 MiB guest RAM per idle container.</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Start, stop, resize disk, or read live capacity (0.2 ms RPC)</span>
+$ micropod machine start
+$ micropod machine capacity
+$ micropod machine disk grow 128GiB
+
+<span class="c-dim"># Multi-arch builds and linux/amd64 via QEMU 10.0.13 binfmt_misc</span>
+$ docker run --rm --platform linux/amd64 ubuntu:24.04 uname -m</pre>
+          </div>
+          <div class="note-box">
+            <strong>Virtio-FS POSIX coherence:</strong> Host file edits, renames, unlinks, and atomic replaces propagate into the guest through kernel notifications in 1.33 to 1.44 ms without creating <code>.fseventsd</code> clutter.
+          </div>
+        </section>
+
+        <section class="docs-section" id="sandboxes" data-doc-topic="sandbox vm isolation egress tls secret mitm snapshot cow fork checkpoint">
+          <h2>VM sandboxes</h2>
+          <p>When workloads run untrusted code or autonomous agents, <code>micropod sandbox</code> allocates a separate micro-VM instead of sharing the container kernel. Snapshots save sparse memory via <code>mincore(2)</code> and clone over APFS copy-on-write in 10.7 ms median.</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Run an isolated sandbox with host-side TLS secret substitution</span>
+$ micropod sandbox run \
+    --image ghcr.io/org/devbox:latest \
+    --egress api.openai.com:443,registry.npmjs.org:443 \
+    --secret OPENAI_API_KEY=env:OPENAI_API_KEY \
+    -- npm test
+
+<span class="c-dim"># Save and fork warm checkpoints</span>
+$ micropod sandbox checkpoint create warm-node
+$ micropod sandbox run --from warm-node -- node script.js</pre>
+          </div>
+          <p>Host-side TLS substitution injects real credentials on outbound requests matching the allowlist while exposing only placeholder tokens inside the guest, so compromised guest code cannot exfiltrate raw API keys.</p>
+        </section>
+
+        <section class="docs-section" id="runners" data-doc-topic="github actions runners docker socket testcontainers ryuk delegated family">
+          <h2>GitHub Actions runners</h2>
+          <p>Micropod exposes a full Docker Engine API over Unix sockets with delegated family sockets for runner containers, <code>dockerSocket: any</code> policies, and full Testcontainers + Ryuk 0.13.0 support (5/5 qualification suites passing).</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Point /var/run/docker.sock at the shared HVF engine</span>
+$ micropod rig link-socket
+
+<span class="c-dim"># Inspect runner health, metrics, and live tracing</span>
+$ curl --unix-socket ~/.micropod/api.sock http://localhost/v1/rig/health
+$ curl --unix-socket ~/.micropod/api.sock http://localhost/v1/ci/metrics</pre>
+          </div>
+          <p>CRI CPU weight tuning keeps container starts below 0.50 s even while 32 parallel compiler jobs saturate the guest CPUs, preventing runner step timeouts during peak CI waves.</p>
+        </section>
+
+        <section class="docs-section" id="caches" data-doc-topic="cache caching ext4 gomod npm pnpm yarn pip uv cargo maven gradle bun sccache playwright acl volatile cow">
+          <h2>15-tool shared caches</h2>
+          <p>Micropod attaches a dedicated persistent <code>caches.ext4</code> disk into the shared VM and injects cache environment variables and mounts automatically across 15 ecosystems: <code>gomod</code>, <code>gobuild</code>, <code>npm</code>, <code>pnpm</code>, <code>yarn</code>, <code>yarnberry</code>, <code>pip</code>, <code>uv</code>, <code>cargo</code>, <code>corepack</code>, <code>maven</code>, <code>gradle</code>, <code>bun</code>, <code>sccache</code>, and <code>playwright</code>.</p>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Safety layer</th>
+                  <th>Mechanism</th>
+                  <th>Applies to</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>L0 global sharing</td>
+                  <td>Content-hash-verified immutable store shared across all jobs</td>
+                  <td>gomod, npm, pnpm</td>
+                </tr>
+                <tr>
+                  <td>POSIX default ACLs</td>
+                  <td>Cross-UID readability and writeability across non-root images</td>
+                  <td>All 15 ecosystems</td>
+                </tr>
+                <tr>
+                  <td>Volatile CoW views</td>
+                  <td>Overlayfs upperdir discarded on exit so untrusted PRs cannot poison caches</td>
+                  <td>Fork PRs and untrusted runners</td>
+                </tr>
+                <tr>
+                  <td>Crash fence</td>
+                  <td><code>.dirty</code> lock marks, <code>.meta/clean-stop</code> sentinel, and <code>.trash</code> recovery</td>
+                  <td>Power loss or forced VM kill</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="graphite code-pane">
+<pre>$ micropod cache status
+$ micropod cache explain my-runner-container
+$ micropod cache prune --target-gib 16</pre>
+          </div>
+        </section>
+
+        <section class="docs-section" id="updates" data-doc-topic="update self-update release manifest ed25519 signature sparkle rollback hvf payload">
+          <h2>Self-updating and releases</h2>
+          <p>Every Micropod release publishes an Ed25519-signed <code>release-manifest.json</code> (plus <code>release-manifest.json.sig</code>) pinning the exact SHA-256 digests of the DMG, standalone CLI tarball, and HVF runtime payload (<code>micropod-vmm</code>, Linux kernel, rootfs, guest tools, and manifest).</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Check available version and verify manifest signature</span>
+$ micropod update check
+
+<span class="c-dim"># Stage host + HVF payload offline without interrupting running containers</span>
+$ micropod update stage
+
+<span class="c-dim"># Apply atomically (or roll back to the previous verified generation)</span>
+$ micropod update apply --disruptive
+$ micropod rig hvf rollback</pre>
+          </div>
+          <p>On desktop Macs, Sparkle handles GUI updates automatically and defers restart while containers are active unless you choose immediate restart. On headless rigs, <code>micropod update</code> runs without Sparkle and keeps the previous HVF generation ready for single-command rollback.</p>
+        </section>
+
+        <section class="docs-section" id="cuttlefish" data-doc-topic="cuttlefish fleet orchestrator drain stage apply dependency install">
+          <h2>Cuttlefish rig integration</h2>
+          <p>When you install Cuttlefish on a Mac runner host, Cuttlefish owns its own signed CLI release channel and bootstraps its pinned Micropod version automatically via <code>cuttle micropod install</code> (also invoked by <code>cuttle setup</code>).</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Bootstrap a fresh runner host with Cuttlefish + pinned Micropod</span>
+$ cuttle setup
+$ cuttle micropod install
+
+<span class="c-dim"># Zero-downtime fleet upgrade sequence driven by Cuttlefish</span>
+1. cuttle runs: micropod update stage --version &lt;pinned&gt;   (jobs keep running)
+2. cuttle drains active GitHub runner jobs cleanly
+3. cuttle runs: micropod update apply --disruptive --already-drained
+4. cuttle verifies /v1/rig/health and resumes job intake</pre>
+          </div>
+          <p>Staging artifacts before draining cuts maintenance windows to a few seconds: downloads, Ed25519 signature checks, and disk extraction finish while live jobs complete, and only the atomic binary/VM switchover happens during the drain window.</p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container">
+      <div class="mast-wordmark">Micropod</div>
+      <div class="mast-links">
+        <a href="../">Home</a>
+        <a href="../benchmarks/">Benchmarks</a>
+        <a href="./">Docs</a>
+        <a href="../api/">API Reference</a>
+        <a href="../blog/">Blog</a>
+        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="mast-meta">
+        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>macOS 26+ on Apple Silicon.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var input = document.getElementById('docs-search');
+      var sections = document.querySelectorAll('[data-doc-topic]');
+      if (!input) return;
+      input.addEventListener('input', function () {
+        var q = input.value.trim().toLowerCase();
+        sections.forEach(function (sec) {
+          var hay = (sec.getAttribute('data-doc-topic') + ' ' + sec.textContent).toLowerCase();
+          sec.hidden = q.length > 0 && hay.indexOf(q) === -1;
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

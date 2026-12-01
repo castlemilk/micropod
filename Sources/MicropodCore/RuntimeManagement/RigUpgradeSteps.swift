@@ -22,6 +22,12 @@ extension RigUpgradeEngine {
             }
             return
         }
+        if journal.options.alreadyDrained {
+            journal.drain = .alreadyDrained
+            journal.notes.append("Host was declared already drained (--already-drained); skipping coordinator drain.")
+            try save(&journal)
+            return
+        }
         for other in environment.otherCoordinators() {
             let note = "A Cuttlefish coordinator at \(other) belongs to another account and is not asked to drain."
             environment.log(note)
@@ -221,7 +227,11 @@ extension RigUpgradeEngine {
             throw MicropodError.message("The staged \(journal.target.version) bundle changed; it was not installed")
         }
         try environment.verifier.verifyApp(staged)
-        try environment.swap(staged, app)
+        if journal.appIsSymlink {
+            try Self.atomicSymlinkSwap(target: staged.path, at: app)
+        } else {
+            try environment.swap(staged, app)
+        }
         try checkpoint(journal, "swapped-app")
         guard journal.target.matches(app) else {
             throw MicropodError.message("The swap did not install \(journal.target.version)")
@@ -248,6 +258,12 @@ extension RigUpgradeEngine {
         if journal.appWasRunning {
             try await environment.app.launch(URL(fileURLWithPath: journal.appPath))
             try checkpoint(journal, "launched-app")
+        }
+        if journal.hvfInstalled {
+            try await environment.hvf.activate(
+                force: journal.options.forceUndrained || journal.options.alreadyDrained,
+                drainTimeout: journal.options.drainTimeout)
+            try checkpoint(journal, "activated-hvf")
         }
     }
 
@@ -335,6 +351,12 @@ extension RigUpgradeEngine {
             for file in journal.files.reversed() {
                 try await step("restoring \(file.installed)") { try restore(file, journal) }
             }
+            if journal.hvfInstalled {
+                try await step("rolling back HVF payload") {
+                    try await environment.hvf.rollback(fromVersion: journal.target.version, force: true)
+                    try checkpoint(journal, "rolled-back-hvf")
+                }
+            }
             problems += try await startAllBestEffort(journal)
             guard problems.isEmpty else { return }
             do {
@@ -375,6 +397,24 @@ extension RigUpgradeEngine {
         let app = URL(fileURLWithPath: journal.appPath)
         let staged = URL(fileURLWithPath: journal.stagedBundle)
         if journal.source.matches(app) { return }
+        if journal.appIsSymlink {
+            guard let previousTarget = journal.previousSymlinkTarget else {
+                throw RigUnidentifiedApp(
+                    message: "No recorded previous symlink target for \(app.path); leaving it as it is")
+            }
+            let previousURL = URL(fileURLWithPath: previousTarget)
+            guard journal.source.matches(previousURL) else {
+                throw RigUnidentifiedApp(
+                    message: "Previous symlink target \(previousTarget) is no longer \(journal.source.version); "
+                        + "leaving \(app.path) as it is")
+            }
+            try Self.atomicSymlinkSwap(target: previousTarget, at: app)
+            try checkpoint(journal, "swapped-back")
+            guard journal.source.matches(app) else {
+                throw MicropodError.message("The symlink restore did not restore \(journal.source.version)")
+            }
+            return
+        }
         guard journal.target.matches(app), journal.source.matches(staged) else {
             throw RigUnidentifiedApp(
                 message: "Neither \(app.path) nor \(staged.path) is the previous \(journal.source.version) app; "

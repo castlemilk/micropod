@@ -360,6 +360,71 @@ final class RigUpgradeEngineTests: XCTestCase {
             XCTAssertTrue("\(error)".contains("already installed"), "\(error)")
         }
     }
+
+    func testAlreadyDrainedSkipsCoordinatorDrainAndRelease() async throws {
+        let fixture = try RigFixture(drain: FakeDrain(configured: true, drainAfter: nil, waiting: .refused))
+        var options = fixture.options
+        options.alreadyDrained = true
+        try await fixture.engine.prepare(fixture.staged, options: options)
+        let journal = try await fixture.engine.run()
+        try fixture.assertUpgraded(journal)
+        XCTAssertEqual(journal.drain, .alreadyDrained)
+        XCTAssertEqual(fixture.drain.drains.get(), 0)
+        XCTAssertEqual(fixture.drain.releases.get(), [])
+    }
+
+    func testExplicitDrainSocketMarksDrainConfiguredEvenWithoutDefaultCuttlefishDir() {
+        let tmpHome = FileManager.default.temporaryDirectory.appendingPathComponent("empty-home-\(UUID().uuidString)")
+        XCTAssertFalse(RigCuttlefishDrain(home: tmpHome).isConfigured())
+        let explicit = RigCuttlefishDrain(home: tmpHome, socketPath: "/tmp/custom-cuttlefish.sock")
+        XCTAssertTrue(explicit.isConfigured())
+        XCTAssertEqual(explicit.socketPath, "/tmp/custom-cuttlefish.sock")
+    }
+
+    func testHVFPayloadStagesActivatesAndRollsBackWithHostUpgrade() async throws {
+        let hvf = FakeRigHVF(installed: true)
+        let fixture = try RigFixture(hvf: hvf)
+        try await fixture.engine.prepare(fixture.staged, options: fixture.options)
+        XCTAssertEqual(hvf.calls.get(), ["stage 0.14.1"])
+        let upgraded = try await fixture.engine.run()
+        try fixture.assertUpgraded(upgraded)
+        XCTAssertTrue(upgraded.hvfInstalled)
+        XCTAssertEqual(hvf.calls.get(), ["stage 0.14.1", "activate force=false"])
+
+        // When health gate fails after HVF activation, both host bundle and HVF roll back.
+        let hvfFail = FakeRigHVF(installed: true)
+        let rollbackFixture = try RigFixture(hvf: hvfFail)
+        rollbackFixture.health.failVersions.update { $0 = ["0.14.1"] }
+        try await rollbackFixture.engine.prepare(rollbackFixture.staged, options: rollbackFixture.options)
+        let rolled = try await rollbackFixture.engine.run()
+        rollbackFixture.assertRestored(rolled)
+        XCTAssertEqual(
+            hvfFail.calls.get(),
+            ["stage 0.14.1", "activate force=false", "rollback from=0.14.1 force=true"])
+    }
+
+    func testHeadlessSymlinkAndMicropodAPIAgentUpgradeAndRollback() async throws {
+        let fixture = try RigFixture(connect: false, headlessSymlink: true, apiAgent: true)
+        try await fixture.engine.prepare(fixture.staged, options: fixture.options)
+        let upgraded = try await fixture.engine.run()
+        XCTAssertEqual(upgraded.phase, .completed)
+        XCTAssertTrue(upgraded.appIsSymlink)
+        XCTAssertEqual(try RigBundleIdentity.read(fixture.layout.appPath).version, "0.14.1")
+        XCTAssertTrue(upgraded.services.contains { $0.kind == .api && $0.label == RigUpgradeLayout.apiLabel })
+        let calls = fixture.launch.calls.get()
+        XCTAssertTrue(calls.contains("bootout \(RigUpgradeLayout.apiLabel)"))
+        XCTAssertTrue(calls.contains("bootstrap \(RigUpgradeLayout.apiLabel)"))
+        // Live release directory is protected from garbage collection.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.layout.appPath.resolvingSymlinksInPath().path))
+
+        // Failed health gate restores the headless symlink back to 0.14.0.
+        let failFixture = try RigFixture(connect: false, headlessSymlink: true, apiAgent: true)
+        failFixture.health.failVersions.update { $0 = ["0.14.1"] }
+        try await failFixture.engine.prepare(failFixture.staged, options: failFixture.options)
+        let rolled = try await failFixture.engine.run()
+        XCTAssertEqual(rolled.phase, .rolledBack)
+        XCTAssertEqual(try RigBundleIdentity.read(failFixture.layout.appPath).version, "0.14.0")
+    }
 }
 
 final class RigUpgradeStateTests: XCTestCase {

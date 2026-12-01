@@ -56,6 +56,13 @@ function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+function cleanProse(s) {
+  return String(s ?? "")
+    .replace(/\s*—\s*/g, ", ")
+    .replace(/\s*–\s*/g, " to ")
+    .replace(/(\w)'(\w)/g, "$1\u2019$2");
+}
+
 const template = readFileSync(join(HERE, "template.html"), "utf8");
 
 function render(meta, bodyHtml, slug) {
@@ -64,9 +71,10 @@ function render(meta, bodyHtml, slug) {
     ? `\n  <meta property="og:image" content="https://castlemilk.github.io${BASE}/${esc(meta.image)}" />\n  <meta name="twitter:card" content="summary_large_image" />`
     : "";
   const hero = meta.image
-    ? `<div class="post-hero"><img src="${BASE}/${esc(meta.image)}" alt="${esc(meta.title)}" /></div>`
+    ? `<div class="post-hero"><img src="../${esc(meta.image)}" alt="${esc(meta.title)}" /></div>`
     : "";
   return template
+    .replaceAll("{{ASSET_PREFIX}}", "../..")
     .replaceAll("{{TITLE}}", esc(meta.title))
     .replaceAll("{{DESCRIPTION}}", esc(meta.description))
     .replaceAll("{{CANONICAL}}", `${BASE}/${slug}/`)
@@ -120,12 +128,12 @@ posts.sort((a, b) => (a.date < b.date ? 1 : -1));
 // Index page
 const cards = posts
   .map(
-    (p) => `        <a class="post-card" href="${BASE}/${p.slug}/">
-          ${p.image ? `<div class="post-card-thumb"><img src="${BASE}/${esc(p.image)}" alt="" /></div>` : ""}
+    (p) => `        <a class="post-card${p.image ? "" : " post-card--no-thumb"}" href="./${p.slug}/">
+          ${p.image ? `<div class="post-card-thumb"><img src="./${esc(p.image)}" alt="" /></div>` : ""}
           <div>
             <p class="post-date">${esc(p.date)}</p>
-            <h2>${esc(p.title)}</h2>
-            <p>${esc(p.standfirst)}</p>
+            <h2>${esc(cleanProse(p.title))}</h2>
+            <p>${esc(cleanProse(p.standfirst))}</p>
             <div class="post-tags">${(p.tags ?? []).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>
           </div>
         </a>`,
@@ -134,13 +142,14 @@ const cards = posts
 writeFileSync(
   join(OUT_DIR, "index.html"),
   template
-    .replaceAll("{{TITLE}}", "Blog")
-    .replaceAll("{{DESCRIPTION}}", "Engineering notes on Micropod — benchmarks, internals, and the odd honest regression.")
+    .replaceAll("{{ASSET_PREFIX}}", "..")
+    .replaceAll("{{TITLE}}", "Engineering Blog")
+    .replaceAll("{{DESCRIPTION}}", "Engineering notes on Micropod: benchmarks, HVF internals, caching, and honest tradeoffs.")
     .replaceAll("{{CANONICAL}}", `${BASE}/`)
     .replaceAll("{{DATE}}", "")
     .replaceAll("{{READING}}", "")
     .replaceAll("{{TAGS}}", "")
-    .replaceAll("{{STANDFIRST}}", "")
+    .replaceAll("{{STANDFIRST}}", "Benchmarks, HVF internals, Virtio-FS engineering, and measured tradeoffs on Apple Silicon.")
     .replaceAll("{{IMAGE_META}}", "")
     .replaceAll("{{HERO}}", "")
     .replaceAll(

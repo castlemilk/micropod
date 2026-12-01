@@ -238,6 +238,29 @@ final class CrashPlan: @unchecked Sendable {
     }
 }
 
+/// Fake HVF payload controller recording stage/activate/rollback calls.
+final class FakeRigHVF: RigHVFControlling, @unchecked Sendable {
+    let installed: Bool
+    let calls = Locked<[String]>([])
+    let failStage = Locked(false)
+    let failActivate = Locked(false)
+
+    init(installed: Bool = false) { self.installed = installed }
+
+    func isInstalled() -> Bool { installed }
+    func stage(from bundle: URL, version: String, revision: String) throws {
+        calls.update { $0.append("stage \(version)") }
+        if failStage.get() { throw MicropodError.message("fake HVF stage failed") }
+    }
+    func activate(force: Bool, drainTimeout: TimeInterval) async throws {
+        calls.update { $0.append("activate force=\(force)") }
+        if failActivate.get() { throw MicropodError.message("fake HVF activation failed") }
+    }
+    func rollback(fromVersion: String?, force: Bool) async throws {
+        calls.update { $0.append("rollback from=\(fromVersion ?? "nil") force=\(force)") }
+    }
+}
+
 /// A host with Micropod 0.14.0 installed, its retained docker-shim and
 /// shared-fs on a 0.14.0 payload, a hand-installed Connect API, and 0.14.1
 /// staged.
@@ -250,6 +273,7 @@ final class RigFixture: @unchecked Sendable {
     let app = FakeApp()
     let drain: FakeDrain
     let health: FakeHealth
+    let hvf: FakeRigHVF
     let clock = TestClock()
     let crash = CrashPlan()
     let running = Locked<[String]>([])
@@ -263,15 +287,22 @@ final class RigFixture: @unchecked Sendable {
     /// Every file the upgrade may replace, with its bytes before it.
     var originals: [String: Data] = [:]
 
-    init(drain: FakeDrain = FakeDrain(), dedicated: Bool = false, connect: Bool = true) throws {
+    init(
+        drain: FakeDrain = FakeDrain(), dedicated: Bool = false, connect: Bool = true,
+        hvf: FakeRigHVF = FakeRigHVF(), headlessSymlink: Bool = false, apiAgent: Bool = false
+    ) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("rig-upgrade-" + UUID().uuidString)
-        layout = RigUpgradeLayout(
-            home: root.appendingPathComponent("home"), appPath: root.appendingPathComponent("Applications/Micropod.app")
-        )
+        let home = root.appendingPathComponent("home")
+        let appPath =
+            headlessSymlink
+            ? home.appendingPathComponent(".micropod/current")
+            : root.appendingPathComponent("Applications/Micropod.app")
+        layout = RigUpgradeLayout(home: home, appPath: appPath)
         self.drain = drain
         self.dedicated = dedicated
+        self.hvf = hvf
         health = FakeHealth(launch: launch, app: app)
-        try build(connect: connect)
+        try build(connect: connect, headlessSymlink: headlessSymlink, apiAgent: apiAgent)
     }
 
     deinit { try? FileManager.default.removeItem(at: root) }
@@ -302,14 +333,23 @@ final class RigFixture: @unchecked Sendable {
             to: bundle.appendingPathComponent("Contents/_CodeSignature/seal"), atomically: true, encoding: .utf8)
     }
 
-    private func build(connect: Bool) throws {
+    private func build(connect: Bool, headlessSymlink: Bool = false, apiAgent: Bool = false) throws {
         let fm = FileManager.default
-        try Self.makeBundle(layout.appPath, version: "0.14.0", revision: Self.sourceRevision)
+        if headlessSymlink {
+            let initial = layout.releasesRoot
+                .appendingPathComponent("0.14.0-" + Self.sourceRevision.prefix(12))
+                .appendingPathComponent("Micropod.app")
+            try Self.makeBundle(initial, version: "0.14.0", revision: Self.sourceRevision)
+            try fm.createDirectory(at: layout.appPath.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: layout.appPath.path, withDestinationPath: initial.path)
+        } else {
+            try Self.makeBundle(layout.appPath, version: "0.14.0", revision: Self.sourceRevision)
+        }
         let source = try RigBundleIdentity.read(layout.appPath)
         sourcePayload = layout.payloadsRoot.appendingPathComponent("0.14.0-" + source.executableSHA256)
             .appendingPathComponent("Micropod.app")
         try fm.createDirectory(at: sourcePayload.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.copyItem(at: layout.appPath, to: sourcePayload)
+        try fm.copyItem(at: layout.appPath.resolvingSymlinksInPath(), to: sourcePayload)
         try fm.createDirectory(at: layout.launchAgents, withIntermediateDirectories: true)
         for (id, binary) in [("docker-shim", "micropod-docker-shim"), ("shared-fs", "micropod-sharedfs")] {
             let executable = sourcePayload.appendingPathComponent("Contents/MacOS/" + binary)
@@ -343,7 +383,17 @@ final class RigFixture: @unchecked Sendable {
                 to: layout.connectPlist)
             launch.load(RigUpgradeLayout.connectLabel, layout.connectPlist)
         }
-        app.running.update { $0 = "Micropod 0.14.0" }
+        if apiAgent {
+            let apiProgram = layout.appPath.appendingPathComponent("Contents/MacOS/MicropodAPI").path
+            let plist: [String: Any] = [
+                "Label": RigUpgradeLayout.apiLabel, "ProgramArguments": [apiProgram],
+                "RunAtLoad": true, "KeepAlive": ["Crashed": true],
+            ]
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(
+                to: layout.apiPlist)
+            launch.load(RigUpgradeLayout.apiLabel, layout.apiPlist)
+        }
+        app.running.update { $0 = headlessSymlink ? nil : "Micropod 0.14.0" }
         staged = try stage(version: "0.14.1", revision: Self.targetRevision)
         originals = snapshot()
     }
@@ -393,7 +443,7 @@ final class RigFixture: @unchecked Sendable {
         let layout = layout
         let dedicated = dedicated
         return RigUpgradeEnvironment(
-            launch: launch, app: app, drain: drain, health: health, verifier: FakeVerifier(),
+            launch: launch, app: app, drain: drain, health: health, verifier: FakeVerifier(), hvf: hvf,
             dedicatedRuntime: { dedicated },
             runtimeMaintenance: { [runtimeMaintenance] in runtimeMaintenance.get() },
             desktopInstallerRunning: { [installerRunning] in installerRunning.get() },

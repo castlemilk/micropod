@@ -224,7 +224,7 @@ public enum HVFMachineInstaller {
             guard HVFMachineLayout.isRegularFile(disk) else {
                 throw MicropodError.message("invalidArgument: disk source \(disk.path) is not a file")
             }
-            guard isExt4(disk) else {
+            guard isValidBaseDisk(disk) else {
                 throw MicropodError.message("invalidArgument: \(disk.path) is not an ext4 image")
             }
         } else if let image = request.diskImage {
@@ -343,26 +343,34 @@ public enum HVFMachineInstaller {
     }
 
     /// The base disk a package may ship (`Contents/Resources/` of the app,
-    /// the root of the CLI tarball): an ext4 image a new machine's disk is
-    /// cloned from when no disk is named.
+    /// the root of the CLI tarball): an ext4 image (uncompressed or zstd-compressed)
+    /// a new machine's disk is provisioned from when no disk is named.
     public static let baseDiskName = "hvf-base-disk.ext4"
+    public static let compressedBaseDiskName = "hvf-base-disk.ext4.zst"
 
     /// Each layout file's names in a package: the distribution's, then a
     /// payload version's (`Image`, `tools/`).
     static let packagedNames: [String: [String]] = [
         "micropod-vmm": ["micropod-vmm"], "vmlinux-hvf": ["vmlinux-hvf", "Image"],
         "mp-hvf-init.cpio": ["mp-hvf-init.cpio"], "micropod-oci-tools": ["micropod-oci-tools", "tools"],
-        baseDiskName: [baseDiskName],
+        baseDiskName: [baseDiskName, compressedBaseDiskName],
     ]
+
+    /// Finds a bundled HVF base disk (`hvf-base-disk.ext4` or `hvf-base-disk.ext4.zst`)
+    /// inside `resources`.
+    public static func findBundledBaseDisk(in resources: URL) -> URL? {
+        packaged(baseDiskName, in: resources)
+    }
 
     /// `name` (or its payload-version spelling) inside `directory`, read
     /// through symlinks that stay inside it.
     static func packaged(_ name: String, in directory: URL) -> URL? {
+        let canonicalDirectory = URL(fileURLWithPath: HVFMachineLayout.canonicalPath(directory.path))
         for candidate in packagedNames[name] ?? [name] {
             let member = directory.appendingPathComponent(candidate)
             guard FileManager.default.fileExists(atPath: member.path) else { continue }
             let canonical = URL(fileURLWithPath: HVFMachineLayout.canonicalPath(member.path))
-            if canonical.pathComponents.starts(with: directory.pathComponents) { return canonical }
+            if canonical.pathComponents.starts(with: canonicalDirectory.pathComponents) { return canonical }
         }
         return nil
     }
@@ -395,14 +403,20 @@ public enum HVFMachineInstaller {
         }
     }
 
-    /// Clones `disk` to `into` (APFS `clonefile`); when that fails because
+    /// Clones `disk` to `into` (APFS `clonefile`), decompressing first when `disk`
+    /// is zstd-compressed (`hvf-base-disk.ext4.zst`); when cloning fails because
     /// they are on different volumes and `copyAcrossVolumes` allows it, copies
-    /// it sparsely instead. Returns whether it copied.
+    /// it sparsely instead. Returns whether it copied/decompressed.
     static func stageDisk(
         _ disk: URL, into: URL, root: URL, copyAcrossVolumes: Bool,
         clone: (String, String) -> Int32 = { clonefile($0, $1, 0) == 0 ? 0 : errno },
         progress: (String) -> Void
     ) throws -> Bool {
+        if isZstd(disk) {
+            try decompressZstd(disk, to: into, progress: progress)
+            guard chmod(into.path, 0o600) == 0 else { throw HVFFiles.posixError("chmod \(into.path)") }
+            return true
+        }
         var copied = false
         let code = clone(disk.path, into.path)
         if code != 0 {
@@ -422,6 +436,48 @@ public enum HVFMachineInstaller {
         }
         guard chmod(into.path, 0o600) == 0 else { throw HVFFiles.posixError("chmod \(into.path)") }
         return copied
+    }
+
+    static func findZstdExecutable(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        let fm = FileManager.default
+        if let explicit = environment["MICROPOD_ZSTD"], !explicit.isEmpty, fm.isExecutableFile(atPath: explicit) {
+            return URL(fileURLWithPath: explicit)
+        }
+        var candidates = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd"]
+        if let path = environment["PATH"] {
+            for dir in path.split(separator: ":") {
+                candidates.append(String(dir) + "/zstd")
+            }
+        }
+        for path in candidates where fm.isExecutableFile(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    static func decompressZstd(
+        _ source: URL, to destination: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        progress: (String) -> Void
+    ) throws {
+        guard let zstd = findZstdExecutable(environment: environment) else {
+            throw MicropodError.message(
+                "failedPrecondition: cannot decompress \(source.lastPathComponent): `zstd` is not installed "
+                    + "(install zstd or pass --disk-from <ext4> / --disk-image default)")
+        }
+        progress("decompressing \(source.lastPathComponent) into \(destination.lastPathComponent)…")
+        unlink(destination.path)
+        let result = try run(zstd.path, ["-d", "-f", "-q", "-o", destination.path, source.path])
+        guard result.status == 0 else {
+            try? FileManager.default.removeItem(at: destination)
+            throw MicropodError.message(
+                "failedPrecondition: decompressing \(source.path) failed: "
+                    + result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        guard isExt4(destination) else {
+            try? FileManager.default.removeItem(at: destination)
+            throw MicropodError.message("invalidArgument: decompressed \(source.path) is not a valid ext4 image")
+        }
     }
 
     private static func distributionDirectories(for executable: URL) -> (bin: URL, resources: URL)? {
@@ -541,6 +597,9 @@ public enum HVFMachineInstaller {
 
     /// `codesign --verify` plus the hypervisor entitlement in the signature.
     /// Without it Hypervisor.framework refuses `hv_vm_create`.
+    /// When the binary carries a Developer ID authority, also verifies it belongs
+    /// to Micropod's team (`WFTX6CN23F`); ad-hoc signatures remain permitted for
+    /// local development builds.
     public static func verifyHypervisorEntitlement(_ binary: URL) throws {
         let verify = try run("/usr/bin/codesign", ["--verify", "--strict", binary.path])
         guard verify.status == 0 else {
@@ -556,6 +615,27 @@ public enum HVFMachineInstaller {
             throw MicropodError.message(
                 "failedPrecondition: \(binary.path) is not signed with the \(hypervisorEntitlement) entitlement; "
                     + "sign it with `codesign --sign - --entitlements vmm/entitlements.plist --force \(binary.path)`")
+        }
+        let details = try run("/usr/bin/codesign", ["-dvv", binary.path])
+        let combined = details.stdout + "\n" + details.stderr
+        try verifyDeveloperIDTeamIfSigned(details: combined, path: binary.path)
+    }
+
+    /// Verifies that a Developer ID-signed binary matches Micropod's Team ID
+    /// (`WFTX6CN23F`). Ad-hoc signed binaries (no `Authority=Developer ID`) pass.
+    static func verifyDeveloperIDTeamIfSigned(
+        details: String, path: String, expectedTeam: String = IsolatedRuntimePolicy.teamIdentifier
+    ) throws {
+        let lines = details.split(separator: "\n").map(String.init)
+        let hasDeveloperID = lines.contains { $0.hasPrefix("Authority=Developer ID ") }
+        guard hasDeveloperID else { return }
+        let team = lines.first { $0.hasPrefix("TeamIdentifier=") }.map {
+            String($0.dropFirst("TeamIdentifier=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard team == expectedTeam else {
+            throw MicropodError.message(
+                "failedPrecondition: \(path) is signed by Developer ID team '\(team ?? "unknown")', "
+                    + "not Micropod's team \(expectedTeam)")
         }
     }
 
@@ -587,5 +667,18 @@ public enum HVFMachineInstaller {
             magic.count == 2
         else { return false }
         return magic[magic.startIndex] == 0x53 && magic[magic.startIndex + 1] == 0xEF
+    }
+
+    /// Zstandard frame magic (`0xFD2FB528`, little-endian `28 b5 2f fd`).
+    static func isZstd(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let magic = try? handle.read(upToCount: 4), magic.count == 4 else { return false }
+        return Array(magic) == [0x28, 0xB5, 0x2F, 0xFD]
+    }
+
+    /// Either an uncompressed ext4 image or a `.zst` Zstandard-compressed ext4 base disk.
+    static func isValidBaseDisk(_ url: URL) -> Bool {
+        isExt4(url) || (url.pathExtension.lowercased() == "zst" && isZstd(url))
     }
 }

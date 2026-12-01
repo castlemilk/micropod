@@ -61,6 +61,7 @@ jobs:
       - name: Build the guest tool bundle
         run: |
           set -euo pipefail
+          rustup target add aarch64-unknown-linux-musl
           bash ci/build-runner-tools.sh "$RUNNER_TEMP/tools"
           ditto "$RUNNER_TEMP/tools/guest" "$PAYLOAD/micropod-oci-tools"
           jq -e --arg sha "$GITHUB_SHA" '.engineCommit == $sha and .engineDirty == false' \
@@ -82,5 +83,34 @@ jobs:
         with:
           name: micropod-hvf-runtime
           path: ${{ runner.temp }}/micropod-hvf-runtime.tgz
+          if-no-files-found: error
+          retention-days: 90
+
+  base-disk:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install ext4 and zstd tooling
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends e2fsprogs zstd curl
+      - name: Build deterministic HVF base disk
+        run: |
+          set -euo pipefail
+          bash ci/build-base-disk.sh --output-dir "$RUNNER_TEMP/base-disk"
+          digest=$(awk '{print $1}' "$RUNNER_TEMP/base-disk/hvf-base-disk.ext4.zst.sha256")
+          {
+            echo "### micropod-hvf-base-disk for $GITHUB_SHA"
+            echo
+            echo "SHA-256: \`$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: micropod-hvf-base-disk
+          path: |
+            ${{ runner.temp }}/base-disk/hvf-base-disk.ext4.zst
+            ${{ runner.temp }}/base-disk/hvf-base-disk.ext4.zst.sha256
           if-no-files-found: error
           retention-days: 90

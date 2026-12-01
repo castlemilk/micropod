@@ -127,18 +127,25 @@ public struct RigDrainLedger: Sendable {
 public struct RigCuttlefishDrain: RigDrainCoordinating {
     public typealias Exchange = @Sendable (Data) async throws -> Data
     public let home: URL
+    public let socketPath: String?
     let exchange: Exchange
 
-    public init(home: URL, exchange: Exchange? = nil) {
+    public init(home: URL, socketPath: String? = nil, exchange: Exchange? = nil) {
         self.home = home
-        let path = home.appendingPathComponent(".cuttlefish/runner-state/micropod-maintenance.sock").path
+        let normalizedSocket = socketPath.flatMap { $0.isEmpty ? nil : NSString(string: $0).expandingTildeInPath }
+        self.socketPath = normalizedSocket
+        let path =
+            normalizedSocket ?? home.appendingPathComponent(".cuttlefish/runner-state/micropod-maintenance.sock").path
         self.exchange =
             exchange ?? { request in
                 try await RuntimePeerSocket.exchange(path: path, request: request)
             }
     }
 
-    public func isConfigured() -> Bool { RuntimeRigClient.hasConfiguredRig(ownerHome: home) }
+    public func isConfigured() -> Bool {
+        if socketPath != nil { return true }
+        return RuntimeRigClient.hasConfiguredRig(ownerHome: home)
+    }
 
     /// The request line for `action`.
     public static func request(_ spec: RigDrainSpec, action: String) throws -> Data {

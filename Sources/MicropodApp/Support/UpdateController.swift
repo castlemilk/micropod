@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MicropodCore
+import MicropodRuntime
 import Observation
 import Sparkle
 import SwiftUI
@@ -56,6 +57,41 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
     private(set) var readyToInstall = false
     private(set) var lastError: String?
     private(set) var lastCheckedAt: Date?
+
+    struct HVFPayloadUpdateInfo: Equatable, Sendable {
+        let pending: Bool
+        let runningVersion: String?
+        let stagedVersion: String?
+        let lastFailure: String?
+    }
+
+    /// HVF machine payload update status synced from `MachineModel` so the
+    /// update status report and desktop banners stay aware of staged payloads.
+    private(set) var hvfPayloadUpdate: HVFPayloadUpdateInfo?
+
+    func syncHVFPayloadUpdate(_ info: HVFPayloadUpdateInfo?) {
+        if hvfPayloadUpdate != info {
+            hvfPayloadUpdate = info
+        }
+    }
+
+    /// Reports the active runtime ownership model for update telemetry:
+    /// `"managed"` for root-managed isolated installs, `"hvf"` (or `"sandbox"`)
+    /// for rootless installs, `"existing"` for unmanaged Apple installs, and
+    /// `"unavailable"` when no Sparkle feed is configured.
+    static func runtimeOwnership(
+        feedConfigured: Bool,
+        usesIsolatedTransport: Bool,
+        usesRootlessAdmission: Bool,
+        defaultRuntime: String = EngineRegistry.shared.defaultName
+    ) -> String {
+        guard feedConfigured else { return "unavailable" }
+        if usesIsolatedTransport { return "managed" }
+        if usesRootlessAdmission || defaultRuntime == "hvf" {
+            return defaultRuntime == "sandbox" ? "sandbox" : "hvf"
+        }
+        return "existing"
+    }
 
     /// Sparkle's silent install+relaunch block, captured when the
     /// update is fully staged. nil until then.
@@ -255,11 +291,23 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
         report["workloadProtocol"] = UpdaterPolicy.current?.workloadProtocol ?? 0
         if let floor = UpdaterPolicy.current?.minimumUpdateVersion { report["minimumUpdateVersion"] = floor }
         report["payloadCompatible"] = admission?.candidate?.isCompatible == true
-        report["updateScope"] = "desktop; workload services and Apple runtime are retained"
+        let ownership = Self.runtimeOwnership(
+            feedConfigured: feedConfigured,
+            usesIsolatedTransport: AppDependencies.shared.client.usesIsolatedTransport,
+            usesRootlessAdmission: admission?.usesRootlessAdmission == true)
+        report["updateScope"] =
+            ownership == "hvf" || ownership == "sandbox"
+            ? "desktop; rootless HVF machine payload updates independently"
+            : "desktop; workload services and Apple runtime are retained"
         report["updatePolicy"] = RigUpgradePolicy.read().rawValue
-        report["desktopRuntimeContext"] =
-            feedConfigured
-            ? (AppDependencies.shared.client.usesIsolatedTransport ? "managed" : "existing") : "unavailable"
+        report["desktopRuntimeContext"] = ownership
+        report["runtimeOwnership"] = ownership
+        if let hvf = hvfPayloadUpdate {
+            report["hvfUpdatePending"] = hvf.pending
+            if let running = hvf.runningVersion { report["hvfRunningVersion"] = running }
+            if let staged = hvf.stagedVersion { report["hvfStagedVersion"] = staged }
+            if let failure = hvf.lastFailure { report["hvfLastActivationFailure"] = failure }
+        }
         report["currentSourceRevision"] =
             Bundle.main.object(forInfoDictionaryKey: "MicropodSourceRevision") as? String ?? "unknown"
         do {
