@@ -74,15 +74,31 @@ enum Tokens {
         // Native semantic labels follow Increased Contrast automatically.
         static let primary = Color(nsColor: .labelColor)
         static let secondary = Color(nsColor: .secondaryLabelColor)
-        static let tertiary = adaptive(light: 0x5B6675, dark: 0x8F9BAA)
+        static let tertiary = Pair.tertiary.adaptive
         static let accent = adaptive(light: 0x0066CC, dark: 0x2E90FA)
         static let accentText = adaptive(light: 0x005EC4, dark: 0x6BB5FF)
         static let action = Color(red: 0, green: 102.0 / 255, blue: 204.0 / 255)
-        static let success = adaptive(light: 0x16794B, dark: 0x52D18E)
-        static let warning = adaptive(light: 0x9A5B00, dark: 0xF0B44C)
-        static let danger = adaptive(light: 0xC22D37, dark: 0xFF7A80)
+        static let success = Pair.success.adaptive
+        static let warning = Pair.warning.adaptive
+        static let danger = Pair.danger.adaptive
         static let selection = adaptive(light: 0xE3EFFD, dark: 0x16314D)
         static let focus = adaptive(light: 0x0066CC, dark: 0x6BB5FF)
+
+        /// A status token's sRGB values in light and dark, for drawing
+        /// outside SwiftUI in a known appearance (the menu bar's image).
+        struct Pair: Sendable {
+            let light: UInt32
+            let dark: UInt32
+
+            static let success = Pair(light: 0x16794B, dark: 0x52D18E)
+            static let warning = Pair(light: 0x9A5B00, dark: 0xF0B44C)
+            static let danger = Pair(light: 0xC22D37, dark: 0xFF7A80)
+            static let tertiary = Pair(light: 0x5B6675, dark: 0x8F9BAA)
+
+            var adaptive: Color { Tokens.adaptive(light: light, dark: dark) }
+
+            func color(dark: Bool) -> NSColor { Tokens.srgb(dark ? self.dark : light) }
+        }
     }
 
     enum Chart {
@@ -115,11 +131,14 @@ enum Tokens {
         Color(
             nsColor: NSColor(name: nil) { appearance in
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                let value = isDark ? dark : light
-                return NSColor(
-                    srgbRed: Double((value >> 16) & 255) / 255,
-                    green: Double((value >> 8) & 255) / 255,
-                    blue: Double(value & 255) / 255, alpha: 1)
+                return srgb(isDark ? dark : light)
             })
+    }
+
+    private static func srgb(_ value: UInt32) -> NSColor {
+        NSColor(
+            srgbRed: Double((value >> 16) & 255) / 255,
+            green: Double((value >> 8) & 255) / 255,
+            blue: Double(value & 255) / 255, alpha: 1)
     }
 }
