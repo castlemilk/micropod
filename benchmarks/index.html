@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Benchmarks: Micropod vs OrbStack and Apple VZ</title>
+  <meta name="description" content="Verified Apple M5 Max and 16-vCPU scale benchmarks for Micropod’s HVF container engine, Virtio-FS, Testcontainers, networking, 15-tool caches, and linux/amd64 emulation." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/benchmarks/" />
+  <link rel="icon" type="image/png" href="../icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../site.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="wordmark" href="../">
+        <span class="wordmark-mark" aria-hidden="true">M</span>
+        <span>Micropod</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-mobile-hide" href="../#features">Features</a>
+        <a href="./" aria-current="page">Benchmarks</a>
+        <a href="../docs/">Docs</a>
+        <a class="nav-optional" href="../api/">API</a>
+        <a href="../blog/">Blog</a>
+        <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-intro field-band">
+      <div class="container">
+        <h1>Measured on Apple Silicon</h1>
+        <p class="lead">Every number on this page comes from reproducible benchmark harnesses in the repository. Hardware: Apple M5 Max (18 cores: 6 Super, 12 Performance), 128 GB unified memory, macOS 26.5.1, compared against OrbStack 2.2.5 (Docker 29.8.2) and Apple Virtualization.framework (VZ). Scale tests ran on a 16 vCPU, 48 GiB shared HVF VM.</p>
+      </div>
+    </section>
+
+    <section class="band">
+      <div class="container">
+        <div class="figure-strip">
+          <div class="figure-cell">
+            <span class="figure-num">10.7 <span class="figure-unit">ms</span></span>
+            <span class="figure-cap">Median APFS CoW VM fork to Docker ready</span>
+          </div>
+          <div class="figure-cell">
+            <span class="figure-num">11.1<span class="figure-unit">x</span></span>
+            <span class="figure-cap">Faster Virtio-FS readdir than OrbStack</span>
+          </div>
+          <div class="figure-cell">
+            <span class="figure-num">3.99<span class="figure-unit">x</span></span>
+            <span class="figure-cap">Faster full CI source-edit pipeline</span>
+          </div>
+          <div class="figure-cell">
+            <span class="figure-num">1,000</span>
+            <span class="figure-cap">Concurrent containers at 7 MiB idle each</span>
+          </div>
+        </div>
+
+        <div class="tray" style="margin-top: var(--space-xl)" role="group" aria-label="Filter benchmark categories">
+          <button class="key key--compact key--pressed" type="button" data-filter="all">All suites</button>
+          <button class="key key--compact" type="button" data-filter="virtiofs">Virtio-FS &amp; Git</button>
+          <button class="key key--compact" type="button" data-filter="testcontainers">Testcontainers</button>
+          <button class="key key--compact" type="button" data-filter="boot">Boot &amp; CoW Fork</button>
+          <button class="key key--compact" type="button" data-filter="net">Networking</button>
+          <button class="key key--compact" type="button" data-filter="scale">1,000-Pod Scale</button>
+          <button class="key key--compact" type="button" data-filter="cache">Caches &amp; CI</button>
+          <button class="key key--compact" type="button" data-filter="amd64">linux/amd64</button>
+        </div>
+
+        <div class="bench-section" data-cat="virtiofs" style="margin-top: var(--space-xl)">
+          <div class="band-head">
+            <h2>Virtio-FS host mounts and Git workflows</h2>
+            <p>1,317-file Go repository mounted from macOS into a 4 vCPU guest. Micropod 7.3.5-micropod-b8 (kernel notification invalidation and keep-cache) vs OrbStack 2.2.5.</p>
+          </div>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Benchmark</th>
+                  <th class="num">Micropod HVF</th>
+                  <th class="num">OrbStack 2.2.5</th>
+                  <th class="num">Delta</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>readdir (100 entries)</td>
+                  <td class="num win">6.98 µs</td>
+                  <td class="num">77.28 µs</td>
+                  <td class="num win">11.1x faster</td>
+                </tr>
+                <tr>
+                  <td>lstat warm (after 100 ms)</td>
+                  <td class="num win">1.33 µs</td>
+                  <td class="num">6.44 µs</td>
+                  <td class="num win">4.8x faster</td>
+                </tr>
+                <tr>
+                  <td>1-job warm (git status + go build + go test)</td>
+                  <td class="num win">515.85 ms</td>
+                  <td class="num">664.83 ms</td>
+                  <td class="num win">-22.4%</td>
+                </tr>
+                <tr>
+                  <td>git status inside mount</td>
+                  <td class="num win">59.64 ms</td>
+                  <td class="num">64.81 ms</td>
+                  <td class="num win">-8.0%</td>
+                </tr>
+                <tr>
+                  <td>go build inside mount</td>
+                  <td class="num win">269.10 ms</td>
+                  <td class="num">352.84 ms</td>
+                  <td class="num win">-23.7%</td>
+                </tr>
+                <tr>
+                  <td>go test inside mount</td>
+                  <td class="num win">187.22 ms</td>
+                  <td class="num">243.81 ms</td>
+                  <td class="num win">-23.2%</td>
+                </tr>
+                <tr>
+                  <td>1-job after host atomic replace</td>
+                  <td class="num win">1,138.18 ms</td>
+                  <td class="num">1,361.59 ms</td>
+                  <td class="num win">-16.4%</td>
+                </tr>
+                <tr>
+                  <td>8x concurrent stock git wave (wall)</td>
+                  <td class="num win">133.04 ms</td>
+                  <td class="num">169.14 ms</td>
+                  <td class="num win">-21.3%</td>
+                </tr>
+                <tr>
+                  <td>Host-edit POSIX visibility (size, held, replace, unlink)</td>
+                  <td class="num win">4/4 PASS (1.33 to 1.44 ms)</td>
+                  <td class="num">3/4 (FAIL replace, 98.8 ms held)</td>
+                  <td class="num win">74x faster held</td>
+                </tr>
+                <tr>
+                  <td>Hard POSIX edge cases (9 checks, 0 .fseventsd files)</td>
+                  <td class="num win">9/9 PASS (0.11 to 0.17 ms)</td>
+                  <td class="num">Not tested</td>
+                  <td class="num">Verified</td>
+                </tr>
+                <tr>
+                  <td>Sequential bind-mount I/O (64 MiB, bs=256k)</td>
+                  <td class="num">3,200 W / 6,400 R MiB/s</td>
+                  <td class="num">3,200 W / 6,400 R MiB/s</td>
+                  <td class="num">Tied #1</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bench-section" data-cat="testcontainers" style="margin-top: var(--space-2xl)">
+          <div class="band-head">
+            <h2>Testcontainers-Go v0.40.0 and real Ryuk 0.13.0</h2>
+            <p>Full qualification suite plus concurrent sibling workloads and real Postgres 16 with Virtio-FS SQL initialization.</p>
+          </div>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Benchmark</th>
+                  <th class="num">Micropod HVF</th>
+                  <th class="num">OrbStack 2.2.5</th>
+                  <th class="num">Delta</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Qualification: name-filters</td>
+                  <td class="num win">87.1 ms</td>
+                  <td class="num">455.0 ms</td>
+                  <td class="num win">5.22x faster</td>
+                </tr>
+                <tr>
+                  <td>Qualification: single-network</td>
+                  <td class="num win">1,594.4 ms</td>
+                  <td class="num">2,076.5 ms</td>
+                  <td class="num win">-23.2%</td>
+                </tr>
+                <tr>
+                  <td>Qualification: multi-network</td>
+                  <td class="num win">2,787.5 ms</td>
+                  <td class="num">3,595.5 ms</td>
+                  <td class="num win">-22.5%</td>
+                </tr>
+                <tr>
+                  <td>8-client sibling wave: Start to last HTTP ready</td>
+                  <td class="num win">956.74 ms</td>
+                  <td class="num">1,502.27 ms</td>
+                  <td class="num win">1.57x faster</td>
+                </tr>
+                <tr>
+                  <td>8-client post-grace Ryuk reap (36/36 auto-reaped)</td>
+                  <td class="num win">+871 ms</td>
+                  <td class="num">+1,513 ms</td>
+                  <td class="num win">1.74x faster</td>
+                </tr>
+                <tr>
+                  <td>Postgres 16 + Virtio-FS SQL init + Ryuk ready</td>
+                  <td class="num win">862.85 ms</td>
+                  <td class="num">2,782.49 ms</td>
+                  <td class="num win">3.22x faster</td>
+                </tr>
+                <tr>
+                  <td>Live psql INSERT + SELECT via docker exec</td>
+                  <td class="num win">9.07 ms</td>
+                  <td class="num">40.25 ms</td>
+                  <td class="num win">4.44x faster</td>
+                </tr>
+                <tr>
+                  <td>Postgres post-grace Ryuk reap</td>
+                  <td class="num win">+237 ms</td>
+                  <td class="num">+478 ms</td>
+                  <td class="num win">2.02x faster</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bench-section" data-cat="boot" style="margin-top: var(--space-2xl)">
+          <div class="band-head">
+            <h2>Cold boot and APFS CoW VM snapshot forks</h2>
+            <p>Full guest VM snapshots use mincore(2) sparse saves (258.9 MiB of a 4 GiB VM in 166.3 ms) and clone in milliseconds on APFS.</p>
+          </div>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th class="num">Micropod HVF</th>
+                  <th class="num">Baseline</th>
+                  <th class="num">Speedup</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Cold boot to docker info ready</td>
+                  <td class="num win">271 to 272 ms</td>
+                  <td class="num">680 to 695 ms (Apple VZ)</td>
+                  <td class="num win">2.5x faster</td>
+                </tr>
+                <tr>
+                  <td>Serial APFS CoW fork to Docker /_ping (5 rounds)</td>
+                  <td class="num win">10.68 ms median</td>
+                  <td class="num">271 ms cold HVF / 680+ ms VZ</td>
+                  <td class="num win">31x / 63x+</td>
+                </tr>
+                <tr>
+                  <td>CoW fork to first Alpine container run</td>
+                  <td class="num win">126.14 ms</td>
+                  <td class="num">124.70 MiB host RSS / worker</td>
+                  <td class="num">Verified</td>
+                </tr>
+                <tr>
+                  <td>5-way parallel CoW fan-out (5x 4 vCPU, 4 GiB workers)</td>
+                  <td class="num win">184.70 ms total wall</td>
+                  <td class="num">11.12 ms median to /_ping</td>
+                  <td class="num">5/5 passed</td>
+                </tr>
+                <tr>
+                  <td>Native CLI 32 MiB exec (time / RSS)</td>
+                  <td class="num win">48.4 ms / 14.9 MiB</td>
+                  <td class="num">67.2 ms / 26.2 MiB (OrbStack)</td>
+                  <td class="num win">1.39x / -43% RSS</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bench-section" data-cat="net" style="margin-top: var(--space-2xl)">
+          <div class="band-head">
+            <h2>Networking and service DNS</h2>
+            <p>Host-to-container published ports, 6 GiB sibling bulk throughput over CUBIC, and 32-client concurrent service DNS resolution.</p>
+          </div>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Benchmark</th>
+                  <th class="num">Micropod HVF</th>
+                  <th class="num">OrbStack 2.2.5</th>
+                  <th class="num">Delta</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Published TCP bulk (Mac to container, 32 streams)</td>
+                  <td class="num win">11,419.8 MiB/s</td>
+                  <td class="num">7,559.0 MiB/s</td>
+                  <td class="num win">+51.1%</td>
+                </tr>
+                <tr>
+                  <td>Published TCP (512 KiB frozen build)</td>
+                  <td class="num win">11,768 MiB/s (3.62 ms p95)</td>
+                  <td class="num">7,559.0 MiB/s</td>
+                  <td class="num win">+55.7%</td>
+                </tr>
+                <tr>
+                  <td>Published TCP fresh connection p95 (240 requests)</td>
+                  <td class="num win">4.09 ms</td>
+                  <td class="num">5.49 ms (VZ: 11.51 ms)</td>
+                  <td class="num win">-25.5%</td>
+                </tr>
+                <tr>
+                  <td>6 GiB sibling bulk (Bridge, 32 streams, CUBIC)</td>
+                  <td class="num win">24,200.5 MiB/s</td>
+                  <td class="num">22,308.5 MiB/s</td>
+                  <td class="num win">+8.5%</td>
+                </tr>
+                <tr>
+                  <td>6 GiB sibling bulk (IPvlan, 32 streams, CUBIC)</td>
+                  <td class="num win">25,989.4 MiB/s</td>
+                  <td class="num">21,376.1 MiB/s</td>
+                  <td class="num win">+21.6%</td>
+                </tr>
+                <tr>
+                  <td>32-client service DNS p50 / p95 (Bridge)</td>
+                  <td class="num win">140 / 348 µs</td>
+                  <td class="num">151 / 641 µs</td>
+                  <td class="num win">-45.7% p95</td>
+                </tr>
+                <tr>
+                  <td>32-client service DNS p50 / p95 (IPvlan)</td>
+                  <td class="num win">139 / 409 µs</td>
+                  <td class="num">189 / 912 µs</td>
+                  <td class="num win">-55.2% p95</td>
+                </tr>
+                <tr>
+                  <td>32x8 short --rm churn</td>
+                  <td class="num win">1.111 s (28.81/s)</td>
+                  <td class="num">1.795 s (17.83/s)</td>
+                  <td class="num win">38.1% faster</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bench-section" data-cat="scale" style="margin-top: var(--space-2xl)">
+          <div class="band-head">
+            <h2>1,000-container scale rig</h2>
+            <p>Measured with scripts/gates/scale.sh on a single 16 vCPU, 48 GiB HVF shared VM. Containerd group commit, volatile layers, and CRI CPU weight 100 eliminate tail-latency spikes.</p>
+          </div>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Scale gate</th>
+                  <th class="num">Wall / Rate</th>
+                  <th class="num">Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>32 / 64 / 128 / 256 concurrent docker run --rm</td>
+                  <td class="num win">0.9 s / 1.4 s / 2.7 s / 5.9 s</td>
+                  <td class="num">0 failures, 32-run p95 0.86 s</td>
+                </tr>
+                <tr>
+                  <td>200 alive at once (16 streams)</td>
+                  <td class="num win">0.28 s p50 / 0.35 s p95</td>
+                  <td class="num">Steady start latency</td>
+                </tr>
+                <tr>
+                  <td>500 and 1,000 alive at once</td>
+                  <td class="num win">0.7 s extra docker run</td>
+                  <td class="num">~7 MiB guest RAM per idle container</td>
+                </tr>
+                <tr>
+                  <td>500 short runs over 16 streams</td>
+                  <td class="num win">53/s (churn500: 64/s)</td>
+                  <td class="num">0.40 s p95, 0.5 s total engine CPU</td>
+                </tr>
+                <tr>
+                  <td>16 concurrent docker build / 20-service Compose up --wait</td>
+                  <td class="num win">1.9 s / 3.8 s</td>
+                  <td class="num">Zero syncfs stalls</td>
+                </tr>
+                <tr>
+                  <td>CRI CPU weight fix under 32 busy loops (max sequential run)</td>
+                  <td class="num win">0.49 to 0.50 s (0.45 s p95)</td>
+                  <td class="num">Down from 4.7 to 22.9 s</td>
+                </tr>
+                <tr>
+                  <td>GetMachineCapacity RPC</td>
+                  <td class="num win">0.2 ms (0.3 ms p95)</td>
+                  <td class="num">Zero subprocesses</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bench-section" data-cat="cache" style="margin-top: var(--space-2xl)">
+          <div class="band-head">
+            <h2>15-ecosystem caches and full CI pipelines</h2>
+            <p>Persistent caches.ext4 shared across Go, npm, pnpm, Yarn, pip, uv, Cargo, Corepack, Maven, Gradle, Bun, sccache, and Playwright with crash fencing.</p>
+          </div>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Pipeline</th>
+                  <th class="num">Micropod HVF</th>
+                  <th class="num">Reference</th>
+                  <th class="num">Speedup</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>BuildKit multi-stage C build (--mount=type=cache)</td>
+                  <td class="num win">1.015 s warm (1.020 s 1-header edit)</td>
+                  <td class="num">8.030 s cold (2.833 s post-reboot)</td>
+                  <td class="num win">7.91x faster</td>
+                </tr>
+                <tr>
+                  <td>Full CI pipeline: source-edit pass (Go + npm + image + Postgres)</td>
+                  <td class="num win">5.651 s</td>
+                  <td class="num">22.551 s (OrbStack 2.2.5)</td>
+                  <td class="num win">3.99x faster</td>
+                </tr>
+                <tr>
+                  <td>Full CI pipeline: same-revision pass</td>
+                  <td class="num win">3.276 s</td>
+                  <td class="num">8.730 s (OrbStack 2.2.5)</td>
+                  <td class="num win">2.66x faster</td>
+                </tr>
+                <tr>
+                  <td>32 concurrent Go CI jobs (vet + 8 tests + build)</td>
+                  <td class="num win">5.974 s</td>
+                  <td class="num">9.423 s (OrbStack 2.2.5)</td>
+                  <td class="num win">1.58x faster</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bench-section" data-cat="amd64" style="margin-top: var(--space-2xl)">
+          <div class="band-head">
+            <h2>linux/amd64 emulation (QEMU 10.0.13)</h2>
+            <p>Registered via binfmt_misc with POCF flags inside the HVF VM. Micropod intentionally avoids Rosetta for Linux because it depends on undocumented Apple virtiofs ioctls.</p>
+          </div>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Workload</th>
+                  <th class="num">linux/amd64 (QEMU)</th>
+                  <th class="num">Native linux/arm64</th>
+                  <th class="num">Ratio</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Start and exit alpine:3.20</td>
+                  <td class="num">0.138 s</td>
+                  <td class="num">0.135 s</td>
+                  <td class="num">1.02x</td>
+                </tr>
+                <tr>
+                  <td>npm install (6 packages)</td>
+                  <td class="num">13.7 s</td>
+                  <td class="num">2.78 s</td>
+                  <td class="num">4.9x</td>
+                </tr>
+                <tr>
+                  <td>CPU-bound Go and JavaScript compiles</td>
+                  <td class="num">11x to 13x native</td>
+                  <td class="num">1.0x</td>
+                  <td class="num">QEMU TCG</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band--tinted" id="caveats">
+      <div class="container">
+        <div class="band-head">
+          <h2>Honest caveats</h2>
+          <p>Benchmarks only help when they also report where you lose. These are the measured regressions and tradeoffs in the current build.</p>
+        </div>
+
+        <div class="ledger">
+          <div class="ledger-row">
+            <h3>Dense 32-compiler sibling bulk</h3>
+            <p>Under simultaneous 32-compiler CPU saturation, in-guest sibling bulk throughput favored OrbStack at 9,492 MiB/s vs Micropod at 7,132 MiB/s.</p>
+            <div class="ledger-meta">OrbStack +33%</div>
+          </div>
+          <div class="ledger-row">
+            <h3>Quiet unrestricted in-guest HTTP</h3>
+            <p>On an idle guest with no CPU contention, raw in-guest HTTP p50 favored OrbStack (11.75 to 13.00 µs) over Micropod (25.92 to 27.04 µs).</p>
+            <div class="ledger-meta">OrbStack ~2x</div>
+          </div>
+          <div class="ledger-row">
+            <h3>Testcontainers core outlier</h3>
+            <p>In the core Testcontainers qualification run, one initial container start hit a 2.78 s outlier while the remaining 50 starts averaged 66.37 ms.</p>
+            <div class="ledger-meta">1 of 51 starts</div>
+          </div>
+          <div class="ledger-row">
+            <h3>CPU-heavy linux/amd64 builds</h3>
+            <p>Because Micropod uses upstream QEMU 10.0.13 user-mode translation rather than undocumented Apple Rosetta hooks, heavy x86_64 compiles run 11x to 13x slower than native arm64.</p>
+            <div class="ledger-meta">Use arm64 when available</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container">
+      <div class="mast-wordmark">Micropod</div>
+      <div class="mast-links">
+        <a href="../">Home</a>
+        <a href="./">Benchmarks</a>
+        <a href="../docs/">Docs</a>
+        <a href="../api/">API Reference</a>
+        <a href="../blog/">Blog</a>
+        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="mast-meta">
+        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>Reproduce locally with scripts/gates/scale.sh and docs/benchmarks/.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var btns = document.querySelectorAll('[data-filter]');
+      var sections = document.querySelectorAll('.bench-section');
+      btns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var cat = btn.getAttribute('data-filter');
+          btns.forEach(function (b) { b.classList.toggle('key--pressed', b === btn); });
+          sections.forEach(function (s) {
+            s.hidden = cat !== 'all' && s.getAttribute('data-cat') !== cat;
+          });
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -47,7 +47,33 @@
     "name": "cache_explain"
   },
   {
-    "description": "Show the active HVF machine dependency cache policy (sharedL0, goProxy, npmRegistry, tools, budget).",
+    "description": "List the HVF guest's cache units (scope, kind, layer, bytes, files, lock and dirty state), optionally only one scope, layer or tool.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "layer": {
+          "description": "Only this layer: L0 (fleet-shareable stores) or L1 (build caches).",
+          "enum": [
+            "L0",
+            "L1"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Only this cache scope.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "Only this tool's units: a kind (gomod, npm, ...) or go for gomod and gobuild.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "cache_ls"
+  },
+  {
+    "description": "Show the active HVF machine dependency cache policy (defaultTrust, dockerSocket, sharedL0, goProxy, npmRegistry, tools, budget).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -60,8 +86,32 @@
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "default_limits": {
+          "description": "What a container naming no limit gets: job (1 CPU, 1 GiB, 512 processes) or none (no CPU quota, the machine's memory). Accepted only over the owner's API socket.",
+          "enum": [
+            "job",
+            "none"
+          ],
+          "type": "string"
+        },
         "default_scope": {
           "description": "Scope for containers naming none; none attaches only to containers naming one.",
+          "type": "string"
+        },
+        "default_trust": {
+          "description": "Trust tier of containers naming none: untrusted ones only read the shared caches.",
+          "enum": [
+            "trusted",
+            "untrusted"
+          ],
+          "type": "string"
+        },
+        "docker_socket": {
+          "description": "Who may bind /var/run/docker.sock: trusted containers only, or any (shared-engine rig). Accepted only over the owner's API socket.",
+          "enum": [
+            "trusted",
+            "any"
+          ],
           "type": "string"
         },
         "go_proxy": {
@@ -94,8 +144,12 @@
           "description": "npm registry URL for containers; off or \"\" clears it.",
           "type": "string"
         },
+        "proxy_untrusted": {
+          "description": "Also give untrusted containers go_proxy and npm_registry.",
+          "type": "boolean"
+        },
         "shared_l0": {
-          "description": "Share verified downloads across scopes (fleet L0).",
+          "description": "Share the gomod, npm and pnpm stores across scopes (fleet L0).",
           "type": "boolean"
         }
       },
@@ -513,6 +567,32 @@
     "name": "logs"
   },
   {
+    "description": "Start (waits until the guest answers), stop (on request: nothing restarts it on demand) or restart the shared HVF machine; returns its status afterwards. Stop and restart are deferred, as a tool error, while containers run or idleness cannot be confirmed, unless force is true.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "description": "What to do.",
+          "enum": [
+            "start",
+            "stop",
+            "restart"
+          ],
+          "type": "string"
+        },
+        "force": {
+          "description": "Stop or restart even while containers run (interrupts them).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "name": "machine_control"
+  },
+  {
     "description": "Tail a machine's stdio log.",
     "inputSchema": {
       "additionalProperties": false,
@@ -552,6 +632,15 @@
       "type": "object"
     },
     "name": "machine_stats"
+  },
+  {
+    "description": "The shared HVF machine as every process sees it: installed assets, supervisor, phase, VMM pid, restarts, last exit and whether its last stop was asked for. Never boots it.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "machine_status"
   },
   {
     "description": "Resource usage over time, as recorded by the Micropod app (10 s points for 3 h, 1 min for 48 h, 15 min for 30 days): per metric the peak, average and latest value plus a sparkline.",
@@ -783,6 +872,136 @@
     "name": "runtimes"
   },
   {
+    "description": "Sandbox checkpoints in one tool: create (run a setup command in a fresh sandbox and keep its disk under name if it exits 0), list, or delete.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "description": "What to do.",
+          "enum": [
+            "create",
+            "list",
+            "delete"
+          ],
+          "type": "string"
+        },
+        "allow_host_writes": {
+          "description": "Let :rw mounts write through to the host.",
+          "type": "boolean"
+        },
+        "allow_hosts": {
+          "description": "Hosts the guest may reach; restricts egress to them.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "allow_net": {
+          "description": "Give the guest network access (offline by default).",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "create: setup command, run by /bin/sh -c.",
+          "type": "string"
+        },
+        "cpus": {
+          "description": "Virtual CPUs.",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "env": {
+          "description": "KEY=VAL environment entries.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "expose_host": {
+          "description": "Host loopback ports the guest reaches as host.micropod.internal:PORT.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "from": {
+          "description": "A checkpoint to boot from instead of an image.",
+          "type": "string"
+        },
+        "image": {
+          "description": "Image to boot (default alpine).",
+          "type": "string"
+        },
+        "memory": {
+          "description": "Memory in MiB.",
+          "maximum": 1048576,
+          "minimum": 64,
+          "type": "integer"
+        },
+        "mounts": {
+          "description": "host:/guest mounts (guest writes are discarded; host:/guest:rw needs allow_host_writes).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "name": {
+          "description": "Checkpoint name (create, delete).",
+          "type": "string"
+        },
+        "ports": {
+          "description": "host:guest ports to publish.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "secrets": {
+          "description": "NAME=HOST_ENV@host: the guest sees a placeholder, the host proxy injects the real value on HTTPS to host.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "timeout": {
+          "description": "Kill the guest after this long (seconds, or e.g. 10m); it then exits 124.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "workdir": {
+          "description": "Working directory in the guest.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "name": "sandbox_checkpoint"
+  },
+  {
     "description": "Run a setup command in a sandbox and keep its disk as a named checkpoint (only if it exits 0).",
     "inputSchema": {
       "additionalProperties": false,
@@ -929,6 +1148,90 @@
       "type": "object"
     },
     "name": "sandbox_checkpoints"
+  },
+  {
+    "description": "Run a command in a running sandbox (a runtime: sandbox container) and return its exit code and output.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "Shell command, run by /bin/sh -c.",
+          "type": "string"
+        },
+        "env": {
+          "description": "KEY=VAL environment entries.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "id": {
+          "description": "Sandbox container id.",
+          "type": "string"
+        },
+        "timeout": {
+          "description": "Kill the process after this long (seconds, or e.g. 10m); it then exits 124.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "workdir": {
+          "description": "Working directory in the guest.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "command"
+      ],
+      "type": "object"
+    },
+    "name": "sandbox_exec"
+  },
+  {
+    "description": "Read, write or list files in a running sandbox, through micropod's guest helper (no shell needed).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "description": "What to do.",
+          "enum": [
+            "read",
+            "write",
+            "list"
+          ],
+          "type": "string"
+        },
+        "append": {
+          "description": "write: append instead of replacing.",
+          "type": "boolean"
+        },
+        "content": {
+          "description": "write: the text to write.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Sandbox container id.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute path in the guest.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "action",
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "sandbox_files"
   },
   {
     "description": "Run a command in a fresh, disposable micro-VM (rootfs discarded on exit) and return its output and exit code. Offline unless allow_net.",
@@ -1190,6 +1493,33 @@
     "name": "stop"
   },
   {
+    "description": "The Linux CI worker's health verdict (healthy, degraded or unhealthy) with its warnings, engine, workloads and cache totals. A tool error when no worker runs.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "telemetry_health"
+  },
+  {
+    "description": "The CI worker's recent request issues (slow or failed guest API calls) and warnings.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "telemetry_issues"
+  },
+  {
+    "description": "The CI worker's traces as OTLP/JSON (resourceSpans from the VMM and the guest).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "telemetry_traces"
+  },
+  {
     "description": "Install a downloaded app update: quits Micropod, Sparkle applies it, app relaunches.",
     "inputSchema": {
       "additionalProperties": false,
@@ -1206,6 +1536,20 @@
       "type": "object"
     },
     "name": "update_check"
+  },
+  {
+    "description": "Activate the staged HVF payload: restart the machine onto it, probe it, and return to known-good if it fails. A no-op with nothing staged; deferred, as a tool error, while containers run or idleness cannot be confirmed, unless force is true.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "force": {
+          "description": "Restart even while containers run (interrupts them).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "name": "update_hvf_apply"
   },
   {
     "description": "Return the HVF machine to its last known-good payload (probed after the restart). Deferred, as a tool error, while containers run or idleness cannot be confirmed, unless force is true.",

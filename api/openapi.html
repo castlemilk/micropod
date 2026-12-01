@@ -3,16 +3,35 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MicropodService — OpenAPI Reference</title>
-  <meta name="description" content="Interactive OpenAPI reference for micropod.v1.MicropodService — the Connect/gRPC management API." />
+  <title>Micropod OpenAPI Reference</title>
+  <meta name="description" content="Interactive OpenAPI reference for all micropod.v1 Connect and gRPC services." />
   <link rel="icon" type="image/png" href="../icon.png" />
 </head>
 <body>
-  <script
-    id="api-reference"
-    data-url="./micropod/v1/api.openapi.json"
-    data-configuration='{"theme":"kepler","darkMode":true,"layout":"modern","showSidebar":true}'>
-  </script>
+  <div id="app"></div>
   <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+  <script>
+    Scalar.createApiReference('#app', {
+      theme: 'kepler',
+      darkMode: false,
+      layout: 'modern',
+      showSidebar: true,
+      sources: [
+        { title: 'ContainerService', url: './micropod/v1/container.openapi.json' },
+        { title: 'CacheService', url: './micropod/v1/cache.openapi.json' },
+        { title: 'RigService', url: './micropod/v1/rig.openapi.json' },
+        { title: 'SandboxService', url: './micropod/v1/sandbox.openapi.json' },
+        { title: 'MachineService', url: './micropod/v1/machine.openapi.json' },
+        { title: 'SystemService', url: './micropod/v1/system.openapi.json' },
+        { title: 'TelemetryService', url: './micropod/v1/telemetry.openapi.json' },
+        { title: 'ImageService', url: './micropod/v1/image.openapi.json' },
+        { title: 'VolumeService', url: './micropod/v1/volume.openapi.json' },
+        { title: 'NetworkService', url: './micropod/v1/network.openapi.json' },
+        { title: 'ComposeService', url: './micropod/v1/compose.openapi.json' },
+        { title: 'K8sService', url: './micropod/v1/k8s.openapi.json' },
+        { title: 'MicropodService', url: './micropod/v1/api.openapi.json' }
+      ]
+    });
+  </script>
 </body>
 </html>

@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Crash-safe shared caches across 15 build ecosystems: Micropod</title>
+  <meta name="description" content="How Micropod’s persistent caches.ext4 disk, L0 content-verified stores, POSIX default ACLs, volatile CoW views, and crash fencing accelerate full CI pipelines by 3.99x." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/blog/crash-safe-shared-caches-15-ecosystems/" />
+  <link rel="icon" type="image/png" href="../../icon.png" />
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="Crash-safe shared caches across 15 build ecosystems: Micropod" />
+  <meta property="og:description" content="How Micropod’s persistent caches.ext4 disk, L0 content-verified stores, POSIX default ACLs, volatile CoW views, and crash fencing accelerate full CI pipelines by 3.99x." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../../site.css" />
+  <style>
+    /* Blog long-form & figures built on Cobalt tokens */
+    .article {
+      max-width: 50rem;
+      margin: 0 auto;
+      padding: var(--space-2xl) var(--space-lg) var(--space-3xl);
+    }
+    .article-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-sm);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      margin-bottom: var(--space-md);
+    }
+    .article h1 {
+      font-size: var(--text-display-s);
+      line-height: 1.08;
+    }
+    .standfirst {
+      margin-top: var(--space-md);
+      font-size: var(--text-lead);
+      line-height: 1.55;
+      color: var(--color-ink-2);
+    }
+    .tag {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-accent-deep);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-accent-wash);
+      border-radius: var(--radius-input);
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .article-body {
+      margin-top: var(--space-xl);
+    }
+    .article-body h2 {
+      font-size: var(--text-xl);
+      margin-top: var(--space-2xl);
+      margin-bottom: var(--space-sm);
+    }
+    .article-body h3 {
+      font-size: var(--text-lg);
+      margin-top: var(--space-xl);
+      margin-bottom: var(--space-xs);
+    }
+    .article-body p {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      color: var(--color-ink);
+      margin-top: var(--space-md);
+    }
+    .article-body p:first-child { margin-top: 0; }
+    .article-body ul, .article-body ol {
+      margin-top: var(--space-md);
+      padding-left: var(--space-lg);
+    }
+    .article-body li {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      margin-top: var(--space-2xs);
+      color: var(--color-ink);
+    }
+    .article-body code {
+      font-family: var(--font-outlier);
+      font-size: 0.875em;
+      color: var(--color-ink);
+      background: var(--color-paper-2);
+      border: var(--rule-hair) solid var(--color-rule);
+      padding: 0 var(--space-2xs);
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+    .article-body pre {
+      margin-top: var(--space-md);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-graphite-rule);
+      background: var(--color-graphite);
+      overflow-x: auto;
+    }
+    .article-body pre code {
+      display: block;
+      padding: var(--space-md);
+      font-size: var(--text-xs);
+      line-height: 1.65;
+      color: var(--color-graphite-ink);
+      background: none;
+      border: none;
+    }
+    .article-body blockquote {
+      margin-top: var(--space-md);
+      padding: var(--space-sm) var(--space-md);
+      border-left: 2px solid var(--color-accent);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+    }
+    .article-body hr {
+      margin: var(--space-xl) 0;
+      border: none;
+      border-top: var(--rule-hair) solid var(--color-rule);
+    }
+
+    /* Figures (blog-components.jsx) */
+    .fig {
+      margin: var(--space-lg) 0 0;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-card);
+      background: var(--color-paper);
+      overflow: hidden;
+    }
+    .fig-title {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--space-md);
+      flex-wrap: wrap;
+    }
+    .dt-scroll { overflow-x: auto; }
+    .dt table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+    .dt th {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      color: var(--color-muted);
+      border-bottom: var(--rule-hair) solid var(--color-rule-2);
+    }
+    .dt td {
+      padding: var(--space-xs) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .dt td:first-child { white-space: normal; font-weight: 500; min-width: 8rem; }
+    .dt tbody tr:hover td { background: var(--color-accent-wash); }
+    .dt tbody tr:last-child td { border-bottom: none; }
+    .dt tfoot td {
+      border-top: var(--rule-hair) solid var(--color-rule-2);
+      border-bottom: none;
+      font-weight: 600;
+      background: var(--color-paper-2);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+    }
+
+    .pc-legend { display: inline-flex; gap: var(--space-md); font-weight: 500; }
+    .pc-key { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: var(--text-xs); color: var(--color-ink-2); }
+    .pc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .pc-swatch.pc-s0 { background: var(--color-accent); }
+    .pc-swatch.pc-s1 { background: var(--color-series-2); }
+    .pc-rows { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .pc-row {
+      display: grid;
+      grid-template-columns: 9rem minmax(0, 1fr) 5.5rem 3.5rem;
+      align-items: center;
+      gap: var(--space-sm);
+      border-radius: 4px;
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .pc-row:hover { background: var(--color-accent-wash); }
+    .pc-label { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; }
+    .pc-bars { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
+    .pc-track { height: 10px; background: var(--color-paper-3); border-radius: 2px; overflow: hidden; }
+    .pc-bar { height: 100%; min-width: 3px; }
+    .pc-bar.pc-s0 { background: var(--color-accent); }
+    .pc-bar.pc-s1 { background: var(--color-series-2); }
+    .pc-vals { display: flex; flex-direction: column; gap: var(--space-2xs); }
+    .pc-val {
+      display: block;
+      height: 10px;
+      line-height: 10px;
+      text-align: right;
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .pc-val.pc-win { color: var(--color-ink); font-weight: 600; }
+    .pc-ratio {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 40rem) {
+      .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
+    }
+
+    .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+    .sg-item {
+      padding: var(--space-md);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+      border-right: var(--rule-hair) solid var(--color-rule);
+    }
+    .sg-item:last-child { border-right: none; }
+    .sg-value {
+      font-family: var(--font-display);
+      font-size: var(--text-xl);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .sg-label { font-size: var(--text-xs); color: var(--color-muted); }
+
+    .flow-lanes { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .flow-lane { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }
+    .flow-seg { display: inline-flex; align-items: center; gap: var(--space-xs); }
+    .flow-node {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-ink-2);
+      padding: var(--space-2xs) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: 4px;
+      background: var(--color-paper-2);
+      white-space: nowrap;
+    }
+    .flow-node.accent {
+      color: var(--color-accent-deep);
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .flow-arrow { color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); }
+
+    .callout {
+      margin: var(--space-lg) 0 0;
+      padding: var(--space-md);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-left: 2px solid var(--color-accent);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      font-size: var(--text-sm);
+      line-height: 1.65;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+    }
+    .callout-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+    }
+    .callout-body p { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+    .callout-warn { border-left-color: var(--color-warn); }
+    .callout-warn .callout-title { color: var(--color-warn); }
+
+    .post-hero {
+      margin-top: var(--space-lg);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule);
+      overflow: hidden;
+      line-height: 0;
+    }
+    .post-hero img { width: 100%; height: auto; display: block; }
+
+    .post-list { margin-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
+    .post-card {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: var(--space-lg);
+      align-items: start;
+      padding: var(--space-lg) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      color: var(--color-ink);
+      text-decoration: none;
+    }
+    .post-card--no-thumb { grid-template-columns: minmax(0, 1fr); }
+    .post-card:hover h2 { color: var(--color-accent); }
+    .post-card-thumb {
+      border-radius: var(--radius-input);
+      overflow: hidden;
+      border: var(--rule-hair) solid var(--color-rule);
+      line-height: 0;
+    }
+    .post-card-thumb img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+    .post-card h2 { font-size: var(--text-title); margin-top: 0; }
+    .post-card p { margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-ink-2); line-height: 1.6; }
+    .post-date { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-muted); margin-bottom: var(--space-2xs); }
+    .post-tags { margin-top: var(--space-sm); display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+    @media (max-width: 40rem) {
+      .post-card { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="wordmark" href="../../">
+        <span class="wordmark-mark" aria-hidden="true">M</span>
+        <span>Micropod</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-mobile-hide" href="../../#features">Features</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a class="nav-optional" href="../../api/">API</a>
+        <a href="../../blog/" aria-current="page">Blog</a>
+        <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="article">
+      <div class="article-meta">
+        <span>2026-11-28</span>
+        <span>6 min read</span>
+        <span class="tag">benchmarks</span><span class="tag">caching</span><span class="tag">ci</span><span class="tag">runners</span>
+      </div>
+      <h1>Crash-safe shared caches across 15 build ecosystems</h1>
+      <p class="standfirst">Most container CI pipelines waste minutes re-downloading packages or maintaining fragile cache-action YAML. Micropod mounts a crash-safe, 15-ecosystem persistent cache disk directly into containers, cutting a full Go + npm + Postgres CI pass from 22.55 s to 5.65 s.</p>
+      
+      <div class="article-body">
+<figure class="fig sg"><figcaption class="fig-title">Caching and CI Pipeline Results (Apple M5 Max, 128 GB)</figcaption><div class="sg-grid"><div class="sg-item"><span class="sg-value">15</span><span class="sg-label">Ecosystems cached with zero YAML</span></div><div class="sg-item"><span class="sg-value">7.91x</span><span class="sg-label">BuildKit warm rebuild (8.03 s to 1.02 s)</span></div><div class="sg-item"><span class="sg-value">3.99x</span><span class="sg-label">Faster full CI source-edit pass vs OrbStack</span></div><div class="sg-item"><span class="sg-value">1.58x</span><span class="sg-label">Faster 32-way concurrent Go CI wave</span></div></div></figure>
+<h2>Why build caches belong inside the container engine</h2>
+<p>Uploading and restoring tarball caches over the network on every workflow run turns fast local Silicon into a waiting game. Worse, naively bind-mounting host cache folders into Linux containers triggers UID permission errors, concurrent corruption, and cache poisoning when untrusted pull requests write into shared directories.</p>
+<p>Micropod solves this inside the shared HVF engine by attaching a dedicated <strong><code>caches.ext4</code></strong> virtual disk managed directly by the runtime. Fifteen ecosystems work out of the box with zero repository configuration:</p>
+<p><code>gomod</code>, <code>gobuild</code>, <code>npm</code>, <code>pnpm</code>, <code>yarn</code>, <code>yarnberry</code>, <code>pip</code>, <code>uv</code>, <code>cargo</code>, <code>corepack</code>, <code>maven</code>, <code>gradle</code>, <code>bun</code>, <code>sccache</code>, and <code>playwright</code>.</p>
+<h2>Four-layer cache safety model</h2>
+<figure class="fig flow"><figcaption class="fig-title">How every container receives safe, fast caches</figcaption><div class="flow-lanes"><div class="flow-lane"><span class="flow-seg"><span class="flow-node">Container start</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Detect UID + trust</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">Attach caches.ext4</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Trusted: L0/L1 ACL</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Untrusted PR: volatile CoW</span></span></div></div></figure>
+<ul>
+<li><strong>L0 content-hash-verified global sharing:</strong> Immutable artifact stores (<code>gomod</code>, <code>npm</code>, <code>pnpm</code>) are shared globally across containers and verified by content hash so every job benefits from the first download.</li>
+<li><strong>POSIX default ACLs:</strong> Containers routinely switch between <code>root</code>, <code>node</code>, <code>runner</code>, and arbitrary numeric UIDs. Default POSIX ACLs applied across cache namespaces eliminate <code>EACCES</code> failures without running slow recursive <code>chown</code> passes on startup.</li>
+<li><strong>Volatile CoW views for untrusted PRs:</strong> Fork pull requests and untrusted runner jobs read warm L0/L1 caches through an <code>overlayfs</code> lowerdir while directing all writes into an ephemeral upperdir discarded when the container exits. Untrusted code gets fast builds without any ability to poison caches for trusted branches.</li>
+<li><strong>Crash fence and automatic recovery:</strong> Every active mount writes a <code>.dirty</code> sentinel; clean shutdown records <code>.meta/clean-stop</code>. After a hard power cut or forced VM stop, Micropod quarantines interrupted writes into <code>.trash</code> and verifies cache integrity automatically before exposing them to the next job.</li>
+</ul>
+<h2>Measured CI and BuildKit speedups</h2>
+<p>We benchmarked both BuildKit cache mounts and a realistic full CI pipeline combining Go compilation, npm installation, container image builds, and Postgres Testcontainers + Ryuk against OrbStack 2.2.5:</p>
+<figure class="fig pc"><figcaption class="fig-title pc-head"><span>Full CI and Concurrent Go Pipelines vs OrbStack 2.2.5 (lower is better)</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>Micropod HVF</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>OrbStack 2.2.5</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">Full CI: edit</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:25.05875570928119%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">5.651 s</span><span class="pc-val ">22.551 s</span></div><span class="pc-ratio">4.0x</span></div><div class="pc-row"><span class="pc-label">Full CI: same rev</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:37.52577319587628%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">3.276 s</span><span class="pc-val ">8.73 s</span></div><span class="pc-ratio">2.7x</span></div><div class="pc-row"><span class="pc-label">32x Go CI jobs</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:63.39806855566168%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">5.974 s</span><span class="pc-val ">9.423 s</span></div><span class="pc-ratio">1.6x</span></div></div></figure>
+<figure class="fig dt"><figcaption class="fig-title">BuildKit Multi-Stage C Build (--mount=type=cache)</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Scenario</th><th style="text-align:right">Wall time</th><th style="text-align:right">Speedup vs cold</th></tr></thead><tbody><tr><td style="text-align:left">Cold build (empty cache)</td><td style="text-align:right">8.030 s</td><td style="text-align:right">1.00x</td></tr><tr><td style="text-align:left">Warm rebuild</td><td style="text-align:right">1.015 s</td><td style="text-align:right">7.91x faster</td></tr><tr><td style="text-align:left">1-header edit rebuild</td><td style="text-align:right">1.020 s</td><td style="text-align:right">7.87x faster</td></tr><tr><td style="text-align:left">Post-VM-reboot rebuild (caches.ext4 persisted)</td><td style="text-align:right">2.833 s</td><td style="text-align:right">2.83x faster</td></tr></tbody></table></div></figure>
+<h2>Inspecting and budgeting caches from CLI, API, or menu bar</h2>
+<p>You never have to guess why a job hit or missed cache, or wait for a runner disk to fill up:</p>
+<pre><code class="language-bash"># Live per-ecosystem sizes, clean-stop health, and dedupe buckets
+micropod cache status
+
+# Explain exact mounts and trust mode injected into a container
+micropod cache explain gh-runner-job-42
+
+# Reclaim space smoothly to a target budget
+micropod cache prune --target-gib 16
+</code></pre>
+<p>The same operations are exposed over Connect/gRPC (<code>micropod.v1.CacheService</code>), REST (<code>/v1/caches</code>, <code>/v1/caches/dedupe</code>, <code>/v1/caches/policy</code>, <code>/v1/caches/prune</code>), the 74-tool MCP server, and Micropod’s macOS menu-bar and desktop app.</p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container">
+      <div class="mast-wordmark">Micropod</div>
+      <div class="mast-links">
+        <a href="../../">Home</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a href="../../api/">API Reference</a>
+        <a href="../../blog/">Blog</a>
+        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="mast-meta">
+        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>macOS 26+ on Apple Silicon.</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

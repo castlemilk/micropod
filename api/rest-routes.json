@@ -11,93 +11,98 @@
   },
   {
     "method": "GET",
-    "path": "/v1/ci",
-    "description": ""
+    "path": "/v1/ci/health",
+    "description": "CI worker engine and workload health report."
   },
   {
     "method": "GET",
-    "path": "/v1/ci",
-    "description": ""
+    "path": "/v1/ci/metrics",
+    "description": "CI worker Prometheus or OTLP (?format=otlp) metrics."
   },
   {
     "method": "GET",
-    "path": "/v1/ci",
-    "description": ""
+    "path": "/v1/ci/traces",
+    "description": "Recent CI worker traces as OTLP JSON."
   },
   {
     "method": "GET",
-    "path": "/v1/ci",
-    "description": ""
+    "path": "/v1/ci/tracing",
+    "description": "Current live CI tracing status."
   },
   {
     "method": "POST",
-    "path": "/v1/ci",
-    "description": ""
-  },
-  {
-    "method": "GET",
-    "path": "/v1/caches",
-    "description": ""
-  },
-  {
-    "method": "GET",
-    "path": "/v1/caches",
-    "description": ""
+    "path": "/v1/ci/tracing/enable",
+    "description": "Enable live CI worker tracing."
   },
   {
     "method": "POST",
-    "path": "/v1/caches",
-    "description": ""
+    "path": "/v1/ci/tracing/disable",
+    "description": "Disable live CI worker tracing."
   },
   {
     "method": "GET",
     "path": "/v1/caches",
-    "description": ""
+    "description": "Inspect 15-ecosystem persistent cache usage, health, and stats (?stats=0 to skip)."
+  },
+  {
+    "method": "GET",
+    "path": "/v1/caches/dedupe",
+    "description": "Content deduplication bucket summary (?buckets=16)."
+  },
+  {
+    "method": "POST",
+    "path": "/v1/caches/prune",
+    "description": "Prune persistent caches down to a target size budget."
+  },
+  {
+    "method": "GET",
+    "path": "/v1/caches/policy",
+    "description": "Read the active shared cache retention and trust policy."
   },
   {
     "method": "PUT",
-    "path": "/v1/caches",
-    "description": ""
+    "path": "/v1/caches/policy",
+    "description": "Update the shared cache retention and trust policy."
   },
   {
     "method": "GET",
     "path": "/v1/caches/explain/{arg}",
-    "description": ""
+    "description": "Explain exact cache mounts and trust mode injected into a container."
   },
   {
     "method": "GET",
-    "path": "/v1/rig",
-    "description": ""
+    "path": "/v1/rig/mode",
+    "description": "Inspect current rig default mode (container or sandbox) and available modes."
   },
   {
     "method": "PUT",
-    "path": "/v1/rig",
-    "description": ""
+    "path": "/v1/rig/mode",
+    "description": "Switch rig default mode ({mode: container|sandbox})."
   },
   {
     "method": "GET",
-    "path": "/v1/rig",
-    "description": ""
+    "path": "/v1/rig/hvf/update",
+    "description": "Inspect active, staged, and previous HVF runtime payload generations."
   },
   {
     "method": "POST",
-    "path": "/v1/rig",
-    "description": ""
+    "path": "/v1/rig/hvf/update/rollback",
+    "description": "Roll back HVF payload to the previous verified generation ({force: true} to restart immediately)."
   },
   {
     "method": "POST",
-    "path": "/v1/rig",
-    "description": ""
+    "path": "/v1/rig/hvf/link-socket",
+    "description": "Link /var/run/docker.sock to the shared HVF Docker socket ({force: true})."
   },
   {
     "method": "GET",
-    "path": "/v1/rig",
-    "description": ""
+    "path": "/v1/rig/capacity",
+    "description": "Live HVF guest CPU, memory, and container capacity (0.2 ms RPC)."
   },
   {
     "method": "GET",
-    "path": "/v1/rig",
-    "description": ""
+    "path": "/v1/rig/health",
+    "description": "Aggregated rig readiness, engine health, and dependency status."
   },
   {
     "method": "GET",
@@ -121,18 +126,18 @@
   },
   {
     "method": "GET",
-    "path": "/v1/system",
-    "description": "Runtime status, versions, backend."
+    "path": "/v1/system/runtime",
+    "description": "Current managed runtime lifecycle operation status."
   },
   {
     "method": "POST",
     "path": "/v1/system/runtime/{arg}",
-    "description": ""
+    "description": "Run a managed runtime operation (install, repair, start, stop, restart, cancel, recover)."
   },
   {
     "method": "GET",
-    "path": "/v1/system",
-    "description": "Runtime status, versions, backend."
+    "path": "/v1/system/dependency",
+    "description": "Inspect installed runtime dependency health and provenance."
   },
   {
     "method": "GET",
