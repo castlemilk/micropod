@@ -182,10 +182,10 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
     }
 
     @MainActor
-    func testMenuBarLogoIsCachedVisibleTemplateAtStandardAndRetinaScale() throws {
-        let image = MenuBarImages.brandMark
-        XCTAssertTrue(image === MenuBarImages.brandMark)
-        XCTAssertTrue(image.isTemplate)
+    func testMenuBarMarkIsCachedAndVisibleAtStandardAndRetinaScale() throws {
+        let image = MenuBarImages.mark(.running, badge: nil)
+        XCTAssertTrue(image === MenuBarImages.mark(.running, badge: nil))
+        XCTAssertFalse(image.isTemplate, "the bars keep their colour")
         XCTAssertEqual(image.size, NSSize(width: 24, height: 16))
         for scale in [1, 2] {
             let width = 24 * scale
@@ -198,7 +198,9 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
             let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = context
-            image.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+            try XCTUnwrap(NSAppearance(named: .vibrantDark)).performAsCurrentDrawingAppearance {
+                image.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+            }
             NSGraphicsContext.restoreGraphicsState()
             let visiblePixels = (0..<height).reduce(0) { total, y in
                 total
@@ -207,7 +209,7 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
                     }
             }
             XCTAssertGreaterThan(visiblePixels, width * height / 10, "Logo must not be blank at \(scale)x")
-            XCTAssertLessThan(visiblePixels, width * height * 3 / 4, "Template must retain transparent space")
+            XCTAssertLessThan(visiblePixels, width * height * 3 / 4, "The mark must retain transparent space")
             XCTAssertEqual(try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0)
         }
     }

@@ -239,32 +239,46 @@ final class RigPanelSnapshotTests: XCTestCase {
     }
 
     /// The status item keeps only the label's image and text, so the state
-    /// is drawn into the image: each state a different shape, none blank.
-    func testRigIconDrawsEachStateIntoTheTemplateImage() throws {
-        var seen: [Data] = []
-        for indicator in [RigIndicator.running, .idle, .busy, .unhealthy, .stopped] {
-            let image = MenuBarImages.rig(indicator)
-            XCTAssertTrue(image.isTemplate)
-            XCTAssertTrue(image === MenuBarImages.rig(indicator), "cached")
-            let bitmap = try XCTUnwrap(
-                NSBitmapImageRep(
-                    bitmapDataPlanes: nil, pixelsWide: 66, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
-                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 66 * 4,
-                    bitsPerPixel: 32))
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-            image.draw(in: NSRect(x: 0, y: 0, width: 66, height: 32))
-            NSGraphicsContext.restoreGraphicsState()
-            // The state mark's column (right of the brand mark) has ink.
-            let ink = (52..<66).reduce(0) { total, x in
-                total + (0..<32).count { y in (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 }
+    /// is drawn into the image, in the mark's bars: each state looks
+    /// different there on a dark and a light bar, none blank, and nothing
+    /// is drawn beside the mark.
+    func testRigIconDrawsEachStateIntoTheMarksBars() throws {
+        let bars = MenuBarImages.barsRect(badge: nil)
+        for appearance in [NSAppearance.Name.vibrantDark, .vibrantLight] {
+            var seen: [Data] = []
+            for indicator in [RigIndicator.running, .idle, .busy, .unhealthy, .stopped] {
+                let image = MenuBarImages.mark(indicator, badge: nil)
+                XCTAssertFalse(image.isTemplate)
+                XCTAssertEqual(image.size, NSSize(width: 24, height: 16), "\(indicator): nothing beside the mark")
+                let bitmap = try XCTUnwrap(
+                    NSBitmapImageRep(
+                        bitmapDataPlanes: nil, pixelsWide: 48, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
+                        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 48 * 4,
+                        bitsPerPixel: 32))
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+                try XCTUnwrap(NSAppearance(named: appearance)).performAsCurrentDrawingAppearance {
+                    image.draw(in: NSRect(x: 0, y: 0, width: 48, height: 32))
+                }
+                NSGraphicsContext.restoreGraphicsState()
+                // The bars' pixels (rows run down, as the image's do).
+                let xs = Int(bars.minX * 2)..<Int(bars.maxX * 2)
+                let ys = Int(bars.minY * 2)..<Int(bars.maxY * 2)
+                let pixels = xs.flatMap { x in
+                    ys.flatMap { y -> [UInt8] in
+                        guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return [0, 0, 0, 0] }
+                        return [c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent].map {
+                            UInt8(($0 * 255).rounded())
+                        }
+                    }
+                }
+                // Stopped draws only dimmed bars.
+                let inked = stride(from: 3, to: pixels.count, by: 4).count { pixels[$0] > 50 }
+                XCTAssertGreaterThan(inked, 40, "\(indicator) bars drawn")
+                XCTAssertFalse(
+                    seen.contains(Data(pixels)), "\(indicator) looks like another state on \(appearance.rawValue)")
+                seen.append(Data(pixels))
             }
-            XCTAssertGreaterThan(ink, 8, "\(indicator) mark is drawn")
-            let mark = (52..<66).flatMap { x in
-                (0..<32).map { y in (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 ? UInt8(1) : 0 }
-            }
-            XCTAssertFalse(seen.contains(Data(mark)), "\(indicator) looks like another state")
-            seen.append(Data(mark))
         }
     }
 
