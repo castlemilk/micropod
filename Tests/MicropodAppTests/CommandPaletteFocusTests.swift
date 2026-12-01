@@ -55,12 +55,27 @@ final class CommandPaletteFocusTests: XCTestCase {
         root.addSubview(hosting)
         hosting.layoutSubtreeIfNeeded()
 
+        // SwiftUI mounts the palette, runs its focus task and removes it on its
+        // own run-loop passes, and nothing signals when it is done, so each step
+        // polls for its observable result. The bound is a failure deadline, not
+        // an expected wait: focus takes about 60 ms here, but 0.6-0.9 s on a
+        // loaded hosted runner, where the 800 ms bound this replaced failed.
+        let settle: Duration = .seconds(10)
+
+        func observed() -> String {
+            let fields = editableTextFields(in: hosting)
+            let responder = window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+            return "palette appeared \(lifecycle.appeared), disappeared \(lifecycle.disappeared); "
+                + "\(fields.count) editable field(s), palette editing \(fields.first?.currentEditor() != nil); "
+                + "first responder \(responder); underlying search editing \(underlyingSearch.currentEditor() != nil)"
+        }
+
         func dismissPalette() async throws {
             window.makeFirstResponder(underlyingSearch)
             store.showCommandPalette = false
             hosting.layoutSubtreeIfNeeded()
             // Retain the window and host until SwiftUI acknowledges removal.
-            try await waitUntil(timeout: .milliseconds(800)) {
+            try await waitUntil(timeout: settle) {
                 lifecycle.disappeared && self.editableTextFields(in: hosting).isEmpty
             }
         }
@@ -69,7 +84,7 @@ final class CommandPaletteFocusTests: XCTestCase {
             // The native search field must become first responder after insertion;
             // an immediate SwiftUI onAppear focus request can leave focus underneath.
             phase = "focus-poll"
-            try await waitUntil(timeout: .milliseconds(800)) {
+            try await waitUntil(timeout: settle) {
                 guard let search = self.editableTextFields(in: hosting).first,
                     let editor = search.currentEditor()
                 else { return false }
@@ -87,10 +102,16 @@ final class CommandPaletteFocusTests: XCTestCase {
             try await dismissPalette()
             phase = "complete"
         } catch {
+            // Recorded here rather than rethrown: XCTest names a thrown error by
+            // the last Swift error thrown on this thread, and the palette's
+            // teardown throws (and swallows) SwiftUI's own gesture
+            // `InvalidTransition { phase: idle targetPhase: failed(deinit) }`,
+            // which then hides this one.
             let failurePhase = phase
+            let state = observed()
             try? await dismissPalette()
             phase = failurePhase
-            throw error
+            XCTFail("\(failurePhase): \(error.localizedDescription) (\(state))")
         }
     }
 
@@ -105,6 +126,7 @@ final class CommandPaletteFocusTests: XCTestCase {
 
 @MainActor
 private final class PaletteLifecycle {
+    var appeared = false
     var disappeared = false
 }
 
@@ -116,6 +138,7 @@ private struct PaletteFocusFixture: View {
         if store.showCommandPalette {
             CommandPaletteView(store: store)
                 .environment(\.locale, Locale(identifier: "en"))
+                .onAppear { lifecycle.appeared = true }
                 .onDisappear { lifecycle.disappeared = true }
         }
     }

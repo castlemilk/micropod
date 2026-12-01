@@ -313,17 +313,83 @@ final class HTTPServer: @unchecked Sendable {
                 connection.start(queue: .global(qos: .userInitiated))
                 self.startReading(connection, keepAlive: keepAlive)
             }
+            let start = ListenerStart(address: address)
             listener.stateUpdateHandler = { [port] state in
-                if case .failed(let error) = state {
+                switch state {
+                case .ready:
+                    start.settle(.ready)
+                case .failed(let error):
                     // IPv6 may be disabled on the host: the IPv4 listener
                     // still serves; say so instead of failing silently.
                     fputs("API listener \(address):\(port) failed: \(error)\n", stderr)
+                    start.settle(.failed("\(error)"))
+                case .cancelled:
+                    start.settle(.failed("cancelled"))
+                default:
+                    break
                 }
             }
             listener.start(queue: .global(qos: .userInitiated))
             listeners.append(listener)
+            listenerStarts.append(start)
         }
     }
+
+    /// Returns once the listeners `startListening` started have each come up
+    /// or failed. `NWListener` binds asynchronously, so a client that
+    /// connects as soon as `startListening` returns can be refused; one that
+    /// connects after this is accepted. Throws when the IPv4 loopback
+    /// listener did not come up within `timeout` (IPv6 may be disabled on
+    /// the host, so ::1 failing is only logged).
+    func untilListening(timeout: DispatchTimeInterval = .seconds(10)) async throws {
+        for start in listenerStarts {
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                start.settle(.failed("not ready within \(timeout)"))
+            }
+            if case .failed(let reason) = await start.outcome(), start.address == Self.loopbackAddresses[0] {
+                throw MicropodError.message("API listener \(start.address):\(port) did not come up: \(reason)")
+            }
+        }
+    }
+
+    /// The first state a loopback listener settles in.
+    private final class ListenerStart: @unchecked Sendable {
+        enum Outcome: Sendable {
+            case ready
+            case failed(String)
+        }
+
+        let address: String
+        private let lock = NSLock()
+        private var settled: Outcome?
+        private var waiters: [CheckedContinuation<Outcome, Never>] = []
+
+        init(address: String) { self.address = address }
+
+        /// Records `outcome` unless one already was, and wakes the waiters.
+        func settle(_ outcome: Outcome) {
+            let woken = lock.withLock { () -> [CheckedContinuation<Outcome, Never>] in
+                guard settled == nil else { return [] }
+                settled = outcome
+                defer { waiters = [] }
+                return waiters
+            }
+            for waiter in woken { waiter.resume(returning: outcome) }
+        }
+
+        func outcome() async -> Outcome {
+            await withCheckedContinuation { continuation in
+                let known = lock.withLock { () -> Outcome? in
+                    if let settled { return settled }
+                    waiters.append(continuation)
+                    return nil
+                }
+                if let known { continuation.resume(returning: known) }
+            }
+        }
+    }
+
+    private var listenerStarts: [ListenerStart] = []
 
     /// Creates `directory` (and any missing parents) 0700 whatever the
     /// umask. One that already exists keeps its mode.

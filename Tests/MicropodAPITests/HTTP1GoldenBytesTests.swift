@@ -28,9 +28,20 @@ final class HTTP1GoldenBytesTests: XCTestCase {
 
     // MARK: - Fixtures
 
+    /// Request clocks no test here waits for: a host that pauses this
+    /// process (a hosted runner has, for seconds) must not turn a reply under
+    /// test into a 408. `testFramingRefusalAndTimeoutBytes` sets its own.
     static let policy = HTTPServer.ConnectionPolicy(
-        requestIdle: .milliseconds(300), requestDeadline: .milliseconds(900), keepAliveIdle: .seconds(30),
+        requestIdle: .seconds(30), requestDeadline: .seconds(120), keepAliveIdle: .seconds(30),
         maxKeptConnections: 64)
+
+    /// A policy whose request answers 408 on `idle` silence or at `deadline`.
+    static func timing(idle: DispatchTimeInterval, deadline: DispatchTimeInterval) -> HTTPServer.ConnectionPolicy {
+        var policy = Self.policy
+        policy.requestIdle = idle
+        policy.requestDeadline = deadline
+        return policy
+    }
 
     /// The response shapes the real routes return.
     static func handler(_ request: HTTPRequest) async -> HTTPResponse {
@@ -63,10 +74,12 @@ final class HTTP1GoldenBytesTests: XCTestCase {
         }
     }
 
-    private func ownerSocket() async throws -> String {
-        let server = HTTPServer(port: 45454, policy: Self.policy, isolatedRuntime: false, handler: Self.handler)
+    private func ownerSocket(
+        _ policy: HTTPServer.ConnectionPolicy = HTTP1GoldenBytesTests.policy, name: String = "api.sock"
+    ) async throws -> String {
+        let server = HTTPServer(port: 45454, policy: policy, isolatedRuntime: false, handler: Self.handler)
         servers.append(server)
-        let path = dir.appendingPathComponent("api.sock").path
+        let path = dir.appendingPathComponent(name).path
         let started = await MicropodAPI.startOwnerSocket(server, path: path, log: { XCTFail($0) })
         XCTAssertEqual(started, path)
         return path
@@ -302,6 +315,15 @@ final class HTTP1GoldenBytesTests: XCTestCase {
 
     func testFramingRefusalAndTimeoutBytes() async throws {
         let path = try await ownerSocket()
+        // One clock per server, the other out of reach. A request's clocks
+        // run on wall time, so a host that pauses this process past both
+        // (a hosted runner has, for seconds) would otherwise get whichever
+        // the server checks first: the deadline, or a silence window that
+        // closed while the client's next byte waited to be sent.
+        let silence = try await ownerSocket(
+            Self.timing(idle: .milliseconds(300), deadline: .seconds(120)), name: "silence.sock")
+        let deadline = try await ownerSocket(
+            Self.timing(idle: .seconds(120), deadline: .milliseconds(900)), name: "deadline.sock")
         // With HTTP/2 off (MICROPOD_API_HTTP2=0) a preface gets the HTTP/1.1
         // answer it always had.
         let off = HTTPServer(
@@ -331,21 +353,19 @@ final class HTTP1GoldenBytesTests: XCTestCase {
             try check(truncated, try error("400 Bad Request", "request truncated"), "truncated")
 
             // Silence mid-request: the idle clock.
-            let quiet = try GoldenWire.unix(path)
+            let quiet = try GoldenWire.unix(silence)
             try quiet.send("GET /health HTTP/1.1\r\n")
             try check(quiet, try error("408 Request Timeout", "request incomplete: client went idle"), "silence")
 
-            // A request trickled byte by byte, never finished: the deadline.
-            let slow = try GoldenWire.unix(path)
+            // A request trickled byte by byte, never finished: the deadline
+            // answers while bytes are still arriving, which never extend it.
+            let slow = try GoldenWire.unix(deadline)
             try slow.send("GET /health HTTP/1.1\r\n")
-            // Bytes arrive well inside the idle window (300 ms) until the
-            // deadline (900 ms) has passed, so a slow host cannot let the idle
-            // clock answer first.
-            let trickleEnd = Date().addingTimeInterval(1.2)
-            while Date() < trickleEnd {
-                usleep(40_000)
+            let giveUp = Date().addingTimeInterval(10)
+            while try slow.silent(for: 0.04), Date() < giveUp {
                 try? slow.send("X")
             }
+            XCTAssertLessThan(Date(), giveUp, "no answer while the client kept sending: its bytes moved the deadline")
             try check(slow, try error("408 Request Timeout", "request not received in time"), "deadline")
 
             // The HTTP/2 connection preface, to a server that speaks only HTTP/1.1.

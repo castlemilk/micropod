@@ -193,6 +193,8 @@ class HTTP2TestCase: XCTestCase {
         let started = await MicropodAPI.startOwnerSocket(server, path: path, log: { XCTFail($0) })
         XCTAssertEqual(started, path)
         try server.startListening()
+        // `H2Client.tcp` connects once: wait for the bind instead of racing it.
+        try await server.untilListening()
         return Served(server: server, socket: path, port: port)
     }
 
@@ -330,7 +332,13 @@ final class HTTP2ServerTests: HTTP2TestCase {
                     H2Raw.request(path, method: "POST") + [("content-type", "application/grpc"), ("te", "trailers")],
                     endStream: false)
             }
-            let result = raw.drain(timeout: 3) { type, stream in type == 0x3 && stream == 3 }
+            // The two streams are answered concurrently, in either order:
+            // read until both are reset, not only the second one sent.
+            var reset: Set<UInt32> = []
+            let result = raw.drain(timeout: 10) { type, stream in
+                if type == 0x3 { reset.insert(stream) }
+                return reset.isSuperset(of: [1, 3])
+            }
             return (result.types, result.resets)
         }
         XCTAssertEqual(drained.types.filter { $0 == 0x1 }.count, 2, "a Trailers-Only answer for each")
