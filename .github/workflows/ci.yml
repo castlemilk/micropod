@@ -92,7 +92,7 @@ jobs:
           cargo test --locked
 
   guest-go:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
