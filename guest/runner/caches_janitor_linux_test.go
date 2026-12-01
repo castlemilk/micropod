@@ -576,11 +576,13 @@ func TestPruneEmptyCacheScopesReapsIdleZeroByteUnitsAndScopes(t *testing.T) {
 	_ = os.Chtimes(defScope, oldTime, oldTime)
 
 	// 5. Legacy hollow scope: empty pip/ and yarn/ partition parent dirs left
-	// behind by earlier unit prunes -> both hollow parents and scope reaped.
-	hollowScope := mkDir("scopes/hollow-phasea", oldTime)
-	mkDir("scopes/hollow-phasea/pip", oldTime)
-	mkDir("scopes/hollow-phasea/yarn", oldTime)
-	_ = os.Chtimes(hollowScope, oldTime, oldTime)
+	// behind by earlier unit prunes (mtime recently bumped 10m ago when its last
+	// unit was removed) -> both hollow parents and scope reaped past hollowScopeRetention.
+	recentHollowTime := now.Add(-10 * time.Minute)
+	hollowScope := mkDir("scopes/hollow-phasea", recentHollowTime)
+	mkDir("scopes/hollow-phasea/pip", recentHollowTime)
+	mkDir("scopes/hollow-phasea/yarn", recentHollowTime)
+	_ = os.Chtimes(hollowScope, recentHollowTime, recentHollowTime)
 
 	_, units := discoverCacheUnits()
 	for i := range units {

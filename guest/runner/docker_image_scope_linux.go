@@ -939,7 +939,7 @@ func (s *dockerEngine) reapOrphanScopeImages(ctx context.Context) {
 	s.mu.Unlock()
 	orphans := map[string]bool{}
 	for _, record := range listed.GetImages() {
-		if key := imageRecordKey(record.GetName()); strings.HasPrefix(key, "s") && !live[key] {
+		if key := imageRecordKey(record.GetName()); (strings.HasPrefix(key, "s") && !live[key]) || strings.HasPrefix(key, "p") {
 			orphans[key] = true
 		}
 	}

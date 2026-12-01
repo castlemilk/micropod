@@ -85,9 +85,11 @@ func (s *dockerEngine) createExec(w http.ResponseWriter, r *http.Request, c *doc
 	if err := validateDockerExecOverrides(v.Env, v.WorkingDir); err != nil {
 		return err
 	}
-	if err := validateExecConsoleSize(v.Tty, v.ConsoleSize); err != nil {
+	size, err := normalizeExecConsoleSize(v.Tty, v.ConsoleSize)
+	if err != nil {
 		return err
 	}
+	v.ConsoleSize = size
 	s.mu.Lock()
 	if c.Phase != "running" {
 		s.mu.Unlock()
@@ -120,11 +122,17 @@ func (s *dockerEngine) createExec(w http.ResponseWriter, r *http.Request, c *doc
 	return nil
 }
 
-func validateExecConsoleSize(tty bool, size []uint16) error {
-	if size != nil && (!tty || len(size) != 2) {
-		return fail(400, "exec console size requires a TTY and two dimensions")
+func normalizeExecConsoleSize(tty bool, size []uint16) ([]uint16, error) {
+	if len(size) == 0 {
+		return nil, nil
 	}
-	return nil
+	if len(size) != 2 {
+		return nil, fail(400, "exec console size requires a TTY and two dimensions")
+	}
+	if !tty {
+		return nil, nil
+	}
+	return size, nil
 }
 
 func (s *dockerEngine) exec(w http.ResponseWriter, r *http.Request, path string) error {
@@ -178,9 +186,11 @@ func (s *dockerEngine) startExec(w http.ResponseWriter, r *http.Request, id stri
 	if opts.Tty != nil && *opts.Tty != e.tty {
 		return fail(400, "exec start TTY does not match exec create")
 	}
-	if err := validateExecConsoleSize(e.tty, opts.ConsoleSize); err != nil {
+	size, err := normalizeExecConsoleSize(e.tty, opts.ConsoleSize)
+	if err != nil {
 		return err
 	}
+	opts.ConsoleSize = size
 	s.mu.Lock()
 	if !s.execTargetRunning(id, e) || e.started {
 		s.mu.Unlock()

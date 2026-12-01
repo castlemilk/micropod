@@ -331,8 +331,10 @@ func (s *dockerEngine) recoverCPUGroupPlacements() error {
 	return nil
 }
 
+var dockerStateRoot = engineRoot
+
 func engineID() string                 { var id [32]byte; rand.Read(id[:]); return hex.EncodeToString(id[:]) }
-func (c *dockerContainer) dir() string { return filepath.Join(engineRoot, "containers", c.ID) }
+func (c *dockerContainer) dir() string { return filepath.Join(dockerStateRoot, "containers", c.ID) }
 
 // stateError is inspect's State.Error: why the runtime failed c, else why the
 // engine killed it.
@@ -2016,7 +2018,7 @@ func (s *dockerEngine) removeLocked(c *dockerContainer) (err error) {
 	}()
 	// Retire the catalog entry atomically. An already attached log reader
 	// retains its open inode while the next boot can finish any interrupted unlink.
-	retired := filepath.Join(engineRoot, "retired", c.ID)
+	retired := filepath.Join(dockerStateRoot, "retired", c.ID)
 	if err := os.Rename(c.dir(), retired); err != nil {
 		return err
 	}
@@ -2153,6 +2155,7 @@ func (s *dockerEngine) awaitFamily(ctx context.Context, c *dockerContainer) bool
 }
 
 func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force bool) error {
+	recoveredBinding := false
 	for {
 		s.mu.Lock()
 		if c.removed {
@@ -2163,10 +2166,27 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 			return nil
 		}
 		if !c.busy() {
+			if b := c.RootFSBinding; b != nil && b.AttachAcknowledged && !recoveredBinding {
+				// An acknowledged attachment left behind after a transient save
+				// failure at exit (such as ENOSPC on a full OS disk) can be
+				// verified and cleared in-boot once space returns; an
+				// unacknowledged attachment still waits for a reboot fence.
+				binding := *b
+				recoveredBinding = true
+				s.mu.Unlock()
+				if err := s.node.cleanupDockerRootFSBinding(ctx, binding, true); err == nil {
+					s.mu.Lock()
+					if !c.removed && !c.busy() && c.RootFSBinding != nil && *c.RootFSBinding == binding {
+						_ = saveRootFSBinding(c, nil, true)
+					}
+					s.mu.Unlock()
+				}
+				continue
+			}
 			err := s.removeLocked(c)
 			s.mu.Unlock()
 			if err == nil && c.RootFS != nil {
-				if err := s.reclaimDockerRootFS(context.WithoutCancel(ctx), c, filepath.Join(engineRoot, "retired", c.ID)); err != nil {
+				if err := s.reclaimDockerRootFS(context.WithoutCancel(ctx), c, filepath.Join(dockerStateRoot, "retired", c.ID)); err != nil {
 					return err
 				}
 				s.mu.Lock()

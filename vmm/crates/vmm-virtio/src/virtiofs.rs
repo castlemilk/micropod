@@ -31,7 +31,7 @@
 //!   response scratch buffer (zero heap allocations on hot paths).
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::ErrorKind;
@@ -1356,6 +1356,13 @@ struct FsCore {
     no_opendir: bool,
     direct_io_requested: bool,
     direct_io_mmap: bool,
+    /// Guest kernel negotiated `FUSE_DIRECT_IO_ALLOW_MMAP` on a writable share,
+    /// allowing selective `FOPEN_DIRECT_IO` (e.g. on hardlinked regular files)
+    /// without breaking `mmap()`.
+    direct_io_mmap_capable: bool,
+    /// Host `(dev, ino)` identities observed with `nlink > 1` on a writable share,
+    /// so `invalidate_node_content` only scans sibling nodes for hardlinked files.
+    hardlink_identities: HashSet<(u64, u64)>,
     /// Optional live kqueue vnode watcher for open regular files (set when notify is active).
     kq_watcher: Option<Arc<KqueueVnodeWatcher>>,
     /// The share root, opened once. Every host access is a `*at` call on a
@@ -1737,6 +1744,8 @@ impl FsCore {
                 && std::env::var_os("MICROPOD_VIRTIOFS_LIVE_READ")
                     .is_some_and(|value| value == "1"),
             direct_io_mmap: false,
+            direct_io_mmap_capable: false,
+            hardlink_identities: HashSet::new(),
             kq_watcher: None,
             root_fd: Arc::new(root_fd),
             root_dev,
@@ -1895,6 +1904,7 @@ impl FsCore {
         self.children.clear();
         self.kin.clear();
         self.kin_more.clear();
+        self.hardlink_identities.clear();
         self.dir_fds.clear();
         let handles = (self.open_files.len() + self.open_dirs.len()) as u64;
         // The watcher survives a guest remount. Unregister descriptors before
@@ -2085,6 +2095,9 @@ impl FsCore {
     /// under the new file's size.
     fn observe_child(&mut self, parent: u64, name: &CStr, st: &FuseStat) -> u64 {
         let identity = (st.dev, st.ino);
+        if self.is_mutable_hardlink(st) {
+            self.hardlink_identities.insert(identity);
+        }
         if let Some(id) = self.child_id(parent, name) {
             if let Some(node) = self.nodes.get_mut(&id) {
                 match node.identity {
@@ -2716,18 +2729,34 @@ impl FsCore {
     fn encode_entry_out_stat(
         nodeid: u64,
         st: &FuseStat,
-        (valid_secs, valid_nsecs): (u64, u32),
+        (entry_secs, entry_nsecs): (u64, u32),
+        (attr_secs, attr_nsecs): (u64, u32),
         attr: GuestAttr,
         out: &mut Vec<u8>,
     ) {
         // fuse_entry_out (128 bytes)
         out.extend_from_slice(&nodeid.to_le_bytes());
         out.extend_from_slice(&1u64.to_le_bytes()); // generation
-        out.extend_from_slice(&valid_secs.to_le_bytes()); // entry_valid
-        out.extend_from_slice(&valid_secs.to_le_bytes()); // attr_valid
-        out.extend_from_slice(&valid_nsecs.to_le_bytes()); // entry_valid_nsec
-        out.extend_from_slice(&valid_nsecs.to_le_bytes()); // attr_valid_nsec
+        out.extend_from_slice(&entry_secs.to_le_bytes()); // entry_valid
+        out.extend_from_slice(&attr_secs.to_le_bytes()); // attr_valid
+        out.extend_from_slice(&entry_nsecs.to_le_bytes()); // entry_valid_nsec
+        out.extend_from_slice(&attr_nsecs.to_le_bytes()); // attr_valid_nsec
         Self::encode_attr_stat(st, attr, out);
+    }
+
+    fn is_mutable_hardlink(&self, st: &FuseStat) -> bool {
+        !self.read_only && mode_is_reg(st.mode) && st.nlink > 1
+    }
+
+    /// Hard links are separate FUSE nodes sharing one underlying host inode, so
+    /// another node can change `st_size` or `st_mtime` at any instant without
+    /// Linux knowing. Never cache attributes on mutable hardlinked regular files.
+    fn attr_validity(&self, st: &FuseStat, valid: (u64, u32)) -> (u64, u32) {
+        if self.is_mutable_hardlink(st) {
+            (0, 0)
+        } else {
+            valid
+        }
     }
 
     /// How long the guest may keep an entry or attributes the host just reported.
@@ -2757,8 +2786,9 @@ impl FsCore {
     ) -> bool {
         self.add_lookup(id);
         let attr = self.guest_attr(id, st);
+        let eff_valid = self.attr_validity(st, valid);
         self.begin_ok(unique);
-        Self::encode_entry_out_stat(id, st, valid, attr, &mut self.resp_buf);
+        Self::encode_entry_out_stat(id, st, eff_valid, eff_valid, attr, &mut self.resp_buf);
         self.finish_ok()
     }
 
@@ -2784,13 +2814,8 @@ impl FsCore {
         self.write_attr_valid(unique, id, st, valid)
     }
 
-    fn write_attr_valid(
-        &mut self,
-        unique: u64,
-        id: u64,
-        st: &FuseStat,
-        (valid_secs, valid_nsecs): (u64, u32),
-    ) -> bool {
+    fn write_attr_valid(&mut self, unique: u64, id: u64, st: &FuseStat, valid: (u64, u32)) -> bool {
+        let (valid_secs, valid_nsecs) = self.attr_validity(st, valid);
         let attr = self.guest_attr(id, st);
         self.begin_ok(unique);
         self.resp_buf.extend_from_slice(&valid_secs.to_le_bytes());
@@ -3027,13 +3052,29 @@ impl FsCore {
     }
 
     fn invalidate_node_content(&mut self, nodeid: u64) {
-        if let Some(node) = self.nodes.get_mut(&nodeid) {
+        let identity = if let Some(node) = self.nodes.get_mut(&nodeid) {
             node.content_sig = None;
+            node.identity
+        } else {
+            return;
+        };
+        if let Some(identity) = identity
+            && self.hardlink_identities.contains(&identity)
+        {
+            for (&other_id, node) in self.nodes.iter_mut() {
+                if other_id != nodeid && node.identity == Some(identity) {
+                    node.content_sig = None;
+                    node.last_guest_sig = None;
+                }
+            }
         }
     }
 
     fn direct_open_flags(&self, st: &FuseStat) -> u32 {
-        if self.direct_io_mmap && st.mode & libc::S_IFMT as u32 == libc::S_IFREG as u32 {
+        if mode_is_reg(st.mode)
+            && (self.direct_io_mmap
+                || (self.direct_io_mmap_capable && self.is_mutable_hardlink(st)))
+        {
             FOPEN_DIRECT_IO
         } else {
             0
@@ -3198,7 +3239,15 @@ impl FsCore {
                         }
                         self.add_lookup(id);
                         let attr = self.guest_attr(id, &st);
-                        Self::encode_entry_out_stat(id, &st, valid, attr, &mut self.resp_buf);
+                        let eff_valid = self.attr_validity(&st, valid);
+                        Self::encode_entry_out_stat(
+                            id,
+                            &st,
+                            eff_valid,
+                            eff_valid,
+                            attr,
+                            &mut self.resp_buf,
+                        );
                     }
                     // Node ID 0: the guest lists the entry without binding it.
                     None => self.resp_buf.extend_from_slice(&[0u8; 128]),
@@ -3248,23 +3297,28 @@ impl FsCore {
                     .unwrap_or(0);
                 self.reset_session();
                 self.direct_io_mmap = false;
+                self.direct_io_mmap_capable = false;
+                let guest_major = body
+                    .get(..4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                    .unwrap_or(0);
+                let guest_minor = body
+                    .get(4..8)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                    .unwrap_or(0);
+                let guest_flags2 = body
+                    .get(16..20)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                    .unwrap_or(0);
+                let supports_direct_io_mmap = guest_major == 7
+                    && guest_minor >= FUSE_DIRECT_IO_MMAP_MINOR
+                    && in_flags & FUSE_INIT_EXT != 0
+                    && guest_flags2 & FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2 != 0;
+                if !self.read_only && supports_direct_io_mmap {
+                    self.direct_io_mmap_capable = true;
+                }
                 if self.direct_io_requested {
-                    let guest_major = body
-                        .get(..4)
-                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                        .unwrap_or(0);
-                    let guest_minor = body
-                        .get(4..8)
-                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                        .unwrap_or(0);
-                    let guest_flags2 = body
-                        .get(16..20)
-                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                        .unwrap_or(0);
-                    self.direct_io_mmap = guest_major == 7
-                        && guest_minor >= FUSE_DIRECT_IO_MMAP_MINOR
-                        && in_flags & FUSE_INIT_EXT != 0
-                        && guest_flags2 & FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2 != 0;
+                    self.direct_io_mmap = supports_direct_io_mmap;
                     eprintln!(
                         "[virtiofs-workspace] direct_io_mmap={} guest_minor={guest_minor}",
                         self.direct_io_mmap
@@ -3273,7 +3327,8 @@ impl FsCore {
                         return self.write_err(unique, LINUX_EOPNOTSUPP);
                     }
                 }
-                let (minor, flags2) = if self.direct_io_mmap {
+                let negotiate_direct_io_mmap = self.direct_io_mmap || self.direct_io_mmap_capable;
+                let (minor, flags2) = if negotiate_direct_io_mmap {
                     (FUSE_DIRECT_IO_MMAP_MINOR, FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2)
                 } else {
                     (31, 0u32)
@@ -3292,7 +3347,7 @@ impl FsCore {
                 if (in_flags & FUSE_ATOMIC_O_TRUNC) != 0 {
                     flags |= FUSE_ATOMIC_O_TRUNC;
                 }
-                if self.direct_io_mmap {
+                if negotiate_direct_io_mmap {
                     flags |= FUSE_INIT_EXT;
                 }
                 if self.read_only {
@@ -3528,6 +3583,9 @@ impl FsCore {
                     self.invalidate_node_content(nodeid);
                     self.remove_mutable_ro_file(nodeid);
                 }
+                if self.is_mutable_hardlink(&st) {
+                    self.hardlink_identities.insert((st.dev, st.ino));
+                }
                 let fh = self.add_open_file_arc(nodeid, file, &st);
                 let mut out = [0u8; 16];
                 out[0..8].copy_from_slice(&fh.to_le_bytes());
@@ -3542,7 +3600,7 @@ impl FsCore {
                 // `(size, mtime, ctime)` is byte-for-byte unchanged. Any host
                 // write, truncate, or exact-mtime `utimensat` changes `ctime`,
                 // dropping `FOPEN_KEEP_CACHE` so Linux invalidates immediately.
-                if !self.direct_io_mmap
+                if (open_flags & FOPEN_DIRECT_IO) == 0
                     && !truncating
                     && mode_is_reg(st.mode)
                     && (!self.notify_negotiated || self.notify_enabled)
@@ -3611,8 +3669,17 @@ impl FsCore {
                 self.add_lookup(id);
                 let attr = self.guest_attr(id, &st);
                 let valid = self.validity();
+                // Leave `attr_valid` zero on freshly created regular files so an
+                // immediate `ln a b && write b && stat a` refreshes `i_size` and
+                // `nlink`, while keeping `entry_valid` cached for ordinary
+                // `nlink == 1` files (hardlinks drop both once `nlink > 1`).
+                let attr_valid = if mode_is_reg(st.mode) {
+                    (0, 0)
+                } else {
+                    self.attr_validity(&st, valid)
+                };
                 self.begin_ok(unique);
-                Self::encode_entry_out_stat(id, &st, valid, attr, &mut self.resp_buf);
+                Self::encode_entry_out_stat(id, &st, valid, attr_valid, attr, &mut self.resp_buf);
                 self.resp_buf.extend_from_slice(&fh.to_le_bytes());
                 self.resp_buf
                     .extend_from_slice(&self.direct_open_flags(&st).to_le_bytes());
@@ -3990,6 +4057,10 @@ impl FsCore {
                 if let Err(e) = linked {
                     return self.write_err(unique, e);
                 }
+                if let Some(identity) = self.nodes.get(&old_id).and_then(|n| n.identity) {
+                    self.hardlink_identities.insert(identity);
+                }
+                self.invalidate_node_content(old_id);
                 self.write_new_entry(unique, nodeid, npfd.as_raw_fd(), &cname)
             }
             FUSE_STATFS => {
@@ -4151,6 +4222,8 @@ impl FsCore {
     fn restore_blob(&mut self, blob: &[u8]) {
         // Negotiation belongs to the captured FUSE session. Older snapshots omit the trailer.
         self.direct_io_mmap = false;
+        self.direct_io_mmap_capable = false;
+        self.hardlink_identities.clear();
         self.no_opendir_listings.clear();
         if blob.len() < 20 {
             return;
@@ -4268,6 +4341,7 @@ impl FsCore {
             }
             self.direct_io_mmap = self.writable_workspace
                 && blob.get(pos..) == Some(SNAPSHOT_DIRECT_IO_MMAP_TAG.as_slice());
+            self.direct_io_mmap_capable = self.direct_io_mmap;
         }
         if self.direct_io_requested && !self.direct_io_mmap {
             eprintln!("[virtiofs-workspace] direct_io_mmap=false restored_without_negotiation");
@@ -4688,15 +4762,36 @@ impl FsShared {
                 .find(|o| o.nodeid == ev.nodeid && o.identity == ev.identity)
                 .and_then(|o| fstat_fd(o.file.as_raw_fd()).ok())
                 .map(|st| content_sig(&st));
+            let mut suppress_self = false;
             if let Some(node) = core.nodes.get_mut(&ev.nodeid) {
                 if current_sig.is_some() && node.last_guest_sig == current_sig {
-                    return;
+                    suppress_self = true;
+                } else {
+                    node.content_sig = None;
+                    node.last_guest_sig = None;
                 }
-                node.content_sig = None;
-                node.last_guest_sig = None;
             }
-            core.remove_mutable_ro_file(ev.nodeid);
-            out.push(encode_notify_inval_inode(ev.nodeid, 0, 0));
+            if core.hardlink_identities.contains(&ev.identity) {
+                let siblings: Vec<u64> = core
+                    .nodes
+                    .iter()
+                    .filter_map(|(&id, node)| {
+                        (id != ev.nodeid && node.identity == Some(ev.identity)).then_some(id)
+                    })
+                    .collect();
+                for sid in siblings {
+                    if let Some(node) = core.nodes.get_mut(&sid) {
+                        node.content_sig = None;
+                        node.last_guest_sig = None;
+                    }
+                    core.remove_mutable_ro_file(sid);
+                    out.push(encode_notify_inval_inode(sid, 0, 0));
+                }
+            }
+            if !suppress_self {
+                core.remove_mutable_ro_file(ev.nodeid);
+                out.push(encode_notify_inval_inode(ev.nodeid, 0, 0));
+            }
             out
         };
         self.push_notifications(msgs);
@@ -6161,9 +6256,32 @@ mod tests {
         init[12..16].copy_from_slice(&FUSE_INIT_EXT.to_le_bytes());
         init[16..20].copy_from_slice(&FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2.to_le_bytes());
 
-        let legacy = request(&mut fsys, FUSE_INIT, ROOT, &init);
+        // Without direct_io_requested, an older kernel stays on minor 31; a modern
+        // kernel negotiates FUSE_DIRECT_IO_ALLOW_MMAP for selective direct I/O
+        // (hardlinks) without turning on FOPEN_DIRECT_IO for ordinary single-link files.
+        let mut old_kernel = [0; 64];
+        old_kernel[..4].copy_from_slice(&7u32.to_le_bytes());
+        old_kernel[4..8].copy_from_slice(&31u32.to_le_bytes());
+        let legacy = request(&mut fsys, FUSE_INIT, ROOT, &old_kernel);
         assert_eq!(u32::from_le_bytes(legacy[20..24].try_into().unwrap()), 31);
         assert_eq!(u32::from_le_bytes(legacy[48..52].try_into().unwrap()), 0);
+
+        let modern_default = request(&mut fsys, FUSE_INIT, ROOT, &init);
+        assert_eq!(
+            u32::from_le_bytes(modern_default[20..24].try_into().unwrap()),
+            FUSE_DIRECT_IO_MMAP_MINOR
+        );
+        assert_eq!(
+            u32::from_le_bytes(modern_default[48..52].try_into().unwrap()),
+            FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2
+        );
+        let id_normal = lookup_in(&mut fsys, ROOT, b"existing").unwrap();
+        let open_normal = open(&mut fsys, id_normal, 0);
+        assert_eq!(errno(&open_normal), 0);
+        assert_eq!(
+            u32::from_le_bytes(open_normal[24..28].try_into().unwrap()) & FOPEN_DIRECT_IO,
+            0
+        );
 
         core(&fsys).direct_io_requested = true;
         let mut missing = init;
@@ -6218,6 +6336,73 @@ mod tests {
             core(&other).restore_blob(&state);
             assert!(!core(&other).direct_io_mmap);
         }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn hardlink_coherency_uses_zero_attr_valid_and_direct_io_and_invalidates_siblings() {
+        let (base, share, _) = scratch("hardlink-coherency");
+        fs::write(share.join("a.txt"), b"hi\n").unwrap();
+        let mut fsys = writable(&share);
+        let mut init = [0; 64];
+        init[..4].copy_from_slice(&7u32.to_le_bytes());
+        init[4..8].copy_from_slice(&FUSE_DIRECT_IO_MMAP_MINOR.to_le_bytes());
+        init[12..16].copy_from_slice(&FUSE_INIT_EXT.to_le_bytes());
+        init[16..20].copy_from_slice(&FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2.to_le_bytes());
+        assert_eq!(errno(&request(&mut fsys, FUSE_INIT, ROOT, &init)), 0);
+
+        // Single-link open populates content_sig and stays buffered (no FOPEN_DIRECT_IO).
+        let a_id = lookup_in(&mut fsys, ROOT, b"a.txt").unwrap();
+        let a_open1 = open(&mut fsys, a_id, 0);
+        assert_eq!(errno(&a_open1), 0);
+        assert_eq!(
+            u32::from_le_bytes(a_open1[24..28].try_into().unwrap()) & FOPEN_DIRECT_IO,
+            0
+        );
+        assert!(core(&fsys).nodes.get(&a_id).unwrap().content_sig.is_some());
+
+        // Create hardlink: FUSE_LINK clears sibling content_sig and reports attr_valid = (0, 0).
+        let link_reply = request(
+            &mut fsys,
+            FUSE_LINK,
+            ROOT,
+            &with_name(&a_id.to_le_bytes(), b"a-hard.txt"),
+        );
+        assert_eq!(errno(&link_reply), 0);
+        let hard_id = entry_id(&link_reply).unwrap();
+        assert_ne!(hard_id, a_id);
+        // fuse_entry_out starts at byte 16: nodeid(8), gen(8), entry_valid(8), attr_valid(8),
+        // entry_valid_nsec(4), attr_valid_nsec(4).
+        assert_eq!(
+            u64::from_le_bytes(link_reply[40..48].try_into().unwrap()),
+            0
+        );
+        assert_eq!(
+            u32::from_le_bytes(link_reply[52..56].try_into().unwrap()),
+            0
+        );
+        assert!(core(&fsys).nodes.get(&a_id).unwrap().content_sig.is_none());
+
+        // GETATTR on either hardlink reports attr_valid = (0, 0).
+        let attr_reply = request(&mut fsys, FUSE_GETATTR, a_id, &[0; 16]);
+        assert_eq!(errno(&attr_reply), 0);
+        assert_eq!(
+            u64::from_le_bytes(attr_reply[16..24].try_into().unwrap()),
+            0
+        );
+        assert_eq!(
+            u32::from_le_bytes(attr_reply[24..28].try_into().unwrap()),
+            0
+        );
+
+        // Opening the original hardlink after FUSE_LINK returns FOPEN_DIRECT_IO (bypassing
+        // any pre-link cached i_size in Linux) while keeping mmap working via FUSE_DIRECT_IO_ALLOW_MMAP.
+        let a_open2 = open(&mut fsys, a_id, 0);
+        assert_eq!(errno(&a_open2), 0);
+        let a_flags2 = u32::from_le_bytes(a_open2[24..28].try_into().unwrap());
+        assert_ne!(a_flags2 & FOPEN_DIRECT_IO, 0);
+        assert_eq!(a_flags2 & FOPEN_KEEP_CACHE, 0);
+
         fs::remove_dir_all(base).unwrap();
     }
 

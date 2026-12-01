@@ -114,6 +114,32 @@ func (p *publishedPort) close() error {
 	return err
 }
 
+// readReservedMacPort reads the 2-byte big-endian bound port returned by the
+// host port broker. On bind failure the VMM broker writes a single status byte
+// ('A' = AddrInUse, 'D' = PermissionDenied, 'E' = other) before closing the
+// stream; older VMMs close immediately with EOF.
+func readReservedMacPort(r io.Reader, host uint16) (uint16, error) {
+	var resp [2]byte
+	n, err := io.ReadFull(r, resp[:2])
+	if err == nil {
+		return binary.BigEndian.Uint16(resp[:2]), nil
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) && n == 1 {
+		switch resp[0] {
+		case 'A':
+			return 0, fmt.Errorf("driver failed programming external connectivity: Bind for 127.0.0.1:%d failed: port is already allocated", host)
+		case 'D':
+			return 0, fmt.Errorf("driver failed programming external connectivity: Bind for 127.0.0.1:%d failed: permission denied", host)
+		case 'E':
+			return 0, fmt.Errorf("driver failed programming external connectivity: Bind for 127.0.0.1:%d failed: address unavailable", host)
+		}
+	}
+	if errors.Is(err, io.EOF) && host != 0 {
+		return 0, fmt.Errorf("driver failed programming external connectivity: Bind for 127.0.0.1:%d failed: port is already allocated or unavailable", host)
+	}
+	return 0, fmt.Errorf("reserve Mac loopback port %d: %w", host, err)
+}
+
 // Only the guest NIC accepts a forwarded connection. The Mac owns the actual
 // loopback port and releases it when the private vsock lease closes.
 func reserveMacPort(ctx context.Context, host, guest uint16) (net.Conn, uint16, error) {
@@ -126,16 +152,18 @@ func reserveMacPort(ctx context.Context, host, guest uint16) (net.Conn, uint16, 
 	binary.BigEndian.PutUint16(req[:2], host)
 	binary.BigEndian.PutUint16(req[2:], guest)
 	control.SetDeadline(time.Now().Add(5 * time.Second))
-	_, err = control.Write(req[:])
-	if err == nil {
-		_, err = io.ReadFull(control, req[:2])
+	var bound uint16
+	if _, err = control.Write(req[:]); err == nil {
+		bound, err = readReservedMacPort(control, host)
+	} else {
+		err = fmt.Errorf("reserve Mac loopback port %d: %w", host, err)
 	}
 	if err != nil {
 		control.Close()
-		return nil, 0, fmt.Errorf("reserve Mac loopback port %d: %w", host, err)
+		return nil, 0, err
 	}
 	control.SetDeadline(time.Time{})
-	return control, binary.BigEndian.Uint16(req[:2]), nil
+	return control, bound, nil
 }
 
 // openPublishedPort publishes target on the Mac's loopback. In the userspace

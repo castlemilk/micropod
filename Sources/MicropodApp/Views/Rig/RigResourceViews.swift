@@ -803,7 +803,7 @@ struct RigResourceDetailPane: View {
                 Text("Labels").font(Tokens.Typography.metadata.weight(.semibold)).foregroundStyle(
                     Tokens.Palette.secondary)
                 ForEach(row.labels.sorted { $0.key < $1.key }, id: \.key) { key, value in
-                    (Text(key).foregroundStyle(Tokens.Palette.secondary) + Text(" = ") + Text(value))
+                    Text("\(Text(key).foregroundStyle(Tokens.Palette.secondary)) = \(value)")
                         .font(.system(size: 10, design: .monospaced)).lineLimit(2).truncationMode(.middle)
                         .textSelection(.enabled)
                 }

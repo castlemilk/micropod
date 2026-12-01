@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -248,5 +250,106 @@ func TestDockerWritableRootFSUnsavedBindingLeavesNothingAttached(t *testing.T) {
 	}
 	if c.RootFSBinding != nil || c.RootFS == nil || c.RootFS.Ready {
 		t.Fatalf("the record in memory claims what the disk does not: binding %+v rootfs %+v", c.RootFSBinding, c.RootFS)
+	}
+}
+
+type emptyRootFSPodRuntime struct {
+	cri.RuntimeServiceClient
+}
+
+func (emptyRootFSPodRuntime) ListPodSandbox(context.Context, *cri.ListPodSandboxRequest, ...grpc.CallOption) (*cri.ListPodSandboxResponse, error) {
+	return &cri.ListPodSandboxResponse{}, nil
+}
+
+// A container whose exit hit ENOSPC while clearing an acknowledged rootfs
+// binding ends up dead with RootFSBinding != nil. Once space returns, docker rm
+// must recover that acknowledged binding in-boot rather than stranding the
+// container until reboot, while an unacknowledged binding still fails closed.
+func TestRemoveRecoversAcknowledgedRootFSBindingAfterTransientSaveFailure(t *testing.T) {
+	boot, err := readGuestBootID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRoot := dockerStateRoot
+	dockerStateRoot = t.TempDir()
+	t.Cleanup(func() { dockerStateRoot = oldRoot })
+	if err := os.MkdirAll(filepath.Join(dockerStateRoot, "containers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dockerStateRoot, "retired"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Acknowledged binding whose CRI container is already gone -> recovered and removed.
+	ackID := strings.Repeat("1", 64)
+	ackBinding := &dockerRootFSBinding{
+		DockerID:           ackID,
+		JobID:              strings.Repeat("a", 32),
+		PodID:              strings.Repeat("b", 64),
+		ContainerID:        strings.Repeat("c", 64),
+		BootID:             boot,
+		AttachAcknowledged: true,
+	}
+	ackCtr := &dockerContainer{
+		dockerRecord: dockerRecord{
+			ID:            ackID,
+			Name:          "dead-enospc-ack",
+			Phase:         "dead",
+			RootFSBinding: ackBinding,
+		},
+		changed: make(chan struct{}),
+	}
+	if err := os.MkdirAll(ackCtr.dir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ackCtr.save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Unacknowledged binding from the current boot -> must STILL fail closed with 409.
+	unackID := strings.Repeat("2", 64)
+	unackBinding := &dockerRootFSBinding{
+		DockerID:           unackID,
+		JobID:              strings.Repeat("d", 32),
+		PodID:              strings.Repeat("e", 64),
+		ContainerID:        strings.Repeat("f", 64),
+		BootID:             boot,
+		AttachAcknowledged: false,
+	}
+	unackCtr := &dockerContainer{
+		dockerRecord: dockerRecord{
+			ID:            unackID,
+			Name:          "dead-unack",
+			Phase:         "dead",
+			RootFSBinding: unackBinding,
+		},
+		changed: make(chan struct{}),
+	}
+	if err := os.MkdirAll(unackCtr.dir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unackCtr.save(); err != nil {
+		t.Fatal(err)
+	}
+
+	client := &rootFSRuntimeContainers{t: t}
+	s := &dockerEngine{
+		node:       node{containers: client, runtime: emptyRootFSPodRuntime{}},
+		containers: map[string]*dockerContainer{ackID: ackCtr, unackID: unackCtr},
+	}
+
+	if err := s.remove(t.Context(), ackCtr, true); err != nil {
+		t.Fatalf("expected acknowledged dead container to recover and remove, got: %v", err)
+	}
+	if !ackCtr.removed || s.containers[ackID] != nil {
+		t.Fatalf("acknowledged container was not removed from catalog")
+	}
+
+	var failure apiError
+	if err := s.remove(t.Context(), unackCtr, true); !errors.As(err, &failure) || failure.code != 409 {
+		t.Fatalf("unacknowledged binding must remain fenced with 409, got: %v", err)
+	}
+	if unackCtr.removed || s.containers[unackID] == nil {
+		t.Fatalf("unacknowledged container must not be removed")
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -109,4 +111,29 @@ func TestDirectPortRevocationRecovery(t *testing.T) {
 		t.Fatal(e)
 	}
 	l.Close()
+}
+
+func TestReadReservedMacPortFormatsBrokerFailures(t *testing.T) {
+	if got, err := readReservedMacPort(bytes.NewReader([]byte{0x48, 0x0a}), 18442); err != nil || got != 18442 {
+		t.Fatalf("success decode = %d, %v, want 18442", got, err)
+	}
+	for _, tc := range []struct {
+		name string
+		wire []byte
+		host uint16
+		want string
+	}{
+		{"addr in use", []byte{'A'}, 18442, "Bind for 127.0.0.1:18442 failed: port is already allocated"},
+		{"permission denied", []byte{'D'}, 80, "Bind for 127.0.0.1:80 failed: permission denied"},
+		{"other error", []byte{'E'}, 18442, "Bind for 127.0.0.1:18442 failed: address unavailable"},
+		{"legacy eof", nil, 18442, "Bind for 127.0.0.1:18442 failed: port is already allocated or unavailable"},
+		{"ephemeral eof", nil, 0, "reserve Mac loopback port 0: EOF"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := readReservedMacPort(bytes.NewReader(tc.wire), tc.host)
+			if err == nil || got != 0 || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got port=%d err=%v, want substring %q", got, err, tc.want)
+			}
+		})
+	}
 }

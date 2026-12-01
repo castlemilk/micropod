@@ -156,10 +156,28 @@ if [ -n "$REG" ]; then
     $D push -q "$repo:latest" >"$W/push2" 2>&1
     both=$($D inspect --format '{{json .RepoDigests}}' "$img" 2>&1)
     case $both in "[\"$repo@$digest\"]") ok push.second-tag "$both" ;; *) noted push.second-tag "$both" ;; esac
-    # The pull of a tag from a registry.
+    # The pull of a tag from a registry, then retag and push of that pulled
+    # multi-platform image (only the host platform's manifest is local).
     $D pull -q alpine:3.20 >/dev/null 2>&1
     hub=$($D inspect --format '{{json .RepoDigests}}' alpine:3.20 2>&1)
     case $hub in *alpine@sha256:*) ok pull.repodigests "alpine:3.20: $hub" ;; *) bad pull.repodigests "alpine:3.20: $hub" ;; esac
+    retag="$REG/gate/$P-retag:3.20"
+    $D tag alpine:3.20 "$retag" >/dev/null 2>&1
+    $D push "$retag" >"$W/retag-push" 2>&1
+    rc=$?
+    rdig=$(sed -n 's/.*: digest: \(sha256:[0-9a-f]\{64\}\) size: [0-9][0-9]*.*/\1/p' "$W/retag-push" | tail -1)
+    if [ "$rc" = 0 ] && [ -n "$rdig" ]; then
+        $D rmi "$retag" >/dev/null 2>&1
+        if $D pull -q "$REG/gate/$P-retag@$rdig" >"$W/retag-pull" 2>&1; then
+            ok push.retagged-pulled "$REG/gate/$P-retag@$rdig"
+            $D rmi "$REG/gate/$P-retag@$rdig" >/dev/null 2>&1
+        else
+            bad push.retagged-pulled "pushed $rdig but pull-by-digest failed: $(tail -c 200 "$W/retag-pull")"
+        fi
+    else
+        bad push.retagged-pulled "exit $rc: $(tail -c 300 "$W/retag-push")"
+        $D rmi "$retag" >/dev/null 2>&1
+    fi
     # BuildKit's own push, and what it records.
     att="$REG/gate/$P-att:1"
     $D buildx build -q --provenance=mode=min -t "$att" --push "$W" >"$W/att" 2>&1

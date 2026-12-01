@@ -15,12 +15,16 @@ import (
 	"testing"
 	"time"
 
+	contentapi "github.com/containerd/containerd/api/services/content/v1"
 	images "github.com/containerd/containerd/api/services/images/v1"
 	leases "github.com/containerd/containerd/api/services/leases/v1"
 	streaming "github.com/containerd/containerd/api/services/streaming/v1"
 	transferapi "github.com/containerd/containerd/api/services/transfer/v1"
 	"github.com/containerd/containerd/api/types"
 	transfer "github.com/containerd/containerd/api/types/transfer"
+	"github.com/opencontainers/go-digest"
+	specs "github.com/opencontainers/image-spec/specs-go"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -513,5 +517,208 @@ func TestDockerImagePushPreservesActualStoredTag(t *testing.T) {
 	n.imageStore = pushTestImages{entries: []*images.Image{first, second, {Name: canonical, Target: first.Target}}}
 	if tags, err := n.imagePushTargets(context.Background(), ref); err != nil || len(tags) != 1 || tags[0].source != canonical {
 		t.Fatalf("canonical tag lookup returned %v, %v", tags, err)
+	}
+}
+
+type pushPartialImageStore struct {
+	imageMetadataClient
+	mu      sync.Mutex
+	entries map[string]*images.Image
+}
+
+func (s *pushPartialImageStore) Get(_ context.Context, req *images.GetImageRequest, _ ...grpc.CallOption) (*images.GetImageResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if img, ok := s.entries[req.GetName()]; ok {
+		return &images.GetImageResponse{Image: img}, nil
+	}
+	return nil, status.Error(codes.NotFound, "image not found")
+}
+
+func (s *pushPartialImageStore) List(_ context.Context, _ *images.ListImagesRequest, _ ...grpc.CallOption) (*images.ListImagesResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*images.Image, 0, len(s.entries))
+	for _, img := range s.entries {
+		out = append(out, img)
+	}
+	return &images.ListImagesResponse{Images: out}, nil
+}
+
+func (s *pushPartialImageStore) Create(_ context.Context, req *images.CreateImageRequest, _ ...grpc.CallOption) (*images.CreateImageResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.entries[req.GetImage().GetName()]; exists {
+		return nil, status.Error(codes.AlreadyExists, "exists")
+	}
+	s.entries[req.GetImage().GetName()] = req.GetImage()
+	return &images.CreateImageResponse{Image: req.GetImage()}, nil
+}
+
+func (s *pushPartialImageStore) Delete(_ context.Context, req *images.DeleteImageRequest, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.entries[req.GetName()]; !exists {
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	delete(s.entries, req.GetName())
+	return &emptypb.Empty{}, nil
+}
+
+type pushPartialContentStore struct {
+	contentapi.ContentClient
+	mu    sync.Mutex
+	blobs map[string][]byte
+}
+
+func (c *pushPartialContentStore) put(mediaType string, data []byte) ocispec.Descriptor {
+	d := digest.FromBytes(data)
+	c.mu.Lock()
+	c.blobs[d.String()] = data
+	c.mu.Unlock()
+	return ocispec.Descriptor{MediaType: mediaType, Digest: d, Size: int64(len(data))}
+}
+
+func (c *pushPartialContentStore) Info(_ context.Context, req *contentapi.InfoRequest, _ ...grpc.CallOption) (*contentapi.InfoResponse, error) {
+	c.mu.Lock()
+	data, ok := c.blobs[req.GetDigest()]
+	c.mu.Unlock()
+	if !ok {
+		return nil, status.Error(codes.NotFound, "blob not found")
+	}
+	return &contentapi.InfoResponse{Info: &contentapi.Info{Digest: req.GetDigest(), Size: int64(len(data))}}, nil
+}
+
+func (c *pushPartialContentStore) Read(_ context.Context, req *contentapi.ReadContentRequest, _ ...grpc.CallOption) (contentapi.Content_ReadClient, error) {
+	c.mu.Lock()
+	data, ok := c.blobs[req.GetDigest()]
+	c.mu.Unlock()
+	if !ok {
+		return nil, status.Error(codes.NotFound, "blob not found")
+	}
+	return &healthContentStream{data: data}, nil
+}
+
+type pushPartialWriteStream struct {
+	contentapi.Content_WriteClient
+	store *pushPartialContentStore
+	resp  *contentapi.WriteContentResponse
+}
+
+func (w *pushPartialWriteStream) Send(req *contentapi.WriteContentRequest) error {
+	w.store.mu.Lock()
+	w.store.blobs[req.GetExpected()] = append([]byte(nil), req.GetData()...)
+	w.store.mu.Unlock()
+	w.resp = &contentapi.WriteContentResponse{Digest: req.GetExpected(), Total: req.GetTotal()}
+	return nil
+}
+
+func (w *pushPartialWriteStream) Recv() (*contentapi.WriteContentResponse, error) {
+	if w.resp == nil {
+		return nil, io.EOF
+	}
+	r := w.resp
+	w.resp = nil
+	return r, nil
+}
+
+func (w *pushPartialWriteStream) CloseSend() error { return nil }
+
+func (c *pushPartialContentStore) Write(_ context.Context, _ ...grpc.CallOption) (contentapi.Content_WriteClient, error) {
+	return &pushPartialWriteStream{store: c}, nil
+}
+
+func TestPreparePartialIndexPushSourceSelectsPresentManifestAndCleansUp(t *testing.T) {
+	const tag = "fixture.registry:8443/team/alpine:3.20"
+	blobs := &pushPartialContentStore{blobs: map[string][]byte{}}
+	armManifest := blobs.put(ocispec.MediaTypeImageManifest, []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}`))
+	armManifest.Platform = &ocispec.Platform{OS: "linux", Architecture: "arm64"}
+	// Absent amd64 manifest: listed in the upstream index, not in local content.
+	amdManifest := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageManifest,
+		Digest:    digest.FromString("absent-amd64-manifest"),
+		Size:      123,
+		Platform:  &ocispec.Platform{OS: "linux", Architecture: "amd64"},
+	}
+
+	partialIdxBytes, _ := json.Marshal(ocispec.Index{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageIndex,
+		Manifests: []ocispec.Descriptor{armManifest, amdManifest},
+	})
+	partialIdxDesc := blobs.put(ocispec.MediaTypeImageIndex, partialIdxBytes)
+
+	store := &pushPartialImageStore{entries: map[string]*images.Image{
+		tag: {Name: tag, Target: &types.Descriptor{
+			MediaType: partialIdxDesc.MediaType,
+			Digest:    partialIdxDesc.Digest.String(),
+			Size:      partialIdxDesc.Size,
+		}},
+	}}
+	n := node{imageStore: store, content: blobs}
+
+	// 1. Partial index (only arm64 present locally) -> temp record pointing straight to arm64 manifest.
+	prepared, cleanup, err := n.preparePartialIndexPushSource(imageMetadataContext(context.Background()), tag)
+	if err != nil {
+		t.Fatalf("preparePartialIndexPushSource: %v", err)
+	}
+	if prepared == tag || !strings.HasPrefix(prepared, privateImageDomain+"/p") || cleanup == nil {
+		t.Fatalf("expected temporary private push record, got %q (cleanup=%v)", prepared, cleanup != nil)
+	}
+	tmpImg := store.entries[prepared]
+	if tmpImg == nil || tmpImg.GetTarget().GetDigest() != armManifest.Digest.String() || tmpImg.GetTarget().GetMediaType() != ocispec.MediaTypeImageManifest {
+		t.Fatalf("temporary push record target = %+v, want arm64 manifest %s", tmpImg.GetTarget(), armManifest.Digest)
+	}
+	cleanup()
+	if _, stillThere := store.entries[prepared]; stillThere {
+		t.Fatalf("temporary push record %q was not removed by cleanup", prepared)
+	}
+
+	// 2. Complete index (all entries present locally) -> untouched fast path (preserves index digest).
+	blobs.mu.Lock()
+	blobs.blobs[amdManifest.Digest.String()] = []byte(`{"schemaVersion":2}`)
+	blobs.mu.Unlock()
+	unchanged, cleanup2, err := n.preparePartialIndexPushSource(imageMetadataContext(context.Background()), tag)
+	if err != nil || unchanged != tag || cleanup2 != nil {
+		t.Fatalf("complete index should pass through unchanged, got %q cleanup=%v err=%v", unchanged, cleanup2 != nil, err)
+	}
+
+	// 3. Partial index with matching attestation -> writes filtered index referencing arm64 + attestation.
+	delete(blobs.blobs, amdManifest.Digest.String())
+	att := blobs.put(ocispec.MediaTypeImageManifest, []byte(`{"schemaVersion":2,"attestation":true}`))
+	att.Platform = &ocispec.Platform{OS: "unknown", Architecture: "unknown"}
+	att.Annotations = map[string]string{
+		"vnd.docker.reference.type":   "attestation-manifest",
+		"vnd.docker.reference.digest": armManifest.Digest.String(),
+	}
+	withAttBytes, _ := json.Marshal(ocispec.Index{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageIndex,
+		Manifests: []ocispec.Descriptor{armManifest, amdManifest, att},
+	})
+	withAttDesc := blobs.put(ocispec.MediaTypeImageIndex, withAttBytes)
+	store.entries[tag].Target = &types.Descriptor{
+		MediaType: withAttDesc.MediaType,
+		Digest:    withAttDesc.Digest.String(),
+		Size:      withAttDesc.Size,
+	}
+	preparedAtt, cleanupAtt, err := n.preparePartialIndexPushSource(imageMetadataContext(context.Background()), tag)
+	if err != nil || preparedAtt == tag || cleanupAtt == nil {
+		t.Fatalf("partial index with attestation: got %q cleanup=%v err=%v", preparedAtt, cleanupAtt != nil, err)
+	}
+	filteredTarget := store.entries[preparedAtt].GetTarget()
+	if filteredTarget.GetMediaType() != ocispec.MediaTypeImageIndex {
+		t.Fatalf("expected filtered OCI index, got %s", filteredTarget.GetMediaType())
+	}
+	var filtered ocispec.Index
+	if err := json.Unmarshal(blobs.blobs[filteredTarget.GetDigest()], &filtered); err != nil {
+		t.Fatalf("unmarshal filtered index: %v", err)
+	}
+	if len(filtered.Manifests) != 2 || filtered.Manifests[0].Digest != armManifest.Digest || filtered.Manifests[1].Digest != att.Digest {
+		t.Fatalf("filtered index manifests = %+v, want [arm64, att]", filtered.Manifests)
+	}
+	cleanupAtt()
+	if _, stillThere := store.entries[preparedAtt]; stillThere {
+		t.Fatalf("temporary push record %q remained after cleanup", preparedAtt)
 	}
 }

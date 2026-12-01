@@ -297,6 +297,35 @@ struct FlowPeer {
     guest_port: u16,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BindErrKind {
+    AddrInUse,
+    PermissionDenied,
+    Other,
+}
+
+impl BindErrKind {
+    fn from_io(err: &std::io::Error) -> Self {
+        match err.kind() {
+            std::io::ErrorKind::AddrInUse => Self::AddrInUse,
+            std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
+            _ => Self::Other,
+        }
+    }
+
+    /// Single-byte failure marker written before closing the port-broker
+    /// control stream. A 1-byte reply causes legacy guests calling
+    /// `io.ReadFull(2)` to fail with `ErrUnexpectedEOF` (never a valid port),
+    /// while updated guests map it to a Docker-shaped error message.
+    fn wire_byte(self) -> u8 {
+        match self {
+            Self::AddrInUse => b'A',
+            Self::PermissionDenied => b'D',
+            Self::Other => b'E',
+        }
+    }
+}
+
 enum BrokerCmd {
     Prepare {
         guest_port: u16,
@@ -308,7 +337,7 @@ enum BrokerCmd {
     Bind {
         host_port: u16,
         guest_port: u16,
-        reply: mpsc::SyncSender<Result<u16, String>>,
+        reply: mpsc::SyncSender<Result<u16, BindErrKind>>,
     },
     Release {
         host_port: u16,
@@ -409,7 +438,11 @@ impl PortBrokerHandle {
                             break;
                         }
                     }
-                    _ => break,
+                    Ok(Err(kind)) => {
+                        let _ = stream.write_all(&[kind.wire_byte()]);
+                        break;
+                    }
+                    Err(_) => break,
                 }
                 continue;
             }
@@ -466,7 +499,11 @@ impl PortBrokerHandle {
                         break;
                     }
                 }
-                _ => break,
+                Ok(Err(kind)) => {
+                    let _ = stream.write_all(&[kind.wire_byte()]);
+                    break;
+                }
+                Err(_) => break,
             }
         }
         cleanup(self, &mut selected, &mut pending_guest);
@@ -2111,7 +2148,7 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
                 } => match TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, host_port)) {
                     Ok(listener) => {
                         if let Err(error) = listener.set_nonblocking(true) {
-                            let _ = reply.send(Err(error.to_string()));
+                            let _ = reply.send(Err(BindErrKind::from_io(&error)));
                             continue;
                         }
                         let actual = listener.local_addr().map(|a| a.port()).unwrap_or(host_port);
@@ -2139,7 +2176,7 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
                         let _ = reply.send(Ok(actual));
                     }
                     Err(e) => {
-                        let _ = reply.send(Err(e.to_string()));
+                        let _ = reply.send(Err(BindErrKind::from_io(&e)));
                     }
                 },
                 BrokerCmd::Release { host_port, reply } => {

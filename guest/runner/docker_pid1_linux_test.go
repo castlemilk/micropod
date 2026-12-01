@@ -27,10 +27,16 @@ func TestDockerPID1ConfigAndSpec(t *testing.T) {
 		!config.HostConfig.ReadonlyRootfs || !slices.Equal(config.HostConfig.ConsoleSize, []uint16{31, 97}) {
 		t.Fatalf("config %+v: %v", config, err)
 	}
+	// Docker CLI >=29 sends positive ConsoleSize from an interactive terminal
+	// even when Tty is false; ignore it without a TTY as dockerd does.
+	noTTY, err := parseDockerConfig([]byte(`{"Image":"a","HostConfig":{"ConsoleSize":[31,97]}}`))
+	if err != nil || noTTY.HostConfig.ConsoleSize != nil {
+		t.Fatalf("non-TTY console size should be ignored, got %+v err=%v", noTTY.HostConfig.ConsoleSize, err)
+	}
 	for _, raw := range []string{
-		`{"Image":"a","HostConfig":{"ConsoleSize":[31,97]}}`,
 		`{"Image":"a","Tty":true,"HostConfig":{"ConsoleSize":[31,0]}}`,
 		`{"Image":"a","Tty":true,"HostConfig":{"ConsoleSize":[0,0,0]}}`,
+		`{"Image":"a","HostConfig":{"ConsoleSize":[0,0,0]}}`,
 	} {
 		if _, err := parseDockerConfig([]byte(raw)); err == nil {
 			t.Fatalf("accepted invalid console config %s", raw)

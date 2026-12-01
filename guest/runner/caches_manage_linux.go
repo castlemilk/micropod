@@ -1269,7 +1269,10 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	return res, nil
 }
 
-const emptyScopeRetention = 24 * time.Hour
+const (
+	emptyScopeRetention  = 24 * time.Hour
+	hollowScopeRetention = 5 * time.Minute
+)
 
 // removeScopeDirIfEmpty removes an empty scope directory (and any hollow
 // partitioned-tool parent directories like pip/ or yarn/ left inside it) using
@@ -1360,7 +1363,7 @@ func pruneEmptyCacheScopes(units []cacheUnitUsage, now time.Time, grace time.Dur
 		}
 		if !reapedUnitScopes[name] {
 			info, err := entry.Info()
-			if err != nil || now.Sub(info.ModTime()) < grace {
+			if err != nil || now.Sub(info.ModTime()) < min(grace, hollowScopeRetention) {
 				continue
 			}
 		}

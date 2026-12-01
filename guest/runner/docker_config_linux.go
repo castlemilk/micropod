@@ -316,9 +316,13 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 	}
 	if size := h.ConsoleSize; len(size) != 0 {
 		switch {
-		case len(size) == 2 && size[0] == 0 && size[1] == 0:
+		case len(size) != 2:
+			return spec, errors.New("console size requires a TTY and two positive dimensions")
+		case !spec.Tty || (size[0] == 0 && size[1] == 0):
+			// Docker CLI >=29 sends HostConfig.ConsoleSize from stdout's terminal
+			// dimensions even when -t (Tty) is false; dockerd ignores it without a TTY.
 			spec.HostConfig.ConsoleSize = nil
-		case !spec.Tty || len(size) != 2 || size[0] == 0 || size[1] == 0:
+		case size[0] == 0 || size[1] == 0:
 			return spec, errors.New("console size requires a TTY and two positive dimensions")
 		}
 	}

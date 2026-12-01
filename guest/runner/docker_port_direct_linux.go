@@ -155,15 +155,18 @@ func reserveDirectMacPort(ctx context.Context, host, guest uint16) (net.Conn, ui
 		return nil, 0, false, err
 	}
 	binary.BigEndian.PutUint16(frame[:2], host)
+	var bound uint16
 	if _, err = c.Write(frame[:2]); err == nil {
-		_, err = io.ReadFull(c, frame[:2])
+		bound, err = readReservedMacPort(c, host)
+	} else {
+		err = fmt.Errorf("reserve Mac loopback port %d: %w", host, err)
 	}
 	if err != nil {
 		c.Close()
-		return nil, 0, true, fmt.Errorf("reserve Mac loopback port %d: %w", host, err)
+		return nil, 0, true, err
 	}
 	c.SetDeadline(time.Time{})
-	return c, binary.BigEndian.Uint16(frame[:2]), false, nil
+	return c, bound, false, nil
 }
 
 type directControl struct {
