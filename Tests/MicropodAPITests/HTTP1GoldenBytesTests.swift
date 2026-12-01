@@ -85,12 +85,12 @@ final class HTTP1GoldenBytesTests: XCTestCase {
         return path
     }
 
-    private func tcp() throws -> UInt16 {
-        let port = try RawConnection.freePort()
-        let server = HTTPServer(port: port, policy: Self.policy, isolatedRuntime: false, handler: Self.handler)
+    private func tcp() async throws -> UInt16 {
+        let server = try await HTTPServer.listeningOnFreePort { port in
+            HTTPServer(port: port, policy: Self.policy, isolatedRuntime: false, handler: Self.handler)
+        }
         servers.append(server)
-        try server.startListening()
-        return port
+        return server.port
     }
 
     private func blocking<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
@@ -234,7 +234,7 @@ final class HTTP1GoldenBytesTests: XCTestCase {
     // MARK: - Refusals
 
     func testGuardRefusalBytesOnTCP() async throws {
-        let port = try tcp()
+        let port = try await tcp()
         try await blocking {
             for (request, status, code, message) in [
                 (

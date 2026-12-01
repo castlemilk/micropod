@@ -322,9 +322,9 @@ final class HTTPServer: @unchecked Sendable {
                     // IPv6 may be disabled on the host: the IPv4 listener
                     // still serves; say so instead of failing silently.
                     fputs("API listener \(address):\(port) failed: \(error)\n", stderr)
-                    start.settle(.failed("\(error)"))
+                    start.settle(.failed("\(error)", error))
                 case .cancelled:
-                    start.settle(.failed("cancelled"))
+                    start.settle(.failed("cancelled", nil))
                 default:
                     break
                 }
@@ -344,19 +344,33 @@ final class HTTPServer: @unchecked Sendable {
     func untilListening(timeout: DispatchTimeInterval = .seconds(10)) async throws {
         for start in listenerStarts {
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                start.settle(.failed("not ready within \(timeout)"))
+                start.settle(.failed("not ready within \(timeout)", nil))
             }
-            if case .failed(let reason) = await start.outcome(), start.address == Self.loopbackAddresses[0] {
-                throw MicropodError.message("API listener \(start.address):\(port) did not come up: \(reason)")
+            if case .failed(let reason, let error) = await start.outcome(), start.address == Self.loopbackAddresses[0] {
+                throw ListenerFailure(address: start.address, port: port, reason: reason, error: error)
             }
         }
+    }
+
+    /// The IPv4 loopback listener did not come up.
+    struct ListenerFailure: Error, CustomStringConvertible {
+        let address: String
+        let port: UInt16
+        let reason: String
+        /// The listener's own error; nil when it was cancelled or timed out.
+        let error: NWError?
+
+        /// Another socket holds the port (one picked as free can be taken
+        /// before the listener binds it).
+        var addressInUse: Bool { error == .posix(.EADDRINUSE) }
+        var description: String { "API listener \(address):\(port) did not come up: \(reason)" }
     }
 
     /// The first state a loopback listener settles in.
     private final class ListenerStart: @unchecked Sendable {
         enum Outcome: Sendable {
             case ready
-            case failed(String)
+            case failed(String, NWError?)
         }
 
         let address: String

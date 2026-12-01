@@ -117,10 +117,11 @@ final class HTTPChunkedStreamTests: XCTestCase {
 
     func testAStreamThatAsksForChunksKeepsTheConnectionOnBothListeners() async throws {
         let (owner, path) = try await ownerSocket()
-        let port = try RawConnection.freePort()
-        let tcp = HTTPServer(port: port, policy: Self.policy, handler: Self.handler)
+        let tcp = try await HTTPServer.listeningOnFreePort {
+            HTTPServer(port: $0, policy: Self.policy, handler: Self.handler)
+        }
         servers.append(tcp)
-        try tcp.startListening()
+        let port = tcp.port
         for (name, host) in [("owner socket", "localhost"), ("loopback TCP", "127.0.0.1:\(port)")] {
             try await blocking {
                 let client = try name == "owner socket" ? RawConnection.unix(path) : RawConnection.tcp(port)

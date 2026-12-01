@@ -183,19 +183,18 @@ class HTTP2TestCase: XCTestCase {
         _ fixture: H2Fixture, policy: HTTPServer.ConnectionPolicy = policy, limits: HTTP2Limits? = nil,
         isolatedRuntime: Bool = false, admission: RuntimeAdmission? = nil, http2Enabled: Bool = true
     ) async throws -> Served {
-        let port = try RawConnection.freePort()
-        let server = HTTPServer(
-            port: port, policy: policy, isolatedRuntime: isolatedRuntime,
-            runtimeAdmission: admission ?? RuntimeAdmission(root: dir.appendingPathComponent("admission")),
-            http2: limits, http2Enabled: http2Enabled, handler: fixture.handle)
+        // Listening before it returns: `H2Client.tcp` connects once.
+        let server = try await HTTPServer.listeningOnFreePort { port in
+            HTTPServer(
+                port: port, policy: policy, isolatedRuntime: isolatedRuntime,
+                runtimeAdmission: admission ?? RuntimeAdmission(root: dir.appendingPathComponent("admission")),
+                http2: limits, http2Enabled: http2Enabled, handler: fixture.handle)
+        }
         servers.append(server)
         let path = dir.appendingPathComponent("api.sock").path
         let started = await MicropodAPI.startOwnerSocket(server, path: path, log: { XCTFail($0) })
         XCTAssertEqual(started, path)
-        try server.startListening()
-        // `H2Client.tcp` connects once: wait for the bind instead of racing it.
-        try await server.untilListening()
-        return Served(server: server, socket: path, port: port)
+        return Served(server: server, socket: path, port: server.port)
     }
 
     func clients(_ served: Served) async throws -> [(name: String, client: H2Client, authority: String)] {

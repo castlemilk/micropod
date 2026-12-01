@@ -90,11 +90,9 @@ final class HTTPKeepAliveTests: XCTestCase {
     }
 
     /// A loopback TCP server as `main()` starts it, on a free port.
-    private func tcpServer(_ policy: HTTPServer.ConnectionPolicy = quick) throws -> (HTTPServer, UInt16) {
-        let port = try RawConnection.freePort()
-        let server = server(policy, port: port)
-        try server.startListening()
-        return (server, port)
+    private func tcpServer(_ policy: HTTPServer.ConnectionPolicy = quick) async throws -> (HTTPServer, UInt16) {
+        let server = try await HTTPServer.listeningOnFreePort { self.server(policy, port: $0) }
+        return (server, server.port)
     }
 
     private static func post(_ path: String, _ body: String, host: String = "localhost", extra: String = "")
@@ -125,7 +123,7 @@ final class HTTPKeepAliveTests: XCTestCase {
     func testOneConnectionCarriesTwoHundredSequentialRequestsOnBothListeners() async throws {
         let owner = server()
         let path = try await ownerSocket(owner)
-        let (tcp, port) = try tcpServer()
+        let (tcp, port) = try await tcpServer()
         for (name, host) in [("owner socket", "localhost"), ("loopback TCP", "127.0.0.1:\(port)")] {
             try await blocking {
                 let client = try name == "owner socket" ? RawConnection.unix(path) : RawConnection.tcp(port)
@@ -199,7 +197,7 @@ final class HTTPKeepAliveTests: XCTestCase {
 
     func testARefusedRequestClosesAKeptConnection() async throws {
         let path = try await ownerSocket(server())
-        let (_, port) = try tcpServer()
+        let (_, port) = try await tcpServer()
         try await blocking {
             // Framing no longer trusted: 400, and nothing more on it.
             let owner = try RawConnection.unix(path)
@@ -230,7 +228,7 @@ final class HTTPKeepAliveTests: XCTestCase {
     /// refused on the other, however many requests came before.
     func testAdmissionIsDecidedPerRequestOnBothListeners() async throws {
         let path = try await ownerSocket(server())
-        let (_, port) = try tcpServer()
+        let (_, port) = try await tcpServer()
         try await blocking {
             let owner = try RawConnection.unix(path)
             for _ in 0..<5 {
@@ -254,7 +252,7 @@ final class HTTPKeepAliveTests: XCTestCase {
         policy.keepAliveIdle = .milliseconds(300)
         let server = server(policy)
         let path = try await ownerSocket(server)
-        let (tcp, port) = try tcpServer(policy)
+        let (tcp, port) = try await tcpServer(policy)
         for name in ["owner socket", "loopback TCP"] {
             try await blocking {
                 let owner = name == "owner socket"
@@ -429,9 +427,8 @@ final class HTTPKeepAliveTests: XCTestCase {
     func testTCPConnectionsCannotTakeTheOwnerSocketsPlaces() async throws {
         var policy = Self.quick
         policy.maxKeptConnections = 1
-        let server = server(policy, port: try RawConnection.freePort())
+        let server = try await HTTPServer.listeningOnFreePort { self.server(policy, port: $0) }
         let path = try await ownerSocket(server)
-        try server.startListening()
         try await blocking {
             let tcp = try RawConnection.tcp(server.port)
             try tcp.write(Self.get("/echo", host: "127.0.0.1:\(server.port)"))
@@ -481,7 +478,7 @@ final class HTTPKeepAliveTests: XCTestCase {
     /// connection: there is no close to flush its tail past Nagle while the
     /// client delays its ACK.
     func testLongRepliesOnAKeptTCPConnectionAreNotHeldBack() async throws {
-        let (_, port) = try tcpServer()
+        let (_, port) = try await tcpServer()
         try await blocking {
             let client = try RawConnection.tcp(port)
             var slowest = 0.0
@@ -723,6 +720,29 @@ final class RawConnection: @unchecked Sendable {
             }
         }
         return false
+    }
+}
+
+extension HTTPServer {
+    /// `make(port)` serving loopback TCP on a port `RawConnection.freePort`
+    /// found, returned once its listener accepts connections. That port was
+    /// free a moment before the server bound it; when another socket took it
+    /// in between (EADDRINUSE), the server is stopped and made again on
+    /// another free port.
+    static func listeningOnFreePort(_ make: (UInt16) -> HTTPServer) async throws -> HTTPServer {
+        var attempt = 1
+        while true {
+            let server = make(try RawConnection.freePort())
+            try server.startListening()
+            do {
+                try await server.untilListening()
+                return server
+            } catch {
+                server.stop()
+                guard let failure = error as? ListenerFailure, failure.addressInUse, attempt < 5 else { throw error }
+                attempt += 1
+            }
+        }
     }
 }
 
