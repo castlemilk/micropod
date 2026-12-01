@@ -879,6 +879,22 @@ struct HVFWorkerTests {
         #expect(evalIssues.warnings.contains { $0.contains("Docker API returned 1 server error") })
         #expect(evalIssues.warnings.contains { $0.contains("Ryuk session reaper recorded 1 cleanup error") })
 
+        // Intentional HTTP 501 Not Implemented (e.g. POST /commit) must not degrade engine health.
+        let only501Engine = CIWorker.RuntimeEngineMetrics(
+            containersCreated: 4, runsFinished: 4, runtimeFailures: 0, imageCacheHits: 4,
+            preparedPodsUsed: 0, sharedCacheAttachments: 0, podMsTotal: 10, createMsTotal: 20,
+            startMsTotal: 30, startParallelismLimit: 8, setupSlotsInUse: 0, setupWaitUsecTotal: 0,
+            network: nil,
+            api: CIWorker.DockerAPIMetrics(
+                requestsTotal: 20, errors4xx: 0, errors5xx: 1, conflicts409: 0, notImplemented501: 1,
+                slowRequestsTotal: 0, durationUsecTotal: 5_000, maxDurationUsec: 1_000, routes: nil),
+            reaper: nil, recentIssues: nil)
+        let eval501 = CIWorker.evaluateHealth(
+            vmm: .hvf, hypervisor: hv, kernel: okKernel, nativeOCI: nil,
+            runtimeEngine: only501Engine, thresholds: obs.health)
+        #expect(eval501.verdict == .healthy)
+        #expect(eval501.warnings.isEmpty)
+
         // Verify raw snake_case /micropod/metrics JSON decodes verbatim (including digit keys and route names)
         let rawEngineJSON = """
             {

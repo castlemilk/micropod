@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/distribution/reference"
 )
 
 const tcSession = "org.testcontainers.sessionId"
@@ -20,13 +22,28 @@ const tcReap = "org.testcontainers.reap"
 
 var sessionKey = regexp.MustCompile("^[a-zA-Z0-9_-]{16,128}$")
 
+// isRyukImage reports whether raw names a tagged or digest-pinned
+// testcontainers/ryuk image, including mirrored registries (e.g.
+// mirror.gcr.io/testcontainers/ryuk:0.11.0 or registry:5000/org/testcontainers/ryuk:0.14.0).
+func isRyukImage(raw string) bool {
+	named, err := reference.ParseNormalizedNamed(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	_, tagged := named.(reference.Tagged)
+	_, digested := named.(reference.Digested)
+	if !tagged && !digested {
+		return false
+	}
+	p := reference.Path(named)
+	return p == "testcontainers/ryuk" || strings.HasSuffix(p, "/testcontainers/ryuk")
+}
+
 // A cleanup sidecar receives a new capability socket. The source path in the
 // client bind request never opens a host or scheduler socket.
 func (spec dockerConfig) cleanupMount(m dockerMount) bool {
-	image := strings.TrimPrefix(spec.Image, "docker.io/")
-	repo, tag, has := strings.Cut(image, ":")
 	return m.Type == "bind" && m.Target == "/var/run/docker.sock" && filepath.Base(m.Source) == "docker.sock" &&
-		has && tag != "" && repo == "testcontainers/ryuk" && spec.Labels["org.testcontainers.ryuk"] == "true" &&
+		isRyukImage(spec.Image) && spec.Labels["org.testcontainers.ryuk"] == "true" &&
 		spec.Labels["org.testcontainers.reaper"] == "true" && sessionKey.MatchString(spec.Labels[tcSession])
 }
 

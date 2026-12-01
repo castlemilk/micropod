@@ -868,6 +868,11 @@ func evictWholeUnit(scope, kind string, uid *uint32, unit string) (string, error
 		}
 		trashed = ""
 	}
+	if uid != nil {
+		// Drop the now-empty partition parent directory (e.g. scopes/<scope>/pip)
+		// non-recursively so empty scopes don't linger with hollow kind subdirs.
+		_ = unix.Unlinkat(int(scopeDir.Fd()), kind, unix.AT_REMOVEDIR)
+	}
 	_ = os.Remove(filepath.Join(cacheRoot, ".meta", scope, unit+".used"))
 	return trashed, nil
 }
@@ -1256,11 +1261,46 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	}
 	if !req.DryRun && req.janitor {
 		pruneEmptyCacheScopes(snap.Units, time.Now(), emptyScopeRetention)
+	} else if !req.DryRun && explicitWipe && req.Scope != "" && res.EvictedUnits > 0 {
+		// An explicit whole-scope prune that emptied every unit should not
+		// leave a hollow scope directory behind in `micropod cache status`.
+		removeScopeDirIfEmpty(req.Scope)
 	}
 	return res, nil
 }
 
 const emptyScopeRetention = 24 * time.Hour
+
+// removeScopeDirIfEmpty removes an empty scope directory (and any hollow
+// partitioned-tool parent directories like pip/ or yarn/ left inside it) using
+// non-recursive os.Remove. Never removes "global" or "default".
+func removeScopeDirIfEmpty(name string) bool {
+	if name == "" || name == "global" || name == "default" || strings.HasPrefix(name, ".") {
+		return false
+	}
+	dirPath := filepath.Join(cacheRoot, "scopes", name)
+	children, err := os.ReadDir(dirPath)
+	if err != nil {
+		return false
+	}
+	for _, child := range children {
+		if !child.IsDir() {
+			continue
+		}
+		if t := cacheToolByKind(child.Name()); t != nil && t.Partition {
+			_ = os.Remove(filepath.Join(dirPath, child.Name()))
+		}
+	}
+	children, err = os.ReadDir(dirPath)
+	if err != nil || len(children) > 0 {
+		return false
+	}
+	if err := os.Remove(dirPath); err == nil {
+		_ = os.Remove(filepath.Join(cacheRoot, ".meta", name))
+		return true
+	}
+	return false
+}
 
 // pruneEmptyCacheScopes removes idle zero-byte/zero-file unit directories and
 // empty scope directories under <cacheRoot>/scopes (and matching empty
@@ -1318,20 +1358,14 @@ func pruneEmptyCacheScopes(units []cacheUnitUsage, now time.Time, grace time.Dur
 		if name == "" || name == "global" || name == "default" || strings.HasPrefix(name, ".") {
 			continue
 		}
-		dirPath := filepath.Join(scopesDir, name)
 		if !reapedUnitScopes[name] {
 			info, err := entry.Info()
 			if err != nil || now.Sub(info.ModTime()) < grace {
 				continue
 			}
 		}
-		children, err := os.ReadDir(dirPath)
-		if err != nil || len(children) > 0 {
-			continue
-		}
-		if err := os.Remove(dirPath); err == nil {
+		if removeScopeDirIfEmpty(name) {
 			removed++
-			_ = os.Remove(filepath.Join(cacheRoot, ".meta", name))
 		}
 	}
 	return removed

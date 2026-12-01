@@ -141,16 +141,18 @@ struct RigEngineMetrics: Decodable, Equatable, Sendable {
         var errors4xx: Int?
         var notFound404Probes: Int?
         var errors5xx: Int?
+        var notImplemented501: Int?
         var slowRequestsTotal: Int?
 
         init(
             requestsTotal: Int? = nil, errors4xx: Int? = nil, notFound404Probes: Int? = nil,
-            errors5xx: Int? = nil, slowRequestsTotal: Int? = nil
+            errors5xx: Int? = nil, notImplemented501: Int? = nil, slowRequestsTotal: Int? = nil
         ) {
             self.requestsTotal = requestsTotal
             self.errors4xx = errors4xx
             self.notFound404Probes = notFound404Probes
             self.errors5xx = errors5xx
+            self.notImplemented501 = notImplemented501
             self.slowRequestsTotal = slowRequestsTotal
         }
 
@@ -171,6 +173,7 @@ struct RigEngineMetrics: Decodable, Equatable, Sendable {
             errors4xx = value("errors4xx")
             notFound404Probes = value("notfound404probes")
             errors5xx = value("errors5xx")
+            notImplemented501 = value("notimplemented501")
             slowRequestsTotal = value("slowrequeststotal")
         }
     }

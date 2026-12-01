@@ -304,7 +304,8 @@ func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, star
 	streaming := isStreamingRoute(method, route)
 	isErr := status >= 400
 	isSlow := !streaming && dur >= slowAPIThreshold
-	routineProbe404 := source == "docker_api" && method == http.MethodGet && status == http.StatusNotFound
+	routineProbe404 := source == "docker_api" &&
+		(method == http.MethodGet || method == http.MethodHead) && status == http.StatusNotFound
 
 	if source == "docker_api" {
 		m.requestsTotal.Add(1)

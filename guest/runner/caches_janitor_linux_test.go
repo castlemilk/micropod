@@ -575,6 +575,13 @@ func TestPruneEmptyCacheScopesReapsIdleZeroByteUnitsAndScopes(t *testing.T) {
 	touchMeta("default", "uv", oldTime)
 	_ = os.Chtimes(defScope, oldTime, oldTime)
 
+	// 5. Legacy hollow scope: empty pip/ and yarn/ partition parent dirs left
+	// behind by earlier unit prunes -> both hollow parents and scope reaped.
+	hollowScope := mkDir("scopes/hollow-phasea", oldTime)
+	mkDir("scopes/hollow-phasea/pip", oldTime)
+	mkDir("scopes/hollow-phasea/yarn", oldTime)
+	_ = os.Chtimes(hollowScope, oldTime, oldTime)
+
 	_, units := discoverCacheUnits()
 	for i := range units {
 		units[i].Bytes, units[i].LogicalBytes, units[i].Files, units[i].LastWrittenUnix =
@@ -582,11 +589,14 @@ func TestPruneEmptyCacheScopesReapsIdleZeroByteUnitsAndScopes(t *testing.T) {
 	}
 
 	removed := pruneEmptyCacheScopes(units, now, emptyScopeRetention)
-	if removed < 5 {
-		t.Fatalf("removed = %d, want at least 5 (4 empty units + 1 empty scope)", removed)
+	if removed < 6 {
+		t.Fatalf("removed = %d, want at least 6 (4 empty units + 2 empty scopes)", removed)
 	}
 	if _, err := os.Stat(oldScope); !os.IsNotExist(err) {
 		t.Fatalf("stale-probe scope should be removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(hollowScope); !os.IsNotExist(err) {
+		t.Fatalf("hollow-phasea scope should be removed, stat err=%v", err)
 	}
 	if _, err := os.Stat(freshScope); err != nil {
 		t.Fatalf("fresh-probe scope should be preserved: %v", err)

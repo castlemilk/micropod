@@ -54,8 +54,10 @@ func TestNormalizeDockerRoute(t *testing.T) {
 func TestAPIMetricsCapturesIssuesAndTracesWithoutPollingNoise(t *testing.T) {
 	var m apiMetrics
 	now := time.Now()
-	// Routine GET 404 polling (e.g. Ryuk wait-for-removal) counts in 4xx but does NOT flood recent_issues.
+	// Routine GET and HEAD 404 polling (Ryuk wait-for-removal, docker cp StatPath)
+	// counts in 4xx + not_found_404_probes but does NOT flood recent_issues.
 	m.recordHTTP("docker_api", "GET", "/v1.47/containers/abc123/json", 404, now, 2*time.Millisecond, "no such container")
+	m.recordHTTP("docker_api", "HEAD", "/v1.47/containers/abc123/archive", 404, now, 1*time.Millisecond, "no such container path")
 	// 409 conflict (e.g. concurrent Testcontainers Ryuk create race) IS recorded.
 	m.recordHTTP("docker_api", "POST", "/v1.47/containers/create", 409, now, 4*time.Millisecond, `Conflict. The container name "/reaper_abc" is already in use`)
 	// 501 unsupported IS recorded.
@@ -66,10 +68,10 @@ func TestAPIMetricsCapturesIssuesAndTracesWithoutPollingNoise(t *testing.T) {
 	m.recordHTTP("docker_api", "GET", "/v1.47/events", 200, now, 5*time.Second, "")
 
 	snap, issues := m.snapshot()
-	if snap["requests_total"].(uint64) != 5 {
-		t.Fatalf("requests_total = %v, want 5", snap["requests_total"])
+	if snap["requests_total"].(uint64) != 6 {
+		t.Fatalf("requests_total = %v, want 6", snap["requests_total"])
 	}
-	if snap["errors_4xx"].(uint64) != 2 || snap["not_found_404_probes"].(uint64) != 1 ||
+	if snap["errors_4xx"].(uint64) != 3 || snap["not_found_404_probes"].(uint64) != 2 ||
 		snap["conflicts_409"].(uint64) != 1 || snap["not_implemented_501"].(uint64) != 1 {
 		t.Fatalf("unexpected error counters: %+v", snap)
 	}
@@ -255,5 +257,34 @@ func TestStartingPhaseMapsToValidDockerStatus(t *testing.T) {
 	c.Phase = "running"
 	if got := c.dockerStatus(); got != "running" {
 		t.Fatalf("running status = %q, want running", got)
+	}
+}
+
+func TestIsRyukImageRecognizesMirrorsAndDigests(t *testing.T) {
+	good := []string{
+		"testcontainers/ryuk:0.11.0",
+		"docker.io/testcontainers/ryuk:0.14.0",
+		"mirror.gcr.io/testcontainers/ryuk:0.11.0",
+		"registry.internal:5000/org/mirror/testcontainers/ryuk:0.14.0",
+		"testcontainers/ryuk@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"ghcr.io/testcontainers/ryuk:0.11.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}
+	for _, img := range good {
+		if !isRyukImage(img) {
+			t.Errorf("isRyukImage(%q) = false, want true", img)
+		}
+	}
+	bad := []string{
+		"",
+		"testcontainers/ryuk",
+		"mirror.gcr.io/testcontainers/ryuk",
+		"testcontainers/not-ryuk:0.11.0",
+		"alpine:latest",
+		"evil.example/fake-testcontainers/ryuk:1",
+	}
+	for _, img := range bad {
+		if isRyukImage(img) {
+			t.Errorf("isRyukImage(%q) = true, want false", img)
+		}
 	}
 }

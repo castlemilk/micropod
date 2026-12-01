@@ -465,9 +465,12 @@ struct RigStartFacts: Equatable, Sendable {
                 facts.teardownP95 = percentile(teardown, 0.95).map { "≤ \($0) ms" }
             }
             facts.runtimeFailures = metrics.runtimeFailures
-            facts.serverErrors = metrics.api?.errors5xx
+            if let errors5xx = metrics.api?.errors5xx {
+                let unsupported = metrics.api?.notImplemented501 ?? 0
+                facts.serverErrors = max(0, errors5xx - unsupported)
+            }
             facts.recentErrors = (metrics.recentIssues ?? [])
-                .filter { ($0.status ?? 0) >= 500 || $0.source == "runtime" }
+                .filter { (($0.status ?? 0) >= 500 && ($0.status ?? 0) != 501) || $0.source == "runtime" }
                 .sorted { ($0.tsUnixNs ?? 0) > ($1.tsUnixNs ?? 0) }
                 .prefix(5)
                 .map { issue in

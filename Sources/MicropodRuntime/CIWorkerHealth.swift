@@ -612,8 +612,12 @@ extension CIWorker {
             if re.runtimeFailures > 0 {
                 escalate(.degraded, "Guest runtime engine recorded \(re.runtimeFailures) container failure(s)")
             }
-            if let api = re.api, api.errors5xx > 0 {
-                escalate(.degraded, "Docker API returned \(api.errors5xx) server error(s) (5xx)")
+            if let api = re.api {
+                let serverErrors =
+                    api.errors5xx > api.notImplemented501 ? api.errors5xx - api.notImplemented501 : 0
+                if serverErrors > 0 {
+                    escalate(.degraded, "Docker API returned \(serverErrors) server error(s) (5xx)")
+                }
             }
             if let reaper = re.reaper, reaper.reapErrors > 0 {
                 escalate(.degraded, "Ryuk session reaper recorded \(reaper.reapErrors) cleanup error(s)")
