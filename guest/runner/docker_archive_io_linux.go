@@ -385,6 +385,11 @@ func (v dockerArchiveView) extract(ctx context.Context, p dockerArchivePath, sou
 			return err
 		}
 		absolute := path.Join(resolved, entry)
+		if archiveReservedPath(absolute) {
+			// `docker cp FILE ctr:/etc/hostname` sends FILE to /etc as an
+			// entry named hostname: refused as a copy naming the file is.
+			return fail(http.StatusForbidden, "the archive path is managed by the runtime: "+absolute)
+		}
 		if !v.includes(absolute) {
 			return fail(http.StatusForbidden, "archive entry crosses a mount boundary: "+absolute)
 		}

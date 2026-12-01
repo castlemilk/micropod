@@ -16,7 +16,7 @@ import type { JsonObject, Message } from "@bufbuild/protobuf";
  * Describes the file micropod/v1/cache.proto.
  */
 export const file_micropod_v1_cache: GenFile = /*@__PURE__*/
-  fileDesc("ChdtaWNyb3BvZC92MS9jYWNoZS5wcm90bxILbWljcm9wb2QudjEiRQoVR2V0Q2FjaGVTdGF0dXNSZXF1ZXN0EhoKDWluY2x1ZGVfc3RhdHMYASABKAhIAIgBAUIQCg5faW5jbHVkZV9zdGF0cyLoAQoJQ2FjaGVVbml0Eg0KBXNjb3BlGAEgASgJEgwKBGtpbmQYAiABKAkSDAoEdW5pdBgDIAEoCRIQCgN1aWQYBCABKA1IAIgBARINCgVsYXllchgFIAEoCRIMCgRwYXRoGAYgASgJEg0KBWJ5dGVzGAcgASgEEhUKDWxvZ2ljYWxfYnl0ZXMYCCABKAQSDQoFZmlsZXMYCSABKAQSFgoObGFzdF91c2VkX3VuaXgYCiABKAMSDgoGaW5fdXNlGAsgASgIEhIKBWRpcnR5GAwgASgISAGIAQFCBgoEX3VpZEIICgZfZGlydHki2wEKC0NhY2hlVG90YWxzEhMKC3RvdGFsX2J5dGVzGAEgASgEEhUKDWxvZ2ljYWxfYnl0ZXMYAiABKAQSEwoLdG90YWxfZmlsZXMYAyABKAQSEwoLc2NvcGVfY291bnQYBCABKAUSEgoKdW5pdF9jb3VudBgFIAEoBRIUCgxpbl91c2VfY291bnQYBiABKAUSEAoIbDBfYnl0ZXMYByABKAQSEAoIbDFfYnl0ZXMYCCABKAQSGAoLZGlydHlfY291bnQYCSABKAVIAIgBAUIOCgxfZGlydHlfY291bnQigAEKC0NhY2hlQnVkZ2V0EhEKCW1heF9ieXRlcxgBIAEoBBIWCg5taW5fZnJlZV9ieXRlcxgCIAEoBBIUCgxtYXhfYWdlX2RheXMYAyABKAUSHAoPdXRpbGl6YXRpb25fcGN0GAQgASgBSACIAQFCEgoQX3V0aWxpemF0aW9uX3BjdCLQAQoOQ2FjaGVFdmljdGlvbnMSEQoJZXZpY3Rpb25zGAEgASgEEhUKDWV2aWN0ZWRfdW5pdHMYAiABKAQSFQoNZXZpY3RlZF9maWxlcxgDIAEoBBIVCg1ldmljdGVkX2J5dGVzGAQgASgEEhwKD2xhc3Rfc3dlZXBfdW5peBgFIAEoA0gAiAEBEh4KEWxhc3Rfc3dlZXBfcmVhc29uGAYgASgJSAGIAQFCEgoQX2xhc3Rfc3dlZXBfdW5peEIUChJfbGFzdF9zd2VlcF9yZWFzb24i3gEKCUNhY2hlRGlzaxISCgVzdGF0ZRgBIAEoCUgAiAEBEhMKBmRldmljZRgCIAEoCUgBiAEBEg8KB21vdW50ZWQYAyABKAgSHQoQbW91bnRfaW5mb19lcnJvchgEIAEoCUgCiAEBEhcKCnNpemVfYnl0ZXMYBSABKARIA4gBARIXCgpmcmVlX2J5dGVzGAYgASgESASIAQFCCAoGX3N0YXRlQgkKB19kZXZpY2VCEwoRX21vdW50X2luZm9fZXJyb3JCDQoLX3NpemVfYnl0ZXNCDQoLX2ZyZWVfYnl0ZXMiIAoPQ2FjaGVTY29wZVVuaXRzEg0KBXVuaXRzGAEgAygJIlAKDUNhY2hlQnVpbGRLaXQSFwoPcmVnaXN0ZXJfYnVpbGR4GAEgASgIEiYKBWV4dHJhGAIgASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdCL4BAoLQ2FjaGVQb2xpY3kSDwoHdmVyc2lvbhgBIAEoBRIMCgRtb2RlGAIgASgJEhUKDWRlZmF1bHRfc2NvcGUYAyABKAkSFgoOYWxsb3dlZF9zY29wZXMYBCADKAkSDQoFdG9vbHMYBSADKAkSEwoLZ29fdHJpbXBhdGgYBiABKAgSFwoPcG5wbV9sZWdhY3lfZW52GAcgASgIEhEKCXNoYXJlZF9sMBgIIAEoCBIaCg1kZWZhdWx0X3RydXN0GAkgASgJSACIAQESFwoPcHJveHlfdW50cnVzdGVkGAogASgIEhUKCGdvX3Byb3h5GAsgASgJSAGIAQESGQoMbnBtX3JlZ2lzdHJ5GAwgASgJSAKIAQESFgoJbWF4X2J5dGVzGA0gASgESAOIAQESGQoMbWF4X2FnZV9kYXlzGA4gASgFSASIAQESGwoObWluX2ZyZWVfYnl0ZXMYDyABKARIBYgBARIsCghidWlsZGtpdBgQIAEoCzIaLm1pY3JvcG9kLnYxLkNhY2hlQnVpbGRLaXQSJgoFZXh0cmEYESABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0EhoKDWRvY2tlcl9zb2NrZXQYEiABKAlIBogBARIbCg5kZWZhdWx0X2xpbWl0cxgTIAEoCUgHiAEBQhAKDl9kZWZhdWx0X3RydXN0QgsKCV9nb19wcm94eUIPCg1fbnBtX3JlZ2lzdHJ5QgwKCl9tYXhfYnl0ZXNCDwoNX21heF9hZ2VfZGF5c0IRCg9fbWluX2ZyZWVfYnl0ZXNCEAoOX2RvY2tlcl9zb2NrZXRCEQoPX2RlZmF1bHRfbGltaXRzItgECgtDYWNoZVN0YXR1cxIMCgRyb290GAEgASgJEhMKC21vdW50X3BvaW50GAIgASgJEhsKDm1vdW50X2wwX3BvaW50GAMgASgJSACIAQESKAoGcG9saWN5GAQgASgLMhgubWljcm9wb2QudjEuQ2FjaGVQb2xpY3kSFQoNcG9saWN5X2RpZ2VzdBgFIAEoCRI0CgZzY29wZXMYBiADKAsyJC5taWNyb3BvZC52MS5DYWNoZVN0YXR1cy5TY29wZXNFbnRyeRIlCgV1bml0cxgHIAMoCzIWLm1pY3JvcG9kLnYxLkNhY2hlVW5pdBIoCgZ0b3RhbHMYCCABKAsyGC5taWNyb3BvZC52MS5DYWNoZVRvdGFscxIoCgZidWRnZXQYCSABKAsyGC5taWNyb3BvZC52MS5DYWNoZUJ1ZGdldBIuCglldmljdGlvbnMYCiABKAsyGy5taWNyb3BvZC52MS5DYWNoZUV2aWN0aW9ucxIaChJkaXNjYXJkZWRfYXRfc3RhcnQYCyADKAkSFQoNa2VwdF9hdF9zdGFydBgMIAMoCRIqCgpjYWNoZV9kaXNrGA0gASgLMhYubWljcm9wb2QudjEuQ2FjaGVEaXNrEhgKC3VuYXZhaWxhYmxlGA4gASgJSAGIAQEaSwoLU2NvcGVzRW50cnkSCwoDa2V5GAEgASgJEisKBXZhbHVlGAIgASgLMhwubWljcm9wb2QudjEuQ2FjaGVTY29wZVVuaXRzOgI4AUIRCg9fbW91bnRfbDBfcG9pbnRCDgoMX3VuYXZhaWxhYmxlIlQKFUxpc3RDYWNoZVVuaXRzUmVxdWVzdBINCgVzY29wZRgBIAEoCRIeCgVsYXllchgCIAEoCUIPukgMcgpSAFICTDBSAkwxEgwKBHRvb2wYAyABKAkiVgoWTGlzdENhY2hlVW5pdHNSZXNwb25zZRIlCgV1bml0cxgBIAMoCzIWLm1pY3JvcG9kLnYxLkNhY2hlVW5pdBIVCg1wb2xpY3lfZGlnZXN0GAIgASgJIjUKGFNhbXBsZUNhY2hlRGVkdXBlUmVxdWVzdBIZCgdidWNrZXRzGAEgASgNQgi6SAUqAxiAAiLPAQoRQ2FjaGVEZWR1cGVTYW1wbGUSFgoOc2NvcGVzX3NhbXBsZWQYASADKAkSFwoPYnVja2V0c19zYW1wbGVkGAIgASgFEhUKDXRvdGFsX29iamVjdHMYAyABKAQSFgoOdW5pcXVlX29iamVjdHMYBCABKAQSGQoRZHVwbGljYXRlX29iamVjdHMYBSABKAQSFwoPZHVwbGljYXRlX2J5dGVzGAYgASgEEiYKHmVzdGltYXRlZF9mdWxsX2R1cGxpY2F0ZV9ieXRlcxgHIAEoBCL0AgoSUHJ1bmVDYWNoZXNSZXF1ZXN0Eg0KBWFwcGx5GAEgASgIEgsKA2FsbBgCIAEoCBISCgVzY29wZRgDIAEoCUgAiAEBEhEKBHRvb2wYBCABKAlIAYgBARIcCg9vbGRlcl90aGFuX3NlY3MYBSABKANIAogBARIWCgltYXhfYnl0ZXMYBiABKARIA4gBARIdChBwYXJ0aWFsX2dvX2J1aWxkGAcgASgISASIAQESHwoSc2FmZXR5X2N1dG9mZl9zZWNzGAggASgDSAWIAQESFgoJbWF4X3VuaXRzGAkgASgDSAaIAQESEwoGcmVhc29uGAogASgJSAeIAQFCCAoGX3Njb3BlQgcKBV90b29sQhIKEF9vbGRlcl90aGFuX3NlY3NCDAoKX21heF9ieXRlc0ITChFfcGFydGlhbF9nb19idWlsZEIVChNfc2FmZXR5X2N1dG9mZl9zZWNzQgwKCl9tYXhfdW5pdHNCCQoHX3JlYXNvbiJsChBDYWNoZVBydW5lQWN0aW9uEg0KBXNjb3BlGAEgASgJEgwKBHVuaXQYAiABKAkSDgoGYWN0aW9uGAMgASgJEhIKBWZpbGVzGAQgASgESACIAQESDQoFYnl0ZXMYBSABKARCCAoGX2ZpbGVzIpgCChNQcnVuZUNhY2hlc1Jlc3BvbnNlEg8KB2RyeV9ydW4YASABKAgSDgoGcmVhc29uGAIgASgJEhMKC2ZyZWVkX2J5dGVzGAMgASgEEhMKC2ZyZWVkX2ZpbGVzGAQgASgEEhUKDWV2aWN0ZWRfdW5pdHMYBSABKAQSFgoOc2tpcHBlZF9pbl91c2UYBiABKAQSFAoMYmVmb3JlX2J5dGVzGAcgASgEEhMKC2FmdGVyX2J5dGVzGAggASgEEi4KB2FjdGlvbnMYCSADKAsyHS5taWNyb3BvZC52MS5DYWNoZVBydW5lQWN0aW9uEhoKDXNraXBwZWRfZGlydHkYCiABKARIAIgBAUIQCg5fc2tpcHBlZF9kaXJ0eSIhCg9DYWNoZVN0cmluZ0xpc3QSDgoGdmFsdWVzGAEgAygJIogGChVTZXRDYWNoZVBvbGljeVJlcXVlc3QSEQoEbW9kZRgBIAEoCUgAiAEBEhoKDWRlZmF1bHRfc2NvcGUYAiABKAlIAYgBARI0Cg5hbGxvd2VkX3Njb3BlcxgDIAEoCzIcLm1pY3JvcG9kLnYxLkNhY2hlU3RyaW5nTGlzdBIrCgV0b29scxgEIAEoCzIcLm1pY3JvcG9kLnYxLkNhY2hlU3RyaW5nTGlzdBIYCgtnb190cmltcGF0aBgFIAEoCEgCiAEBEhwKD3BucG1fbGVnYWN5X2VudhgGIAEoCEgDiAEBEhYKCXNoYXJlZF9sMBgHIAEoCEgEiAEBEhoKDWRlZmF1bHRfdHJ1c3QYCCABKAlIBYgBARIcCg9wcm94eV91bnRydXN0ZWQYCSABKAhIBogBARIVCghnb19wcm94eRgKIAEoCUgHiAEBEhkKDG5wbV9yZWdpc3RyeRgLIAEoCUgIiAEBEhYKCW1heF9ieXRlcxgMIAEoBEgJiAEBEiQKDG1heF9hZ2VfZGF5cxgNIAEoDUIJukgGKgQYlJ0CSAqIAQESGwoObWluX2ZyZWVfYnl0ZXMYDiABKARIC4gBARIvCg1kb2NrZXJfc29ja2V0GA8gASgJQhO6SBByDlIHdHJ1c3RlZFIDYW55SAyIAQESLQoOZGVmYXVsdF9saW1pdHMYECABKAlCELpIDXILUgNqb2JSBG5vbmVIDYgBAUIHCgVfbW9kZUIQCg5fZGVmYXVsdF9zY29wZUIOCgxfZ29fdHJpbXBhdGhCEgoQX3BucG1fbGVnYWN5X2VudkIMCgpfc2hhcmVkX2wwQhAKDl9kZWZhdWx0X3RydXN0QhIKEF9wcm94eV91bnRydXN0ZWRCCwoJX2dvX3Byb3h5Qg8KDV9ucG1fcmVnaXN0cnlCDAoKX21heF9ieXRlc0IPCg1fbWF4X2FnZV9kYXlzQhEKD19taW5fZnJlZV9ieXRlc0IQCg5fZG9ja2VyX3NvY2tldEIRCg9fZGVmYXVsdF9saW1pdHMiVAoWU2V0Q2FjaGVQb2xpY3lSZXNwb25zZRIoCgZwb2xpY3kYASABKAsyGC5taWNyb3BvZC52MS5DYWNoZVBvbGljeRIQCgh3YXJuaW5ncxgCIAMoCSKTAQoVQ29udGFpbmVyQ2FjaGVFeHBsYWluEhQKDGNvbnRhaW5lcl9pZBgBIAEoCRIWCg5jb250YWluZXJfbmFtZRgCIAEoCRINCgVpbWFnZRgDIAEoCRINCgVzdGF0ZRgEIAEoCRIuCgVjYWNoZRgFIAEoCzIfLm1pY3JvcG9kLnYxLkNvbnRhaW5lckNhY2hlUGxhbiK5BAoSQ29udGFpbmVyQ2FjaGVQbGFuEhIKBXNjb3BlGAEgASgJSACIAQESEAoDdWlkGAIgASgNSAGIAQESEAoDZ2lkGAMgASgNSAKIAQESEQoEaG9tZRgEIAEoCUgDiAEBEhMKBnJlYXNvbhgFIAEoCUgEiAEBEhoKDXBvbGljeV9kaWdlc3QYBiABKAlIBYgBARI5CgV0b29scxgHIAMoCzIqLm1pY3JvcG9kLnYxLkNvbnRhaW5lckNhY2hlUGxhbi5Ub29sc0VudHJ5EhIKBXRydXN0GAggASgJSAaIAQESFwoKdHJ1c3RfZnJvbRgJIAEoCUgHiAEBEjkKBXByb3h5GAogAygLMioubWljcm9wb2QudjEuQ29udGFpbmVyQ2FjaGVQbGFuLlByb3h5RW50cnkSFgoOdG9vbHNfcmVwb3J0ZWQYCyABKAgSFgoOcHJveHlfcmVwb3J0ZWQYDCABKAgaTQoKVG9vbHNFbnRyeRILCgNrZXkYASABKAkSLgoFdmFsdWUYAiABKAsyHy5taWNyb3BvZC52MS5Db250YWluZXJDYWNoZVRvb2w6AjgBGiwKClByb3h5RW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIICgZfc2NvcGVCBgoEX3VpZEIGCgRfZ2lkQgcKBV9ob21lQgkKB19yZWFzb25CEAoOX3BvbGljeV9kaWdlc3RCCAoGX3RydXN0Qg0KC190cnVzdF9mcm9tIroBChJDb250YWluZXJDYWNoZVRvb2wSDAoEbW9kZRgBIAEoCRIRCgRwYXRoGAIgASgJSACIAQESEwoGcmVhc29uGAMgASgJSAGIAQESEgoFbGF5ZXIYBCABKAlIAogBARISCgVzY29wZRgFIAEoCUgDiAEBEhMKBmFjY2VzcxgGIAEoCUgEiAEBQgcKBV9wYXRoQgkKB19yZWFzb25CCAoGX2xheWVyQggKBl9zY29wZUIJCgdfYWNjZXNzMtoECgxDYWNoZVNlcnZpY2USTgoOR2V0Q2FjaGVTdGF0dXMSIi5taWNyb3BvZC52MS5HZXRDYWNoZVN0YXR1c1JlcXVlc3QaGC5taWNyb3BvZC52MS5DYWNoZVN0YXR1cxJZCg5MaXN0Q2FjaGVVbml0cxIiLm1pY3JvcG9kLnYxLkxpc3RDYWNoZVVuaXRzUmVxdWVzdBojLm1pY3JvcG9kLnYxLkxpc3RDYWNoZVVuaXRzUmVzcG9uc2USVgoVRXhwbGFpbkNvbnRhaW5lckNhY2hlEhkubWljcm9wb2QudjEuQ29udGFpbmVyUmVmGiIubWljcm9wb2QudjEuQ29udGFpbmVyQ2FjaGVFeHBsYWluEloKEVNhbXBsZUNhY2hlRGVkdXBlEiUubWljcm9wb2QudjEuU2FtcGxlQ2FjaGVEZWR1cGVSZXF1ZXN0Gh4ubWljcm9wb2QudjEuQ2FjaGVEZWR1cGVTYW1wbGUSUAoLUHJ1bmVDYWNoZXMSHy5taWNyb3BvZC52MS5QcnVuZUNhY2hlc1JlcXVlc3QaIC5taWNyb3BvZC52MS5QcnVuZUNhY2hlc1Jlc3BvbnNlEj4KDkdldENhY2hlUG9saWN5EhIubWljcm9wb2QudjEuRW1wdHkaGC5taWNyb3BvZC52MS5DYWNoZVBvbGljeRJZCg5TZXRDYWNoZVBvbGljeRIiLm1pY3JvcG9kLnYxLlNldENhY2hlUG9saWN5UmVxdWVzdBojLm1pY3JvcG9kLnYxLlNldENhY2hlUG9saWN5UmVzcG9uc2VCQlpAZ2l0aHViLmNvbS9jYXN0bGVtaWxrL21pY3JvcG9kL3Nkay9nby9nZW4vbWljcm9wb2QvdjE7bWljcm9wb2R2MWIGcHJvdG8z", [file_buf_validate_validate, file_google_protobuf_struct, file_micropod_v1_api, file_micropod_v1_container]);
+  fileDesc("ChdtaWNyb3BvZC92MS9jYWNoZS5wcm90bxILbWljcm9wb2QudjEiRQoVR2V0Q2FjaGVTdGF0dXNSZXF1ZXN0EhoKDWluY2x1ZGVfc3RhdHMYASABKAhIAIgBAUIQCg5faW5jbHVkZV9zdGF0cyKeAgoJQ2FjaGVVbml0Eg0KBXNjb3BlGAEgASgJEgwKBGtpbmQYAiABKAkSDAoEdW5pdBgDIAEoCRIQCgN1aWQYBCABKA1IAIgBARINCgVsYXllchgFIAEoCRIMCgRwYXRoGAYgASgJEg0KBWJ5dGVzGAcgASgEEhUKDWxvZ2ljYWxfYnl0ZXMYCCABKAQSDQoFZmlsZXMYCSABKAQSFgoObGFzdF91c2VkX3VuaXgYCiABKAMSDgoGaW5fdXNlGAsgASgIEhIKBWRpcnR5GAwgASgISAGIAQESHgoRbGFzdF93cml0dGVuX3VuaXgYDSABKANIAogBAUIGCgRfdWlkQggKBl9kaXJ0eUIUChJfbGFzdF93cml0dGVuX3VuaXgi2wEKC0NhY2hlVG90YWxzEhMKC3RvdGFsX2J5dGVzGAEgASgEEhUKDWxvZ2ljYWxfYnl0ZXMYAiABKAQSEwoLdG90YWxfZmlsZXMYAyABKAQSEwoLc2NvcGVfY291bnQYBCABKAUSEgoKdW5pdF9jb3VudBgFIAEoBRIUCgxpbl91c2VfY291bnQYBiABKAUSEAoIbDBfYnl0ZXMYByABKAQSEAoIbDFfYnl0ZXMYCCABKAQSGAoLZGlydHlfY291bnQYCSABKAVIAIgBAUIOCgxfZGlydHlfY291bnQigAEKC0NhY2hlQnVkZ2V0EhEKCW1heF9ieXRlcxgBIAEoBBIWCg5taW5fZnJlZV9ieXRlcxgCIAEoBBIUCgxtYXhfYWdlX2RheXMYAyABKAUSHAoPdXRpbGl6YXRpb25fcGN0GAQgASgBSACIAQFCEgoQX3V0aWxpemF0aW9uX3BjdCJHChhDYWNoZUV2aWN0aW9uUmVhc29uQ291bnQSDQoFdW5pdHMYASABKAQSDQoFZmlsZXMYAiABKAQSDQoFYnl0ZXMYAyABKAQiiwEKFkNhY2hlRXZpY3Rpb25TaG9ydGZhbGwSDAoEdW5peBgBIAEoAxIPCgd0cmlnZ2VyGAIgASgJEhIKCm5lZWRfYnl0ZXMYAyABKAQSEwoLc2hvcnRfYnl0ZXMYBCABKAQSEgoKZnJlZV9ieXRlcxgFIAEoBBIVCg1yZXNlcnZlX2J5dGVzGAYgASgEIrEDCg5DYWNoZUV2aWN0aW9ucxIRCglldmljdGlvbnMYASABKAQSFQoNZXZpY3RlZF91bml0cxgCIAEoBBIVCg1ldmljdGVkX2ZpbGVzGAMgASgEEhUKDWV2aWN0ZWRfYnl0ZXMYBCABKAQSHAoPbGFzdF9zd2VlcF91bml4GAUgASgDSACIAQESHgoRbGFzdF9zd2VlcF9yZWFzb24YBiABKAlIAYgBARI8CglieV9yZWFzb24YByADKAsyKS5taWNyb3BvZC52MS5DYWNoZUV2aWN0aW9ucy5CeVJlYXNvbkVudHJ5EjsKCXNob3J0ZmFsbBgIIAEoCzIjLm1pY3JvcG9kLnYxLkNhY2hlRXZpY3Rpb25TaG9ydGZhbGxIAogBARpWCg1CeVJlYXNvbkVudHJ5EgsKA2tleRgBIAEoCRI0CgV2YWx1ZRgCIAEoCzIlLm1pY3JvcG9kLnYxLkNhY2hlRXZpY3Rpb25SZWFzb25Db3VudDoCOAFCEgoQX2xhc3Rfc3dlZXBfdW5peEIUChJfbGFzdF9zd2VlcF9yZWFzb25CDAoKX3Nob3J0ZmFsbCKSBAoMQ2FjaGVNZXRyaWNzEjUKBmF0dGFjaBgBIAMoCzIlLm1pY3JvcG9kLnYxLkNhY2hlTWV0cmljcy5BdHRhY2hFbnRyeRIxCgRza2lwGAIgAygLMiMubWljcm9wb2QudjEuQ2FjaGVNZXRyaWNzLlNraXBFbnRyeRJECg5qYW5pdG9yX3Bhc3NlcxgDIAMoCzIsLm1pY3JvcG9kLnYxLkNhY2hlTWV0cmljcy5KYW5pdG9yUGFzc2VzRW50cnkSHwoSamFuaXRvcl9zaG9ydGZhbGxzGAQgASgESACIAQESEwoGcHJvYmVzGAUgASgESAGIAQESGwoOcHJvYmVfZmFpbHVyZXMYBiABKARIAogBARIgChNwcnVuZV9za2lwcGVkX2RpcnR5GAcgASgESAOIAQEaLQoLQXR0YWNoRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgEOgI4ARorCglTa2lwRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgEOgI4ARo0ChJKYW5pdG9yUGFzc2VzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgEOgI4AUIVChNfamFuaXRvcl9zaG9ydGZhbGxzQgkKB19wcm9iZXNCEQoPX3Byb2JlX2ZhaWx1cmVzQhYKFF9wcnVuZV9za2lwcGVkX2RpcnR5IrcBCg5TZWFsZWRHb1NlcmllcxIUCgdjdXJyZW50GAEgASgJSACIAQESFgoJcHVibGlzaGVkGAIgASgDSAGIAQESEgoFZmlsZXMYAyABKARIAogBARISCgVieXRlcxgEIAEoBEgDiAEBEhMKC2dlbmVyYXRpb25zGAUgAygJEgwKBGhlbGQYBiADKAlCCgoIX2N1cnJlbnRCDAoKX3B1Ymxpc2hlZEIICgZfZmlsZXNCCAoGX2J5dGVzIoICCg1TZWFsZWRHb0JhdGNoEgoKAmlkGAEgASgJEgwKBGtpbmQYAiABKAkSDgoGY29uZmlnGAMgASgJEg4KBnN0YXR1cxgEIAEoCRISCgVzY29wZRgFIAEoCUgAiAEBEhIKBWZpbGVzGAYgASgESAGIAQESEgoFYnl0ZXMYByABKARIAogBARITCgZyZWFzb24YCCABKAlIA4gBARIYCgtjcHVfc2Vjb25kcxgJIAEoAUgEiAEBEhMKC2Vycm9yX2NvdW50GAogASgNQggKBl9zY29wZUIICgZfZmlsZXNCCAoGX2J5dGVzQgkKB19yZWFzb25CDgoMX2NwdV9zZWNvbmRzIr8CCgtTZWFsZWRHb0tleRILCgNrZXkYASABKAkSEAoDcmVmGAIgASgJSACIAQESFQoIaW1hZ2VfaWQYAyABKAlIAYgBARIOCgZwaW5uZWQYBCABKAgSFwoKZ29fdmVyc2lvbhgFIAEoCUgCiAEBEjQKBnNlcmllcxgGIAMoCzIkLm1pY3JvcG9kLnYxLlNlYWxlZEdvS2V5LlNlcmllc0VudHJ5EisKB2JhdGNoZXMYByADKAsyGi5taWNyb3BvZC52MS5TZWFsZWRHb0JhdGNoGkoKC1Nlcmllc0VudHJ5EgsKA2tleRgBIAEoCRIqCgV2YWx1ZRgCIAEoCzIbLm1pY3JvcG9kLnYxLlNlYWxlZEdvU2VyaWVzOgI4AUIGCgRfcmVmQgsKCV9pbWFnZV9pZEINCgtfZ29fdmVyc2lvbiKlAwoOU2VhbGVkR29TdGF0dXMSDAoEbW9kZRgBIAEoCRIcCg9tb2R1bGVzX3doeV9ub3QYAiABKAlIAIgBARImCgRrZXlzGAMgAygLMhgubWljcm9wb2QudjEuU2VhbGVkR29LZXkSGAoLcXVldWVfZGVwdGgYBCABKAVIAYgBARIUCgdydW5uaW5nGAUgASgJSAKIAQESFgoJbWF4X2J5dGVzGAYgASgESAOIAQESFwoKdXNlZF9ieXRlcxgHIAEoBEgEiAEBEhcKCmhlbGRfYnl0ZXMYCCABKARIBYgBARI5CgdvdmVybGF5GAkgAygLMigubWljcm9wb2QudjEuU2VhbGVkR29TdGF0dXMuT3ZlcmxheUVudHJ5Gi4KDE92ZXJsYXlFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQhIKEF9tb2R1bGVzX3doeV9ub3RCDgoMX3F1ZXVlX2RlcHRoQgoKCF9ydW5uaW5nQgwKCl9tYXhfYnl0ZXNCDQoLX3VzZWRfYnl0ZXNCDQoLX2hlbGRfYnl0ZXMi3gEKCUNhY2hlRGlzaxISCgVzdGF0ZRgBIAEoCUgAiAEBEhMKBmRldmljZRgCIAEoCUgBiAEBEg8KB21vdW50ZWQYAyABKAgSHQoQbW91bnRfaW5mb19lcnJvchgEIAEoCUgCiAEBEhcKCnNpemVfYnl0ZXMYBSABKARIA4gBARIXCgpmcmVlX2J5dGVzGAYgASgESASIAQFCCAoGX3N0YXRlQgkKB19kZXZpY2VCEwoRX21vdW50X2luZm9fZXJyb3JCDQoLX3NpemVfYnl0ZXNCDQoLX2ZyZWVfYnl0ZXMiIAoPQ2FjaGVTY29wZVVuaXRzEg0KBXVuaXRzGAEgAygJIlAKDUNhY2hlQnVpbGRLaXQSFwoPcmVnaXN0ZXJfYnVpbGR4GAEgASgIEiYKBWV4dHJhGAIgASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdCL4BAoLQ2FjaGVQb2xpY3kSDwoHdmVyc2lvbhgBIAEoBRIMCgRtb2RlGAIgASgJEhUKDWRlZmF1bHRfc2NvcGUYAyABKAkSFgoOYWxsb3dlZF9zY29wZXMYBCADKAkSDQoFdG9vbHMYBSADKAkSEwoLZ29fdHJpbXBhdGgYBiABKAgSFwoPcG5wbV9sZWdhY3lfZW52GAcgASgIEhEKCXNoYXJlZF9sMBgIIAEoCBIaCg1kZWZhdWx0X3RydXN0GAkgASgJSACIAQESFwoPcHJveHlfdW50cnVzdGVkGAogASgIEhUKCGdvX3Byb3h5GAsgASgJSAGIAQESGQoMbnBtX3JlZ2lzdHJ5GAwgASgJSAKIAQESFgoJbWF4X2J5dGVzGA0gASgESAOIAQESGQoMbWF4X2FnZV9kYXlzGA4gASgFSASIAQESGwoObWluX2ZyZWVfYnl0ZXMYDyABKARIBYgBARIsCghidWlsZGtpdBgQIAEoCzIaLm1pY3JvcG9kLnYxLkNhY2hlQnVpbGRLaXQSJgoFZXh0cmEYESABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0EhoKDWRvY2tlcl9zb2NrZXQYEiABKAlIBogBARIbCg5kZWZhdWx0X2xpbWl0cxgTIAEoCUgHiAEBQhAKDl9kZWZhdWx0X3RydXN0QgsKCV9nb19wcm94eUIPCg1fbnBtX3JlZ2lzdHJ5QgwKCl9tYXhfYnl0ZXNCDwoNX21heF9hZ2VfZGF5c0IRCg9fbWluX2ZyZWVfYnl0ZXNCEAoOX2RvY2tlcl9zb2NrZXRCEQoPX2RlZmF1bHRfbGltaXRzItIFCgtDYWNoZVN0YXR1cxIMCgRyb290GAEgASgJEhMKC21vdW50X3BvaW50GAIgASgJEhsKDm1vdW50X2wwX3BvaW50GAMgASgJSACIAQESKAoGcG9saWN5GAQgASgLMhgubWljcm9wb2QudjEuQ2FjaGVQb2xpY3kSFQoNcG9saWN5X2RpZ2VzdBgFIAEoCRI0CgZzY29wZXMYBiADKAsyJC5taWNyb3BvZC52MS5DYWNoZVN0YXR1cy5TY29wZXNFbnRyeRIlCgV1bml0cxgHIAMoCzIWLm1pY3JvcG9kLnYxLkNhY2hlVW5pdBIoCgZ0b3RhbHMYCCABKAsyGC5taWNyb3BvZC52MS5DYWNoZVRvdGFscxIoCgZidWRnZXQYCSABKAsyGC5taWNyb3BvZC52MS5DYWNoZUJ1ZGdldBIuCglldmljdGlvbnMYCiABKAsyGy5taWNyb3BvZC52MS5DYWNoZUV2aWN0aW9ucxIaChJkaXNjYXJkZWRfYXRfc3RhcnQYCyADKAkSFQoNa2VwdF9hdF9zdGFydBgMIAMoCRIqCgpjYWNoZV9kaXNrGA0gASgLMhYubWljcm9wb2QudjEuQ2FjaGVEaXNrEhgKC3VuYXZhaWxhYmxlGA4gASgJSAGIAQESLwoHbWV0cmljcxgPIAEoCzIZLm1pY3JvcG9kLnYxLkNhY2hlTWV0cmljc0gCiAEBEjAKBnNlYWxlZBgQIAEoCzIbLm1pY3JvcG9kLnYxLlNlYWxlZEdvU3RhdHVzSAOIAQEaSwoLU2NvcGVzRW50cnkSCwoDa2V5GAEgASgJEisKBXZhbHVlGAIgASgLMhwubWljcm9wb2QudjEuQ2FjaGVTY29wZVVuaXRzOgI4AUIRCg9fbW91bnRfbDBfcG9pbnRCDgoMX3VuYXZhaWxhYmxlQgoKCF9tZXRyaWNzQgkKB19zZWFsZWQiVAoVTGlzdENhY2hlVW5pdHNSZXF1ZXN0Eg0KBXNjb3BlGAEgASgJEh4KBWxheWVyGAIgASgJQg+6SAxyClIAUgJMMFICTDESDAoEdG9vbBgDIAEoCSJWChZMaXN0Q2FjaGVVbml0c1Jlc3BvbnNlEiUKBXVuaXRzGAEgAygLMhYubWljcm9wb2QudjEuQ2FjaGVVbml0EhUKDXBvbGljeV9kaWdlc3QYAiABKAkiNQoYU2FtcGxlQ2FjaGVEZWR1cGVSZXF1ZXN0EhkKB2J1Y2tldHMYASABKA1CCLpIBSoDGIACIs8BChFDYWNoZURlZHVwZVNhbXBsZRIWCg5zY29wZXNfc2FtcGxlZBgBIAMoCRIXCg9idWNrZXRzX3NhbXBsZWQYAiABKAUSFQoNdG90YWxfb2JqZWN0cxgDIAEoBBIWCg51bmlxdWVfb2JqZWN0cxgEIAEoBBIZChFkdXBsaWNhdGVfb2JqZWN0cxgFIAEoBBIXCg9kdXBsaWNhdGVfYnl0ZXMYBiABKAQSJgoeZXN0aW1hdGVkX2Z1bGxfZHVwbGljYXRlX2J5dGVzGAcgASgEIvQCChJQcnVuZUNhY2hlc1JlcXVlc3QSDQoFYXBwbHkYASABKAgSCwoDYWxsGAIgASgIEhIKBXNjb3BlGAMgASgJSACIAQESEQoEdG9vbBgEIAEoCUgBiAEBEhwKD29sZGVyX3RoYW5fc2VjcxgFIAEoA0gCiAEBEhYKCW1heF9ieXRlcxgGIAEoBEgDiAEBEh0KEHBhcnRpYWxfZ29fYnVpbGQYByABKAhIBIgBARIfChJzYWZldHlfY3V0b2ZmX3NlY3MYCCABKANIBYgBARIWCgltYXhfdW5pdHMYCSABKANIBogBARITCgZyZWFzb24YCiABKAlIB4gBAUIICgZfc2NvcGVCBwoFX3Rvb2xCEgoQX29sZGVyX3RoYW5fc2Vjc0IMCgpfbWF4X2J5dGVzQhMKEV9wYXJ0aWFsX2dvX2J1aWxkQhUKE19zYWZldHlfY3V0b2ZmX3NlY3NCDAoKX21heF91bml0c0IJCgdfcmVhc29uImwKEENhY2hlUHJ1bmVBY3Rpb24SDQoFc2NvcGUYASABKAkSDAoEdW5pdBgCIAEoCRIOCgZhY3Rpb24YAyABKAkSEgoFZmlsZXMYBCABKARIAIgBARINCgVieXRlcxgFIAEoBEIICgZfZmlsZXMimAIKE1BydW5lQ2FjaGVzUmVzcG9uc2USDwoHZHJ5X3J1bhgBIAEoCBIOCgZyZWFzb24YAiABKAkSEwoLZnJlZWRfYnl0ZXMYAyABKAQSEwoLZnJlZWRfZmlsZXMYBCABKAQSFQoNZXZpY3RlZF91bml0cxgFIAEoBBIWCg5za2lwcGVkX2luX3VzZRgGIAEoBBIUCgxiZWZvcmVfYnl0ZXMYByABKAQSEwoLYWZ0ZXJfYnl0ZXMYCCABKAQSLgoHYWN0aW9ucxgJIAMoCzIdLm1pY3JvcG9kLnYxLkNhY2hlUHJ1bmVBY3Rpb24SGgoNc2tpcHBlZF9kaXJ0eRgKIAEoBEgAiAEBQhAKDl9za2lwcGVkX2RpcnR5IiEKD0NhY2hlU3RyaW5nTGlzdBIOCgZ2YWx1ZXMYASADKAkiiAYKFVNldENhY2hlUG9saWN5UmVxdWVzdBIRCgRtb2RlGAEgASgJSACIAQESGgoNZGVmYXVsdF9zY29wZRgCIAEoCUgBiAEBEjQKDmFsbG93ZWRfc2NvcGVzGAMgASgLMhwubWljcm9wb2QudjEuQ2FjaGVTdHJpbmdMaXN0EisKBXRvb2xzGAQgASgLMhwubWljcm9wb2QudjEuQ2FjaGVTdHJpbmdMaXN0EhgKC2dvX3RyaW1wYXRoGAUgASgISAKIAQESHAoPcG5wbV9sZWdhY3lfZW52GAYgASgISAOIAQESFgoJc2hhcmVkX2wwGAcgASgISASIAQESGgoNZGVmYXVsdF90cnVzdBgIIAEoCUgFiAEBEhwKD3Byb3h5X3VudHJ1c3RlZBgJIAEoCEgGiAEBEhUKCGdvX3Byb3h5GAogASgJSAeIAQESGQoMbnBtX3JlZ2lzdHJ5GAsgASgJSAiIAQESFgoJbWF4X2J5dGVzGAwgASgESAmIAQESJAoMbWF4X2FnZV9kYXlzGA0gASgNQgm6SAYqBBiUnQJICogBARIbCg5taW5fZnJlZV9ieXRlcxgOIAEoBEgLiAEBEi8KDWRvY2tlcl9zb2NrZXQYDyABKAlCE7pIEHIOUgd0cnVzdGVkUgNhbnlIDIgBARItCg5kZWZhdWx0X2xpbWl0cxgQIAEoCUIQukgNcgtSA2pvYlIEbm9uZUgNiAEBQgcKBV9tb2RlQhAKDl9kZWZhdWx0X3Njb3BlQg4KDF9nb190cmltcGF0aEISChBfcG5wbV9sZWdhY3lfZW52QgwKCl9zaGFyZWRfbDBCEAoOX2RlZmF1bHRfdHJ1c3RCEgoQX3Byb3h5X3VudHJ1c3RlZEILCglfZ29fcHJveHlCDwoNX25wbV9yZWdpc3RyeUIMCgpfbWF4X2J5dGVzQg8KDV9tYXhfYWdlX2RheXNCEQoPX21pbl9mcmVlX2J5dGVzQhAKDl9kb2NrZXJfc29ja2V0QhEKD19kZWZhdWx0X2xpbWl0cyJUChZTZXRDYWNoZVBvbGljeVJlc3BvbnNlEigKBnBvbGljeRgBIAEoCzIYLm1pY3JvcG9kLnYxLkNhY2hlUG9saWN5EhAKCHdhcm5pbmdzGAIgAygJIpMBChVDb250YWluZXJDYWNoZUV4cGxhaW4SFAoMY29udGFpbmVyX2lkGAEgASgJEhYKDmNvbnRhaW5lcl9uYW1lGAIgASgJEg0KBWltYWdlGAMgASgJEg0KBXN0YXRlGAQgASgJEi4KBWNhY2hlGAUgASgLMh8ubWljcm9wb2QudjEuQ29udGFpbmVyQ2FjaGVQbGFuIrkEChJDb250YWluZXJDYWNoZVBsYW4SEgoFc2NvcGUYASABKAlIAIgBARIQCgN1aWQYAiABKA1IAYgBARIQCgNnaWQYAyABKA1IAogBARIRCgRob21lGAQgASgJSAOIAQESEwoGcmVhc29uGAUgASgJSASIAQESGgoNcG9saWN5X2RpZ2VzdBgGIAEoCUgFiAEBEjkKBXRvb2xzGAcgAygLMioubWljcm9wb2QudjEuQ29udGFpbmVyQ2FjaGVQbGFuLlRvb2xzRW50cnkSEgoFdHJ1c3QYCCABKAlIBogBARIXCgp0cnVzdF9mcm9tGAkgASgJSAeIAQESOQoFcHJveHkYCiADKAsyKi5taWNyb3BvZC52MS5Db250YWluZXJDYWNoZVBsYW4uUHJveHlFbnRyeRIWCg50b29sc19yZXBvcnRlZBgLIAEoCBIWCg5wcm94eV9yZXBvcnRlZBgMIAEoCBpNCgpUb29sc0VudHJ5EgsKA2tleRgBIAEoCRIuCgV2YWx1ZRgCIAEoCzIfLm1pY3JvcG9kLnYxLkNvbnRhaW5lckNhY2hlVG9vbDoCOAEaLAoKUHJveHlFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQggKBl9zY29wZUIGCgRfdWlkQgYKBF9naWRCBwoFX2hvbWVCCQoHX3JlYXNvbkIQCg5fcG9saWN5X2RpZ2VzdEIICgZfdHJ1c3RCDQoLX3RydXN0X2Zyb20iugEKEkNvbnRhaW5lckNhY2hlVG9vbBIMCgRtb2RlGAEgASgJEhEKBHBhdGgYAiABKAlIAIgBARITCgZyZWFzb24YAyABKAlIAYgBARISCgVsYXllchgEIAEoCUgCiAEBEhIKBXNjb3BlGAUgASgJSAOIAQESEwoGYWNjZXNzGAYgASgJSASIAQFCBwoFX3BhdGhCCQoHX3JlYXNvbkIICgZfbGF5ZXJCCAoGX3Njb3BlQgkKB19hY2Nlc3My2gQKDENhY2hlU2VydmljZRJOCg5HZXRDYWNoZVN0YXR1cxIiLm1pY3JvcG9kLnYxLkdldENhY2hlU3RhdHVzUmVxdWVzdBoYLm1pY3JvcG9kLnYxLkNhY2hlU3RhdHVzElkKDkxpc3RDYWNoZVVuaXRzEiIubWljcm9wb2QudjEuTGlzdENhY2hlVW5pdHNSZXF1ZXN0GiMubWljcm9wb2QudjEuTGlzdENhY2hlVW5pdHNSZXNwb25zZRJWChVFeHBsYWluQ29udGFpbmVyQ2FjaGUSGS5taWNyb3BvZC52MS5Db250YWluZXJSZWYaIi5taWNyb3BvZC52MS5Db250YWluZXJDYWNoZUV4cGxhaW4SWgoRU2FtcGxlQ2FjaGVEZWR1cGUSJS5taWNyb3BvZC52MS5TYW1wbGVDYWNoZURlZHVwZVJlcXVlc3QaHi5taWNyb3BvZC52MS5DYWNoZURlZHVwZVNhbXBsZRJQCgtQcnVuZUNhY2hlcxIfLm1pY3JvcG9kLnYxLlBydW5lQ2FjaGVzUmVxdWVzdBogLm1pY3JvcG9kLnYxLlBydW5lQ2FjaGVzUmVzcG9uc2USPgoOR2V0Q2FjaGVQb2xpY3kSEi5taWNyb3BvZC52MS5FbXB0eRoYLm1pY3JvcG9kLnYxLkNhY2hlUG9saWN5ElkKDlNldENhY2hlUG9saWN5EiIubWljcm9wb2QudjEuU2V0Q2FjaGVQb2xpY3lSZXF1ZXN0GiMubWljcm9wb2QudjEuU2V0Q2FjaGVQb2xpY3lSZXNwb25zZUJCWkBnaXRodWIuY29tL2Nhc3RsZW1pbGsvbWljcm9wb2Qvc2RrL2dvL2dlbi9taWNyb3BvZC92MTttaWNyb3BvZHYxYgZwcm90bzM", [file_buf_validate_validate, file_google_protobuf_struct, file_micropod_v1_api, file_micropod_v1_container]);
 
 /**
  * @generated from message micropod.v1.GetCacheStatusRequest
@@ -116,6 +116,13 @@ export type CacheUnit = Message<"micropod.v1.CacheUnit"> & {
    * @generated from field: optional bool dirty = 12;
    */
   dirty?: boolean;
+
+  /**
+   * Newest file/dir modification timestamp observed when measuring the unit.
+   *
+   * @generated from field: optional int64 last_written_unix = 13;
+   */
+  lastWrittenUnix?: bigint;
 };
 
 /**
@@ -215,6 +222,75 @@ export const CacheBudgetSchema: GenMessage<CacheBudget> = /*@__PURE__*/
   messageDesc(file_micropod_v1_cache, 3);
 
 /**
+ * @generated from message micropod.v1.CacheEvictionReasonCount
+ */
+export type CacheEvictionReasonCount = Message<"micropod.v1.CacheEvictionReasonCount"> & {
+  /**
+   * @generated from field: uint64 units = 1;
+   */
+  units: bigint;
+
+  /**
+   * @generated from field: uint64 files = 2;
+   */
+  files: bigint;
+
+  /**
+   * @generated from field: uint64 bytes = 3;
+   */
+  bytes: bigint;
+};
+
+/**
+ * Describes the message micropod.v1.CacheEvictionReasonCount.
+ * Use `create(CacheEvictionReasonCountSchema)` to create a new message.
+ */
+export const CacheEvictionReasonCountSchema: GenMessage<CacheEvictionReasonCount> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_cache, 4);
+
+/**
+ * @generated from message micropod.v1.CacheEvictionShortfall
+ */
+export type CacheEvictionShortfall = Message<"micropod.v1.CacheEvictionShortfall"> & {
+  /**
+   * @generated from field: int64 unix = 1;
+   */
+  unix: bigint;
+
+  /**
+   * @generated from field: string trigger = 2;
+   */
+  trigger: string;
+
+  /**
+   * @generated from field: uint64 need_bytes = 3;
+   */
+  needBytes: bigint;
+
+  /**
+   * @generated from field: uint64 short_bytes = 4;
+   */
+  shortBytes: bigint;
+
+  /**
+   * @generated from field: uint64 free_bytes = 5;
+   */
+  freeBytes: bigint;
+
+  /**
+   * @generated from field: uint64 reserve_bytes = 6;
+   */
+  reserveBytes: bigint;
+};
+
+/**
+ * Describes the message micropod.v1.CacheEvictionShortfall.
+ * Use `create(CacheEvictionShortfallSchema)` to create a new message.
+ */
+export const CacheEvictionShortfallSchema: GenMessage<CacheEvictionShortfall> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_cache, 5);
+
+/**
  * @generated from message micropod.v1.CacheEvictions
  */
 export type CacheEvictions = Message<"micropod.v1.CacheEvictions"> & {
@@ -247,6 +323,16 @@ export type CacheEvictions = Message<"micropod.v1.CacheEvictions"> & {
    * @generated from field: optional string last_sweep_reason = 6;
    */
   lastSweepReason?: string;
+
+  /**
+   * @generated from field: map<string, micropod.v1.CacheEvictionReasonCount> by_reason = 7;
+   */
+  byReason: { [key: string]: CacheEvictionReasonCount };
+
+  /**
+   * @generated from field: optional micropod.v1.CacheEvictionShortfall shortfall = 8;
+   */
+  shortfall?: CacheEvictionShortfall;
 };
 
 /**
@@ -254,7 +340,262 @@ export type CacheEvictions = Message<"micropod.v1.CacheEvictions"> & {
  * Use `create(CacheEvictionsSchema)` to create a new message.
  */
 export const CacheEvictionsSchema: GenMessage<CacheEvictions> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 4);
+  messageDesc(file_micropod_v1_cache, 6);
+
+/**
+ * @generated from message micropod.v1.CacheMetrics
+ */
+export type CacheMetrics = Message<"micropod.v1.CacheMetrics"> & {
+  /**
+   * @generated from field: map<string, uint64> attach = 1;
+   */
+  attach: { [key: string]: bigint };
+
+  /**
+   * @generated from field: map<string, uint64> skip = 2;
+   */
+  skip: { [key: string]: bigint };
+
+  /**
+   * @generated from field: map<string, uint64> janitor_passes = 3;
+   */
+  janitorPasses: { [key: string]: bigint };
+
+  /**
+   * @generated from field: optional uint64 janitor_shortfalls = 4;
+   */
+  janitorShortfalls?: bigint;
+
+  /**
+   * @generated from field: optional uint64 probes = 5;
+   */
+  probes?: bigint;
+
+  /**
+   * @generated from field: optional uint64 probe_failures = 6;
+   */
+  probeFailures?: bigint;
+
+  /**
+   * @generated from field: optional uint64 prune_skipped_dirty = 7;
+   */
+  pruneSkippedDirty?: bigint;
+};
+
+/**
+ * Describes the message micropod.v1.CacheMetrics.
+ * Use `create(CacheMetricsSchema)` to create a new message.
+ */
+export const CacheMetricsSchema: GenMessage<CacheMetrics> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_cache, 7);
+
+/**
+ * @generated from message micropod.v1.SealedGoSeries
+ */
+export type SealedGoSeries = Message<"micropod.v1.SealedGoSeries"> & {
+  /**
+   * @generated from field: optional string current = 1;
+   */
+  current?: string;
+
+  /**
+   * @generated from field: optional int64 published = 2;
+   */
+  published?: bigint;
+
+  /**
+   * @generated from field: optional uint64 files = 3;
+   */
+  files?: bigint;
+
+  /**
+   * @generated from field: optional uint64 bytes = 4;
+   */
+  bytes?: bigint;
+
+  /**
+   * @generated from field: repeated string generations = 5;
+   */
+  generations: string[];
+
+  /**
+   * @generated from field: repeated string held = 6;
+   */
+  held: string[];
+};
+
+/**
+ * Describes the message micropod.v1.SealedGoSeries.
+ * Use `create(SealedGoSeriesSchema)` to create a new message.
+ */
+export const SealedGoSeriesSchema: GenMessage<SealedGoSeries> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_cache, 8);
+
+/**
+ * @generated from message micropod.v1.SealedGoBatch
+ */
+export type SealedGoBatch = Message<"micropod.v1.SealedGoBatch"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string config = 3;
+   */
+  config: string;
+
+  /**
+   * @generated from field: string status = 4;
+   */
+  status: string;
+
+  /**
+   * @generated from field: optional string scope = 5;
+   */
+  scope?: string;
+
+  /**
+   * @generated from field: optional uint64 files = 6;
+   */
+  files?: bigint;
+
+  /**
+   * @generated from field: optional uint64 bytes = 7;
+   */
+  bytes?: bigint;
+
+  /**
+   * @generated from field: optional string reason = 8;
+   */
+  reason?: string;
+
+  /**
+   * @generated from field: optional double cpu_seconds = 9;
+   */
+  cpuSeconds?: number;
+
+  /**
+   * @generated from field: uint32 error_count = 10;
+   */
+  errorCount: number;
+};
+
+/**
+ * Describes the message micropod.v1.SealedGoBatch.
+ * Use `create(SealedGoBatchSchema)` to create a new message.
+ */
+export const SealedGoBatchSchema: GenMessage<SealedGoBatch> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_cache, 9);
+
+/**
+ * @generated from message micropod.v1.SealedGoKey
+ */
+export type SealedGoKey = Message<"micropod.v1.SealedGoKey"> & {
+  /**
+   * @generated from field: string key = 1;
+   */
+  key: string;
+
+  /**
+   * @generated from field: optional string ref = 2;
+   */
+  ref?: string;
+
+  /**
+   * @generated from field: optional string image_id = 3;
+   */
+  imageId?: string;
+
+  /**
+   * @generated from field: bool pinned = 4;
+   */
+  pinned: boolean;
+
+  /**
+   * @generated from field: optional string go_version = 5;
+   */
+  goVersion?: string;
+
+  /**
+   * @generated from field: map<string, micropod.v1.SealedGoSeries> series = 6;
+   */
+  series: { [key: string]: SealedGoSeries };
+
+  /**
+   * @generated from field: repeated micropod.v1.SealedGoBatch batches = 7;
+   */
+  batches: SealedGoBatch[];
+};
+
+/**
+ * Describes the message micropod.v1.SealedGoKey.
+ * Use `create(SealedGoKeySchema)` to create a new message.
+ */
+export const SealedGoKeySchema: GenMessage<SealedGoKey> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_cache, 10);
+
+/**
+ * @generated from message micropod.v1.SealedGoStatus
+ */
+export type SealedGoStatus = Message<"micropod.v1.SealedGoStatus"> & {
+  /**
+   * @generated from field: string mode = 1;
+   */
+  mode: string;
+
+  /**
+   * @generated from field: optional string modules_why_not = 2;
+   */
+  modulesWhyNot?: string;
+
+  /**
+   * @generated from field: repeated micropod.v1.SealedGoKey keys = 3;
+   */
+  keys: SealedGoKey[];
+
+  /**
+   * @generated from field: optional int32 queue_depth = 4;
+   */
+  queueDepth?: number;
+
+  /**
+   * @generated from field: optional string running = 5;
+   */
+  running?: string;
+
+  /**
+   * @generated from field: optional uint64 max_bytes = 6;
+   */
+  maxBytes?: bigint;
+
+  /**
+   * @generated from field: optional uint64 used_bytes = 7;
+   */
+  usedBytes?: bigint;
+
+  /**
+   * @generated from field: optional uint64 held_bytes = 8;
+   */
+  heldBytes?: bigint;
+
+  /**
+   * @generated from field: map<string, string> overlay = 9;
+   */
+  overlay: { [key: string]: string };
+};
+
+/**
+ * Describes the message micropod.v1.SealedGoStatus.
+ * Use `create(SealedGoStatusSchema)` to create a new message.
+ */
+export const SealedGoStatusSchema: GenMessage<SealedGoStatus> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_cache, 11);
 
 /**
  * The persistent cache disk (caches.ext4) as the guest sees it.
@@ -300,7 +641,7 @@ export type CacheDisk = Message<"micropod.v1.CacheDisk"> & {
  * Use `create(CacheDiskSchema)` to create a new message.
  */
 export const CacheDiskSchema: GenMessage<CacheDisk> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 5);
+  messageDesc(file_micropod_v1_cache, 12);
 
 /**
  * The unit names one scope holds.
@@ -319,7 +660,7 @@ export type CacheScopeUnits = Message<"micropod.v1.CacheScopeUnits"> & {
  * Use `create(CacheScopeUnitsSchema)` to create a new message.
  */
 export const CacheScopeUnitsSchema: GenMessage<CacheScopeUnits> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 6);
+  messageDesc(file_micropod_v1_cache, 13);
 
 /**
  * BuildKit settings in the cache policy.
@@ -345,7 +686,7 @@ export type CacheBuildKit = Message<"micropod.v1.CacheBuildKit"> & {
  * Use `create(CacheBuildKitSchema)` to create a new message.
  */
 export const CacheBuildKitSchema: GenMessage<CacheBuildKit> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 7);
+  messageDesc(file_micropod_v1_cache, 14);
 
 /**
  * machine.json's `cache` section, as the guest applies it. Fields named
@@ -472,7 +813,7 @@ export type CachePolicy = Message<"micropod.v1.CachePolicy"> & {
  * Use `create(CachePolicySchema)` to create a new message.
  */
 export const CachePolicySchema: GenMessage<CachePolicy> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 8);
+  messageDesc(file_micropod_v1_cache, 15);
 
 /**
  * @generated from message micropod.v1.CacheStatus
@@ -554,6 +895,20 @@ export type CacheStatus = Message<"micropod.v1.CacheStatus"> & {
    * @generated from field: optional string unavailable = 14;
    */
   unavailable?: string;
+
+  /**
+   * Guest cache attach/skip/janitor/probe telemetry counters.
+   *
+   * @generated from field: optional micropod.v1.CacheMetrics metrics = 15;
+   */
+  metrics?: CacheMetrics;
+
+  /**
+   * Sealed rig-wide Go build store status (mode, usage, generations, batches).
+   *
+   * @generated from field: optional micropod.v1.SealedGoStatus sealed = 16;
+   */
+  sealed?: SealedGoStatus;
 };
 
 /**
@@ -561,7 +916,7 @@ export type CacheStatus = Message<"micropod.v1.CacheStatus"> & {
  * Use `create(CacheStatusSchema)` to create a new message.
  */
 export const CacheStatusSchema: GenMessage<CacheStatus> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 9);
+  messageDesc(file_micropod_v1_cache, 16);
 
 /**
  * @generated from message micropod.v1.ListCacheUnitsRequest
@@ -594,7 +949,7 @@ export type ListCacheUnitsRequest = Message<"micropod.v1.ListCacheUnitsRequest">
  * Use `create(ListCacheUnitsRequestSchema)` to create a new message.
  */
 export const ListCacheUnitsRequestSchema: GenMessage<ListCacheUnitsRequest> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 10);
+  messageDesc(file_micropod_v1_cache, 17);
 
 /**
  * @generated from message micropod.v1.ListCacheUnitsResponse
@@ -618,7 +973,7 @@ export type ListCacheUnitsResponse = Message<"micropod.v1.ListCacheUnitsResponse
  * Use `create(ListCacheUnitsResponseSchema)` to create a new message.
  */
 export const ListCacheUnitsResponseSchema: GenMessage<ListCacheUnitsResponse> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 11);
+  messageDesc(file_micropod_v1_cache, 18);
 
 /**
  * @generated from message micropod.v1.SampleCacheDedupeRequest
@@ -637,7 +992,7 @@ export type SampleCacheDedupeRequest = Message<"micropod.v1.SampleCacheDedupeReq
  * Use `create(SampleCacheDedupeRequestSchema)` to create a new message.
  */
 export const SampleCacheDedupeRequestSchema: GenMessage<SampleCacheDedupeRequest> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 12);
+  messageDesc(file_micropod_v1_cache, 19);
 
 /**
  * @generated from message micropod.v1.CacheDedupeSample
@@ -684,7 +1039,7 @@ export type CacheDedupeSample = Message<"micropod.v1.CacheDedupeSample"> & {
  * Use `create(CacheDedupeSampleSchema)` to create a new message.
  */
 export const CacheDedupeSampleSchema: GenMessage<CacheDedupeSample> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 13);
+  messageDesc(file_micropod_v1_cache, 20);
 
 /**
  * @generated from message micropod.v1.PruneCachesRequest
@@ -761,7 +1116,7 @@ export type PruneCachesRequest = Message<"micropod.v1.PruneCachesRequest"> & {
  * Use `create(PruneCachesRequestSchema)` to create a new message.
  */
 export const PruneCachesRequestSchema: GenMessage<PruneCachesRequest> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 14);
+  messageDesc(file_micropod_v1_cache, 21);
 
 /**
  * @generated from message micropod.v1.CachePruneAction
@@ -798,7 +1153,7 @@ export type CachePruneAction = Message<"micropod.v1.CachePruneAction"> & {
  * Use `create(CachePruneActionSchema)` to create a new message.
  */
 export const CachePruneActionSchema: GenMessage<CachePruneAction> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 15);
+  messageDesc(file_micropod_v1_cache, 22);
 
 /**
  * @generated from message micropod.v1.PruneCachesResponse
@@ -860,7 +1215,7 @@ export type PruneCachesResponse = Message<"micropod.v1.PruneCachesResponse"> & {
  * Use `create(PruneCachesResponseSchema)` to create a new message.
  */
 export const PruneCachesResponseSchema: GenMessage<PruneCachesResponse> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 16);
+  messageDesc(file_micropod_v1_cache, 23);
 
 /**
  * A list that can be set to empty, which an absent list cannot say.
@@ -879,7 +1234,7 @@ export type CacheStringList = Message<"micropod.v1.CacheStringList"> & {
  * Use `create(CacheStringListSchema)` to create a new message.
  */
 export const CacheStringListSchema: GenMessage<CacheStringList> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 17);
+  messageDesc(file_micropod_v1_cache, 24);
 
 /**
  * Every field is a change when set. "" clears go_proxy and npm_registry; 0
@@ -981,7 +1336,7 @@ export type SetCachePolicyRequest = Message<"micropod.v1.SetCachePolicyRequest">
  * Use `create(SetCachePolicyRequestSchema)` to create a new message.
  */
 export const SetCachePolicyRequestSchema: GenMessage<SetCachePolicyRequest> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 18);
+  messageDesc(file_micropod_v1_cache, 25);
 
 /**
  * @generated from message micropod.v1.SetCachePolicyResponse
@@ -1008,7 +1363,7 @@ export type SetCachePolicyResponse = Message<"micropod.v1.SetCachePolicyResponse
  * Use `create(SetCachePolicyResponseSchema)` to create a new message.
  */
 export const SetCachePolicyResponseSchema: GenMessage<SetCachePolicyResponse> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 19);
+  messageDesc(file_micropod_v1_cache, 26);
 
 /**
  * Explain: the cache plan the guest recorded when it created the container.
@@ -1049,7 +1404,7 @@ export type ContainerCacheExplain = Message<"micropod.v1.ContainerCacheExplain">
  * Use `create(ContainerCacheExplainSchema)` to create a new message.
  */
 export const ContainerCacheExplainSchema: GenMessage<ContainerCacheExplain> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 20);
+  messageDesc(file_micropod_v1_cache, 27);
 
 /**
  * @generated from message micropod.v1.ContainerCachePlan
@@ -1129,7 +1484,7 @@ export type ContainerCachePlan = Message<"micropod.v1.ContainerCachePlan"> & {
  * Use `create(ContainerCachePlanSchema)` to create a new message.
  */
 export const ContainerCachePlanSchema: GenMessage<ContainerCachePlan> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 21);
+  messageDesc(file_micropod_v1_cache, 28);
 
 /**
  * @generated from message micropod.v1.ContainerCacheTool
@@ -1175,7 +1530,7 @@ export type ContainerCacheTool = Message<"micropod.v1.ContainerCacheTool"> & {
  * Use `create(ContainerCacheToolSchema)` to create a new message.
  */
 export const ContainerCacheToolSchema: GenMessage<ContainerCacheTool> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_cache, 22);
+  messageDesc(file_micropod_v1_cache, 29);
 
 /**
  * The hvf machine's dependency caches: the units the guest engine keeps per

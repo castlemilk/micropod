@@ -147,6 +147,10 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		return s.containersSummary(w, r)
 	case path == "info" && method == "GET":
 		info := s.info()
+		if viewer := viewerOf(r.Context()); viewer != "" {
+			// A container's socket names the container it belongs to.
+			info["Labels"] = append(info["Labels"].([]string), delegatedOwnerLabel+viewer)
+		}
 		if viewerOf(r.Context()) != "" && !privateRootless() {
 			// A container's socket: a bind names a path as that container
 			// sees it, in its own mounts (ownerViewBinds), and, on a
@@ -221,6 +225,9 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		key, op, _ := strings.Cut(strings.TrimPrefix(path, "containers/"), "/")
 		c, err := s.lookupFor(r.Context(), key)
 		if err != nil {
+			return err
+		}
+		if err := refuseOwnerSelf(r.Context(), c, method, op); err != nil {
 			return err
 		}
 		switch method + " " + op {
@@ -653,6 +660,19 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		digests, err := s.node.inspectDockerRepoDigests(r.Context(), i.Image)
 		if err != nil {
 			return err
+		}
+		// By name, the digests of what that name targets, as dockerd's
+		// containerd image store answers (repoDigestsOfTarget).
+		if target, repository, err := s.node.inspectedTarget(r.Context(), ref); err != nil {
+			return err
+		} else if target != "" {
+			own, err := s.node.repoDigestsOfTarget(r.Context(), target, repository)
+			if err != nil {
+				return err
+			}
+			if len(own) > 0 {
+				digests = own
+			}
 		}
 		view, err := s.viewOneImage(r.Context(), sc, i.Image)
 		if err != nil {

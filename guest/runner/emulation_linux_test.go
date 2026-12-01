@@ -71,8 +71,8 @@ func TestSelectEmulator(t *testing.T) {
 		t.Fatalf("none = %+v", e)
 	}
 	e = selectEmulator(emulationEnv{cmdline: "micropod.amd64=off", executable: present(qemuX8664Path)})
-	if e.available() || !strings.Contains(e.Reason, "micropod.amd64=off") {
-		t.Fatalf("off = %+v", e)
+	if e.available() || !strings.Contains(e.Reason, "micropod.amd64=off") || !strings.Contains(e.Reason, "micropod machine install --amd64 auto") {
+		t.Fatalf("off = %+v, want the setting and how to turn it back on", e)
 	}
 	e = selectEmulator(emulationEnv{cmdline: "micropod.amd64=bogus", executable: present(qemuX8664Path)})
 	if e.available() || !strings.Contains(e.Reason, "unknown micropod.amd64=bogus") {

@@ -21,13 +21,34 @@
 #    a family socket: Ryuk, wait strategies, mapped ports, a logs consumer,
 #    files copied in and out; and tc-go's raw create bodies that name volumes
 #    (this job's, one through a path, another job's) as their anonymous ones,
-#    which must all be kept.
+#    which must all be kept. Then tc-go's short flow (the reaper, a port wait,
+#    the mapped port dialled) in a job container on a job network the
+#    machine's socket made, as a Cuttlefish attempt runs: with no settings,
+#    with TESTCONTAINERS_HOST_OVERRIDE=localhost, with Ryuk disabled, and two
+#    processes of one session (the second reuses the first's reaper). Each
+#    receipt line "host" names the address testcontainers-go dialled.
+# O  a job's own container through its own socket (owner.sh, in a docker:28-cli
+#    job container on that job network, label cuttle.kind=attempt): the
+#    io.micropod.owner label, stop/kill/restart/pause/rename/update/rm of
+#    itself refused, `docker rm -f $(docker ps -aq)` and the like removing
+#    every other container and leaving it running; the family torn down when
+#    the machine's socket removes it; and a push to the gate's registry from
+#    the job and from the machine's socket: the "digest: sha256:... size: N"
+#    line, RepoDigests before and after, manifest and imagetools inspect from
+#    the job, a pull by the pushed digest. The registry is a registry:2 the
+#    machine's socket publishes on the Mac's loopback (GATE_REGISTRY_PORT),
+#    reached from the guest at the host gateway 10.42.0.1 (allowHostPorts),
+#    as a registry outside the machine: the machine's own processes
+#    (containerd's push, buildkitd) are refused into container networks
+#    (docker_host_output_linux.go), so a registry container's own address is
+#    never a push target. TLS, with a CA made for the run and trusted by the
+#    throwaway's guest and the job container.
 # E  the engine's own record of the API errors it answered meanwhile
 #    (GET /micropod/metrics: recent_issues, and every route that erred).
 #
 # Hard checks: every sweep check is pass or a named refusal; noted checks
 # (published ports, binds, registries: other pieces of work own them) are
-# listed, never failed. --only takes a comma-separated subset of H,F,T.
+# listed, never failed. --only takes a comma-separated subset of H,F,T,O.
 #
 # --payload           a payload directory; default: the rig's known-good
 #                     payload, cloned (read only)
@@ -36,20 +57,23 @@
 # Environment: GATE_ROOT (/tmp/mpg-dapi, a throwaway directory under /tmp),
 # GATE_MICROPOD (.build/debug/micropod), GATE_DISK_FROM
 # (~/.micropod/ci/worker.ext4), GATE_DOCKER, GATE_API_PORT (19360),
-# GATE_SHIM_PORT (19361), GATE_CACHE_DISK (8g), GATE_IMAGE_NAMES (unset: the
+# GATE_SHIM_PORT (19361), GATE_REGISTRY_PORT (19362: the Mac loopback port of
+# the gate's registry), GATE_CACHE_DISK (8g), GATE_IMAGE_NAMES (unset: the
 # policy's imageNames is left unset, the shipped default; "family" or
 # "shared" sets cache.imageNames, as a rig that turns image names per family
 # on does).
 #
 # Receipt: ~/.micropod/gates/docker-api/<UTC time>/ unless --receipt-dir:
-# result.json, host/sweep.tsv, family/sweep.tsv, tc-*.tsv, engine-errors.json,
-# logs/.
+# result.json, host/sweep.tsv, family/sweep.tsv, tc-*.tsv, owner-family.tsv,
+# push-host.tsv, engine-errors.json, logs/.
 #
 # Safety: as scripts/gates/scale.sh — one throwaway machine under GATE_ROOT
 # with MICROPOD_LINK_DOCKER_SOCK=0 and its own MICROPOD_API_SOCK, API and
 # shim ports, stopped and removed at exit. The rig (~/.micropod/hvf,
 # ~/.micropod/docker.sock, ~/.micropod/api.sock, port 45454) is never
-# started, stopped, repointed or written.
+# started, stopped, repointed or written. For O, the throwaway's own clone of
+# the payload gets a start.sh line that appends the run's registry CA to the
+# guest's trust store; the source payload is never changed.
 #
 # Exit status: 0 nothing failed, 1 a check failed, 2 the gate could not run.
 set -o pipefail
@@ -61,7 +85,7 @@ PAYLOAD_SRC=""
 FROM_TREE=0
 CPUS=6
 MEM=12288
-ONLY="H,F,T"
+ONLY="H,F,T,O"
 KEEP=0
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 R="$HOME/.micropod/gates/docker-api/$TS"
@@ -145,7 +169,7 @@ write_result() {
 import datetime, glob, json, os, sys
 r, ts, base, aborted, cpus, mem, image_names = sys.argv[1:]
 sections = {}
-for path in sorted(glob.glob(os.path.join(r, "*", "sweep.tsv")) + glob.glob(os.path.join(r, "tc-*.tsv"))):
+for path in sorted(glob.glob(os.path.join(r, "*", "sweep.tsv")) + glob.glob(os.path.join(r, "*.tsv"))):
     name = os.path.relpath(path, r)
     rows = []
     for line in open(path):
@@ -153,7 +177,7 @@ for path in sorted(glob.glob(os.path.join(r, "*", "sweep.tsv")) + glob.glob(os.p
         if len(f) >= 3 and path.endswith("sweep.tsv"):
             rows.append({"id": f[0], "verdict": f[1], "expect": f[2], "exit": f[3] if len(f) > 3 else "", "message": f[4] if len(f) > 4 else ""})
         elif len(f) >= 2:
-            rows.append({"id": f[0], "verdict": "pass" if f[1] == "ok" else "fail", "message": f[2] if len(f) > 2 else ""})
+            rows.append({"id": f[0], "verdict": {"ok": "pass", "noted": "noted"}.get(f[1], "fail"), "message": f[2] if len(f) > 2 else ""})
     sections[name] = rows
 summary = {k: {v: sum(1 for x in rows if x["verdict"] == v) for v in ("pass", "fail", "refused", "noted")} for k, rows in sections.items()}
 bad = [k + " " + x["id"] for k, rows in sections.items() for x in rows if x["verdict"] == "fail"]
@@ -210,6 +234,33 @@ if [ "$FROM_TREE" == 1 ]; then
         -ldflags "-X main.engineCommit=$(git -C "$REPO" rev-parse HEAD)" -o "$runner/bin/job" .) >"$R/logs/engine-build.log" 2>&1 ||
         { tail -20 "$R/logs/engine-build.log"; abort "the engine did not build"; }
 fi
+REG_PORT="${GATE_REGISTRY_PORT:-19362}"
+REG_IP=10.42.0.1
+REG="$REG_IP:$REG_PORT"
+if want O; then
+    if lsof -nP -iTCP:"$REG_PORT" -sTCP:LISTEN >/dev/null 2>&1; then abort "the registry's port $REG_PORT is taken on the Mac (GATE_REGISTRY_PORT)"; fi
+    # The run's registry CA: trusted by the throwaway's guest (its clone's
+    # start.sh, before containerd starts) and by the job container.
+    CERTS="$TMPD/certs"
+    mkdir -p "$CERTS" && (
+        cd "$CERTS" &&
+            openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=micropod docker-api gate CA $RUN" \
+                -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout ca.key -out ca.pem &&
+            openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$REG_IP" -keyout reg.key -out reg.csr &&
+            printf 'subjectAltName=IP:%s,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' "$REG_IP" >reg.ext &&
+            openssl x509 -req -in reg.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile reg.ext -out reg.pem
+    ) >"$R/logs/certs.log" 2>&1 || abort "cannot make the registry's certificates"
+    install -m 0644 "$CERTS/ca.pem" "$STAGE/payload/tools/runner/gate-registry-ca.pem" || abort "cannot add the CA to the payload clone"
+    python3 - "$STAGE/payload/tools/runner/start.sh" <<'PY2' || abort "cannot add the CA to start.sh"
+import sys
+p = sys.argv[1]
+s = open(p).read()
+k = 'step="starting containerd and the engine"\n'
+assert k in s, "start.sh has no engine step to hook"
+s = s.replace(k, 'if [ -f "$tools/runner/gate-registry-ca.pem" ]; then cat "$tools/runner/gate-registry-ca.pem" >>/etc/ssl/certs/ca-certificates.crt || true; fi\n' + k, 1)
+open(p, "w").write(s)
+PY2
+fi
 if want T; then
     mkdir -p "$TMPD/tc-image"
     (cd "$GATE/tc-go" && env -u GOROOT GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$TMPD/tc-image/tc-go" . &&
@@ -219,12 +270,15 @@ fi
 "$M" machine install --vmm "$STAGE/payload/micropod-vmm" --kernel "$STAGE/payload/Image" --initrd "$STAGE/payload/mp-hvf-init.cpio" \
     --tools "$STAGE/payload/tools" --disk-from "$DISK_FROM" --cache-disk-size "${GATE_CACHE_DISK:-8g}" --cpus "$CPUS" --memory-mib "$MEM" --workspace "$WS" >"$R/logs/install.log" 2>&1 ||
     { cat "$R/logs/install.log"; abort "machine install failed"; }
-python3 - "$MROOT/machine.json" "${GATE_IMAGE_NAMES:-}" <<'PY' || abort "cannot set the disk flush mode"
+python3 - "$MROOT/machine.json" "${GATE_IMAGE_NAMES:-}" "$(want O && echo "$REG_PORT")" <<'PY' || abort "cannot set the disk flush mode"
 import json, sys
 config = json.load(open(sys.argv[1]))
 config["osDiskFlush"] = "fsync"
 if sys.argv[2]:
     config.setdefault("cache", {})["imageNames"] = sys.argv[2]
+if sys.argv[3]:
+    # The gate's registry, on the Mac's loopback, at the host gateway.
+    config["allowHostPorts"] = sorted(set(config.get("allowHostPorts", []) + [int(sys.argv[3])]))
 json.dump(config, open(sys.argv[1], "w"), indent=2)
 PY
 "$M" machine cache policy --default-trust untrusted --docker-socket any --default-limits none >"$R/logs/policy.log" 2>&1 || { cat "$R/logs/policy.log"; abort "the policy was refused"; }
@@ -237,6 +291,21 @@ for image in alpine:3.20 busybox:1.36 redis:7-alpine nginx:alpine registry:2 doc
     "$DOCKER" pull -q "$image" >>"$R/logs/pull.log" 2>&1 || abort "cannot pull $image"
 done
 curl -s -m 10 --unix-socket "$SOCK" http://d/micropod/metrics >"$R/logs/metrics-before.json"
+
+# A job network the machine's socket makes, as Cuttlefish makes one for its
+# attempts (their default route is its gateway), and the gate's registry.
+JOBNET="dapi-jobnet-$RUN"
+if want T || want O; then
+    "$DOCKER" network create --subnet 10.91.250.0/24 "$JOBNET" >"$R/logs/jobnet.log" 2>&1 || abort "cannot create the job network: $(tail -1 "$R/logs/jobnet.log")"
+fi
+if want O; then
+    "$DOCKER" create --name "dapi-reg-$RUN" -p "127.0.0.1:$REG_PORT:5000" -e REGISTRY_HTTP_ADDR=0.0.0.0:5000 \
+        -e REGISTRY_HTTP_TLS_CERTIFICATE=/certs/reg.pem -e REGISTRY_HTTP_TLS_KEY=/certs/reg.key registry:2 >"$R/logs/registry.log" 2>&1 &&
+        "$DOCKER" cp "$CERTS" "dapi-reg-$RUN:/certs" >>"$R/logs/registry.log" 2>&1 &&
+        "$DOCKER" start "dapi-reg-$RUN" >>"$R/logs/registry.log" 2>&1 || abort "the registry did not start: $(tail -1 "$R/logs/registry.log")"
+    for _ in $(seq 1 40); do curl -s -m 2 --cacert "$CERTS/ca.pem" "https://127.0.0.1:$REG_PORT/v2/" >/dev/null 2>&1 && break; sleep 0.25; done
+    curl -s -m 2 --cacert "$CERTS/ca.pem" "https://127.0.0.1:$REG_PORT/v2/" >/dev/null 2>&1 || abort "the registry does not answer on the Mac's 127.0.0.1:$REG_PORT"
+fi
 
 # H: the machine's own socket, from the Mac.
 if want H; then
@@ -289,7 +358,80 @@ if want T; then
     "$DOCKER" exec "$NODE" node flows.mjs >"$R/tc-node-family.tsv" 2>"$R/logs/tc-node-family.err"
     log "T: tc-node family exit $?"
     "$DOCKER" rm -f "$NODE" >/dev/null 2>&1
+    # A job container on a job network: what a workflow's tests see.
+    tc_job() { # NAME ENV... : tc-go's short flow in a job container on the job network
+        name=$1
+        shift
+        envs=""
+        for e in "$@"; do envs="$envs -e $e"; done
+        # shellcheck disable=SC2086
+        "$DOCKER" run --rm --name "dapi-tc-$name-$RUN" --network "$JOBNET" --label cuttle.kind=attempt $envs -e TC_FLOWS=short \
+            -v /var/run/docker.sock:/var/run/docker.sock "dapi-tc-go:$RUN" >"$R/tc-go-$name.tsv" 2>"$R/logs/tc-go-$name.err"
+        log "T: tc-go $name exit $? (host $(awk -F'\t' '$1 == "host" {print $3}' "$R/tc-go-$name.tsv"))"
+    }
+    log "T: testcontainers-go in a job container on a job network"
+    tc_job jobnet
+    tc_job jobnet-override TESTCONTAINERS_HOST_OVERRIDE=localhost
+    tc_job jobnet-noryuk TESTCONTAINERS_RYUK_DISABLED=true
+    # Two processes of one session (one parent): the second finds the first's
+    # reaper and waits for it ("reaper: from container ...").
+    "$DOCKER" run --rm --name "dapi-tc-reuse-$RUN" --network "$JOBNET" --label cuttle.kind=attempt -e TC_FLOWS=short --entrypoint sh \
+        -v /var/run/docker.sock:/var/run/docker.sock "dapi-tc-go:$RUN" -c 'TC_HOLD=20s /tc-go >/tmp/a.tsv 2>/tmp/a.err & a=$!; sleep 4; /tc-go >/tmp/b.tsv 2>/tmp/b.err; rb=$?; wait $a; ra=$?; sed "s/^/first./" /tmp/a.tsv; sed "s/^/second./" /tmp/b.tsv; cat /tmp/a.err /tmp/b.err >&2; [ "$ra$rb" = 00 ]' \
+        >"$R/tc-go-jobnet-reuse.tsv" 2>"$R/logs/tc-go-jobnet-reuse.err"
+    log "T: tc-go jobnet-reuse exit $?; $(grep -c 'from container\|obtained from Docker' "$R/logs/tc-go-jobnet-reuse.err") reuse lines"
     "$DOCKER" image rm -f "dapi-tc-go:$RUN" >/dev/null 2>&1
+fi
+
+# O: a job's own container through its own socket, and the digest it pins.
+if want O; then
+    OWN="dapi-owner-$RUN"
+    log "O: the job's own container on its own socket, and a push"
+    "$DOCKER" run -d --name "$OWN" --network "$JOBNET" --label cuttle.kind=attempt -v /var/run/docker.sock:/var/run/docker.sock docker:28-cli sleep 7200 >"$R/logs/owner-start.log" 2>&1 ||
+        abort "the job container did not start: $(tail -1 "$R/logs/owner-start.log")"
+    "$DOCKER" cp "$GATE/owner.sh" "$OWN:/owner.sh" >/dev/null && "$DOCKER" cp "$CERTS/ca.pem" "$OWN:/tmp/gate-ca.pem" >/dev/null || abort "cannot copy into $OWN"
+    "$DOCKER" exec "$OWN" sh -c "cat /tmp/gate-ca.pem >>/etc/ssl/certs/ca-certificates.crt && mkdir -p '/etc/docker/certs.d/$REG' && cp /tmp/gate-ca.pem '/etc/docker/certs.d/$REG/ca.crt'" >/dev/null 2>&1
+    "$DOCKER" exec "$OWN" sh /owner.sh "$REG" >"$R/owner-family.tsv" 2>"$R/logs/owner-family.err"
+    log "O: owner.sh exit $?"
+    # The machine's socket still removes the job's container, and with it
+    # what the job created.
+    child="$("$DOCKER" exec "$OWN" docker run -d alpine:3.20 sleep 600 2>/dev/null)"
+    running="$("$DOCKER" inspect -f '{{.State.Running}}' "$OWN" 2>&1)"
+    if [ "$running" = true ]; then printf 'owner.survived\tok\tthe job container ran through owner.sh\n' >>"$R/owner-family.tsv"
+    else printf 'owner.survived\tfail\tthe job container: %s\n' "$running" >>"$R/owner-family.tsv"; fi
+    "$DOCKER" rm -f "$OWN" >"$R/logs/owner-rm.log" 2>&1
+    rc=$?
+    gone=""
+    for _ in $(seq 1 120); do
+        [ -z "$("$DOCKER" ps -aq --no-trunc --filter "id=$child")" ] && gone=1 && break
+        sleep 0.5
+    done
+    if [ "$rc" = 0 ] && [ -n "$child" ] && [ -n "$gone" ]; then printf 'owner.teardown\tok\tthe machine'"'"'s rm -f of the job container removed its child %.12s\n' "$child" >>"$R/owner-family.tsv"
+    else printf 'owner.teardown\tfail\trm -f exit %s, child %.12s gone %s: %s\n' "$rc" "$child" "${gone:-no}" "$(tail -1 "$R/logs/owner-rm.log")" >>"$R/owner-family.tsv"; fi
+    # The same push from the machine's socket (the Mac's CLI).
+    log "O: a push from the machine's socket"
+    HC="$TMPD/push-host"
+    mkdir -p "$HC" && printf 'FROM alpine:3.20\nRUN echo host-%s >/stamp\n' "$RUN" >"$HC/Dockerfile"
+    himg="$REG/gate/host-$RUN:1"
+    {
+        if "$DOCKER" build -q -t "$himg" "$HC" >"$R/logs/push-host-build.log" 2>&1; then
+            hbefore="$("$DOCKER" inspect --format '{{json .RepoDigests}}' "$himg" 2>&1)"
+            "$DOCKER" push "$himg" >"$R/logs/push-host.log" 2>&1
+            rc=$?
+            hdig="$(sed -n 's/.*: digest: \(sha256:[0-9a-f]\{64\}\) size: [0-9][0-9]*.*/\1/p' "$R/logs/push-host.log" | tail -1)"
+            if [ "$rc" = 0 ] && [ -n "$hdig" ]; then printf 'push.digest-line\tok\t%s\n' "$(grep -m1 'digest: sha256' "$R/logs/push-host.log")"
+            else printf 'push.digest-line\tfail\texit %s: %s\n' "$rc" "$(tail -1 "$R/logs/push-host.log")"; fi
+            hpin="$("$DOCKER" inspect --format '{{index .RepoDigests 0}}' "$himg" 2>&1)"
+            if [ -n "$hdig" ] && [ "$hpin" = "$REG/gate/host-$RUN@$hdig" ]; then printf 'push.repodigests\tok\t%s (before the push: %s)\n' "$hpin" "$hbefore"
+            else printf 'push.repodigests\tfail\tgot %s (all %s, before %s), want %s\n' "$hpin" "$("$DOCKER" inspect --format '{{json .RepoDigests}}' "$himg" 2>&1)" "$hbefore" "$REG/gate/host-$RUN@$hdig"; fi
+            "$DOCKER" image rm -f "$himg" >/dev/null 2>&1
+        else
+            printf 'push.build\tfail\t%s\n' "$(tail -1 "$R/logs/push-host-build.log")"
+        fi
+    } >"$R/push-host.tsv"
+fi
+if want T || want O; then
+    "$DOCKER" rm -f "dapi-reg-$RUN" >/dev/null 2>&1
+    "$DOCKER" network rm "$JOBNET" >/dev/null 2>&1
 fi
 
 # E: what the engine itself recorded.

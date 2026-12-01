@@ -14,6 +14,8 @@ public struct HVFCacheUnitUsage: Codable, Sendable, Equatable {
     public let logicalBytes: UInt64
     public let files: UInt64
     public let lastUsedUnix: Int64
+    /// Newest file/dir modification time observed when measuring the unit.
+    public var lastWrittenUnix: Int64? = nil
     public let inUse: Bool
     /// The guest's crash fence has the unit (or an alias volume's kind-wide
     /// unit covering it) marked dirty: a writer may have left unsynced
@@ -43,12 +45,50 @@ public struct HVFCacheBudgetStatus: Codable, Sendable, Equatable {
 }
 
 public struct HVFCacheEvictionSummary: Codable, Sendable, Equatable {
+    public struct ReasonCount: Codable, Sendable, Equatable {
+        public let units: UInt64
+        public let files: UInt64
+        public let bytes: UInt64
+    }
+
+    public struct Shortfall: Codable, Sendable, Equatable {
+        public let unix: Int64
+        public let trigger: String
+        public let needBytes: UInt64
+        public let shortBytes: UInt64
+        public let freeBytes: UInt64
+        public let reserveBytes: UInt64
+    }
+
     public let evictions: UInt64
     public let evictedUnits: UInt64
     public let evictedFiles: UInt64
     public let evictedBytes: UInt64
     public let lastSweepUnix: Int64?
     public let lastSweepReason: String?
+    public var byReason: [String: ReasonCount]? = nil
+    public var shortfall: Shortfall? = nil
+}
+
+/// Guest-side attach/skip/janitor/probe telemetry from `GET /micropod/caches`.
+public struct HVFCacheRuntimeMetrics: Codable, Sendable, Equatable {
+    public var attach: [String: UInt64]? = nil
+    public var skip: [String: UInt64]? = nil
+    public var janitorPasses: [String: UInt64]? = nil
+    public var janitorShortfalls: UInt64? = nil
+    public var probes: UInt64? = nil
+    public var probeFailures: UInt64? = nil
+    public var pruneSkippedDirty: UInt64? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case attach = "cache_attach"
+        case skip = "cache_skip"
+        case janitorPasses = "cache_janitor_passes"
+        case janitorShortfalls = "cache_janitor_shortfalls"
+        case probes = "cache_probes"
+        case probeFailures = "cache_probe_failures"
+        case pruneSkippedDirty = "cache_prune_skipped_dirty"
+    }
 }
 
 public struct HVFCacheInspection: Codable, Sendable, Equatable {
@@ -62,6 +102,8 @@ public struct HVFCacheInspection: Codable, Sendable, Equatable {
     public let totals: HVFCacheTotals?
     public let budget: HVFCacheBudgetStatus?
     public let evictions: HVFCacheEvictionSummary?
+    /// Guest attach/skip/janitor/probe telemetry counters.
+    public var metrics: HVFCacheRuntimeMetrics? = nil
     /// Units (`scope/unit`) the engine moved to trash at its start because an
     /// unclean stop left them marked dirty.
     public var discardedAtStart: [String]? = nil
@@ -109,6 +151,7 @@ public struct HVFSealedGoReport: Codable, Sendable, Equatable {
         public var bytes: UInt64?
         public var reason: String?
         public var cpuSeconds: Double?
+        public var errors: [String]?
     }
 
     public struct Key: Codable, Sendable, Equatable {
@@ -332,6 +375,160 @@ extension HVFMachineClient {
             throw MicropodError.message(
                 "failedPrecondition: hvf machine is not running (no socket at \(layout.dockerSocket.path)); "
                     + "start with `micropod machine start`")
+        }
+    }
+
+    /// Docker Engine `/system/df` summary from the shared HVF machine.
+    public func systemDF(timeout: Duration = .seconds(30)) async throws -> HVFSystemDFReport {
+        try ensureSocketReachable()
+        let resp = try await docker.request("GET", "/system/df", timeout: timeout)
+        guard resp.status == 200 else {
+            throw MicropodError.message(
+                "hvf system df failed (HTTP \(resp.status)): \(String(decoding: resp.body, as: UTF8.self))")
+        }
+        return try HVFSystemDFReport.decode(from: resp.body)
+    }
+}
+
+/// Structured Docker `/system/df` report from the shared HVF engine.
+public struct HVFSystemDFReport: Codable, Sendable, Equatable {
+    public struct Category: Codable, Sendable, Equatable {
+        public let totalCount: Int
+        public let activeCount: Int
+        public let sizeBytes: UInt64
+        public let reclaimableBytes: UInt64
+    }
+
+    public struct ImageEntry: Codable, Sendable, Equatable {
+        public let id: String
+        public let names: [String]
+        public let sizeBytes: UInt64
+        public let containers: Int
+        public let created: Int64
+    }
+
+    public struct VolumeEntry: Codable, Sendable, Equatable {
+        public let name: String
+        public let sizeBytes: UInt64
+        public let refCount: Int
+    }
+
+    public let images: Category
+    public let containers: Category
+    public let volumes: Category
+    public let buildCache: Category
+    public let imageEntries: [ImageEntry]
+    public let volumeEntries: [VolumeEntry]
+
+    public static func decode(from data: Data) throws -> HVFSystemDFReport {
+        struct RawDF: Decodable {
+            struct Image: Decodable {
+                let Id: String?
+                let RepoTags: [String]?
+                let RepoDigests: [String]?
+                let Size: Int64?
+                let Containers: Int?
+                let Created: Int64?
+            }
+            struct Container: Decodable {
+                let Id: String?
+                let State: String?
+                let SizeRw: Int64?
+            }
+            struct Volume: Decodable {
+                struct Usage: Decodable {
+                    let Size: Int64?
+                    let RefCount: Int?
+                }
+                let Name: String?
+                let UsageData: Usage?
+            }
+            struct BuildRecord: Decodable {
+                let Size: Int64?
+                let InUse: Bool?
+                let Shared: Bool?
+            }
+            let Images: [Image]?
+            let Containers: [Container]?
+            let Volumes: [Volume]?
+            let BuildCache: [BuildRecord]?
+        }
+        let raw = try JSONDecoder().decode(RawDF.self, from: data)
+        let rawImages = raw.Images ?? []
+        let imageEntries = rawImages.map { img in
+            let tags = (img.RepoTags ?? []).filter { $0 != "<none>:<none>" }
+            let digests = (img.RepoDigests ?? []).filter { !$0.hasPrefix("<none>") }
+            return ImageEntry(
+                id: img.Id ?? "",
+                names: tags.isEmpty ? digests : tags,
+                sizeBytes: UInt64(max(0, img.Size ?? 0)),
+                containers: max(0, img.Containers ?? 0),
+                created: img.Created ?? 0)
+        }
+        let activeImages = imageEntries.filter { $0.containers > 0 }
+        let imagesCat = Category(
+            totalCount: imageEntries.count,
+            activeCount: activeImages.count,
+            sizeBytes: imageEntries.reduce(0) { $0 + $1.sizeBytes },
+            reclaimableBytes: imageEntries.filter { $0.containers == 0 }.reduce(0) { $0 + $1.sizeBytes })
+
+        let rawContainers = raw.Containers ?? []
+        let runningCount = rawContainers.filter { ($0.State ?? "").lowercased() == "running" }.count
+        let containerSize = rawContainers.reduce(UInt64(0)) { $0 + UInt64(max(0, $1.SizeRw ?? 0)) }
+        let containerReclaim =
+            rawContainers
+            .filter { ($0.State ?? "").lowercased() != "running" }
+            .reduce(UInt64(0)) { $0 + UInt64(max(0, $1.SizeRw ?? 0)) }
+        let containersCat = Category(
+            totalCount: rawContainers.count,
+            activeCount: runningCount,
+            sizeBytes: containerSize,
+            reclaimableBytes: containerReclaim)
+
+        let volumeEntries = (raw.Volumes ?? []).map { vol in
+            VolumeEntry(
+                name: vol.Name ?? "",
+                sizeBytes: UInt64(max(0, vol.UsageData?.Size ?? 0)),
+                refCount: max(0, vol.UsageData?.RefCount ?? 0))
+        }
+        let volumesCat = Category(
+            totalCount: volumeEntries.count,
+            activeCount: volumeEntries.filter { $0.refCount > 0 }.count,
+            sizeBytes: volumeEntries.reduce(0) { $0 + $1.sizeBytes },
+            reclaimableBytes: volumeEntries.filter { $0.refCount == 0 }.reduce(0) { $0 + $1.sizeBytes })
+
+        let rawBuild = raw.BuildCache ?? []
+        let buildCat = Category(
+            totalCount: rawBuild.count,
+            activeCount: rawBuild.filter { $0.InUse == true }.count,
+            sizeBytes: rawBuild.reduce(0) { $0 + UInt64(max(0, $1.Size ?? 0)) },
+            reclaimableBytes: rawBuild.filter { $0.InUse != true }.reduce(0) { $0 + UInt64(max(0, $1.Size ?? 0)) })
+
+        return HVFSystemDFReport(
+            images: imagesCat,
+            containers: containersCat,
+            volumes: volumesCat,
+            buildCache: buildCat,
+            imageEntries: imageEntries,
+            volumeEntries: volumeEntries)
+    }
+
+    public func toProto() -> Micropod_V1_DiskUsage {
+        func mapCategory(_ cat: Category) -> Micropod_V1_DiskCategory {
+            Micropod_V1_DiskCategory.with {
+                $0.total = UInt64(max(0, cat.totalCount))
+                $0.active = UInt64(max(0, cat.activeCount))
+                $0.sizeBytes = cat.sizeBytes
+                $0.reclaimableBytes = cat.reclaimableBytes
+            }
+        }
+        return Micropod_V1_DiskUsage.with {
+            $0.containers = mapCategory(containers)
+            $0.images = mapCategory(images)
+            $0.volumes = mapCategory(volumes)
+            $0.totalReclaimableBytes =
+                containers.reclaimableBytes + images.reclaimableBytes
+                + volumes.reclaimableBytes + buildCache.reclaimableBytes
         }
     }
 }

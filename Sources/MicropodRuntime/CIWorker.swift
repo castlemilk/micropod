@@ -24,21 +24,35 @@ public struct CIWorker: Sendable {
         "docker.io/library/docker:29.9.3-dind@sha256:7bf70dcb85c822e3fa6f2d332143e474b99147b9d7b39102b0cfe8b04a7dd61b"
     static let guestSocket = "/var/lib/micropod/docker.sock"
     public let directory: URL
+    public let hvfLayout: HVFMachineLayout?
     let resourceEnvironment: [String: String]
     public var isNativeRunner: Bool { resourceEnvironment["MICROPOD_CI_ENGINE"] == "containerd" }
-    public var socket: URL { directory.appendingPathComponent(isNativeRunner ? "oci.sock" : "docker.sock") }
-    var buildkitSocket: URL { directory.appendingPathComponent("buildkit.sock") }
+    public var socket: URL {
+        if let hvfLayout { return hvfLayout.dockerSocket }
+        return directory.appendingPathComponent(isNativeRunner ? "oci.sock" : "docker.sock")
+    }
+    var buildkitSocket: URL { hvfLayout?.buildkitSocket ?? directory.appendingPathComponent("buildkit.sock") }
     var portSocket: URL { directory.appendingPathComponent("ports.sock") }
-    public var dockerSocket: URL { directory.appendingPathComponent("docker.sock") }
+    public var dockerSocket: URL { hvfLayout?.dockerSocket ?? directory.appendingPathComponent("docker.sock") }
     var ociSocket: URL { directory.appendingPathComponent("oci.sock") }
     static let guestOCI = "/var/lib/micropod/oci.sock"
     public var endpoint: String { "unix://" + socket.path }
-    var disk: URL { directory.appendingPathComponent("worker.ext4") }
-    var log: URL { directory.appendingPathComponent("worker.log") }
+    var disk: URL { hvfLayout?.disk ?? directory.appendingPathComponent("worker.ext4") }
+    var log: URL { hvfLayout?.consoleLog ?? directory.appendingPathComponent("worker.log") }
     private var manifest: URL { directory.appendingPathComponent("worker.json") }
     private var session: URL { directory.appendingPathComponent("session.json") }
 
     public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        self.init(hvfLayout: nil, environment: environment)
+    }
+
+    /// Creates a telemetry/metrics client targeting the shared HVF machine's
+    /// live sockets (`docker.sock` + `vmm-telemetry.sock`).
+    public init(
+        hvfLayout: HVFMachineLayout?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        self.hvfLayout = hvfLayout
         let resourceKeys = [
             "MICROPOD_CI_CPUS", "MICROPOD_CI_MEMORY_MIB", "MICROPOD_CI_DISK_GIB", "MICROPOD_CI_WORKSPACE",
             "MICROPOD_CI_EXT4_MAX_BATCH_US", "MICROPOD_CI_OCI_TOOLS", "MICROPOD_CI_ENGINE", "MICROPOD_CI_KATA_TOOLS",
@@ -53,10 +67,37 @@ public struct CIWorker: Sendable {
             HVFKernelArguments.environmentKey,
         ]
         resourceEnvironment = environment.filter { resourceKeys.contains($0.key) }
-        directory =
-            environment["MICROPOD_CI_HOME"].map { URL(fileURLWithPath: $0).standardizedFileURL }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-                environment["MICROPOD_CI_ENGINE"] == "containerd" ? ".micropod/runner" : ".micropod/ci")
+        if let hvfLayout {
+            directory = hvfLayout.runDirectory
+        } else {
+            directory =
+                environment["MICROPOD_CI_HOME"].map { URL(fileURLWithPath: $0).standardizedFileURL }
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+                    environment["MICROPOD_CI_ENGINE"] == "containerd" ? ".micropod/runner" : ".micropod/ci")
+        }
+    }
+
+    /// Resolves the live engine target for observability (`telemetry`, `/metrics`,
+    /// `/v1/ci/*`): keeps an explicit `MICROPOD_CI_HOME` or active legacy CI
+    /// worker when running, and otherwise targets the shared HVF machine.
+    public static func resolveTelemetryTarget(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> CIWorker {
+        var ciEnv = environment
+        ciEnv["MICROPOD_CI_ENGINE"] = ciEnv["MICROPOD_CI_ENGINE"] ?? "containerd"
+        let legacy = CIWorker(environment: ciEnv)
+        if let explicit = environment["MICROPOD_CI_HOME"], !explicit.isEmpty {
+            return legacy
+        }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: legacy.session.path), fm.fileExists(atPath: legacy.dockerSocket.path) {
+            return legacy
+        }
+        let hvf = HVFMachineLayout(environment: environment)
+        if fm.fileExists(atPath: hvf.dockerSocket.path) || fm.fileExists(atPath: hvf.vmmTelemetrySocket.path) {
+            return CIWorker(hvfLayout: hvf, environment: ciEnv)
+        }
+        return legacy
     }
 
     struct Configuration: Codable, Equatable {
@@ -424,6 +465,9 @@ public struct CIWorker: Sendable {
     private var client: DockerClient { DockerClient(endpoint: .unix(socket.path), apiVersion: Self.apiVersion) }
 
     public func status() async throws -> Status {
+        if let hvfLayout {
+            return try await hvfMachineStatus(hvfLayout)
+        }
         guard FileManager.default.fileExists(atPath: session.path) else {
             throw MicropodError.message("CI worker is stopped")
         }
@@ -431,6 +475,42 @@ public struct CIWorker: Sendable {
         guard let active = try liveSession() else { throw MicropodError.message("CI worker is stopped") }
         guard active.started else { throw MicropodError.message("CI worker is booting") }
         return try await inspectEngine(active, config: runningConfiguration(active))
+    }
+
+    private func hvfMachineStatus(_ layout: HVFMachineLayout) async throws -> Status {
+        let machine = HVFMachineClient(layout: layout, environment: resourceEnvironment)
+        let st = machine.status()
+        guard FileManager.default.fileExists(atPath: layout.dockerSocket.path) else {
+            throw MicropodError.message("HVF machine is stopped")
+        }
+        let cfg = try? HVFMachineConfig.load(from: layout.config)
+        let capacity = try? await machine.capacityMessage(timeout: .seconds(2))
+        let cpus = capacity.map { Int($0.cpus) } ?? cfg?.cpus ?? 4
+        let memoryBytes = capacity?.memoryBytes ?? (UInt64(cfg?.memoryMiB ?? 4096) * 1024 * 1024)
+        let stableWorker = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+        let bootSeed = st.state?.vmmStartSeconds ?? 0
+        let bootHex = String(format: "%012llx", UInt64(max(0, bootSeed)))
+        let bootID = UUID(uuidString: "00000000-0000-4000-8000-\(bootHex)") ?? stableWorker
+        return Status(
+            endpoint: "unix://" + layout.dockerSocket.path,
+            worker: stableWorker,
+            boot: bootID,
+            instance: bootID,
+            engine: "hvf",
+            vmm: .hvf,
+            daemon: "micropod",
+            engineVersion: st.state?.loadedPayloadVersion ?? "hvf",
+            guestAddress: nil,
+            publishedAddress: nil,
+            publishedRelayWorkers: nil,
+            publishedRelayCallbackEvents: nil,
+            publishedRelayReadBytes: nil,
+            cpus: max(1, cpus),
+            cpuSizingSource: "hvf-machine",
+            memoryBytes: memoryBytes,
+            storageDriver: "overlayfs",
+            kataPrerequisitesPresent: nil,
+            cgroupDriver: "cgroupfs")
     }
 
     private func runningConfiguration(_ active: Session) throws -> Configuration {
@@ -700,6 +780,25 @@ public struct CIWorker: Sendable {
     }
 
     public func kernelMetrics() async throws -> KernelMetrics {
+        if let hvfLayout {
+            let machine = HVFMachineClient(layout: hvfLayout, environment: resourceEnvironment)
+            let cap = try await machine.capacityMessage(timeout: .seconds(2))
+            let stableBoot = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+            let uptime: Double? = {
+                guard let started = machine.status().state?.vmmStartSeconds, started > 0 else { return nil }
+                return max(0, Date().timeIntervalSince1970 - Double(started))
+            }()
+            return KernelMetrics(
+                boot: stableBoot,
+                uptimeSeconds: uptime,
+                availableBytes: cap.usage.memoryAvailableBytes,
+                memoryBytes: cap.memoryBytes,
+                oomKills: nil,
+                schedExt: nil,
+                cpu: .init(someUsec: nil, fullUsec: nil),
+                memory: .init(someUsec: nil, fullUsec: nil),
+                io: .init(someUsec: nil, fullUsec: nil))
+        }
         guard try liveSession()?.nativeOCI == true else {
             throw MicropodError.message("Kernel metrics require a running native CI worker")
         }
@@ -709,6 +808,7 @@ public struct CIWorker: Sendable {
     }
 
     func nativeMetrics() async throws -> NativeOCIMetrics? {
+        if hvfLayout != nil { return nil }
         guard try liveSession()?.nativeOCI == true else { return nil }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

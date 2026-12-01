@@ -1254,7 +1254,87 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	if !req.DryRun && res.SkippedDirty > 0 {
 		s.metrics.cache.recordSkippedDirty(res.SkippedDirty)
 	}
+	if !req.DryRun && req.janitor {
+		pruneEmptyCacheScopes(snap.Units, time.Now(), emptyScopeRetention)
+	}
 	return res, nil
+}
+
+const emptyScopeRetention = 24 * time.Hour
+
+// pruneEmptyCacheScopes removes idle zero-byte/zero-file unit directories and
+// empty scope directories under <cacheRoot>/scopes (and matching empty
+// <cacheRoot>/.meta/<scope> files/dirs) older than grace. Every removal uses
+// non-blocking unit locks and non-recursive os.Remove, so concurrent writers
+// creating files safely win with EWOULDBLOCK or ENOTEMPTY. Never removes the
+// "global" or "default" scope directories.
+func pruneEmptyCacheScopes(units []cacheUnitUsage, now time.Time, grace time.Duration) int {
+	reapedUnitScopes := map[string]bool{}
+	removed := 0
+	for _, u := range units {
+		if u.InUse || u.Dirty || u.Bytes > 0 || u.Files > 0 || u.Scope == "" || u.Scope == "global" {
+			continue
+		}
+		storeDir := filepath.Join(cacheRoot, u.Path)
+		lastUsed := u.LastUsedUnix
+		if lastUsed == 0 {
+			st, err := os.Stat(storeDir)
+			if err != nil {
+				continue
+			}
+			lastUsed = st.ModTime().Unix()
+		}
+		if now.Sub(time.Unix(lastUsed, 0)) < grace {
+			continue
+		}
+		guards := cacheUnitGuards(u.Scope, u.Unit)
+		locks, err := lockCacheUnits(u.Scope, guards)
+		if err != nil {
+			continue
+		}
+		if len(markedGuards(u.Scope, guards)) == 0 {
+			if err := os.Remove(storeDir); err == nil {
+				removed++
+				reapedUnitScopes[u.Scope] = true
+				if u.UID != nil {
+					_ = os.Remove(filepath.Dir(storeDir))
+				}
+				_ = os.Remove(filepath.Join(cacheRoot, ".meta", u.Scope, u.Unit+".used"))
+			}
+		}
+		closeMounts(locks)
+	}
+
+	scopesDir := filepath.Join(cacheRoot, "scopes")
+	entries, err := os.ReadDir(scopesDir)
+	if err != nil {
+		return removed
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if name == "" || name == "global" || name == "default" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		dirPath := filepath.Join(scopesDir, name)
+		if !reapedUnitScopes[name] {
+			info, err := entry.Info()
+			if err != nil || now.Sub(info.ModTime()) < grace {
+				continue
+			}
+		}
+		children, err := os.ReadDir(dirPath)
+		if err != nil || len(children) > 0 {
+			continue
+		}
+		if err := os.Remove(dirPath); err == nil {
+			removed++
+			_ = os.Remove(filepath.Join(cacheRoot, ".meta", name))
+		}
+	}
+	return removed
 }
 
 // lruBefore orders units least recently used first.

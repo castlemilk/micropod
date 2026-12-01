@@ -172,6 +172,7 @@ extension CIWorker {
     public struct DockerAPIMetrics: Codable, Sendable, Equatable {
         public let requestsTotal: UInt64
         public let errors4xx: UInt64
+        public let notFound404Probes: UInt64?
         public let errors5xx: UInt64
         public let conflicts409: UInt64
         public let notImplemented501: UInt64
@@ -179,6 +180,24 @@ extension CIWorker {
         public let durationUsecTotal: Int64
         public let maxDurationUsec: Int64
         public let routes: [String: DockerRouteMetrics]?
+
+        public init(
+            requestsTotal: UInt64, errors4xx: UInt64, notFound404Probes: UInt64? = nil,
+            errors5xx: UInt64, conflicts409: UInt64, notImplemented501: UInt64,
+            slowRequestsTotal: UInt64, durationUsecTotal: Int64, maxDurationUsec: Int64,
+            routes: [String: DockerRouteMetrics]?
+        ) {
+            self.requestsTotal = requestsTotal
+            self.errors4xx = errors4xx
+            self.notFound404Probes = notFound404Probes
+            self.errors5xx = errors5xx
+            self.conflicts409 = conflicts409
+            self.notImplemented501 = notImplemented501
+            self.slowRequestsTotal = slowRequestsTotal
+            self.durationUsecTotal = durationUsecTotal
+            self.maxDurationUsec = maxDurationUsec
+            self.routes = routes
+        }
     }
 
     public struct ReaperMetrics: Codable, Sendable, Equatable {
@@ -1233,6 +1252,11 @@ extension CIWorker {
                 lines.append("# TYPE micropod_docker_api_errors_total counter")
                 lines.append(
                     "micropod_docker_api_errors_total{worker=\"\(workerLabel)\",class=\"4xx\"} \(api.errors4xx)")
+                if let probes = api.notFound404Probes {
+                    lines.append(
+                        "micropod_docker_api_errors_total{worker=\"\(workerLabel)\",class=\"404_probe\"} \(probes)"
+                    )
+                }
                 lines.append(
                     "micropod_docker_api_errors_total{worker=\"\(workerLabel)\",class=\"5xx\"} \(api.errors5xx)")
                 lines.append(
@@ -1354,10 +1378,110 @@ extension CIWorker {
                     }
                 }
             }
-            if let budget = inv.budget, budget.maxBytes > 0 {
-                lines.append("# HELP micropod_cache_budget_bytes Configured guest cache byte budget ceiling.")
-                lines.append("# TYPE micropod_cache_budget_bytes gauge")
-                lines.append("micropod_cache_budget_bytes{worker=\"\(workerLabel)\"} \(budget.maxBytes)")
+            if let budget = inv.budget {
+                if budget.maxBytes > 0 {
+                    lines.append("# HELP micropod_cache_budget_bytes Configured guest cache byte budget ceiling.")
+                    lines.append("# TYPE micropod_cache_budget_bytes gauge")
+                    lines.append("micropod_cache_budget_bytes{worker=\"\(workerLabel)\"} \(budget.maxBytes)")
+                }
+                if budget.minFreeBytes > 0 {
+                    lines.append(
+                        "# HELP micropod_cache_budget_min_free_bytes Configured guest cache disk minimum free-space floor."
+                    )
+                    lines.append("# TYPE micropod_cache_budget_min_free_bytes gauge")
+                    lines.append(
+                        "micropod_cache_budget_min_free_bytes{worker=\"\(workerLabel)\"} \(budget.minFreeBytes)")
+                }
+                if let pct = budget.utilizationPct {
+                    lines.append(
+                        "# HELP micropod_cache_budget_utilization_pct Guest cache usage as percentage of budget ceiling."
+                    )
+                    lines.append("# TYPE micropod_cache_budget_utilization_pct gauge")
+                    lines.append(
+                        "micropod_cache_budget_utilization_pct{worker=\"\(workerLabel)\"} \(String(format: "%.2f", pct))"
+                    )
+                }
+            }
+            if let totals = inv.totals {
+                lines.append("# HELP micropod_cache_total_bytes Aggregate guest cache usage in bytes by layer.")
+                lines.append("# TYPE micropod_cache_total_bytes gauge")
+                lines.append(
+                    "micropod_cache_total_bytes{worker=\"\(workerLabel)\",layer=\"total\"} \(totals.totalBytes)")
+                lines.append(
+                    "micropod_cache_total_bytes{worker=\"\(workerLabel)\",layer=\"logical\"} \(totals.logicalBytes)")
+                lines.append("micropod_cache_total_bytes{worker=\"\(workerLabel)\",layer=\"L0\"} \(totals.l0Bytes)")
+                lines.append("micropod_cache_total_bytes{worker=\"\(workerLabel)\",layer=\"L1\"} \(totals.l1Bytes)")
+                lines.append("# HELP micropod_cache_scopes Number of cache scopes present on caches.ext4.")
+                lines.append("# TYPE micropod_cache_scopes gauge")
+                lines.append("micropod_cache_scopes{worker=\"\(workerLabel)\"} \(totals.scopeCount)")
+                lines.append("# HELP micropod_cache_units_total Number of cache units by state.")
+                lines.append("# TYPE micropod_cache_units_total gauge")
+                lines.append(
+                    "micropod_cache_units_total{worker=\"\(workerLabel)\",state=\"total\"} \(totals.unitCount)")
+                lines.append(
+                    "micropod_cache_units_total{worker=\"\(workerLabel)\",state=\"in_use\"} \(totals.inUseCount)")
+                if let dirty = totals.dirtyCount {
+                    lines.append("micropod_cache_units_total{worker=\"\(workerLabel)\",state=\"dirty\"} \(dirty)")
+                }
+            }
+            if let disk = inv.cacheDisk, let size = disk.sizeBytes, let free = disk.freeBytes {
+                let used = size >= free ? size - free : 0
+                lines.append("# HELP micropod_cache_disk_bytes Persistent caches.ext4 filesystem capacity and usage.")
+                lines.append("# TYPE micropod_cache_disk_bytes gauge")
+                lines.append("micropod_cache_disk_bytes{worker=\"\(workerLabel)\",kind=\"size\"} \(size)")
+                lines.append("micropod_cache_disk_bytes{worker=\"\(workerLabel)\",kind=\"free\"} \(free)")
+                lines.append("micropod_cache_disk_bytes{worker=\"\(workerLabel)\",kind=\"used\"} \(used)")
+            }
+            if let sealed = inv.sealed {
+                lines.append("# HELP micropod_cache_sealed_go_bytes Sealed Go build store usage and limits in bytes.")
+                lines.append("# TYPE micropod_cache_sealed_go_bytes gauge")
+                if let used = sealed.usedBytes {
+                    lines.append("micropod_cache_sealed_go_bytes{worker=\"\(workerLabel)\",kind=\"used\"} \(used)")
+                }
+                if let maxB = sealed.maxBytes {
+                    lines.append("micropod_cache_sealed_go_bytes{worker=\"\(workerLabel)\",kind=\"max\"} \(maxB)")
+                }
+                if let held = sealed.heldBytes {
+                    lines.append("micropod_cache_sealed_go_bytes{worker=\"\(workerLabel)\",kind=\"held\"} \(held)")
+                }
+                if let q = sealed.queueDepth {
+                    lines.append("# HELP micropod_cache_sealed_go_queue_depth Queued sealed Go seed batches.")
+                    lines.append("# TYPE micropod_cache_sealed_go_queue_depth gauge")
+                    lines.append("micropod_cache_sealed_go_queue_depth{worker=\"\(workerLabel)\"} \(q)")
+                }
+                let allBatches = (sealed.keys ?? []).flatMap { $0.batches ?? [] }
+                if !allBatches.isEmpty {
+                    let published = allBatches.filter { $0.status == "published" }.count
+                    let failed = allBatches.filter { $0.status == "failed" }.count
+                    let withErrors = allBatches.filter { ($0.errors?.isEmpty == false) }.count
+                    lines.append("# HELP micropod_cache_sealed_go_batches Sealed Go seed batch counts by outcome.")
+                    lines.append("# TYPE micropod_cache_sealed_go_batches gauge")
+                    lines.append(
+                        "micropod_cache_sealed_go_batches{worker=\"\(workerLabel)\",status=\"published\"} \(published)")
+                    lines.append(
+                        "micropod_cache_sealed_go_batches{worker=\"\(workerLabel)\",status=\"failed\"} \(failed)")
+                    lines.append(
+                        "micropod_cache_sealed_go_batches{worker=\"\(workerLabel)\",status=\"with_errors\"} \(withErrors)"
+                    )
+                }
+            }
+            if let m = inv.metrics {
+                if let passes = m.janitorPasses, !passes.isEmpty {
+                    lines.append("# HELP micropod_cache_janitor_passes_total Cache janitor passes by trigger.")
+                    lines.append("# TYPE micropod_cache_janitor_passes_total counter")
+                    for (trigger, count) in passes.sorted(by: { $0.key < $1.key }) {
+                        lines.append(
+                            "micropod_cache_janitor_passes_total{worker=\"\(workerLabel)\",trigger=\"\(Self.promEscape(trigger))\"} \(count)"
+                        )
+                    }
+                }
+                if let shortfalls = m.janitorShortfalls {
+                    lines.append(
+                        "# HELP micropod_cache_janitor_shortfalls_total Cache janitor passes that ended short of target."
+                    )
+                    lines.append("# TYPE micropod_cache_janitor_shortfalls_total counter")
+                    lines.append("micropod_cache_janitor_shortfalls_total{worker=\"\(workerLabel)\"} \(shortfalls)")
+                }
             }
             if let discarded = inv.discardedAtStart {
                 lines.append(
@@ -1365,6 +1489,28 @@ extension CIWorker {
                 )
                 lines.append("# TYPE micropod_cache_discarded_at_start gauge")
                 lines.append("micropod_cache_discarded_at_start{worker=\"\(workerLabel)\"} \(discarded.count)")
+            }
+        }
+        if let hvfLayout {
+            var diskLines: [String] = []
+            for disk in HVFMachineDisks.Disk.allCases {
+                guard let sz = HVFMachineDisks.sizes(disk, layout: hvfLayout) else { continue }
+                let d = disk.rawValue
+                diskLines.append(
+                    "micropod_hvf_disk_bytes{worker=\"\(workerLabel)\",disk=\"\(d)\",kind=\"image\"} \(sz.imageBytes)")
+                if let fs = sz.filesystemBytes {
+                    diskLines.append(
+                        "micropod_hvf_disk_bytes{worker=\"\(workerLabel)\",disk=\"\(d)\",kind=\"filesystem\"} \(fs)")
+                }
+                if let alloc = sz.allocatedBytes {
+                    diskLines.append(
+                        "micropod_hvf_disk_bytes{worker=\"\(workerLabel)\",disk=\"\(d)\",kind=\"allocated\"} \(alloc)")
+                }
+            }
+            if !diskLines.isEmpty {
+                lines.append("# HELP micropod_hvf_disk_bytes Host APFS allocated vs virtual ext4 disk sizes for HVF.")
+                lines.append("# TYPE micropod_hvf_disk_bytes gauge")
+                lines.append(contentsOf: diskLines)
             }
         }
         if let re = report.runtimeEngine {
@@ -1427,7 +1573,22 @@ extension CIWorker {
             }
         }
 
+        if let depproxy = await Self.fetchLoopbackDepproxyPrometheus() {
+            lines.append(depproxy)
+        }
+
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func fetchLoopbackDepproxyPrometheus() async -> String? {
+        guard let url = URL(string: "http://127.0.0.1:7677/metrics") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 0.35
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+            let http = resp as? HTTPURLResponse, http.statusCode == 200
+        else { return nil }
+        let trimmed = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// Spec-compliant OpenTelemetry OTLP/JSON `ExportMetricsServiceRequest` combining engine,

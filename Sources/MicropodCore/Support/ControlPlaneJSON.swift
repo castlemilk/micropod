@@ -115,6 +115,7 @@ public enum ControlPlaneJSON {
         ]
         if u.hasUid { out["uid"] = u.uid }
         if u.hasDirty { out["dirty"] = u.dirty }
+        if u.hasLastWrittenUnix { out["lastWrittenUnix"] = u.lastWrittenUnix }
         return out
     }
 
@@ -143,6 +144,77 @@ public enum ControlPlaneJSON {
         ]
         if e.hasLastSweepUnix { out["lastSweepUnix"] = e.lastSweepUnix }
         if e.hasLastSweepReason { out["lastSweepReason"] = e.lastSweepReason }
+        if !e.byReason.isEmpty {
+            out["byReason"] = e.byReason.mapValues { rc -> [String: Any] in
+                ["units": rc.units, "files": rc.files, "bytes": rc.bytes]
+            }
+        }
+        if e.hasShortfall {
+            let sf = e.shortfall
+            out["shortfall"] = [
+                "unix": sf.unix, "trigger": sf.trigger, "needBytes": sf.needBytes,
+                "shortBytes": sf.shortBytes, "freeBytes": sf.freeBytes, "reserveBytes": sf.reserveBytes,
+            ]
+        }
+        return out
+    }
+
+    public static func cacheMetrics(_ m: Micropod_V1_CacheMetrics) -> [String: Any] {
+        var out: [String: Any] = [:]
+        if !m.attach.isEmpty { out["cache_attach"] = m.attach }
+        if !m.skip.isEmpty { out["cache_skip"] = m.skip }
+        if !m.janitorPasses.isEmpty { out["cache_janitor_passes"] = m.janitorPasses }
+        if m.hasJanitorShortfalls { out["cache_janitor_shortfalls"] = m.janitorShortfalls }
+        if m.hasProbes { out["cache_probes"] = m.probes }
+        if m.hasProbeFailures { out["cache_probe_failures"] = m.probeFailures }
+        if m.hasPruneSkippedDirty { out["cache_prune_skipped_dirty"] = m.pruneSkippedDirty }
+        return out
+    }
+
+    public static func sealed(_ s: Micropod_V1_SealedGoStatus) -> [String: Any] {
+        var out: [String: Any] = ["mode": s.mode]
+        if s.hasModulesWhyNot { out["modulesWhyNot"] = s.modulesWhyNot }
+        if s.hasQueueDepth { out["queueDepth"] = Int(s.queueDepth) }
+        if s.hasRunning { out["running"] = s.running }
+        if s.hasMaxBytes { out["maxBytes"] = s.maxBytes }
+        if s.hasUsedBytes { out["usedBytes"] = s.usedBytes }
+        if s.hasHeldBytes { out["heldBytes"] = s.heldBytes }
+        if !s.overlay.isEmpty { out["overlay"] = s.overlay }
+        if !s.keys.isEmpty {
+            out["keys"] = s.keys.map { k -> [String: Any] in
+                var ko: [String: Any] = ["key": k.key, "pinned": k.pinned]
+                if k.hasRef { ko["ref"] = k.ref }
+                if k.hasImageID { ko["imageID"] = k.imageID }
+                if k.hasGoVersion { ko["goVersion"] = k.goVersion }
+                if !k.series.isEmpty {
+                    ko["series"] = k.series.mapValues { sr -> [String: Any] in
+                        var so: [String: Any] = [:]
+                        if sr.hasCurrent { so["current"] = sr.current }
+                        if sr.hasPublished { so["published"] = sr.published }
+                        if sr.hasFiles { so["files"] = sr.files }
+                        if sr.hasBytes { so["bytes"] = sr.bytes }
+                        if !sr.generations.isEmpty { so["generations"] = sr.generations }
+                        if !sr.held.isEmpty { so["held"] = sr.held }
+                        return so
+                    }
+                }
+                if !k.batches.isEmpty {
+                    ko["batches"] = k.batches.map { b -> [String: Any] in
+                        var bo: [String: Any] = [
+                            "id": b.id, "kind": b.kind, "config": b.config, "status": b.status,
+                            "errorCount": Int(b.errorCount),
+                        ]
+                        if b.hasScope { bo["scope"] = b.scope }
+                        if b.hasFiles { bo["files"] = b.files }
+                        if b.hasBytes { bo["bytes"] = b.bytes }
+                        if b.hasReason { bo["reason"] = b.reason }
+                        if b.hasCpuSeconds { bo["cpuSeconds"] = b.cpuSeconds }
+                        return bo
+                    }
+                }
+                return ko
+            }
+        }
         return out
     }
 
@@ -171,6 +243,8 @@ public enum ControlPlaneJSON {
         if !s.keptAtStart.isEmpty { out["keptAtStart"] = s.keptAtStart }
         if s.hasCacheDisk { out["cacheDisk"] = cacheDisk(s.cacheDisk) }
         if s.hasUnavailable { out["unavailable"] = s.unavailable }
+        if s.hasMetrics { out["metrics"] = cacheMetrics(s.metrics) }
+        if s.hasSealed { out["sealed"] = sealed(s.sealed) }
         return out
     }
 

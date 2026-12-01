@@ -69,6 +69,8 @@ message CacheUnit {
   // The crash fence has the unit marked dirty: prune and the janitor leave
   // it alone. Absent from guests that predate the fence.
   optional bool dirty = 12;
+  // Newest file/dir modification timestamp observed when measuring the unit.
+  optional int64 last_written_unix = 13;
 }
 
 message CacheTotals {
@@ -90,6 +92,21 @@ message CacheBudget {
   optional double utilization_pct = 4;
 }
 
+message CacheEvictionReasonCount {
+  uint64 units = 1;
+  uint64 files = 2;
+  uint64 bytes = 3;
+}
+
+message CacheEvictionShortfall {
+  int64 unix = 1;
+  string trigger = 2;
+  uint64 need_bytes = 3;
+  uint64 short_bytes = 4;
+  uint64 free_bytes = 5;
+  uint64 reserve_bytes = 6;
+}
+
 message CacheEvictions {
   uint64 evictions = 1;
   uint64 evicted_units = 2;
@@ -97,6 +114,62 @@ message CacheEvictions {
   uint64 evicted_bytes = 4;
   optional int64 last_sweep_unix = 5;
   optional string last_sweep_reason = 6;
+  map<string, CacheEvictionReasonCount> by_reason = 7;
+  optional CacheEvictionShortfall shortfall = 8;
+}
+
+message CacheMetrics {
+  map<string, uint64> attach = 1;
+  map<string, uint64> skip = 2;
+  map<string, uint64> janitor_passes = 3;
+  optional uint64 janitor_shortfalls = 4;
+  optional uint64 probes = 5;
+  optional uint64 probe_failures = 6;
+  optional uint64 prune_skipped_dirty = 7;
+}
+
+message SealedGoSeries {
+  optional string current = 1;
+  optional int64 published = 2;
+  optional uint64 files = 3;
+  optional uint64 bytes = 4;
+  repeated string generations = 5;
+  repeated string held = 6;
+}
+
+message SealedGoBatch {
+  string id = 1;
+  string kind = 2;
+  string config = 3;
+  string status = 4;
+  optional string scope = 5;
+  optional uint64 files = 6;
+  optional uint64 bytes = 7;
+  optional string reason = 8;
+  optional double cpu_seconds = 9;
+  uint32 error_count = 10;
+}
+
+message SealedGoKey {
+  string key = 1;
+  optional string ref = 2;
+  optional string image_id = 3;
+  bool pinned = 4;
+  optional string go_version = 5;
+  map<string, SealedGoSeries> series = 6;
+  repeated SealedGoBatch batches = 7;
+}
+
+message SealedGoStatus {
+  string mode = 1;
+  optional string modules_why_not = 2;
+  repeated SealedGoKey keys = 3;
+  optional int32 queue_depth = 4;
+  optional string running = 5;
+  optional uint64 max_bytes = 6;
+  optional uint64 used_bytes = 7;
+  optional uint64 held_bytes = 8;
+  map<string, string> overlay = 9;
 }
 
 // The persistent cache disk (caches.ext4) as the guest sees it.
@@ -176,6 +249,10 @@ message CacheStatus {
   CacheDisk cache_disk = 13;
   // Why the guest has no shared caches this boot; unset while they work.
   optional string unavailable = 14;
+  // Guest cache attach/skip/janitor/probe telemetry counters.
+  optional CacheMetrics metrics = 15;
+  // Sealed rig-wide Go build store status (mode, usage, generations, batches).
+  optional SealedGoStatus sealed = 16;
 }
 
 message ListCacheUnitsRequest {

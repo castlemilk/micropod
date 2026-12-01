@@ -118,7 +118,14 @@ type dockerContainer struct {
 	// port then is not (familyPortWarnings).
 	familyPorts  bool
 	gatewayPorts []uint16
-	Ports        portMap
+	// lateRelays are relays of the running start's family ports that it
+	// did not open itself: at the gateway of a network its family created
+	// after it published them (relayFamilyPortsAt). familyRelaysOpen is
+	// true from that start's publish until its retirement, which closes
+	// them (closeLateRelays).
+	lateRelays       []lateRelay
+	familyRelaysOpen bool
+	Ports            portMap
 	dockerRecord
 	changed            chan struct{}
 	lifecycle          chan struct{}
@@ -1423,7 +1430,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 					s.stopDockerHealth(c)
 				}
 				s.retireDockerArchive(c)
-				var err error
+				err := s.closeLateRelays(c, "")
 				for i := len(forwards) - 1; i >= 0; i-- {
 					err = errors.Join(err, forwards[i].close())
 				}

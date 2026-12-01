@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"slices"
@@ -112,6 +113,10 @@ func (s *dockerEngine) pushImage(w http.ResponseWriter, r *http.Request, raw str
 			return write(msg)
 		})
 		if err != nil {
+			// The machine's log keeps the first line of what containerd
+			// said; the client gets only what imagePushErrorMessage derives.
+			line, _, _ := strings.Cut(status.Convert(err).Message(), "\n")
+			log.Printf("image push of %s: %s: %.300s", target.ref, status.Code(err), line)
 			if writeErr == nil && r.Context().Err() == nil {
 				// Registry and transport error text can include remote response
 				// bodies and URLs. Only emit messages derived from status codes.

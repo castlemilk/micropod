@@ -22,10 +22,25 @@ func TestNormalizeDockerRoute(t *testing.T) {
 		"/v1.47/images/ghcr.io/foo/bar:v1/json": "/images/{id}/json",
 		"/v1.47/exec/exec123/start":             "/exec/{id}/start",
 		"/_ping":                                "/_ping",
+		"/v1.47/system/df":                      "/system/df",
+		"/v1.47/build":                          "/build",
+		"/v1.47/build/prune":                    "/build/prune",
+		"/v1.47/commit":                         "/commit",
+		"/v1.47/plugins":                        "/plugins",
+		"/v1.47/plugins/my-name/json":           "/plugins/{id}/json",
+		"/v1.47/distribution/alpine:3.23/json":  "/distribution/{id}/json",
 		"/v1.47/micropod/metrics":               "/micropod/metrics",
 		"/v1.47/micropod/containers/summary":    "/micropod/containers/summary",
 		"/micropod/caches/prune":                "/micropod/caches/prune",
+		"/micropod/caches/sealed/hash":          "/micropod/caches/sealed/hash",
+		"/micropod/caches/sealed/retry":         "/micropod/caches/sealed/retry",
 		"/micropod/caches/":                     "/micropod/caches",
+		"/v1.47/micropod/stats/containers":      "/micropod/stats/containers",
+		"/v1.47/micropod/stats/containers/abc":  "/micropod/stats/containers/{id}",
+		"/micropod/stats/families":              "/micropod/stats/families",
+		"/micropod/stats/machine":               "/micropod/stats/machine",
+		"/micropod/debug/pprof/heap":            "/micropod/debug/pprof",
+		"/micropod/debug/containerd/pprof/heap": "/micropod/debug/containerd/pprof",
 		"/micropod/containers/abc123":           "/micropod/other",
 		"/micropod/made-up":                     "/micropod/other",
 	}
@@ -54,7 +69,8 @@ func TestAPIMetricsCapturesIssuesAndTracesWithoutPollingNoise(t *testing.T) {
 	if snap["requests_total"].(uint64) != 5 {
 		t.Fatalf("requests_total = %v, want 5", snap["requests_total"])
 	}
-	if snap["errors_4xx"].(uint64) != 2 || snap["conflicts_409"].(uint64) != 1 || snap["not_implemented_501"].(uint64) != 1 {
+	if snap["errors_4xx"].(uint64) != 2 || snap["not_found_404_probes"].(uint64) != 1 ||
+		snap["conflicts_409"].(uint64) != 1 || snap["not_implemented_501"].(uint64) != 1 {
 		t.Fatalf("unexpected error counters: %+v", snap)
 	}
 	if snap["slow_requests_total"].(uint64) != 1 {

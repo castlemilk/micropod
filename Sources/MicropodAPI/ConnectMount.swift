@@ -55,7 +55,9 @@ extension APIHandlers {
                     snapshot.status = status
                     var disk = Micropod_V1_DiskUsage()
                     let diskSize =
-                        (try? FileManager.default.attributesOfItem(atPath: machine.layout.disk.path)[.size] as? UInt64)
+                        HVFMachineDisks.sizes(of: machine.layout.disk)?.allocatedBytes
+                        ?? (try? FileManager.default.attributesOfItem(atPath: machine.layout.disk.path)[.size]
+                            as? UInt64)
                         ?? 0
                     disk.containers.sizeBytes = diskSize
                     snapshot.diskUsage = disk

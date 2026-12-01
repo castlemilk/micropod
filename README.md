@@ -38,20 +38,20 @@ agent-driven container management.
 - **Runtime setup** — missing-runtime detection, a signed managed installer under
   qualification, opt-in automatic startup, persistent manual stops and native
   readiness diagnostics. See [dependency management](docs/runtime-dependencies.md).
-- **MCP server** — STDIO JSON-RPC 2.0 (74 tools: status, runtime_status, list_containers,
+- **MCP server** — STDIO JSON-RPC 2.0 (75 tools: status, runtime_status, list_containers,
   start/stop/kill/delete, run, pull/push, inspect, logs, df, compose_up,
-  share_mount/unmount/list/sync/gc, build_cache_stats, the HVF machine's caches
-  and rig, sandboxes, telemetry). With the API daemon running it talks to it in
+  share_mount/unmount/list/sync/gc, build_cache_stats, the HVF machine's caches,
+  engine_stats and rig, sandboxes, telemetry). With the API daemon running it talks to it in
   binary Connect over one persistent connection on `api.sock` and starts no
   process of its own; sandboxes boot in the daemon. Without a daemon, the
   container, image, machine and sandbox tools drive the `container` CLI and
   `micropod sandbox` directly, as before.
 - **Agent skill library (`npx`)** — Install all four Micropod skills across
   Claude Code, Cursor, Codex, and Antigravity via `npx skills add castlemilk/micropod`:
-  `micropod` (core engine, 74 MCP tools, Connect/REST APIs),
+  `micropod` (core engine, 75 MCP tools, Connect/REST APIs),
   `micropod-setup` (desktop/headless setup, Docker CLI/Buildx, MCP, Cuttlefish, self-updates),
   `micropod-container-optimizer` (Dockerfiles, Compose, Testcontainers, Virtio-FS, arm64 vs amd64), and
-  `micropod-cache-optimizer` (15-ecosystem cache review, dry-run reclaim, options reporting, and observability audit).
+  `micropod-cache-optimizer` (15-ecosystem cache review, HVF `df`, unified Prometheus/depproxy metrics, dry-run reclaim, options reporting, and observability audit).
   Lives in [`plugins/micropod/skills/`](plugins/micropod/skills/).
 
 ## Architecture

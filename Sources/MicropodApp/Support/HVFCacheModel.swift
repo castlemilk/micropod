@@ -1,15 +1,20 @@
 import Foundation
 import MicropodCore
+import MicropodRuntime
 import Observation
 import SwiftProtobuf
 
 /// The HVF machine's shared dependency caches (`caches.ext4`) over `CacheService`
-/// (`GetCacheStatus`, `ListCacheUnits`, `GetCachePolicy`, `PruneCaches`).
+/// (`GetCacheStatus`, `ListCacheUnits`, `GetCachePolicy`, `SetCachePolicy`,
+/// `SampleCacheDedupe`, `ExplainContainerCache`, `PruneCaches`).
 protocol HVFCacheControlling: Sendable {
     func status(includeStats: Bool) async throws -> Micropod_V1_CacheStatus
     func listUnits(scope: String, layer: String, tool: String) async throws -> Micropod_V1_ListCacheUnitsResponse
     func policy() async throws -> Micropod_V1_CachePolicy
     func prune(_ request: Micropod_V1_PruneCachesRequest) async throws -> Micropod_V1_PruneCachesResponse
+    func dedupe(buckets: Int) async throws -> Micropod_V1_CacheDedupeSample
+    func updatePolicy(_ request: Micropod_V1_SetCachePolicyRequest) async throws -> Micropod_V1_SetCachePolicyResponse
+    func explain(container: String) async throws -> Micropod_V1_ContainerCacheExplain
 }
 
 extension HVFCacheControlling {
@@ -25,6 +30,18 @@ extension HVFCacheControlling {
 
     func prune(_ request: Micropod_V1_PruneCachesRequest) async throws -> Micropod_V1_PruneCachesResponse {
         throw LocalAPI.RemoteError(code: "unimplemented", message: "cache prune is not available")
+    }
+
+    func dedupe(buckets: Int = 32) async throws -> Micropod_V1_CacheDedupeSample {
+        throw LocalAPI.RemoteError(code: "unimplemented", message: "cache dedupe sampling is not available")
+    }
+
+    func updatePolicy(_ request: Micropod_V1_SetCachePolicyRequest) async throws -> Micropod_V1_SetCachePolicyResponse {
+        throw LocalAPI.RemoteError(code: "unimplemented", message: "cache policy updates are not available")
+    }
+
+    func explain(container: String) async throws -> Micropod_V1_ContainerCacheExplain {
+        throw LocalAPI.RemoteError(code: "unimplemented", message: "container cache explain is not available")
     }
 }
 
@@ -65,6 +82,89 @@ struct LocalAPIHVFCacheClient: HVFCacheControlling {
             "CacheService", "PruneCaches", request,
             as: Micropod_V1_PruneCachesResponse.self, timeout: 120)
     }
+
+    func dedupe(buckets: Int = 32) async throws -> Micropod_V1_CacheDedupeSample {
+        try await api.unary(
+            "CacheService", "SampleCacheDedupe",
+            Micropod_V1_SampleCacheDedupeRequest.with { $0.buckets = UInt32(max(1, min(256, buckets))) },
+            as: Micropod_V1_CacheDedupeSample.self, timeout: 30)
+    }
+
+    func updatePolicy(_ request: Micropod_V1_SetCachePolicyRequest) async throws -> Micropod_V1_SetCachePolicyResponse {
+        try await api.unary(
+            "CacheService", "SetCachePolicy", request,
+            as: Micropod_V1_SetCachePolicyResponse.self, timeout: 15)
+    }
+
+    func explain(container: String) async throws -> Micropod_V1_ContainerCacheExplain {
+        try await api.unary(
+            "CacheService", "ExplainContainerCache",
+            Micropod_V1_ContainerRef.with { $0.id = container },
+            as: Micropod_V1_ContainerCacheExplain.self, timeout: 10)
+    }
+}
+
+/// Safe preset targets for dry-run / apply eviction in the desktop UI.
+enum HVFPrunePreset: String, CaseIterable, Identifiable, Sendable {
+    case olderThan14d
+    case olderThan7d
+    case olderThan30d
+    case partialGoTrim
+    case allIdle
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .olderThan14d: "Idle > 14 days"
+        case .olderThan7d: "Idle > 7 days"
+        case .olderThan30d: "Idle > 30 days"
+        case .partialGoTrim: "Trim Go build > 7d"
+        case .allIdle: "All idle units"
+        }
+    }
+
+    var olderThanDays: Int? {
+        switch self {
+        case .olderThan14d: 14
+        case .olderThan7d, .partialGoTrim: 7
+        case .olderThan30d: 30
+        case .allIdle: nil
+        }
+    }
+
+    var tool: String? {
+        self == .partialGoTrim ? "gobuild" : nil
+    }
+
+    var partialGoBuild: Bool? {
+        self == .partialGoTrim ? true : nil
+    }
+}
+
+/// Lightweight host APFS disk allocation summary for `~/.micropod/hvf`.
+struct HVFHostDiskFootprint: Equatable, Sendable {
+    var osAllocatedBytes: UInt64?
+    var osImageBytes: UInt64?
+    var cacheAllocatedBytes: UInt64?
+    var cacheImageBytes: UInt64?
+    var payloadVersionCount: Int
+
+    static func read(environment: [String: String] = ProcessInfo.processInfo.environment) -> HVFHostDiskFootprint? {
+        let layout = HVFMachineLayout(environment: environment)
+        let os = HVFMachineDisks.sizes(.os, layout: layout)
+        let cache = HVFMachineDisks.sizes(.cache, layout: layout)
+        let versions =
+            (try? FileManager.default.contentsOfDirectory(atPath: layout.versionsDirectory.path))?
+            .filter { !$0.hasPrefix(".") }.count ?? 0
+        guard os != nil || cache != nil || versions > 0 else { return nil }
+        return HVFHostDiskFootprint(
+            osAllocatedBytes: os?.allocatedBytes,
+            osImageBytes: os?.imageBytes,
+            cacheAllocatedBytes: cache?.allocatedBytes,
+            cacheImageBytes: cache?.imageBytes,
+            payloadVersionCount: versions)
+    }
 }
 
 /// Observable state for HVF shared dependency caches (`caches.ext4`), driving
@@ -83,6 +183,13 @@ final class HVFCacheModel {
     private(set) var prunePreview: Micropod_V1_PruneCachesResponse?
     private(set) var lastPruneResult: Micropod_V1_PruneCachesResponse?
     private(set) var pruneError: String?
+    private(set) var dedupeSample: Micropod_V1_CacheDedupeSample?
+    private(set) var isSamplingDedupe = false
+    private(set) var dedupeError: String?
+    private(set) var isUpdatingPolicy = false
+    private(set) var policyError: String?
+    private(set) var policyWarnings: [String] = []
+    private(set) var hostDiskFootprint: HVFHostDiskFootprint?
 
     @ObservationIgnored let client: any HVFCacheControlling
 
@@ -96,6 +203,7 @@ final class HVFCacheModel {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        let diskTask = Task.detached(priority: .utility) { HVFHostDiskFootprint.read() }
         do {
             let loaded = try await client.status(includeStats: true)
             status = loaded
@@ -115,6 +223,7 @@ final class HVFCacheModel {
             }
             self.error = Self.describe(error)
         }
+        hostDiskFootprint = await diskTask.value
     }
 
     func refreshUnits(scope: String = "", layer: String = "", tool: String = "") async {
@@ -129,33 +238,69 @@ final class HVFCacheModel {
 
     // MARK: - Safe dry-run -> apply prune
 
-    func previewPrune(scope: String? = nil, tool: String? = nil, olderThanDays: Int? = nil, all: Bool = true) async {
+    func previewPrune(
+        scope: String? = nil, tool: String? = nil, olderThanDays: Int? = nil,
+        partialGoBuild: Bool? = nil, maxBytes: UInt64? = nil, all: Bool = true
+    ) async {
         guard !isPruning else { return }
         isPruning = true
         pruneError = nil
         defer { isPruning = false }
         do {
             let request = Self.pruneRequest(
-                apply: false, scope: scope, tool: tool, olderThanDays: olderThanDays, all: all)
+                apply: false, scope: scope, tool: tool, olderThanDays: olderThanDays,
+                partialGoBuild: partialGoBuild, maxBytes: maxBytes, all: all)
             prunePreview = try await client.prune(request)
         } catch {
             pruneError = Self.describe(error)
         }
     }
 
-    func applyPrune(scope: String? = nil, tool: String? = nil, olderThanDays: Int? = nil, all: Bool = true) async {
+    func applyPrune(
+        scope: String? = nil, tool: String? = nil, olderThanDays: Int? = nil,
+        partialGoBuild: Bool? = nil, maxBytes: UInt64? = nil, all: Bool = true
+    ) async {
         guard !isPruning else { return }
         isPruning = true
         pruneError = nil
         defer { isPruning = false }
         do {
             let request = Self.pruneRequest(
-                apply: true, scope: scope, tool: tool, olderThanDays: olderThanDays, all: all)
+                apply: true, scope: scope, tool: tool, olderThanDays: olderThanDays,
+                partialGoBuild: partialGoBuild, maxBytes: maxBytes, all: all)
             lastPruneResult = try await client.prune(request)
             prunePreview = nil
             await refresh()
         } catch {
             pruneError = Self.describe(error)
+        }
+    }
+
+    func sampleDedupe(buckets: Int = 32) async {
+        guard !isSamplingDedupe else { return }
+        isSamplingDedupe = true
+        dedupeError = nil
+        defer { isSamplingDedupe = false }
+        do {
+            dedupeSample = try await client.dedupe(buckets: buckets)
+        } catch {
+            dedupeError = Self.describe(error)
+        }
+    }
+
+    func updatePolicy(_ request: Micropod_V1_SetCachePolicyRequest) async {
+        guard !isUpdatingPolicy else { return }
+        isUpdatingPolicy = true
+        policyError = nil
+        policyWarnings = []
+        defer { isUpdatingPolicy = false }
+        do {
+            let response = try await client.updatePolicy(request)
+            policy = response.policy
+            policyWarnings = response.warnings
+            await refresh()
+        } catch {
+            policyError = Self.describe(error)
         }
     }
 
@@ -166,17 +311,20 @@ final class HVFCacheModel {
 
     /// Previews and unit tests.
     func applyForPreview(
-        _ status: Micropod_V1_CacheStatus?, policy: Micropod_V1_CachePolicy? = nil, error: String? = nil
+        _ status: Micropod_V1_CacheStatus?, policy: Micropod_V1_CachePolicy? = nil, error: String? = nil,
+        hostDiskFootprint: HVFHostDiskFootprint? = nil
     ) {
         self.status = status
         self.units = status?.units ?? []
         self.policy = policy ?? (status?.hasPolicy == true ? status?.policy : nil)
         self.error = error
         self.measuredAt = status != nil ? Date() : nil
+        self.hostDiskFootprint = hostDiskFootprint
     }
 
     static func pruneRequest(
-        apply: Bool, scope: String? = nil, tool: String? = nil, olderThanDays: Int? = nil, all: Bool = true
+        apply: Bool, scope: String? = nil, tool: String? = nil, olderThanDays: Int? = nil,
+        partialGoBuild: Bool? = nil, maxBytes: UInt64? = nil, all: Bool = true
     ) -> Micropod_V1_PruneCachesRequest {
         Micropod_V1_PruneCachesRequest.with { req in
             req.apply = apply
@@ -192,6 +340,13 @@ final class HVFCacheModel {
             if let days = olderThanDays, days > 0 {
                 req.olderThanSecs = Int64(days) * 86_400
                 hasFilter = true
+            }
+            if let maxBytes, maxBytes > 0 {
+                req.maxBytes = maxBytes
+                hasFilter = true
+            }
+            if let partialGoBuild {
+                req.partialGoBuild = partialGoBuild
             }
             req.all = !hasFilter && all
             req.reason = "desktop"
@@ -237,6 +392,52 @@ final class HVFCacheModel {
         if let max = status?.budget.maxBytes, max > 0 { return max }
         if let diskSize = diskSizeBytes { return diskSize }
         return 0
+    }
+
+    var budgetMinFreeBytes: UInt64 {
+        status?.budget.minFreeBytes ?? effectivePolicy?.minFreeBytes ?? 0
+    }
+
+    var budgetUtilizationPct: Double? {
+        guard let budget = status?.budget, budget.hasUtilizationPct else { return nil }
+        return budget.utilizationPct
+    }
+
+    var emptyUnitCount: Int {
+        units.count { $0.bytes == 0 }
+    }
+
+    var emptyScopeCount: Int {
+        guard let scopes = status?.scopes else { return 0 }
+        return scopes.values.count { $0.units.isEmpty }
+    }
+
+    var attachTotal: UInt64 {
+        guard let m = status?.metrics, status?.hasMetrics == true else { return 0 }
+        return m.attach.values.reduce(0, +)
+    }
+
+    var actionableSkipCounts: [(reason: String, count: UInt64)] {
+        guard let m = status?.metrics, status?.hasMetrics == true else { return [] }
+        return m.skip
+            .filter { $0.key != "not-installed" && $0.value > 0 }
+            .sorted { lhs, rhs in lhs.value != rhs.value ? lhs.value > rhs.value : lhs.key < rhs.key }
+            .map { (reason: $0.key, count: $0.value) }
+    }
+
+    var sealedGo: Micropod_V1_SealedGoStatus? {
+        guard let status, status.hasSealed else { return nil }
+        return status.sealed
+    }
+
+    var sealedBatchErrorCount: Int {
+        guard let sealed = sealedGo else { return 0 }
+        return sealed.keys.flatMap(\.batches).reduce(0) { $0 + Int($1.errorCount) }
+    }
+
+    var evictionShortfall: Micropod_V1_CacheEvictionShortfall? {
+        guard let ev = status?.evictions, ev.hasShortfall else { return nil }
+        return ev.shortfall
     }
 
     var sortedUnits: [Micropod_V1_CacheUnit] {

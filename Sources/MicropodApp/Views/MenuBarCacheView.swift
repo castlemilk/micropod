@@ -13,13 +13,32 @@ struct MenuBarCacheView: View {
             let summary = MenuBarCacheSummary(cache: cache, ci: ci, now: context.date)
             VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                 if let hvf = hvfCache, hvf.isAvailable {
+                    let pctText = hvf.budgetUtilizationPct.map { String(format: " (%.0f%%)", $0) } ?? ""
                     row(
                         "HVF caches.ext4",
-                        "\(ByteFormat.string(hvf.totalBytes)) · L0 \(ByteFormat.string(hvf.l0Bytes)) / L1 \(ByteFormat.string(hvf.l1Bytes))"
+                        "\(ByteFormat.string(hvf.totalBytes))\(pctText) · L0 \(ByteFormat.string(hvf.l0Bytes)) / L1 \(ByteFormat.string(hvf.l1Bytes))"
                     )
                     .help(
                         "Guest dependency cache store on caches.ext4 (\(hvf.unitCount) units across \(hvf.scopeCount) scopes)."
                     )
+                    if let free = hvf.diskFreeBytes, let size = hvf.diskSizeBytes {
+                        row("Cache disk free", "\(ByteFormat.string(free)) / \(ByteFormat.string(size))")
+                    }
+                    if let osAlloc = hvf.hostDiskFootprint?.osAllocatedBytes {
+                        let virt = hvf.hostDiskFootprint?.osImageBytes.map { " / \(ByteFormat.string($0))" } ?? ""
+                        row("HVF OS disk (APFS)", "\(ByteFormat.string(osAlloc))\(virt)")
+                    }
+                    if let misses = hvf.actionableSkipCounts.first(where: { $0.reason == "no-store-to-read" }) {
+                        Text("Cache notice: \(misses.count) no-store-to-read skips")
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if hvf.dirtyCount > 0 {
+                        Text("Crash fence: \(hvf.dirtyCount) dirty unit(s)")
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Divider()
                 }
                 row("CI volumes · \(summary.source)", summary.volumeCount)
@@ -39,18 +58,26 @@ struct MenuBarCacheView: View {
                         summary.hasWarning ? Tokens.Palette.warning : Tokens.Palette.secondary
                     )
                     .fixedSize(horizontal: false, vertical: true)
-                Divider()
-                row("Build contexts", summary.build)
-                    .help(
-                        "Known logical build-context content and its configured cap; legacy contexts without file manifests make the total partial. Separate from CI volume storage."
-                    )
-                row("SharedFS packages", summary.packages)
-                    .help(
-                        "SharedFS chunk storage and its configured cap. Zero here does not mean CI volumes or the host dependency proxy are unused."
-                    )
-                Text("Guest use, reclaimable space and benefit unknown")
-                    .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                let showLegacyLocal =
+                    hvfCache?.isAvailable != true
+                    || (cache.snapshot?.buildStats.entries ?? 0) > 0
+                    || (cache.snapshot?.package?.storedBytes ?? 0) > 0
+                if showLegacyLocal {
+                    Divider()
+                    row("Build contexts", summary.build)
+                        .help(
+                            "Known logical build-context content and its configured cap; legacy contexts without file manifests make the total partial. Separate from CI volume storage."
+                        )
+                    row("SharedFS packages", summary.packages)
+                        .help(
+                            "SharedFS chunk storage and its configured cap. Zero here does not mean CI volumes or the host dependency proxy are unused."
+                        )
+                }
+                if hvfCache?.isAvailable != true {
+                    Text("Guest use, reclaimable space and benefit unknown")
+                        .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .font(Tokens.Typography.metadata)
         }

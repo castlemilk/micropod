@@ -39,25 +39,42 @@ bash "$(dirname "$0")/scripts/collect_cache_audit.sh"
 
 If using MCP tools or running commands manually, collect every one of these inputs:
 
-| Layer | CLI Command | MCP Tool / REST Endpoint |
+| Layer | CLI Command | MCP Tool / REST / Connect Endpoint |
 |---|---|---|
 | Machine & API health | `micropod status --json` | `rig_health` / `GET /v1/rig/health` |
-| 15-tool cache overview | `micropod cache status --json` | `cache_status` / `GET /v1/caches` |
-| Per-scope & per-unit breakdown | `micropod cache ls --json` | `cache_ls` / `GET /v1/caches` |
+| 15-tool cache overview (+ metrics & sealed Go) | `micropod cache status --json` | `cache_status` / `GET /v1/caches` (`CacheService/GetCacheStatus`) |
+| Per-scope & per-unit breakdown (`lastWrittenUnix`) | `micropod cache ls --json` | `cache_ls` / `GET /v1/caches` (`CacheService/ListCacheUnits`) |
 | Active cache & trust policy | `micropod cache policy --json` | `cache_policy` / `GET /v1/caches/policy` |
 | Cross-scope Go build duplication | `micropod cache dedupe --buckets 32 --json` | `cache_dedupe` / `GET /v1/caches/dedupe?buckets=32` |
 | Per-container attach/skip diagnosis | `micropod cache explain <id> --json` | `cache_explain` / `GET /v1/caches/explain/{id}` |
 | Dry-run prune simulation (reclaimable) | `micropod cache prune --older-than 14d --dry-run --json` | `cache_prune` (`apply: false`) |
+| HVF disk usage (Images, BuildKit, Volumes, `caches.ext4`, APFS) | `micropod df --json` | `df` / HVF `/system/df` |
 | Sparse vs virtual ext4 disk sizes | `micropod machine disk --json` | `GET /v1/rig/capacity` |
-| Engine capacity & PSI pressure | `micropod machine capacity --json` | `GET /v1/rig/capacity` |
+| Engine capacity, PSI & container resource series | `micropod machine capacity --json` & `micropod machine top --families` | `engine_stats` / `GET /v1/rig/capacity` |
+| Unified HVF telemetry, actionable skips & tracing | `micropod telemetry health`, `micropod telemetry issues --json`, `micropod telemetry trace status` | `telemetry_health`, `telemetry_issues`, `telemetry_traces`, `GET /v1/ci/{health,traces,tracing}` |
+| Unified Prometheus / OTLP metrics (VMM + HVF caches + APFS disks + depproxy) | `micropod telemetry metrics --format prometheus` | `GET /metrics` (5 s cached) / `GET /v1/ci/metrics` |
 | Build-context cache | `micropod build-cache stats` | `build_cache_stats` |
 | SharedFS active views | `micropod share list` | `share_list` |
-| Container/Image/Volume disk usage | `micropod df --json` | `df` / `GET /v1/usage` |
-| Docker/BuildKit breakdown (if HVF running) | `docker system df -v` | Docker Engine socket |
-| Telemetry & Prometheus metrics | `micropod telemetry health` & `micropod telemetry issues --json` | `telemetry_health`, `telemetry_issues`, `GET /metrics`, `GET /v1/ci/metrics` |
 | Host disk allocation | `du -sh ~/.micropod/* ~/.micropod/hvf/* 2>/dev/null` + `ls -lsh ~/.micropod/hvf/*.ext4` | Local filesystem |
 
-> **Important sparse-file nuance on macOS APFS:** Always compare **apparent/virtual size** (`ls -lh`) against **real allocated host blocks** (`ls -lsh` or `stat -f '%b * 512'`). A 32 GiB sparse `caches.ext4` with 1.5 GiB allocated on APFS is healthy; a 32 GiB `caches.ext4` with 31 GiB allocated and no janitor cap is an imminent ENOSPC risk!
+### Unified Prometheus Metrics Surface (`GET /metrics` & `micropod telemetry metrics`)
+
+Micropod automatically resolves the running shared HVF engine (`~/.micropod/hvf/run/{docker.sock,vmm-telemetry.sock}`) and exposes these key Prometheus series (alongside loopback depproxy on `127.0.0.1:7677`):
+
+| Metric Family | What It Measures | Alert / Audit Threshold |
+|---|---|---|
+| `micropod_cache_total_bytes{layer="total\|logical\|L0\|L1"}` | Aggregate `caches.ext4` usage by layer | Compare L0 vs L1 growth & logical vs physical |
+| `micropod_cache_disk_bytes{kind="size\|free\|used"}` | `caches.ext4` filesystem capacity & headroom | Warn if `free < min_free_bytes` or `used/size >= 80%` |
+| `micropod_cache_budget_{bytes,min_free_bytes,utilization_pct}` | Configured janitor cap, emergency floor, % full | Flag `min_free_bytes == 0` or `utilization_pct >= 75%` |
+| `micropod_cache_units_total{state="total\|in_use\|dirty"}` & `micropod_cache_scopes` | Unit/scope cardinality & crash-fence dirty count | Flag `dirty > 0` on idle hosts or excessive 0 B units |
+| `micropod_cache_attach_total{tool}` & `micropod_cache_skip_total{reason}` | Attach throughput & skip reasons (`no-store-to-read`, `user-env`, `user-mount`, `store-failed`, `emulated-platform`) | Investigate any non-zero `no-store-to-read` or `store-failed` |
+| `micropod_cache_sealed_go_{bytes,queue_depth,batches}` | Sealed Go store `used/max/held` and batch status (`published`, `failed`, `with_errors`) | Investigate `failed > 0` or `with_errors > 0` |
+| `micropod_cache_janitor_{passes_total,shortfalls_total}` & `micropod_cache_evicted_bytes_total` | Automated janitor triggers (`timer`, `pressure`, `enospc`, `release`) & shortfall count | Any `shortfalls_total > 0` indicates pinned/dirty starvation |
+| `micropod_hvf_disk_bytes{disk="os\|cache",kind="allocated\|image\|filesystem"}` | Exact macOS APFS allocated blocks vs virtual ext4 size | Compare `os allocated` vs `micropod_storage_bytes{kind="used"}` for sparse bloat |
+| `depcache_requests_total{eco,tier}` & `depcache_bytes_total{eco,source}` & `depcache_store_bytes` | Local dependency proxy hit rate & bytes served locally vs upstream | Healthy CI rigs achieve `>= 80%` local hit ratio; watch `tier="error"` |
+| `micropod_vmm_up`, `micropod_vmm_host_phys_footprint_bytes`, `micropod_vmm_balloon_reclaimed_bytes` | Hypervisor.framework VMM health, host RSS, and reclaimed guest memory | Confirm VMM healthy and balloon reclaiming idle pages |
+
+> **Important sparse-file nuance on macOS APFS:** Always compare **apparent/virtual size** (`micropod_hvf_disk_bytes{kind="image"}`) against **real allocated host blocks** (`kind="allocated"`) AND **guest ext4 used bytes** (`micropod_storage_bytes{kind="used"}` / `micropod_cache_disk_bytes{kind="used"}`). When `allocated - guest_used` exceeds ~10 GiB, deleted guest files have not been trimmed back to APFS.
 
 ## Step 2: Run the 10-Point Cache Diagnostic Checklist
 
@@ -91,8 +108,10 @@ Evaluate every item against the collected evidence:
    - Check stale sandbox base disks / old HVF release payloads (`micropod update hvf prune`, `micropod sandbox prune`).
 9. **BuildKit & OCI Image Bloat:**
    - Check `docker system df -v` / `micropod df`: dangling layers, multi-arch bloat, unused BuildKit cache layers inside `disk.ext4`.
-10. **Observability & App Telemetry Gaps:**
-    - Check whether cache metrics are exposed in `/metrics` and `/v1/ci/metrics`, whether hit/miss ratios or per-container attach rates are tracked over time, whether `observability.yaml` is configured, and whether the desktop `CacheView` / `MenuBarCacheView` surface all active layers, policy controls, dedupe estimates, and alerts.
+10. **Observability, Sealed Go & App Telemetry Health:**
+    - Inspect `micropod telemetry issues` (actionable skips like `no-store-to-read`, `user-env`, `user-mount`, slow API calls, Virtio-FS errors, Ryuk health) and `micropod telemetry metrics --format prometheus` (verify `micropod_cache_*`, `micropod_hvf_disk_bytes`, `micropod_cache_sealed_go_batches`, and `depcache_*` are emitting cleanly).
+    - Check `CacheStatus.sealed` for failed batches or `errorCount > 0` (e.g., depproxy 404s during sealed module seeding) and `CacheStatus.evictions.shortfall` for janitor pressure shortfalls.
+    - Check `observability.yaml` (`micropod telemetry show`) for Prometheus/OTLP/tracing configuration and verify desktop `CacheView` (prune presets, empty-unit filter, Go dedupe sampler, inline policy controls, APFS footprint) and `MenuBarCacheView` reflect live HVF state accurately.
 
 ## Step 3: Produce the Structured Options Report
 

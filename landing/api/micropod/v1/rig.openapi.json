@@ -3,7 +3,7 @@
   "info": {
     "title": "Micropod API \u00b7 RigService",
     "description": "## micropod.v1.RigService\n\nThe rootless rig: which execution mode new workloads use, the shared hvf\n machine's state and lifecycle, and its versioned payload (VMM, kernel,\n initrd, guest tools). The machine is the one MICROPOD_HVF_ROOT names for\n the API process. The REST routes under /v1/rig answer the same data.",
-    "version": "0.13.12",
+    "version": "0.14.0",
     "contact": {
       "name": "Micropod",
       "url": "https://github.com/castlemilk/micropod"
@@ -125,6 +125,124 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.HVFMachineStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/GetEngineContainerStats": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetEngineContainerStats",
+        "description": "One container's (GET /v1/rig/stats/containers/{id}); not_found when the\n engine has no stats for it.",
+        "operationId": "micropod.v1.RigService.GetEngineContainerStats",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.GetEngineContainerStatsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.EngineContainerStatsReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/GetEngineMachineStats": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetEngineMachineStats",
+        "description": "The machine's own series and the sampler's account of itself\n (GET /v1/rig/stats/machine).",
+        "operationId": "micropod.v1.RigService.GetEngineMachineStats",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.EngineStatsQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.EngineMachineStatsReply"
                 }
               }
             }
@@ -420,6 +538,124 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.RigMode"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/ListEngineContainerStats": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "ListEngineContainerStats",
+        "description": "The guest engine's resource series (stats.proto): every container's\n identity, latest sample and, with a window, its series; its families;\n and the machine's: what a CPU, memory and disk sparkline per container\n and for the machine needs, in one request of bounded size. Each call is\n one guest request answered from the engine's own store (no container is\n asked, nothing is listed); unavailable while the machine does not serve\n or its engine predates the routes. GET /v1/rig/stats/containers, with\n the query's fields as URL parameters (since, after, step, fields,\n machine_fields, state, family, labels).",
+        "operationId": "micropod.v1.RigService.ListEngineContainerStats",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.EngineStatsQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.EngineContainerStatsList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/ListEngineFamilyStats": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "ListEngineFamilyStats",
+        "description": "The containers summed by family (GET /v1/rig/stats/families).",
+        "operationId": "micropod.v1.RigService.ListEngineFamilyStats",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.EngineStatsQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.EngineFamilyStatsList"
                 }
               }
             }
@@ -781,6 +1017,1524 @@
         "title": "Empty",
         "additionalProperties": false,
         "description": "The Micropod daemon API is grouped into per-domain services, one per file:\n\n   container.proto \u2014 ContainerService (lifecycle, logs, stats, exec)\n   image.proto     \u2014 ImageService (list, pull, delete)\n   volume.proto    \u2014 VolumeService (volumes + mount policy)\n   network.proto   \u2014 NetworkService\n   compose.proto   \u2014 Compose (up/down over a compose spec)\n   system.proto    \u2014 SystemService (snapshot, usage, app updates)\n\n Empty is shared by every service, so it lives here."
+      },
+      "micropod.v1.EngineContainerSample": {
+        "type": "object",
+        "properties": {
+          "tUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "t_unix_ms",
+            "format": "int64"
+          },
+          "cpuCores": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "cpu_cores",
+            "format": "double",
+            "description": "CPU time used per second (1 = one CPU busy): cpu.stat usage_usec."
+          },
+          "cpuThrottledCores": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "cpu_throttled_cores",
+            "format": "double",
+            "description": "CPU bandwidth throttling per second, summed over CPUs: cpu.stat\n throttled_usec."
+          },
+          "memBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "mem_bytes",
+            "format": "int64",
+            "description": "memory.current: anonymous memory and page cache."
+          },
+          "memWorkingSetBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "mem_working_set_bytes",
+            "format": "int64",
+            "description": "memory.current less memory.stat inactive_file: what `docker stats`\n shows as usage."
+          },
+          "memPressureSomePct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "mem_pressure_some_pct",
+            "format": "double",
+            "description": "The share of the interval (0-100) in which some, or all, of its tasks\n waited on memory (memory.pressure), on CPU (cpu.pressure) or on IO\n (io.pressure)."
+          },
+          "memPressureFullPct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "mem_pressure_full_pct",
+            "format": "double"
+          },
+          "cpuPressureSomePct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "cpu_pressure_some_pct",
+            "format": "double"
+          },
+          "ioPressureSomePct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "io_pressure_some_pct",
+            "format": "double"
+          },
+          "ioReadBps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "io_read_bps",
+            "format": "double",
+            "description": "Bytes per second read from and written to block devices (io.stat,\n every device): the disk, not the page cache. Unset while the guest's\n cgroups do not enable the io controller (the shipped guest enables cpu,\n memory, pids and cpuset only); the machine's disk IO is in\n EngineMachineSample."
+          },
+          "ioWriteBps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "io_write_bps",
+            "format": "double"
+          },
+          "pids": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "pids",
+            "format": "int64",
+            "description": "pids.current: processes and threads."
+          },
+          "rootfsBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "rootfs_bytes",
+            "format": "int64",
+            "description": "Its writable layer's disk, and the disk of the named volumes it mounts\n (shared dependency caches left out), measured at most once a minute."
+          },
+          "volumesBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "volumes_bytes",
+            "format": "int64"
+          },
+          "memPeakBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "mem_peak_bytes",
+            "format": "int64",
+            "description": "Latest sample only: memory.peak (since the start), memory.max (unset\n for none), memory.events oom_kill, and when the sizes were measured."
+          },
+          "memMaxBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "mem_max_bytes",
+            "format": "int64"
+          },
+          "oomKills": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "oom_kills",
+            "format": "int64"
+          },
+          "diskUnixMs": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "disk_unix_ms",
+            "format": "int64"
+          },
+          "memPressureSomeAvg10": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "mem_pressure_some_avg10",
+            "format": "double",
+            "description": "memory.pressure \"some\" and \"full\" avg10: the kernel's own ~10 s running\n share (0-100) in which some, or all, of its tasks waited on memory, as\n the memory-pressure rule read it (every 2 s) at most 2 s before\n t_unix_ms. \"full\" is what the rule judges."
+          },
+          "memPressureFullAvg10": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "mem_pressure_full_avg10",
+            "format": "double"
+          },
+          "memEventsMax": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "mem_events_max",
+            "format": "int64",
+            "description": "memory.events since the sample before: \"max\" (a charge met memory.max),\n \"oom\" (the limit was hit and reclaim failed), \"oom_kill\" (the OOM killer\n ended a process). Unset in the first sample of a start."
+          },
+          "memEventsOom": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "mem_events_oom",
+            "format": "int64"
+          },
+          "memEventsOomKill": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "mem_events_oom_kill",
+            "format": "int64"
+          }
+        },
+        "title": "EngineContainerSample",
+        "additionalProperties": false,
+        "description": "One sample of a container. Rates are over the interval before t_unix_ms;\n gauges are the value at it."
+      },
+      "micropod.v1.EngineContainerSeries": {
+        "type": "object",
+        "properties": {
+          "startUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "start_unix_ms",
+            "format": "int64"
+          },
+          "stepMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "step_ms",
+            "format": "int64"
+          },
+          "count": {
+            "type": "integer",
+            "title": "count"
+          },
+          "cpuCores": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "cpu_cores"
+          },
+          "cpuThrottledCores": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "cpu_throttled_cores"
+          },
+          "memBytes": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_bytes"
+          },
+          "memWorkingSetBytes": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_working_set_bytes"
+          },
+          "memPressureSomePct": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_pressure_some_pct"
+          },
+          "memPressureFullPct": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_pressure_full_pct"
+          },
+          "cpuPressureSomePct": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "cpu_pressure_some_pct"
+          },
+          "ioPressureSomePct": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "io_pressure_some_pct"
+          },
+          "ioReadBps": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "io_read_bps"
+          },
+          "ioWriteBps": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "io_write_bps"
+          },
+          "pids": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "pids"
+          },
+          "rootfsBytes": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "rootfs_bytes"
+          },
+          "volumesBytes": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "volumes_bytes"
+          },
+          "memPressureSomeAvg10": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_pressure_some_avg10",
+            "description": "The avg10 shares' bucket is the max of the samples in it; the\n memory.events counts' is their sum (the events in the bucket)."
+          },
+          "memPressureFullAvg10": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_pressure_full_avg10"
+          },
+          "memEventsMax": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_events_max"
+          },
+          "memEventsOom": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_events_oom"
+          },
+          "memEventsOomKill": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_events_oom_kill"
+          }
+        },
+        "title": "EngineContainerSeries",
+        "additionalProperties": false,
+        "description": "A series on a grid: bucket i covers [start_unix_ms + i*step_ms,\n start_unix_ms + (i+1)*step_ms), and every column has count values. A\n bucket's value is the mean of the samples in it for rates and shares,\n the max for memory, pids and sizes; NaN where no sample fell. Columns the\n call did not ask for are empty."
+      },
+      "micropod.v1.EngineContainerStats": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id",
+            "description": "The full container ID."
+          },
+          "name": {
+            "type": "string",
+            "title": "name"
+          },
+          "image": {
+            "type": "string",
+            "title": "image",
+            "description": "The image as the create named it, and its ID."
+          },
+          "imageId": {
+            "type": "string",
+            "title": "image_id"
+          },
+          "family": {
+            "type": "string",
+            "title": "family",
+            "description": "Its family: a delegated Docker socket's owner and everything created\n on it, named by the owner's io.micropod.family label or its name; or\n every container the host made with the same io.micropod.family label\n (X-Micropod-Family); \"\" for what the host made without one."
+          },
+          "ownerId": {
+            "type": "string",
+            "title": "owner_id",
+            "description": "The container whose delegated socket created it; \"\" when the host did."
+          },
+          "trust": {
+            "type": "string",
+            "title": "trust",
+            "description": "trusted, untrusted or readonly; \"\" when it has no cache plan."
+          },
+          "cacheScope": {
+            "type": "string",
+            "title": "cache_scope",
+            "description": "Its dependency-cache scope."
+          },
+          "standIn": {
+            "type": "string",
+            "title": "stand_in",
+            "description": "What the engine serves it as (buildkitd, binfmt), when a stand-in."
+          },
+          "labels": {
+            "type": "object",
+            "title": "labels",
+            "additionalProperties": {
+              "type": "string",
+              "title": "value"
+            }
+          },
+          "limits": {
+            "title": "limits",
+            "$ref": "#/components/schemas/micropod.v1.EngineStatsLimits"
+          },
+          "state": {
+            "type": "string",
+            "title": "state",
+            "description": "created, running, paused, restarting, exited, dead, or removed (no\n longer in the engine)."
+          },
+          "createdUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "created_unix_ms",
+            "format": "int64"
+          },
+          "startedUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "started_unix_ms",
+            "format": "int64",
+            "description": "The latest start; 0 before the first."
+          },
+          "finishedUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "finished_unix_ms",
+            "format": "int64",
+            "description": "The latest exit; 0 while it runs or before its first exit."
+          },
+          "exitCode": {
+            "type": "integer",
+            "title": "exit_code",
+            "format": "int32"
+          },
+          "oomKilled": {
+            "type": "boolean",
+            "title": "oom_killed"
+          },
+          "restarts": {
+            "type": "integer",
+            "title": "restarts",
+            "description": "Starts by its restart policy."
+          },
+          "latest": {
+            "title": "latest",
+            "description": "The newest sample; unset before the first, and after its series went.\n A container that stopped keeps its last.",
+            "$ref": "#/components/schemas/micropod.v1.EngineContainerSample"
+          },
+          "series": {
+            "title": "series",
+            "description": "Its buckets on the answer's grid, when the call asked for a window.",
+            "$ref": "#/components/schemas/micropod.v1.EngineContainerSeries"
+          },
+          "pressureGuard": {
+            "title": "pressure_guard",
+            "description": "What the engine's memory-pressure rule makes of it (docs/shared-engine-\n rig.md \"A container that thrashes at its memory limit\"); unset for a\n container the rule never followed (one that never ran).",
+            "$ref": "#/components/schemas/micropod.v1.EnginePressureGuardState"
+          }
+        },
+        "title": "EngineContainerStats",
+        "additionalProperties": false,
+        "description": "One container: who it is, what it may use, how it ended, its latest\n sample and its series."
+      },
+      "micropod.v1.EngineContainerStats.LabelsEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": "string",
+            "title": "value"
+          }
+        },
+        "title": "LabelsEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.EngineContainerStatsList": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "title": "schema",
+            "description": "\"micropod.stats.v1\"."
+          },
+          "sampledUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "sampled_unix_ms",
+            "format": "int64",
+            "description": "The latest sample's time (Unix ms); every series ends with it."
+          },
+          "intervalSeconds": {
+            "type": "number",
+            "title": "interval_seconds",
+            "format": "double"
+          },
+          "containers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.EngineContainerStats"
+            },
+            "title": "containers",
+            "description": "Newest first. A container is listed while the engine has it and, once\n removed, while its series is kept (30 minutes after it stopped)."
+          },
+          "families": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.EngineFamilyStats"
+            },
+            "title": "families",
+            "description": "The containers above summed by family, the most running first."
+          },
+          "machine": {
+            "title": "machine",
+            "description": "Unset on a container's own (delegated) Docker socket.",
+            "$ref": "#/components/schemas/micropod.v1.EngineMachineStats"
+          },
+          "sampler": {
+            "title": "sampler",
+            "description": "Unset on a container's own (delegated) Docker socket.",
+            "$ref": "#/components/schemas/micropod.v1.EngineStatsSampler"
+          }
+        },
+        "title": "EngineContainerStatsList",
+        "additionalProperties": false,
+        "description": "ListEngineContainerStats: every container, its families and the machine,\n in one answer."
+      },
+      "micropod.v1.EngineContainerStatsReply": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "title": "schema"
+          },
+          "sampledUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "sampled_unix_ms",
+            "format": "int64"
+          },
+          "intervalSeconds": {
+            "type": "number",
+            "title": "interval_seconds",
+            "format": "double"
+          },
+          "container": {
+            "title": "container",
+            "$ref": "#/components/schemas/micropod.v1.EngineContainerStats"
+          }
+        },
+        "title": "EngineContainerStatsReply",
+        "additionalProperties": false
+      },
+      "micropod.v1.EngineFamilyStats": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "name"
+          },
+          "containers": {
+            "type": "integer",
+            "title": "containers"
+          },
+          "running": {
+            "type": "integer",
+            "title": "running"
+          },
+          "latest": {
+            "title": "latest",
+            "$ref": "#/components/schemas/micropod.v1.EngineContainerSample"
+          },
+          "series": {
+            "title": "series",
+            "$ref": "#/components/schemas/micropod.v1.EngineContainerSeries"
+          }
+        },
+        "title": "EngineFamilyStats",
+        "additionalProperties": false,
+        "description": "A family's containers summed: the latest sample over those running, the\n series over every member the answer lists."
+      },
+      "micropod.v1.EngineFamilyStatsList": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "title": "schema"
+          },
+          "sampledUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "sampled_unix_ms",
+            "format": "int64"
+          },
+          "intervalSeconds": {
+            "type": "number",
+            "title": "interval_seconds",
+            "format": "double"
+          },
+          "families": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.EngineFamilyStats"
+            },
+            "title": "families"
+          }
+        },
+        "title": "EngineFamilyStatsList",
+        "additionalProperties": false
+      },
+      "micropod.v1.EngineMachineSample": {
+        "type": "object",
+        "properties": {
+          "tUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "t_unix_ms",
+            "format": "int64"
+          },
+          "cpuCores": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "cpu_cores",
+            "format": "double",
+            "description": "Busy CPUs over the interval (/proc/stat)."
+          },
+          "memUsedBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "mem_used_bytes",
+            "format": "int64",
+            "description": "MemTotal - MemAvailable, and MemAvailable."
+          },
+          "memAvailableBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "mem_available_bytes",
+            "format": "int64"
+          },
+          "cpuPressureSomePct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "cpu_pressure_some_pct",
+            "format": "double",
+            "description": "The share of the interval (0-100) stalled (/proc/pressure)."
+          },
+          "memPressureSomePct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "mem_pressure_some_pct",
+            "format": "double"
+          },
+          "memPressureFullPct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "mem_pressure_full_pct",
+            "format": "double"
+          },
+          "ioPressureSomePct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "io_pressure_some_pct",
+            "format": "double"
+          },
+          "ioPressureFullPct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "io_pressure_full_pct",
+            "format": "double"
+          },
+          "osDiskFreeBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "os_disk_free_bytes",
+            "format": "int64"
+          },
+          "cacheDiskFreeBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cache_disk_free_bytes",
+            "format": "int64",
+            "description": "Unset without a cache disk."
+          },
+          "containersRunning": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "containers_running",
+            "format": "int64"
+          },
+          "containersCpuCores": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "containers_cpu_cores",
+            "format": "double"
+          },
+          "containersMemBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "containers_mem_bytes",
+            "format": "int64"
+          },
+          "containersMemWorkingSetBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "containers_mem_working_set_bytes",
+            "format": "int64"
+          },
+          "containersIoReadBps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "containers_io_read_bps",
+            "format": "double"
+          },
+          "containersIoWriteBps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "containers_io_write_bps",
+            "format": "double"
+          },
+          "containersPids": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "containers_pids",
+            "format": "int64"
+          },
+          "load1": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "load1",
+            "format": "double"
+          },
+          "osDiskReadBps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "os_disk_read_bps",
+            "format": "double",
+            "description": "Bytes per second the guest read from and wrote to its OS disk and its\n cache disk (/proc/diskstats): all of the machine's disk IO, whoever\n caused it. Unset without a cache disk."
+          },
+          "osDiskWriteBps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "os_disk_write_bps",
+            "format": "double"
+          },
+          "cacheDiskReadBps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "cache_disk_read_bps",
+            "format": "double"
+          },
+          "cacheDiskWriteBps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "cache_disk_write_bps",
+            "format": "double"
+          }
+        },
+        "title": "EngineMachineSample",
+        "additionalProperties": false,
+        "description": "One sample of the machine: the guest kernel's figures, then the sums over\n the containers sampled in the same pass."
+      },
+      "micropod.v1.EngineMachineSeries": {
+        "type": "object",
+        "properties": {
+          "startUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "start_unix_ms",
+            "format": "int64"
+          },
+          "stepMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "step_ms",
+            "format": "int64"
+          },
+          "count": {
+            "type": "integer",
+            "title": "count"
+          },
+          "cpuCores": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "cpu_cores"
+          },
+          "memUsedBytes": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_used_bytes"
+          },
+          "memAvailableBytes": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_available_bytes"
+          },
+          "cpuPressureSomePct": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "cpu_pressure_some_pct"
+          },
+          "memPressureSomePct": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_pressure_some_pct"
+          },
+          "memPressureFullPct": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "mem_pressure_full_pct"
+          },
+          "ioPressureSomePct": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "io_pressure_some_pct"
+          },
+          "ioPressureFullPct": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "io_pressure_full_pct"
+          },
+          "osDiskFreeBytes": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "os_disk_free_bytes"
+          },
+          "cacheDiskFreeBytes": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "cache_disk_free_bytes"
+          },
+          "containersRunning": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "containers_running"
+          },
+          "containersCpuCores": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "containers_cpu_cores"
+          },
+          "containersMemBytes": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "containers_mem_bytes"
+          },
+          "containersMemWorkingSetBytes": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "containers_mem_working_set_bytes"
+          },
+          "containersIoReadBps": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "containers_io_read_bps"
+          },
+          "containersIoWriteBps": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "containers_io_write_bps"
+          },
+          "containersPids": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "containers_pids"
+          },
+          "load1": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "load1"
+          },
+          "osDiskReadBps": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "os_disk_read_bps"
+          },
+          "osDiskWriteBps": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "os_disk_write_bps"
+          },
+          "cacheDiskReadBps": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "cache_disk_read_bps"
+          },
+          "cacheDiskWriteBps": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "title": "cache_disk_write_bps"
+          }
+        },
+        "title": "EngineMachineSeries",
+        "additionalProperties": false,
+        "description": "The machine's series: as EngineContainerSeries; free space and available\n memory buckets are the min, used memory, counts and pids the max."
+      },
+      "micropod.v1.EngineMachineStats": {
+        "type": "object",
+        "properties": {
+          "cpus": {
+            "type": "integer",
+            "title": "cpus"
+          },
+          "memoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_bytes",
+            "format": "int64"
+          },
+          "osDiskTotalBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "os_disk_total_bytes",
+            "format": "int64"
+          },
+          "cacheDiskTotalBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "cache_disk_total_bytes",
+            "format": "int64",
+            "description": "0 without a cache disk."
+          },
+          "latest": {
+            "title": "latest",
+            "$ref": "#/components/schemas/micropod.v1.EngineMachineSample"
+          },
+          "series": {
+            "title": "series",
+            "$ref": "#/components/schemas/micropod.v1.EngineMachineSeries"
+          },
+          "pressureGuard": {
+            "title": "pressure_guard",
+            "description": "The memory-pressure rule's policy in force and its counts since the\n engine started.",
+            "$ref": "#/components/schemas/micropod.v1.EnginePressureGuardSummary"
+          }
+        },
+        "title": "EngineMachineStats",
+        "additionalProperties": false
+      },
+      "micropod.v1.EngineMachineStatsReply": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "title": "schema"
+          },
+          "sampledUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "sampled_unix_ms",
+            "format": "int64"
+          },
+          "intervalSeconds": {
+            "type": "number",
+            "title": "interval_seconds",
+            "format": "double"
+          },
+          "machine": {
+            "title": "machine",
+            "$ref": "#/components/schemas/micropod.v1.EngineMachineStats"
+          },
+          "sampler": {
+            "title": "sampler",
+            "$ref": "#/components/schemas/micropod.v1.EngineStatsSampler"
+          }
+        },
+        "title": "EngineMachineStatsReply",
+        "additionalProperties": false
+      },
+      "micropod.v1.EnginePressureGuardState": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "state",
+            "description": "cool (followed, not thrashing), hot (thrashing at its limit: the run is\n being counted), would_kill (a run reached its verdict under the action\n report, held until the run eases), killed (the rule killed it: its exit\n is 137 and oom_killed), kill_failed (the kill was refused; the run is\n not judged again until it eases), off (not judged: the action is off,\n or the container is paused)."
+          },
+          "hotSinceUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "hot_since_unix_ms",
+            "format": "int64",
+            "description": "When the current hot run began (of a container that stopped, its last\n one); 0 for none."
+          },
+          "hotSeconds": {
+            "type": "number",
+            "title": "hot_seconds",
+            "format": "double",
+            "description": "The run's observed length (a gap of more than 10 s between two reads\n counts 10 s), and its highest memory.pressure \"full\" avg10, in percent."
+          },
+          "peakFullAvg10": {
+            "type": "number",
+            "title": "peak_full_avg10",
+            "format": "double"
+          },
+          "reason": {
+            "type": "string",
+            "title": "reason",
+            "description": "would_kill, killed, kill_failed: the reason the kill gives (\"killed:\n sustained memory pressure at its 8 GiB limit (...)\"), as the container's\n stderr and inspect's State.Error have it."
+          },
+          "updatedUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "updated_unix_ms",
+            "format": "int64",
+            "description": "When the rule last read the container's cgroup."
+          }
+        },
+        "title": "EnginePressureGuardState",
+        "additionalProperties": false,
+        "description": "One container under the memory-pressure rule: the rule reads its cgroup\n every 2 s and kills one that thrashes at its own memory limit (memory\n stall \"full\" avg10 at or over the policy's threshold while at its limit)\n for the policy's seconds. Of a container that stopped: its last state\n while it ran, or killed when the rule's kill ended it."
+      },
+      "micropod.v1.EnginePressureGuardSummary": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "action",
+            "description": "kill, report or off (machine.json cache.memoryPressure)."
+          },
+          "fullAvg10": {
+            "type": "number",
+            "title": "full_avg10",
+            "format": "double",
+            "description": "The memory.pressure \"full\" avg10 (percent) at or over which a container\n at its limit is thrashing, and for how many seconds in a row."
+          },
+          "seconds": {
+            "type": "integer",
+            "title": "seconds"
+          },
+          "watched": {
+            "type": "integer",
+            "title": "watched",
+            "description": "Running containers followed, and of them hot now."
+          },
+          "hot": {
+            "type": "integer",
+            "title": "hot"
+          },
+          "killsTotal": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "kills_total",
+            "format": "int64"
+          },
+          "killFailuresTotal": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "kill_failures_total",
+            "format": "int64"
+          },
+          "reportsTotal": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "reports_total",
+            "format": "int64",
+            "description": "Verdicts under report (a container that would have been killed)."
+          },
+          "runsTotal": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "runs_total",
+            "format": "int64",
+            "description": "Hot runs begun, and those that eased before a verdict."
+          },
+          "easedTotal": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "eased_total",
+            "format": "int64"
+          }
+        },
+        "title": "EnginePressureGuardSummary",
+        "additionalProperties": false
+      },
+      "micropod.v1.EngineStatsLimits": {
+        "type": "object",
+        "properties": {
+          "cpus": {
+            "type": "number",
+            "title": "cpus",
+            "format": "double",
+            "description": "CPUs of CPU quota; 0 for none."
+          },
+          "memoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_bytes",
+            "format": "int64"
+          },
+          "pids": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "pids",
+            "format": "int64"
+          }
+        },
+        "title": "EngineStatsLimits",
+        "additionalProperties": false,
+        "description": "What the engine gave the container (its configuration, as `docker\n inspect` shows it)."
+      },
+      "micropod.v1.EngineStatsQuery": {
+        "type": "object",
+        "properties": {
+          "sinceSeconds": {
+            "type": "integer",
+            "title": "since_seconds",
+            "maximum": 86400,
+            "description": "How far back the series go, in seconds (at most 86400). 0: the\n container list carries no series; the other calls use 600."
+          },
+          "afterUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "after_unix_ms",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Only buckets from the one holding after_unix_ms + 1 on: a client that\n polls replaces its buckets from the answer's start_unix_ms on."
+          },
+          "stepSeconds": {
+            "type": "integer",
+            "title": "step_seconds",
+            "maximum": 86400,
+            "description": "Bucket width in seconds (at most 86400); 0 is the sampler's own\n resolution (the interval within the last hour, a minute beyond it). It\n is rounded up to a whole number of that resolution, and widened so a\n series has at most 720 buckets."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "fields",
+            "description": "The series columns to return, by field name (EngineContainerSample's\n value fields; for GetEngineMachineStats, EngineMachineSample's). Empty:\n every column."
+          },
+          "machineFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "machine_fields",
+            "description": "ListEngineContainerStats only: the machine's columns. Empty: every one."
+          },
+          "state": {
+            "type": "string",
+            "title": "state",
+            "enum": [
+              "",
+              "all",
+              "running",
+              "exited"
+            ],
+            "description": "running, exited (exited, dead or removed) or all; empty is all."
+          },
+          "family": {
+            "type": "string",
+            "title": "family",
+            "description": "Only this family's containers."
+          },
+          "labels": {
+            "type": "string",
+            "title": "labels",
+            "enum": [
+              "",
+              "default",
+              "all",
+              "none"
+            ],
+            "description": "Which labels a container carries: default (io.micropod.*, cuttle.*,\n cuttlefish.*, the compose project and service, org.testcontainers*),\n all, or none."
+          }
+        },
+        "title": "EngineStatsQuery",
+        "additionalProperties": false,
+        "description": "What every stats call takes. A window is counted back from the latest\n sample, not from the request."
+      },
+      "micropod.v1.EngineStatsSampler": {
+        "type": "object",
+        "properties": {
+          "intervalSeconds": {
+            "type": "number",
+            "title": "interval_seconds",
+            "format": "double"
+          },
+          "diskIntervalSeconds": {
+            "type": "number",
+            "title": "disk_interval_seconds",
+            "format": "double",
+            "description": "0: sizes are not measured."
+          },
+          "retainExitedSeconds": {
+            "type": "number",
+            "title": "retain_exited_seconds",
+            "format": "double"
+          },
+          "maxMemoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "max_memory_bytes",
+            "format": "int64"
+          },
+          "memoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_bytes",
+            "format": "int64",
+            "description": "What the series hold now."
+          },
+          "series": {
+            "type": "integer",
+            "title": "series"
+          },
+          "points": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "points",
+            "format": "int64"
+          },
+          "passes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "passes",
+            "format": "int64"
+          },
+          "containersSampled": {
+            "type": "integer",
+            "title": "containers_sampled"
+          },
+          "lastPassUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "last_pass_unix_ms",
+            "format": "int64"
+          },
+          "lastPassMs": {
+            "type": "number",
+            "title": "last_pass_ms",
+            "format": "double",
+            "description": "The latest pass's wall time and its thread's CPU time."
+          },
+          "lastPassCpuMs": {
+            "type": "number",
+            "title": "last_pass_cpu_ms",
+            "format": "double"
+          },
+          "cpuSecondsTotal": {
+            "type": "number",
+            "title": "cpu_seconds_total",
+            "format": "double"
+          },
+          "diskPasses": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "disk_passes",
+            "format": "int64"
+          },
+          "lastDiskPassMs": {
+            "type": "number",
+            "title": "last_disk_pass_ms",
+            "format": "double"
+          },
+          "diskCpuSecondsTotal": {
+            "type": "number",
+            "title": "disk_cpu_seconds_total",
+            "format": "double"
+          },
+          "evictedPoints": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "evicted_points",
+            "format": "int64",
+            "description": "Points the memory budget took back."
+          },
+          "lastPassLockMs": {
+            "type": "number",
+            "title": "last_pass_lock_ms",
+            "format": "double",
+            "description": "How long the latest pass held the engine's lock (copying a few fields\n of each container): what a container start or stop could have waited."
+          }
+        },
+        "title": "EngineStatsSampler",
+        "additionalProperties": false,
+        "description": "The sampler's account of itself: its policy (machine.json cache.stats),\n what it holds, and what it has cost."
+      },
+      "micropod.v1.GetEngineContainerStatsRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id",
+            "minLength": 1,
+            "description": "A container ID, a name (one still in the engine first, else the latest\n to stop), or a unique ID prefix of at least 4 characters."
+          },
+          "query": {
+            "title": "query",
+            "$ref": "#/components/schemas/micropod.v1.EngineStatsQuery"
+          }
+        },
+        "title": "GetEngineContainerStatsRequest",
+        "additionalProperties": false
       },
       "micropod.v1.HVFMachineAutostart": {
         "type": "object",

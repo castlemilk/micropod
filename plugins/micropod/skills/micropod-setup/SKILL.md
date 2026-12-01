@@ -1,6 +1,6 @@
 ---
 name: micropod-setup
-description: Install, onboard, configure, troubleshoot, and upgrade Micropod on macOS Apple Silicon. Use when setting up Micropod on a developer Mac or headless Mac mini CI runner, wiring Docker CLI/Compose/Buildx/Testcontainers, registering the 74-tool micropod MCP server in AI editors, migrating storage to an external APFS drive, integrating Cuttlefish runner fleets, or managing signed Ed25519 self-updates and HVF rollbacks.
+description: Install, onboard, configure, troubleshoot, and upgrade Micropod on macOS Apple Silicon. Use when setting up Micropod on a developer Mac or headless Mac mini CI runner, wiring Docker CLI/Compose/Buildx/Testcontainers, registering the 75-tool micropod MCP server in AI editors, migrating storage to an external APFS drive, integrating Cuttlefish runner fleets, or managing signed Ed25519 self-updates and HVF rollbacks.
 ---
 
 # Micropod Setup & Onboarding
@@ -126,7 +126,7 @@ For **single-developer laptops** (all local builds trusted), keep `--default-tru
    ```
    *(Or install globally non-interactively: `npx skills add castlemilk/micropod -g -y`.)*
 
-2. **Register the 74-tool `micropod-mcp` server** in the user's client:
+2. **Register the 75-tool `micropod-mcp` server** in the user's client:
    - **Claude Code:** `claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"` (or install the repo plugin `plugins/micropod`)
    - **Cursor / Windsurf / Antigravity / generic MCP JSON:**
      ```json

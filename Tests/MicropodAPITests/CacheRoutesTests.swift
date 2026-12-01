@@ -490,3 +490,107 @@ private final class FakeGuestEngine: @unchecked Sendable {
         _ = response.withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
     }
 }
+
+final class CacheObservabilityModelTests: XCTestCase {
+    func testCacheProtoAndControlPlaneJSONPreserveMetricsSealedAndEvictionDetails() throws {
+        let raw = #"""
+            {
+              "root": "/var/lib/micropod/caches",
+              "mountPoint": "/micropod/cache",
+              "policyDigest": "abc123",
+              "scopes": {"global": ["gomod"], "empty-scope": []},
+              "units": [{
+                "scope": "global", "kind": "gomod", "unit": "gomod", "layer": "L0",
+                "path": "scopes/global/gomod", "bytes": 1024, "logicalBytes": 1000,
+                "files": 12, "lastUsedUnix": 1700000000, "lastWrittenUnix": 1700000100,
+                "inUse": false, "dirty": false
+              }],
+              "evictions": {
+                "evictions": 2, "evictedUnits": 3, "evictedFiles": 40, "evictedBytes": 8192,
+                "byReason": {"age": {"units": 3, "files": 40, "bytes": 8192}},
+                "shortfall": {"unix": 1700000200, "trigger": "pressure", "needBytes": 1000, "shortBytes": 500, "freeBytes": 200, "reserveBytes": 700}
+              },
+              "metrics": {
+                "cache_attach": {"gomod": 42},
+                "cache_skip": {"no-store-to-read": 7},
+                "cache_janitor_passes": {"timer": 15},
+                "cache_janitor_shortfalls": 1,
+                "cache_probes": 3,
+                "cache_probe_failures": 0,
+                "cache_prune_skipped_dirty": 2
+              },
+              "sealed": {
+                "mode": "modules",
+                "usedBytes": 2048,
+                "maxBytes": 8192,
+                "queueDepth": 0,
+                "keys": [{
+                  "key": "k1",
+                  "pinned": true,
+                  "goVersion": "go1.27.4",
+                  "batches": [{"id": "b1", "kind": "modules", "config": "cgo1", "status": "published", "errors": ["404"]}]
+                }]
+              }
+            }
+            """#
+        let inspection = try JSONDecoder().decode(HVFCacheInspection.self, from: Data(raw.utf8))
+        let proto = CacheProto.status(inspection)
+        XCTAssertEqual(proto.units.first?.lastWrittenUnix, 1_700_000_100)
+        XCTAssertEqual(proto.evictions.byReason["age"]?.bytes, 8192)
+        XCTAssertEqual(proto.evictions.shortfall.shortBytes, 500)
+        XCTAssertEqual(proto.metrics.attach["gomod"], 42)
+        XCTAssertEqual(proto.metrics.skip["no-store-to-read"], 7)
+        XCTAssertEqual(proto.metrics.janitorPasses["timer"], 15)
+        XCTAssertEqual(proto.sealed.mode, "modules")
+        XCTAssertEqual(proto.sealed.keys.first?.batches.first?.errorCount, 1)
+
+        let json = ControlPlaneJSON.status(proto)
+        XCTAssertNotNil(json["metrics"])
+        XCTAssertNotNil(json["sealed"])
+    }
+
+    func testHVFSystemDFDecodeComputesCategoryTotalsAndReclaimable() throws {
+        let raw = #"""
+            {
+              "Images": [
+                {"Id": "sha256:aaa", "RepoTags": ["app:1"], "Size": 1000, "Containers": 1, "Created": 10},
+                {"Id": "sha256:bbb", "RepoTags": ["old:1"], "Size": 2500, "Containers": 0, "Created": 5}
+              ],
+              "Containers": [
+                {"Id": "c1", "State": "running", "SizeRw": 400},
+                {"Id": "c2", "State": "exited", "SizeRw": 600}
+              ],
+              "Volumes": [
+                {"Name": "v1", "UsageData": {"Size": 5000, "RefCount": 0}},
+                {"Name": "v2", "UsageData": {"Size": 2000, "RefCount": 1}}
+              ],
+              "BuildCache": [
+                {"Size": 3000, "InUse": false, "Shared": false},
+                {"Size": 1000, "InUse": true, "Shared": true}
+              ]
+            }
+            """#
+        let report = try HVFSystemDFReport.decode(from: Data(raw.utf8))
+        XCTAssertEqual(report.images.sizeBytes, 3500)
+        XCTAssertEqual(report.images.reclaimableBytes, 2500)
+        XCTAssertEqual(report.containers.activeCount, 1)
+        XCTAssertEqual(report.containers.reclaimableBytes, 600)
+        XCTAssertEqual(report.volumes.reclaimableBytes, 5000)
+        XCTAssertEqual(report.buildCache.reclaimableBytes, 3000)
+    }
+
+    func testResolveTelemetryTargetPrefersHVFWhenLegacyCIWorkerIsStopped() throws {
+        let tmp = URL(fileURLWithPath: "/tmp/mp-tel-\(UUID().uuidString.prefix(8))")
+        let layout = HVFMachineLayout(root: tmp)
+        try FileManager.default.createDirectory(at: layout.runDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        FileManager.default.createFile(atPath: layout.dockerSocket.path, contents: Data())
+        let target = CIWorker.resolveTelemetryTarget(environment: [
+            "MICROPOD_HVF_ROOT": tmp.path,
+            "HOME": tmp.path,
+        ])
+        XCTAssertEqual(target.hvfLayout?.root.path, layout.root.path)
+        XCTAssertEqual(target.dockerSocket.path, layout.dockerSocket.path)
+        XCTAssertEqual(target.telemetrySocket.path, layout.vmmTelemetrySocket.path)
+    }
+}

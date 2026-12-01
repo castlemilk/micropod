@@ -237,6 +237,25 @@ enum CacheProto {
                     $0.evictedBytes = e.evictedBytes
                     if let at = e.lastSweepUnix { $0.lastSweepUnix = at }
                     if let why = e.lastSweepReason { $0.lastSweepReason = why }
+                    if let byReason = e.byReason {
+                        $0.byReason = byReason.mapValues { rc in
+                            .with {
+                                $0.units = rc.units
+                                $0.files = rc.files
+                                $0.bytes = rc.bytes
+                            }
+                        }
+                    }
+                    if let sf = e.shortfall {
+                        $0.shortfall = .with {
+                            $0.unix = sf.unix
+                            $0.trigger = sf.trigger
+                            $0.needBytes = sf.needBytes
+                            $0.shortBytes = sf.shortBytes
+                            $0.freeBytes = sf.freeBytes
+                            $0.reserveBytes = sf.reserveBytes
+                        }
+                    }
                 }
             }
             $0.discardedAtStart = s.discardedAtStart ?? []
@@ -252,6 +271,64 @@ enum CacheProto {
                 }
             }
             if let why = s.unavailable { $0.unavailable = why }
+            if let m = s.metrics {
+                $0.metrics = .with {
+                    $0.attach = m.attach ?? [:]
+                    $0.skip = m.skip ?? [:]
+                    $0.janitorPasses = m.janitorPasses ?? [:]
+                    if let v = m.janitorShortfalls { $0.janitorShortfalls = v }
+                    if let v = m.probes { $0.probes = v }
+                    if let v = m.probeFailures { $0.probeFailures = v }
+                    if let v = m.pruneSkippedDirty { $0.pruneSkippedDirty = v }
+                }
+            }
+            if let sealed = s.sealed {
+                $0.sealed = .with {
+                    $0.mode = sealed.mode
+                    if let why = sealed.modulesWhyNot { $0.modulesWhyNot = why }
+                    if let q = sealed.queueDepth { $0.queueDepth = Int32(clamping: q) }
+                    if let running = sealed.running { $0.running = running }
+                    if let maxB = sealed.maxBytes { $0.maxBytes = maxB }
+                    if let usedB = sealed.usedBytes { $0.usedBytes = usedB }
+                    if let heldB = sealed.heldBytes { $0.heldBytes = heldB }
+                    $0.overlay = sealed.overlay ?? [:]
+                    $0.keys = (sealed.keys ?? []).map { k in
+                        .with {
+                            $0.key = k.key
+                            if let ref = k.ref { $0.ref = ref }
+                            if let imageID = k.imageID { $0.imageID = imageID }
+                            $0.pinned = k.pinned
+                            if let go = k.goVersion { $0.goVersion = go }
+                            if let series = k.series {
+                                $0.series = series.mapValues { sr in
+                                    .with {
+                                        if let cur = sr.current { $0.current = cur }
+                                        if let pub = sr.published { $0.published = pub }
+                                        if let files = sr.files { $0.files = files }
+                                        if let bytes = sr.bytes { $0.bytes = bytes }
+                                        $0.generations = sr.generations ?? []
+                                        $0.held = sr.held ?? []
+                                    }
+                                }
+                            }
+                            $0.batches = (k.batches ?? []).map { b in
+                                .with {
+                                    $0.id = b.id
+                                    $0.kind = b.kind
+                                    $0.config = b.config
+                                    $0.status = b.status
+                                    if let scope = b.scope { $0.scope = scope }
+                                    if let files = b.files { $0.files = files }
+                                    if let bytes = b.bytes { $0.bytes = bytes }
+                                    if let reason = b.reason { $0.reason = reason }
+                                    if let cpu = b.cpuSeconds { $0.cpuSeconds = cpu }
+                                    $0.errorCount = UInt32(clamping: b.errors?.count ?? 0)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -269,6 +346,7 @@ enum CacheProto {
             $0.lastUsedUnix = u.lastUsedUnix
             $0.inUse = u.inUse
             if let dirty = u.dirty { $0.dirty = dirty }
+            if let written = u.lastWrittenUnix { $0.lastWrittenUnix = written }
         }
     }
 

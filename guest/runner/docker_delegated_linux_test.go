@@ -187,6 +187,134 @@ func TestDelegatedSocketSeesOnlyItsFamily(t *testing.T) {
 	}
 }
 
+// A job's own Docker socket lists the job's container (a step that finds
+// itself with `docker ps -aq --filter id=$(hostname)` needs it) but does not
+// end or change it: `docker rm -f $(docker ps -aq)` there, one request per
+// container as the CLI sends it, removes what the job created and fails only
+// for the job's own container, with a 409 that says whose socket it is. A
+// reaper made there does not remove it either. The host's socket still
+// removes it, and with it its family; another job's container is untouched.
+func TestADelegatedSocketDoesNotEndItsOwnContainer(t *testing.T) {
+	s, owner, child, other, otherChild := familyFixture(t)
+	useEngineGate(t)
+	const session = "0123456789abcdef0123"
+	owner.Config.Labels[tcSession], owner.Config.Labels[tcReap] = session, "true"
+	client := delegatedClient(t, s, owner.ID)
+	do := func(method, path, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, "http://docker"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	var list []dockerContainerListRow
+	if code := getJSON(t, client, "/v1.47/containers/json?all=1", &list); code != 200 || len(list) != 2 {
+		t.Fatalf("docker ps -aq on the owner's socket: %d %d rows, want the owner and its child", code, len(list))
+	}
+	var info struct{ Labels []string }
+	if code := getJSON(t, client, "/v1.47/info", &info); code != 200 || !slices.Contains(info.Labels, "io.micropod.owner="+owner.ID) {
+		t.Fatalf("docker info on the owner's socket: %d %v, want io.micropod.owner=%s", code, info.Labels, owner.ID)
+	}
+	var hostInfo struct{ Labels []string }
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "/v1.47/info", nil))
+	if err := json.Unmarshal(rec.Body.Bytes(), &hostInfo); err != nil || slices.ContainsFunc(hostInfo.Labels, func(l string) bool { return strings.HasPrefix(l, "io.micropod.owner=") }) {
+		t.Fatalf("the machine's socket names an owner: %v %s", err, rec.Body)
+	}
+
+	for _, key := range []string{owner.ID, owner.ID[:12], owner.Name} {
+		for _, op := range []struct{ method, path, body string }{
+			{"POST", "/stop?t=1", ""}, {"POST", "/kill", ""}, {"POST", "/kill?signal=SIGHUP", ""}, {"POST", "/restart", ""},
+			{"POST", "/pause", ""}, {"POST", "/rename?name=renamed", ""}, {"POST", "/update", `{"Memory":68719476736}`},
+			{"DELETE", "?force=1", ""}, {"DELETE", "?force=1&v=1", ""}, {"DELETE", "", ""},
+		} {
+			code, body := do(op.method, "/v1.47/containers/"+key+op.path, op.body)
+			if code != http.StatusConflict || !strings.Contains(body, "this Docker socket belongs to") || !strings.Contains(body, "io.micropod.owner="+owner.ID) {
+				t.Errorf("%s %s of the owner by %q on its own socket: %d %s, want the 409 that says it is the socket's owner", op.method, op.path, key, code, body)
+			}
+		}
+	}
+	s.mu.Lock()
+	kept := s.containers[owner.ID] == owner && owner.Name == "job-a" && owner.Config.HostConfig.Memory == 0
+	s.mu.Unlock()
+	if !kept {
+		t.Fatalf("the owner changed through its own socket: %+v", owner.dockerRecord)
+	}
+	// What else the socket sees is its to change and remove: the batch's
+	// other requests go through.
+	if code, body := do("POST", "/v1.47/containers/"+child.ID+"/rename?name=job-a-db", ""); code != http.StatusNoContent {
+		t.Fatalf("rename of the owner's child: %d %s", code, body)
+	}
+	if code, body := do("DELETE", "/v1.47/containers/"+child.ID+"?force=1", ""); code != http.StatusNoContent {
+		t.Fatalf("rm -f of the owner's child: %d %s", code, body)
+	}
+	if code, _ := do("DELETE", "/v1.47/containers/"+other.ID+"?force=1", ""); code != http.StatusNotFound {
+		t.Fatalf("rm -f of another job's container on the owner's socket: %d, want 404", code)
+	}
+	// A reaper the owner's socket made reaps its session's containers, never
+	// the owner, whatever labels the owner carries.
+	reaper := &cleanupAPI{engine: s, session: session, owner: strings.Repeat("1", 64), family: owner.ID}
+	rec = httptest.NewRecorder()
+	reaper.ServeHTTP(rec, httptest.NewRequest("DELETE", "/containers/"+owner.ID+"?force=1", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("the owner's reaper removed the owner: %d %s", rec.Code, rec.Body)
+	}
+
+	// The host's socket removes the owner, and its family goes with it.
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("DELETE", "/v1.47/containers/"+owner.ID+"?force=1", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("the host's rm -f of the owner: %d %s", rec.Code, rec.Body)
+	}
+	s.mu.Lock()
+	_, ownerLeft := s.containers[owner.ID]
+	_, childLeft := s.containers[child.ID]
+	_, otherLeft := s.containers[other.ID]
+	_, otherChildLeft := s.containers[otherChild.ID]
+	s.mu.Unlock()
+	if ownerLeft || childLeft || !otherLeft || !otherChildLeft {
+		t.Fatalf("after the host removed the owner: owner %v child %v, another job's %v %v", ownerLeft, childLeft, otherLeft, otherChildLeft)
+	}
+	if s.hasNetworkNamed("app_default") || hasVolume("app_pgdata") || !s.hasNetworkNamed("b_default") || !hasVolume("b_data") {
+		t.Fatal("the owner's family outlived it, or another job's went with it")
+	}
+}
+
+// refuseOwnerSelf refuses only what ends or changes the owner, only on its
+// own socket.
+func TestRefuseOwnerSelf(t *testing.T) {
+	owner := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("a", 64)}}
+	child := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("b", 64), CreatedBy: owner.ID}}
+	own := withViewer(context.Background(), owner.ID)
+	for _, op := range []string{"POST stop", "POST kill", "POST restart", "DELETE ", "POST pause", "POST rename", "POST update"} {
+		method, path, _ := strings.Cut(op, " ")
+		var api apiError
+		if err := refuseOwnerSelf(own, owner, method, path); !errors.As(err, &api) || api.code != http.StatusConflict {
+			t.Errorf("%s of the owner on its own socket: %v", op, err)
+		}
+		if err := refuseOwnerSelf(own, child, method, path); err != nil {
+			t.Errorf("%s of the owner's child: %v", op, err)
+		}
+		if err := refuseOwnerSelf(context.Background(), owner, method, path); err != nil {
+			t.Errorf("%s of the owner on the machine's socket: %v", op, err)
+		}
+	}
+	for _, op := range []string{"GET json", "POST start", "POST unpause", "POST wait", "POST exec", "GET logs", "POST attach", "GET archive", "PUT archive", "GET stats", "GET top", "POST resize"} {
+		method, path, _ := strings.Cut(op, " ")
+		if err := refuseOwnerSelf(own, owner, method, path); err != nil {
+			t.Errorf("%s of the owner on its own socket: %v, want it served", op, err)
+		}
+	}
+}
+
 // The routes a delegated socket serves: the ones a CI step's Docker client
 // uses, never the engine's own.
 func TestDelegatedRoute(t *testing.T) {

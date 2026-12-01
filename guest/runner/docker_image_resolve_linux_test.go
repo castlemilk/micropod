@@ -147,17 +147,22 @@ func TestDockerImageDigestNamedLoadUsesVerifiedTagAndKeepsHistoricalAlias(t *tes
 		byRef: map[string]*cri.ImageStatusResponse{repo + "@" + digest: {Image: &cri.Image{Id: unrelatedID}}}}
 	f.node.images = criImages
 
+	// By a name, RepoDigests are the repositories with a record of that
+	// name's target, the inspected one first (repoDigestsOfTarget): the
+	// historical alias stays, and the past digest CRI cached, which no
+	// record names (an inspect by it is a 404), is not among them.
 	for _, tc := range []struct {
 		name, ref string
 		code      int
 		lookups   []string
+		digests   []string
 	}{
-		{"named target ignores wrong cached repo digest config", repo + "@" + digest, http.StatusOK, []string{f.id}},
-		{"actual historical alias", historical, http.StatusOK, []string{historical, "list", f.id}},
-		{"cached past digest without a live reference", sameRepoPast, http.StatusNotFound, nil},
-		{"wrong repository with same digest", "unrelated@" + digest, http.StatusNotFound, nil},
-		{"config ID is not a sha256 repo tag", "sha256@" + digest, http.StatusNotFound, nil},
-		{"moved tag does not advertise old digest", "micropod-qa/moved@" + digest, http.StatusNotFound, nil},
+		{"named target ignores wrong cached repo digest config", repo + "@" + digest, http.StatusOK, []string{f.id}, []string{repo + "@" + digest, "docker.io/library/" + historical}},
+		{"actual historical alias", historical, http.StatusOK, []string{historical, "list", f.id}, []string{"docker.io/library/" + historical, repo + "@" + digest}},
+		{"cached past digest without a live reference", sameRepoPast, http.StatusNotFound, nil, nil},
+		{"wrong repository with same digest", "unrelated@" + digest, http.StatusNotFound, nil, nil},
+		{"config ID is not a sha256 repo tag", "sha256@" + digest, http.StatusNotFound, nil, nil},
+		{"moved tag does not advertise old digest", "micropod-qa/moved@" + digest, http.StatusNotFound, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			criImages.got = nil
@@ -171,8 +176,7 @@ func TestDockerImageDigestNamedLoadUsesVerifiedTagAndKeepsHistoricalAlias(t *tes
 					ID          string `json:"Id"`
 					RepoDigests []string
 				}
-				if err := json.Unmarshal(w.Body.Bytes(), &row); err != nil || row.ID != f.id ||
-					!slices.Equal(row.RepoDigests, []string{"docker.io/library/" + historical, sameRepoPast, repo + "@" + digest}) {
+				if err := json.Unmarshal(w.Body.Bytes(), &row); err != nil || row.ID != f.id || !slices.Equal(row.RepoDigests, tc.digests) {
 					t.Fatalf("inspect did not report the verified and historical digests: %s", w.Body)
 				}
 			}

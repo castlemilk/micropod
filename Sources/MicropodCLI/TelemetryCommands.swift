@@ -70,9 +70,8 @@ enum TelemetryCommands {
             return ExitCode.ok
         }
         let rest = Array(args.dropFirst())
-        var environment = ProcessInfo.processInfo.environment
-        environment["MICROPOD_CI_ENGINE"] = environment["MICROPOD_CI_ENGINE"] ?? "containerd"
-        let worker = CIWorker(environment: environment)
+        let environment = ProcessInfo.processInfo.environment
+        let worker = CIWorker.resolveTelemetryTarget(environment: environment)
 
         do {
             switch command {
@@ -411,10 +410,12 @@ enum TelemetryCommands {
         }
         if let api = report.runtimeEngine?.api {
             let maxMs = Double(api.maxDurationUsec) / 1000.0
+            let probeSuffix =
+                (api.notFound404Probes ?? 0) > 0 ? " (404_probes=\(api.notFound404Probes!))" : ""
             print(
                 String(
-                    format: "DOCKER API: reqs=%llu 4xx=%llu 5xx=%llu 409=%llu 501=%llu slow(>50ms)=%llu max=%.1fms",
-                    api.requestsTotal, api.errors4xx, api.errors5xx, api.conflicts409,
+                    format: "DOCKER API: reqs=%llu 4xx=%llu%@ 5xx=%llu 409=%llu 501=%llu slow(>50ms)=%llu max=%.1fms",
+                    api.requestsTotal, api.errors4xx, probeSuffix, api.errors5xx, api.conflicts409,
                     api.notImplemented501, api.slowRequestsTotal, maxMs))
         }
         if let r = report.runtimeEngine?.reaper {
@@ -448,6 +449,16 @@ enum TelemetryCommands {
                         "CACHE: total=%.1f MiB (L0=%.1f MiB L1=%.1f MiB) scopes=%d units=%d in_use=%d attach=%llu skip=%llu evictions=%llu (%.1f MiB)",
                     totalMB, l0MB, l1MB, totals.scopeCount, totals.unitCount, totals.inUseCount,
                     attachTotal, skipTotal, evictions, evictedMB))
+            if let skips = report.runtimeEngine?.cacheSkip {
+                let actionable =
+                    skips
+                    .filter { $0.key != "not-installed" && $0.value > 0 }
+                    .sorted { $0.value > $1.value }
+                if !actionable.isEmpty {
+                    let summary = actionable.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+                    print("CACHE SKIPS (actionable): \(summary)")
+                }
+            }
         }
         if issues.isEmpty {
             print("No recent errors, conflicts, or slow API calls (>50 ms).")
