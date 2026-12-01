@@ -1254,7 +1254,48 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	if !req.DryRun && res.SkippedDirty > 0 {
 		s.metrics.cache.recordSkippedDirty(res.SkippedDirty)
 	}
+	if !req.DryRun && req.janitor {
+		pruneEmptyCacheScopes(time.Now(), emptyScopeRetention)
+	}
 	return res, nil
+}
+
+const emptyScopeRetention = 24 * time.Hour
+
+// pruneEmptyCacheScopes removes empty, idle scope directories under
+// <cacheRoot>/scopes (and any empty <cacheRoot>/.meta/<scope>) older than
+// grace using non-recursive os.Remove, so concurrent writers creating a unit
+// inside a scope safely win with ENOTEMPTY. Never removes "global" or "default".
+func pruneEmptyCacheScopes(now time.Time, grace time.Duration) int {
+	scopesDir := filepath.Join(cacheRoot, "scopes")
+	entries, err := os.ReadDir(scopesDir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if name == "" || name == "global" || name == "default" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		dirPath := filepath.Join(scopesDir, name)
+		info, err := entry.Info()
+		if err != nil || now.Sub(info.ModTime()) < grace {
+			continue
+		}
+		children, err := os.ReadDir(dirPath)
+		if err != nil || len(children) > 0 {
+			continue
+		}
+		if err := os.Remove(dirPath); err == nil {
+			removed++
+			_ = os.Remove(filepath.Join(cacheRoot, ".meta", name))
+		}
+	}
+	return removed
 }
 
 // lruBefore orders units least recently used first.

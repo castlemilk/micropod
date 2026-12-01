@@ -622,7 +622,7 @@ extension CIWorker {
     }
 
     public var telemetrySocket: URL {
-        directory.appendingPathComponent("telemetry.sock")
+        hvfLayout?.vmmTelemetrySocket ?? directory.appendingPathComponent("telemetry.sock")
     }
 
     func launchHVFProcess(

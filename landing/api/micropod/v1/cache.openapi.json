@@ -3,7 +3,7 @@
   "info": {
     "title": "Micropod API \u00b7 CacheService",
     "description": "## micropod.v1.CacheService\n\nThe hvf machine's dependency caches: the units the guest engine keeps per\n scope and tool, the policy it attaches them by, and bounded pruning. Every\n call reads the live guest (its Docker socket) or the machine's own\n machine.json; nothing is cached by the API. The REST routes under\n /v1/caches answer the same data from the same code.\n\n Errors: `failed_precondition` while the machine is not running (no guest\n to ask) or `machine install` runs; `invalid_argument` for a request the\n REST twin would answer 400; `not_found` for an unknown container.",
-    "version": "0.13.12",
+    "version": "0.14.0",
     "contact": {
       "name": "Micropod",
       "url": "https://github.com/castlemilk/micropod"
@@ -753,6 +753,88 @@
         "additionalProperties": false,
         "description": "The persistent cache disk (caches.ext4) as the guest sees it."
       },
+      "micropod.v1.CacheEvictionReasonCount": {
+        "type": "object",
+        "properties": {
+          "units": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "units",
+            "format": "int64"
+          },
+          "files": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "files",
+            "format": "int64"
+          },
+          "bytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "bytes",
+            "format": "int64"
+          }
+        },
+        "title": "CacheEvictionReasonCount",
+        "additionalProperties": false
+      },
+      "micropod.v1.CacheEvictionShortfall": {
+        "type": "object",
+        "properties": {
+          "unix": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "unix",
+            "format": "int64"
+          },
+          "trigger": {
+            "type": "string",
+            "title": "trigger"
+          },
+          "needBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "need_bytes",
+            "format": "int64"
+          },
+          "shortBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "short_bytes",
+            "format": "int64"
+          },
+          "freeBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "free_bytes",
+            "format": "int64"
+          },
+          "reserveBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "reserve_bytes",
+            "format": "int64"
+          }
+        },
+        "title": "CacheEvictionShortfall",
+        "additionalProperties": false
+      },
       "micropod.v1.CacheEvictions": {
         "type": "object",
         "properties": {
@@ -803,9 +885,179 @@
               "null"
             ],
             "title": "last_sweep_reason"
+          },
+          "byReason": {
+            "type": "object",
+            "title": "by_reason",
+            "additionalProperties": {
+              "title": "value",
+              "$ref": "#/components/schemas/micropod.v1.CacheEvictionReasonCount"
+            }
+          },
+          "shortfall": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CacheEvictionShortfall"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "shortfall"
           }
         },
         "title": "CacheEvictions",
+        "additionalProperties": false
+      },
+      "micropod.v1.CacheEvictions.ByReasonEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "title": "value",
+            "$ref": "#/components/schemas/micropod.v1.CacheEvictionReasonCount"
+          }
+        },
+        "title": "ByReasonEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.CacheMetrics": {
+        "type": "object",
+        "properties": {
+          "attach": {
+            "type": "object",
+            "title": "attach",
+            "additionalProperties": {
+              "type": [
+                "integer",
+                "string"
+              ],
+              "title": "value",
+              "format": "int64"
+            }
+          },
+          "skip": {
+            "type": "object",
+            "title": "skip",
+            "additionalProperties": {
+              "type": [
+                "integer",
+                "string"
+              ],
+              "title": "value",
+              "format": "int64"
+            }
+          },
+          "janitorPasses": {
+            "type": "object",
+            "title": "janitor_passes",
+            "additionalProperties": {
+              "type": [
+                "integer",
+                "string"
+              ],
+              "title": "value",
+              "format": "int64"
+            }
+          },
+          "janitorShortfalls": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "janitor_shortfalls",
+            "format": "int64"
+          },
+          "probes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "probes",
+            "format": "int64"
+          },
+          "probeFailures": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "probe_failures",
+            "format": "int64"
+          },
+          "pruneSkippedDirty": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "prune_skipped_dirty",
+            "format": "int64"
+          }
+        },
+        "title": "CacheMetrics",
+        "additionalProperties": false
+      },
+      "micropod.v1.CacheMetrics.AttachEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "value",
+            "format": "int64"
+          }
+        },
+        "title": "AttachEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.CacheMetrics.JanitorPassesEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "value",
+            "format": "int64"
+          }
+        },
+        "title": "JanitorPassesEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.CacheMetrics.SkipEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "value",
+            "format": "int64"
+          }
+        },
+        "title": "SkipEntry",
         "additionalProperties": false
       },
       "micropod.v1.CachePolicy": {
@@ -1065,6 +1317,30 @@
             ],
             "title": "unavailable",
             "description": "Why the guest has no shared caches this boot; unset while they work."
+          },
+          "metrics": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CacheMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "metrics",
+            "description": "Guest cache attach/skip/janitor/probe telemetry counters."
+          },
+          "sealed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.SealedGoStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "sealed",
+            "description": "Sealed rig-wide Go build store status (mode, usage, generations, batches)."
           }
         },
         "title": "CacheStatus",
@@ -1248,6 +1524,16 @@
             ],
             "title": "dirty",
             "description": "The crash fence has the unit marked dirty: prune and the janitor leave\n it alone. Absent from guests that predate the fence."
+          },
+          "lastWrittenUnix": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "last_written_unix",
+            "format": "int64",
+            "description": "Newest file/dir modification timestamp observed when measuring the unit."
           }
         },
         "title": "CacheUnit",
@@ -1714,6 +2000,284 @@
           }
         },
         "title": "SampleCacheDedupeRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.SealedGoBatch": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "kind"
+          },
+          "config": {
+            "type": "string",
+            "title": "config"
+          },
+          "status": {
+            "type": "string",
+            "title": "status"
+          },
+          "scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "scope"
+          },
+          "files": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "files",
+            "format": "int64"
+          },
+          "bytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "bytes",
+            "format": "int64"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "reason"
+          },
+          "cpuSeconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "cpu_seconds",
+            "format": "double"
+          },
+          "errorCount": {
+            "type": "integer",
+            "title": "error_count"
+          }
+        },
+        "title": "SealedGoBatch",
+        "additionalProperties": false
+      },
+      "micropod.v1.SealedGoKey": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "ref"
+          },
+          "imageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "image_id"
+          },
+          "pinned": {
+            "type": "boolean",
+            "title": "pinned"
+          },
+          "goVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "go_version"
+          },
+          "series": {
+            "type": "object",
+            "title": "series",
+            "additionalProperties": {
+              "title": "value",
+              "$ref": "#/components/schemas/micropod.v1.SealedGoSeries"
+            }
+          },
+          "batches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.SealedGoBatch"
+            },
+            "title": "batches"
+          }
+        },
+        "title": "SealedGoKey",
+        "additionalProperties": false
+      },
+      "micropod.v1.SealedGoKey.SeriesEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "title": "value",
+            "$ref": "#/components/schemas/micropod.v1.SealedGoSeries"
+          }
+        },
+        "title": "SeriesEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.SealedGoSeries": {
+        "type": "object",
+        "properties": {
+          "current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "current"
+          },
+          "published": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "published",
+            "format": "int64"
+          },
+          "files": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "files",
+            "format": "int64"
+          },
+          "bytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "bytes",
+            "format": "int64"
+          },
+          "generations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "generations"
+          },
+          "held": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "held"
+          }
+        },
+        "title": "SealedGoSeries",
+        "additionalProperties": false
+      },
+      "micropod.v1.SealedGoStatus": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "mode"
+          },
+          "modulesWhyNot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "modules_why_not"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.SealedGoKey"
+            },
+            "title": "keys"
+          },
+          "queueDepth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "queue_depth",
+            "format": "int32"
+          },
+          "running": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "running"
+          },
+          "maxBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "max_bytes",
+            "format": "int64"
+          },
+          "usedBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "used_bytes",
+            "format": "int64"
+          },
+          "heldBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "held_bytes",
+            "format": "int64"
+          },
+          "overlay": {
+            "type": "object",
+            "title": "overlay",
+            "additionalProperties": {
+              "type": "string",
+              "title": "value"
+            }
+          }
+        },
+        "title": "SealedGoStatus",
+        "additionalProperties": false
+      },
+      "micropod.v1.SealedGoStatus.OverlayEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": "string",
+            "title": "value"
+          }
+        },
+        "title": "OverlayEntry",
         "additionalProperties": false
       },
       "micropod.v1.SetCachePolicyRequest": {

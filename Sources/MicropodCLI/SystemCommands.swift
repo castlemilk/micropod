@@ -1,6 +1,7 @@
 import Foundation
 import MicropodBuildInfo
 import MicropodCore
+import MicropodRuntime
 import SwiftProtobuf
 
 enum SystemCommands {
@@ -36,6 +37,11 @@ enum SystemCommands {
     static func df(_ args: [String], _ services: Services) async throws {
         let parsed = try parseArgs(args, boolFlags: [], valueFlags: [], commandName: "df")
         _ = parsed
+        let hvf = HVFMachineClient(environment: ProcessInfo.processInfo.environment)
+        if FileManager.default.fileExists(atPath: hvf.layout.dockerSocket.path) {
+            try await dfHVF(client: hvf)
+            return
+        }
         async let diskTask = services.system.diskUsage()
         async let reportTask = services.usage.report()
         let (usage, report) = try await (diskTask, reportTask)
@@ -122,6 +128,172 @@ enum SystemCommands {
                 + "\(ByteFormat.string(report.reclaimableVolumeBytes)) volumes, "
                 + "\(report.stoppedContainerCount) stopped container(s)")
         print("Cleanup: micropod prune [--dry-run] [--images] [--volumes] [--all]")
+    }
+
+    private static func dfHVF(client: HVFMachineClient) async throws {
+        async let dfTask = client.systemDF()
+        async let cacheTask: HVFCacheInspection? = try? await client.cacheInspection(includeStats: true)
+        let (df, cache) = try await (dfTask, cacheTask)
+        let osDisk = HVFMachineDisks.sizes(.os, layout: client.layout)
+        let cacheDisk = HVFMachineDisks.sizes(.cache, layout: client.layout)
+        let cacheUsed = cache?.totals?.totalBytes ?? 0
+        let cacheActive = cache?.totals?.inUseCount ?? 0
+        let cacheUnits = cache?.totals?.unitCount ?? 0
+
+        if MicropodCLI.jsonOutput {
+            var payload: [String: Any] = [
+                "engine": "hvf",
+                "images": df.imageEntries.map { entry -> [String: Any] in
+                    [
+                        "id": entry.id,
+                        "names": entry.names,
+                        "sizeBytes": entry.sizeBytes,
+                        "containers": entry.containers,
+                        "inUse": entry.containers > 0,
+                    ]
+                },
+                "volumes": df.volumeEntries.map { entry -> [String: Any] in
+                    [
+                        "id": entry.name,
+                        "sizeBytes": entry.sizeBytes,
+                        "refCount": entry.refCount,
+                        "inUse": entry.refCount > 0,
+                    ]
+                },
+                "summary": [
+                    "images": [
+                        "sizeBytes": df.images.sizeBytes, "active": df.images.activeCount,
+                        "count": df.images.totalCount, "reclaimableBytes": df.images.reclaimableBytes,
+                    ],
+                    "containers": [
+                        "sizeBytes": df.containers.sizeBytes, "active": df.containers.activeCount,
+                        "count": df.containers.totalCount, "reclaimableBytes": df.containers.reclaimableBytes,
+                    ],
+                    "volumes": [
+                        "sizeBytes": df.volumes.sizeBytes, "active": df.volumes.activeCount,
+                        "count": df.volumes.totalCount, "reclaimableBytes": df.volumes.reclaimableBytes,
+                    ],
+                    "buildCache": [
+                        "sizeBytes": df.buildCache.sizeBytes, "active": df.buildCache.activeCount,
+                        "count": df.buildCache.totalCount, "reclaimableBytes": df.buildCache.reclaimableBytes,
+                    ],
+                    "hvfCaches": [
+                        "sizeBytes": cacheUsed, "active": cacheActive,
+                        "count": cacheUnits, "l0Bytes": cache?.totals?.l0Bytes ?? 0,
+                        "l1Bytes": cache?.totals?.l1Bytes ?? 0,
+                    ],
+                ],
+                "reclaimableImageBytes": df.images.reclaimableBytes,
+                "reclaimableVolumeBytes": df.volumes.reclaimableBytes,
+                "reclaimableBuildCacheBytes": df.buildCache.reclaimableBytes,
+                "stoppedContainerCount": max(0, df.containers.totalCount - df.containers.activeCount),
+            ]
+            var hostDisks: [String: Any] = [:]
+            if let osDisk {
+                hostDisks["os"] = [
+                    "imageBytes": osDisk.imageBytes,
+                    "allocatedBytes": osDisk.allocatedBytes ?? 0,
+                    "filesystemBytes": osDisk.filesystemBytes ?? 0,
+                ]
+            }
+            if let cacheDisk {
+                hostDisks["cache"] = [
+                    "imageBytes": cacheDisk.imageBytes,
+                    "allocatedBytes": cacheDisk.allocatedBytes ?? 0,
+                    "filesystemBytes": cacheDisk.filesystemBytes ?? 0,
+                ]
+            }
+            payload["hostDisks"] = hostDisks
+            let data = try JSONSerialization.data(
+                withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+            print(String(decoding: data, as: UTF8.self))
+            return
+        }
+
+        func row(_ name: String, _ cat: HVFSystemDFReport.Category) -> [String] {
+            [
+                name,
+                ByteFormat.string(cat.sizeBytes),
+                "\(cat.activeCount)",
+                "\(cat.totalCount)",
+                ByteFormat.string(cat.reclaimableBytes),
+            ]
+        }
+        var rows = [
+            row("images", df.images),
+            row("containers", df.containers),
+            row("volumes", df.volumes),
+            row("build-cache", df.buildCache),
+        ]
+        if cache != nil {
+            rows.append([
+                "caches.ext4",
+                ByteFormat.string(cacheUsed),
+                "\(cacheActive)",
+                "\(cacheUnits)",
+                "use `micropod cache prune --dry-run`",
+            ])
+        }
+        print("ENGINE: hvf (\(client.layout.root.path))")
+        print(renderTable(headers: ["TYPE", "SIZE", "ACTIVE", "COUNT", "RECLAIMABLE"], rows: rows))
+
+        if osDisk != nil || cacheDisk != nil {
+            var diskRows: [[String]] = []
+            if let osDisk {
+                diskRows.append([
+                    "disk.ext4 (OS)",
+                    ByteFormat.string(osDisk.allocatedBytes ?? 0),
+                    ByteFormat.string(osDisk.imageBytes),
+                ])
+            }
+            if let cacheDisk {
+                diskRows.append([
+                    "caches.ext4",
+                    ByteFormat.string(cacheDisk.allocatedBytes ?? 0),
+                    ByteFormat.string(cacheDisk.imageBytes),
+                ])
+            }
+            print("\nHOST APFS DISKS")
+            print(renderTable(headers: ["DISK", "ALLOCATED", "VIRTUAL"], rows: diskRows))
+        }
+
+        if !df.imageEntries.isEmpty {
+            let imageRows = df.imageEntries
+                .sorted { $0.sizeBytes > $1.sizeBytes }
+                .prefix(20)
+                .map { entry -> [String] in
+                    [
+                        entry.names.first ?? String(entry.id.prefix(19)),
+                        ByteFormat.string(entry.sizeBytes),
+                        entry.containers > 0 ? "\(entry.containers) container(s)" : "unused",
+                    ]
+                }
+            print("\nIMAGES (top \(imageRows.count) of \(df.imageEntries.count))")
+            print(renderTable(headers: ["IMAGE", "SIZE", "IN USE"], rows: Array(imageRows)))
+        }
+
+        let nonEmptyVolumes = df.volumeEntries.filter { $0.sizeBytes > 0 }
+        if !nonEmptyVolumes.isEmpty {
+            let volumeRows =
+                nonEmptyVolumes
+                .sorted { $0.sizeBytes > $1.sizeBytes }
+                .prefix(15)
+                .map { entry -> [String] in
+                    [
+                        entry.name,
+                        ByteFormat.string(entry.sizeBytes),
+                        entry.refCount > 0 ? "\(entry.refCount) container(s)" : "unused",
+                    ]
+                }
+            print("\nVOLUMES (top \(volumeRows.count) non-empty of \(df.volumeEntries.count))")
+            print(renderTable(headers: ["VOLUME", "SIZE", "IN USE"], rows: Array(volumeRows)))
+        }
+
+        print("")
+        print(
+            "Reclaimable in HVF: \(ByteFormat.string(df.images.reclaimableBytes)) images + "
+                + "\(ByteFormat.string(df.volumes.reclaimableBytes)) volumes + "
+                + "\(ByteFormat.string(df.buildCache.reclaimableBytes)) build cache")
     }
 
     /// System-level prune: stopped containers, dangling (or with --all every

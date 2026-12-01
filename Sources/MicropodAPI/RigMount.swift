@@ -398,12 +398,17 @@ extension APIHandlers {
         return health
     }
 
-    /// The CI worker this API reports on (`MICROPOD_CI_HOME`, the containerd
-    /// engine unless `MICROPOD_CI_ENGINE` names another).
+    /// The live engine this API reports telemetry on: explicit `MICROPOD_CI_HOME`
+    /// or a running legacy CI worker first, else the shared HVF machine.
     func ciWorker() -> CIWorker {
         var env = ProcessInfo.processInfo.environment
         env["MICROPOD_CI_ENGINE"] = env["MICROPOD_CI_ENGINE"] ?? "containerd"
-        return CIWorker(environment: env)
+        if let hvf = engineRegistry.engine("hvf") as? HVFEngine,
+            env["MICROPOD_HVF_ROOT"] == nil
+        {
+            env["MICROPOD_HVF_ROOT"] = hvf.machine.layout.root.path
+        }
+        return CIWorker.resolveTelemetryTarget(environment: env)
     }
 
     /// No worker to ask (stopped, booting, unreachable) is `unavailable`.

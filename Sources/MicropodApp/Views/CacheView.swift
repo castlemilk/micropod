@@ -11,6 +11,8 @@ struct CacheView: View {
     @State private var expandedContext: String?
     @State private var hvfScopeFilter = ""
     @State private var hvfLayerFilter = ""
+    @State private var hvfHideEmptyUnits = true
+    @State private var hvfPrunePreset: HVFPrunePreset = .olderThan14d
 
     private var cache: CacheStore { store.cacheStore }
     private var hvfCache: HVFCacheModel { store.hvfCache }
@@ -120,10 +122,23 @@ struct CacheView: View {
                         WorkspaceStatusBadge(
                             title: hvfCache.status?.cacheDisk.mounted == true ? "Mounted" : "Active",
                             color: Tokens.Palette.success)
+                        Picker("Prune preset", selection: $hvfPrunePreset) {
+                            ForEach(HVFPrunePreset.allCases) { preset in
+                                Text(preset.title).tag(preset)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+                        .frame(maxWidth: 160)
                         Button {
                             Task {
                                 await hvfCache.previewPrune(
-                                    scope: hvfScopeFilter.isEmpty ? nil : hvfScopeFilter, all: true)
+                                    scope: hvfScopeFilter.isEmpty ? nil : hvfScopeFilter,
+                                    tool: hvfPrunePreset.tool,
+                                    olderThanDays: hvfPrunePreset.olderThanDays,
+                                    partialGoBuild: hvfPrunePreset.partialGoBuild,
+                                    all: hvfPrunePreset == .allIdle)
                             }
                         } label: {
                             Label("Dry-run prune", systemImage: "scissors")
@@ -147,11 +162,22 @@ struct CacheView: View {
 
             if let status = hvfCache.status {
                 hvfBudgetAndBreakdown(status)
+                hvfObservabilityStrip(status)
+            }
+
+            if let footprint = hvfCache.hostDiskFootprint {
+                Divider()
+                hvfHostStorageStrip(footprint)
             }
 
             if let policy = hvfCache.effectivePolicy {
                 Divider()
                 hvfPolicySummary(policy)
+            }
+
+            if hvfCache.isAvailable {
+                Divider()
+                hvfDedupeSection
             }
 
             if let preview = hvfCache.prunePreview {
@@ -264,11 +290,152 @@ struct CacheView: View {
         }
     }
 
-    private func hvfPolicySummary(_ policy: Micropod_V1_CachePolicy) -> some View {
+    private func hvfObservabilityStrip(_ status: Micropod_V1_CacheStatus) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            Text("Cache policy")
+            if let shortfall = hvfCache.evictionShortfall {
+                HStack(spacing: Tokens.Spacing.sm) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Tokens.Palette.warning)
+                    Text(
+                        "Janitor shortfall (\(shortfall.trigger)): lacked \(bytes(shortfall.shortBytes)) of \(bytes(shortfall.needBytes)) target (\(bytes(shortfall.freeBytes)) free)."
+                    )
+                    .font(Tokens.Typography.metadata)
+                    .foregroundStyle(Tokens.Palette.warning)
+                }
+            }
+            if status.hasMetrics || hvfCache.sealedGo != nil {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 220), spacing: Tokens.Spacing.sm, alignment: .leading)],
+                    alignment: .leading, spacing: Tokens.Spacing.sm
+                ) {
+                    if status.hasMetrics {
+                        let skipSummary =
+                            hvfCache.actionableSkipCounts.isEmpty
+                            ? "None"
+                            : hvfCache.actionableSkipCounts.prefix(3)
+                                .map { "\($0.reason): \($0.count)" }
+                                .joined(separator: " · ")
+                        policyChip(
+                            "Attach / actionable skips",
+                            "\(hvfCache.attachTotal) attaches · \(skipSummary)")
+                    }
+                    if let sealed = hvfCache.sealedGo {
+                        let usedStr = sealed.hasUsedBytes ? bytes(sealed.usedBytes) : "0 B"
+                        let maxStr = sealed.hasMaxBytes ? bytes(sealed.maxBytes) : "unbounded"
+                        let errNote =
+                            hvfCache.sealedBatchErrorCount > 0
+                            ? " · \(hvfCache.sealedBatchErrorCount) batch err" : ""
+                        policyChip("Sealed Go (\(sealed.mode))", "\(usedStr) / \(maxStr)\(errNote)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func hvfHostStorageStrip(_ footprint: HVFHostDiskFootprint) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+            Text("Host APFS footprint")
                 .font(Tokens.Typography.metadata.weight(.semibold))
                 .foregroundStyle(Tokens.Palette.secondary)
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 180), spacing: Tokens.Spacing.sm, alignment: .leading)],
+                alignment: .leading, spacing: Tokens.Spacing.sm
+            ) {
+                if let osAlloc = footprint.osAllocatedBytes {
+                    let virt = footprint.osImageBytes.map { " / \(bytes($0)) sparse" } ?? ""
+                    policyChip("disk.ext4 (OS + BuildKit)", "\(bytes(osAlloc))\(virt)")
+                }
+                if let cacheAlloc = footprint.cacheAllocatedBytes {
+                    let virt = footprint.cacheImageBytes.map { " / \(bytes($0)) sparse" } ?? ""
+                    policyChip("caches.ext4 (APFS)", "\(bytes(cacheAlloc))\(virt)")
+                }
+                if footprint.payloadVersionCount > 0 {
+                    let note = footprint.payloadVersionCount > 3 ? " (prune via update hvf prune)" : ""
+                    policyChip("HVF payload versions", "\(footprint.payloadVersionCount) on disk\(note)")
+                }
+            }
+        }
+    }
+
+    private var hvfDedupeSection: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+            ResponsiveRow(spacing: Tokens.Spacing.sm) {
+                Text("Cross-scope Go build dedupe")
+                    .font(Tokens.Typography.metadata.weight(.semibold))
+                    .foregroundStyle(Tokens.Palette.secondary)
+            } trailing: {
+                Button {
+                    Task { await hvfCache.sampleDedupe(buckets: 32) }
+                } label: {
+                    Label(
+                        hvfCache.isSamplingDedupe ? "Sampling…" : "Sample dedupe",
+                        systemImage: "square.on.square.dashed")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(hvfCache.isSamplingDedupe)
+            }
+            if let error = hvfCache.dedupeError {
+                Text(error)
+                    .font(Tokens.Typography.metadata)
+                    .foregroundStyle(Tokens.Palette.danger)
+            } else if let sample = hvfCache.dedupeSample {
+                Text(
+                    "Sampled \(sample.bucketsSampled)/256 buckets across \(sample.scopesSampled.count) scopes: "
+                        + "\(sample.duplicateObjects)/\(sample.totalObjects) duplicate objects "
+                        + "(~\(bytes(sample.estimatedFullDuplicateBytes)) estimated reclaimable across 256 buckets)."
+                )
+                .font(Tokens.Typography.metadata.monospacedDigit())
+                .foregroundStyle(Tokens.Palette.primary)
+            } else {
+                Text("Sample 32/256 Go build-cache buckets on demand to quantify cross-scope duplication.")
+                    .font(Tokens.Typography.metadata)
+                    .foregroundStyle(Tokens.Palette.tertiary)
+            }
+        }
+    }
+
+    private func hvfPolicySummary(_ policy: Micropod_V1_CachePolicy) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+            ResponsiveRow(spacing: Tokens.Spacing.sm) {
+                Text("Cache policy")
+                    .font(Tokens.Typography.metadata.weight(.semibold))
+                    .foregroundStyle(Tokens.Palette.secondary)
+            } trailing: {
+                HStack(spacing: Tokens.Spacing.sm) {
+                    Button(policy.sharedL0 ? "Disable Shared L0" : "Enable Shared L0") {
+                        Task {
+                            await hvfCache.updatePolicy(
+                                Micropod_V1_SetCachePolicyRequest.with { $0.sharedL0 = !policy.sharedL0 })
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(hvfCache.isUpdatingPolicy)
+
+                    if hvfCache.budgetMinFreeBytes == 0 {
+                        Button("Set 6 GiB free floor") {
+                            Task {
+                                await hvfCache.updatePolicy(
+                                    Micropod_V1_SetCachePolicyRequest.with { $0.minFreeBytes = 6 * 1024 * 1024 * 1024 })
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(hvfCache.isUpdatingPolicy)
+                    }
+                }
+            }
+            if let policyError = hvfCache.policyError {
+                Text(policyError)
+                    .font(Tokens.Typography.metadata)
+                    .foregroundStyle(Tokens.Palette.danger)
+            }
+            ForEach(hvfCache.policyWarnings, id: \.self) { warning in
+                Text(warning)
+                    .font(Tokens.Typography.metadata)
+                    .foregroundStyle(Tokens.Palette.warning)
+            }
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: 140), spacing: Tokens.Spacing.sm, alignment: .leading)],
                 alignment: .leading, spacing: Tokens.Spacing.sm
@@ -278,6 +445,9 @@ struct CacheView: View {
                 policyChip("Default trust", policy.hasDefaultTrust ? policy.defaultTrust : "trusted")
                 policyChip("Docker socket", policy.hasDockerSocket ? policy.dockerSocket : "trusted")
                 policyChip("Default limits", policy.hasDefaultLimits ? policy.defaultLimits : "job")
+                if hvfCache.budgetMinFreeBytes > 0 {
+                    policyChip("Min free floor", bytes(hvfCache.budgetMinFreeBytes))
+                }
                 if !policy.tools.isEmpty {
                     policyChip("Tools", policy.tools.joined(separator: ", "))
                 }
@@ -326,7 +496,11 @@ struct CacheView: View {
                     Button(hvfCache.isPruning ? "Pruning…" : "Apply prune", role: .destructive) {
                         Task {
                             await hvfCache.applyPrune(
-                                scope: hvfScopeFilter.isEmpty ? nil : hvfScopeFilter, all: true)
+                                scope: hvfScopeFilter.isEmpty ? nil : hvfScopeFilter,
+                                tool: hvfPrunePreset.tool,
+                                olderThanDays: hvfPrunePreset.olderThanDays,
+                                partialGoBuild: hvfPrunePreset.partialGoBuild,
+                                all: hvfPrunePreset == .allIdle)
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -364,20 +538,38 @@ struct CacheView: View {
     }
 
     private var filteredHVFUnits: [Micropod_V1_CacheUnit] {
-        hvfCache.sortedUnits.filter { unit in
+        let base = hvfCache.sortedUnits.filter { unit in
             (hvfScopeFilter.isEmpty || unit.scope == hvfScopeFilter)
                 && (hvfLayerFilter.isEmpty || unit.layer == hvfLayerFilter)
         }
+        guard hvfHideEmptyUnits, base.contains(where: { $0.bytes > 0 }) else { return base }
+        return base.filter { $0.bytes > 0 }
     }
 
     private var hvfUnitsSection: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
             ResponsiveRow(spacing: Tokens.Spacing.sm) {
-                Text("Cache units (\(filteredHVFUnits.count))")
-                    .font(Tokens.Typography.section)
-                    .foregroundStyle(Tokens.Palette.primary)
+                HStack(spacing: Tokens.Spacing.sm) {
+                    Text("Cache units (\(filteredHVFUnits.count))")
+                        .font(Tokens.Typography.section)
+                        .foregroundStyle(Tokens.Palette.primary)
+                    if hvfCache.emptyScopeCount > 0 {
+                        Text("\(hvfCache.emptyScopeCount) empty scopes")
+                            .font(Tokens.Typography.micro)
+                            .foregroundStyle(Tokens.Palette.tertiary)
+                    }
+                }
             } trailing: {
                 HStack(spacing: Tokens.Spacing.sm) {
+                    if hvfCache.emptyUnitCount > 0 {
+                        Toggle(
+                            "Hide empty (\(hvfCache.emptyUnitCount))",
+                            isOn: $hvfHideEmptyUnits
+                        )
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .font(Tokens.Typography.micro)
+                    }
                     if hvfCache.availableScopes.count > 1 {
                         Picker("Scope", selection: $hvfScopeFilter) {
                             Text("All scopes").tag("")

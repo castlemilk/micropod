@@ -70,9 +70,8 @@ enum TelemetryCommands {
             return ExitCode.ok
         }
         let rest = Array(args.dropFirst())
-        var environment = ProcessInfo.processInfo.environment
-        environment["MICROPOD_CI_ENGINE"] = environment["MICROPOD_CI_ENGINE"] ?? "containerd"
-        let worker = CIWorker(environment: environment)
+        let environment = ProcessInfo.processInfo.environment
+        let worker = CIWorker.resolveTelemetryTarget(environment: environment)
 
         do {
             switch command {
@@ -448,6 +447,16 @@ enum TelemetryCommands {
                         "CACHE: total=%.1f MiB (L0=%.1f MiB L1=%.1f MiB) scopes=%d units=%d in_use=%d attach=%llu skip=%llu evictions=%llu (%.1f MiB)",
                     totalMB, l0MB, l1MB, totals.scopeCount, totals.unitCount, totals.inUseCount,
                     attachTotal, skipTotal, evictions, evictedMB))
+            if let skips = report.runtimeEngine?.cacheSkip {
+                let actionable =
+                    skips
+                    .filter { $0.key != "not-installed" && $0.value > 0 }
+                    .sorted { $0.value > $1.value }
+                if !actionable.isEmpty {
+                    let summary = actionable.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+                    print("CACHE SKIPS (actionable): \(summary)")
+                }
+            }
         }
         if issues.isEmpty {
             print("No recent errors, conflicts, or slow API calls (>50 ms).")

@@ -233,6 +233,98 @@ final class HVFDesktopUpgradeTests: XCTestCase {
         XCTAssertEqual(offlineModel.effectivePolicy?.dockerSocket, "any")
     }
 
+    func testHVFCacheModelDedupePolicyPresetsAndObservabilityMetrics() async {
+        let client = FakeHVFCacheControl()
+        client.statusResult = .with {
+            $0.root = "/var/lib/micropod/caches"
+            $0.mountPoint = "/micropod/cache"
+            $0.scopes = [
+                "global": .with { $0.units = ["gomod"] },
+                "empty-scope-a": .with { $0.units = [] },
+                "empty-scope-b": .with { $0.units = [] },
+            ]
+            $0.budget = .with {
+                $0.maxBytes = 28 << 30
+                $0.minFreeBytes = 0
+                $0.utilizationPct = 37.5
+            }
+            $0.metrics = .with {
+                $0.attach = ["gomod": 120, "gobuild": 80]
+                $0.skip = ["not-installed": 999, "no-store-to-read": 14, "user-mount": 5]
+            }
+            $0.sealed = .with {
+                $0.mode = "modules"
+                $0.usedBytes = 1 << 30
+                $0.maxBytes = 8 << 30
+                $0.keys = [
+                    .with {
+                        $0.key = "abc"
+                        $0.batches = [
+                            .with {
+                                $0.id = "b1"
+                                $0.status = "published"
+                                $0.errorCount = 2
+                            }
+                        ]
+                    }
+                ]
+            }
+            $0.units = [
+                .with {
+                    $0.scope = "global"
+                    $0.unit = "gomod"
+                    $0.bytes = 2 << 30
+                },
+                .with {
+                    $0.scope = "repo-a"
+                    $0.unit = "pip.u0"
+                    $0.bytes = 0
+                },
+                .with {
+                    $0.scope = "repo-a"
+                    $0.unit = "uv"
+                    $0.bytes = 0
+                },
+            ]
+        }
+        client.dedupeResult = .with {
+            $0.scopesSampled = ["repo-a", "repo-b"]
+            $0.bucketsSampled = 32
+            $0.totalObjects = 1000
+            $0.uniqueObjects = 850
+            $0.duplicateObjects = 150
+            $0.duplicateBytes = 32 << 20
+            $0.estimatedFullDuplicateBytes = 256 << 20
+        }
+
+        let model = HVFCacheModel(client: client)
+        await model.refresh()
+
+        XCTAssertEqual(model.emptyUnitCount, 2)
+        XCTAssertEqual(model.emptyScopeCount, 2)
+        XCTAssertEqual(model.attachTotal, 200)
+        XCTAssertEqual(model.actionableSkipCounts.map(\.reason), ["no-store-to-read", "user-mount"])
+        XCTAssertEqual(model.sealedBatchErrorCount, 2)
+        XCTAssertEqual(model.budgetMinFreeBytes, 0)
+
+        await model.sampleDedupe(buckets: 32)
+        XCTAssertEqual(model.dedupeSample?.duplicateObjects, 150)
+        XCTAssertEqual(model.dedupeSample?.estimatedFullDuplicateBytes, 256 << 20)
+
+        await model.updatePolicy(.with { $0.minFreeBytes = 6 << 30 })
+        XCTAssertEqual(client.policyUpdates.last?.minFreeBytes, 6 << 30)
+
+        // Preset request builds targeted age/partial prune without all=true.
+        let preset = HVFPrunePreset.partialGoTrim
+        let req = HVFCacheModel.pruneRequest(
+            apply: false, scope: nil, tool: preset.tool, olderThanDays: preset.olderThanDays,
+            partialGoBuild: preset.partialGoBuild, all: false)
+        XCTAssertEqual(req.tool, "gobuild")
+        XCTAssertEqual(req.olderThanSecs, 7 * 86_400)
+        XCTAssertTrue(req.partialGoBuild)
+        XCTAssertFalse(req.all)
+    }
+
     // MARK: - Helpers
 
     private func idleHVFStatus(stagedVersion: String? = nil) -> Micropod_V1_HVFMachineStatus {
@@ -375,9 +467,12 @@ private final class FakeHVFCacheControl: HVFCacheControlling, @unchecked Sendabl
     var statusResult: Micropod_V1_CacheStatus?
     var statusError: Error?
     var policyResult: Micropod_V1_CachePolicy?
+    var dedupeResult: Micropod_V1_CacheDedupeSample?
     private var requests: [Micropod_V1_PruneCachesRequest] = []
+    private var updates: [Micropod_V1_SetCachePolicyRequest] = []
 
     var pruneRequests: [Micropod_V1_PruneCachesRequest] { lock.withLock { requests } }
+    var policyUpdates: [Micropod_V1_SetCachePolicyRequest] { lock.withLock { updates } }
 
     func status(includeStats: Bool) async throws -> Micropod_V1_CacheStatus {
         if let error = lock.withLock({ statusError }) { throw error }
@@ -391,6 +486,18 @@ private final class FakeHVFCacheControl: HVFCacheControlling, @unchecked Sendabl
     func policy() async throws -> Micropod_V1_CachePolicy {
         if let p = lock.withLock({ policyResult }) { return p }
         throw LocalAPI.RemoteError(code: "unavailable", message: "policy unavailable")
+    }
+
+    func dedupe(buckets: Int) async throws -> Micropod_V1_CacheDedupeSample {
+        if let d = lock.withLock({ dedupeResult }) { return d }
+        throw LocalAPI.RemoteError(code: "unavailable", message: "dedupe unavailable")
+    }
+
+    func updatePolicy(_ request: Micropod_V1_SetCachePolicyRequest) async throws -> Micropod_V1_SetCachePolicyResponse {
+        lock.withLock { updates.append(request) }
+        return .with {
+            $0.policy = lock.withLock { policyResult } ?? Micropod_V1_CachePolicy()
+        }
     }
 
     func prune(_ request: Micropod_V1_PruneCachesRequest) async throws -> Micropod_V1_PruneCachesResponse {

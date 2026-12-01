@@ -41,6 +41,27 @@ final class APIHandlers: Sendable {
     /// The metrics history `GetMetricsHistory` reads and `DeleteContainer`
     /// prunes (`MetricsStore.url(environment:)`: beside this API's socket).
     let metricsDatabase: URL
+    /// Short-lived cache for `/metrics` engine/cache/depproxy scrapes so
+    /// frequent Prometheus polls never stampede the guest cache stat walk.
+    actor EngineMetricsScrapeCache {
+        private var cached: (at: Date, text: String)?
+        private let ttl: TimeInterval
+
+        init(ttl: TimeInterval = 5) { self.ttl = ttl }
+
+        func getOrFetch(_ fetch: @Sendable () async -> String?) async -> String? {
+            if let cached, Date().timeIntervalSince(cached.at) < ttl {
+                return cached.text
+            }
+            guard let fresh = await fetch(), !fresh.isEmpty else {
+                return cached.flatMap { Date().timeIntervalSince($0.at) < ttl * 3 ? $0.text : nil }
+            }
+            cached = (Date(), fresh)
+            return fresh
+        }
+    }
+
+    let engineMetricsCache = EngineMetricsScrapeCache()
     /// A machine root's autostart LaunchAgent (`SetMachineAutostart` and
     /// the machine status's `autostart`); tests give it a stand-in launchd.
     let machineAutostart: @Sendable (HVFMachineLayout) -> HVFMachineAutostartAgent
@@ -227,10 +248,11 @@ final class APIHandlers: Sendable {
         // then the apiserver XPC traffic behind them.
         if request.path == "/metrics" {
             var body = metrics.render() + APIServerMetrics.render()
-            var ciEnv = ProcessInfo.processInfo.environment
-            ciEnv["MICROPOD_CI_ENGINE"] = ciEnv["MICROPOD_CI_ENGINE"] ?? "containerd"
-            if let ciProm = try? await CIWorker(environment: ciEnv).prometheusMetrics() {
-                body += "\n" + ciProm
+            let worker = ciWorker()
+            if let engineProm = await engineMetricsCache.getOrFetch({
+                try? await worker.prometheusMetrics()
+            }) {
+                body += "\n" + engineProm
             }
             return .text(200, body)
         }
@@ -383,14 +405,12 @@ final class APIHandlers: Sendable {
                 }
 
             case ("ci", .get) where segments == ["v1", "ci", "metrics"]:
-                var env = ProcessInfo.processInfo.environment
-                env["MICROPOD_CI_ENGINE"] = env["MICROPOD_CI_ENGINE"] ?? "containerd"
-                let ciWorker = CIWorker(environment: env)
+                let worker = ciWorker()
                 do {
                     if request.query["format"] == "otlp" {
-                        return .data(200, "application/json", try await ciWorker.otlpMetricsJSON())
+                        return .data(200, "application/json", try await worker.otlpMetricsJSON())
                     }
-                    return .text(200, try await ciWorker.prometheusMetrics())
+                    return .text(200, try await worker.prometheusMetrics())
                 } catch {
                     return .json(503, ["error": error.localizedDescription])
                 }
@@ -403,22 +423,18 @@ final class APIHandlers: Sendable {
                 }
 
             case ("ci", .get) where segments == ["v1", "ci", "tracing"]:
-                var env = ProcessInfo.processInfo.environment
-                env["MICROPOD_CI_ENGINE"] = env["MICROPOD_CI_ENGINE"] ?? "containerd"
                 do {
-                    return .data(200, "application/json", try CIWorker(environment: env).tracingStatus())
+                    return .data(200, "application/json", try ciWorker().tracingStatus())
                 } catch {
                     return .json(503, ["error": error.localizedDescription])
                 }
 
             case ("ci", .post)
             where segments == ["v1", "ci", "tracing", "enable"] || segments == ["v1", "ci", "tracing", "disable"]:
-                var env = ProcessInfo.processInfo.environment
-                env["MICROPOD_CI_ENGINE"] = env["MICROPOD_CI_ENGINE"] ?? "containerd"
                 let enable = segments.last == "enable"
                 do {
                     return .data(
-                        200, "application/json", try CIWorker(environment: env).setLiveTracing(enabled: enable))
+                        200, "application/json", try ciWorker().setLiveTracing(enabled: enable))
                 } catch {
                     return .json(503, ["error": error.localizedDescription])
                 }
