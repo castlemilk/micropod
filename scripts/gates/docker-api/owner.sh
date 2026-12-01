@@ -166,10 +166,23 @@ if [ -n "$REG" ]; then
     rc=$?
     adig=$($D buildx imagetools inspect "$att" 2>/dev/null | sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' | head -1)
     noted push.buildx-push-provenance "exit $rc ($(tail -c 200 "$W/att" | tr '\n' ' ')); the registry holds $adig; $($D buildx imagetools inspect "$att" 2>&1 | grep -c 'Platform:') platform entries"
-    $D buildx build -q --provenance=mode=min -t "$att" "$W" >"$W/attload" 2>&1
+    # The same build again under another tag, as a re-run or another job
+    # does on a shared store: BuildKit's cache gives the same image config,
+    # a new provenance attestation another index. Its RepoDigests are its
+    # own target's, and the one pinned after its push is the one pushed.
+    again="$REG/gate/$P-again"
+    $D build -q -t "$again:1" "$W" >"$W/again" 2>&1
+    sameid=no
+    [ "$($D inspect -f '{{.Id}}' "$again:1" 2>&1)" = "$($D inspect -f '{{.Id}}' "$img" 2>&1)" ] && sameid=yes
+    $D push "$again:1" >"$W/push3" 2>&1
     rc=$?
-    noted push.buildx-load-provenance "exit $rc: $(tail -c 200 "$W/attload" | tr '\n' ' '); RepoDigests $($D inspect --format '{{json .RepoDigests}}' "$att" 2>&1)"
-    $D rmi "$img" "$repo:latest" "$att" >/dev/null 2>&1
+    gdig=$(sed -n 's/.*: digest: \(sha256:[0-9a-f]\{64\}\) size: [0-9][0-9]*.*/\1/p' "$W/push3" | tail -1)
+    gpin=$($D inspect --format '{{index .RepoDigests 0}}' "$again:1" 2>&1)
+    gall=$($D inspect --format '{{json .RepoDigests}}' "$again:1" 2>&1)
+    if [ "$rc" = 0 ] && [ -n "$gdig" ] && [ "$gpin" = "$again@$gdig" ]; then
+        case $gall in *"$digest"*) bad push.rebuild-repodigests "the rebuild lists the first build's digest: $gall" ;; *) ok push.rebuild-repodigests "same image ID as the first build: $sameid; pinned $gpin; all $gall" ;; esac
+    else bad push.rebuild-repodigests "exit $rc, pushed $gdig, pinned '$gpin' (all $gall), same image ID: $sameid"; fi
+    $D rmi "$img" "$repo:latest" "$att" "$again:1" >/dev/null 2>&1
 fi
 
 [ "$FAILS" = 0 ]

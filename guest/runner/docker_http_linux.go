@@ -661,6 +661,19 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		if err != nil {
 			return err
 		}
+		// By name, the digests of what that name targets, as dockerd's
+		// containerd image store answers (repoDigestsOfTarget).
+		if target, repository, err := s.node.inspectedTarget(r.Context(), ref); err != nil {
+			return err
+		} else if target != "" {
+			own, err := s.node.repoDigestsOfTarget(r.Context(), target, repository)
+			if err != nil {
+				return err
+			}
+			if len(own) > 0 {
+				digests = own
+			}
+		}
 		view, err := s.viewOneImage(r.Context(), sc, i.Image)
 		if err != nil {
 			return err
