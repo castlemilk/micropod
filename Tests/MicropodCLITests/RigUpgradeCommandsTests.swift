@@ -426,6 +426,36 @@ final class RigUpgradeHelperTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: layout.journalURL), Data(#"{"schema":99}"#.utf8))
     }
 
+    /// `update stage` lets a later apply start without the network: when the
+    /// release cannot be resolved, apply takes the staged one that fits.
+    func testOfflineApplyTakesOnlyAStagedReleaseThatFits() {
+        let staged = RigStagedRelease(
+            identity: RigBundleIdentity(
+                version: "0.14.1", build: "0.14.1", revision: String(repeating: "b", count: 40), executable: "Micropod",
+                executableSHA256: "x"),
+            artifactURL: "https://example.invalid/Micropod.dmg", artifactSHA256: "00")
+        let manifest = URL(string: "https://example.invalid/release-manifest.json")
+        XCTAssertEqual(
+            RigUpgradeCommands.stagedFallback(
+                staged, installedVersion: "0.13.9", requestedVersion: nil, manifestURL: nil), staged)
+        XCTAssertEqual(
+            RigUpgradeCommands.stagedFallback(
+                staged, installedVersion: "0.13.9", requestedVersion: "0.14.1", manifestURL: manifest), staged)
+        XCTAssertNil(
+            RigUpgradeCommands.stagedFallback(
+                staged, installedVersion: "0.13.9", requestedVersion: "0.14.2", manifestURL: nil),
+            "another version was asked for")
+        XCTAssertNil(
+            RigUpgradeCommands.stagedFallback(
+                staged, installedVersion: "0.13.9", requestedVersion: nil, manifestURL: manifest),
+            "a manifest without a version matches nothing staged")
+        XCTAssertNil(
+            RigUpgradeCommands.stagedFallback(
+                staged, installedVersion: "0.14.1", requestedVersion: nil, manifestURL: nil), "already installed")
+        XCTAssertNil(
+            RigUpgradeCommands.stagedFallback(nil, installedVersion: "0.13.9", requestedVersion: nil, manifestURL: nil))
+    }
+
     func testReportExitCodes() throws {
         XCTAssertEqual(RigUpgradeCommands.report(try journal(.completed), json: true), ExitCode.ok)
         XCTAssertEqual(

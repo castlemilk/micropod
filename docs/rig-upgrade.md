@@ -32,7 +32,10 @@ must carry Micropod's sealed Developer ID signature and the version and source
 revision the feed declares (`micropodSourceRevision` is required). The bundle
 lands in `~/.micropod/releases/<version>-<revision>/` with a `staged.json`
 marker, and `UpdateState` reports `KIND_STAGED`. Every network and
-verification failure happens here.
+verification failure happens here. When `apply` then cannot resolve the
+release (no network), it applies the newest staged release that is newer
+than the installed app, provided it is the `--version` asked for, if one was.
+A `--manifest` given without `--version` matches nothing staged.
 
 The installed app need not declare its revision. Apps before 0.13 shipped
 without `MicropodSourceRevision`. The journal records such an app's

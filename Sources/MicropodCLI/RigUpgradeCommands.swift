@@ -448,26 +448,51 @@ enum RigUpgradeCommands {
         var staged: RigStagedRelease?
         let journal: RigUpgradeJournal
         do {
-            let resolved = try await SelfUpdate.resolveRelease(
-                feed: request.manifestURL == nil ? request.feed : nil,
-                manifestURL: request.manifestURL,
-                version: request.version,
-                channel: nil)
-            release = resolved
             // An app from before 0.13 declares no source revision: it is
             // replaced all the same, and the journal records it as unknown.
             let current = try RigBundleIdentity.read(layout.appPath, requireRevision: false)
             installed = current
-            if request.version == nil, request.manifestURL == nil,
-                let running = ReleaseVersion(current.version), resolved.version <= running
-            {
-                print("Micropod \(current.version) is up to date (the feed's newest is \(resolved.version)).")
-                return ExitCode.ok
+            let stagedRelease: RigStagedRelease
+            var resolved: SelfUpdate.Release?
+            do {
+                resolved = try await SelfUpdate.resolveRelease(
+                    feed: request.manifestURL == nil ? request.feed : nil,
+                    manifestURL: request.manifestURL,
+                    version: request.version,
+                    channel: nil)
+            } catch let usage as UsageError {
+                throw usage
+            } catch {
+                // `update stage` verified a release so that apply needs no
+                // network: when the feed or manifest cannot be read, apply that.
+                guard
+                    let fallback = stagedFallback(
+                        RigStagedRelease.newest(in: layout), installedVersion: current.version,
+                        requestedVersion: request.version, manifestURL: request.manifestURL)
+                else { throw error }
+                print(
+                    "The release could not be resolved (\(errorMessage(error))); applying the staged "
+                        + "\(fallback.identity.version), verified when it was staged.")
+                staged = fallback
             }
-            // No updater floor applies here: `minimumUpdateVersion` names the
-            // oldest app whose Sparkle updater keeps workloads running, and
-            // this path stops them. The installed app's updater is never used.
-            let stagedRelease = try await stager.stage(resolved)
+            if let resolved {
+                release = resolved
+                if request.version == nil, request.manifestURL == nil,
+                    let running = ReleaseVersion(current.version), resolved.version <= running
+                {
+                    print("Micropod \(current.version) is up to date (the feed's newest is \(resolved.version)).")
+                    return ExitCode.ok
+                }
+                // No updater floor applies here: `minimumUpdateVersion` names
+                // the oldest app whose Sparkle updater keeps workloads running,
+                // and this path stops them. The installed app's updater is
+                // never used.
+                stagedRelease = try await stager.stage(resolved)
+            } else if let fallback = staged {
+                stagedRelease = fallback
+            } else {
+                throw MicropodError.message("No release was resolved or staged")
+            }
             staged = stagedRelease
             let probe = RigUpgradeHelper.readProbe(
                 stagedRelease.bundle(in: layout).appendingPathComponent("Contents/MacOS/micropod-cli"))
@@ -492,6 +517,19 @@ enum RigUpgradeCommands {
     /// `apply --disruptive` exits with this when it refused and changed
     /// nothing; the journal (if one could be written) is `refused`.
     static let refusedExitCode: Int32 = 3
+
+    /// The staged release `apply` takes when the release cannot be resolved
+    /// (no network): one newer than the installed app and, when a version
+    /// was asked for, that version. A manifest named without a version
+    /// cannot be matched to anything staged. `prepare` verifies the staged
+    /// bundle's seal and identity again either way.
+    static func stagedFallback(
+        _ staged: RigStagedRelease?, installedVersion: String, requestedVersion: String?, manifestURL: URL?
+    ) -> RigStagedRelease? {
+        guard let staged, staged.isNewer(than: installedVersion) else { return nil }
+        if let requestedVersion { return staged.identity.version == requestedVersion ? staged : nil }
+        return manifestURL == nil ? staged : nil
+    }
 
     /// A refusal before the journal existed: recorded as a `refused` journal
     /// for this target, unless another upgrade's journal is unfinished or
