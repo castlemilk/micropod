@@ -101,6 +101,11 @@
   },
   {
     "method": "GET",
+    "path": "/v1/rig",
+    "description": ""
+  },
+  {
+    "method": "GET",
     "path": "/v1/rig/health",
     "description": "Aggregated rig readiness, engine health, and dependency status."
   },

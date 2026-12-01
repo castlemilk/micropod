@@ -1156,6 +1156,89 @@
         
           
           <li>
+            <a href="#micropod%2fv1%2fstats.proto">micropod/v1/stats.proto</a>
+            <ul>
+              
+                <li>
+                  <a href="#micropod.v1.EngineContainerSample"><span class="badge">M</span>EngineContainerSample</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineContainerSeries"><span class="badge">M</span>EngineContainerSeries</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineContainerStats"><span class="badge">M</span>EngineContainerStats</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineContainerStats.LabelsEntry"><span class="badge">M</span>EngineContainerStats.LabelsEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineContainerStatsList"><span class="badge">M</span>EngineContainerStatsList</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineContainerStatsReply"><span class="badge">M</span>EngineContainerStatsReply</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineFamilyStats"><span class="badge">M</span>EngineFamilyStats</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineFamilyStatsList"><span class="badge">M</span>EngineFamilyStatsList</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineMachineSample"><span class="badge">M</span>EngineMachineSample</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineMachineSeries"><span class="badge">M</span>EngineMachineSeries</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineMachineStats"><span class="badge">M</span>EngineMachineStats</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineMachineStatsReply"><span class="badge">M</span>EngineMachineStatsReply</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EnginePressureGuardState"><span class="badge">M</span>EnginePressureGuardState</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EnginePressureGuardSummary"><span class="badge">M</span>EnginePressureGuardSummary</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineStatsLimits"><span class="badge">M</span>EngineStatsLimits</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineStatsQuery"><span class="badge">M</span>EngineStatsQuery</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.EngineStatsSampler"><span class="badge">M</span>EngineStatsSampler</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.GetEngineContainerStatsRequest"><span class="badge">M</span>GetEngineContainerStatsRequest</a>
+                </li>
+              
+              
+              
+              
+            </ul>
+          </li>
+        
+          
+          <li>
             <a href="#micropod%2fv1%2frig.proto">micropod/v1/rig.proto</a>
             <ul>
               
@@ -11724,6 +11807,1732 @@ apart so a one-shot call still reports a real figure.</p></td>
     
       
       <div class="file-heading">
+        <h2 id="micropod/v1/stats.proto">micropod/v1/stats.proto</h2><a href="#title">Top</a>
+      </div>
+      <p></p>
+
+      
+        <h3 id="micropod.v1.EngineContainerSample">EngineContainerSample</h3>
+        <p>One sample of a container. Rates are over the interval before t_unix_ms;</p><p>gauges are the value at it.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>t_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_cores</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p>CPU time used per second (1 = one CPU busy): cpu.stat usage_usec. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_throttled_cores</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p>CPU bandwidth throttling per second, summed over CPUs: cpu.stat
+throttled_usec. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>memory.current: anonymous memory and page cache. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_working_set_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>memory.current less memory.stat inactive_file: what `docker stats`
+shows as usage. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p>The share of the interval (0-100) in which some, or all, of its tasks
+waited on memory (memory.pressure), on CPU (cpu.pressure) or on IO
+(io.pressure). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_full_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>io_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>io_read_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p>Bytes per second read from and written to block devices (io.stat,
+every device): the disk, not the page cache. Unset while the guest&#39;s
+cgroups do not enable the io controller (the shipped guest enables cpu,
+memory, pids and cpuset only); the machine&#39;s disk IO is in
+EngineMachineSample. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>io_write_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pids</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>pids.current: processes and threads. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>rootfs_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>Its writable layer&#39;s disk, and the disk of the named volumes it mounts
+(shared dependency caches left out), measured at most once a minute. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>volumes_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_peak_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>Latest sample only: memory.peak (since the start), memory.max (unset
+for none), memory.events oom_kill, and when the sizes were measured. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_max_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>oom_kills</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>disk_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_some_avg10</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p>memory.pressure &#34;some&#34; and &#34;full&#34; avg10: the kernel&#39;s own ~10 s running
+share (0-100) in which some, or all, of its tasks waited on memory, as
+the memory-pressure rule read it (every 2 s) at most 2 s before
+t_unix_ms. &#34;full&#34; is what the rule judges. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_full_avg10</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_events_max</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>memory.events since the sample before: &#34;max&#34; (a charge met memory.max),
+&#34;oom&#34; (the limit was hit and reclaim failed), &#34;oom_kill&#34; (the OOM killer
+ended a process). Unset in the first sample of a start. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_events_oom</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_events_oom_kill</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineContainerSeries">EngineContainerSeries</h3>
+        <p>A series on a grid: bucket i covers [start_unix_ms + i*step_ms,</p><p>start_unix_ms + (i+1)*step_ms), and every column has count values. A</p><p>bucket's value is the mean of the samples in it for rates and shares,</p><p>the max for memory, pids and sizes; NaN where no sample fell. Columns the</p><p>call did not ask for are empty.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>start_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>step_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>count</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_cores</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_throttled_cores</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_bytes</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_working_set_bytes</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_full_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>io_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>io_read_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>io_write_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pids</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>rootfs_bytes</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>volumes_bytes</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_some_avg10</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p>The avg10 shares&#39; bucket is the max of the samples in it; the
+memory.events counts&#39; is their sum (the events in the bucket). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_full_avg10</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_events_max</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_events_oom</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_events_oom_kill</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineContainerStats">EngineContainerStats</h3>
+        <p>One container: who it is, what it may use, how it ended, its latest</p><p>sample and its series.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>The full container ID. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>name</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>image</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>The image as the create named it, and its ID. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>image_id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>family</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Its family: a delegated Docker socket&#39;s owner and everything created
+on it, named by the owner&#39;s io.micropod.family label or its name; or
+every container the host made with the same io.micropod.family label
+(X-Micropod-Family); &#34;&#34; for what the host made without one. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>owner_id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>The container whose delegated socket created it; &#34;&#34; when the host did. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>trust</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>trusted, untrusted or readonly; &#34;&#34; when it has no cache plan. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_scope</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Its dependency-cache scope. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>stand_in</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>What the engine serves it as (buildkitd, binfmt), when a stand-in. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>labels</td>
+                  <td><a href="#micropod.v1.EngineContainerStats.LabelsEntry">EngineContainerStats.LabelsEntry</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>limits</td>
+                  <td><a href="#micropod.v1.EngineStatsLimits">EngineStatsLimits</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>state</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>created, running, paused, restarting, exited, dead, or removed (no
+longer in the engine). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>created_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>started_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p>The latest start; 0 before the first. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>finished_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p>The latest exit; 0 while it runs or before its first exit. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>exit_code</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>oom_killed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>restarts</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p>Starts by its restart policy. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>latest</td>
+                  <td><a href="#micropod.v1.EngineContainerSample">EngineContainerSample</a></td>
+                  <td></td>
+                  <td><p>The newest sample; unset before the first, and after its series went.
+A container that stopped keeps its last. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>series</td>
+                  <td><a href="#micropod.v1.EngineContainerSeries">EngineContainerSeries</a></td>
+                  <td></td>
+                  <td><p>Its buckets on the answer&#39;s grid, when the call asked for a window. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pressure_guard</td>
+                  <td><a href="#micropod.v1.EnginePressureGuardState">EnginePressureGuardState</a></td>
+                  <td></td>
+                  <td><p>What the engine&#39;s memory-pressure rule makes of it (docs/shared-engine-
+rig.md &#34;A container that thrashes at its memory limit&#34;); unset for a
+container the rule never followed (one that never ran). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineContainerStats.LabelsEntry">EngineContainerStats.LabelsEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineContainerStatsList">EngineContainerStatsList</h3>
+        <p>ListEngineContainerStats: every container, its families and the machine,</p><p>in one answer.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>schema</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>&#34;micropod.stats.v1&#34;. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>sampled_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p>The latest sample&#39;s time (Unix ms); every series ends with it. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>interval_seconds</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers</td>
+                  <td><a href="#micropod.v1.EngineContainerStats">EngineContainerStats</a></td>
+                  <td>repeated</td>
+                  <td><p>Newest first. A container is listed while the engine has it and, once
+removed, while its series is kept (30 minutes after it stopped). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>families</td>
+                  <td><a href="#micropod.v1.EngineFamilyStats">EngineFamilyStats</a></td>
+                  <td>repeated</td>
+                  <td><p>The containers above summed by family, the most running first. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>machine</td>
+                  <td><a href="#micropod.v1.EngineMachineStats">EngineMachineStats</a></td>
+                  <td></td>
+                  <td><p>Unset on a container&#39;s own (delegated) Docker socket. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>sampler</td>
+                  <td><a href="#micropod.v1.EngineStatsSampler">EngineStatsSampler</a></td>
+                  <td></td>
+                  <td><p>Unset on a container&#39;s own (delegated) Docker socket. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineContainerStatsReply">EngineContainerStatsReply</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>schema</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>sampled_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>interval_seconds</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>container</td>
+                  <td><a href="#micropod.v1.EngineContainerStats">EngineContainerStats</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineFamilyStats">EngineFamilyStats</h3>
+        <p>A family's containers summed: the latest sample over those running, the</p><p>series over every member the answer lists.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>name</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>running</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>latest</td>
+                  <td><a href="#micropod.v1.EngineContainerSample">EngineContainerSample</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>series</td>
+                  <td><a href="#micropod.v1.EngineContainerSeries">EngineContainerSeries</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineFamilyStatsList">EngineFamilyStatsList</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>schema</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>sampled_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>interval_seconds</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>families</td>
+                  <td><a href="#micropod.v1.EngineFamilyStats">EngineFamilyStats</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineMachineSample">EngineMachineSample</h3>
+        <p>One sample of the machine: the guest kernel's figures, then the sums over</p><p>the containers sampled in the same pass.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>t_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_cores</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p>Busy CPUs over the interval (/proc/stat). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_used_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>MemTotal - MemAvailable, and MemAvailable. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_available_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p>The share of the interval (0-100) stalled (/proc/pressure). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_full_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>io_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>io_pressure_full_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>os_disk_free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_disk_free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>Unset without a cache disk. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_running</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_cpu_cores</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_mem_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_mem_working_set_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_io_read_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_io_write_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_pids</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>load1</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>os_disk_read_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p>Bytes per second the guest read from and wrote to its OS disk and its
+cache disk (/proc/diskstats): all of the machine&#39;s disk IO, whoever
+caused it. Unset without a cache disk. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>os_disk_write_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_disk_read_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_disk_write_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineMachineSeries">EngineMachineSeries</h3>
+        <p>The machine's series: as EngineContainerSeries; free space and available</p><p>memory buckets are the min, used memory, counts and pids the max.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>start_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>step_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>count</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_cores</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_used_bytes</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_available_bytes</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mem_pressure_full_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>io_pressure_some_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>io_pressure_full_pct</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>os_disk_free_bytes</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_disk_free_bytes</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_running</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_cpu_cores</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_mem_bytes</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_mem_working_set_bytes</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_io_read_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_io_write_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_pids</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>load1</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>os_disk_read_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>os_disk_write_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_disk_read_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_disk_write_bps</td>
+                  <td><a href="#double">double</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineMachineStats">EngineMachineStats</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>cpus</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>memory_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>os_disk_total_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_disk_total_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>0 without a cache disk. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>latest</td>
+                  <td><a href="#micropod.v1.EngineMachineSample">EngineMachineSample</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>series</td>
+                  <td><a href="#micropod.v1.EngineMachineSeries">EngineMachineSeries</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pressure_guard</td>
+                  <td><a href="#micropod.v1.EnginePressureGuardSummary">EnginePressureGuardSummary</a></td>
+                  <td></td>
+                  <td><p>The memory-pressure rule&#39;s policy in force and its counts since the
+engine started. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineMachineStatsReply">EngineMachineStatsReply</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>schema</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>sampled_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>interval_seconds</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>machine</td>
+                  <td><a href="#micropod.v1.EngineMachineStats">EngineMachineStats</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>sampler</td>
+                  <td><a href="#micropod.v1.EngineStatsSampler">EngineStatsSampler</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EnginePressureGuardState">EnginePressureGuardState</h3>
+        <p>One container under the memory-pressure rule: the rule reads its cgroup</p><p>every 2 s and kills one that thrashes at its own memory limit (memory</p><p>stall "full" avg10 at or over the policy's threshold while at its limit)</p><p>for the policy's seconds. Of a container that stopped: its last state</p><p>while it ran, or killed when the rule's kill ended it.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>state</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>cool (followed, not thrashing), hot (thrashing at its limit: the run is
+being counted), would_kill (a run reached its verdict under the action
+report, held until the run eases), killed (the rule killed it: its exit
+is 137 and oom_killed), kill_failed (the kill was refused; the run is
+not judged again until it eases), off (not judged: the action is off,
+or the container is paused). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>hot_since_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p>When the current hot run began (of a container that stopped, its last
+one); 0 for none. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>hot_seconds</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p>The run&#39;s observed length (a gap of more than 10 s between two reads
+counts 10 s), and its highest memory.pressure &#34;full&#34; avg10, in percent. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>peak_full_avg10</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reason</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>would_kill, killed, kill_failed: the reason the kill gives (&#34;killed:
+sustained memory pressure at its 8 GiB limit (...)&#34;), as the container&#39;s
+stderr and inspect&#39;s State.Error have it. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>updated_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p>When the rule last read the container&#39;s cgroup. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EnginePressureGuardSummary">EnginePressureGuardSummary</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>action</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>kill, report or off (machine.json cache.memoryPressure). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>full_avg10</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p>The memory.pressure &#34;full&#34; avg10 (percent) at or over which a container
+at its limit is thrashing, and for how many seconds in a row. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>seconds</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>watched</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p>Running containers followed, and of them hot now. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>hot</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>kills_total</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>kill_failures_total</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reports_total</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>Verdicts under report (a container that would have been killed). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>runs_total</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>Hot runs begun, and those that eased before a verdict. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>eased_total</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineStatsLimits">EngineStatsLimits</h3>
+        <p>What the engine gave the container (its configuration, as `docker</p><p>inspect` shows it).</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>cpus</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p>CPUs of CPU quota; 0 for none. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>memory_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pids</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineStatsQuery">EngineStatsQuery</h3>
+        <p>What every stats call takes. A window is counted back from the latest</p><p>sample, not from the request.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>since_seconds</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p>How far back the series go, in seconds (at most 86400). 0: the
+container list carries no series; the other calls use 600. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>after_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p>Only buckets from the one holding after_unix_ms &#43; 1 on: a client that
+polls replaces its buckets from the answer&#39;s start_unix_ms on. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>step_seconds</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p>Bucket width in seconds (at most 86400); 0 is the sampler&#39;s own
+resolution (the interval within the last hour, a minute beyond it). It
+is rounded up to a whole number of that resolution, and widened so a
+series has at most 720 buckets. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>fields</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>The series columns to return, by field name (EngineContainerSample&#39;s
+value fields; for GetEngineMachineStats, EngineMachineSample&#39;s). Empty:
+every column. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>machine_fields</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>ListEngineContainerStats only: the machine&#39;s columns. Empty: every one. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>state</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>running, exited (exited, dead or removed) or all; empty is all. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>family</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Only this family&#39;s containers. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>labels</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Which labels a container carries: default (io.micropod.*, cuttle.*,
+cuttlefish.*, the compose project and service, org.testcontainers*),
+all, or none. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.EngineStatsSampler">EngineStatsSampler</h3>
+        <p>The sampler's account of itself: its policy (machine.json cache.stats),</p><p>what it holds, and what it has cost.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>interval_seconds</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>disk_interval_seconds</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p>0: sizes are not measured. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>retain_exited_seconds</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>max_memory_bytes</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>memory_bytes</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p>What the series hold now. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>series</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>points</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>passes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_sampled</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last_pass_unix_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last_pass_ms</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p>The latest pass&#39;s wall time and its thread&#39;s CPU time. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last_pass_cpu_ms</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cpu_seconds_total</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>disk_passes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last_disk_pass_ms</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>disk_cpu_seconds_total</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>evicted_points</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>Points the memory budget took back. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last_pass_lock_ms</td>
+                  <td><a href="#double">double</a></td>
+                  <td></td>
+                  <td><p>How long the latest pass held the engine&#39;s lock (copying a few fields
+of each container): what a container start or stop could have waited. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.GetEngineContainerStatsRequest">GetEngineContainerStatsRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>A container ID, a name (one still in the engine first, else the latest
+to stop), or a unique ID prefix of at least 4 characters. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>query</td>
+                  <td><a href="#micropod.v1.EngineStatsQuery">EngineStatsQuery</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+
+      
+
+      
+
+      
+    
+      
+      <div class="file-heading">
         <h2 id="micropod/v1/rig.proto">micropod/v1/rig.proto</h2><a href="#title">Top</a>
       </div>
       <p></p>
@@ -13827,6 +15636,44 @@ admits work by. One request to the guest engine, which answers from its
 own counters and a once-a-second sample of the kernel&#39;s (no subprocess,
 no listing); the Mac&#39;s memory pressure is read in this process. Never
 boots anything: unavailable while the machine does not serve.</p></td>
+              </tr>
+            
+              <tr>
+                <td>ListEngineContainerStats</td>
+                <td><a href="#micropod.v1.EngineStatsQuery">EngineStatsQuery</a></td>
+                <td><a href="#micropod.v1.EngineContainerStatsList">EngineContainerStatsList</a></td>
+                <td><p>The guest engine&#39;s resource series (stats.proto): every container&#39;s
+identity, latest sample and, with a window, its series; its families;
+and the machine&#39;s: what a CPU, memory and disk sparkline per container
+and for the machine needs, in one request of bounded size. Each call is
+one guest request answered from the engine&#39;s own store (no container is
+asked, nothing is listed); unavailable while the machine does not serve
+or its engine predates the routes. GET /v1/rig/stats/containers, with
+the query&#39;s fields as URL parameters (since, after, step, fields,
+machine_fields, state, family, labels).</p></td>
+              </tr>
+            
+              <tr>
+                <td>GetEngineContainerStats</td>
+                <td><a href="#micropod.v1.GetEngineContainerStatsRequest">GetEngineContainerStatsRequest</a></td>
+                <td><a href="#micropod.v1.EngineContainerStatsReply">EngineContainerStatsReply</a></td>
+                <td><p>One container&#39;s (GET /v1/rig/stats/containers/{id}); not_found when the
+engine has no stats for it.</p></td>
+              </tr>
+            
+              <tr>
+                <td>ListEngineFamilyStats</td>
+                <td><a href="#micropod.v1.EngineStatsQuery">EngineStatsQuery</a></td>
+                <td><a href="#micropod.v1.EngineFamilyStatsList">EngineFamilyStatsList</a></td>
+                <td><p>The containers summed by family (GET /v1/rig/stats/families).</p></td>
+              </tr>
+            
+              <tr>
+                <td>GetEngineMachineStats</td>
+                <td><a href="#micropod.v1.EngineStatsQuery">EngineStatsQuery</a></td>
+                <td><a href="#micropod.v1.EngineMachineStatsReply">EngineMachineStatsReply</a></td>
+                <td><p>The machine&#39;s own series and the sampler&#39;s account of itself
+(GET /v1/rig/stats/machine).</p></td>
               </tr>
             
               <tr>
