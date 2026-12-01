@@ -38,11 +38,44 @@ import (
 // What GET /info says on a delegated socket, for a client that must know
 // where its binds resolve and where its ports listen: a bind source is a
 // path in the socket owner's own mounts as the owner sees them, and (under
-// `dockerSocket: any`) a published port is on the owner's loopback.
+// `dockerSocket: any`) a published port is on the owner's loopback. The
+// owner label names the socket's owner by its full ID, so a job finds its
+// own container without reading its hostname as an ID prefix (a --hostname
+// or a compose hostname is not one).
 const (
 	delegatedBindsLabel = "io.micropod.binds=owner-mounts"
 	delegatedPortsLabel = "io.micropod.ports=owner-loopback"
+	delegatedOwnerLabel = "io.micropod.owner="
 )
+
+// ownerSelfOps are the container operations a delegated socket refuses on
+// the socket's own owner, by the verb its refusal names. A job tidies up
+// with `docker rm -f $(docker ps -aq)`, `docker stop $(docker ps -q)` or
+// `docker compose down`, and its socket lists its own container (a tool
+// that finds itself by `--filter id=$(hostname)` needs it there): each
+// would end the job from inside it. The owner is the host's to stop, change
+// and remove (and its removal takes its family with it, reapFamily); through
+// its own socket it is only read, exec'd into, copied to and from, attached
+// to and waited for. Everything else the socket sees is the owner's to
+// remove, and a batch the CLI sends (one request per container) removes the
+// rest and fails only for the owner.
+var ownerSelfOps = map[string]string{
+	"POST stop": "stop", "POST kill": "kill", "POST restart": "restart", "DELETE ": "remove",
+	"POST pause": "pause", "POST rename": "rename", "POST update": "update",
+}
+
+// refuseOwnerSelf is the 409 for method and op (the path after the
+// container's key: "stop", "" for a removal) on c through a delegated socket
+// whose owner c is; nil for any other container, operation or socket.
+func refuseOwnerSelf(ctx context.Context, c *dockerContainer, method, op string) error {
+	verb, refused := ownerSelfOps[method+" "+op]
+	if viewer := viewerOf(ctx); !refused || viewer == "" || c.ID != viewer {
+		return nil
+	}
+	return fail(http.StatusConflict, fmt.Sprintf("cannot %s container %s: it is the container this Docker socket belongs to "+
+		"(docker info: %s%s); a container's own socket does not stop, kill, restart, pause, update, rename or remove it",
+		verb, c.ID[:min(12, len(c.ID))], delegatedOwnerLabel, c.ID))
+}
 
 // delegatedFamilyContainers is how many containers, in any state, a
 // delegated socket's owner may have created and not removed.

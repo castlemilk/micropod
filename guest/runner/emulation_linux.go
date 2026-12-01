@@ -182,7 +182,8 @@ func selectEmulator(env emulationEnv) amd64Emulation {
 		return amd64Emulation{Reason: "x86-64 emulation is off: " + err.Error()}
 	}
 	if setting == "off" {
-		return amd64Emulation{Reason: "x86-64 emulation is off: the machine sets " + amd64KernelSetting + "=off"}
+		return amd64Emulation{Reason: "x86-64 emulation is off: the machine sets " + amd64KernelSetting + "=off, " +
+			"which `micropod machine install --amd64 auto` on the Mac and a machine restart turn back on"}
 	}
 	rosetta := emulatorCandidate{Name: "rosetta", Interpreter: rosettaPath}
 	if err := env.executable(rosettaPath); err != nil {

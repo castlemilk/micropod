@@ -47,13 +47,21 @@ import (
 // client in a container that reads /.dockerenv dials a sibling's mapped port
 // (Testcontainers, its Ryuk reaper), for the child's family alone or a
 // container on a network of the child's other than the default one, which
-// every container is on (relayAdmitsLocked). The gateways are the
-// machine's, so a fixed port there is the first job's that takes it: a
-// second job's client that dials the gateway for its own is refused there,
-// never handed the first job's service, and the second job's create says so
-// (familyPortWarnings). A port the engine picks (-p 5432, -P,
-// Testcontainers) is one free at the owner's loopback and at every gateway,
-// so it is reachable at both.
+// every container is on (relayAdmitsLocked). Those gateways are the default
+// network's and the child's own network's, and, as a port dockerd publishes
+// is at every address of its host, the gateways a client of the family may
+// take for the Docker host's address (familyGatewaysLocked): those of the
+// networks the owner is on (its default route, which a Testcontainers
+// library dials when it cannot read the bridge network's gateway) and of
+// the networks the family created, one created after the port included
+// (relayFamilyPortsAt: testcontainers-go's lookup of a running reaper, in a
+// second process of a session, creates a reaper_default network on the
+// socket and dials its gateway). The gateways are the machine's, so a fixed
+// port there is the first job's that takes it: a second job's client that
+// dials the gateway for its own is refused there, never handed the first
+// job's service, and the second job's create says so (familyPortWarnings).
+// A port the engine picks (-p 5432, -P, Testcontainers) is one free at the
+// owner's loopback and at every gateway, so it is reachable at all of them.
 //
 // This is the shared-engine rig's rule, where the policy gives a delegated
 // socket to a container of any tier (`dockerSocket: any`) and untrusted jobs
@@ -85,6 +93,12 @@ func (s *dockerEngine) publishFamilyPorts(ctx context.Context, c *dockerContaine
 	if owner != nil && owner.busy() {
 		pod = owner.pod
 	}
+	gateways := relayGateways(network)
+	for _, g := range s.familyGatewaysLocked(c.CreatedBy) {
+		if !slices.Contains(gateways, g) {
+			gateways = append(gateways, g)
+		}
+	}
 	s.mu.Unlock()
 	var ns *os.File
 	if pod != "" {
@@ -98,7 +112,6 @@ func (s *dockerEngine) publishFamilyPorts(ctx context.Context, c *dockerContaine
 		// whose job stopped): no job loopback to publish on.
 		log.Printf("published ports of %.12s: the container whose Docker socket created it is not running; only the gateway relays serve them", c.ID)
 	}
-	gateways := relayGateways(network)
 	dflt := defaultGateway()
 	var open []*publishedPort
 	var held []uint16
@@ -333,4 +346,117 @@ func listenInNamespace(ns *os.File, ip netip.Addr, port uint16) (*net.TCPListene
 		return nil, err
 	}
 	return l.(*net.TCPListener), nil
+}
+
+// familyGatewaysLocked are the gateways, besides the default network's and a
+// child's own network's (relayGateways), at which a client of owner's family
+// may dial a sibling's published port: those of the networks owner is on
+// (its default route) and of the networks the family created. Call with s.mu
+// held.
+func (s *dockerEngine) familyGatewaysLocked(owner string) []string {
+	var out []string
+	add := func(n *workerNetwork) {
+		if n == nil || n.deleting || !n.Subnet.IsValid() {
+			return
+		}
+		if g := n.gateway().String(); !slices.Contains(out, g) {
+			out = append(out, g)
+		}
+	}
+	if o := s.containers[owner]; o != nil {
+		add(s.namedNetworks[o.NetworkID])
+		for _, e := range o.SecondaryNetworks {
+			add(s.namedNetworks[e.NetworkID])
+		}
+	}
+	for _, n := range s.namedNetworks {
+		if n.CreatedBy == owner {
+			add(n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// lateRelay is a relay of a family port at a gateway, opened after its
+// container published it (relayFamilyPortsAt).
+type lateRelay struct {
+	gateway string
+	port    *publishedPort
+}
+
+// relayFamilyPortsAt relays, at the gateway of n (a network owner's delegated
+// socket just created), the published ports of owner's running children, as
+// their start relayed them at the gateways there were then. A port another
+// listener holds at that gateway is left out, as at a start.
+func (s *dockerEngine) relayFamilyPortsAt(owner string, n *workerNetwork) {
+	gateway := n.gateway().String()
+	type relay struct {
+		c    *dockerContainer
+		port uint16
+		dst  string
+	}
+	var relays []relay
+	s.mu.Lock()
+	for _, c := range s.containers {
+		if c.CreatedBy != owner || !c.familyPorts || !c.familyRelaysOpen || c.IP == "" {
+			continue
+		}
+		for key, bindings := range c.Ports {
+			port, err := tcpPort(key)
+			if err != nil {
+				continue
+			}
+			for _, b := range bindings {
+				if n, err := strconv.ParseUint(b.HostPort, 10, 16); err == nil && n != 0 {
+					relays = append(relays, relay{c, uint16(n), net.JoinHostPort(c.IP, strconv.Itoa(int(port)))})
+				}
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, r := range relays {
+		p, err := openGatewayRelayWith(context.Background(), gateway, r.port, r.dst, s.relayAdmits(r.c), s.trackRelay(r.c), make(chan struct{}, relayPortSlots))
+		if err != nil {
+			log.Printf("published port %d of %.12s: not at the new gateway %s: %v", r.port, r.c.ID, gateway, err)
+			continue
+		}
+		s.mu.Lock()
+		open := r.c.familyRelaysOpen
+		if open {
+			r.c.lateRelays = append(r.c.lateRelays, lateRelay{gateway: gateway, port: p})
+		}
+		s.mu.Unlock()
+		if !open {
+			// Its start retired meanwhile, and closed what it had.
+			_ = p.close()
+		}
+	}
+}
+
+// closeLateRelays closes c's late relays at gateway, or every one of them
+// when gateway is "" (its start's retirement, which also ends their being
+// added: familyRelaysOpen).
+func (s *dockerEngine) closeLateRelays(c *dockerContainer, gateway string) error {
+	s.mu.Lock()
+	var closing []*publishedPort
+	kept := c.lateRelays[:0]
+	for _, r := range c.lateRelays {
+		if gateway == "" || r.gateway == gateway {
+			closing = append(closing, r.port)
+		} else {
+			kept = append(kept, r)
+		}
+	}
+	c.lateRelays = kept
+	if gateway == "" {
+		c.familyRelaysOpen = false
+		c.lateRelays = nil
+	}
+	s.mu.Unlock()
+	var err error
+	for _, p := range closing {
+		err = errors.Join(err, p.close())
+	}
+	return err
 }
