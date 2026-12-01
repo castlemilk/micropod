@@ -369,17 +369,69 @@ final class RigUpgradeHelperTests: XCTestCase {
         launch.failBootstrap = true
         let request = try RigUpgradeCommands.parseApply(
             ["--disruptive", "--detach"], policy: .guarded, environment: [:], channel: { nil })
-        do {
-            _ = try await RigUpgradeCommands.handOff(
-                journal, layout: layout, engine: engine(launch), request: request, json: true, launch: launch)
-            XCTFail("the handoff did not report the failure")
-        } catch {}
+        // Nothing stopped: a refusal with its own exit status, not an error.
+        let code = try await RigUpgradeCommands.handOff(
+            journal, layout: layout, engine: engine(launch), request: request, json: true, launch: launch)
+        XCTAssertEqual(code, RigUpgradeCommands.refusedExitCode)
         let after = try XCTUnwrap(try RigUpgradeStore(layout: layout).read())
         XCTAssertEqual(after.phase, .refused)
         XCTAssertTrue(after.reason?.contains("helper could not be started") == true, after.reason ?? "")
         XCTAssertNil(RigUpgradeFence.inFlight(layout: layout, helperProgram: { _ in nil }))
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: layout.helperPlist.path), "a failed launch left its definition")
+    }
+
+    /// A refusal before `prepare` (here: the download failed) leaves a
+    /// terminal `refused` journal naming the target and exits 3, so a
+    /// supervisor that reads the journal never sees "no journal".
+    func testRefusalBeforePreparingIsRecordedForTheTarget() throws {
+        let options = RigUpgradeOptions(dockerShimSocket: "/none", sharedFSSocket: "/none", appControlSocket: "/none")
+        let code = RigUpgradeCommands.refuseBeforePreparing(
+            MicropodError.message("download failed: HTTP 503"), engine: engine(FakeLaunch()), layout: layout,
+            options: options, installed: nil, target: .described(version: "0.14.1"), json: true)
+        XCTAssertEqual(code, RigUpgradeCommands.refusedExitCode)
+        let journal = try XCTUnwrap(try RigUpgradeStore(layout: layout).read())
+        XCTAssertEqual(journal.phase, .refused)
+        XCTAssertEqual(journal.target.version, "0.14.1")
+        XCTAssertEqual(journal.source.version, "unknown", "no app is installed in this layout")
+        XCTAssertEqual(journal.reason, "download failed: HTTP 503. Nothing was changed.")
+        XCTAssertFalse(journal.drainRequested)
+        XCTAssertNil(RigUpgradeFence.unfinished(layout: layout))
+        let state = try XCTUnwrap(UpdateStateResolver.rig(layout: layout, helperProgram: { _ in nil }))
+        XCTAssertEqual(state.kind, .blocked)
+        XCTAssertEqual(state.targetVersion, "0.14.1")
+
+        // A later refusal replaces a finished record.
+        _ = RigUpgradeCommands.refuseBeforePreparing(
+            MicropodError.message("feed unreachable"), engine: engine(FakeLaunch()), layout: layout,
+            options: options, installed: nil, target: .described(version: nil), json: true)
+        XCTAssertEqual(try RigUpgradeStore(layout: layout).read()?.reason, "feed unreachable. Nothing was changed.")
+    }
+
+    /// An unfinished or unreadable journal stays the record: a refusal of
+    /// another attempt never overwrites it, though it still exits 3.
+    func testRefusalNeverOverwritesAnUnfinishedOrUnreadableJournal() throws {
+        let options = RigUpgradeOptions(dockerShimSocket: "/none", sharedFSSocket: "/none", appControlSocket: "/none")
+        let unfinished = try journal(.prepared)
+        let code = RigUpgradeCommands.refuseBeforePreparing(
+            MicropodError.message("no"), engine: engine(FakeLaunch()), layout: layout, options: options,
+            installed: nil, target: .described(version: "0.14.2"), json: true)
+        XCTAssertEqual(code, RigUpgradeCommands.refusedExitCode)
+        XCTAssertEqual(try RigUpgradeStore(layout: layout).read(), unfinished)
+
+        try Data(#"{"schema":99}"#.utf8).write(to: layout.journalURL)
+        _ = RigUpgradeCommands.refuseBeforePreparing(
+            MicropodError.message("no"), engine: engine(FakeLaunch()), layout: layout, options: options,
+            installed: nil, target: .described(version: "0.14.2"), json: true)
+        XCTAssertEqual(try Data(contentsOf: layout.journalURL), Data(#"{"schema":99}"#.utf8))
+    }
+
+    func testReportExitCodes() throws {
+        XCTAssertEqual(RigUpgradeCommands.report(try journal(.completed), json: true), ExitCode.ok)
+        XCTAssertEqual(
+            RigUpgradeCommands.report(try journal(.refused), json: true), RigUpgradeCommands.refusedExitCode)
+        XCTAssertEqual(RigUpgradeCommands.report(try journal(.rolledBack), json: true), ExitCode.failure)
+        XCTAssertEqual(RigUpgradeCommands.report(try journal(.recoveryRequired), json: true), ExitCode.failure)
     }
 
     func testFailedHandOffLeavesAStartedUpgradeForRecovery() async throws {

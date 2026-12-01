@@ -228,8 +228,14 @@ public struct RigUpgradeEngine: Sendable {
         }
         let appIsSymlink = Self.isSymbolicLink(app)
         let previousSymlinkTarget = appIsSymlink ? (try? fm.destinationOfSymbolicLink(atPath: app.path)) : nil
-        let source = try RigBundleIdentity.read(app)
+        // The installed app may predate MicropodSourceRevision (before 0.13):
+        // it is identified by version, build and executable digest instead.
+        let source = try RigBundleIdentity.read(app, requireRevision: false)
         let target = staged.identity
+        guard target.revisionIsKnown else {
+            throw MicropodError.message(
+                "The staged \(target.version) release does not declare its source revision; stage it again")
+        }
         guard source.key != target.key else {
             throw MicropodError.message(
                 "Micropod \(target.version) (\(target.revision.prefix(12))) is already installed")
@@ -361,6 +367,12 @@ public struct RigUpgradeEngine: Sendable {
         }
         let appWasRunning = await environment.app.isRunning(app)
         var notes: [String] = []
+        if !source.revisionIsKnown {
+            notes.append(
+                "The installed Micropod \(source.version) predates MicropodSourceRevision, so its revision is recorded "
+                    + "as unknown. It is identified by its version, build and main executable digest "
+                    + "(\(source.executableSHA256.prefix(12))), and rollback restores exactly that bundle.")
+        }
         if let image = options.smokeImage, baseline.connectAnswered {
             let probe = RigHealthExpectation(
                 operation: operation, version: source.version, revision: source.revision, appRunning: false,
@@ -494,6 +506,33 @@ public struct RigUpgradeEngine: Sendable {
             }
         }
         return try await run()
+    }
+
+    /// Records an upgrade refused before `prepare` wrote its journal, as a
+    /// terminal `refused` journal, so whoever reads the journal (`update
+    /// status`, Ping, Cuttlefish) learns that nothing changed. Returns nil and
+    /// writes nothing when another engine holds the lock, or when the journal
+    /// on disk is unfinished or unreadable: that journal remains the record.
+    @discardableResult
+    public func recordRefusal(
+        source: RigBundleIdentity, target: RigBundleIdentity, options: RigUpgradeOptions, reason: String
+    ) -> RigUpgradeJournal? {
+        guard let lock = try? store.lock() else { return nil }
+        defer { lock.release() }
+        if FileManager.default.fileExists(atPath: layout.journalURL.path) {
+            guard let existing = try? store.read(), existing.phase.isTerminal else { return nil }
+        }
+        let journal = RigUpgradeJournal.refusedBeforePreparing(
+            at: environment.now(), source: source, target: target, appPath: layout.appPath.path, options: options,
+            dedicatedRuntime: environment.dedicatedRuntime(), reason: reason)
+        do {
+            try store.write(journal)
+        } catch {
+            environment.log("rig upgrade refusal could not be recorded: \(Self.describe(error))")
+            return nil
+        }
+        environment.log("rig upgrade \(journal.operation.uuidString): refused before preparing: \(reason)")
+        return journal
     }
 
     /// `micropod update apply --abandon`: drops an upgrade that has not
