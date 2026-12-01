@@ -9,6 +9,7 @@ dist/
 ci/samples/*/node_modules/
 # Local tool/env state — never commit
 .env
+.claude/
 .serena/
 .wrangler/
 bench/

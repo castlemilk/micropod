@@ -1261,9 +1261,9 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	}
 	if !req.DryRun && req.janitor {
 		pruneEmptyCacheScopes(snap.Units, time.Now(), emptyScopeRetention)
-	} else if !req.DryRun && explicitWipe && req.Scope != "" && res.EvictedUnits > 0 {
-		// An explicit whole-scope prune that emptied every unit should not
-		// leave a hollow scope directory behind in `micropod cache status`.
+	} else if !req.DryRun && explicitWipe && req.Scope != "" && res.SkippedInUse == 0 && res.SkippedDirty == 0 {
+		// An explicit whole-scope prune that left no live or dirty units should
+		// not leave a hollow scope directory behind in `micropod cache status`.
 		removeScopeDirIfEmpty(req.Scope)
 	}
 	return res, nil
