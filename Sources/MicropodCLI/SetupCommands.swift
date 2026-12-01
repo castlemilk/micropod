@@ -11,25 +11,27 @@ enum SetupCommands {
         micropod setup — set up the hvf Linux machine (first run)
 
         Usage:
-          micropod setup [--payload <Micropod.app|dir>] [--disk-from <ext4> | --disk-image <ref>|default]
+          micropod setup [--payload <Micropod.app|dir>] [--disk-from <ext4|ext4.zst> | --disk-image <ref>|default]
                          [--disk-size 64g] [--cache-disk-size 32g | --no-cache-disk]
                          [--cpus N] [--memory-mib N] [--no-start] [--timeout S]
-                         [--docker] [--use] [--autostart] [--dry-run] [--json]
+                         [--docker] [--use] [--autostart] [--headless] [--dry-run] [--json]
 
         Steps, each reported done, kept, skipped or failed:
           1 runtime files   micropod-vmm, Image, mp-hvf-init.cpio and tools/ from the app bundle
                             or CLI package (or --payload: an app bundle, or a directory holding
                             micropod-vmm, vmlinux-hvf, mp-hvf-init.cpio and micropod-oci-tools)
-          2 disk            cloned from --disk-from, else from the package's base disk
-                            (hvf-base-disk.ext4); --disk-image unpacks an OCI image instead, the
-                            only step that downloads anything
+          2 disk            cloned or decompressed from --disk-from, else from the package's base
+                            disk (hvf-base-disk.ext4 or hvf-base-disk.ext4.zst); --disk-image
+                            unpacks an OCI image instead, the only step that downloads anything
           3 cache disk      a sparse ext4 for dependency caches (32 GiB for a new machine)
           4 start           boots the machine and waits for its Docker API (--no-start skips it)
           5 default runtime hvf on a fresh install; an existing install keeps its default
         --autostart starts the machine at login (`micropod machine autostart on`; launchd then
         starts it now too, instead of step 4), --docker adds the docker context `micropod`
-        (`micropod docker install`), --use also selects it. Nothing is selected or loaded
-        without them. Re-running keeps what is there.
+        (`micropod docker install`), --use also selects it. --headless implies --autostart,
+        --docker and --use, installs the `com.skunkworq.micropod.api` LaunchAgent, refreshes
+        ~/.local/bin/{micropod,micropod-mcp} symlinks, and refreshes the sandbox kernel if
+        available. Nothing is selected or loaded without them. Re-running keeps what is there.
         --dry-run prints the steps without changing anything (exit 1 when one would fail).
         --cpus and --memory-mib size a new machine (`micropod machine install` resizes one).
         """
@@ -52,13 +54,17 @@ enum SetupCommands {
         var docker: Bool
         var use: Bool
         var autostart: Bool
+        var headless: Bool = false
         var dryRun: Bool
     }
 
     static func parse(_ args: [String]) throws -> Parsed {
         let parsed = try parseArgs(
             args,
-            boolFlags: ["--no-cache-disk", "--no-start", "--docker", "--use", "--autostart", "--dry-run", "--help"],
+            boolFlags: [
+                "--no-cache-disk", "--no-start", "--docker", "--use", "--autostart", "--headless", "--dry-run",
+                "--help",
+            ],
             valueFlags: [
                 "--payload", "--disk-from", "--disk-image", "--disk-size", "--cache-disk-size", "--cpus",
                 "--memory-mib", "--timeout",
@@ -89,7 +95,8 @@ enum SetupCommands {
             cacheDiskBytes: try parsed.value("--cache-disk-size").map { try MachineCommands.diskBytes($0) },
             noCacheDisk: parsed.has("--no-cache-disk"), cpus: try int("--cpus"), memoryMiB: try int("--memory-mib"),
             start: !parsed.has("--no-start"), startTimeout: .seconds(try int("--timeout") ?? 180))
-        let autostart = parsed.has("--autostart")
+        let headless = parsed.has("--headless")
+        let autostart = parsed.has("--autostart") || headless
         if autostart, options.start {
             // launchd starts it when the LaunchAgent loads (RunAtLoad): a
             // machine started here first would only be restarted under it.
@@ -97,8 +104,12 @@ enum SetupCommands {
             options.startedBy = "launchd starts it (--autostart, below)"
         }
         return Parsed(
-            options: options, docker: parsed.has("--docker") || parsed.has("--use"), use: parsed.has("--use"),
-            autostart: autostart, dryRun: parsed.has("--dry-run"))
+            options: options,
+            docker: parsed.has("--docker") || parsed.has("--use") || headless,
+            use: parsed.has("--use") || headless,
+            autostart: autostart,
+            headless: headless,
+            dryRun: parsed.has("--dry-run"))
     }
 
     struct Help: Error {}
@@ -146,7 +157,10 @@ enum SetupCommands {
     ) async -> Int32 {
         // Autostart first: launchd starts the machine, and the docker
         // context's builder is chosen from the running engine.
-        let extras = (parsed.autostart ? ["autostart"] : []) + (parsed.docker ? ["docker"] : [])
+        var extras: [String] = []
+        if parsed.autostart { extras.append("autostart") }
+        if parsed.headless { extras.append(contentsOf: ["api", "links", "sandbox-kernel"]) }
+        if parsed.docker { extras.append("docker") }
         let total = HVFMachineBootstrap.StepID.allCases.count + extras.count
         if parsed.dryRun {
             let steps = bootstrap.plan()
@@ -184,6 +198,21 @@ enum SetupCommands {
                     waitFor: parsed.options.startedBy != nil ? parsed.options.startTimeout : nil)
                 extra.append(item)
                 if !json { report(item, index: steps.count + extra.count, total: total, out: out, err: err) }
+            }
+            if parsed.headless, extra.allSatisfy({ $0.state != .failed }) {
+                let apiItem = await apiAutostartStep(environment: environment)
+                extra.append(apiItem)
+                if !json { report(apiItem, index: steps.count + extra.count, total: total, out: out, err: err) }
+            }
+            if parsed.headless, extra.allSatisfy({ $0.state != .failed }) {
+                let linksItem = linksStep(payload: parsed.options.payload, environment: environment)
+                extra.append(linksItem)
+                if !json { report(linksItem, index: steps.count + extra.count, total: total, out: out, err: err) }
+            }
+            if parsed.headless, extra.allSatisfy({ $0.state != .failed }) {
+                let kernelItem = sandboxKernelStep(layout: bootstrap.layout, environment: environment)
+                extra.append(kernelItem)
+                if !json { report(kernelItem, index: steps.count + extra.count, total: total, out: out, err: err) }
             }
             if parsed.docker, extra.allSatisfy({ $0.state != .failed }) {
                 let item = await dockerStep(bootstrap.layout, use: parsed.use, environment: environment)
@@ -273,6 +302,69 @@ enum SetupCommands {
                 id: "autostart", state: .done, detail: lines.first ?? summary, lines: Array(lines.dropFirst()))
         } catch {
             return Extra(id: "autostart", state: .failed, detail: HVFMachineBootstrap.errorText(error), lines: [])
+        }
+    }
+
+    /// Installs and loads `com.skunkworq.micropod.api` LaunchAgent for headless setups.
+    static func apiAutostartStep(environment: [String: String]) async -> Extra {
+        let agent = MicropodAPIAutostartAgent(environment: environment)
+        do {
+            let lines = try await agent.enable(load: true)
+            return Extra(
+                id: "api", state: .done, detail: lines.last ?? "com.skunkworq.micropod.api enabled",
+                lines: Array(lines.dropLast()))
+        } catch {
+            return Extra(id: "api", state: .failed, detail: HVFMachineBootstrap.errorText(error), lines: [])
+        }
+    }
+
+    /// Refreshes `~/.local/bin/{micropod,micropod-mcp}` symlinks into the active app bundle.
+    static func linksStep(payload: URL?, environment: [String: String]) -> Extra {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let fm = FileManager.default
+        let candidates: [URL] = [
+            payload,
+            CLIInstall.kind(of: CLIInstall.currentExecutable()).appBundle,
+            home.appendingPathComponent(".micropod/current/Micropod.app"),
+            URL(fileURLWithPath: "/Applications/Micropod.app"),
+        ].compactMap { $0 }
+        guard
+            let bundle = candidates.first(where: {
+                fm.isExecutableFile(atPath: $0.appendingPathComponent("Contents/MacOS/micropod-cli").path)
+            })
+        else {
+            return Extra(
+                id: "links", state: .skipped, detail: "no Micropod.app bundle found to link into ~/.local/bin",
+                lines: [])
+        }
+        do {
+            let changes = try CLIInstall.linkTools(from: bundle)
+            let summary = changes.map { change -> String in
+                switch change {
+                case .unchanged(let name): return "\(name) (unchanged)"
+                case .created(let name): return "\(name) (linked)"
+                case .repointed(let name): return "\(name) (repointed)"
+                case .replaced(let name, let backup): return "\(name) (replaced; backup \(backup))"
+                }
+            }.joined(separator: ", ")
+            return Extra(id: "links", state: .done, detail: summary.isEmpty ? "up to date" : summary, lines: [])
+        } catch {
+            return Extra(id: "links", state: .failed, detail: HVFMachineBootstrap.errorText(error), lines: [])
+        }
+    }
+
+    /// Refreshes `~/.micropod/sandbox/kernels/default.kernel-arm64` from Micropod's HVF kernel if available.
+    static func sandboxKernelStep(layout: HVFMachineLayout, environment: [String: String]) -> Extra {
+        do {
+            let refreshed = try SandboxVM.refreshStandaloneKernelIfAvailable(
+                environment: environment, hvfLayout: layout, packagedExecutable: CLIInstall.currentExecutable())
+            return Extra(
+                id: "sandbox-kernel", state: refreshed ? .done : .skipped,
+                detail: refreshed ? "standalone sandbox kernel synced with HVF kernel" : "no HVF kernel available",
+                lines: [])
+        } catch {
+            return Extra(
+                id: "sandbox-kernel", state: .failed, detail: HVFMachineBootstrap.errorText(error), lines: [])
         }
     }
 

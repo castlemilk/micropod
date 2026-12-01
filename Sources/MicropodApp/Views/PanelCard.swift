@@ -32,16 +32,43 @@ struct ResponsiveRow<Leading: View, Trailing: View>: View {
 /// NOTE: in `Shape.fill(_:)`, `.primary` resolves to HierarchicalShapeStyle
 /// (fully opaque) — always use an explicit `Color` for fills.
 extension View {
-    /// Applies the standard card surface behind this view.
-    func cardSurface(cornerRadius: CGFloat = 10, fillOpacity: Double = 0.65) -> some View {
+    /// Applies the standard card surface behind this view: neutral surface with a
+    /// crisp 1px hairline border and continuous nested radii (no glow/drop shadow).
+    func cardSurface(cornerRadius: CGFloat = Tokens.Radius.lg, fillOpacity: Double = 1) -> some View {
         background {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(Tokens.Palette.surface.opacity(fillOpacity))
                 .overlay {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Tokens.Palette.separator, lineWidth: 0.5)
+                        .strokeBorder(Tokens.Palette.separator.opacity(0.9), lineWidth: 1)
                 }
         }
+    }
+
+    /// Subtle functional hover surface for clickable rows and interactive tiles.
+    func subtleHoverSurface(cornerRadius: CGFloat = Tokens.Radius.md) -> some View {
+        modifier(SubtleHoverSurfaceModifier(cornerRadius: cornerRadius))
+    }
+}
+
+private struct SubtleHoverSurfaceModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(isHovered ? Tokens.Palette.elevated : Color.clear)
+            )
+            .onHover { hovering in
+                if reduceMotion {
+                    isHovered = hovering
+                } else {
+                    withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
+                }
+            }
     }
 }
 
@@ -66,21 +93,29 @@ struct PanelCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
             if let title {
-                HStack(spacing: Tokens.Spacing.sm) {
-                    if let icon {
-                        WorkspaceIcon(name: icon, size: 16)
-                            .foregroundStyle(Tokens.Palette.secondary)
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    HStack(spacing: Tokens.Spacing.sm) {
+                        if let icon {
+                            WorkspaceIcon(name: icon, size: 16)
+                                .foregroundStyle(Tokens.Palette.secondary)
+                        }
+                        Text(title)
+                            .font(Tokens.Typography.section)
+                            .foregroundStyle(Tokens.Palette.primary)
+                            .accessibilityAddTraits(.isHeader)
                     }
-                    Text(title)
-                        .font(Tokens.Typography.section)
-                        .foregroundStyle(Tokens.Palette.primary)
-                        .accessibilityAddTraits(.isHeader)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-            }
-            if let subtitle {
+            } else if let subtitle {
                 Text(subtitle)
                     .font(Tokens.Typography.metadata)
                     .foregroundStyle(Tokens.Palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             content()
         }

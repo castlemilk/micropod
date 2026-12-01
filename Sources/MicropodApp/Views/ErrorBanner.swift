@@ -8,12 +8,13 @@ struct ErrorBanner: View {
     var onDismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Tokens.Spacing.md) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .font(.system(size: 13))
+                .foregroundStyle(Tokens.Palette.warning)
+                .font(.system(size: 14))
             Text(message)
-                .font(.caption)
+                .font(Tokens.Typography.metadata)
+                .foregroundStyle(Tokens.Palette.primary)
                 .lineLimit(2)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -23,25 +24,28 @@ struct ErrorBanner: View {
             } label: {
                 IconLabel(title: "Copy", icon: "copy", fallback: "doc.on.doc")
             }
+            .buttonStyle(.bordered)
             .controlSize(.small)
             Button {
                 onDismiss()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
+                    .foregroundStyle(Tokens.Palette.secondary)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .subtleHoverSurface(cornerRadius: Tokens.Radius.sm)
             .help("Dismiss")
             .accessibilityLabel("Dismiss error")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Tokens.Radius.md, style: .continuous))
-        .overlay(
+        .padding(.horizontal, Tokens.Spacing.md)
+        .padding(.vertical, Tokens.Spacing.sm)
+        .background(Tokens.Palette.surface, in: RoundedRectangle(cornerRadius: Tokens.Radius.md, style: .continuous))
+        .overlay {
             RoundedRectangle(cornerRadius: Tokens.Radius.md, style: .continuous)
-                .stroke(Color.orange.opacity(0.35), lineWidth: 1))
+                .strokeBorder(Tokens.Palette.warning.opacity(0.4), lineWidth: 1)
+        }
     }
 }

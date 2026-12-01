@@ -1,0 +1,2175 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Micropod API \u00b7 RigService",
+    "description": "## micropod.v1.RigService\n\nThe rootless rig: which execution mode new workloads use, the shared hvf\n machine's state and lifecycle, and its versioned payload (VMM, kernel,\n initrd, guest tools). The machine is the one MICROPOD_HVF_ROOT names for\n the API process. The REST routes under /v1/rig answer the same data.",
+    "version": "0.13.12",
+    "contact": {
+      "name": "Micropod",
+      "url": "https://github.com/castlemilk/micropod"
+    },
+    "license": {
+      "name": "Apache-2.0",
+      "url": "https://github.com/castlemilk/micropod/blob/master/LICENSE"
+    }
+  },
+  "paths": {
+    "/api/micropod.v1.RigService/ApplyHVFUpdate": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "ApplyHVFUpdate",
+        "description": "Activate the staged payload: restart the machine onto it, probe it, and\n return to known-good if it fails. Deferred (`failed_precondition`, nothing\n stopped) while containers run or idleness cannot be confirmed, unless\n `force`.",
+        "operationId": "micropod.v1.RigService.ApplyHVFUpdate",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.HVFUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.HVFUpdateResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/ControlMachine": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "ControlMachine",
+        "description": "Start (returns once the guest answers), stop (a stop on request: Ping and\n GetSystem then say stopped and nothing restarts it on demand) or restart\n the machine; replies with its status afterwards. Stop and restart are\n deferred (`failed_precondition`, nothing stopped) while containers run on\n a serving machine or its idleness cannot be confirmed, unless `force`.",
+        "operationId": "micropod.v1.RigService.ControlMachine",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.ControlMachineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.HVFMachineStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/GetHVFUpdateStatus": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetHVFUpdateStatus",
+        "description": "Active, staged and known-good payloads (GET /v1/rig/hvf/update).",
+        "operationId": "micropod.v1.RigService.GetHVFUpdateStatus",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.HVFUpdateStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/GetMachineCapacity": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetMachineCapacity",
+        "description": "What the hvf machine has, what is in use, how hard it is being pushed\n and how many more containers it can take now: the figures a scheduler\n admits work by. One request to the guest engine, which answers from its\n own counters and a once-a-second sample of the kernel's (no subprocess,\n no listing); the Mac's memory pressure is read in this process. Never\n boots anything: unavailable while the machine does not serve.",
+        "operationId": "micropod.v1.RigService.GetMachineCapacity",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.MachineCapacity"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/GetMachineStatus": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetMachineStatus",
+        "description": "The machine as every process sees it: assets, supervisor, phase, the\n published state, and its autostart LaunchAgent. Never boots anything;\n while it runs, the guest is asked for its engine version, its\n containers and its cache disk (one second each).",
+        "operationId": "micropod.v1.RigService.GetMachineStatus",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.HVFMachineStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/GetRigHealth": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetRigHealth",
+        "description": "Mode, machine phase, cache disk and policy summary, staged payloads and\n the local dependency proxy (GET /v1/rig/health).",
+        "operationId": "micropod.v1.RigService.GetRigHealth",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.RigHealth"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/GetRigMode": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetRigMode",
+        "description": "The execution mode in force (GET /v1/rig/mode).",
+        "operationId": "micropod.v1.RigService.GetRigMode",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.RigMode"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/RollbackHVFUpdate": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "RollbackHVFUpdate",
+        "description": "Return to the last known-good payload (POST /v1/rig/hvf/update/rollback),\n deferred like ApplyHVFUpdate.",
+        "operationId": "micropod.v1.RigService.RollbackHVFUpdate",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.HVFUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.HVFUpdateResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/SetMachineAutostart": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "SetMachineAutostart",
+        "description": "Turn the machine's autostart LaunchAgent on or off (`micropod machine\n autostart on|off`): on, launchd starts the machine at login and stops it\n cleanly at logout. Loading or unloading the job restarts a running\n machine, so it is deferred (`failed_precondition`, nothing changed)\n while containers run, unless `force`. Replies with the machine status.",
+        "operationId": "micropod.v1.RigService.SetMachineAutostart",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.SetMachineAutostartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.HVFMachineStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/SetRigMode": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "SetRigMode",
+        "description": "Switch mode: container (the shared hvf machine) or sandbox (one micro-VM\n per workload). Writes the default runtime (PUT /v1/rig/mode).",
+        "operationId": "micropod.v1.RigService.SetRigMode",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.SetRigModeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.RigMode"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/SetupMachine": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "SetupMachine",
+        "description": "The machine's first run (`micropod setup`): its runtime files from the\n API's own app bundle or CLI package (or `payload_path`), its disk from\n `disk_from` or the package's base disk, and its cache disk; then a start\n when `start`. Local sources only: nothing is downloaded. Re-running\n keeps what is there. A step that cannot be done is a failed step in the\n reply (`ok` false), never a partial install: every source is checked\n before anything is written.",
+        "operationId": "micropod.v1.RigService.SetupMachine",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.SetupMachineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.SetupMachineResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "connect-protocol-version": {
+        "type": "number",
+        "title": "Connect-Protocol-Version",
+        "enum": [
+          1
+        ],
+        "description": "Define the version of the Connect protocol",
+        "const": 1
+      },
+      "connect-timeout-header": {
+        "type": "number",
+        "title": "Connect-Timeout-Ms",
+        "description": "Define the timeout, in ms"
+      },
+      "connect.error": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "examples": [
+              "not_found"
+            ],
+            "enum": [
+              "canceled",
+              "unknown",
+              "invalid_argument",
+              "deadline_exceeded",
+              "not_found",
+              "already_exists",
+              "permission_denied",
+              "resource_exhausted",
+              "failed_precondition",
+              "aborted",
+              "out_of_range",
+              "unimplemented",
+              "internal",
+              "unavailable",
+              "data_loss",
+              "unauthenticated"
+            ],
+            "description": "The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code]."
+          },
+          "message": {
+            "type": "string",
+            "description": "A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client."
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/connect.error_details.Any"
+            },
+            "description": "A list of messages that carry the error details. There is no limit on the number of messages."
+          }
+        },
+        "title": "Connect Error",
+        "additionalProperties": true,
+        "description": "Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation"
+      },
+      "connect.error_details.Any": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`. This is used to determine the schema of the data in the `value` field and is the discriminator for the `debug` field."
+          },
+          "value": {
+            "type": "string",
+            "format": "binary",
+            "description": "The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field."
+          },
+          "debug": {
+            "oneOf": [
+              {
+                "type": "object",
+                "title": "Any",
+                "additionalProperties": true,
+                "description": "Detailed error information."
+              }
+            ],
+            "discriminator": {
+              "propertyName": "type"
+            },
+            "title": "Debug",
+            "description": "Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic."
+          }
+        },
+        "additionalProperties": true,
+        "description": "Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details."
+      },
+      "micropod.v1.ControlMachineRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "action",
+            "enum": [
+              "start",
+              "stop",
+              "restart"
+            ]
+          },
+          "force": {
+            "type": "boolean",
+            "title": "force",
+            "description": "Stop or restart even while containers run (interrupts them)."
+          }
+        },
+        "title": "ControlMachineRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.Empty": {
+        "type": "object",
+        "title": "Empty",
+        "additionalProperties": false,
+        "description": "The Micropod daemon API is grouped into per-domain services, one per file:\n\n   container.proto \u2014 ContainerService (lifecycle, logs, stats, exec)\n   image.proto     \u2014 ImageService (list, pull, delete)\n   volume.proto    \u2014 VolumeService (volumes + mount policy)\n   network.proto   \u2014 NetworkService\n   compose.proto   \u2014 Compose (up/down over a compose spec)\n   system.proto    \u2014 SystemService (snapshot, usage, app updates)\n\n Empty is shared by every service, so it lives here."
+      },
+      "micropod.v1.HVFMachineAutostart": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "enabled",
+            "description": "On: launchd starts the machine at login."
+          },
+          "loaded": {
+            "type": "boolean",
+            "title": "loaded",
+            "description": "launchd has the job loaded now."
+          },
+          "label": {
+            "type": "string",
+            "title": "label"
+          },
+          "plistPath": {
+            "type": "string",
+            "title": "plist_path"
+          },
+          "program": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "program"
+          },
+          "exitTimeoutSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "exit_timeout_seconds",
+            "format": "int32",
+            "description": "launchd's SIGTERM -> SIGKILL wait, in seconds."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "problem",
+            "description": "Why the job cannot start the machine as recorded."
+          },
+          "summary": {
+            "type": "string",
+            "title": "summary"
+          }
+        },
+        "title": "HVFMachineAutostart",
+        "additionalProperties": false,
+        "description": "The machine's autostart LaunchAgent (`micropod machine autostart`)."
+      },
+      "micropod.v1.HVFMachineState": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string",
+            "title": "phase"
+          },
+          "supervisorPid": {
+            "type": "integer",
+            "title": "supervisor_pid",
+            "format": "int32"
+          },
+          "vmmPid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "vmm_pid",
+            "format": "int32"
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "started_at",
+            "description": "RFC 3339."
+          },
+          "readyAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "ready_at"
+          },
+          "restartCount": {
+            "type": "integer",
+            "title": "restart_count",
+            "format": "int32"
+          },
+          "lastExitReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "last_exit_reason"
+          },
+          "lastExitCode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "last_exit_code",
+            "format": "int32"
+          },
+          "loadedPayloadPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "loaded_payload_path"
+          },
+          "loadedPayloadVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "loaded_payload_version"
+          },
+          "updatedAt": {
+            "type": "string",
+            "title": "updated_at"
+          }
+        },
+        "title": "HVFMachineState",
+        "additionalProperties": false
+      },
+      "micropod.v1.HVFMachineStatus": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "title": "root"
+          },
+          "socket": {
+            "type": "string",
+            "title": "socket",
+            "description": "The guest Docker socket."
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "missing",
+            "description": "Missing assets by layout name; empty once installed."
+          },
+          "installed": {
+            "type": "boolean",
+            "title": "installed"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "problem",
+            "description": "Why an installed layout still cannot host the machine."
+          },
+          "supervisorAlive": {
+            "type": "boolean",
+            "title": "supervisor_alive"
+          },
+          "phase": {
+            "type": "string",
+            "title": "phase",
+            "description": "The effective phase: stopped (or failed) whenever no supervisor holds\n the lock, whatever a stale state file says."
+          },
+          "state": {
+            "title": "state",
+            "description": "The supervisor's last published state.",
+            "$ref": "#/components/schemas/micropod.v1.HVFMachineState"
+          },
+          "stateError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "state_error",
+            "description": "state.json exists but could not be read."
+          },
+          "updatePending": {
+            "type": "boolean",
+            "title": "update_pending"
+          },
+          "summary": {
+            "type": "string",
+            "title": "summary",
+            "description": "One line, as `micropod machine status` prints it."
+          },
+          "stoppedOnRequest": {
+            "type": "boolean",
+            "title": "stopped_on_request",
+            "description": "The last machine stop was asked for: nothing starts it on demand."
+          },
+          "engineVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "engine_version",
+            "description": "The guest engine's /version, read only while the machine runs."
+          },
+          "engineApiVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "engine_api_version",
+            "description": "The newest and oldest Docker API versions the engine serves."
+          },
+          "engineMinApiVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "engine_min_api_version"
+          },
+          "diskFlush": {
+            "type": "string",
+            "title": "disk_flush",
+            "description": "Each disk's flush mode now and at the next start, as `micropod machine\n status` prints it."
+          },
+          "containersTotal": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "containers_total",
+            "format": "int32",
+            "description": "The machine's containers (all, and running), read only while it runs."
+          },
+          "containersRunning": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "containers_running",
+            "format": "int32"
+          },
+          "readiness": {
+            "type": "string",
+            "title": "readiness",
+            "description": "running, starting, stopping, stopped, failed, not-ready, not-installed\n or unusable: whether it can take work now."
+          },
+          "failureReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "failure_reason",
+            "description": "Why it is failed, unusable, not ready or not installed."
+          },
+          "cacheDisk": {
+            "title": "cache_disk",
+            "$ref": "#/components/schemas/micropod.v1.RigCacheDisk"
+          },
+          "autostart": {
+            "title": "autostart",
+            "$ref": "#/components/schemas/micropod.v1.HVFMachineAutostart"
+          },
+          "dockerEndpoint": {
+            "type": "string",
+            "title": "docker_endpoint",
+            "description": "unix:// socket for DOCKER_HOST and the `micropod` docker context."
+          },
+          "payloadVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "payload_version",
+            "description": "The payload that runs (or the next start boots) and the one staged."
+          },
+          "stagedVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "staged_version"
+          }
+        },
+        "title": "HVFMachineStatus",
+        "additionalProperties": false
+      },
+      "micropod.v1.HVFPayloadManifest": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "integer",
+            "title": "schema",
+            "format": "int32"
+          },
+          "version": {
+            "type": "string",
+            "title": "version"
+          },
+          "revision": {
+            "type": "string",
+            "title": "revision"
+          },
+          "installedAt": {
+            "type": "string",
+            "title": "installed_at",
+            "description": "RFC 3339."
+          },
+          "digests": {
+            "type": "object",
+            "title": "digests",
+            "additionalProperties": {
+              "type": "string",
+              "title": "value"
+            }
+          },
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "origin",
+            "description": "Unset for a staged release; \"flat\" for an imported flat install."
+          }
+        },
+        "title": "HVFPayloadManifest",
+        "additionalProperties": false,
+        "description": "One payload's manifest."
+      },
+      "micropod.v1.HVFPayloadManifest.DigestsEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": "string",
+            "title": "value"
+          }
+        },
+        "title": "DigestsEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.HVFUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "title": "force",
+            "description": "Restart even while containers run (interrupts them)."
+          }
+        },
+        "title": "HVFUpdateRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.HVFUpdateResult": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "action",
+            "description": "noop, activated, rolled_back (success); failed_rollback and failed come\n back as errors, deferred as `failed_precondition`."
+          },
+          "fromVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "from_version"
+          },
+          "toVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "to_version"
+          },
+          "activeContainers": {
+            "type": "integer",
+            "title": "active_containers",
+            "format": "int32",
+            "description": "Workloads that held off a restart."
+          },
+          "detail": {
+            "type": "string",
+            "title": "detail"
+          },
+          "targetVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "target_version"
+          },
+          "switchoverMilliseconds": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "switchover_milliseconds",
+            "format": "int64"
+          }
+        },
+        "title": "HVFUpdateResult",
+        "additionalProperties": false
+      },
+      "micropod.v1.HVFUpdateStatus": {
+        "type": "object",
+        "properties": {
+          "currentPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "current_path",
+            "description": "What a newly started supervisor boots (unset: the flat layout)."
+          },
+          "previousPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "previous_path"
+          },
+          "stagedPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "staged_path",
+            "description": "Staged and waiting for ApplyHVFUpdate."
+          },
+          "knownGoodPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "known_good_path",
+            "description": "The last payload that booted and passed the health probes."
+          },
+          "current": {
+            "title": "current",
+            "$ref": "#/components/schemas/micropod.v1.HVFPayloadManifest"
+          },
+          "previous": {
+            "title": "previous",
+            "$ref": "#/components/schemas/micropod.v1.HVFPayloadManifest"
+          },
+          "staged": {
+            "title": "staged",
+            "$ref": "#/components/schemas/micropod.v1.HVFPayloadManifest"
+          },
+          "knownGood": {
+            "title": "known_good",
+            "$ref": "#/components/schemas/micropod.v1.HVFPayloadManifest"
+          },
+          "runningPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "running_path"
+          },
+          "runningVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "running_version"
+          },
+          "runningRevision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "running_revision"
+          },
+          "updatePending": {
+            "type": "boolean",
+            "title": "update_pending",
+            "description": "An activation would change what runs."
+          },
+          "availableVersions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "available_versions"
+          },
+          "lastActivationFailure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "last_activation_failure",
+            "description": "Why the last apply of the payload still staged failed."
+          }
+        },
+        "title": "HVFUpdateStatus",
+        "additionalProperties": false
+      },
+      "micropod.v1.MachineCapacity": {
+        "type": "object",
+        "properties": {
+          "sampledUnixMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "sampled_unix_ms",
+            "format": "int64",
+            "description": "When the guest sampled its kernel figures (Unix milliseconds). The\n container counts and the engine's own counters are of the request."
+          },
+          "cpus": {
+            "type": "integer",
+            "title": "cpus",
+            "description": "What the machine has."
+          },
+          "memoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_bytes",
+            "format": "int64"
+          },
+          "pidMax": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "pid_max",
+            "format": "int64",
+            "description": "The most tasks (processes and threads) the guest kernel runs at once."
+          },
+          "maxContainers": {
+            "type": "integer",
+            "title": "max_containers",
+            "description": "The most containers running at once the headroom is counted against."
+          },
+          "familyContainersMax": {
+            "type": "integer",
+            "title": "family_containers_max",
+            "description": "The most containers one delegated Docker socket may hold at once."
+          },
+          "relayConnectionsMax": {
+            "type": "integer",
+            "title": "relay_connections_max",
+            "description": "The most gateway relay connections (published ports reached from\n containers) the engine holds at once."
+          },
+          "usage": {
+            "title": "usage",
+            "$ref": "#/components/schemas/micropod.v1.MachineUsage"
+          },
+          "containers": {
+            "title": "containers",
+            "$ref": "#/components/schemas/micropod.v1.MachineContainers"
+          },
+          "engine": {
+            "title": "engine",
+            "$ref": "#/components/schemas/micropod.v1.MachineEngineLoad"
+          },
+          "pressure": {
+            "title": "pressure",
+            "$ref": "#/components/schemas/micropod.v1.MachinePressure"
+          },
+          "osDisk": {
+            "title": "os_disk",
+            "$ref": "#/components/schemas/micropod.v1.MachineDisk"
+          },
+          "cacheDisk": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.MachineDisk"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "cache_disk",
+            "description": "Unset when the machine has no cache disk."
+          },
+          "headroom": {
+            "title": "headroom",
+            "$ref": "#/components/schemas/micropod.v1.MachineHeadroom"
+          },
+          "host": {
+            "title": "host",
+            "$ref": "#/components/schemas/micropod.v1.MachineHost"
+          }
+        },
+        "title": "MachineCapacity",
+        "additionalProperties": false,
+        "description": "The hvf machine's capacity, load and headroom (GetMachineCapacity)."
+      },
+      "micropod.v1.MachineContainers": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "total"
+          },
+          "running": {
+            "type": "integer",
+            "title": "running"
+          },
+          "starting": {
+            "type": "integer",
+            "title": "starting"
+          },
+          "created": {
+            "type": "integer",
+            "title": "created"
+          },
+          "exited": {
+            "type": "integer",
+            "title": "exited"
+          },
+          "requestedMilliCpu": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "requested_milli_cpu",
+            "format": "int64",
+            "description": "The CPU limits (thousandths of a CPU) and memory limits of the running\n and starting containers, summed; without_cpu_limit counts those with no\n CPU limit, which the sum leaves out, as it does a memory limit of the\n whole machine."
+          },
+          "requestedMemoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "requested_memory_bytes",
+            "format": "int64"
+          },
+          "withoutCpuLimit": {
+            "type": "integer",
+            "title": "without_cpu_limit"
+          },
+          "families": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.MachineFamily"
+            },
+            "title": "families",
+            "description": "By family, the largest first, at most 64 rows (the rest summed as\n \"(other)\"). A family is a delegated Docker socket's owner and what it\n created, named by the owner's io.micropod.family label or its name; or\n every container the host created with the same io.micropod.family\n label; \"\" is what the host created without one."
+          }
+        },
+        "title": "MachineContainers",
+        "additionalProperties": false
+      },
+      "micropod.v1.MachineDisk": {
+        "type": "object",
+        "properties": {
+          "totalBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "total_bytes",
+            "format": "int64"
+          },
+          "freeBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "free_bytes",
+            "format": "int64"
+          }
+        },
+        "title": "MachineDisk",
+        "additionalProperties": false
+      },
+      "micropod.v1.MachineEngineLoad": {
+        "type": "object",
+        "properties": {
+          "createsInFlight": {
+            "type": "integer",
+            "title": "creates_in_flight"
+          },
+          "startsInFlight": {
+            "type": "integer",
+            "title": "starts_in_flight"
+          },
+          "startP50Ms": {
+            "type": "integer",
+            "title": "start_p50_ms",
+            "description": "Over the latest starts_sampled starts (256 at most): from the start\n request to the container's process running, in milliseconds."
+          },
+          "startP95Ms": {
+            "type": "integer",
+            "title": "start_p95_ms"
+          },
+          "startsSampled": {
+            "type": "integer",
+            "title": "starts_sampled"
+          }
+        },
+        "title": "MachineEngineLoad",
+        "additionalProperties": false
+      },
+      "micropod.v1.MachineFamily": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "name"
+          },
+          "running": {
+            "type": "integer",
+            "title": "running"
+          },
+          "total": {
+            "type": "integer",
+            "title": "total"
+          },
+          "requestedMilliCpu": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "requested_milli_cpu",
+            "format": "int64"
+          },
+          "requestedMemoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "requested_memory_bytes",
+            "format": "int64"
+          }
+        },
+        "title": "MachineFamily",
+        "additionalProperties": false
+      },
+      "micropod.v1.MachineHeadroom": {
+        "type": "object",
+        "properties": {
+          "containers": {
+            "type": "integer",
+            "title": "containers"
+          },
+          "underPressure": {
+            "type": "boolean",
+            "title": "under_pressure"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "reasons",
+            "description": "Why it is under pressure; empty when it is not."
+          },
+          "limitedBy": {
+            "type": "string",
+            "title": "limited_by",
+            "description": "The resource containers is the smallest for: cpu, memory, tasks,\n containers, os-disk, cache-disk, pressure or host-memory."
+          },
+          "unitCpu": {
+            "type": "number",
+            "title": "unit_cpu",
+            "format": "double"
+          },
+          "unitMemoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "unit_memory_bytes",
+            "format": "int64"
+          },
+          "byCpu": {
+            "type": "integer",
+            "title": "by_cpu"
+          },
+          "byMemory": {
+            "type": "integer",
+            "title": "by_memory"
+          },
+          "byTasks": {
+            "type": "integer",
+            "title": "by_tasks"
+          },
+          "byContainers": {
+            "type": "integer",
+            "title": "by_containers"
+          }
+        },
+        "title": "MachineHeadroom",
+        "additionalProperties": false,
+        "description": "How many more typical containers the machine can take now.\n\n The unit is one typical container: what the running ones use on average\n (busy CPUs / running, used memory / running), held to 0.25..2 CPUs and\n 256 MiB..4 GiB; 0.5 CPU and 512 MiB when nothing runs.\n\n   by_cpu        = (cpus * 0.90 - busy CPUs) / unit_cpu\n   by_memory     = (memory available - max(5% of memory, 1 GiB)) / unit_memory_bytes\n   by_tasks      = (pid_max * 0.80 - tasks) / 64\n   by_containers = max_containers - containers running or starting\n   containers    = max(0, the smallest of the four)\n\n and 0 under pressure: memory PSI some avg10 >= 10 or full avg10 >= 2, CPU\n PSI some avg10 >= 80, IO PSI full avg10 >= 25, less memory available than\n the reserve, a disk with less than max(5%, 2 GiB) free, a start-latency\n p95 of 10 s or more, or the Mac itself under memory pressure (warning or\n critical). CPU and memory are counted on what is used, not on the limits\n containers were given: a limit is a ceiling, and the pressure terms catch\n a machine whose promised memory is being used after all."
+      },
+      "micropod.v1.MachineHost": {
+        "type": "object",
+        "properties": {
+          "cpus": {
+            "type": "integer",
+            "title": "cpus"
+          },
+          "memoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_bytes",
+            "format": "int64"
+          },
+          "memoryAvailableBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_available_bytes",
+            "format": "int64",
+            "description": "Free, inactive, speculative and purgeable memory."
+          },
+          "memoryPressure": {
+            "type": "string",
+            "title": "memory_pressure",
+            "description": "normal, warning or critical (the kernel's memory pressure level); empty\n when it could not be read."
+          },
+          "load1": {
+            "type": "number",
+            "title": "load1",
+            "format": "double"
+          }
+        },
+        "title": "MachineHost",
+        "additionalProperties": false,
+        "description": "The Mac the machine runs on, read by the API process."
+      },
+      "micropod.v1.MachinePressure": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "title": "available"
+          },
+          "cpu": {
+            "title": "cpu",
+            "$ref": "#/components/schemas/micropod.v1.PressureResource"
+          },
+          "memory": {
+            "title": "memory",
+            "$ref": "#/components/schemas/micropod.v1.PressureResource"
+          },
+          "io": {
+            "title": "io",
+            "$ref": "#/components/schemas/micropod.v1.PressureResource"
+          }
+        },
+        "title": "MachinePressure",
+        "additionalProperties": false,
+        "description": "The guest kernel's pressure stall information: the percentage of the last\n 10, 60 and 300 seconds in which some, or all, tasks were stalled on a\n resource. available is false on a kernel without it."
+      },
+      "micropod.v1.MachineUsage": {
+        "type": "object",
+        "properties": {
+          "cpuBusyFraction": {
+            "type": "number",
+            "title": "cpu_busy_fraction",
+            "format": "double",
+            "description": "The share of all CPUs busy over the second before the sample (0..1),\n and the same as a number of CPUs."
+          },
+          "cpuBusyCpus": {
+            "type": "number",
+            "title": "cpu_busy_cpus",
+            "format": "double"
+          },
+          "load1": {
+            "type": "number",
+            "title": "load1",
+            "format": "double"
+          },
+          "load5": {
+            "type": "number",
+            "title": "load5",
+            "format": "double"
+          },
+          "load15": {
+            "type": "number",
+            "title": "load15",
+            "format": "double"
+          },
+          "runnable": {
+            "type": "integer",
+            "title": "runnable",
+            "description": "Tasks runnable now, and all tasks."
+          },
+          "tasks": {
+            "type": "integer",
+            "title": "tasks"
+          },
+          "memoryAvailableBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_available_bytes",
+            "format": "int64"
+          },
+          "memoryUsedBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_used_bytes",
+            "format": "int64"
+          },
+          "swapUsedBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "swap_used_bytes",
+            "format": "int64"
+          },
+          "openFiles": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "open_files",
+            "format": "int64"
+          },
+          "conntrackEntries": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "conntrack_entries",
+            "format": "int64"
+          },
+          "relayConnections": {
+            "type": "integer",
+            "title": "relay_connections"
+          }
+        },
+        "title": "MachineUsage",
+        "additionalProperties": false
+      },
+      "micropod.v1.PressureAverages": {
+        "type": "object",
+        "properties": {
+          "avg10": {
+            "type": "number",
+            "title": "avg10",
+            "format": "double"
+          },
+          "avg60": {
+            "type": "number",
+            "title": "avg60",
+            "format": "double"
+          },
+          "avg300": {
+            "type": "number",
+            "title": "avg300",
+            "format": "double"
+          }
+        },
+        "title": "PressureAverages",
+        "additionalProperties": false
+      },
+      "micropod.v1.PressureResource": {
+        "type": "object",
+        "properties": {
+          "some": {
+            "title": "some",
+            "$ref": "#/components/schemas/micropod.v1.PressureAverages"
+          },
+          "full": {
+            "title": "full",
+            "$ref": "#/components/schemas/micropod.v1.PressureAverages"
+          }
+        },
+        "title": "PressureResource",
+        "additionalProperties": false
+      },
+      "micropod.v1.RigCacheDisk": {
+        "type": "object",
+        "properties": {
+          "mounted": {
+            "type": "boolean",
+            "title": "mounted"
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "configured",
+            "description": "The host has caches.ext4, so the VMM attaches it."
+          },
+          "missing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "missing",
+            "description": "machine.json expects a cache disk that is gone."
+          },
+          "source": {
+            "type": "string",
+            "title": "source",
+            "description": "guest, or unknown when the guest did not answer."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "reason",
+            "description": "Why the state is unknown."
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "state"
+          },
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "device"
+          },
+          "mountInfoError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "mount_info_error"
+          },
+          "sizeBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "size_bytes",
+            "format": "int64"
+          },
+          "freeBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "free_bytes",
+            "format": "int64"
+          },
+          "sharedCaches": {
+            "type": "string",
+            "title": "shared_caches",
+            "description": "on, off or unknown."
+          },
+          "unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "unavailable",
+            "description": "Why shared caches are off this boot."
+          },
+          "summary": {
+            "type": "string",
+            "title": "summary"
+          }
+        },
+        "title": "RigCacheDisk",
+        "additionalProperties": false,
+        "description": "The cache disk as rig health reports it: the guest's account when it\n answered, else why it is unknown."
+      },
+      "micropod.v1.RigCachePolicySummary": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "mode"
+          },
+          "sharedL0": {
+            "type": "boolean",
+            "title": "shared_l0"
+          },
+          "defaultTrust": {
+            "type": "string",
+            "title": "default_trust"
+          },
+          "goProxy": {
+            "type": "string",
+            "title": "go_proxy"
+          },
+          "toolCount": {
+            "type": "integer",
+            "title": "tool_count",
+            "format": "int32"
+          },
+          "dockerSocket": {
+            "type": "string",
+            "title": "docker_socket",
+            "description": "trusted or any: which containers may be given a Docker socket\n (CachePolicy.docker_socket as the guest applies it)."
+          },
+          "defaultLimits": {
+            "type": "string",
+            "title": "default_limits",
+            "description": "job or none: what a container naming no limit gets\n (CachePolicy.default_limits as the guest applies it)."
+          }
+        },
+        "title": "RigCachePolicySummary",
+        "additionalProperties": false
+      },
+      "micropod.v1.RigDepproxy": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "url"
+          },
+          "healthy": {
+            "type": "boolean",
+            "title": "healthy"
+          }
+        },
+        "title": "RigDepproxy",
+        "additionalProperties": false
+      },
+      "micropod.v1.RigHVFHealth": {
+        "type": "object",
+        "properties": {
+          "installed": {
+            "type": "boolean",
+            "title": "installed"
+          },
+          "phase": {
+            "type": "string",
+            "title": "phase",
+            "description": "starting, running, stopping, stopped or failed."
+          },
+          "summary": {
+            "type": "string",
+            "title": "summary"
+          },
+          "root": {
+            "type": "string",
+            "title": "root"
+          },
+          "dockerEndpoint": {
+            "type": "string",
+            "title": "docker_endpoint"
+          },
+          "cacheDiskPresent": {
+            "type": "boolean",
+            "title": "cache_disk_present"
+          },
+          "cacheDisk": {
+            "title": "cache_disk",
+            "$ref": "#/components/schemas/micropod.v1.RigCacheDisk"
+          },
+          "sharedCaches": {
+            "type": "string",
+            "title": "shared_caches"
+          },
+          "updatePending": {
+            "type": "boolean",
+            "title": "update_pending"
+          },
+          "payloadVersion": {
+            "type": "string",
+            "title": "payload_version"
+          }
+        },
+        "title": "RigHVFHealth",
+        "additionalProperties": false
+      },
+      "micropod.v1.RigHealth": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "mode"
+          },
+          "defaultRuntime": {
+            "type": "string",
+            "title": "default_runtime"
+          },
+          "hvf": {
+            "title": "hvf",
+            "$ref": "#/components/schemas/micropod.v1.RigHVFHealth"
+          },
+          "cachePolicy": {
+            "title": "cache_policy",
+            "$ref": "#/components/schemas/micropod.v1.RigCachePolicySummary"
+          },
+          "depproxy": {
+            "title": "depproxy",
+            "$ref": "#/components/schemas/micropod.v1.RigDepproxy"
+          },
+          "configError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "config_error",
+            "description": "machine.json did not load: the policy summary shows the defaults' values."
+          }
+        },
+        "title": "RigHealth",
+        "additionalProperties": false
+      },
+      "micropod.v1.RigMode": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "mode",
+            "description": "The active mode, or the default runtime's name when it maps to no mode."
+          },
+          "defaultRuntime": {
+            "type": "string",
+            "title": "default_runtime"
+          },
+          "modes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.RigModeOption"
+            },
+            "title": "modes"
+          }
+        },
+        "title": "RigMode",
+        "additionalProperties": false
+      },
+      "micropod.v1.RigModeOption": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "name",
+            "description": "container or sandbox."
+          },
+          "engine": {
+            "type": "string",
+            "title": "engine",
+            "description": "The engine the mode runs on (hvf, sandbox)."
+          },
+          "summary": {
+            "type": "string",
+            "title": "summary"
+          }
+        },
+        "title": "RigModeOption",
+        "additionalProperties": false
+      },
+      "micropod.v1.SetMachineAutostartRequest": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "enabled"
+          },
+          "force": {
+            "type": "boolean",
+            "title": "force",
+            "description": "Restart a machine that runs containers (interrupts them)."
+          }
+        },
+        "title": "SetMachineAutostartRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.SetRigModeRequest": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "mode",
+            "minLength": 1,
+            "description": "container or sandbox (an engine name is accepted too)."
+          }
+        },
+        "title": "SetRigModeRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.SetupMachineRequest": {
+        "type": "object",
+        "properties": {
+          "payloadPath": {
+            "type": "string",
+            "title": "payload_path",
+            "description": "An app bundle, or a directory holding micropod-vmm, vmlinux-hvf,\n mp-hvf-init.cpio and micropod-oci-tools (and maybe hvf-base-disk.ext4);\n empty: the API's own package."
+          },
+          "diskFrom": {
+            "type": "string",
+            "title": "disk_from",
+            "description": "A local ext4 image the disk is cloned (or copied) from; empty: the\n package's base disk."
+          },
+          "cacheDiskBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "cache_disk_bytes",
+            "format": "int64",
+            "description": "The cache disk's size; 0: 32 GiB for a new machine."
+          },
+          "noCacheDisk": {
+            "type": "boolean",
+            "title": "no_cache_disk",
+            "description": "No cache disk: the dependency caches live on the OS disk."
+          },
+          "start": {
+            "type": "boolean",
+            "title": "start",
+            "description": "Boot the machine once it is installed (returns once the guest answers)."
+          }
+        },
+        "title": "SetupMachineRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.SetupMachineResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "ok",
+            "description": "No step failed."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.SetupMachineStep"
+            },
+            "title": "steps"
+          },
+          "machine": {
+            "title": "machine",
+            "description": "The machine afterwards.",
+            "$ref": "#/components/schemas/micropod.v1.HVFMachineStatus"
+          }
+        },
+        "title": "SetupMachineResult",
+        "additionalProperties": false
+      },
+      "micropod.v1.SetupMachineStep": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id",
+            "description": "runtime-files, disk, cache-disk, start or default-runtime."
+          },
+          "state": {
+            "type": "string",
+            "title": "state",
+            "description": "done, kept (already there), skipped (not asked for), failed, or pending\n (not reached: an earlier step failed)."
+          },
+          "detail": {
+            "type": "string",
+            "title": "detail",
+            "description": "What it did, or why it failed."
+          }
+        },
+        "title": "SetupMachineStep",
+        "additionalProperties": false,
+        "description": "One setup step."
+      }
+    }
+  },
+  "security": [],
+  "tags": [
+    {
+      "name": "micropod.v1.RigService",
+      "description": "The rootless rig: which execution mode new workloads use, the shared hvf\n machine's state and lifecycle, and its versioned payload (VMM, kernel,\n initrd, guest tools). The machine is the one MICROPOD_HVF_ROOT names for\n the API process. The REST routes under /v1/rig answer the same data."
+    }
+  ],
+  "servers": [
+    {
+      "url": "http://localhost:45454",
+      "description": "Local Micropod daemon"
+    }
+  ],
+  "externalDocs": {
+    "description": "API explorer",
+    "url": "https://castlemilk.github.io/micropod/api/"
+  }
+}

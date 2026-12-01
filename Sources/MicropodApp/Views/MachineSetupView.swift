@@ -11,50 +11,51 @@ struct MachineSetupView: View {
     let machine: MachineModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            HStack(spacing: 8) {
-                Image(systemName: "shippingbox")
-                    .foregroundStyle(.secondary)
-                Text(String(localized: "Set up the Linux machine"))
-                    .font(.callout.weight(.semibold))
+        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+            HStack(spacing: Tokens.Spacing.sm) {
+                WorkspaceIcon(name: "microvm", size: 16, fallback: "server.rack")
+                    .foregroundStyle(Tokens.Palette.secondary)
+                Text(String(localized: "Set up the HVF Linux machine"))
+                    .font(Tokens.Typography.section)
+                    .foregroundStyle(Tokens.Palette.primary)
                 Spacer()
                 if machine.phase == .running {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    WorkspaceStatusBadge(title: "Ready", color: Tokens.Palette.success)
                 }
             }
             Text(
                 String(
                     localized:
-                        "Containers run in one Linux machine on this Mac. Setting it up copies the runtime from this app, creates its disks and starts it."
+                        "Containers run inside one rootless Linux VM on this Mac. Setup installs the bundled runtime, creates the OS and cache disks, and boots the engine."
                 )
             )
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(Tokens.Typography.metadata)
+            .foregroundStyle(Tokens.Palette.secondary)
             .fixedSize(horizontal: false, vertical: true)
 
             if !machine.setupSteps.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                     ForEach(Array(machine.setupSteps.enumerated()), id: \.offset) { _, step in
                         stepRow(step)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, Tokens.Spacing.xs)
                 .accessibilityIdentifier("machineSetup.steps")
             }
 
             if let error = machine.setupError {
                 Text(error)
-                    .font(.caption)
+                    .font(Tokens.Typography.metadata)
                     .foregroundStyle(Tokens.Palette.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: Tokens.Spacing.sm) {
                 if machine.settingUp {
                     ProgressView().controlSize(.small)
-                    Text(String(localized: "Setting up… (copying the disk and starting the machine)"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(String(localized: "Installing runtime files, creating disks, and starting the machine…"))
+                        .font(Tokens.Typography.metadata)
+                        .foregroundStyle(Tokens.Palette.secondary)
                 } else if machine.phase != .running {
                     Button {
                         Task { await machine.setUp() }
@@ -62,9 +63,11 @@ struct MachineSetupView: View {
                         IconLabel(title: String(localized: "Set Up Machine"), icon: "start", fallback: "play.fill")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(Tokens.Palette.action)
                     .accessibilityIdentifier("machineSetup.start")
                     if machine.setupFailure?.id == "disk" {
                         Button(String(localized: "Choose Disk Image…")) { chooseDisk() }
+                            .buttonStyle(.bordered)
                             .accessibilityIdentifier("machineSetup.chooseDisk")
                     }
                 }
@@ -72,12 +75,13 @@ struct MachineSetupView: View {
             }
 
             if machine.setupFailure != nil || machine.setupError != nil {
-                HStack(spacing: 6) {
-                    Text(String(localized: "Or in Terminal:"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                HStack(spacing: Tokens.Spacing.sm) {
+                    Text(String(localized: "Run in Terminal:"))
+                        .font(Tokens.Typography.metadata)
+                        .foregroundStyle(Tokens.Palette.secondary)
                     Text(machine.setupCommand)
-                        .font(.caption.monospaced())
+                        .font(Tokens.Typography.log)
+                        .foregroundStyle(Tokens.Palette.primary)
                         .textSelection(.enabled)
                     Button {
                         NSPasteboard.general.clearContents()
@@ -86,23 +90,36 @@ struct MachineSetupView: View {
                         Image(systemName: "doc.on.doc")
                     }
                     .buttonStyle(.borderless)
-                    .help(String(localized: "Copy the command"))
+                    .foregroundStyle(Tokens.Palette.secondary)
+                    .help(String(localized: "Copy setup command"))
+                    .accessibilityLabel("Copy setup command")
                 }
+                .padding(.horizontal, Tokens.Spacing.sm)
+                .padding(.vertical, Tokens.Spacing.xs)
+                .background(
+                    RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
+                        .fill(Tokens.Palette.elevated)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
+                                .strokeBorder(Tokens.Palette.separator.opacity(0.7), lineWidth: 1)
+                        }
+                )
             }
         }
     }
 
     private func stepRow(_ step: Micropod_V1_SetupMachineStep) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.sm) {
             Image(systemName: Self.symbol(step.state))
                 .foregroundStyle(Self.color(step.state))
-                .font(.caption)
+                .font(Tokens.Typography.metadata)
             Text(Self.title(step.id))
-                .font(.caption.weight(.medium))
-                .frame(width: 96, alignment: .leading)
+                .font(Tokens.Typography.metadata.weight(.medium))
+                .foregroundStyle(Tokens.Palette.primary)
+                .frame(width: 100, alignment: .leading)
             Text(step.detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(Tokens.Typography.metadata)
+                .foregroundStyle(Tokens.Palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -120,9 +137,9 @@ struct MachineSetupView: View {
     static func title(_ id: String) -> String {
         switch id {
         case "runtime-files": String(localized: "Runtime files")
-        case "disk": String(localized: "Disk")
+        case "disk": String(localized: "OS disk")
         case "cache-disk": String(localized: "Cache disk")
-        case "start": String(localized: "Start")
+        case "start": String(localized: "Start engine")
         case "default-runtime": String(localized: "Default runtime")
         default: id
         }
@@ -139,7 +156,7 @@ struct MachineSetupView: View {
 
     static func color(_ state: String) -> Color {
         switch state {
-        case "done", "kept": .green
+        case "done", "kept": Tokens.Palette.success
         case "failed": Tokens.Palette.danger
         default: Tokens.Palette.tertiary
         }

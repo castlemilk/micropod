@@ -77,69 +77,81 @@ bytes_at() { od -An -tx1 -j "$1" -N "$2" "$3" 2>/dev/null | tr -d ' \n'; }
 size_of() { stat -f %z "$1"; }
 sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
-# asset TARGET NAME PATH [exec]: a non-empty regular file inside the payload
-# (a symlink could point anywhere at install time).
-asset() {
-    local target=$1 name=$2 path=$3 mode=${4:-}
+# asset_labeled TARGET LABEL PATH [exec]: a non-empty regular file inside the
+# payload (a symlink could point anywhere at install time).
+asset_labeled() {
+    local target=$1 label=$2 path=$3 mode=${4:-}
     if [ -L "$path" ]; then
-        fail "$target: HVF asset $name is a symlink, not a bundled file ($path)"
+        fail "$target: $label is a symlink, not a bundled file ($path)"
     elif [ ! -e "$path" ]; then
-        fail "$target: HVF asset $name is missing ($path)"
+        fail "$target: $label is missing ($path)"
     elif [ ! -f "$path" ]; then
-        fail "$target: HVF asset $name is not a regular file ($path)"
+        fail "$target: $label is not a regular file ($path)"
     elif [ ! -s "$path" ]; then
-        fail "$target: HVF asset $name is empty ($path)"
+        fail "$target: $label is empty ($path)"
     elif [ "$mode" = exec ] && [ ! -x "$path" ]; then
-        fail "$target: HVF asset $name is not executable ($path)"
+        fail "$target: $label is not executable ($path)"
     else
         return 0
     fi
     return 1
 }
 
+# asset TARGET NAME PATH [exec]: an HVF runtime asset.
+asset() {
+    asset_labeled "$1" "HVF asset $2" "$3" "${4:-}"
+}
+
 linux_arm64_elf() {
     [ "$(bytes_at 0 6 "$1")" = 7f454c460201 ] && [ "$(bytes_at 18 2 "$1")" = b700 ]
 }
 
-# The VMM may only reach Hypervisor.framework through its signed entitlement.
-hypervisor_entitled() {
-    codesign --display --entitlements - --xml "$1" 2>/dev/null | /usr/bin/python3 -c '
+# Check a boolean entitlement key on a signed Mach-O binary.
+has_entitlement() {
+    local binary=$1 key=$2
+    codesign --display --entitlements - --xml "$binary" 2>/dev/null | /usr/bin/python3 -c '
 import plistlib, sys
+key = sys.argv[1]
 data = sys.stdin.buffer.read()
 try:
-    entitled = bool(data) and plistlib.loads(data).get("com.apple.security.hypervisor") is True
+    entitled = bool(data) and plistlib.loads(data).get(key) is True
 except Exception:
     entitled = False
 sys.exit(0 if entitled else 1)
-'
+' "$key"
 }
 
-check_vmm() {
-    local target=$1 vmm=$2 app=$3 info team app_team
-    asset "$target" micropod-vmm "$vmm" exec || return 0
-    if ! lipo -archs "$vmm" 2>/dev/null | tr ' ' '\n' | grep -qx arm64; then
-        fail "$target: HVF asset micropod-vmm is not an arm64 Mach-O executable ($vmm)"
+check_signed_host_binary() {
+    local target=$1 label=$2 binary=$3 app=$4 required_entitlement=${5:-} info team app_team
+    asset_labeled "$target" "$label" "$binary" exec || return 0
+    if ! lipo -archs "$binary" 2>/dev/null | tr ' ' '\n' | grep -qx arm64; then
+        fail "$target: $label is not an arm64 Mach-O executable ($binary)"
         return 0
     fi
-    if ! codesign --verify --strict "$vmm" 2>/dev/null; then
-        fail "$target: HVF asset micropod-vmm is unsigned or its signature is invalid ($vmm)"
+    if ! codesign --verify --strict "$binary" 2>/dev/null; then
+        fail "$target: $label is unsigned or its signature is invalid ($binary)"
         return 0
     fi
-    if ! hypervisor_entitled "$vmm"; then
-        fail "$target: HVF asset micropod-vmm is not signed with com.apple.security.hypervisor ($vmm)"
+    if [ -n "$required_entitlement" ] && ! has_entitlement "$binary" "$required_entitlement"; then
+        fail "$target: $label is not signed with $required_entitlement ($binary)"
     fi
     "$developer_id" || return 0
-    info=$(codesign -dvv "$vmm" 2>&1 || true)
+    info=$(codesign -dvv "$binary" 2>&1 || true)
     team=$(printf '%s\n' "$info" | sed -n 's/^TeamIdentifier=//p')
     app_team=$(codesign -dvv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p' || true)
     if ! printf '%s\n' "$info" | grep -q '^Authority=Developer ID Application: '; then
-        fail "$target: HVF asset micropod-vmm is not signed with a Developer ID Application identity ($vmm)"
+        fail "$target: $label is not signed with a Developer ID Application identity ($binary)"
     elif [ -z "$team" ] || [ "$team" = "not set" ] || [ "$team" != "$app_team" ]; then
-        fail "$target: HVF asset micropod-vmm is signed by team '${team:-none}', not the app's '${app_team:-none}' ($vmm)"
+        fail "$target: $label is signed by team '${team:-none}', not the app's '${app_team:-none}' ($binary)"
     fi
     if ! printf '%s\n' "$info" | grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime'; then
-        fail "$target: HVF asset micropod-vmm is not signed with the hardened runtime ($vmm)"
+        fail "$target: $label is not signed with the hardened runtime ($binary)"
     fi
+}
+
+check_vmm() {
+    local target=$1 vmm=$2 app=$3
+    check_signed_host_binary "$target" "HVF asset micropod-vmm" "$vmm" "$app" "com.apple.security.hypervisor"
 }
 
 check_kernel() {
@@ -159,7 +171,8 @@ check_initrd() {
     esac
 }
 
-tool_executables="crun-1.31-arm64 runner/bin/containerd runner/bin/containerd-shim-runc-v2 runner/bin/job runner/bin/buildkitd"
+tool_executables="crun-1.31-arm64 runner/bin/containerd runner/bin/containerd-shim-runc-v2 runner/bin/job runner/bin/buildkitd runner/emulators/qemu-x86_64 e2fsprogs/e2fsck e2fsprogs/resize2fs runner/cni/bridge runner/cni/macvlan runner/cni/host-local runner/cni/loopback"
+tool_scripts="runner/start.sh runner/cni/micropod-bridge"
 tool_files="runner/buildkitd.toml runner/containerd.toml runner/manifest.json"
 
 check_tools() {
@@ -173,7 +186,9 @@ check_tools() {
             fail "$target: HVF asset micropod-oci-tools/$name is not a Linux arm64 executable ($tools/$name)"
         fi
     done
-    asset "$target" micropod-oci-tools/runner/start.sh "$tools/runner/start.sh" exec || true
+    for name in $tool_scripts; do
+        asset "$target" "micropod-oci-tools/$name" "$tools/$name" exec || true
+    done
     for name in $tool_files; do asset "$target" "micropod-oci-tools/$name" "$tools/$name" || true; done
     [ -f "$tools/runner/manifest.json" ] && [ ! -L "$tools/runner/manifest.json" ] || return 0
     problem=$(/usr/bin/python3 - "$tools/runner/manifest.json" "$source_revision" <<'PY'
@@ -197,6 +212,29 @@ PY
     )
     if [ -n "$problem" ]; then
         fail "$target: HVF asset micropod-oci-tools/runner/manifest.json $problem"
+    fi
+}
+
+check_release_manifest() {
+    local target=$1 manifest=$2 problem
+    asset_labeled "$target" release-manifest.json "$manifest" || return 0
+    problem=$(/usr/bin/python3 - "$manifest" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+except Exception as error:
+    print(f"is not valid JSON ({error})")
+    sys.exit()
+if not isinstance(data, dict) or data.get("schema") != 1:
+    print("does not declare schema 1")
+elif not isinstance(data.get("version"), str) or not data["version"]:
+    print("declares no version")
+elif not isinstance(data.get("hvfPayload"), dict) or not data["hvfPayload"].get("digest"):
+    print("declares no hvfPayload.digest")
+PY
+    )
+    if [ -n "$problem" ]; then
+        fail "$target: release-manifest.json $problem ($manifest)"
     fi
 }
 
@@ -238,9 +276,41 @@ check_app() {
         return 0
     fi
     check_payload "$target" "$app/Contents/MacOS" "$app/Contents/Resources" "$app"
+    # Verify host helper binaries, entitlements, and (with --developer-id) Developer ID + hardened runtime.
+    check_signed_host_binary "$target" "MicropodAPI" "$app/Contents/MacOS/MicropodAPI" "$app" "com.apple.security.virtualization"
+    check_signed_host_binary "$target" "micropod-cli" "$app/Contents/MacOS/micropod-cli" "$app" "com.apple.security.virtualization"
+    check_signed_host_binary "$target" "MicropodMCP" "$app/Contents/MacOS/MicropodMCP" "$app" ""
+    # Verify sandbox guest helper (Linux ARM64 ELF) and bundled release-manifest.json.
+    if asset_labeled "$target" micropod-guest "$app/Contents/Resources/micropod-guest" && ! linux_arm64_elf "$app/Contents/Resources/micropod-guest"; then
+        fail "$target: micropod-guest is not a Linux arm64 executable ($app/Contents/Resources/micropod-guest)"
+    fi
+    check_release_manifest "$target" "$app/Contents/Resources/release-manifest.json"
     if "$developer_id" && ! codesign --verify --deep --strict "$app" 2>/dev/null; then
         fail "$target: the app's signature does not seal its contents ($app)"
     fi
+}
+
+# Verify deduplicated tarball symlinks (`bin/micropod`, `bin/micropod-mcp`) and
+# ensure no duplicate flat HVF assets are packed beside Micropod.app.
+check_deduplicated_tarball() {
+    local target=$1 root=$2 link expected actual
+    for pair in "bin/micropod:../Micropod.app/Contents/MacOS/micropod-cli" "bin/micropod-mcp:../Micropod.app/Contents/MacOS/MicropodMCP"; do
+        link="${pair%%:*}"
+        expected="${pair#*:}"
+        if [ ! -L "$root/$link" ]; then
+            fail "$target: $link is missing or not a symlink ($root/$link)"
+        else
+            actual=$(readlink "$root/$link")
+            if [ "$actual" != "$expected" ]; then
+                fail "$target: $link points to '$actual', expected '$expected'"
+            fi
+        fi
+    done
+    for dup in micropod-vmm vmlinux-hvf mp-hvf-init.cpio micropod-oci-tools; do
+        if [ -e "$root/$dup" ] || [ -L "$root/$dup" ]; then
+            fail "$target: deduplicated tarball unexpectedly duplicates $dup at root"
+        fi
+    done
 }
 
 # The standalone tarball repeats the app's runtime beside the CLI; the two
@@ -304,9 +374,15 @@ for target in "${targets[@]}"; do
                 fail "$label: could not extract $target"
                 continue
             fi
-            check_payload "$label" "$root" "$root" "$root/Micropod.app"
             check_app "$label: Micropod.app" "$root/Micropod.app"
-            check_flat_matches_app "$label" "$root" "$root/Micropod.app"
+            if [ -d "$root/bin" ]; then
+                check_deduplicated_tarball "$label" "$root"
+            elif [ -e "$root/micropod-vmm" ] || [ -e "$root/vmlinux-hvf" ] || [ -e "$root/mp-hvf-init.cpio" ] || [ -d "$root/micropod-oci-tools" ]; then
+                check_payload "$label" "$root" "$root" "$root/Micropod.app"
+                check_flat_matches_app "$label" "$root" "$root/Micropod.app"
+            else
+                fail "$label: tarball carries neither bin/{micropod,micropod-mcp} symlinks nor a flat HVF payload"
+            fi
             ;;
         *)
             fail "$label: not an .app, .dmg or .tgz release target"

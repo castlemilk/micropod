@@ -1,7 +1,7 @@
 import MicropodCore
 import SwiftUI
 
-/// Settings tab: polling behavior, menu bar, terminal shell.
+/// Settings tab: polling behavior, menu bar, HVF machine, runtime, terminal shell.
 struct SettingsView: View {
     @Bindable var store: AppStore
 
@@ -51,6 +51,17 @@ struct SettingsView: View {
         }
     }
 
+    private var aboutRuntimeDescription: String {
+        if store.hvfMachine.drivesHeader {
+            return store.appleRuntimeEnabled
+                ? "Micropod HVF (default) · Apple container (enabled)"
+                : "Micropod HVF (rootless Linux VM)"
+        }
+        return store.appleRuntimeEnabled
+            ? "Apple container (github.com/apple/container)"
+            : "Micropod HVF (rootless Linux VM)"
+    }
+
     var body: some View {
         if store.role.isRigMonitor {
             RigMonitorSettings(store: store)
@@ -62,7 +73,7 @@ struct SettingsView: View {
     private var desktopBody: some View {
         VStack(spacing: 0) {
             WorkspacePageHeader(
-                title: "Settings", subtitle: "Runtime, appearance and app preferences",
+                title: "Settings", subtitle: "HVF machine, runtime, appearance and app preferences",
                 icon: "settings", fallback: "gearshape"
             )
             .padding(Tokens.Spacing.contentInset)
@@ -77,8 +88,8 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     Text("Controls the window theme; System follows the macOS appearance.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(Tokens.Typography.micro)
+                        .foregroundStyle(Tokens.Palette.secondary)
                 }
                 Section("Polling") {
                     LabeledContent("Container list interval (s)") {
@@ -99,8 +110,8 @@ struct SettingsView: View {
                     Text(
                         "Visible stats polling uses up to a five-second interval. Hidden polling uses at least 30 seconds; container-list polling also slows when the app is hidden."
                     )
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(Tokens.Typography.micro)
+                    .foregroundStyle(Tokens.Palette.secondary)
                 }
                 Section("Menu Bar") {
                     Toggle("Show running container count", isOn: $showMenuBarCount)
@@ -109,7 +120,9 @@ struct SettingsView: View {
                 Section("Updates") {
                     settingValueRow("Status", value: updateStatusText)
                     if let reason = UpdateController.shared.restartBlockedReason {
-                        Text(reason).font(.caption).foregroundStyle(.secondary)
+                        Text(reason)
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.secondary)
                     }
                     Toggle(
                         "Automatically check for updates", isOn: UpdateController.shared.automaticallyChecksForUpdates
@@ -126,10 +139,10 @@ struct SettingsView: View {
                     .onChange(of: managesCLILinks) { _, on in if on { CLIToolLinks.refresh() } }
                     if managesCLILinks {
                         Text(cliLinkStatus)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.secondary)
                     }
-                    HStack {
+                    HStack(spacing: Tokens.Spacing.sm) {
                         Button {
                             UpdateController.shared.checkForUpdates()
                         } label: {
@@ -141,10 +154,99 @@ struct SettingsView: View {
                             Button("Update to \(version)") {
                                 Task { await UpdateController.shared.applyStagedUpdate() }
                             }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Tokens.Palette.action)
                             .controlSize(.small)
                             .disabled(!UpdateController.shared.restartGuard.isAvailable)
                         }
                     }
+                }
+                Section("Machine") {
+                    HStack(spacing: Tokens.Spacing.sm) {
+                        Text("State").font(Tokens.Typography.metadata)
+                        Spacer()
+                        HStack(spacing: Tokens.Spacing.xs) {
+                            StatusDot(
+                                color: store.hvfMachine.color, size: 6,
+                                active: store.hvfMachine.transitioning || store.hvfMachine.updating)
+                            Text(store.hvfMachine.headline)
+                                .font(Tokens.Typography.metadata)
+                                .foregroundStyle(Tokens.Palette.secondary)
+                        }
+                    }
+                    if let payload = store.hvfMachine.runningPayloadVersion {
+                        settingValueRow("Payload version", value: payload, monospaced: true)
+                    }
+                    if store.hvfMachine.updatePending, let staged = store.hvfMachine.stagedPayloadVersion {
+                        settingValueRow("Staged update", value: staged, monospaced: true)
+                    }
+                    if let endpoint = store.hvfMachine.status?.dockerEndpoint, !endpoint.isEmpty {
+                        settingValueRow("Docker endpoint", value: endpoint, monospaced: true)
+                    }
+                    Toggle("Start the machine at login", isOn: machineAutostartBinding)
+                        .toggleStyle(.checkbox)
+                        .disabled(store.hvfMachine.status?.installed != true || store.hvfMachine.autostartPending)
+                        .accessibilityIdentifier("machine.autostart")
+                    Text(
+                        store.hvfMachine.autostartSummary
+                            ?? "A LaunchAgent starts the machine at login and stops it cleanly at logout (`micropod machine autostart`)."
+                    )
+                    .font(Tokens.Typography.micro)
+                    .foregroundStyle(Tokens.Palette.secondary)
+                    if store.hvfMachine.status?.installed == true {
+                        HStack(spacing: Tokens.Spacing.sm) {
+                            if store.hvfMachine.canStart {
+                                Button("Start Machine") { Task { await store.hvfMachine.perform(.start) } }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(Tokens.Palette.action)
+                            }
+                            if store.hvfMachine.canRestart {
+                                Button("Restart Machine") { Task { await store.hvfMachine.perform(.restart) } }
+                                    .buttonStyle(.bordered)
+                            }
+                            if store.hvfMachine.canStop {
+                                Button("Stop Machine") { Task { await store.hvfMachine.perform(.stop) } }
+                                    .buttonStyle(.bordered)
+                            }
+                            if store.hvfMachine.canApplyUpdate {
+                                Button(
+                                    store.hvfMachine.updateAction == .apply ? "Applying…" : "Apply Payload Update"
+                                ) {
+                                    Task { await store.hvfMachine.applyUpdate() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(Tokens.Palette.action)
+                            }
+                            if store.hvfMachine.canRollbackUpdate {
+                                Button(store.hvfMachine.updateAction == .rollback ? "Rolling back…" : "Rollback") {
+                                    Task { await store.hvfMachine.rollbackUpdate() }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                    if let failure = store.hvfMachine.lastActivationFailure {
+                        Text("Last update activation failed: \(failure)")
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.warning)
+                    }
+                    if let reason = store.hvfMachine.reason {
+                        Text(reason)
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.danger)
+                    }
+                }
+                .confirmationDialog(
+                    machineDeferralTitle, isPresented: machineDeferralShown, titleVisibility: .visible,
+                    presenting: store.hvfMachine.deferral
+                ) { _ in
+                    Button(machineDeferralConfirm, role: .destructive) {
+                        Task { await store.hvfMachine.confirmDeferral() }
+                    }
+                    Button("Cancel", role: .cancel) { store.hvfMachine.cancelDeferral() }
+                } message: { deferral in
+                    Text("This interrupts \(deferral.reason).")
                 }
                 Section("Agents") {
                     ForEach(store.agentSpecs, id: \.id) { spec in
@@ -162,15 +264,15 @@ struct SettingsView: View {
                             ? "Workload services stay running when Micropod quits or updates. Their versions remain pinned while the app updates."
                             : "Helper processes start with the app, restart if they die, and quit when Micropod quits."
                     )
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(Tokens.Typography.micro)
+                    .foregroundStyle(Tokens.Palette.secondary)
                 }
                 Section("Terminal") {
                     TextField("Shell", text: $terminalShell)
                         .textFieldStyle(.roundedBorder)
                     Text("Used for the container terminal pane (e.g. /bin/sh or /bin/bash).")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(Tokens.Typography.micro)
+                        .foregroundStyle(Tokens.Palette.secondary)
                 }
                 Section("Notifications") {
                     Toggle("Image pulls", isOn: $notifyPulls)
@@ -186,33 +288,8 @@ struct SettingsView: View {
                     Text(
                         "Completions and failures post a system notification. Opt-in per category; the activity feed always records them."
                     )
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
-                Section("Machine") {
-                    settingValueRow("State", value: store.hvfMachine.headline)
-                    Toggle("Start the machine at login", isOn: machineAutostartBinding)
-                        .toggleStyle(.checkbox)
-                        .disabled(store.hvfMachine.status?.installed != true || store.hvfMachine.autostartPending)
-                        .accessibilityIdentifier("machine.autostart")
-                    Text(
-                        store.hvfMachine.autostartSummary
-                            ?? "A LaunchAgent starts the machine at login and stops it cleanly at logout (`micropod machine autostart`)."
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    if let reason = store.hvfMachine.reason {
-                        Text(reason).font(.caption).foregroundStyle(Tokens.Palette.danger)
-                    }
-                }
-                .confirmationDialog(
-                    "Restart the machine under launchd?", isPresented: machineDeferralShown, titleVisibility: .visible,
-                    presenting: store.hvfMachine.deferral
-                ) { _ in
-                    Button("Restart it now", role: .destructive) { Task { await store.hvfMachine.confirmDeferral() } }
-                    Button("Cancel", role: .cancel) { store.hvfMachine.cancelDeferral() }
-                } message: { deferral in
-                    Text("This interrupts \(deferral.reason).")
+                    .font(Tokens.Typography.micro)
+                    .foregroundStyle(Tokens.Palette.secondary)
                 }
                 Section("Runtime") {
                     settingValueRow("Dependency", value: store.runtimeDependencyStatus.state.title)
@@ -224,35 +301,33 @@ struct SettingsView: View {
                     Text(
                         "Off by default. Starts the service only after a confirmed stopped status. Kernel installation stays a separate action; an unresponsive service is reported without an automatic restart."
                     )
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(Tokens.Typography.micro)
+                    .foregroundStyle(Tokens.Palette.secondary)
                     if store.runtimeAutomationPaused {
                         Text(
                             "Automatic startup is paused after a stop or an incomplete start. Review runtime status, then use Start Runtime to resume."
                         )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(Tokens.Typography.metadata)
+                        .foregroundStyle(Tokens.Palette.secondary)
                     }
                     HStack {
                         Text("Health")
                         Spacer()
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(runtimeHealthColor)
-                                .frame(width: 6, height: 6)
+                        HStack(spacing: Tokens.Spacing.xs) {
+                            StatusDot(color: runtimeHealthColor, size: 6)
                             Text(runtimeHealthText)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(Tokens.Typography.metadata)
+                                .foregroundStyle(Tokens.Palette.secondary)
                         }
                     }
                     HStack {
                         Text("CLI version")
                         Spacer()
                         Text(store.systemStatus?.cliVersion ?? "—")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
+                            .font(Tokens.Typography.log)
+                            .foregroundStyle(Tokens.Palette.secondary)
                     }
-                    HStack(spacing: 8) {
+                    HStack(spacing: Tokens.Spacing.sm) {
                         Button {
                             Task { await store.restartRuntime() }
                         } label: {
@@ -291,20 +366,24 @@ struct SettingsView: View {
                         .controlSize(.small)
                     }
                     if let machineError = store.machineError {
-                        Text(machineError).font(.caption).foregroundStyle(.red)
+                        Text(machineError)
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.danger)
                     }
                     if store.machines.isEmpty {
                         Text("No machines — the runtime uses its embedded default machine.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.secondary)
                     } else {
                         ForEach(store.machines, id: \.name) { machine in
                             HStack {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    HStack(spacing: 6) {
-                                        Text(machine.name).font(.caption.weight(.medium))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: Tokens.Spacing.sm) {
+                                        Text(machine.name).font(Tokens.Typography.metadata.weight(.medium))
                                         if machine.defaultMachine == true {
-                                            Text("default").font(.caption2).foregroundStyle(.tertiary)
+                                            Text("default")
+                                                .font(Tokens.Typography.micro)
+                                                .foregroundStyle(Tokens.Palette.tertiary)
                                         }
                                     }
                                     Text(
@@ -315,8 +394,8 @@ struct SettingsView: View {
                                             machine.ip ?? "",
                                         ].filter { !$0.isEmpty }.joined(separator: " · ")
                                     )
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .font(Tokens.Typography.micro.monospacedDigit())
+                                    .foregroundStyle(Tokens.Palette.secondary)
                                 }
                                 Spacer()
                                 Button(role: .destructive) {
@@ -349,7 +428,7 @@ struct SettingsView: View {
                     if volumePolicy.cloneMode == .goldens {
                         ForEach(volumePolicy.goldenVolumes, id: \.self) { golden in
                             HStack {
-                                Text(golden).font(.caption.monospaced())
+                                Text(golden).font(Tokens.Typography.log)
                                 Spacer()
                                 Button(role: .destructive) {
                                     volumePolicy.goldenVolumes.removeAll { $0 == golden }
@@ -361,7 +440,7 @@ struct SettingsView: View {
                                 .help("Remove golden volume")
                             }
                         }
-                        HStack {
+                        HStack(spacing: Tokens.Spacing.sm) {
                             TextField("Add golden volume…", text: $newGolden)
                                 .textFieldStyle(.roundedBorder)
                                 .onSubmit { addGolden() }
@@ -406,8 +485,8 @@ struct SettingsView: View {
                             + "native speed with isolated writes. Applies to the API, docker shim, and MCP too — per-container "
                             + "`com.micropod.cache.*` labels always win."
                     )
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(Tokens.Typography.micro)
+                    .foregroundStyle(Tokens.Palette.secondary)
                 }
                 .onAppear {
                     if !volumePolicyLoaded {
@@ -417,7 +496,9 @@ struct SettingsView: View {
                 }
                 Section("System Properties") {
                     if store.systemProperties == nil {
-                        Text("Loading…").font(.caption).foregroundStyle(.secondary)
+                        Text("Loading…")
+                            .font(Tokens.Typography.metadata)
+                            .foregroundStyle(Tokens.Palette.secondary)
                     } else {
                         ForEach(systemPropertyRows, id: \.id) { row in
                             settingValueRow(row.label, value: row.value, monospaced: true)
@@ -425,16 +506,18 @@ struct SettingsView: View {
                     }
                 }
                 Section("About") {
-                    HStack(spacing: 10) {
+                    HStack(spacing: Tokens.Spacing.md) {
                         EmptyStateView.brandMark(EmptyStateArtwork.dashboardHero, size: 40)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Micropod").font(.callout.weight(.semibold))
-                            Text("Version \(appVersion)").font(.caption).foregroundStyle(.secondary)
+                            Text("Micropod").font(Tokens.Typography.section)
+                            Text("Version \(appVersion)")
+                                .font(Tokens.Typography.metadata.monospacedDigit())
+                                .foregroundStyle(Tokens.Palette.secondary)
                         }
                         Spacer()
                     }
-                    .padding(.vertical, 2)
-                    settingValueRow("Runtime", value: "Apple `container` (github.com/apple/container)")
+                    .padding(.vertical, Tokens.Spacing.xs)
+                    settingValueRow("Runtime", value: aboutRuntimeDescription)
                 }
             }
             .formStyle(.grouped)
@@ -461,16 +544,16 @@ struct SettingsView: View {
     private func settingValueRow(_ title: String, value: String, monospaced: Bool = false) -> some View {
         let layout =
             availableWidth < 740
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 20))
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Tokens.Spacing.xs))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: Tokens.Spacing.contentInset))
         return layout {
             Text(title)
-                .font(.caption)
+                .font(Tokens.Typography.metadata)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: availableWidth < 740 ? .infinity : 200, alignment: .leading)
             Text(value)
-                .font(monospaced ? .caption.monospaced() : .caption)
-                .foregroundStyle(.secondary)
+                .font(monospaced ? Tokens.Typography.log : Tokens.Typography.metadata)
+                .foregroundStyle(Tokens.Palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -480,17 +563,15 @@ struct SettingsView: View {
     /// One agent: enable toggle, live state dot + pid/endpoint, restart.
     private func agentRow(_ spec: AgentSpec) -> some View {
         let status = store.agentStatuses.first { $0.id == spec.id }
-        return HStack(spacing: 8) {
+        return HStack(spacing: Tokens.Spacing.sm) {
             Toggle(isOn: agentEnabledBinding(spec)) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(spec.displayName).font(.caption.weight(.medium))
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(agentStateColor(status?.state))
-                            .frame(width: 6, height: 6)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(spec.displayName).font(Tokens.Typography.metadata.weight(.medium))
+                    HStack(spacing: Tokens.Spacing.xs) {
+                        StatusDot(color: agentStateColor(status?.state), size: 6)
                         Text(agentStateText(status))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(Tokens.Typography.micro)
+                            .foregroundStyle(Tokens.Palette.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
@@ -501,8 +582,8 @@ struct SettingsView: View {
             Spacer()
             if let status, status.restarts > 0 {
                 Text("\(status.restarts)× restart")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .font(Tokens.Typography.micro.monospacedDigit())
+                    .foregroundStyle(Tokens.Palette.tertiary)
                     .fixedSize()
             }
             if store.isAgentEnabled(spec.id) {
@@ -519,12 +600,8 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Volume policy
+    // MARK: - Machine & volume policy bindings
 
-    /// Existing volume names not already listed as goldens — suggestions
-    /// for the picker menu.
-    /// Settings' autostart toggle: a change goes to `SetMachineAutostart`;
-    /// a deferral (containers would be interrupted) asks first.
     private var machineAutostartBinding: Binding<Bool> {
         Binding(
             get: { store.hvfMachine.autostartEnabled },
@@ -533,10 +610,30 @@ struct SettingsView: View {
 
     private var machineDeferralShown: Binding<Bool> {
         Binding(
-            get: {
-                if case .autostart? = store.hvfMachine.deferral?.request { return true }
-                return false
-            }, set: { if !$0 { store.hvfMachine.cancelDeferral() } })
+            get: { store.hvfMachine.deferral != nil },
+            set: { if !$0 { store.hvfMachine.cancelDeferral() } })
+    }
+
+    private var machineDeferralTitle: String {
+        switch store.hvfMachine.deferral?.request {
+        case .autostart: "Restart the machine under launchd?"
+        case .control(.restart): "Restart the machine?"
+        case .control(.stop): "Stop the machine?"
+        case .applyUpdate: "Apply machine update?"
+        case .rollbackUpdate: "Roll back machine update?"
+        default: "Continue machine operation?"
+        }
+    }
+
+    private var machineDeferralConfirm: String {
+        switch store.hvfMachine.deferral?.request {
+        case .autostart: "Restart it now"
+        case .control(.restart): "Restart anyway"
+        case .control(.stop): "Stop anyway"
+        case .applyUpdate: "Apply anyway"
+        case .rollbackUpdate: "Roll back anyway"
+        default: "Continue"
+        }
     }
 
     private var availableGoldenNames: [String] {
@@ -599,11 +696,11 @@ struct SettingsView: View {
 
     private func agentStateColor(_ state: AgentStatus.State?) -> Color {
         switch state {
-        case .running: .green
-        case .adopted: .blue
-        case .starting, .retryPending: .orange
-        case .missing: .red
-        case .stopped, nil: .gray
+        case .running: Tokens.Palette.success
+        case .adopted: Tokens.Palette.accent
+        case .starting, .retryPending: Tokens.Palette.warning
+        case .missing: Tokens.Palette.danger
+        case .stopped, nil: Tokens.Palette.tertiary
         }
     }
 
@@ -626,10 +723,10 @@ struct SettingsView: View {
     }
 
     private var runtimeHealthColor: Color {
-        if !store.clientAvailable { return .red }
-        if store.isHealingRuntime || store.isRestartingRuntime { return .orange }
-        if store.runtimeHealth == .wedged { return .orange }
-        return store.isRuntimeRunning ? .green : .gray
+        if !store.clientAvailable { return Tokens.Palette.danger }
+        if store.isHealingRuntime || store.isRestartingRuntime { return Tokens.Palette.warning }
+        if store.runtimeHealth == .wedged { return Tokens.Palette.warning }
+        return store.isRuntimeRunning ? Tokens.Palette.success : Tokens.Palette.tertiary
     }
 
     private var runtimeHealthText: String {

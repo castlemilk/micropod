@@ -55,8 +55,10 @@ final class StorageLocationTests: XCTestCase {
     }
 
     func testApplyMigratesLinksKeepsOldDataAndRestartsRuntime() async throws {
+        XCTAssertTrue(StorageLocation.movedMicropodDirectories.contains("hvf"))
         try seed(paths.containerAppRoot.appendingPathComponent("volumes"), contents: "golden")
         try seed(paths.micropodHome.appendingPathComponent("sandbox"), contents: "rootfs")
+        try seed(paths.micropodHome.appendingPathComponent("hvf"), file: "disk.ext4", contents: "vm-disk")
         let target = root.appendingPathComponent("ext/micropod")
         let control = Control()
         let recorder = StepRecorder()
@@ -77,6 +79,9 @@ final class StorageLocationTests: XCTestCase {
         XCTAssertEqual(
             try String(
                 contentsOf: target.appendingPathComponent("micropod/sandbox/data"), encoding: .utf8), "rootfs")
+        XCTAssertEqual(
+            try String(
+                contentsOf: target.appendingPathComponent("micropod/hvf/disk.ext4"), encoding: .utf8), "vm-disk")
         // The originals are kept aside, not deleted.
         XCTAssertTrue(fm.fileExists(atPath: paths.containerAppRoot.path + StorageLocation.oldDataSuffix))
         XCTAssertEqual(StorageLocation.loadConfig(paths).root, target.standardizedFileURL.path)
@@ -86,13 +91,14 @@ final class StorageLocationTests: XCTestCase {
         let status = StorageLocation.status(paths: paths)
         XCTAssertTrue(status.healthy, "\(status.problems)")
         XCTAssertTrue(status.trees.first { $0.name == "container" }?.moved ?? false)
+        XCTAssertTrue(status.trees.first { $0.name == "hvf" }?.moved ?? false)
 
         // Applying again is a no-op that still bounces the runtime.
         try await StorageLocation.apply(
             root: target.path, migrate: true, paths: paths, control: { try await control($0) })
         XCTAssertEqual(control.calls, [false, true, false, true])
 
-        XCTAssertEqual(try StorageLocation.removeOldData(paths: paths).count, 2)
+        XCTAssertEqual(try StorageLocation.removeOldData(paths: paths).count, 3)
         XCTAssertFalse(fm.fileExists(atPath: paths.containerAppRoot.path + StorageLocation.oldDataSuffix))
     }
 

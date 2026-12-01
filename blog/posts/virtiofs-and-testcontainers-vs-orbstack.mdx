@@ -1,0 +1,98 @@
+---
+title: "Virtio-FS, Testcontainers, and networking vs OrbStack"
+date: "2026-11-29"
+reading: "7 min read"
+tags: [benchmarks, virtiofs, testcontainers, networking]
+description: "Head-to-head Apple M5 Max benchmarks of Micropod HVF against OrbStack 2.2.5 across Virtio-FS mounts, Testcontainers with Ryuk, TCP throughput, service DNS, and honest caveats."
+standfirst: "Host-mounted repositories, Testcontainers integration suites, and published ports decide how fast containers feel day to day. We tested Micropod 7.3.5-micropod-b8 against OrbStack 2.2.5 on the same Apple M5 Max, and published both the wins and the places OrbStack is still faster."
+---
+
+<StatGrid
+  title="Headline Comparisons vs OrbStack 2.2.5 (Apple M5 Max, 128 GB)"
+  items={[
+    { value: "11.1x", label: "Faster Virtio-FS readdir (6.98 vs 77.28 µs)" },
+    { value: "3.22x", label: "Faster Postgres Testcontainer ready" },
+    { value: "4.44x", label: "Faster live psql exec (9.07 vs 40.25 ms)" },
+    { value: "+51.1%", label: "Higher published TCP (11.4 vs 7.56 GiB/s)" },
+  ]}
+/>
+
+## Test setup
+
+All comparisons ran on **Gamma**: Apple M5 Max (18 cores: 6 Super, 12 Performance), 128 GB unified memory, macOS 26.5.1. Both runtimes ran inside 4 vCPU VMs for Virtio-FS and Testcontainers tests: **Micropod `7.3.5-micropod-b8`** against **OrbStack 2.2.5 (Docker 29.8.2)**.
+
+## Virtio-FS host mounts: 11.1x faster readdir and 4/4 POSIX visibility
+
+Bind-mounted source trees live or die on metadata calls (`lstat`, `readdir`) and whether edits made on macOS show up immediately inside Linux. Micropod’s Phase B8 Virtio-FS server combines kernel keep-cache with targeted host-to-guest invalidation notifications instead of forcing cold round-trips on every stat.
+
+<PerfChart
+  title="Virtio-FS Metadata and Go Repo Workflows on 1,317-file Checkout (lower is better)"
+  unit="ms"
+  columns={["Micropod HVF", "OrbStack 2.2.5"]}
+  rows={[
+    { label: "1-job warm total", values: [515.85, 664.83] },
+    { label: "git status", values: [59.64, 64.81] },
+    { label: "go build", values: [269.1, 352.84] },
+    { label: "go test", values: [187.22, 243.81] },
+    { label: "8x git wave wall", values: [133.04, 169.14] },
+    { label: "1-job host edit", values: [1138.18, 1361.59] },
+  ]}
+/>
+
+At the syscall layer, `readdir` over 100 entries drops to **6.98 µs** versus **77.28 µs** on OrbStack (**11.1x faster**, and 18.7x faster than our earlier b5 build at 130.25 µs). Warm `lstat` after 100 ms measures **1.33 µs** versus **6.44 µs** (**4.8x faster**). Sequential bind-mount I/O (`dd bs=256k`, 64 MiB) hits **3,200 MiB/s write and 6,400 MiB/s read**, tied for first with OrbStack.
+
+Just as important is correctness: on our 4-case host-edit POSIX visibility harness (`size`, `held`, `replace`, `unlink`), Micropod passed **4/4 in 1.33 to 1.44 ms** (**74x faster** on held open descriptors than OrbStack’s 98.8 ms), whereas OrbStack failed the atomic replace check. All 9 hard POSIX edge cases passed in 0.11 to 0.17 ms with **zero `.fseventsd` files** left behind.
+
+## Testcontainers-Go v0.40.0 and real Ryuk 0.13.0
+
+CI and local integration tests lean heavily on Testcontainers and its Ryuk sidecar reaper. Micropod passed **5/5 qualification suites**, winning every concurrent wave and real database startup benchmark:
+
+<DataTable
+  title="Testcontainers-Go v0.40.0 + Ryuk 0.13.0 (lower is better)"
+  columns={["Suite / Workload", "Micropod HVF", "OrbStack 2.2.5", "Delta"]}
+  align={["left", "right", "right", "right"]}
+  rows={[
+    ["Qualification: name-filters", "87.1 ms", "455.0 ms", "5.22x faster"],
+    ["Qualification: single-network", "1,594.4 ms", "2,076.5 ms", "-23.2%"],
+    ["Qualification: multi-network", "2,787.5 ms", "3,595.5 ms", "-22.5%"],
+    ["8-client sibling wave ready", "956.74 ms", "1,502.27 ms", "1.57x faster"],
+    ["8-client post-grace Ryuk reap", "+871 ms", "+1,513 ms", "1.74x faster"],
+    ["Postgres 16 + SQL init ready", "862.85 ms", "2,782.49 ms", "3.22x faster"],
+    ["psql INSERT + SELECT (exec)", "9.07 ms", "40.25 ms", "4.44x faster"],
+    ["Postgres post-grace Ryuk reap", "+237 ms", "+478 ms", "2.02x faster"],
+  ]}
+/>
+
+All 36 sibling containers auto-reaped cleanly on disconnect.
+
+## Networking and service DNS
+
+Across published host-to-container TCP streams, in-guest sibling bulk transfers, and 32-client service DNS lookups, Micropod leads across both bridge and IPvlan networks:
+
+<PerfChart
+  title="TCP Throughput (higher is better)"
+  unit="MiB/s"
+  higherIsBetter={true}
+  columns={["Micropod HVF", "OrbStack 2.2.5"]}
+  rows={[
+    { label: "Published TCP", values: [11419.8, 7559.0] },
+    { label: "Sibling Bridge", values: [24200.5, 22308.5] },
+    { label: "Sibling IPvlan", values: [25989.4, 21376.1] },
+  ]}
+/>
+
+- **Published TCP fresh connection p95** (240 requests): **4.09 ms** (frozen 512 KiB build hits **11,768 MiB/s** at **3.62 ms p95**) vs OrbStack **5.49 ms** (-25.5%) and Apple VZ **11.51 ms** (2.8x faster).
+- **32-client service DNS p50 / p95**: Bridge **140 / 348 µs** vs OrbStack **151 / 641 µs** (-45.7% p95); IPvlan **139 / 409 µs** vs **189 / 912 µs** (-55.2% p95).
+- **32x8 `--rm` container churn**: **1.111 s (28.81/s)** vs OrbStack **1.795 s (17.83/s)**, 38.1% faster.
+
+## Honest caveats: where OrbStack still leads
+
+<Callout title="Measured losses in the current build" tone="warn">
+We keep every regression visible alongside the wins. On three specific microbenchmarks, OrbStack 2.2.5 remained ahead in this capture:
+</Callout>
+
+- **Dense 32-compiler sibling bulk:** While 32 compiler processes simultaneously saturated the guest CPUs, in-guest sibling bulk throughput favored OrbStack (**9,492 MiB/s**) over Micropod (**7,132 MiB/s**).
+- **Quiet unrestricted in-guest HTTP p50:** On an otherwise idle guest with no contention, raw in-guest HTTP median latency favored OrbStack (**11.75 to 13.00 µs**) over Micropod (**25.92 to 27.04 µs**).
+- **One Testcontainers core outlier:** During the 51-container core qualification suite, one initial start hit **2.78 s** while the other 50 starts averaged **66.37 ms**.
+
+We track all three in the benchmark harness so future HVF scheduler and network-ring changes can close them without trading away host-mount speed or Testcontainers stability.

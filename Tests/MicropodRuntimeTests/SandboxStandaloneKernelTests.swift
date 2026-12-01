@@ -297,4 +297,52 @@ final class SandboxStandaloneKernelTests: XCTestCase {
         XCTAssertEqual(status.initfsPaths, [initfs.path])
         XCTAssertEqual(try Data(contentsOf: initfs), Data("initfs".utf8))
     }
+
+    func testStagedHVFKernelRefreshesAutomaticallyWhenHVFKernelUpdatesButExplicitStaysPinned() throws {
+        try installMicropodKernel()
+        try stage()
+        XCTAssertEqual(stagedBytes, micropodBytes)
+        let firstRecord = try XCTUnwrap(SandboxVM.kernelSource(sandboxRoot: sandboxRoot))
+        XCTAssertEqual(firstRecord.origin, "hvf")
+
+        // Simulate an HVF payload upgrade replacing the kernel bytes.
+        let updatedKernel = Data("micropod-hvf-kernel-7.4.0".utf8)
+        try updatedKernel.write(to: hvfRoot.appendingPathComponent("Image"))
+        try stage()
+        XCTAssertEqual(stagedBytes, updatedKernel, "origin == hvf refreshes when HVF kernel changes")
+        let updatedRecord = try XCTUnwrap(SandboxVM.kernelSource(sandboxRoot: sandboxRoot))
+        XCTAssertEqual(updatedRecord.origin, "hvf")
+        XCTAssertNotEqual(updatedRecord.sha256, firstRecord.sha256)
+
+        // An explicit kernel stays pinned even if the HVF kernel changes again.
+        let explicitFile = tmp.appendingPathComponent("custom-kernel")
+        let explicitBytes = Data("user-custom-kernel".utf8)
+        try explicitBytes.write(to: explicitFile)
+        try stage(explicitFile)
+        XCTAssertEqual(stagedBytes, explicitBytes)
+        try Data("micropod-hvf-kernel-7.5.0".utf8).write(to: hvfRoot.appendingPathComponent("Image"))
+        try stage()
+        XCTAssertEqual(stagedBytes, explicitBytes, "explicit kernel must not be overwritten by HVF refresh")
+    }
+
+    func testSandboxGuestToolPicksUpUpdatedBinaryDynamically() throws {
+        let dir = tmp.appendingPathComponent("guest-bin")
+        let cache = tmp.appendingPathComponent("guest-cache")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let guest = dir.appendingPathComponent("micropod-guest")
+        let elfHeader = Data([0x7F, 0x45, 0x4C, 0x46])
+        try (elfHeader + Data("guest-v1".utf8)).write(to: guest)
+        let first = try XCTUnwrap(SandboxGuestTool.install(from: [guest], cache: cache))
+
+        // Replace the binary at the same path (simulating an in-place upgrade).
+        let replacement = dir.appendingPathComponent("micropod-guest.new")
+        try (elfHeader + Data("guest-v2-upgraded".utf8)).write(to: replacement)
+        try FileManager.default.removeItem(at: guest)
+        try FileManager.default.moveItem(at: replacement, to: guest)
+        let second = try XCTUnwrap(SandboxGuestTool.install(from: [guest], cache: cache))
+        XCTAssertNotEqual(first, second, "upgraded micropod-guest produces a new cached directory")
+        XCTAssertEqual(
+            try Data(contentsOf: second.appendingPathComponent("micropod-guest")),
+            elfHeader + Data("guest-v2-upgraded".utf8))
+    }
 }

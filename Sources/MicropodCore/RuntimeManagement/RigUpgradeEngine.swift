@@ -70,6 +70,24 @@ public protocol RigBundleVerifying: Sendable {
     func verifyExecutable(_ url: URL, identifier: String) throws
 }
 
+/// HVF microVM payload lifecycle hooks driven by `RigUpgradeEngine` so host
+/// bundle upgrades and HVF microVM payloads stage, activate and roll back as
+/// one coordinated transaction.
+public protocol RigHVFControlling: Sendable {
+    func isInstalled() -> Bool
+    func stage(from bundle: URL, version: String, revision: String) throws
+    func activate(force: Bool, drainTimeout: TimeInterval) async throws
+    func rollback(fromVersion: String?, force: Bool) async throws
+}
+
+public struct RigNoOpHVFController: RigHVFControlling {
+    public init() {}
+    public func isInstalled() -> Bool { false }
+    public func stage(from bundle: URL, version: String, revision: String) throws {}
+    public func activate(force: Bool, drainTimeout: TimeInterval) async throws {}
+    public func rollback(fromVersion: String?, force: Bool) async throws {}
+}
+
 /// Thrown by a test checkpoint to stop an engine as a crash would: no
 /// rollback runs and the journal stays where the crash left it.
 public struct RigUpgradeInterruption: Error, Equatable, Sendable {
@@ -83,6 +101,7 @@ public struct RigUpgradeEnvironment: Sendable {
     public var drain: any RigDrainCoordinating
     public var health: any RigHealthProbing
     public var verifier: any RigBundleVerifying
+    public var hvf: any RigHVFControlling
     /// Exchanges two paths atomically (`renamex_np(RENAME_SWAP)`).
     public var swap: @Sendable (URL, URL) throws -> Void
     public var dedicatedRuntime: @Sendable () -> Bool
@@ -111,6 +130,7 @@ public struct RigUpgradeEnvironment: Sendable {
     public init(
         launch: any RigLaunchControlling, app: any RigAppControlling, drain: any RigDrainCoordinating,
         health: any RigHealthProbing, verifier: any RigBundleVerifying,
+        hvf: any RigHVFControlling = RigNoOpHVFController(),
         swap: @escaping @Sendable (URL, URL) throws -> Void = RigUpgradeEngine.swapItems,
         dedicatedRuntime: @escaping @Sendable () -> Bool,
         runtimeMaintenance: @escaping @Sendable () -> Bool = { false },
@@ -129,6 +149,7 @@ public struct RigUpgradeEnvironment: Sendable {
         self.drain = drain
         self.health = health
         self.verifier = verifier
+        self.hvf = hvf
         self.swap = swap
         self.dedicatedRuntime = dedicatedRuntime
         self.runtimeMaintenance = runtimeMaintenance
@@ -205,6 +226,8 @@ public struct RigUpgradeEngine: Sendable {
         guard fm.fileExists(atPath: app.path) else {
             throw MicropodError.message("No Micropod app is installed at \(app.path)")
         }
+        let appIsSymlink = Self.isSymbolicLink(app)
+        let previousSymlinkTarget = appIsSymlink ? (try? fm.destinationOfSymbolicLink(atPath: app.path)) : nil
         let source = try RigBundleIdentity.read(app)
         let target = staged.identity
         guard source.key != target.key else {
@@ -223,6 +246,10 @@ public struct RigUpgradeEngine: Sendable {
         try environment.verifySwapper()
         try Self.requireAtomicSwap(stagedBundle, app)
         let payload = try ensurePayload(target, from: stagedBundle)
+        let hvfInstalled = environment.hvf.isInstalled()
+        if hvfInstalled {
+            try environment.hvf.stage(from: stagedBundle, version: target.version, revision: target.revision)
+        }
 
         let directory = layout.operationDirectory(operation)
         for sub in ["previous", "new"] {
@@ -289,6 +316,35 @@ public struct RigUpgradeEngine: Sendable {
                     wasLoaded: await environment.launch.isLoaded(RigUpgradeLayout.connectLabel)))
             connectInstalled = true
         }
+        var apiInstalled = false
+        var apiProgram: String?
+        if try Self.existingRegularFile(layout.apiPlist) {
+            apiProgram = Self.programPath(layout.apiPlist)
+            let targetAPI = app.appendingPathComponent("Contents/MacOS/MicropodAPI").path
+            if let program = apiProgram, program != targetAPI,
+                program.hasSuffix("/Contents/MacOS/MicropodAPI"),
+                let data = fm.contents(atPath: layout.apiPlist.path),
+                var plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+            {
+                if var args = plist["ProgramArguments"] as? [String], !args.isEmpty {
+                    args[0] = targetAPI
+                    plist["ProgramArguments"] = args
+                } else {
+                    plist["Program"] = targetAPI
+                }
+                if let encoded = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                {
+                    files.append(
+                        try replacement(installed: layout.apiPlist, bytes: encoded, in: directory, mode: 0o644))
+                }
+            }
+            services.append(
+                .init(
+                    id: "micropod-api", kind: .api, label: RigUpgradeLayout.apiLabel,
+                    plist: layout.apiPlist.path,
+                    wasLoaded: await environment.launch.isLoaded(RigUpgradeLayout.apiLabel)))
+            apiInstalled = true
+        }
 
         baseline.sockets = [options.dockerShimSocket, options.sharedFSSocket].filter {
             ComponentProbe.observeSocket($0) == .accepting
@@ -299,6 +355,7 @@ public struct RigUpgradeEngine: Sendable {
             let owner = real(URL(fileURLWithPath: reported))
             baseline.connectReplaced =
                 (connectInstalled && owner == real(layout.connectBinary))
+                || (apiInstalled && apiProgram.map { owner == real(URL(fileURLWithPath: $0)) } == true)
                 || (retainedAPI && owner.hasPrefix(real(layout.payloadsRoot) + "/"))
                 || owner.hasPrefix(real(app) + "/")
         }
@@ -323,7 +380,9 @@ public struct RigUpgradeEngine: Sendable {
             stagedBundle: stagedBundle.path,
             previousBundle: layout.releaseDirectory(source).appendingPathComponent("Micropod.app").path,
             targetPayload: payload.path, appWasRunning: appWasRunning,
-            dedicatedRuntime: environment.dedicatedRuntime(), services: services, files: files,
+            dedicatedRuntime: environment.dedicatedRuntime(), hvfInstalled: hvfInstalled,
+            appIsSymlink: appIsSymlink, previousSymlinkTarget: previousSymlinkTarget,
+            services: services, files: files,
             baseline: baseline, options: options, notes: notes)
         try store.write(journal)
         environment.log("rig upgrade \(operation.uuidString): prepared \(source.version) → \(target.version)")

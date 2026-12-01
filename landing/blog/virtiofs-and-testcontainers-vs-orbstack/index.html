@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Virtio-FS, Testcontainers, and networking vs OrbStack: Micropod</title>
+  <meta name="description" content="Head-to-head Apple M5 Max benchmarks of Micropod HVF against OrbStack 2.2.5 across Virtio-FS mounts, Testcontainers with Ryuk, TCP throughput, service DNS, and honest caveats." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/blog/virtiofs-and-testcontainers-vs-orbstack/" />
+  <link rel="icon" type="image/png" href="../../icon.png" />
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="Virtio-FS, Testcontainers, and networking vs OrbStack: Micropod" />
+  <meta property="og:description" content="Head-to-head Apple M5 Max benchmarks of Micropod HVF against OrbStack 2.2.5 across Virtio-FS mounts, Testcontainers with Ryuk, TCP throughput, service DNS, and honest caveats." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../../site.css" />
+  <style>
+    /* Blog long-form & figures built on Cobalt tokens */
+    .article {
+      max-width: 50rem;
+      margin: 0 auto;
+      padding: var(--space-2xl) var(--space-lg) var(--space-3xl);
+    }
+    .article-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-sm);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      margin-bottom: var(--space-md);
+    }
+    .article h1 {
+      font-size: var(--text-display-s);
+      line-height: 1.08;
+    }
+    .standfirst {
+      margin-top: var(--space-md);
+      font-size: var(--text-lead);
+      line-height: 1.55;
+      color: var(--color-ink-2);
+    }
+    .tag {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-accent-deep);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-accent-wash);
+      border-radius: var(--radius-input);
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .article-body {
+      margin-top: var(--space-xl);
+    }
+    .article-body h2 {
+      font-size: var(--text-xl);
+      margin-top: var(--space-2xl);
+      margin-bottom: var(--space-sm);
+    }
+    .article-body h3 {
+      font-size: var(--text-lg);
+      margin-top: var(--space-xl);
+      margin-bottom: var(--space-xs);
+    }
+    .article-body p {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      color: var(--color-ink);
+      margin-top: var(--space-md);
+    }
+    .article-body p:first-child { margin-top: 0; }
+    .article-body ul, .article-body ol {
+      margin-top: var(--space-md);
+      padding-left: var(--space-lg);
+    }
+    .article-body li {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      margin-top: var(--space-2xs);
+      color: var(--color-ink);
+    }
+    .article-body code {
+      font-family: var(--font-outlier);
+      font-size: 0.875em;
+      color: var(--color-ink);
+      background: var(--color-paper-2);
+      border: var(--rule-hair) solid var(--color-rule);
+      padding: 0 var(--space-2xs);
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+    .article-body pre {
+      margin-top: var(--space-md);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-graphite-rule);
+      background: var(--color-graphite);
+      overflow-x: auto;
+    }
+    .article-body pre code {
+      display: block;
+      padding: var(--space-md);
+      font-size: var(--text-xs);
+      line-height: 1.65;
+      color: var(--color-graphite-ink);
+      background: none;
+      border: none;
+    }
+    .article-body blockquote {
+      margin-top: var(--space-md);
+      padding: var(--space-sm) var(--space-md);
+      border-left: 2px solid var(--color-accent);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+    }
+    .article-body hr {
+      margin: var(--space-xl) 0;
+      border: none;
+      border-top: var(--rule-hair) solid var(--color-rule);
+    }
+
+    /* Figures (blog-components.jsx) */
+    .fig {
+      margin: var(--space-lg) 0 0;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-card);
+      background: var(--color-paper);
+      overflow: hidden;
+    }
+    .fig-title {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--space-md);
+      flex-wrap: wrap;
+    }
+    .dt-scroll { overflow-x: auto; }
+    .dt table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+    .dt th {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      color: var(--color-muted);
+      border-bottom: var(--rule-hair) solid var(--color-rule-2);
+    }
+    .dt td {
+      padding: var(--space-xs) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .dt td:first-child { white-space: normal; font-weight: 500; min-width: 8rem; }
+    .dt tbody tr:hover td { background: var(--color-accent-wash); }
+    .dt tbody tr:last-child td { border-bottom: none; }
+    .dt tfoot td {
+      border-top: var(--rule-hair) solid var(--color-rule-2);
+      border-bottom: none;
+      font-weight: 600;
+      background: var(--color-paper-2);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+    }
+
+    .pc-legend { display: inline-flex; gap: var(--space-md); font-weight: 500; }
+    .pc-key { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: var(--text-xs); color: var(--color-ink-2); }
+    .pc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .pc-swatch.pc-s0 { background: var(--color-accent); }
+    .pc-swatch.pc-s1 { background: var(--color-series-2); }
+    .pc-rows { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .pc-row {
+      display: grid;
+      grid-template-columns: 9rem minmax(0, 1fr) 5.5rem 3.5rem;
+      align-items: center;
+      gap: var(--space-sm);
+      border-radius: 4px;
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .pc-row:hover { background: var(--color-accent-wash); }
+    .pc-label { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; }
+    .pc-bars { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
+    .pc-track { height: 10px; background: var(--color-paper-3); border-radius: 2px; overflow: hidden; }
+    .pc-bar { height: 100%; min-width: 3px; }
+    .pc-bar.pc-s0 { background: var(--color-accent); }
+    .pc-bar.pc-s1 { background: var(--color-series-2); }
+    .pc-vals { display: flex; flex-direction: column; gap: var(--space-2xs); }
+    .pc-val {
+      display: block;
+      height: 10px;
+      line-height: 10px;
+      text-align: right;
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .pc-val.pc-win { color: var(--color-ink); font-weight: 600; }
+    .pc-ratio {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 40rem) {
+      .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
+    }
+
+    .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+    .sg-item {
+      padding: var(--space-md);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+      border-right: var(--rule-hair) solid var(--color-rule);
+    }
+    .sg-item:last-child { border-right: none; }
+    .sg-value {
+      font-family: var(--font-display);
+      font-size: var(--text-xl);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .sg-label { font-size: var(--text-xs); color: var(--color-muted); }
+
+    .flow-lanes { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .flow-lane { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }
+    .flow-seg { display: inline-flex; align-items: center; gap: var(--space-xs); }
+    .flow-node {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-ink-2);
+      padding: var(--space-2xs) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: 4px;
+      background: var(--color-paper-2);
+      white-space: nowrap;
+    }
+    .flow-node.accent {
+      color: var(--color-accent-deep);
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .flow-arrow { color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); }
+
+    .callout {
+      margin: var(--space-lg) 0 0;
+      padding: var(--space-md);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-left: 2px solid var(--color-accent);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      font-size: var(--text-sm);
+      line-height: 1.65;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+    }
+    .callout-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+    }
+    .callout-body p { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+    .callout-warn { border-left-color: var(--color-warn); }
+    .callout-warn .callout-title { color: var(--color-warn); }
+
+    .post-hero {
+      margin-top: var(--space-lg);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule);
+      overflow: hidden;
+      line-height: 0;
+    }
+    .post-hero img { width: 100%; height: auto; display: block; }
+
+    .post-list { margin-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
+    .post-card {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: var(--space-lg);
+      align-items: start;
+      padding: var(--space-lg) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      color: var(--color-ink);
+      text-decoration: none;
+    }
+    .post-card--no-thumb { grid-template-columns: minmax(0, 1fr); }
+    .post-card:hover h2 { color: var(--color-accent); }
+    .post-card-thumb {
+      border-radius: var(--radius-input);
+      overflow: hidden;
+      border: var(--rule-hair) solid var(--color-rule);
+      line-height: 0;
+    }
+    .post-card-thumb img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+    .post-card h2 { font-size: var(--text-title); margin-top: 0; }
+    .post-card p { margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-ink-2); line-height: 1.6; }
+    .post-date { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-muted); margin-bottom: var(--space-2xs); }
+    .post-tags { margin-top: var(--space-sm); display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+    @media (max-width: 40rem) {
+      .post-card { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="wordmark" href="../../">
+        <span class="wordmark-mark" aria-hidden="true">M</span>
+        <span>Micropod</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-mobile-hide" href="../../#features">Features</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a class="nav-optional" href="../../api/">API</a>
+        <a href="../../blog/" aria-current="page">Blog</a>
+        <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="article">
+      <div class="article-meta">
+        <span>2026-11-29</span>
+        <span>7 min read</span>
+        <span class="tag">benchmarks</span><span class="tag">virtiofs</span><span class="tag">testcontainers</span><span class="tag">networking</span>
+      </div>
+      <h1>Virtio-FS, Testcontainers, and networking vs OrbStack</h1>
+      <p class="standfirst">Host-mounted repositories, Testcontainers integration suites, and published ports decide how fast containers feel day to day. We tested Micropod 7.3.5-micropod-b8 against OrbStack 2.2.5 on the same Apple M5 Max, and published both the wins and the places OrbStack is still faster.</p>
+      
+      <div class="article-body">
+<figure class="fig sg"><figcaption class="fig-title">Headline Comparisons vs OrbStack 2.2.5 (Apple M5 Max, 128 GB)</figcaption><div class="sg-grid"><div class="sg-item"><span class="sg-value">11.1x</span><span class="sg-label">Faster Virtio-FS readdir (6.98 vs 77.28 µs)</span></div><div class="sg-item"><span class="sg-value">3.22x</span><span class="sg-label">Faster Postgres Testcontainer ready</span></div><div class="sg-item"><span class="sg-value">4.44x</span><span class="sg-label">Faster live psql exec (9.07 vs 40.25 ms)</span></div><div class="sg-item"><span class="sg-value">+51.1%</span><span class="sg-label">Higher published TCP (11.4 vs 7.56 GiB/s)</span></div></div></figure>
+<h2>Test setup</h2>
+<p>All comparisons ran on <strong>Gamma</strong>: Apple M5 Max (18 cores: 6 Super, 12 Performance), 128 GB unified memory, macOS 26.5.1. Both runtimes ran inside 4 vCPU VMs for Virtio-FS and Testcontainers tests: <strong>Micropod <code>7.3.5-micropod-b8</code></strong> against <strong>OrbStack 2.2.5 (Docker 29.8.2)</strong>.</p>
+<h2>Virtio-FS host mounts: 11.1x faster readdir and 4/4 POSIX visibility</h2>
+<p>Bind-mounted source trees live or die on metadata calls (<code>lstat</code>, <code>readdir</code>) and whether edits made on macOS show up immediately inside Linux. Micropod’s Phase B8 Virtio-FS server combines kernel keep-cache with targeted host-to-guest invalidation notifications instead of forcing cold round-trips on every stat.</p>
+<figure class="fig pc"><figcaption class="fig-title pc-head"><span>Virtio-FS Metadata and Go Repo Workflows on 1,317-file Checkout (lower is better)</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>Micropod HVF</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>OrbStack 2.2.5</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">1-job warm total</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:77.59126393213303%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">515.85 ms</span><span class="pc-val ">664.83 ms</span></div><span class="pc-ratio"></span></div><div class="pc-row"><span class="pc-label">git status</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:92.02283598210153%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">59.64 ms</span><span class="pc-val ">64.81 ms</span></div><span class="pc-ratio"></span></div><div class="pc-row"><span class="pc-label">go build</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:76.26686316744134%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">269.1 ms</span><span class="pc-val ">352.84 ms</span></div><span class="pc-ratio"></span></div><div class="pc-row"><span class="pc-label">go test</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:76.78930314589229%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">187.22 ms</span><span class="pc-val ">243.81 ms</span></div><span class="pc-ratio"></span></div><div class="pc-row"><span class="pc-label">8x git wave wall</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:78.65673406645382%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">133.04 ms</span><span class="pc-val ">169.14 ms</span></div><span class="pc-ratio"></span></div><div class="pc-row"><span class="pc-label">1-job host edit</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:83.59197702685832%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">1,138.18 ms</span><span class="pc-val ">1,361.59 ms</span></div><span class="pc-ratio"></span></div></div></figure>
+<p>At the syscall layer, <code>readdir</code> over 100 entries drops to <strong>6.98 µs</strong> versus <strong>77.28 µs</strong> on OrbStack (<strong>11.1x faster</strong>, and 18.7x faster than our earlier b5 build at 130.25 µs). Warm <code>lstat</code> after 100 ms measures <strong>1.33 µs</strong> versus <strong>6.44 µs</strong> (<strong>4.8x faster</strong>). Sequential bind-mount I/O (<code>dd bs=256k</code>, 64 MiB) hits <strong>3,200 MiB/s write and 6,400 MiB/s read</strong>, tied for first with OrbStack.</p>
+<p>Just as important is correctness: on our 4-case host-edit POSIX visibility harness (<code>size</code>, <code>held</code>, <code>replace</code>, <code>unlink</code>), Micropod passed <strong>4/4 in 1.33 to 1.44 ms</strong> (<strong>74x faster</strong> on held open descriptors than OrbStack’s 98.8 ms), whereas OrbStack failed the atomic replace check. All 9 hard POSIX edge cases passed in 0.11 to 0.17 ms with <strong>zero <code>.fseventsd</code> files</strong> left behind.</p>
+<h2>Testcontainers-Go v0.40.0 and real Ryuk 0.13.0</h2>
+<p>CI and local integration tests lean heavily on Testcontainers and its Ryuk sidecar reaper. Micropod passed <strong>5/5 qualification suites</strong>, winning every concurrent wave and real database startup benchmark:</p>
+<figure class="fig dt"><figcaption class="fig-title">Testcontainers-Go v0.40.0 + Ryuk 0.13.0 (lower is better)</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Suite / Workload</th><th style="text-align:right">Micropod HVF</th><th style="text-align:right">OrbStack 2.2.5</th><th style="text-align:right">Delta</th></tr></thead><tbody><tr><td style="text-align:left">Qualification: name-filters</td><td style="text-align:right">87.1 ms</td><td style="text-align:right">455.0 ms</td><td style="text-align:right">5.22x faster</td></tr><tr><td style="text-align:left">Qualification: single-network</td><td style="text-align:right">1,594.4 ms</td><td style="text-align:right">2,076.5 ms</td><td style="text-align:right">-23.2%</td></tr><tr><td style="text-align:left">Qualification: multi-network</td><td style="text-align:right">2,787.5 ms</td><td style="text-align:right">3,595.5 ms</td><td style="text-align:right">-22.5%</td></tr><tr><td style="text-align:left">8-client sibling wave ready</td><td style="text-align:right">956.74 ms</td><td style="text-align:right">1,502.27 ms</td><td style="text-align:right">1.57x faster</td></tr><tr><td style="text-align:left">8-client post-grace Ryuk reap</td><td style="text-align:right">+871 ms</td><td style="text-align:right">+1,513 ms</td><td style="text-align:right">1.74x faster</td></tr><tr><td style="text-align:left">Postgres 16 + SQL init ready</td><td style="text-align:right">862.85 ms</td><td style="text-align:right">2,782.49 ms</td><td style="text-align:right">3.22x faster</td></tr><tr><td style="text-align:left">psql INSERT + SELECT (exec)</td><td style="text-align:right">9.07 ms</td><td style="text-align:right">40.25 ms</td><td style="text-align:right">4.44x faster</td></tr><tr><td style="text-align:left">Postgres post-grace Ryuk reap</td><td style="text-align:right">+237 ms</td><td style="text-align:right">+478 ms</td><td style="text-align:right">2.02x faster</td></tr></tbody></table></div></figure>
+<p>All 36 sibling containers auto-reaped cleanly on disconnect.</p>
+<h2>Networking and service DNS</h2>
+<p>Across published host-to-container TCP streams, in-guest sibling bulk transfers, and 32-client service DNS lookups, Micropod leads across both bridge and IPvlan networks:</p>
+<figure class="fig pc"><figcaption class="fig-title pc-head"><span>TCP Throughput (higher is better)</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>Micropod HVF</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>OrbStack 2.2.5</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">Published TCP</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:66.19205240021716%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">11,419.8 MiB/s</span><span class="pc-val ">7,559 MiB/s</span></div><span class="pc-ratio">1.5x</span></div><div class="pc-row"><span class="pc-label">Sibling Bridge</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:92.181979711163%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">24,200.5 MiB/s</span><span class="pc-val ">22,308.5 MiB/s</span></div><span class="pc-ratio"></span></div><div class="pc-row"><span class="pc-label">Sibling IPvlan</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:82.24930163836024%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">25,989.4 MiB/s</span><span class="pc-val ">21,376.1 MiB/s</span></div><span class="pc-ratio"></span></div></div></figure>
+<ul>
+<li><strong>Published TCP fresh connection p95</strong> (240 requests): <strong>4.09 ms</strong> (frozen 512 KiB build hits <strong>11,768 MiB/s</strong> at <strong>3.62 ms p95</strong>) vs OrbStack <strong>5.49 ms</strong> (-25.5%) and Apple VZ <strong>11.51 ms</strong> (2.8x faster).</li>
+<li><strong>32-client service DNS p50 / p95</strong>: Bridge <strong>140 / 348 µs</strong> vs OrbStack <strong>151 / 641 µs</strong> (-45.7% p95); IPvlan <strong>139 / 409 µs</strong> vs <strong>189 / 912 µs</strong> (-55.2% p95).</li>
+<li><strong>32x8 <code>--rm</code> container churn</strong>: <strong>1.111 s (28.81/s)</strong> vs OrbStack <strong>1.795 s (17.83/s)</strong>, 38.1% faster.</li>
+</ul>
+<h2>Honest caveats: where OrbStack still leads</h2>
+<aside class="callout callout-warn"><span class="callout-title">[ Measured losses in the current build ]</span><div class="callout-body"><p>We keep every regression visible alongside the wins. On three specific microbenchmarks, OrbStack 2.2.5 remained ahead in this capture:</p></div></aside>
+<ul>
+<li><strong>Dense 32-compiler sibling bulk:</strong> While 32 compiler processes simultaneously saturated the guest CPUs, in-guest sibling bulk throughput favored OrbStack (<strong>9,492 MiB/s</strong>) over Micropod (<strong>7,132 MiB/s</strong>).</li>
+<li><strong>Quiet unrestricted in-guest HTTP p50:</strong> On an otherwise idle guest with no contention, raw in-guest HTTP median latency favored OrbStack (<strong>11.75 to 13.00 µs</strong>) over Micropod (<strong>25.92 to 27.04 µs</strong>).</li>
+<li><strong>One Testcontainers core outlier:</strong> During the 51-container core qualification suite, one initial start hit <strong>2.78 s</strong> while the other 50 starts averaged <strong>66.37 ms</strong>.</li>
+</ul>
+<p>We track all three in the benchmark harness so future HVF scheduler and network-ring changes can close them without trading away host-mount speed or Testcontainers stability.</p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container">
+      <div class="mast-wordmark">Micropod</div>
+      <div class="mast-links">
+        <a href="../../">Home</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a href="../../api/">API Reference</a>
+        <a href="../../blog/">Blog</a>
+        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="mast-meta">
+        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>macOS 26+ on Apple Silicon.</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

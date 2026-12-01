@@ -132,6 +132,8 @@ final class AppStore {
     /// menu-bar card, the header when hvf is the default runtime, and
     /// Settings' "Start the machine at login".
     let hvfMachine: MachineModel
+    /// The HVF machine's shared dependency caches (`caches.ext4`) over `CacheService`.
+    let hvfCache: HVFCacheModel
     /// What this copy may do on the Mac (`AppRole`): a rig monitor build
     /// writes nothing outside its own preferences.
     @ObservationIgnored let role: AppRole
@@ -437,8 +439,8 @@ final class AppStore {
 
     init(
         dependencies: AppDependencies = AppDependencies.shared, runtimeDefaults: UserDefaults = .standard,
-        machineClient: (any MachineControlling)? = nil, appleRuntimeEnabled: Bool? = nil,
-        role: AppRole = .current, rigReader: (any RigReading)? = nil
+        machineClient: (any MachineControlling)? = nil, hvfCacheClient: (any HVFCacheControlling)? = nil,
+        appleRuntimeEnabled: Bool? = nil, role: AppRole = .current, rigReader: (any RigReading)? = nil
     ) {
         self.dependencies = dependencies
         self.runtimeDefaults = runtimeDefaults
@@ -446,6 +448,7 @@ final class AppStore {
         // A rig monitor never observes or starts Apple's runtime.
         self.appleRuntimeEnabled = role.isRigMonitor ? false : appleRuntimeEnabled ?? Self.appleRuntimeEnabledAtLaunch()
         hvfMachine = MachineModel(client: machineClient ?? LocalAPIMachineClient())
+        hvfCache = HVFCacheModel(client: hvfCacheClient ?? LocalAPIHVFCacheClient())
         // The machine root as the CLI finds it: MICROPOD_HVF_ROOT names a
         // throwaway machine (with MICROPOD_API_SOCK and MICROPOD_API_PORT for
         // its API), else ~/.micropod/hvf.
@@ -636,16 +639,53 @@ final class AppStore {
         }
         // Unit tests drive the machine model with a stand-in client.
         if NSClassFromString("XCTestCase") == nil {
+            // A rig monitor has no updater (AppRole): touching
+            // UpdateController would start Sparkle.
+            if role.managesDesktop {
+                hvfMachine.onUpdateStatusChange = { info in
+                    UpdateController.shared.syncHVFPayloadUpdate(info)
+                }
+            }
             hvfMachine.startPolling()
             rig.start()
         }
         if NSClassFromString("XCTestCase") == nil, role.managesDesktop {
             UpdateController.shared.restartIsSafe = { [weak self] in
                 guard let self else { return false }
-                return DesktopActivity.shared.isClosed && dependencies.client.usesIsolatedTransport
-                    && !operations.contains { $0.status == .running }
+                return await self.isRestartSafeForUpdate()
             }
         }
+    }
+
+    /// Evaluates whether the desktop process can safely terminate and relaunch
+    /// for a Sparkle app update.
+    /// - Managed isolated runtime (`usesIsolatedTransport`): workload services
+    ///   stay pinned across desktop relaunch, so only desktop admission and
+    ///   in-flight desktop operations need to be idle.
+    /// - Rootless HVF/Sandbox (`!usesIsolatedTransport`): checks desktop
+    ///   admission, in-flight desktop operations, in-process sandboxes, and
+    ///   active HVF workloads so rootless updates do not deadlock while idle.
+    func isRestartSafeForUpdate(
+        desktopClosed: Bool = DesktopActivity.shared.isClosed,
+        hasActiveSandboxes: @MainActor () async -> Bool = {
+            (try? await EngineRegistry.shared.sandbox.list().isEmpty) != true
+        }
+    ) async -> Bool {
+        guard desktopClosed, !operations.contains(where: { $0.status == .running }) else { return false }
+        if dependencies.client.usesIsolatedTransport { return true }
+        guard !hvfMachine.transitioning, !hvfMachine.settingUp, !hvfMachine.updating else { return false }
+        if let status = hvfMachine.status, status.hasContainersRunning, status.containersRunning > 0 {
+            return false
+        }
+        if let cap = hvfMachine.capacity, cap.containers.running > 0 || cap.containers.starting > 0 {
+            return false
+        }
+        if containers.contains(where: {
+            ["hvf", "sandbox"].contains($0.runtime) && !["stopped", "exited"].contains($0.state)
+        }) {
+            return false
+        }
+        return !(await hasActiveSandboxes())
     }
 
     /// Conservative observation of local work. This does not hold admission
@@ -1501,7 +1541,12 @@ final class AppStore {
     func refreshMenuBarCaches() async {
         async let local: Void = cacheStore.refresh(force: true)
         async let ci: Void = refreshCICacheInventory()
-        _ = await (local, ci)
+        if hvfMachine.phase == .running {
+            async let hvf: Void = hvfCache.refresh()
+            _ = await (local, ci, hvf)
+        } else {
+            _ = await (local, ci)
+        }
     }
 
     func refreshNetworks() async {

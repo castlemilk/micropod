@@ -23,11 +23,16 @@ import Security
 ///    the HVF stage is dropped. A running `micropod` keeps its old image.
 enum SelfUpdate {
     static let feedURL = URL(string: "https://castlemilk.github.io/micropod/appcast.xml")!
-    /// The app's `SUPublicEDKey` (scripts/package_app.sh).
-    static let publicKey = "nJEL+JijqhfC7zxPlqxifCqBM06A3DGki/JmBFTW/VM="
+    static let releaseManifestBaseURL = "https://github.com/castlemilk/micropod/releases/download"
+    /// The app's `SUPublicEDKey` (shared with `MicropodReleaseSigning.publicKey`).
+    static let publicKey = MicropodReleaseSigning.publicKey
     /// Code signing requirement for binaries taken from a release: Developer
     /// ID, micropod's team.
     static let requirement = #"anchor apple generic and certificate leaf[subject.OU] = "WFTX6CN23F""#
+
+    static var defaultRollbackDirectory: URL {
+        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".micropod/cli-rollback")
+    }
 
     struct Release: Equatable {
         let version: ReleaseVersion
@@ -37,24 +42,177 @@ enum SelfUpdate {
         /// The commit the release was built from (`micropodSourceRevision`),
         /// when the feed declares it. A rig upgrade requires it.
         var sourceRevision: String? = nil
+        var minimumUpdateVersion: String? = nil
+        var workloadProtocol: Int? = nil
+        var sha256: String? = nil
+        var isTarball: Bool = false
+        var manifest: ReleaseManifest? = nil
 
         static func == (a: Release, b: Release) -> Bool { a.version == b.version && a.url == b.url }
     }
 
+    struct RollbackEntry: Codable, Equatable {
+        let installedPath: String
+        let backupName: String
+        let mode: UInt16
+    }
+
+    struct RollbackRecord: Codable, Equatable {
+        static let fileName = "manifest.json"
+        let schema: Int
+        let previousVersion: String
+        let targetVersion: String
+        let createdAt: Date
+        let entries: [RollbackEntry]
+    }
+
+    struct RollbackResult: Equatable {
+        let restoredVersion: String
+        let fromVersion: String
+        let restoredFiles: [String]
+        let hvfDetail: String?
+    }
+
     /// The newest release the feed describes.
     static func latest(feed: URL = feedOverride ?? feedURL) async throws -> Release {
-        var request = URLRequest(url: feed)
+        let releases = try await fetchFeedReleases(feed: feed)
+        guard let newest = releases.max(by: { $0.version < $1.version }) else {
+            throw MicropodError.message("the release feed lists no releases")
+        }
+        return newest
+    }
+
+    static func fetchFeedReleases(feed: URL) async throws -> [Release] {
+        let data = try await fetchData(from: feed)
+        return try parseFeed(data)
+    }
+
+    static func fetchData(from url: URL) async throws -> Data {
+        if url.isFileURL {
+            return try Data(contentsOf: url)
+        }
+        var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw MicropodError.message(
-                "the release feed \(feed) answered \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+                "fetching \(url) answered HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }
-        guard let newest = try parseFeed(data).max(by: { $0.version < $1.version }) else {
-            throw MicropodError.message("the release feed lists no releases")
+        return data
+    }
+
+    /// Fetches and cryptographically verifies a signed `release-manifest.json` + `.sig`.
+    static func fetchManifest(from url: URL, publicKey: String = publicKey) async throws -> ReleaseManifest {
+        let sigURL = URL(string: url.absoluteString + ".sig") ?? url.appendingPathExtension("sig")
+        let manifestData = try await fetchData(from: url)
+        let sigData = try await fetchData(from: sigURL)
+        return try ReleaseManifest.verified(manifestData, signature: sigData, publicKey: publicKey)
+    }
+
+    /// Builds a `Release` from a verified `ReleaseManifest`.
+    static func release(from manifest: ReleaseManifest, preferTarball: Bool = false) throws -> Release {
+        guard let version = ReleaseVersion(manifest.version) else {
+            throw MicropodError.message("invalid version '\(manifest.version)' in release manifest")
         }
-        return newest
+        let candidates: [(artifact: ReleaseManifest.Artifact?, isTarball: Bool)] =
+            preferTarball
+            ? [(manifest.artifacts?.tarball, true), (manifest.artifacts?.dmg, false)]
+            : [(manifest.artifacts?.dmg, false), (manifest.artifacts?.tarball, true)]
+        guard let chosen = candidates.first(where: { $0.artifact?.url != nil }),
+            let artifact = chosen.artifact,
+            let urlStr = artifact.url,
+            let url = URL(string: urlStr),
+            url.scheme == "https" || url.isFileURL
+        else {
+            throw MicropodError.message(
+                "release manifest for \(manifest.version) carries no downloadable DMG or tarball URL")
+        }
+        let sigData = artifact.edSignature.flatMap { Data(base64Encoded: $0) } ?? Data()
+        return Release(
+            version: version,
+            url: url,
+            signature: sigData,
+            length: Int(artifact.size),
+            sourceRevision: manifest.sourceRevision,
+            minimumUpdateVersion: manifest.minimumUpdateVersion,
+            workloadProtocol: manifest.protocolVersion,
+            sha256: artifact.sha256,
+            isTarball: chosen.isTarball,
+            manifest: manifest)
+    }
+
+    /// Resolves a target release from a signed manifest URL, a pinned version
+    /// (trying the signed release manifest first with Sparkle appcast fallback),
+    /// or the channel's appcast feed.
+    static func resolveRelease(
+        feed: URL? = nil,
+        manifestURL: URL? = nil,
+        version: String? = nil,
+        channel: String? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        savedChannel: () -> String? = RigUpgradeCommands.savedChannel,
+        preferTarball: Bool = false,
+        publicKey: String = publicKey
+    ) async throws -> Release {
+        if let manifestURL {
+            let manifest = try await fetchManifest(from: manifestURL, publicKey: publicKey)
+            return try release(from: manifest, preferTarball: preferTarball)
+        }
+        if let version {
+            guard let target = ReleaseVersion(version) else {
+                throw UsageError(message: "invalid --version '\(version)' (expected X.Y.Z)")
+            }
+            // Prefer the signed release manifest for an explicitly pinned version when no custom feed overrides it.
+            if feed == nil, environment["MICROPOD_UPDATE_FEED"] == nil,
+                let url = URL(string: "\(releaseManifestBaseURL)/v\(target)/\(ReleaseManifest.fileName)"),
+                let manifest = try? await fetchManifest(from: url, publicKey: publicKey)
+            {
+                return try release(from: manifest, preferTarball: preferTarball)
+            }
+            let resolvedFeed =
+                try feed
+                ?? RigUpgradeCommands.feedURL(
+                    feed: nil, channel: channel, environment: environment, saved: savedChannel)
+            let releases = try await fetchFeedReleases(feed: resolvedFeed)
+            guard let match = releases.first(where: { $0.version == target }) else {
+                throw MicropodError.message(
+                    "Micropod \(target) was not found in release manifest or feed \(resolvedFeed)")
+            }
+            return match
+        }
+        let resolvedFeed =
+            try feed
+            ?? RigUpgradeCommands.feedURL(
+                feed: nil, channel: channel, environment: environment, saved: savedChannel)
+        if resolvedFeed.pathExtension == "json" {
+            let manifest = try await fetchManifest(from: resolvedFeed, publicKey: publicKey)
+            return try release(from: manifest, preferTarball: preferTarball)
+        }
+        return try await latest(feed: resolvedFeed)
+    }
+
+    /// Enforces `UpdaterPolicy` constraints (`minimumUpdateVersion` and
+    /// `workloadProtocol`) matching the desktop updater.
+    static func checkPolicy(
+        _ release: Release,
+        currentVersion: String = MicropodBuildInfo.version,
+        supportedProtocol: Int = Int(MicropodProtocol.apiVersion)
+    ) throws {
+        if let minStr = release.minimumUpdateVersion,
+            let minimum = ReleaseVersion(minStr),
+            let running = ReleaseVersion(currentVersion),
+            running < minimum
+        {
+            throw MicropodError.message(
+                "Micropod \(release.version) requires at least \(minimum) before upgrading (this is \(running)); "
+                    + "upgrade through \(minimum) first or pass --force")
+        }
+        if let proto = release.workloadProtocol, proto > supportedProtocol {
+            throw MicropodError.message(
+                "Micropod \(release.version) requires workload protocol v\(proto), newer than this CLI's "
+                    + "v\(supportedProtocol); pass --force to override")
+        }
     }
 
     /// For tests of the feed plumbing only: the signature key can't be
@@ -63,7 +221,8 @@ enum SelfUpdate {
         ProcessInfo.processInfo.environment["MICROPOD_UPDATE_FEED"].flatMap(URL.init(string:))
     }
 
-    /// Sparkle appcast items: version, enclosure url, edSignature, length.
+    /// Sparkle appcast items: version, enclosure url, edSignature, length,
+    /// minimumUpdateVersion, micropodSourceRevision, micropodWorkloadProtocol.
     static func parseFeed(_ data: Data) throws -> [Release] {
         let parser = AppcastParser()
         let xml = XMLParser(data: data)
@@ -83,17 +242,88 @@ enum SelfUpdate {
             let revision = item["micropodSourceRevision"].flatMap {
                 $0.range(of: "^[0-9a-f]{40}$", options: .regularExpression) == nil ? nil : $0
             }
+            let minUpdate = item["sparkle:minimumUpdateVersion"].flatMap {
+                ReleaseVersion($0) != nil ? $0 : nil
+            }
+            let protocolVersion = item["micropodWorkloadProtocol"].flatMap(Int.init)
+            let sha256 = item["micropodSHA256"].flatMap {
+                ($0.count == 64 && $0.allSatisfy { $0.isHexDigit && !$0.isUppercase }) ? $0 : nil
+            }
+            let isTarball = url.pathExtension == "tgz" || url.path.hasSuffix(".tar.gz")
             return Release(
-                version: version, url: url, signature: signature, length: length, sourceRevision: revision)
+                version: version, url: url, signature: signature, length: length, sourceRevision: revision,
+                minimumUpdateVersion: minUpdate, workloadProtocol: protocolVersion, sha256: sha256,
+                isTarball: isTarball)
         }
     }
 
     /// Whether `signature` is the release key's EdDSA signature of `data`.
     static func verify(_ data: Data, signature: Data, publicKey: String = publicKey) -> Bool {
-        guard let raw = Data(base64Encoded: publicKey),
-            let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw)
-        else { return false }
-        return key.isValidSignature(signature, for: data)
+        MicropodReleaseSigning.verify(data, signature: signature, publicKey: publicKey)
+    }
+
+    /// Verifies size, SHA-256 (when pinned) and Ed25519 signature (when present)
+    /// for a downloaded release artifact, returning its lowercase SHA-256 hex.
+    @discardableResult
+    static func verifyDownloadedArtifact(
+        _ data: Data, for release: Release, publicKey: String = publicKey
+    ) throws -> String {
+        guard data.count == release.length else {
+            throw MicropodError.message("The download is \(data.count) bytes; the feed says \(release.length)")
+        }
+        let actualSHA = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        if let expectedSHA = release.sha256 {
+            guard actualSHA == expectedSHA else {
+                throw MicropodError.message(
+                    "The download's SHA-256 (\(actualSHA.prefix(12))) does not match the signed manifest "
+                        + "(\(expectedSHA.prefix(12))); not installing it")
+            }
+        }
+        if !release.signature.isEmpty {
+            guard verify(data, signature: release.signature, publicKey: publicKey) else {
+                throw MicropodError.message(
+                    "The download's signature does not match the release key; not installing it")
+            }
+        } else if release.manifest == nil || release.sha256 == nil {
+            throw MicropodError.message("The release carries neither an Ed25519 signature nor a signed manifest digest")
+        }
+        return actualSHA
+    }
+
+    /// Extracts `Micropod.app` from either a `.dmg` disk image or a `.tgz`/`.tar.gz` tarball.
+    static func extractApp(from artifact: URL, isTarball: Bool, to destination: URL) throws {
+        let fm = FileManager.default
+        if isTarball {
+            let unpack = artifact.deletingLastPathComponent().appendingPathComponent("unpack-\(UUID().uuidString)")
+            try fm.createDirectory(at: unpack, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: unpack) }
+            try run("/usr/bin/tar", ["-xzf", artifact.path, "-C", unpack.path])
+            let rootApp = unpack.appendingPathComponent("Micropod.app")
+            if fm.fileExists(atPath: rootApp.path) {
+                try run("/usr/bin/ditto", [rootApp.path, destination.path])
+                return
+            }
+            if let children = try? fm.contentsOfDirectory(at: unpack, includingPropertiesForKeys: nil) {
+                for child in children {
+                    let nested = child.appendingPathComponent("Micropod.app")
+                    if fm.fileExists(atPath: nested.path) {
+                        try run("/usr/bin/ditto", [nested.path, destination.path])
+                        return
+                    }
+                }
+            }
+            throw MicropodError.message("tarball \(artifact.lastPathComponent) does not contain Micropod.app")
+        }
+        let mount = artifact.deletingLastPathComponent().appendingPathComponent("mount-\(UUID().uuidString)")
+        try fm.createDirectory(at: mount, withIntermediateDirectories: true)
+        try run(
+            "/usr/bin/hdiutil",
+            ["attach", "-nobrowse", "-readonly", "-noautoopen", "-quiet", "-mountpoint", mount.path, artifact.path])
+        defer {
+            _ = try? run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount.path])
+            try? fm.removeItem(at: mount)
+        }
+        try run("/usr/bin/ditto", [mount.appendingPathComponent("Micropod.app").path, destination.path])
     }
 
     /// Whether the binary at `path` is signed to satisfy `requirement`.
@@ -148,32 +378,29 @@ enum SelfUpdate {
             throw MicropodError.message("can't write \(dir.path) — run as its owner")
         }
         progress("downloading Micropod \(release.version) (\(ByteFormat.string(Int64(release.length))))…")
-        let (download, response) = try await URLSession.shared.download(from: release.url)
-        defer { try? FileManager.default.removeItem(at: download) }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw MicropodError.message("download failed: HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("micropod-update-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        let artifactName = release.isTarball ? "Micropod.tgz" : "Micropod.dmg"
+        let download = work.appendingPathComponent(artifactName)
+        if release.url.isFileURL {
+            try FileManager.default.copyItem(at: release.url, to: download)
+        } else {
+            let (tempFile, response) = try await URLSession.shared.download(from: release.url)
+            defer { try? FileManager.default.removeItem(at: tempFile) }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw MicropodError.message("download failed: HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+            }
+            try FileManager.default.moveItem(at: tempFile, to: download)
         }
         let data = try Data(contentsOf: download, options: .alwaysMapped)
-        guard data.count == release.length else {
-            throw MicropodError.message("download is \(data.count) bytes, the feed says \(release.length)")
-        }
-        guard verify(data, signature: release.signature) else {
-            throw MicropodError.message("the download's signature doesn't match the release key — not installing it")
-        }
+        _ = try verifyDownloadedArtifact(data, for: release)
         progress("signature verified; unpacking")
 
-        let mount = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "micropod-update-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
-        try run(
-            "/usr/bin/hdiutil",
-            ["attach", "-nobrowse", "-readonly", "-noautoopen", "-quiet", "-mountpoint", mount.path, download.path])
-        defer {
-            _ = try? run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount.path])
-            try? FileManager.default.removeItem(at: mount)
-        }
+        let extractedApp = work.appendingPathComponent("Micropod.app")
+        try extractApp(from: download, isTarball: release.isTarball, to: extractedApp)
         try installRelease(
-            from: mount.appendingPathComponent("Micropod.app"), version: release.version,
+            from: extractedApp, version: release.version,
             revision: release.sourceRevision, files: files, hvf: HVFMachineLayout(), progress: progress)
     }
 
@@ -200,9 +427,17 @@ enum SelfUpdate {
     /// into `hvf` (when an HVF machine is installed there), all or nothing:
     /// every binary is copied beside its target and checked, and the HVF
     /// payload staged, before anything installed is replaced.
+    ///
+    /// Previous binaries are saved into `rollbackDirectory` (for `--rollback`)
+    /// and temporary `.bak` files beside the binaries are cleaned up on success
+    /// when `cleanBackups` is true.
     static func installRelease(
         from app: URL, version: ReleaseVersion, revision: String?, files: [(bundled: String, path: URL)],
-        hvf: HVFMachineLayout?, checks: ReleaseChecks = .live, progress: @Sendable (String) -> Void
+        hvf: HVFMachineLayout?, checks: ReleaseChecks = .live,
+        cleanBackups: Bool = true,
+        rollbackDirectory: URL? = defaultRollbackDirectory,
+        previousVersion: String = MicropodBuildInfo.version,
+        progress: @Sendable (String) -> Void
     ) throws {
         let fm = FileManager.default
         let macOS = app.appendingPathComponent("Contents/MacOS")
@@ -232,8 +467,8 @@ enum SelfUpdate {
             }
         }
 
-        // The HVF payload is staged, never activated: `update hvf apply`
-        // boots and verifies it while the machine is idle.
+        // The HVF payload is staged here; the caller (`update cli`) activates it
+        // unless `--no-activate-hvf` is passed.
         var stagedHVF: HVFPayloadManifest?
         if let hvf, hvfInstalled(hvf) {
             do {
@@ -246,6 +481,35 @@ enum SelfUpdate {
             stagedHVF = try HVFPayloadStore.stage(
                 from: .directory(app), version: version.description, revision: revision ?? "unknown", layout: hvf,
                 verifySignature: checks.hvfEntitlement, progress: progress)
+        }
+
+        // Snapshot previous binaries for `micropod update cli --rollback` before swapping.
+        var pendingRollbackDir: URL?
+        if let rollbackDirectory {
+            let parent = rollbackDirectory.deletingLastPathComponent()
+            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            let tmp = parent.appendingPathComponent(".cli-rollback-\(UUID().uuidString)")
+            try fm.createDirectory(at: tmp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            var entries: [RollbackEntry] = []
+            for (index, item) in staged.enumerated() {
+                let backupName = "\(index)-\(item.to.lastPathComponent)"
+                let dest = tmp.appendingPathComponent(backupName)
+                try fm.copyItem(at: item.to, to: dest)
+                let attrs = try? fm.attributesOfItem(atPath: item.to.path)
+                let mode = (attrs?[.posixPermissions] as? NSNumber)?.uint16Value ?? 0o755
+                entries.append(RollbackEntry(installedPath: item.to.path, backupName: backupName, mode: mode))
+            }
+            let record = RollbackRecord(
+                schema: 1, previousVersion: previousVersion, targetVersion: version.description,
+                createdAt: Date(), entries: entries)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(record).write(to: tmp.appendingPathComponent(RollbackRecord.fileName), options: .atomic)
+            pendingRollbackDir = tmp
+        }
+        defer {
+            if let pendingRollbackDir { try? fm.removeItem(at: pendingRollbackDir) }
         }
 
         // Processes started from a file this replaces keep running the old
@@ -266,8 +530,11 @@ enum SelfUpdate {
                 let backup = to.appendingPathExtension("bak")
                 try? fm.removeItem(at: backup)
                 try fm.copyItem(at: to, to: backup)
+                _ = chflags(backup.path, 0)
                 guard rename(from.path, to.path) == 0 else {
-                    throw MicropodError.message("replacing \(to.path): \(String(cString: strerror(errno)))")
+                    let message = String(cString: strerror(errno))
+                    try? fm.removeItem(at: backup)
+                    throw MicropodError.message("replacing \(to.path): \(message)")
                 }
                 swapped.append((to, backup))
             }
@@ -280,6 +547,22 @@ enum SelfUpdate {
             throw error
         }
         staged.removeAll()
+
+        // Commit rollback snapshot and remove stray .bak files from bin/.
+        if let rollbackDirectory, let tmp = pendingRollbackDir {
+            if fm.fileExists(atPath: rollbackDirectory.path) {
+                try? fm.removeItem(at: rollbackDirectory)
+            }
+            if (try? fm.moveItem(at: tmp, to: rollbackDirectory)) != nil {
+                pendingRollbackDir = nil
+            }
+        }
+        if cleanBackups {
+            for item in swapped {
+                try? fm.removeItem(at: item.backup)
+            }
+        }
+
         for process in stillOld {
             progress(
                 "restart \(process.name) (pid \(process.pids.map(String.init).joined(separator: ", "))): it still runs "
@@ -293,9 +576,66 @@ enum SelfUpdate {
         } catch {
             progress("note: old HVF payloads were not pruned: \(error.localizedDescription)")
         }
-        progress(
-            "staged HVF runtime payload \(stagedHVF.version) — `micropod update hvf apply` boots, verifies and "
-                + "activates it when the machine is idle")
+        progress("staged HVF runtime payload \(stagedHVF.version)")
+    }
+
+    /// Restores standalone CLI/MCP/API binaries from the last saved rollback
+    /// snapshot and rolls back the HVF payload when installed.
+    static func rollback(
+        rollbackDirectory: URL = defaultRollbackDirectory,
+        hvf: HVFMachineLayout? = HVFMachineLayout(),
+        forceHVF: Bool = false,
+        hvfEnvironment: HVFUpdateEnvironment? = nil,
+        progress: @escaping @Sendable (String) -> Void = { _ in }
+    ) async throws -> RollbackResult {
+        let fm = FileManager.default
+        let manifestURL = rollbackDirectory.appendingPathComponent(RollbackRecord.fileName)
+        guard fm.fileExists(atPath: manifestURL.path) else {
+            throw MicropodError.message(
+                "no standalone CLI rollback snapshot found at \(rollbackDirectory.path)")
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let record = try decoder.decode(RollbackRecord.self, from: Data(contentsOf: manifestURL))
+        guard record.schema == 1, !record.entries.isEmpty else {
+            throw MicropodError.message("rollback snapshot at \(rollbackDirectory.path) is empty or unsupported")
+        }
+        var staged: [(from: URL, to: URL, mode: UInt16)] = []
+        defer { for item in staged { try? fm.removeItem(at: item.from) } }
+        for entry in record.entries {
+            let source = rollbackDirectory.appendingPathComponent(entry.backupName)
+            guard fm.fileExists(atPath: source.path) else {
+                throw MicropodError.message("rollback backup file missing: \(source.path)")
+            }
+            let target = URL(fileURLWithPath: entry.installedPath)
+            let tmp = target.deletingLastPathComponent()
+                .appendingPathComponent(".\(target.lastPathComponent).rollback-\(getpid())")
+            try? fm.removeItem(at: tmp)
+            try fm.copyItem(at: source, to: tmp)
+            _ = chmod(tmp.path, mode_t(entry.mode))
+            staged.append((tmp, target, entry.mode))
+        }
+        var restored: [String] = []
+        for item in staged {
+            guard rename(item.from.path, item.to.path) == 0 else {
+                throw MicropodError.message(
+                    "restoring \(item.to.path): \(String(cString: strerror(errno)))")
+            }
+            restored.append(item.to.lastPathComponent)
+        }
+        staged.removeAll()
+
+        var hvfDetail: String?
+        if let hvf, hvfInstalled(hvf) {
+            let controller = LiveRigHVFController(
+                layout: hvf, environment: hvfEnvironment, progress: progress)
+            try await controller.rollback(fromVersion: record.targetVersion, force: forceHVF)
+            let st = HVFPayloadStore.status(layout: hvf)
+            hvfDetail = "HVF payload active: \(st.current?.version ?? "known-good")"
+        }
+        return RollbackResult(
+            restoredVersion: record.previousVersion, fromVersion: record.targetVersion,
+            restoredFiles: restored, hvfDetail: hvfDetail)
     }
 
     @discardableResult

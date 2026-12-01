@@ -1,6 +1,7 @@
 import Crypto
 import Foundation
 import MicropodCore
+import MicropodRuntime
 
 /// Fetches the newest release off the critical path and leaves it verified
 /// and unpacked in `~/.micropod/releases/<version>-<revision>/`. Every network
@@ -11,6 +12,10 @@ struct RigReleaseStager {
     var verifier: any RigBundleVerifying = RigCodeSignatureVerifier()
     /// Downloads `url` to a local file.
     var download: @Sendable (URL, URL) async throws -> Void = { url, destination in
+        if url.isFileURL {
+            try FileManager.default.copyItem(at: url, to: destination)
+            return
+        }
         let (file, response) = try await URLSession.shared.download(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             try? FileManager.default.removeItem(at: file)
@@ -18,15 +23,10 @@ struct RigReleaseStager {
         }
         try FileManager.default.moveItem(at: file, to: destination)
     }
-    /// Copies `Micropod.app` out of a verified disk image.
-    var extract: @Sendable (URL, URL) throws -> Void = { image, destination in
-        let mount = image.deletingLastPathComponent().appendingPathComponent("mount")
-        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
-        try SelfUpdate.run(
-            "/usr/bin/hdiutil",
-            ["attach", "-nobrowse", "-readonly", "-noautoopen", "-quiet", "-mountpoint", mount.path, image.path])
-        defer { _ = try? SelfUpdate.run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount.path]) }
-        try SelfUpdate.run("/usr/bin/ditto", [mount.appendingPathComponent("Micropod.app").path, destination.path])
+    /// Copies `Micropod.app` out of a verified disk image or tarball.
+    var extract: @Sendable (URL, URL) throws -> Void = { artifact, destination in
+        let isTarball = artifact.pathExtension == "tgz" || artifact.path.hasSuffix(".tar.gz")
+        try SelfUpdate.extractApp(from: artifact, isTarball: isTarball, to: destination)
     }
     var progress: @Sendable (String) -> Void = { FileHandle.standardError.write(Data("\($0)\n".utf8)) }
 
@@ -55,17 +55,11 @@ struct RigReleaseStager {
         let work = layout.releasesRoot.appendingPathComponent(".download-" + UUID().uuidString)
         try fm.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: work) }
-        let image = work.appendingPathComponent("Micropod.dmg")
+        let image = work.appendingPathComponent(release.isTarball ? "Micropod.tgz" : "Micropod.dmg")
         progress("downloading Micropod \(release.version) (\(ByteFormat.string(Int64(release.length))))…")
         try await download(release.url, image)
         let data = try Data(contentsOf: image, options: .alwaysMapped)
-        guard data.count == release.length else {
-            throw MicropodError.message("The download is \(data.count) bytes; the feed says \(release.length)")
-        }
-        guard SelfUpdate.verify(data, signature: release.signature, publicKey: publicKey) else {
-            throw MicropodError.message("The download's signature does not match the release key; it was not staged")
-        }
-        let artifactSHA256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let artifactSHA256 = try SelfUpdate.verifyDownloadedArtifact(data, for: release, publicKey: publicKey)
         progress("signature verified; unpacking")
         let unpacked = work.appendingPathComponent("Micropod.app")
         try extract(image, unpacked)
@@ -258,10 +252,11 @@ enum RigUpgradeHelper {
 /// `micropod update stage|apply --disruptive|policy|recover --rig|rig-helper`.
 enum RigUpgradeCommands {
     static let applyFlags: Set<String> = [
-        "--disruptive", "--foreground", "--detach", "--no-smoke", "--force-undrained", "--abandon",
+        "--disruptive", "--foreground", "--detach", "--no-smoke", "--force-undrained", "--already-drained", "--abandon",
     ]
     static let applyValues: Set<String> = [
-        "--drain-timeout", "--health-timeout", "--smoke-image", "--channel", "--feed", "--app",
+        "--drain-timeout", "--health-timeout", "--smoke-image", "--channel", "--feed", "--manifest", "--version",
+        "--drain-socket", "--app",
     ]
 
     struct ApplyRequest: Equatable {
@@ -270,12 +265,24 @@ enum RigUpgradeCommands {
         var detach = false
         /// Resolved only for the disruptive path.
         var feed: URL?
+        var manifestURL: URL?
+        var version: String?
         var appPath: URL
         var drainTimeout: TimeInterval = 120
         var healthTimeout: TimeInterval = 120
         var smokeImage: String? = "docker.io/library/alpine:3.23.2"
         var forceUndrained = false
+        var alreadyDrained = false
+        var drainSocket: String?
         var abandon = false
+    }
+
+    static func parseManifestURL(_ raw: String?) throws -> URL? {
+        guard let raw else { return nil }
+        guard let url = URL(string: raw), url.scheme == "https" || url.isFileURL else {
+            throw UsageError(message: "--manifest requires an https or file URL")
+        }
+        return url
     }
 
     /// Which updater `micropod update apply` runs: the guarded Sparkle path
@@ -286,9 +293,10 @@ enum RigUpgradeCommands {
     ) throws -> ApplyRequest {
         let parsed = try parseArgs(args, boolFlags: applyFlags, valueFlags: applyValues, commandName: "update apply")
         guard parsed.positionals.isEmpty else { throw UsageError(message: "update apply takes no arguments") }
+        let appPath = parsed.value("--app").map(URL.init(fileURLWithPath:)) ?? RigUpgradeLayout.defaultAppPath()
         var request = ApplyRequest(
             disruptive: parsed.has("--disruptive") || parsed.has("--abandon") || policy == .disruptive,
-            appPath: URL(fileURLWithPath: parsed.value("--app") ?? "/Applications/Micropod.app"))
+            appPath: appPath)
         let rigOnly = applyFlags.subtracting(["--disruptive", "--abandon"]).union(applyValues).filter {
             parsed.has($0) || parsed.value($0) != nil
         }
@@ -298,11 +306,20 @@ enum RigUpgradeCommands {
             }
             return request
         }
+        request.manifestURL = try parseManifestURL(parsed.value("--manifest"))
+        if let ver = parsed.value("--version") {
+            guard ReleaseVersion(ver) != nil else {
+                throw UsageError(message: "invalid --version '\(ver)' (expected X.Y.Z)")
+            }
+            request.version = ver
+        }
         request.feed = try feedURL(
             feed: parsed.value("--feed"), channel: parsed.value("--channel"), environment: environment, saved: channel)
         request.foreground = parsed.has("--foreground")
         request.detach = parsed.has("--detach")
         request.forceUndrained = parsed.has("--force-undrained")
+        request.alreadyDrained = parsed.has("--already-drained")
+        request.drainSocket = parsed.value("--drain-socket")
         request.abandon = parsed.has("--abandon")
         for (flag, keyPath) in [
             ("--drain-timeout", \ApplyRequest.drainTimeout), ("--health-timeout", \ApplyRequest.healthTimeout),
@@ -345,22 +362,42 @@ enum RigUpgradeCommands {
 
     static func stage(_ args: [String], json: Bool) async throws -> Int32 {
         let parsed = try parseArgs(
-            args, boolFlags: [], valueFlags: ["--channel", "--feed", "--app"], commandName: "update stage")
+            args, boolFlags: [], valueFlags: ["--channel", "--feed", "--manifest", "--version", "--app"],
+            commandName: "update stage")
         let layout = RigUpgradeLayout(
-            appPath: URL(fileURLWithPath: parsed.value("--app") ?? "/Applications/Micropod.app"))
+            appPath: parsed.value("--app").map(URL.init(fileURLWithPath:)) ?? RigUpgradeLayout.defaultAppPath())
         let stager = RigReleaseStager(layout: layout)
-        let release = try await stager.latest(
-            feed: try feedURL(
-                feed: parsed.value("--feed"), channel: parsed.value("--channel"),
-                environment: ProcessInfo.processInfo.environment, saved: savedChannel))
+        let manifestURL = try parseManifestURL(parsed.value("--manifest"))
+        let explicitFeed = parsed.value("--feed").flatMap { raw -> URL? in
+            try? feedURL(feed: raw, channel: nil, environment: [:], saved: { nil })
+        }
+        if parsed.value("--feed") != nil, explicitFeed == nil {
+            throw UsageError(message: "--feed requires an https URL")
+        }
+        let release = try await SelfUpdate.resolveRelease(
+            feed: explicitFeed,
+            manifestURL: manifestURL,
+            version: parsed.value("--version"),
+            channel: parsed.value("--channel"))
         let installed = try? RigBundleIdentity.read(layout.appPath)
-        if let installed, let running = ReleaseVersion(installed.version), release.version <= running {
+        if parsed.value("--version") == nil, parsed.value("--manifest") == nil,
+            let installed, let running = ReleaseVersion(installed.version), release.version <= running
+        {
             print(
                 "Micropod \(installed.version) is installed; the feed's newest is \(release.version). Nothing to stage."
             )
             return ExitCode.ok
         }
         let staged = try await stager.stage(release)
+        let hvf = LiveRigHVFController(
+            layout: HVFMachineLayout(),
+            progress: { line in
+                if !json { FileHandle.standardError.write(Data("\(line)\n".utf8)) }
+            })
+        if hvf.isInstalled() {
+            try hvf.stage(
+                from: staged.bundle(in: layout), version: staged.identity.version, revision: staged.identity.revision)
+        }
         if FileManager.default.fileExists(atPath: layout.appPath.path) {
             do {
                 try RigUpgradeEngine.requireAtomicSwap(staged.bundle(in: layout), layout.appPath)
@@ -380,7 +417,10 @@ enum RigUpgradeCommands {
 
     static func apply(_ request: ApplyRequest, json: Bool) async throws -> Int32 {
         let layout = RigUpgradeLayout(appPath: request.appPath)
-        let engine = RigUpgradeEngine(layout: layout, environment: .live(layout: layout, log: log))
+        let hvf = LiveRigHVFController(layout: HVFMachineLayout(), progress: log)
+        let engine = RigUpgradeEngine(
+            layout: layout,
+            environment: .live(layout: layout, drainSocket: request.drainSocket, hvf: hvf, log: log))
         if request.abandon {
             guard RigUpgradeFence.unfinished(layout: layout) != nil else {
                 print("No rig upgrade is waiting to start.")
@@ -394,18 +434,27 @@ enum RigUpgradeCommands {
             return try await handOff(journal, layout: layout, engine: engine, request: request, json: json)
         }
         let stager = RigReleaseStager(layout: layout)
-        let release = try await stager.latest(feed: request.feed ?? SelfUpdate.feedURL)
+        let release = try await SelfUpdate.resolveRelease(
+            feed: request.manifestURL == nil ? request.feed : nil,
+            manifestURL: request.manifestURL,
+            version: request.version,
+            channel: nil)
         let installed = try RigBundleIdentity.read(layout.appPath)
-        if let running = ReleaseVersion(installed.version), release.version <= running {
+        if request.version == nil, request.manifestURL == nil,
+            let running = ReleaseVersion(installed.version), release.version <= running
+        {
             print("Micropod \(installed.version) is up to date (the feed's newest is \(release.version)).")
             return ExitCode.ok
         }
+        try SelfUpdate.checkPolicy(release, currentVersion: installed.version)
         let staged = try await stager.stage(release)
         var options = RigUpgradeOptions.standard(home: layout.home)
         options.drainTimeout = request.drainTimeout
         options.healthTimeout = request.healthTimeout
         options.smokeImage = request.smokeImage
         options.forceUndrained = request.forceUndrained
+        options.alreadyDrained = request.alreadyDrained
+        options.drainSocket = request.drainSocket
         let probe = RigUpgradeHelper.readProbe(
             staged.bundle(in: layout).appendingPathComponent("Contents/MacOS/micropod-cli"))
         let journal = try await engine.prepare(staged, options: options, services: probe?.services)
@@ -506,10 +555,15 @@ enum RigUpgradeCommands {
         func value(_ flag: String) -> String? {
             args.firstIndex(of: flag).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
         }
-        let layout = RigUpgradeLayout(appPath: URL(fileURLWithPath: value("--app") ?? "/Applications/Micropod.app"))
+        let layout = RigUpgradeLayout(
+            appPath: value("--app").map(URL.init(fileURLWithPath:)) ?? RigUpgradeLayout.defaultAppPath())
+        let drainSocket = (try? RigUpgradeStore(layout: layout).read())?.options.drainSocket
+        let hvf = LiveRigHVFController(layout: HVFMachineLayout(), progress: log)
         return await runHelper(
             layout: layout, operation: value("--operation").flatMap(UUID.init(uuidString:)),
-            engine: RigUpgradeEngine(layout: layout, environment: .live(layout: layout, log: log)),
+            engine: RigUpgradeEngine(
+                layout: layout,
+                environment: .live(layout: layout, drainSocket: drainSocket, hvf: hvf, log: log)),
             launch: RigLaunchctl())
     }
 
@@ -606,12 +660,15 @@ enum RigUpgradeCommands {
     static func recover(_ args: [String], json: Bool) async throws -> Int32 {
         let parsed = try parseArgs(args, boolFlags: ["--rig"], valueFlags: ["--app"], commandName: "update recover")
         let layout = RigUpgradeLayout(
-            appPath: URL(fileURLWithPath: parsed.value("--app") ?? "/Applications/Micropod.app"))
-        let engine = RigUpgradeEngine(layout: layout, environment: .live(layout: layout, log: log))
-        guard try RigUpgradeStore(layout: layout).read() != nil else {
+            appPath: parsed.value("--app").map(URL.init(fileURLWithPath:)) ?? RigUpgradeLayout.defaultAppPath())
+        guard let existing = try RigUpgradeStore(layout: layout).read() else {
             print("No rig upgrade is recorded.")
             return ExitCode.ok
         }
+        let hvf = LiveRigHVFController(layout: HVFMachineLayout(), progress: log)
+        let engine = RigUpgradeEngine(
+            layout: layout,
+            environment: .live(layout: layout, drainSocket: existing.options.drainSocket, hvf: hvf, log: log))
         let journal = try await engine.recover()
         return report(journal, json: json)
     }

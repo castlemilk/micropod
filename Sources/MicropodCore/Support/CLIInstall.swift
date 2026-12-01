@@ -27,6 +27,11 @@ public enum CLIInstall {
         case standalone
         /// Under a SwiftPM `.build`: rebuild instead.
         case development
+
+        public var appBundle: URL? {
+            if case .appManaged(let app) = self { return app }
+            return nil
+        }
     }
 
     /// How the binary at `path` (symlinks resolved) is installed.

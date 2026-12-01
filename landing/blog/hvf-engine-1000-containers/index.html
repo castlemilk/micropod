@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>1,000 live containers, 271 ms cold boot, and 10.7 ms CoW VM forks: Micropod</title>
+  <meta name="description" content="How Micropod’s Rust Hypervisor.framework VMM, containerd group commit, volatile layers, and CRI CPU weight tuning scale a single shared macOS VM to 1,000 live containers." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/blog/hvf-engine-1000-containers/" />
+  <link rel="icon" type="image/png" href="../../icon.png" />
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="1,000 live containers, 271 ms cold boot, and 10.7 ms CoW VM forks: Micropod" />
+  <meta property="og:description" content="How Micropod’s Rust Hypervisor.framework VMM, containerd group commit, volatile layers, and CRI CPU weight tuning scale a single shared macOS VM to 1,000 live containers." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../../site.css" />
+  <style>
+    /* Blog long-form & figures built on Cobalt tokens */
+    .article {
+      max-width: 50rem;
+      margin: 0 auto;
+      padding: var(--space-2xl) var(--space-lg) var(--space-3xl);
+    }
+    .article-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-sm);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      margin-bottom: var(--space-md);
+    }
+    .article h1 {
+      font-size: var(--text-display-s);
+      line-height: 1.08;
+    }
+    .standfirst {
+      margin-top: var(--space-md);
+      font-size: var(--text-lead);
+      line-height: 1.55;
+      color: var(--color-ink-2);
+    }
+    .tag {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-accent-deep);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-accent-wash);
+      border-radius: var(--radius-input);
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .article-body {
+      margin-top: var(--space-xl);
+    }
+    .article-body h2 {
+      font-size: var(--text-xl);
+      margin-top: var(--space-2xl);
+      margin-bottom: var(--space-sm);
+    }
+    .article-body h3 {
+      font-size: var(--text-lg);
+      margin-top: var(--space-xl);
+      margin-bottom: var(--space-xs);
+    }
+    .article-body p {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      color: var(--color-ink);
+      margin-top: var(--space-md);
+    }
+    .article-body p:first-child { margin-top: 0; }
+    .article-body ul, .article-body ol {
+      margin-top: var(--space-md);
+      padding-left: var(--space-lg);
+    }
+    .article-body li {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      margin-top: var(--space-2xs);
+      color: var(--color-ink);
+    }
+    .article-body code {
+      font-family: var(--font-outlier);
+      font-size: 0.875em;
+      color: var(--color-ink);
+      background: var(--color-paper-2);
+      border: var(--rule-hair) solid var(--color-rule);
+      padding: 0 var(--space-2xs);
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+    .article-body pre {
+      margin-top: var(--space-md);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-graphite-rule);
+      background: var(--color-graphite);
+      overflow-x: auto;
+    }
+    .article-body pre code {
+      display: block;
+      padding: var(--space-md);
+      font-size: var(--text-xs);
+      line-height: 1.65;
+      color: var(--color-graphite-ink);
+      background: none;
+      border: none;
+    }
+    .article-body blockquote {
+      margin-top: var(--space-md);
+      padding: var(--space-sm) var(--space-md);
+      border-left: 2px solid var(--color-accent);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+    }
+    .article-body hr {
+      margin: var(--space-xl) 0;
+      border: none;
+      border-top: var(--rule-hair) solid var(--color-rule);
+    }
+
+    /* Figures (blog-components.jsx) */
+    .fig {
+      margin: var(--space-lg) 0 0;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-card);
+      background: var(--color-paper);
+      overflow: hidden;
+    }
+    .fig-title {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--space-md);
+      flex-wrap: wrap;
+    }
+    .dt-scroll { overflow-x: auto; }
+    .dt table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+    .dt th {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      color: var(--color-muted);
+      border-bottom: var(--rule-hair) solid var(--color-rule-2);
+    }
+    .dt td {
+      padding: var(--space-xs) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .dt td:first-child { white-space: normal; font-weight: 500; min-width: 8rem; }
+    .dt tbody tr:hover td { background: var(--color-accent-wash); }
+    .dt tbody tr:last-child td { border-bottom: none; }
+    .dt tfoot td {
+      border-top: var(--rule-hair) solid var(--color-rule-2);
+      border-bottom: none;
+      font-weight: 600;
+      background: var(--color-paper-2);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+    }
+
+    .pc-legend { display: inline-flex; gap: var(--space-md); font-weight: 500; }
+    .pc-key { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: var(--text-xs); color: var(--color-ink-2); }
+    .pc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .pc-swatch.pc-s0 { background: var(--color-accent); }
+    .pc-swatch.pc-s1 { background: var(--color-series-2); }
+    .pc-rows { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .pc-row {
+      display: grid;
+      grid-template-columns: 9rem minmax(0, 1fr) 5.5rem 3.5rem;
+      align-items: center;
+      gap: var(--space-sm);
+      border-radius: 4px;
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .pc-row:hover { background: var(--color-accent-wash); }
+    .pc-label { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; }
+    .pc-bars { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
+    .pc-track { height: 10px; background: var(--color-paper-3); border-radius: 2px; overflow: hidden; }
+    .pc-bar { height: 100%; min-width: 3px; }
+    .pc-bar.pc-s0 { background: var(--color-accent); }
+    .pc-bar.pc-s1 { background: var(--color-series-2); }
+    .pc-vals { display: flex; flex-direction: column; gap: var(--space-2xs); }
+    .pc-val {
+      display: block;
+      height: 10px;
+      line-height: 10px;
+      text-align: right;
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .pc-val.pc-win { color: var(--color-ink); font-weight: 600; }
+    .pc-ratio {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 40rem) {
+      .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
+    }
+
+    .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+    .sg-item {
+      padding: var(--space-md);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+      border-right: var(--rule-hair) solid var(--color-rule);
+    }
+    .sg-item:last-child { border-right: none; }
+    .sg-value {
+      font-family: var(--font-display);
+      font-size: var(--text-xl);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .sg-label { font-size: var(--text-xs); color: var(--color-muted); }
+
+    .flow-lanes { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .flow-lane { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }
+    .flow-seg { display: inline-flex; align-items: center; gap: var(--space-xs); }
+    .flow-node {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-ink-2);
+      padding: var(--space-2xs) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: 4px;
+      background: var(--color-paper-2);
+      white-space: nowrap;
+    }
+    .flow-node.accent {
+      color: var(--color-accent-deep);
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .flow-arrow { color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); }
+
+    .callout {
+      margin: var(--space-lg) 0 0;
+      padding: var(--space-md);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-left: 2px solid var(--color-accent);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      font-size: var(--text-sm);
+      line-height: 1.65;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+    }
+    .callout-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+    }
+    .callout-body p { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+    .callout-warn { border-left-color: var(--color-warn); }
+    .callout-warn .callout-title { color: var(--color-warn); }
+
+    .post-hero {
+      margin-top: var(--space-lg);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule);
+      overflow: hidden;
+      line-height: 0;
+    }
+    .post-hero img { width: 100%; height: auto; display: block; }
+
+    .post-list { margin-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
+    .post-card {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: var(--space-lg);
+      align-items: start;
+      padding: var(--space-lg) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      color: var(--color-ink);
+      text-decoration: none;
+    }
+    .post-card--no-thumb { grid-template-columns: minmax(0, 1fr); }
+    .post-card:hover h2 { color: var(--color-accent); }
+    .post-card-thumb {
+      border-radius: var(--radius-input);
+      overflow: hidden;
+      border: var(--rule-hair) solid var(--color-rule);
+      line-height: 0;
+    }
+    .post-card-thumb img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+    .post-card h2 { font-size: var(--text-title); margin-top: 0; }
+    .post-card p { margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-ink-2); line-height: 1.6; }
+    .post-date { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-muted); margin-bottom: var(--space-2xs); }
+    .post-tags { margin-top: var(--space-sm); display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+    @media (max-width: 40rem) {
+      .post-card { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="wordmark" href="../../">
+        <span class="wordmark-mark" aria-hidden="true">M</span>
+        <span>Micropod</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-mobile-hide" href="../../#features">Features</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a class="nav-optional" href="../../api/">API</a>
+        <a href="../../blog/" aria-current="page">Blog</a>
+        <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="article">
+      <div class="article-meta">
+        <span>2026-11-30</span>
+        <span>6 min read</span>
+        <span class="tag">benchmarks</span><span class="tag">hvf</span><span class="tag">scale</span><span class="tag">containerd</span>
+      </div>
+      <h1>1,000 live containers, 271 ms cold boot, and 10.7 ms CoW VM forks</h1>
+      <p class="standfirst">When we built Micropod’s new rootless HVF engine, we measured it past desktop scales: 271 ms cold boots, 10.7 ms APFS copy-on-write VM forks, 53 container starts per second, and 1,000 live containers on one 16 vCPU VM at ~7 MiB idle each.</p>
+      
+      <div class="article-body">
+<figure class="fig sg"><figcaption class="fig-title">Shared HVF Engine Highlights (Apple M5 Max / 16 vCPU Scale Rig)</figcaption><div class="sg-grid"><div class="sg-item"><span class="sg-value">271 ms</span><span class="sg-label">Cold boot to docker info ready</span></div><div class="sg-item"><span class="sg-value">10.7 ms</span><span class="sg-label">Median APFS CoW VM fork to /_ping</span></div><div class="sg-item"><span class="sg-value">53 / s</span><span class="sg-label">500 short runs over 16 streams</span></div><div class="sg-item"><span class="sg-value">7 MiB</span><span class="sg-label">Guest RAM per idle container at 1,000 live</span></div></div></figure>
+<h2>Why a custom Rust HVF VMM</h2>
+<p>Per-container micro-VMs give strong isolation for untrusted code, and Micropod still offers them through <code>micropod sandbox</code>. For everyday Docker, Compose, BuildKit, and GitHub Actions runner fleets, booting a new Linux kernel for every container caps parallelism and wastes gigabytes of guest RAM.</p>
+<p>Micropod’s default engine now runs a single shared Linux VM directly on Apple’s <code>Hypervisor.framework</code> (<code>micropod-vmm</code> in Rust) paired with containerd 2.2 inside the guest. Cold boot from process launch to <code>docker info</code> ready takes <strong>271 to 272 ms</strong> (269 to 328 ms to <code>/_ping</code>), compared to <strong>680 to 695 ms</strong> on Apple Virtualization.framework (2.5x faster).</p>
+<figure class="fig pc"><figcaption class="fig-title pc-head"><span>Boot and VM Fork Latency (lower is better)</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>Micropod HVF</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>Apple VZ</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">Cold boot</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:39.38953488372093%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">271 ms</span><span class="pc-val ">688 ms</span></div><span class="pc-ratio">2.5x</span></div><div class="pc-row"><span class="pc-label">CoW VM fork</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:2%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">10.68 ms</span><span class="pc-val ">688 ms</span></div><span class="pc-ratio">64x</span></div></div></figure>
+<h2>10.7 ms APFS copy-on-write VM forks</h2>
+<p>When you need hard VM isolation without paying a full kernel boot, <code>micropod-vmm</code> saves sparse guest memory snapshots via <code>mincore(2)</code> (258.9 MiB written for a 4 GiB VM in 166.3 ms) and forks workers using APFS copy-on-write clones.</p>
+<p>Across five serial rounds, forked workers answer Docker <code>/_ping</code> with <code>200 OK</code> in <strong>10.68 ms median</strong> (range 10.07 to 11.53 ms), 31x faster than a cold HVF boot and 63x to 94x faster than Apple VZ. Running the first Alpine container inside a freshly forked worker completes in <strong>126.14 ms</strong> at <strong>124.70 MiB</strong> host RSS per 4 GiB worker.</p>
+<p>Fanning out five independent 4 vCPU, 4 GiB Docker workers in parallel and running an Alpine workload inside each completes in <strong>184.70 ms total wall time</strong> (11.12 ms median to <code>/_ping</code>).</p>
+<h2>Scaling one shared VM to 1,000 live containers</h2>
+<p>We validate the shared engine with <code>scripts/gates/scale.sh --engine-from-tree</code> on a single 16 vCPU, 48 GiB HVF VM. Every scale gate runs end-to-end through the real Docker API socket:</p>
+<figure class="fig dt"><figcaption class="fig-title">Shared-Engine Rig Scale Gate Results (16 vCPU, 48 GiB HVF VM)</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Scale gate</th><th style="text-align:right">Wall / Throughput</th><th style="text-align:left">Latency and footprint</th></tr></thead><tbody><tr><td style="text-align:left">32 concurrent docker run --rm</td><td style="text-align:right">0.9 s wall</td><td style="text-align:left">0.86 s p95, 0 failures</td></tr><tr><td style="text-align:left">64 / 128 / 256 concurrent runs</td><td style="text-align:right">1.4 s / 2.7 s / 5.9 s</td><td style="text-align:left">0 failures across every wave</td></tr><tr><td style="text-align:left">200 alive at once (16 streams)</td><td style="text-align:right">0.28 s p50</td><td style="text-align:left">0.35 s p95 start latency</td></tr><tr><td style="text-align:left">500 and 1,000 alive at once</td><td style="text-align:right">0.7 s extra run</td><td style="text-align:left">~7 MiB guest RAM per idle container</td></tr><tr><td style="text-align:left">500 short runs (16 streams)</td><td style="text-align:right">53 / s (churn500: 64 / s)</td><td style="text-align:left">0.40 s p95, 0.5 s total engine CPU</td></tr><tr><td style="text-align:left">16 concurrent docker build</td><td style="text-align:right">1.9 s wall</td><td style="text-align:left">Zero overlayfs sync stalls</td></tr><tr><td style="text-align:left">20-service Compose up --wait</td><td style="text-align:right">3.8 s wall</td><td style="text-align:left">All health checks green</td></tr><tr><td style="text-align:left">GetMachineCapacity RPC</td><td style="text-align:right">0.2 ms</td><td style="text-align:left">0.3 ms p95, zero subprocesses</td></tr></tbody></table></div></figure>
+<h2>Three bottlenecks we killed to get flat tail latency</h2>
+<p>Hitting 1,000 containers cleanly was not a single optimization. Three concrete fixes eliminated every multi-second stall we saw under load:</p>
+<figure class="fig flow"><figcaption class="fig-title">Hot path from Docker API request to running container</figcaption><div class="flow-lanes"><div class="flow-lane"><span class="flow-seg"><span class="flow-node">Docker socket</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">Group commit (boltdb)</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Volatile overlayfs</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">CRI weight 100</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Container ready</span></span></div></div></figure>
+<ol>
+<li><strong>Containerd group commit and temp-lease elimination.</strong> Under 32 concurrent cold builds, containerd originally executed four separate temp-lease transactions per container lifecycle, causing metadata write amplification. Grouping boltdb commits cut disk writes by 30% and removed lock pileups.</li>
+<li><strong>Volatile overlayfs layers.</strong> Standard overlayfs triggers <code>ovl_sync_fs</code> on mount teardown, which produced <strong>40 to 68 seconds of cumulative stall time</strong> (up to <strong>7.2 s max</strong> per call) during 32-way cold builds. Enabling volatile layers for ephemeral container mounts eliminated those sync stalls completely.</li>
+<li><strong>CRI cgroup CPU weight (<code>1 -&gt; 100</code>).</strong> When 32 busy CPU loops saturated the guest, sequential <code>docker run</code> tail latency previously spiked to <strong>4.7 to 22.9 seconds</strong> because control-plane setup ran at CPU weight 1. Raising CRI CPU weight to 100 brought maximum sequential start time down to <strong>0.49 to 0.50 s</strong> (0.45 s p95) under the exact same 32-loop CPU load.</li>
+</ol>
+<aside class="callout callout-note"><span class="callout-title">[ Reproduce on your Mac ]</span><div class="callout-body"><p>Run <code>scripts/gates/scale.sh --engine-from-tree</code> on any Apple Silicon Mac with macOS 26+ to execute the full 32 to 1,000 container matrix and capture per-gate latency histograms.</p></div></aside>
+      </div>
+    </article>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container">
+      <div class="mast-wordmark">Micropod</div>
+      <div class="mast-links">
+        <a href="../../">Home</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a href="../../api/">API Reference</a>
+        <a href="../../blog/">Blog</a>
+        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="mast-meta">
+        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>macOS 26+ on Apple Silicon.</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

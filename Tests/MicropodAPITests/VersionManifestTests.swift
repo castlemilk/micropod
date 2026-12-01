@@ -558,6 +558,59 @@ final class VersionManifestTests: XCTestCase {
         ])
         XCTAssertEqual(settled.updateState.kind, .current)
     }
+
+    func testHVFUpdateStateSurfacesInPingAndGetUpdateState() async throws {
+        var env = try environment(report: { _ in
+            [
+                "state": "upToDate", "currentVersion": "0.14.0", "restartGuard": "idle",
+                "currentSourceRevision": Self.revision,
+            ]
+        })
+        env.hvfUpdate = {
+            UpdateStateResolver.HVFUpdateObservation(
+                currentVersion: "0.14.0",
+                stagedVersion: "0.15.0",
+                updatePending: true,
+                lastActivationFailure: nil)
+        }
+        let api = await handlers(env)
+        let stagedState = try await call(api, "GetUpdateState", as: Micropod_V1_UpdateState.self)
+        XCTAssertEqual(stagedState.kind, .staged)
+        XCTAssertEqual(stagedState.scope, UpdateStateResolver.hvfScope)
+        XCTAssertEqual(stagedState.targetVersion, "0.15.0")
+
+        let ping = try await call(api, "Ping", as: Micropod_V1_PingResponse.self)
+        XCTAssertEqual(ping.updateState.kind, .staged)
+        XCTAssertEqual(ping.updateState.scope, UpdateStateResolver.hvfScope)
+
+        // When activation failed, surface rolledBack with the failure reason.
+        var failedEnv = env
+        failedEnv.hvfUpdate = {
+            UpdateStateResolver.HVFUpdateObservation(
+                currentVersion: "0.14.0",
+                stagedVersion: "0.15.0",
+                updatePending: true,
+                lastActivationFailure: "GET /micropod/caches answered HTTP 500")
+        }
+        let failedAPI = await handlers(failedEnv)
+        let failedState = try await call(failedAPI, "GetUpdateState", as: Micropod_V1_UpdateState.self)
+        XCTAssertEqual(failedState.kind, .rolledBack)
+        XCTAssertEqual(failedState.scope, UpdateStateResolver.hvfScope)
+        XCTAssertTrue(failedState.reason.contains("HTTP 500"), failedState.reason)
+    }
+
+    func testRigMountDecodesOptionalDiskImageAndAllowDownload() async throws {
+        let api = await handlers(try environment())
+        let (req1, disk1, allow1) = try api.decodeSetupMachine(
+            Data(#"{"disk_image":"default","allow_download":true,"no_cache_disk":true}"#.utf8), binary: false)
+        XCTAssertEqual(disk1, HVFMachineInstaller.defaultDiskImage)
+        XCTAssertTrue(allow1)
+        XCTAssertTrue(req1.noCacheDisk)
+
+        let (_, disk2, allow2) = try api.decodeSetupMachine(Data("{}".utf8), binary: false)
+        XCTAssertNil(disk2)
+        XCTAssertFalse(allow2)
+    }
 }
 
 /// A thread-safe call count.

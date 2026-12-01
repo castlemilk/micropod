@@ -1,0 +1,81 @@
+---
+title: "1,000 live containers, 271 ms cold boot, and 10.7 ms CoW VM forks"
+date: "2026-11-30"
+reading: "6 min read"
+tags: [benchmarks, hvf, scale, containerd]
+description: "How Micropod’s Rust Hypervisor.framework VMM, containerd group commit, volatile layers, and CRI CPU weight tuning scale a single shared macOS VM to 1,000 live containers."
+standfirst: "When we built Micropod’s new rootless HVF engine, we measured it past desktop scales: 271 ms cold boots, 10.7 ms APFS copy-on-write VM forks, 53 container starts per second, and 1,000 live containers on one 16 vCPU VM at ~7 MiB idle each."
+---
+
+<StatGrid
+  title="Shared HVF Engine Highlights (Apple M5 Max / 16 vCPU Scale Rig)"
+  items={[
+    { value: "271 ms", label: "Cold boot to docker info ready" },
+    { value: "10.7 ms", label: "Median APFS CoW VM fork to /_ping" },
+    { value: "53 / s", label: "500 short runs over 16 streams" },
+    { value: "7 MiB", label: "Guest RAM per idle container at 1,000 live" },
+  ]}
+/>
+
+## Why a custom Rust HVF VMM
+
+Per-container micro-VMs give strong isolation for untrusted code, and Micropod still offers them through `micropod sandbox`. For everyday Docker, Compose, BuildKit, and GitHub Actions runner fleets, booting a new Linux kernel for every container caps parallelism and wastes gigabytes of guest RAM.
+
+Micropod’s default engine now runs a single shared Linux VM directly on Apple’s `Hypervisor.framework` (`micropod-vmm` in Rust) paired with containerd 2.2 inside the guest. Cold boot from process launch to `docker info` ready takes **271 to 272 ms** (269 to 328 ms to `/_ping`), compared to **680 to 695 ms** on Apple Virtualization.framework (2.5x faster).
+
+<PerfChart
+  title="Boot and VM Fork Latency (lower is better)"
+  unit="ms"
+  columns={["Micropod HVF", "Apple VZ"]}
+  rows={[
+    { label: "Cold boot", values: [271, 688] },
+    { label: "CoW VM fork", values: [10.68, 688] },
+  ]}
+/>
+
+## 10.7 ms APFS copy-on-write VM forks
+
+When you need hard VM isolation without paying a full kernel boot, `micropod-vmm` saves sparse guest memory snapshots via `mincore(2)` (258.9 MiB written for a 4 GiB VM in 166.3 ms) and forks workers using APFS copy-on-write clones.
+
+Across five serial rounds, forked workers answer Docker `/_ping` with `200 OK` in **10.68 ms median** (range 10.07 to 11.53 ms), 31x faster than a cold HVF boot and 63x to 94x faster than Apple VZ. Running the first Alpine container inside a freshly forked worker completes in **126.14 ms** at **124.70 MiB** host RSS per 4 GiB worker.
+
+Fanning out five independent 4 vCPU, 4 GiB Docker workers in parallel and running an Alpine workload inside each completes in **184.70 ms total wall time** (11.12 ms median to `/_ping`).
+
+## Scaling one shared VM to 1,000 live containers
+
+We validate the shared engine with `scripts/gates/scale.sh --engine-from-tree` on a single 16 vCPU, 48 GiB HVF VM. Every scale gate runs end-to-end through the real Docker API socket:
+
+<DataTable
+  title="Shared-Engine Rig Scale Gate Results (16 vCPU, 48 GiB HVF VM)"
+  columns={["Scale gate", "Wall / Throughput", "Latency and footprint"]}
+  align={["left", "right", "left"]}
+  rows={[
+    ["32 concurrent docker run --rm", "0.9 s wall", "0.86 s p95, 0 failures"],
+    ["64 / 128 / 256 concurrent runs", "1.4 s / 2.7 s / 5.9 s", "0 failures across every wave"],
+    ["200 alive at once (16 streams)", "0.28 s p50", "0.35 s p95 start latency"],
+    ["500 and 1,000 alive at once", "0.7 s extra run", "~7 MiB guest RAM per idle container"],
+    ["500 short runs (16 streams)", "53 / s (churn500: 64 / s)", "0.40 s p95, 0.5 s total engine CPU"],
+    ["16 concurrent docker build", "1.9 s wall", "Zero overlayfs sync stalls"],
+    ["20-service Compose up --wait", "3.8 s wall", "All health checks green"],
+    ["GetMachineCapacity RPC", "0.2 ms", "0.3 ms p95, zero subprocesses"],
+  ]}
+/>
+
+## Three bottlenecks we killed to get flat tail latency
+
+Hitting 1,000 containers cleanly was not a single optimization. Three concrete fixes eliminated every multi-second stall we saw under load:
+
+<Flow
+  title="Hot path from Docker API request to running container"
+  lanes={[
+    { steps: ["Docker socket", "Group commit (boltdb)", "Volatile overlayfs", "CRI weight 100", "Container ready"], accent: 1 },
+  ]}
+/>
+
+1. **Containerd group commit and temp-lease elimination.** Under 32 concurrent cold builds, containerd originally executed four separate temp-lease transactions per container lifecycle, causing metadata write amplification. Grouping boltdb commits cut disk writes by 30% and removed lock pileups.
+2. **Volatile overlayfs layers.** Standard overlayfs triggers `ovl_sync_fs` on mount teardown, which produced **40 to 68 seconds of cumulative stall time** (up to **7.2 s max** per call) during 32-way cold builds. Enabling volatile layers for ephemeral container mounts eliminated those sync stalls completely.
+3. **CRI cgroup CPU weight (`1 -> 100`).** When 32 busy CPU loops saturated the guest, sequential `docker run` tail latency previously spiked to **4.7 to 22.9 seconds** because control-plane setup ran at CPU weight 1. Raising CRI CPU weight to 100 brought maximum sequential start time down to **0.49 to 0.50 s** (0.45 s p95) under the exact same 32-loop CPU load.
+
+<Callout title="Reproduce on your Mac" tone="note">
+Run `scripts/gates/scale.sh --engine-from-tree` on any Apple Silicon Mac with macOS 26+ to execute the full 32 to 1,000 container matrix and capture per-gate latency histograms.
+</Callout>

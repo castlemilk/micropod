@@ -449,10 +449,16 @@ extension RigUpgradeEnvironment {
     }
 
     /// The host's real launchd, processes, rig coordinator and probes.
-    public static func live(layout: RigUpgradeLayout, log: @escaping @Sendable (String) -> Void = { _ in }) -> Self {
+    public static func live(
+        layout: RigUpgradeLayout,
+        drainSocket: String? = nil,
+        hvf: any RigHVFControlling = RigNoOpHVFController(),
+        log: @escaping @Sendable (String) -> Void = { _ in }
+    ) -> Self {
         Self(
-            launch: RigLaunchctl(), app: RigAppProcesses(), drain: RigCuttlefishDrain(home: layout.home),
-            health: RigHealthProbe(), verifier: RigCodeSignatureVerifier(),
+            launch: RigLaunchctl(), app: RigAppProcesses(),
+            drain: RigCuttlefishDrain(home: layout.home, socketPath: drainSocket),
+            health: RigHealthProbe(), verifier: RigCodeSignatureVerifier(), hvf: hvf,
             dedicatedRuntime: { (try? IsolatedRuntimeIdentity.readRootOwned())?.ownerUID == getuid() },
             runtimeMaintenance: {
                 RuntimeAdmission(root: ManagedRuntimeLocation.root.appendingPathComponent("admission")).isClosed

@@ -5,8 +5,9 @@ import SwiftProtobuf
 import SwiftUI
 
 /// The hvf machine as the app drives it: RigService over the local API
-/// (`GetMachineStatus`, `ControlMachine`, `SetMachineAutostart`,
-/// `GetRigMode`), never a subprocess.
+/// (`GetMachineStatus`, `GetMachineCapacity`, `GetHVFUpdateStatus`,
+/// `ApplyHVFUpdate`, `RollbackHVFUpdate`, `ControlMachine`,
+/// `SetMachineAutostart`, `GetRigMode`, `SetupMachine`), never a subprocess.
 protocol MachineControlling: Sendable {
     func status() async throws -> Micropod_V1_HVFMachineStatus
     func control(_ action: String, force: Bool) async throws -> Micropod_V1_HVFMachineStatus
@@ -15,11 +16,35 @@ protocol MachineControlling: Sendable {
     func defaultRuntime() async throws -> String
     /// `SetupMachine`: the machine's first run (local sources only).
     func setup(_ request: Micropod_V1_SetupMachineRequest) async throws -> Micropod_V1_SetupMachineResult
+    /// `GetMachineCapacity`: live vCPU, memory, PSI pressure, disk and container headroom.
+    func capacity() async throws -> Micropod_V1_MachineCapacity
+    /// `GetHVFUpdateStatus`: active, staged and known-good HVF payloads.
+    func hvfUpdateStatus() async throws -> Micropod_V1_HVFUpdateStatus
+    /// `ApplyHVFUpdate`: activate staged HVF payload (deferred while containers run unless forced).
+    func applyHVFUpdate(force: Bool) async throws -> Micropod_V1_HVFUpdateResult
+    /// `RollbackHVFUpdate`: return to the last known-good HVF payload.
+    func rollbackHVFUpdate(force: Bool) async throws -> Micropod_V1_HVFUpdateResult
 }
 
 extension MachineControlling {
     func setup(_ request: Micropod_V1_SetupMachineRequest) async throws -> Micropod_V1_SetupMachineResult {
         throw LocalAPI.RemoteError(code: "unimplemented", message: "machine setup is not available")
+    }
+
+    func capacity() async throws -> Micropod_V1_MachineCapacity {
+        throw LocalAPI.RemoteError(code: "unimplemented", message: "machine capacity is not available")
+    }
+
+    func hvfUpdateStatus() async throws -> Micropod_V1_HVFUpdateStatus {
+        throw LocalAPI.RemoteError(code: "unimplemented", message: "hvf update status is not available")
+    }
+
+    func applyHVFUpdate(force: Bool) async throws -> Micropod_V1_HVFUpdateResult {
+        throw LocalAPI.RemoteError(code: "unimplemented", message: "hvf update apply is not available")
+    }
+
+    func rollbackHVFUpdate(force: Bool) async throws -> Micropod_V1_HVFUpdateResult {
+        throw LocalAPI.RemoteError(code: "unimplemented", message: "hvf update rollback is not available")
     }
 }
 
@@ -63,6 +88,30 @@ struct LocalAPIMachineClient: MachineControlling {
         try await api.unary(
             "RigService", "SetupMachine", request, as: Micropod_V1_SetupMachineResult.self, timeout: 600)
     }
+
+    func capacity() async throws -> Micropod_V1_MachineCapacity {
+        try await api.unary(
+            "RigService", "GetMachineCapacity", Micropod_V1_Empty(), as: Micropod_V1_MachineCapacity.self, timeout: 5)
+    }
+
+    func hvfUpdateStatus() async throws -> Micropod_V1_HVFUpdateStatus {
+        try await api.unary(
+            "RigService", "GetHVFUpdateStatus", Micropod_V1_Empty(), as: Micropod_V1_HVFUpdateStatus.self, timeout: 10)
+    }
+
+    func applyHVFUpdate(force: Bool) async throws -> Micropod_V1_HVFUpdateResult {
+        try await api.unary(
+            "RigService", "ApplyHVFUpdate",
+            Micropod_V1_HVFUpdateRequest.with { $0.force = force },
+            as: Micropod_V1_HVFUpdateResult.self, timeout: 240)
+    }
+
+    func rollbackHVFUpdate(force: Bool) async throws -> Micropod_V1_HVFUpdateResult {
+        try await api.unary(
+            "RigService", "RollbackHVFUpdate",
+            Micropod_V1_HVFUpdateRequest.with { $0.force = force },
+            as: Micropod_V1_HVFUpdateResult.self, timeout: 240)
+    }
 }
 
 /// The machine card, the menu-bar header when hvf is the default runtime,
@@ -77,10 +126,16 @@ final class MachineModel {
         case start, stop, restart
     }
 
+    enum UpdateAction: String, Sendable {
+        case apply, rollback
+    }
+
     /// What a deferred request was, so it can be retried with `force`.
     enum Deferred: Equatable, Sendable {
         case control(Action)
         case autostart(Bool)
+        case applyUpdate
+        case rollbackUpdate
     }
 
     struct Deferral: Identifiable, Equatable {
@@ -95,11 +150,17 @@ final class MachineModel {
     }
 
     private(set) var status: Micropod_V1_HVFMachineStatus?
+    /// Live guest capacity, load, PSI pressure and container headroom (`GetMachineCapacity`).
+    private(set) var capacity: Micropod_V1_MachineCapacity?
+    /// Active, staged and known-good HVF payload state (`GetHVFUpdateStatus`).
+    private(set) var updateStatus: Micropod_V1_HVFUpdateStatus?
     /// Why the API could not be asked (not running, an error).
     private(set) var unavailableReason: String?
     private(set) var defaultRuntime: String?
     /// The request in flight, if any.
     private(set) var pendingAction: Action?
+    private(set) var updateAction: UpdateAction?
+    private(set) var lastUpdateResult: Micropod_V1_HVFUpdateResult?
     private(set) var autostartPending = false
     /// The last request's failure, shown until the next one.
     private(set) var actionError: String?
@@ -109,6 +170,7 @@ final class MachineModel {
     /// Why the last setup could not be asked for at all.
     private(set) var setupError: String?
     var deferral: Deferral?
+    @ObservationIgnored var onUpdateStatusChange: (@MainActor (UpdateController.HVFPayloadUpdateInfo?) -> Void)?
 
     @ObservationIgnored let client: any MachineControlling
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -163,30 +225,104 @@ final class MachineModel {
             self.status = status
             unavailableReason = nil
             if let name = try? await client.defaultRuntime() { defaultRuntime = name }
+            if status.installed {
+                if let updates = try? await client.hvfUpdateStatus() {
+                    updateStatus = updates
+                }
+                let effective = status.readiness.isEmpty ? status.phase : status.readiness
+                if effective == "running" {
+                    if let cap = try? await client.capacity() {
+                        capacity = cap
+                    }
+                } else {
+                    capacity = nil
+                }
+            } else {
+                capacity = nil
+                updateStatus = nil
+            }
+            notifyUpdateStatus()
         } catch {
             unavailableReason = Self.describe(error)
         }
     }
 
     /// Previews and snapshot tests.
-    func applyForPreview(_ status: Micropod_V1_HVFMachineStatus?, defaultRuntime: String? = "hvf") {
+    func applyForPreview(
+        _ status: Micropod_V1_HVFMachineStatus?, defaultRuntime: String? = "hvf",
+        capacity: Micropod_V1_MachineCapacity? = nil,
+        updateStatus: Micropod_V1_HVFUpdateStatus? = nil
+    ) {
         self.status = status
         self.defaultRuntime = defaultRuntime
+        self.capacity = capacity
+        self.updateStatus = updateStatus
         unavailableReason = status == nil ? "Micropod API daemon not reachable" : nil
+        notifyUpdateStatus()
+    }
+
+    private func notifyUpdateStatus() {
+        guard let onUpdateStatusChange else { return }
+        guard let status, status.installed else {
+            onUpdateStatusChange(nil)
+            return
+        }
+        onUpdateStatusChange(
+            UpdateController.HVFPayloadUpdateInfo(
+                pending: updatePending,
+                runningVersion: runningPayloadVersion,
+                stagedVersion: stagedPayloadVersion,
+                lastFailure: updateStatus?.hasLastActivationFailure == true ? updateStatus?.lastActivationFailure : nil
+            ))
     }
 
     // MARK: Requests
 
     func perform(_ action: Action, force: Bool = false) async {
-        guard pendingAction == nil else { return }
+        guard pendingAction == nil, updateAction == nil else { return }
         pendingAction = action
         actionError = nil
         defer { pendingAction = nil }
         do {
             status = try await client.control(action.rawValue, force: force)
             unavailableReason = nil
+            if status?.readiness == "running" || status?.phase == "running" {
+                capacity = try? await client.capacity()
+            } else {
+                capacity = nil
+            }
+            if let updates = try? await client.hvfUpdateStatus() { updateStatus = updates }
+            notifyUpdateStatus()
         } catch {
             handle(error, request: .control(action))
+        }
+    }
+
+    func applyUpdate(force: Bool = false) async {
+        guard pendingAction == nil, updateAction == nil else { return }
+        updateAction = .apply
+        actionError = nil
+        defer { updateAction = nil }
+        do {
+            lastUpdateResult = try await client.applyHVFUpdate(force: force)
+            unavailableReason = nil
+            await refresh()
+        } catch {
+            handle(error, request: .applyUpdate)
+        }
+    }
+
+    func rollbackUpdate(force: Bool = false) async {
+        guard pendingAction == nil, updateAction == nil else { return }
+        updateAction = .rollback
+        actionError = nil
+        defer { updateAction = nil }
+        do {
+            lastUpdateResult = try await client.rollbackHVFUpdate(force: force)
+            unavailableReason = nil
+            await refresh()
+        } catch {
+            handle(error, request: .rollbackUpdate)
         }
     }
 
@@ -247,6 +383,8 @@ final class MachineModel {
         switch deferral.request {
         case .control(let action): await perform(action, force: true)
         case .autostart(let enabled): await setAutostart(enabled, force: true)
+        case .applyUpdate: await applyUpdate(force: true)
+        case .rollbackUpdate: await rollbackUpdate(force: true)
         }
     }
 
@@ -359,11 +497,51 @@ final class MachineModel {
         return "Disk flush \(status.diskFlush)"
     }
 
-    var updatePending: Bool { status?.updatePending == true }
+    var updatePending: Bool {
+        status?.updatePending == true || updateStatus?.updatePending == true
+    }
+
+    var updating: Bool { updateAction != nil }
+
+    var runningPayloadVersion: String? {
+        if let u = updateStatus, u.hasRunningVersion, !u.runningVersion.isEmpty { return u.runningVersion }
+        if let s = status, s.hasPayloadVersion, !s.payloadVersion.isEmpty { return s.payloadVersion }
+        if let u = updateStatus, u.hasCurrent, !u.current.version.isEmpty { return u.current.version }
+        return nil
+    }
+
+    var stagedPayloadVersion: String? {
+        if let u = updateStatus, u.hasStaged, !u.staged.version.isEmpty { return u.staged.version }
+        if let s = status, s.hasStagedVersion, !s.stagedVersion.isEmpty { return s.stagedVersion }
+        return nil
+    }
+
+    var rollbackTargetVersion: String? {
+        if let u = updateStatus, u.hasKnownGood, !u.knownGood.version.isEmpty { return u.knownGood.version }
+        if let u = updateStatus, u.hasPrevious, !u.previous.version.isEmpty { return u.previous.version }
+        return nil
+    }
+
+    var lastActivationFailure: String? {
+        guard let u = updateStatus, u.hasLastActivationFailure, !u.lastActivationFailure.isEmpty else { return nil }
+        return u.lastActivationFailure
+    }
 
     var updateLabel: String {
-        guard let status, status.hasStagedVersion else { return "Update pending" }
-        return "Update \(status.stagedVersion) pending"
+        if let staged = stagedPayloadVersion { return "Update \(staged) pending" }
+        return "Update pending"
+    }
+
+    var canApplyUpdate: Bool {
+        updatePending && pendingAction == nil && updateAction == nil
+    }
+
+    var canRollbackUpdate: Bool {
+        guard pendingAction == nil, updateAction == nil, let u = updateStatus else { return false }
+        let target = u.hasKnownGoodPath ? u.knownGoodPath : (u.hasPreviousPath ? u.previousPath : nil)
+        let current = u.hasRunningPath ? u.runningPath : (u.hasCurrentPath ? u.currentPath : nil)
+        guard let target, !target.isEmpty else { return false }
+        return target != current
     }
 
     var autostartEnabled: Bool { status?.autostart.enabled == true }
@@ -374,7 +552,9 @@ final class MachineModel {
     }
 
     /// Start when it is down, Stop and Restart when it runs.
-    var canStart: Bool { [.stopped, .failed, .notReady].contains(phase) && pendingAction == nil }
-    var canStop: Bool { [.running, .notReady].contains(phase) && pendingAction == nil }
-    var canRestart: Bool { phase == .running && pendingAction == nil }
+    var canStart: Bool {
+        [.stopped, .failed, .notReady].contains(phase) && pendingAction == nil && updateAction == nil
+    }
+    var canStop: Bool { [.running, .notReady].contains(phase) && pendingAction == nil && updateAction == nil }
+    var canRestart: Bool { phase == .running && pendingAction == nil && updateAction == nil }
 }

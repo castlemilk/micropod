@@ -110,8 +110,9 @@ extension APIHandlers {
                 return unary(await machineStatus(client, autostart: agent), binary: binary)
 
             case "SetupMachine":
-                let req = try decode(Micropod_V1_SetupMachineRequest.self, body, binary: binary)
-                return unary(await setupMachine(req), binary: binary)
+                let (req, diskImage, allowDownload) = try decodeSetupMachine(body, binary: binary)
+                return unary(
+                    await setupMachine(req, diskImage: diskImage, allowDownload: allowDownload), binary: binary)
 
             case "GetTelemetryHealth":
                 return unary(RigProto.telemetryHealth(try await ciHealth()), binary: binary)
@@ -186,16 +187,49 @@ extension APIHandlers {
         }
     }
 
+    /// Decodes `SetupMachineRequest`, also accepting optional JSON `disk_image` / `diskImage`
+    /// and `allow_download` / `allowDownload` fields without requiring proto regeneration.
+    func decodeSetupMachine(_ body: Data, binary: Bool) throws -> (
+        req: Micropod_V1_SetupMachineRequest, diskImage: String?, allowDownload: Bool
+    ) {
+        if binary {
+            return (try decode(Micropod_V1_SetupMachineRequest.self, body, binary: true), nil, false)
+        }
+        let payload = body.isEmpty ? Data("{}".utf8) : body
+        let rawObject = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
+        let rawDiskImage = (rawObject?["disk_image"] as? String) ?? (rawObject?["diskImage"] as? String)
+        let diskImage: String? = rawDiskImage.flatMap { value -> String? in
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return trimmed == "default" ? HVFMachineInstaller.defaultDiskImage : trimmed
+        }
+        let allowDownload =
+            (rawObject?["allow_download"] as? Bool) ?? (rawObject?["allowDownload"] as? Bool) ?? false
+        var options = JSONDecodingOptions()
+        options.ignoreUnknownFields = true
+        let req: Micropod_V1_SetupMachineRequest
+        do {
+            req = try Micropod_V1_SetupMachineRequest(jsonUTF8Data: payload, options: options)
+        } catch {
+            throw ConnectDecodeError(
+                code: .invalidArgument, message: "invalid request body: \(error.localizedDescription)")
+        }
+        return (req, diskImage, allowDownload)
+    }
+
     /// `SetupMachine`: `micropod setup` for the API's machine. Its package
     /// is this process's app bundle or CLI package unless `payload_path`
-    /// names one; nothing is downloaded (the request has no image).
-    func setupMachine(_ req: Micropod_V1_SetupMachineRequest) async -> Micropod_V1_SetupMachineResult {
+    /// names one; only downloads when `diskImage` or `allowDownload` is explicitly set.
+    func setupMachine(
+        _ req: Micropod_V1_SetupMachineRequest, diskImage: String? = nil, allowDownload: Bool = false
+    ) async -> Micropod_V1_SetupMachineResult {
         let client = hvfMachineClient()
         func url(_ path: String) -> URL? {
             path.isEmpty ? nil : URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
         }
         let options = HVFMachineBootstrap.Options(
-            payload: url(req.payloadPath), diskFrom: url(req.diskFrom),
+            payload: url(req.payloadPath), diskFrom: url(req.diskFrom), diskImage: diskImage,
+            allowDownload: allowDownload,
             cacheDiskBytes: req.cacheDiskBytes == 0 ? nil : req.cacheDiskBytes, noCacheDisk: req.noCacheDisk,
             start: req.start)
         let steps = await HVFMachineBootstrap(

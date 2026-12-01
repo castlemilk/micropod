@@ -43,9 +43,7 @@ struct MainPanelView: View {
                     .toolbar {
                         if width < railThreshold {
                             ToolbarItem(placement: .navigation) {
-                                Circle()
-                                    .fill(statusColor)
-                                    .frame(width: 8, height: 8)
+                                StatusDot(color: statusColor, size: 8, active: statusTransitioning)
                                     .help(statusText)
                                     .accessibilityLabel(statusText)
                             }
@@ -54,7 +52,7 @@ struct MainPanelView: View {
                             Button {
                                 store.showCommandPalette = true
                             } label: {
-                                HStack(spacing: 8) {
+                                HStack(spacing: Tokens.Spacing.sm) {
                                     Image(systemName: "magnifyingglass")
                                     Text(width < 900 ? "Search" : "Search or run a command")
                                     Text("⌘K").foregroundStyle(Tokens.Palette.tertiary)
@@ -79,21 +77,27 @@ struct MainPanelView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                if store.runtimeDependencyStatus.state == .missingCLI
-                    || store.runtimeDependencyStatus.state == .unsupportedHost
+                if store.appleRuntimeEnabled,
+                    store.runtimeDependencyStatus.state == .missingCLI
+                        || store.runtimeDependencyStatus.state == .unsupportedHost
                 {
                     RuntimeDependencyActions(store: store)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(.quaternary.opacity(0.4))
+                        .padding(Tokens.Spacing.md)
+                        .background(Tokens.Palette.elevated)
+                    Divider()
                 }
-                UpdateBanner(updates: UpdateController.shared)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
+                // A rig monitor applies and rolls back no machine update
+                // (AppRole): the Rig tab shows a staged one.
+                UpdateBanner(
+                    updates: UpdateController.shared, machine: store.role.managesDesktop ? store.hvfMachine : nil
+                )
+                .padding(.horizontal, Tokens.Spacing.md)
+                .padding(.top, Tokens.Spacing.sm)
                 if let error = store.lastRefreshError {
                     ErrorBanner(message: error) { store.lastRefreshError = nil }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
+                        .padding(.horizontal, Tokens.Spacing.md)
+                        .padding(.top, Tokens.Spacing.sm)
                         .transition(
                             reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 }
@@ -123,16 +127,18 @@ struct MainPanelView: View {
     private var fullSidebar: some View {
         List(selection: $store.activeTab) {
             Section {
-                HStack(spacing: 10) {
+                HStack(spacing: Tokens.Spacing.sm) {
                     BrandMark(size: 28)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Micropod").font(.system(size: 15, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Micropod")
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(Tokens.Palette.primary)
-                        Text("Local workspace").font(Tokens.Typography.metadata)
+                        Text(store.hvfMachine.drivesHeader ? "HVF workspace" : "Local workspace")
+                            .font(Tokens.Typography.metadata)
                             .foregroundStyle(Tokens.Palette.secondary)
                     }
                 }
-                .padding(.vertical, 8)
+                .padding(.vertical, Tokens.Spacing.sm)
                 .listRowSeparator(.hidden)
             }
             Section("Workspace") {
@@ -164,7 +170,7 @@ struct MainPanelView: View {
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .background(Tokens.Palette.sidebar)
-        .frame(minWidth: 190, idealWidth: 200)
+        .frame(minWidth: 192, idealWidth: Tokens.Layout.sidebar)
         .safeAreaInset(edge: .bottom) {
             runtimeStatusCard
         }
@@ -193,23 +199,23 @@ struct MainPanelView: View {
 
     /// Compact icon-only navigation (Finder-style rail) for medium windows.
     private var iconRail: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: Tokens.Spacing.xs) {
             ScrollView(.vertical) {
-                VStack(spacing: 2) {
+                VStack(spacing: Tokens.Spacing.xs) {
                     ForEach(AppStore.ActiveTab.allCases.filter { $0 != .rig || store.showsRigPanel }) { tab in
                         let isSelected = store.activeTab == tab
                         Button {
                             store.activeTab = tab
                         } label: {
                             WorkspaceIcon(name: pictogram(for: tab), size: 18, fallback: tab.icon)
-                                .frame(width: 34, height: 30)
+                                .frame(width: 36, height: 32)
                                 .contentShape(Rectangle())
                                 .overlay(alignment: .topTrailing) {
                                     if let count = count(for: tab), count > 0 {
                                         Text("\(count)")
                                             .font(.system(size: 8, weight: .semibold).monospacedDigit())
                                             .foregroundStyle(.white)
-                                            .padding(.horizontal, 3)
+                                            .padding(.horizontal, Tokens.Spacing.xs)
                                             .padding(.vertical, 1)
                                             .background(Tokens.Palette.action, in: Capsule())
                                             .contentTransition(.numericText())
@@ -224,7 +230,7 @@ struct MainPanelView: View {
                         .foregroundStyle(isSelected ? Tokens.Palette.accentText : Tokens.Palette.secondary)
                         .background(
                             isSelected ? Tokens.Palette.selection : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6))
+                            in: RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous))
                     }
                 }
             }
@@ -232,23 +238,32 @@ struct MainPanelView: View {
             // Runtime status stays one glance away in rail mode.
             Button {
                 if store.role.isRigMonitor {
+                    // A rig monitor's status is the rig's: its tab, where a
+                    // start asks first (RigControls).
                     store.activeTab = .rig
+                } else if store.hvfMachine.drivesHeader {
+                    if store.hvfMachine.canStart {
+                        Task { await store.hvfMachine.perform(.start) }
+                    } else {
+                        store.activeTab = .machines
+                    }
                 } else if store.isRuntimeRunning {
                     store.activeTab = .settings
                 } else if store.clientAvailable {
                     Task { await store.startRuntime() }
                 }
             } label: {
-                StatusDot(color: statusColor, size: 10, active: store.isStartingRuntime)
-                    .padding(10)
+                StatusDot(color: statusColor, size: 10, active: statusTransitioning)
+                    .padding(Tokens.Spacing.sm)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(store.isRuntimeRunning ? "Runtime settings" : "Start runtime")
+            .subtleHoverSurface(cornerRadius: Tokens.Radius.sm)
+            .help(railStatusHelp)
             .accessibilityLabel(statusText)
         }
-        .padding(.vertical, 8)
-        .frame(width: 50)
+        .padding(.vertical, Tokens.Spacing.sm)
+        .frame(width: 52)
         .background(Tokens.Palette.sidebar)
     }
 
@@ -283,7 +298,7 @@ struct MainPanelView: View {
         if store.role.isRigMonitor {
             rigStatusCard
         } else {
-            appleStatusCard
+            desktopStatusCard
         }
     }
 
@@ -293,36 +308,59 @@ struct MainPanelView: View {
         return Button {
             store.activeTab = .rig
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Image(systemName: health.indicator.symbol).font(.system(size: 8, weight: .bold))
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                HStack(spacing: Tokens.Spacing.sm) {
+                    Image(systemName: health.indicator.symbol)
+                        .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(health.indicator.color)
-                    Text("Rig \(health.indicator.title)").font(.caption2.weight(.medium))
-                    Spacer()
+                    Text("Rig \(health.indicator.title)")
+                        .font(Tokens.Typography.metadata.weight(.medium))
+                        .foregroundStyle(Tokens.Palette.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: Tokens.Spacing.xs)
                 }
-                Text(count.map { "\($0) running · hvf machine" } ?? "hvf machine")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                Text(count.map { "\($0) running · HVF machine" } ?? "HVF machine")
+                    .font(Tokens.Typography.micro.monospacedDigit())
+                    .foregroundStyle(Tokens.Palette.secondary)
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: count)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(health.reasons.joined(separator: "\n"))
-        .padding(10)
-        .cardSurface(cornerRadius: 10, fillOpacity: 0.8)
-        .padding(8)
+        .padding(Tokens.Spacing.md)
+        .cardSurface(cornerRadius: Tokens.Radius.md, fillOpacity: 1)
+        .padding(Tokens.Spacing.sm)
     }
 
-    private var appleStatusCard: some View {
-        let count = store.workloadItems.count(where: \.isRunning)
-        let available = store.clientAvailable && store.isRuntimeRunning
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                StatusDot(color: statusColor, size: 8, active: store.isStartingRuntime)
+    private var desktopStatusCard: some View {
+        let hvfDriven = store.hvfMachine.drivesHeader
+        let running =
+            hvfDriven
+            ? Int(store.hvfMachine.status?.containersRunning ?? Int32(store.workloadItems.count(where: \.isRunning)))
+            : store.workloadItems.count(where: \.isRunning)
+        let available =
+            hvfDriven ? store.hvfMachine.phase == .running : (store.clientAvailable && store.isRuntimeRunning)
+        return VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            HStack(spacing: Tokens.Spacing.sm) {
+                StatusDot(color: statusColor, size: 8, active: statusTransitioning)
                 Text(statusText)
-                    .font(.caption2.weight(.medium))
-                Spacer()
-                if !store.isRuntimeRunning && store.clientAvailable {
+                    .font(Tokens.Typography.metadata.weight(.medium))
+                    .foregroundStyle(Tokens.Palette.primary)
+                    .lineLimit(1)
+                Spacer(minLength: Tokens.Spacing.xs)
+                if hvfDriven {
+                    if store.hvfMachine.canStart {
+                        Button {
+                            Task { await store.hvfMachine.perform(.start) }
+                        } label: {
+                            Image(systemName: "play.fill").font(.system(size: 9))
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Start HVF machine")
+                    }
+                } else if !store.isRuntimeRunning && store.clientAvailable {
                     Button {
                         Task { await store.startRuntime() }
                     } label: {
@@ -333,26 +371,49 @@ struct MainPanelView: View {
                     .accessibilityLabel("Start runtime")
                 }
             }
-            Text(available ? "\(count) running · Local" : "\(count) last seen running")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: count)
+            Text(
+                hvfDriven
+                    ? (available
+                        ? "\(running) running · HVF"
+                        : "HVF engine · \(store.hvfMachine.phase == .notInstalled ? "Setup needed" : "Offline")")
+                    : (available ? "\(running) running · Local" : "\(running) last seen running")
+            )
+            .font(Tokens.Typography.micro.monospacedDigit())
+            .foregroundStyle(Tokens.Palette.secondary)
+            .contentTransition(.numericText())
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: running)
         }
-        .padding(10)
-        .cardSurface(cornerRadius: 10, fillOpacity: 0.8)
-        .padding(8)
+        .padding(Tokens.Spacing.md)
+        .cardSurface(cornerRadius: Tokens.Radius.md, fillOpacity: 1)
+        .padding(Tokens.Spacing.sm)
     }
 
     private var statusText: String {
-        store.runtimeDependencyStatus.state.title
+        if store.hvfMachine.drivesHeader { return store.hvfMachine.headline }
+        return store.runtimeDependencyStatus.state.title
     }
 
     private var statusColor: Color {
+        if store.hvfMachine.drivesHeader { return store.hvfMachine.color }
         if !store.clientAvailable { return Tokens.Palette.danger }
         if store.isStartingRuntime || store.runtimeHealth == .wedged { return Tokens.Palette.warning }
         if store.isRuntimeRunning { return Tokens.Palette.success }
         return Tokens.Palette.tertiary
+    }
+
+    private var statusTransitioning: Bool {
+        if store.hvfMachine.drivesHeader {
+            return store.hvfMachine.transitioning || store.hvfMachine.updating
+        }
+        return store.isStartingRuntime || store.isRestartingRuntime || store.isHealingRuntime
+    }
+
+    private var railStatusHelp: String {
+        if store.role.isRigMonitor { return "Rig details" }
+        if store.hvfMachine.drivesHeader {
+            return store.hvfMachine.canStart ? "Start HVF machine" : "HVF machine details"
+        }
+        return store.isRuntimeRunning ? "Runtime settings" : "Start runtime"
     }
 
     /// Live counts per tab (HIG: badges communicate state at a glance).

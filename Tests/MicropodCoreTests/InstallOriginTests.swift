@@ -38,12 +38,33 @@ final class InstallOriginTests: XCTestCase {
         XCTAssertEqual(InstallOrigin.resolve(environment: [:], home: home), .pinned(.fresh))
     }
 
-    func testANonEmptyMicropodDirectoryPinsAnExistingInstallWithNoDefault() throws {
+    func testANonEmptyMicropodDirectoryWithoutLegacyAppleStateStillPinsHvf() throws {
         try FileManager.default.createDirectory(
             at: micropod.appendingPathComponent("hvf"), withIntermediateDirectories: true)
+        XCTAssertEqual(InstallOrigin.resolve(environment: [:], home: home), .pinned(.fresh))
+        let object = try pinned()
+        XCTAssertEqual(object["default"] as? String, "hvf")
+        XCTAssertEqual(object["defaultOrigin"] as? String, "fresh-install")
+    }
+
+    func testLegacyAppleContainerStatePinsExistingInstall() throws {
+        let appleState = home.appendingPathComponent(
+            "Library/Application Support/com.apple.container/kernels", isDirectory: true)
+        try FileManager.default.createDirectory(at: appleState, withIntermediateDirectories: true)
+        try Data("kernel".utf8).write(to: appleState.appendingPathComponent("default.kernel-arm64"))
+        XCTAssertTrue(InstallOrigin.hasLegacyAppleContainerState(home: home))
         XCTAssertEqual(InstallOrigin.resolve(environment: [:], home: home), .pinned(.existing))
         let object = try pinned()
-        XCTAssertNil(object["default"], "an existing install keeps the Apple default")
+        XCTAssertNil(object["default"], "an existing Apple install keeps the Apple default")
+        XCTAssertEqual(object["defaultOrigin"] as? String, "existing-install")
+    }
+
+    func testExplicitExistingInstallEnvironmentPinsExisting() throws {
+        XCTAssertEqual(
+            InstallOrigin.resolve(environment: ["MICROPOD_INSTALL_ORIGIN": "existing-install"], home: home),
+            .pinned(.existing))
+        let object = try pinned()
+        XCTAssertNil(object["default"])
         XCTAssertEqual(object["defaultOrigin"] as? String, "existing-install")
     }
 

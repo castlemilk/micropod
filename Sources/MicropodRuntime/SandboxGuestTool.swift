@@ -1,4 +1,5 @@
 import Crypto
+import Darwin
 import Foundation
 
 /// `micropod-guest` (guest/, a static linux/arm64 binary): the sandbox
@@ -18,16 +19,59 @@ public enum SandboxGuestTool {
     static let binaryName = "micropod-guest"
     static var cacheRoot: URL { SandboxVM.root.appendingPathComponent("guest") }
 
-    /// The host directory to share, installed on first use; nil when no
-    /// helper can be found.
-    public static let hostDirectory: URL? = {
+    private struct FileIdentity: Equatable {
+        let path: String
+        let device: Int32
+        let inode: UInt64
+        let size: Int64
+        let modified: Int
+        let modifiedNanoseconds: Int
+    }
+
+    private final class ResolutionCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastIdentity: FileIdentity?
+        private var lastDirectory: URL?
+
+        func cached(for identity: FileIdentity) -> URL? {
+            lock.withLock {
+                guard lastIdentity == identity, let dir = lastDirectory,
+                    FileManager.default.isExecutableFile(atPath: dir.appendingPathComponent(binaryName).path)
+                else { return nil }
+                return dir
+            }
+        }
+
+        func store(identity: FileIdentity, directory: URL) {
+            lock.withLock {
+                lastIdentity = identity
+                lastDirectory = directory
+            }
+        }
+    }
+
+    private static let resolutionCache = ResolutionCache()
+
+    private static func fileIdentity(of url: URL) -> FileIdentity? {
+        var info = stat()
+        guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return FileIdentity(
+            path: url.path, device: info.st_dev, inode: info.st_ino, size: info.st_size,
+            modified: info.st_mtimespec.tv_sec, modifiedNanoseconds: info.st_mtimespec.tv_nsec)
+    }
+
+    /// The host directory to share, resolved dynamically so long-running daemons
+    /// pick up updated bundled `micropod-guest` binaries after upgrades (while
+    /// caching unchanged files by device/inode/size/mtime); nil when no helper
+    /// can be found.
+    public static var hostDirectory: URL? {
         do {
             return try install(from: candidates())
         } catch {
             SecretSource.stderrLog("sandbox guest helper unavailable: \(error)")
             return nil
         }
-    }()
+    }
 
     /// Where to look, in order.
     static func candidates(environment: [String: String] = ProcessInfo.processInfo.environment) -> [URL] {
@@ -48,13 +92,21 @@ public enum SandboxGuestTool {
     /// content-addressed cache directory; else the newest cached copy.
     static func install(from candidates: [URL], cache: URL = cacheRoot) throws -> URL? {
         let fm = FileManager.default
+        let useCache = cache.standardizedFileURL == cacheRoot.standardizedFileURL
         for source in candidates {
+            let identity = useCache ? fileIdentity(of: source) : nil
+            if let identity, let cachedDir = resolutionCache.cached(for: identity) {
+                return cachedDir
+            }
             guard let data = try? Data(contentsOf: source), data.starts(with: [0x7F, 0x45, 0x4C, 0x46]) else {
                 continue
             }
             let digest = SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
             let dir = cache.appendingPathComponent(digest)
-            if fm.isExecutableFile(atPath: dir.appendingPathComponent(binaryName).path) { return dir }
+            if fm.isExecutableFile(atPath: dir.appendingPathComponent(binaryName).path) {
+                if let identity { resolutionCache.store(identity: identity, directory: dir) }
+                return dir
+            }
             // Staged, then renamed into place: concurrent installers race
             // harmlessly (the loser's rename fails and the winner's copy stays).
             try fm.createDirectory(at: cache, withIntermediateDirectories: true)
@@ -66,7 +118,10 @@ public enum SandboxGuestTool {
                 continue
             }
             if Darwin.rename(staging.path, dir.path) != 0 { try? fm.removeItem(at: staging) }
-            if fm.isExecutableFile(atPath: dir.appendingPathComponent(binaryName).path) { return dir }
+            if fm.isExecutableFile(atPath: dir.appendingPathComponent(binaryName).path) {
+                if let identity { resolutionCache.store(identity: identity, directory: dir) }
+                return dir
+            }
         }
         let cached =
             (try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.contentModificationDateKey]))?

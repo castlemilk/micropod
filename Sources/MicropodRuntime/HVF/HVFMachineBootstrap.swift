@@ -23,6 +23,9 @@ public struct HVFMachineBootstrap: Sendable {
         /// An OCI image unpacked into a fresh disk: the one step that pulls
         /// from a registry, taken only when asked for.
         public var diskImage: String?
+        /// When true and no local `--disk-from`, `--disk-image`, or bundled base disk
+        /// is present, gracefully fall back to downloading `HVFMachineInstaller.defaultDiskImage`.
+        public var allowDownload: Bool
         public var diskBytes: UInt64
         /// The cache disk's size; nil gives a new machine 32 GiB, and an
         /// installed machine without one none.
@@ -37,13 +40,14 @@ public struct HVFMachineBootstrap: Sendable {
         public var startedBy: String?
 
         public init(
-            payload: URL? = nil, diskFrom: URL? = nil, diskImage: String? = nil, diskBytes: UInt64 = 64 << 30,
-            cacheDiskBytes: UInt64? = nil, noCacheDisk: Bool = false, cpus: Int? = nil, memoryMiB: Int? = nil,
-            start: Bool = true, startTimeout: Duration = .seconds(180)
+            payload: URL? = nil, diskFrom: URL? = nil, diskImage: String? = nil, allowDownload: Bool = false,
+            diskBytes: UInt64 = 64 << 30, cacheDiskBytes: UInt64? = nil, noCacheDisk: Bool = false,
+            cpus: Int? = nil, memoryMiB: Int? = nil, start: Bool = true, startTimeout: Duration = .seconds(180)
         ) {
             self.payload = payload
             self.diskFrom = diskFrom
             self.diskImage = diskImage
+            self.allowDownload = allowDownload
             self.diskBytes = diskBytes
             self.cacheDiskBytes = cacheDiskBytes
             self.noCacheDisk = noCacheDisk
@@ -251,7 +255,7 @@ public struct HVFMachineBootstrap: Sendable {
             let disk = URL(fileURLWithPath: HVFMachineLayout.canonicalPath(diskFrom.path))
             if !HVFMachineLayout.isRegularFile(disk) {
                 plan.disk = Step(.disk, .failed, "--disk-from \(diskFrom.path) is not a file")
-            } else if !HVFMachineInstaller.isExt4(disk) {
+            } else if !HVFMachineInstaller.isValidBaseDisk(disk) {
                 plan.disk = Step(.disk, .failed, "--disk-from \(diskFrom.path) is not an ext4 image")
             } else {
                 plan.diskFrom = disk
@@ -261,14 +265,18 @@ public struct HVFMachineBootstrap: Sendable {
             plan.diskImage = image
             plan.disk = Step(.disk, .pending, "unpacked from \(image) (downloads it)")
         } else if let resources = directories?.resources,
-            let base = HVFMachineInstaller.packaged(HVFMachineInstaller.baseDiskName, in: resources)
+            let base = HVFMachineInstaller.findBundledBaseDisk(in: resources)
         {
-            if HVFMachineInstaller.isExt4(base) {
+            if HVFMachineInstaller.isValidBaseDisk(base) {
                 plan.diskFrom = base
                 plan.disk = Step(.disk, .pending, "from \(base.path)")
             } else {
                 plan.disk = Step(.disk, .failed, "\(base.path) is not an ext4 image")
             }
+        } else if options.allowDownload {
+            let image = HVFMachineInstaller.defaultDiskImage
+            plan.diskImage = image
+            plan.disk = Step(.disk, .pending, "unpacked from \(image) (downloads it)")
         } else {
             plan.disk = Step(.disk, .failed, Self.noBaseDisk)
         }

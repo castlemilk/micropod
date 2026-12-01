@@ -252,6 +252,9 @@ jobs:
           destination="$RUNNER_TEMP/micropod-hvf-distribution"
           bash scripts/fetch_hvf_distribution.sh "$run_id" "$digest" "$destination"
           echo "MICROPOD_HVF_DISTRIBUTION=$destination" >> "$GITHUB_ENV"
+          if [[ -f "$destination/hvf-base-disk.ext4.zst" ]]; then
+            echo "MICROPOD_HVF_BASE_DISK=$destination/hvf-base-disk.ext4.zst" >> "$GITHUB_ENV"
+          fi
 
       - name: Build + package app
         timeout-minutes: 25
@@ -265,6 +268,32 @@ jobs:
           test -x dist/Micropod.app/Contents/MacOS/MicropodMCP
           bash scripts/verify_release_payload.sh --source "$GITHUB_SHA" dist/Micropod.app "dist/Micropod.${VERSION#v}.tgz"
 
+      # Download and verify the pinned Sparkle release tools once per job so
+      # manifest signing, runtime-components signing, and appcast signing share
+      # the same verified sign_update binary.
+      - name: Fetch verified Sparkle tools
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          SPARKLE_ED25519_KEY: ${{ secrets.SPARKLE_ED25519_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APPLE_SIGNING_IDENTITY" ] || [ -z "$MACOS_CERTIFICATE" ] || [ -z "$SPARKLE_ED25519_KEY" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+              echo "::error::Tag release requires APPLE_SIGNING_IDENTITY, MACOS_CERTIFICATE, NOTARY_API_KEY_BASE64, and SPARKLE_ED25519_KEY"
+              exit 1
+            fi
+            exit 0
+          fi
+          sparkle=$(jq -er '.pins[] | select(.identity == "sparkle") | .state.version' Package.resolved)
+          curl -fsSL -o "$RUNNER_TEMP/sparkle.tar.xz" \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$sparkle/Sparkle-$sparkle.tar.xz"
+          # sign_update is handed the release key: only pinned bytes run.
+          bash scripts/verify_sparkle_tools.sh "$sparkle" "$RUNNER_TEMP/sparkle.tar.xz"
+          mkdir -p "$RUNNER_TEMP/sparkle"
+          tar -xf "$RUNNER_TEMP/sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle"
+          echo "SPARKLE_SIGN_UPDATE=$RUNNER_TEMP/sparkle/bin/sign_update" >> "$GITHUB_ENV"
+
       # codesign --timestamp and notarytool submit --wait have no built-in
       # timeout — a stalled timestamp/notary connection would otherwise hang
       # the job until the global job limit. ~2min of work + notary wait.
@@ -273,29 +302,27 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          NOTARY_API_KEY_BASE64: ${{ secrets.NOTARY_API_KEY_BASE64 }}
           SPARKLE_ED25519_KEY: ${{ secrets.SPARKLE_ED25519_KEY }}
           # Only a draft qualification build may carry a gate floor.
           MICROPOD_COMPONENTS_SECURITY_FLOOR: ${{ github.event_name == 'workflow_dispatch' && inputs.qualification_version != '' && inputs.qualification_security_floor || '' }}
         run: |
-          if [ -n "$APPLE_SIGNING_IDENTITY" ] && [ -n "$MACOS_CERTIFICATE" ]; then
-            # make_dmg.sh signs the runtime component manifest with the release
-            # key (scripts/write_runtime_components.sh): rigs self-update only
-            # from a manifest that key signed.
-            sparkle=$(jq -er '.pins[] | select(.identity == "sparkle") | .state.version' Package.resolved)
-            curl -fsSL -o /tmp/sparkle-components.tar.xz \
-              "https://github.com/sparkle-project/Sparkle/releases/download/$sparkle/Sparkle-$sparkle.tar.xz"
-            # sign_update is handed the release key: only pinned bytes run.
-            bash scripts/verify_sparkle_tools.sh "$sparkle" /tmp/sparkle-components.tar.xz
-            mkdir -p /tmp/sparkle-components && tar -xf /tmp/sparkle-components.tar.xz -C /tmp/sparkle-components
+          set -euo pipefail
+          if [ -n "$APPLE_SIGNING_IDENTITY" ] && [ -n "$MACOS_CERTIFICATE" ] && [ -n "$NOTARY_API_KEY_BASE64" ] && [ -n "$SPARKLE_ED25519_KEY" ]; then
             echo "$SPARKLE_ED25519_KEY" | base64 -d > "$RUNNER_TEMP/components-ed.key"
             trap 'rm -f "$RUNNER_TEMP/components-ed.key"' EXIT
-            SPARKLE_SIGN_UPDATE=/tmp/sparkle-components/bin/sign_update \
+            SPARKLE_SIGN_UPDATE="$SPARKLE_SIGN_UPDATE" \
               SPARKLE_ED_KEY_FILE="$RUNNER_TEMP/components-ed.key" \
               bash scripts/make_dmg.sh --sign "$APPLE_SIGNING_IDENTITY" \
               --notarize --key-profile micropod-notary
             rm -f "$RUNNER_TEMP/components-ed.key"
             test -s dist/Micropod.app/Contents/Resources/runtime-components.json.sig
+            test -s dist/Micropod.app/Contents/Resources/release-manifest.json
+            test -s dist/Micropod.app/Contents/Resources/release-manifest.json.sig
             echo "DMG_ASSET=Micropod.dmg" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            echo "::error::Tag release requires Apple signing, notarization, and Sparkle Ed25519 secrets; refusing unsigned publication"
+            exit 1
           else
             # Name it differently so an unsigned CI build can never clobber a
             # signed Micropod.dmg uploaded by a local release run.
@@ -325,41 +352,65 @@ jobs:
         run: bash scripts/verify_updater_bundle.sh dist/Micropod.app "${VERSION#v}" "$GITHUB_SHA"
 
       # The tarball was packed before signing: repack it from the signed,
-      # notarized bundle, so its standalone CLI and MCP server are the same
-      # Developer ID binaries `micropod update cli` installs.
+      # notarized bundle (deduplicated Micropod.app + bin/ symlinks) and sign
+      # the top-level release-manifest.json covering both DMG and tarball.
       - name: Repack tarball with signed binaries
         if: env.DMG_ASSET == 'Micropod.dmg'
+        env:
+          SPARKLE_ED25519_KEY: ${{ secrets.SPARKLE_ED25519_KEY }}
         run: |
           set -euo pipefail
           bundle="$PWD/dist/Micropod.app/Contents"
-          cp "$bundle/MacOS/micropod-cli" dist/micropod
-          cp "$bundle/MacOS/MicropodMCP" dist/micropod-mcp-bin
-          codesign --verify --strict dist/micropod dist/micropod-mcp-bin
-          members=(-C dist Micropod.app micropod-mcp micropod-mcp-bin micropod)
-          # The standalone HVF runtime is the final bundle's bytes. Every
-          # member is required: a missing one fails the release.
-          codesign --verify --strict "$bundle/MacOS/micropod-vmm"
-          members+=(-C "$bundle/MacOS" micropod-vmm)
-          for resource in mp-hvf-init.cpio vmlinux-hvf micropod-oci-tools; do
-            [ -e "$bundle/Resources/$resource" ] ||
-              { echo "::error::the signed app has no $resource for the standalone tarball"; exit 1; }
-            members+=(-C "$bundle/Resources" "$resource")
-          done
-          # The Mac OCI client drives the Apple-VZ native worker, not the HVF
-          # runtime; package_app.sh bundles it only when it built the client.
-          if [ -f "$bundle/MacOS/micropod-oci" ]; then
-            codesign --verify --strict "$bundle/MacOS/micropod-oci"
-            members+=(-C "$bundle/MacOS" micropod-oci)
-          fi
-          tar -czf "dist/Micropod.${VERSION#v}.tgz" "${members[@]}"
+          codesign --verify --strict "$bundle/MacOS/micropod-cli" "$bundle/MacOS/MicropodMCP" "$bundle/MacOS/MicropodAPI" "$bundle/MacOS/micropod-vmm"
+          rm -rf dist/bin
+          mkdir -p dist/bin
+          ln -sfn "../Micropod.app/Contents/MacOS/micropod-cli" dist/bin/micropod
+          ln -sfn "../Micropod.app/Contents/MacOS/MicropodMCP" dist/bin/micropod-mcp
+          tgz_name="Micropod.${VERSION#v}.tgz"
+          tar -czf "dist/$tgz_name" -C dist Micropod.app bin/micropod bin/micropod-mcp
+          (cd dist && shasum -a 256 "$tgz_name") > "dist/$tgz_name.sha256"
           bash scripts/verify_release_payload.sh --developer-id --source "$GITHUB_SHA" \
-            --summary "$GITHUB_STEP_SUMMARY" "dist/Micropod.${VERSION#v}.tgz"
+            --summary "$GITHUB_STEP_SUMMARY" "dist/$tgz_name"
+          echo "$SPARKLE_ED25519_KEY" | base64 -d > "$RUNNER_TEMP/release-ed.key"
+          trap 'rm -f "$RUNNER_TEMP/release-ed.key"' EXIT
+          "$SPARKLE_SIGN_UPDATE" --ed-key-file "$RUNNER_TEMP/release-ed.key" dist/Micropod.dmg > "$RUNNER_TEMP/dmg-sig.txt"
+          SIG=$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$RUNNER_TEMP/dmg-sig.txt")
+          LEN=$(sed -n 's/.*length="\([^"]*\)".*/\1/p' "$RUNNER_TEMP/dmg-sig.txt")
+          [ -n "$SIG" ] && [ -n "$LEN" ] || { echo "::error::failed to parse DMG Sparkle signature"; exit 1; }
+          TGZ_SIG=$("$SPARKLE_SIGN_UPDATE" --ed-key-file "$RUNNER_TEMP/release-ed.key" "dist/$tgz_name" \
+            | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')
+          [ -n "$TGZ_SIG" ] || { echo "::error::failed to parse tarball Ed25519 signature"; exit 1; }
+          { echo "SPARKLE_SIG=$SIG"; echo "SPARKLE_LEN=$LEN"; } >> "$GITHUB_ENV"
+          channel="stable"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then channel="qualification"; fi
+          SPARKLE_SIGN_UPDATE="$SPARKLE_SIGN_UPDATE" \
+            SPARKLE_ED_KEY_FILE="$RUNNER_TEMP/release-ed.key" \
+            bash scripts/write_release_manifest.sh dist/Micropod.app \
+            --output dist/release-manifest.json \
+            --channel "$channel" \
+            --dmg dist/Micropod.dmg \
+            --dmg-url "https://github.com/castlemilk/micropod/releases/download/$VERSION/Micropod.dmg" \
+            --dmg-signature "$SIG" \
+            --tarball "dist/$tgz_name" \
+            --tarball-url "https://github.com/castlemilk/micropod/releases/download/$VERSION/$tgz_name" \
+            --tarball-signature "$TGZ_SIG"
+          rm -f "$RUNNER_TEMP/release-ed.key"
+          test -s dist/release-manifest.json
+          test -s dist/release-manifest.json.sig
 
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GATE_SECURITY_FLOOR: ${{ github.event_name == 'workflow_dispatch' && inputs.qualification_version != '' && inputs.qualification_security_floor || '' }}
         run: |
+          set -euo pipefail
+          tgz="dist/Micropod.${VERSION#v}.tgz"
+          if [ ! -f "$tgz.sha256" ]; then
+            (cd dist && shasum -a 256 "$(basename "$tgz")") > "$tgz.sha256"
+          fi
+          extra_assets=("$tgz.sha256")
+          if [ -s dist/release-manifest.json ]; then extra_assets+=(dist/release-manifest.json); fi
+          if [ -s dist/release-manifest.json.sig ]; then extra_assets+=(dist/release-manifest.json.sig); fi
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             [ "$DMG_ASSET" = "Micropod.dmg" ] || exit 1
             printf '%s\n' "$GITHUB_SHA" > dist/qualification-source.txt
@@ -369,7 +420,7 @@ jobs:
               printf 'gate-security-floor=%s\n' "$GATE_SECURITY_FLOOR" >> dist/qualification-source.txt
             fi
             gh release create "$VERSION" \
-              "dist/$DMG_ASSET" "dist/$DMG_ASSET.sha256" "dist/Micropod.${VERSION#v}.tgz" \
+              "dist/$DMG_ASSET" "dist/$DMG_ASSET.sha256" "$tgz" "${extra_assets[@]}" \
               dist/qualification-source.txt --target "$GITHUB_SHA" --draft --latest=false \
               --title "$VERSION — qualification only" --notes "Signed candidate; no appcast publication or installation."
             gh release view "$VERSION" --json isDraft,targetCommitish > "$RUNNER_TEMP/candidate.json"
@@ -385,41 +436,37 @@ jobs:
           highest=$( (gh release list --limit 100 --json tagName --jq '.[].tagName'; echo "$VERSION") | sort -V | tail -1)
           latest=$([ "$highest" = "$VERSION" ] && echo true || echo false)
           gh release create "$VERSION" \
-            "dist/$DMG_ASSET" "dist/$DMG_ASSET.sha256" "dist/Micropod.${VERSION#v}.tgz" \
+            "dist/$DMG_ASSET" "dist/$DMG_ASSET.sha256" "$tgz" "${extra_assets[@]}" \
             --title "$VERSION" --generate-notes --latest="$latest" || \
           gh release upload "$VERSION" \
-            "dist/$DMG_ASSET" "dist/$DMG_ASSET.sha256" "dist/Micropod.${VERSION#v}.tgz" \
+            "dist/$DMG_ASSET" "dist/$DMG_ASSET.sha256" "$tgz" "${extra_assets[@]}" \
             --clobber
 
-      # Sparkle feed: sign the DMG with the EdDSA key and push an updated
-      # appcast.xml to master (gh-pages deploy publishes it). This must live
-      # here, not in a `release: published` workflow — releases created by
-      # GITHUB_TOKEN do not trigger further workflows.
+      # Sparkle feed: reuse the verified EdDSA signature computed above to
+      # prepare the qualification appcast without downloading Sparkle twice.
       - name: Sign DMG for Sparkle feed
         if: env.DMG_ASSET == 'Micropod.dmg'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SPARKLE_ED25519_KEY: ${{ secrets.SPARKLE_ED25519_KEY }}
         run: |
+          set -euo pipefail
           if [ -z "$SPARKLE_ED25519_KEY" ]; then
             echo "::warning::SPARKLE_ED25519_KEY not configured — appcast not updated"
             exit 0
           fi
-          # Sign with the same Sparkle release the app links (Package.resolved).
-          sparkle=$(jq -er '.pins[] | select(.identity == "sparkle") | .state.version' Package.resolved)
-          curl -fsSL -o /tmp/sparkle.tar.xz \
-            "https://github.com/sparkle-project/Sparkle/releases/download/$sparkle/Sparkle-$sparkle.tar.xz"
-          bash scripts/verify_sparkle_tools.sh "$sparkle" /tmp/sparkle.tar.xz
-          mkdir -p /tmp/sparkle && tar -xf /tmp/sparkle.tar.xz -C /tmp/sparkle
-          echo "$SPARKLE_ED25519_KEY" | base64 -d > "$RUNNER_TEMP/ed.key"
-          /tmp/sparkle/bin/sign_update --ed-key-file "$RUNNER_TEMP/ed.key" \
-            dist/Micropod.dmg > "$RUNNER_TEMP/sig.txt"
-          rm "$RUNNER_TEMP/ed.key"
-          SIG=$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$RUNNER_TEMP/sig.txt")
-          LEN=$(sed -n 's/.*length="\([^"]*\)".*/\1/p' "$RUNNER_TEMP/sig.txt")
-          [ -n "$SIG" ] && [ -n "$LEN" ] || { echo "::error::failed to parse signature"; exit 1; }
-          # Publish appcast re-applies the entry if master moved (public values).
-          { echo "SPARKLE_SIG=$SIG"; echo "SPARKLE_LEN=$LEN"; } >> "$GITHUB_ENV"
+          SIG="${SPARKLE_SIG:-}"
+          LEN="${SPARKLE_LEN:-}"
+          if [ -z "$SIG" ] || [ -z "$LEN" ]; then
+            echo "$SPARKLE_ED25519_KEY" | base64 -d > "$RUNNER_TEMP/ed.key"
+            "$SPARKLE_SIGN_UPDATE" --ed-key-file "$RUNNER_TEMP/ed.key" \
+              dist/Micropod.dmg > "$RUNNER_TEMP/sig.txt"
+            rm "$RUNNER_TEMP/ed.key"
+            SIG=$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$RUNNER_TEMP/sig.txt")
+            LEN=$(sed -n 's/.*length="\([^"]*\)".*/\1/p' "$RUNNER_TEMP/sig.txt")
+            [ -n "$SIG" ] && [ -n "$LEN" ] || { echo "::error::failed to parse signature"; exit 1; }
+            { echo "SPARKLE_SIG=$SIG"; echo "SPARKLE_LEN=$LEN"; } >> "$GITHUB_ENV"
+          fi
           node scripts/update_appcast.mjs \
             --version "${VERSION#v}" \
             --url "https://github.com/castlemilk/micropod/releases/download/$VERSION/Micropod.dmg" \
@@ -645,7 +692,7 @@ jobs:
           manifest="docs/qualified-releases/$VERSION.json"
           [ -f "$manifest" ]
           policy=$(jq -r .policy "$manifest")
-          case "$policy" in informational|workload-preserving-candidate|workload-preserving-v1) ;; *) exit 1 ;; esac
+          case "$policy" in informational|workload-preserving-candidate|workload-preserving-v1|hvf-v1) ;; *) exit 1 ;; esac
           cp "$manifest" "$RUNNER_TEMP/publication-manifest.json"
           [ "$(jq -r .tag "$manifest")" = "$VERSION" ]
           release_id=$(jq -r .releaseID "$manifest")
@@ -679,7 +726,7 @@ jobs:
           # stable release that still needs Latest.
           draft=$(jq -r .draft "$RUNNER_TEMP/release-before.json")
           needs_update=$draft
-          if [ "$policy" = workload-preserving-v1 ] && [ "$draft" = false ]; then
+          if { [ "$policy" = workload-preserving-v1 ] || [ "$policy" = hvf-v1 ]; } && [ "$draft" = false ]; then
             latest_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id 2>/dev/null || echo unknown)
             [ "$latest_id" = "$release_id" ] || needs_update=true
           fi
@@ -805,7 +852,8 @@ jobs:
           node scripts/verify_qualified_release.mjs --verify "$RUNNER_TEMP/release-after.json" "$manifest" "$RUNNER_TEMP/qualified-assets"
           git ls-remote origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}" > "$RUNNER_TEMP/tag-after.txt"
           node scripts/verify_qualified_release.mjs --published-tag "$RUNNER_TEMP/tag-after.txt" "$manifest"
-          if [ "$(jq -r .policy "$manifest")" = workload-preserving-v1 ]; then
+          pub_policy="$(jq -r .policy "$manifest")"
+          if [ "$pub_policy" = workload-preserving-v1 ] || [ "$pub_policy" = hvf-v1 ]; then
             latest_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id)
             if [ "$latest_id" != "$release_id" ]; then
               release_patch --raw-field make_latest=true > "$RUNNER_TEMP/stable-promotion-response.json"

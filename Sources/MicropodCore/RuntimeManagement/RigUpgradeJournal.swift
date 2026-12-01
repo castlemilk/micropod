@@ -40,8 +40,28 @@ public struct RigUpgradeLayout: Sendable, Equatable {
     public var connectBinary: URL { connectRoot.appendingPathComponent("bin/MicropodAPI") }
     public static let connectLabel = "dev.micropod.api"
     public var connectPlist: URL { launchAgents.appendingPathComponent(Self.connectLabel + ".plist") }
+    /// The Micropod-owned Connect API LaunchAgent (`com.skunkworq.micropod.api`).
+    public static let apiLabel = "com.skunkworq.micropod.api"
+    public var apiPlist: URL { launchAgents.appendingPathComponent(Self.apiLabel + ".plist") }
+    /// Headless installation symlink (`~/.micropod/current` -> versioned release).
+    public var headlessCurrentLink: URL { micropod.appendingPathComponent("current") }
     public static let helperLabel = "com.skunkworq.micropod.rig-upgrade"
     public var helperPlist: URL { launchAgents.appendingPathComponent(Self.helperLabel + ".plist") }
+
+    /// Resolves the installed Micropod bundle: `/Applications/Micropod.app` when
+    /// present, else a headless `~/.micropod/current` symlink root if present.
+    public static func defaultAppPath(home: URL = URL(fileURLWithPath: NSHomeDirectory())) -> URL {
+        let fm = FileManager.default
+        let applications = URL(fileURLWithPath: "/Applications/Micropod.app")
+        if fm.fileExists(atPath: applications.path) { return applications }
+        let headlessLink = home.appendingPathComponent(".micropod/current")
+        if fm.fileExists(atPath: headlessLink.appendingPathComponent("Contents/Info.plist").path) {
+            return headlessLink
+        }
+        let headlessBundle = home.appendingPathComponent(".micropod/current/Micropod.app")
+        if fm.fileExists(atPath: headlessBundle.path) { return headlessBundle }
+        return applications
+    }
     /// The helper binary copied for one operation.
     public func helperExecutable(_ operation: UUID) -> URL {
         operationDirectory(operation).appendingPathComponent("micropod")
@@ -177,6 +197,8 @@ public struct RigServiceSnapshot: Codable, Equatable, Sendable {
         case retained
         /// `dev.micropod.api`, run from `~/.micropod/connect/bin`.
         case connect
+        /// `com.skunkworq.micropod.api`, Micropod-owned per-user LaunchAgent.
+        case api
     }
     public let id: String
     public let kind: Kind
@@ -235,13 +257,21 @@ public struct RigUpgradeOptions: Codable, Equatable, Sendable {
     /// Go ahead when a configured rig coordinator did not drain (refused,
     /// incompatible or unreachable). Without it the upgrade is refused.
     public var forceUndrained: Bool
+    /// The caller (e.g. Cuttlefish orchestrator) already drained this host locally;
+    /// skip the drain handshake and do not attempt to release any drain.
+    public var alreadyDrained: Bool
+    /// Explicit Cuttlefish maintenance drain socket path (instead of `~/.cuttlefish` discovery).
+    public var drainSocket: String?
 
     public init(
         drainTimeout: TimeInterval = 120, healthTimeout: TimeInterval = 120,
         smokeImage: String? = "docker.io/library/alpine:3.23.2", connectPort: UInt16 = 45454,
-        dockerShimSocket: String, sharedFSSocket: String, appControlSocket: String, forceUndrained: Bool = false
+        dockerShimSocket: String, sharedFSSocket: String, appControlSocket: String, forceUndrained: Bool = false,
+        alreadyDrained: Bool = false, drainSocket: String? = nil
     ) {
         self.forceUndrained = forceUndrained
+        self.alreadyDrained = alreadyDrained
+        self.drainSocket = drainSocket
         self.drainTimeout = drainTimeout
         self.healthTimeout = healthTimeout
         self.smokeImage = smokeImage
@@ -249,6 +279,20 @@ public struct RigUpgradeOptions: Codable, Equatable, Sendable {
         self.dockerShimSocket = dockerShimSocket
         self.sharedFSSocket = sharedFSSocket
         self.appControlSocket = appControlSocket
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        drainTimeout = try c.decode(TimeInterval.self, forKey: .drainTimeout)
+        healthTimeout = try c.decode(TimeInterval.self, forKey: .healthTimeout)
+        smokeImage = try c.decodeIfPresent(String.self, forKey: .smokeImage)
+        connectPort = try c.decode(UInt16.self, forKey: .connectPort)
+        dockerShimSocket = try c.decode(String.self, forKey: .dockerShimSocket)
+        sharedFSSocket = try c.decode(String.self, forKey: .sharedFSSocket)
+        appControlSocket = try c.decode(String.self, forKey: .appControlSocket)
+        forceUndrained = try c.decodeIfPresent(Bool.self, forKey: .forceUndrained) ?? false
+        alreadyDrained = try c.decodeIfPresent(Bool.self, forKey: .alreadyDrained) ?? false
+        drainSocket = try c.decodeIfPresent(String.self, forKey: .drainSocket)
     }
 
     public static func standard(home: URL, environment: [String: String] = ProcessInfo.processInfo.environment)
@@ -302,6 +346,8 @@ public struct RigUpgradeJournal: Codable, Equatable, Sendable {
     public enum DrainOutcome: String, Codable, Sendable {
         /// No Cuttlefish rig coordinator is configured on this host.
         case skipped
+        /// Caller declared the host already drained (`--already-drained`).
+        case alreadyDrained = "already_drained"
         case drained
         /// Cuttlefish held the rig, but work was still handing back when the
         /// bounded wait ended; the upgrade went ahead.
@@ -314,7 +360,7 @@ public struct RigUpgradeJournal: Codable, Equatable, Sendable {
         case incompatible
 
         /// The rig is held (or there is none to hold).
-        public var isDrained: Bool { [.skipped, .drained, .timedOut].contains(self) }
+        public var isDrained: Bool { [.skipped, .alreadyDrained, .drained, .timedOut].contains(self) }
     }
 
     public let schema: Int
@@ -336,6 +382,12 @@ public struct RigUpgradeJournal: Codable, Equatable, Sendable {
     public let appWasRunning: Bool
     /// The dedicated runtime is in use; it is left unchanged.
     public let dedicatedRuntime: Bool
+    /// True when an HVF machine was installed and its payload is staged/activated/rolled back with this upgrade.
+    public var hvfInstalled: Bool
+    /// True when `appPath` is a headless symlink (e.g. `~/.micropod/current`) swapped via atomic symlink rename.
+    public var appIsSymlink: Bool
+    /// Original symlink destination of `appPath` when `appIsSymlink` is true.
+    public var previousSymlinkTarget: String?
     public let services: [RigServiceSnapshot]
     public let files: [RigFileReplacement]
     public let baseline: RigHealthBaseline
@@ -353,7 +405,8 @@ public struct RigUpgradeJournal: Codable, Equatable, Sendable {
     public init(
         operation: UUID, createdAt: Date, source: RigBundleIdentity, target: RigBundleIdentity, appPath: String,
         stagedBundle: String, previousBundle: String, targetPayload: String, appWasRunning: Bool,
-        dedicatedRuntime: Bool, services: [RigServiceSnapshot], files: [RigFileReplacement],
+        dedicatedRuntime: Bool, hvfInstalled: Bool = false, appIsSymlink: Bool = false,
+        previousSymlinkTarget: String? = nil, services: [RigServiceSnapshot], files: [RigFileReplacement],
         baseline: RigHealthBaseline, options: RigUpgradeOptions, notes: [String] = []
     ) {
         schema = Self.schemaVersion
@@ -370,6 +423,9 @@ public struct RigUpgradeJournal: Codable, Equatable, Sendable {
         self.targetPayload = targetPayload
         self.appWasRunning = appWasRunning
         self.dedicatedRuntime = dedicatedRuntime
+        self.hvfInstalled = hvfInstalled
+        self.appIsSymlink = appIsSymlink
+        self.previousSymlinkTarget = previousSymlinkTarget
         self.services = services
         self.files = files
         self.baseline = baseline
@@ -378,6 +434,39 @@ public struct RigUpgradeJournal: Codable, Equatable, Sendable {
         drainRequested = false
         drainReleased = false
         self.notes = notes
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try c.decode(Int.self, forKey: .schema)
+        operation = try c.decode(UUID.self, forKey: .operation)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        phase = try c.decode(Phase.self, forKey: .phase)
+        attempts = try c.decode(Int.self, forKey: .attempts)
+        source = try c.decode(RigBundleIdentity.self, forKey: .source)
+        target = try c.decode(RigBundleIdentity.self, forKey: .target)
+        appPath = try c.decode(String.self, forKey: .appPath)
+        stagedBundle = try c.decode(String.self, forKey: .stagedBundle)
+        previousBundle = try c.decode(String.self, forKey: .previousBundle)
+        targetPayload = try c.decode(String.self, forKey: .targetPayload)
+        appWasRunning = try c.decode(Bool.self, forKey: .appWasRunning)
+        dedicatedRuntime = try c.decode(Bool.self, forKey: .dedicatedRuntime)
+        hvfInstalled = try c.decodeIfPresent(Bool.self, forKey: .hvfInstalled) ?? false
+        appIsSymlink = try c.decodeIfPresent(Bool.self, forKey: .appIsSymlink) ?? false
+        previousSymlinkTarget = try c.decodeIfPresent(String.self, forKey: .previousSymlinkTarget)
+        services = try c.decode([RigServiceSnapshot].self, forKey: .services)
+        files = try c.decode([RigFileReplacement].self, forKey: .files)
+        baseline = try c.decode(RigHealthBaseline.self, forKey: .baseline)
+        options = try c.decode(RigUpgradeOptions.self, forKey: .options)
+        drainSpec = try c.decode(RigDrainSpec.self, forKey: .drainSpec)
+        drain = try c.decodeIfPresent(DrainOutcome.self, forKey: .drain)
+        drainStartedAt = try c.decodeIfPresent(Date.self, forKey: .drainStartedAt)
+        drainRequested = try c.decode(Bool.self, forKey: .drainRequested)
+        drainReleased = try c.decode(Bool.self, forKey: .drainReleased)
+        failure = try c.decodeIfPresent(String.self, forKey: .failure)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        notes = try c.decode([String].self, forKey: .notes)
     }
 }
 

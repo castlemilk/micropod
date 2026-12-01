@@ -36,8 +36,8 @@ enum Tokens {
     enum Radius {
         static let sm: CGFloat = 6
         static let md: CGFloat = 8
-        static let lg: CGFloat = 10
-        static let popover: CGFloat = 14
+        static let lg: CGFloat = 12
+        static let popover: CGFloat = 12
     }
 
     enum RowHeight {
@@ -55,41 +55,43 @@ enum Tokens {
 
     enum Typography {
         static let pageTitle = Font.system(size: 22, weight: .semibold)
-        static let body = Font.system(size: 13)
+        static let body = Font.system(size: 13, weight: .regular)
         static let section = Font.system(size: 13, weight: .semibold)
-        static let metadata = Font.system(size: 11)
-        static let metric = Font.system(size: 20, weight: .medium).monospacedDigit()
+        static let metadata = Font.system(size: 11, weight: .regular)
+        static let micro = Font.system(size: 10, weight: .regular)
+        static let metric = Font.system(size: 20, weight: .semibold).monospacedDigit()
+        static let compactMetric = Font.system(size: 14, weight: .semibold).monospacedDigit()
         static let log = Font.system(size: 12, design: .monospaced)
     }
 
     enum Palette {
-        static let canvas = adaptive(light: 0xF5F5F3, dark: 0x151719)
-        static let sidebar = adaptive(light: 0xECEDEA, dark: 0x1B1E22)
-        static let surface = adaptive(light: 0xFFFFFF, dark: 0x1F2328)
-        static let elevated = adaptive(light: 0xFFFFFF, dark: 0x292E35)
-        static let separator = adaptive(light: 0xD7DBE0, dark: 0x3D4652)
-        static let controlBorder = adaptive(light: 0x858F9D, dark: 0x7C8999)
+        static let canvas = adaptive(light: 0xF4F5F7, dark: 0x121417)
+        static let sidebar = adaptive(light: 0xEBEEF2, dark: 0x171A1E)
+        static let surface = adaptive(light: 0xFFFFFF, dark: 0x1C2026)
+        static let elevated = adaptive(light: 0xF8F9FB, dark: 0x242A32)
+        static let separator = adaptive(light: 0xD5DAE1, dark: 0x303844)
+        static let controlBorder = adaptive(light: 0x94A0B0, dark: 0x596577)
         // Native semantic labels follow Increased Contrast automatically.
         static let primary = Color(nsColor: .labelColor)
         static let secondary = Color(nsColor: .secondaryLabelColor)
-        static let tertiary = adaptive(light: 0x606B79, dark: 0x98A3B3)
-        static let accent = adaptive(light: 0x0067CF, dark: 0x0A84FF)
-        static let accentText = adaptive(light: 0x0067CF, dark: 0x73B6FF)
-        static let action = Color(red: 0, green: 103.0 / 255, blue: 207.0 / 255)
-        static let success = adaptive(light: 0x197548, dark: 0x68D6A0)
-        static let warning = adaptive(light: 0x8A5900, dark: 0xE6B65D)
-        static let danger = adaptive(light: 0xBA3038, dark: 0xFF8888)
-        static let selection = adaptive(light: 0xE4F0FF, dark: 0x163452)
-        static let focus = adaptive(light: 0x0067CF, dark: 0x73B6FF)
+        static let tertiary = adaptive(light: 0x5B6675, dark: 0x8F9BAA)
+        static let accent = adaptive(light: 0x0066CC, dark: 0x2E90FA)
+        static let accentText = adaptive(light: 0x005EC4, dark: 0x6BB5FF)
+        static let action = Color(red: 0, green: 102.0 / 255, blue: 204.0 / 255)
+        static let success = adaptive(light: 0x16794B, dark: 0x52D18E)
+        static let warning = adaptive(light: 0x9A5B00, dark: 0xF0B44C)
+        static let danger = adaptive(light: 0xC22D37, dark: 0xFF7A80)
+        static let selection = adaptive(light: 0xE3EFFD, dark: 0x16314D)
+        static let focus = adaptive(light: 0x0066CC, dark: 0x6BB5FF)
     }
 
     enum Chart {
-        static let cpu = adaptive(light: 0x0067CF, dark: 0x73B6FF)
-        static let memory = adaptive(light: 0x127E71, dark: 0x65D2C3)
-        static let networkRx = adaptive(light: 0x6D51B7, dark: 0xB7A6F7)
-        static let networkTx = adaptive(light: 0x8A5900, dark: 0xE6B65D)
+        static let cpu = adaptive(light: 0x0066CC, dark: 0x6BB5FF)
+        static let memory = adaptive(light: 0x0F766E, dark: 0x4FD1C5)
+        static let networkRx = adaptive(light: 0x0E7490, dark: 0x38BDF8)
+        static let networkTx = adaptive(light: 0x9A5B00, dark: 0xF0B44C)
         static let diskRead = networkTx
-        static let diskWrite = networkRx
+        static let diskWrite = adaptive(light: 0x0369A1, dark: 0x4CC9F0)
     }
 
     /// Cache health states (RigCacheHealthState). Each state also has its

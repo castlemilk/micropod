@@ -90,6 +90,7 @@ metadata = {
     "LSUIElement": False,
     "NSSupportsAutomaticTermination": False,
     "NSSupportsSuddenTermination": False,
+    "NSLocalNetworkUsageDescription": "Micropod connects to local container, sandbox, and runtime services over loopback and private virtual networks.",
     "SUFeedURL": "https://castlemilk.github.io/micropod/appcast.xml",
     "SUPublicEDKey": "nJEL+JijqhfC7zxPlqxifCqBM06A3DGki/JmBFTW/VM=",
     "SUEnableAutomaticChecks": True,
@@ -148,11 +149,11 @@ codesign --force --sign - "$APP_BUNDLE" 2>/dev/null || true
 
 echo "==> Wrapping MicropodMCP (STDIO server)"
 cp .build/release/MicropodMCP "$DIST/micropod-mcp-bin"
-cat > "$DIST/micropod-mcp" <<WRAP
+cat > "$DIST/micropod-mcp" <<'WRAP'
 #!/bin/bash
-# MCP STDIO server for Micropod. Register as:
-#   "mcpServers": { "micropod": { "command": "$DIST/micropod-mcp" } }
-exec "$(cd "$DIST" && pwd)/micropod-mcp-bin" "\$@"
+# MCP STDIO server for Micropod.
+DIR="$(cd "$(dirname "$0")" && pwd)"
+exec "$DIR/micropod-mcp-bin" "$@"
 WRAP
 chmod +x "$DIST/micropod-mcp" "$DIST/micropod-mcp-bin"
 
@@ -211,6 +212,11 @@ if [[ -x "$oci_tools/client" && -x "$oci_tools/guest/service" && -x "$oci_tools/
         rm -rf "$dir/runner"
         mkdir -p "$dir/runner"
         cp -R "$oci_tools/guest/runner/." "$dir/runner/"
+        if [ -d "$oci_tools/guest/e2fsprogs" ]; then
+            rm -rf "$dir/e2fsprogs"
+            mkdir -p "$dir/e2fsprogs"
+            cp -R "$oci_tools/guest/e2fsprogs/." "$dir/e2fsprogs/"
+        fi
     done
     for client in "$APP_BUNDLE/Contents/MacOS/micropod-oci" "$DIST/micropod-oci"; do
         install -m 755 "$oci_tools/client" "$client"
@@ -267,13 +273,20 @@ elif [[ "${GITHUB_ACTIONS:-false}" != true || -n "${MICROPOD_VMM_DIR:-}" ]]; the
     fi
 fi
 
-# An optional base disk for the hvf machine (an ext4 image), which
-# `micropod setup` clones a new machine's disk from without a download.
-# Releases do not ship one yet (it is not pinned or built by CI).
-hvf_base_disk=()
+# An optional base disk for the hvf machine (raw .ext4 or zstd-compressed
+# .ext4.zst), which `micropod setup` provisions a new machine's disk from
+# without a network download.
 if [[ -n "${MICROPOD_HVF_BASE_DISK:-}" ]]; then
-    bash scripts/stage_hvf_base_disk.sh "$MICROPOD_HVF_BASE_DISK" "$APP_BUNDLE/Contents/Resources" "$DIST"
-    hvf_base_disk=(hvf-base-disk.ext4)
+    bash scripts/stage_hvf_base_disk.sh "$MICROPOD_HVF_BASE_DISK" "$APP_BUNDLE/Contents/Resources"
+fi
+
+# Optional offline sandbox vminit base disk (sandbox-vminit.ext4.zst or .ext4).
+if [[ -n "${MICROPOD_SANDBOX_VMINIT_DISK:-}" ]]; then
+    [ -f "$MICROPOD_SANDBOX_VMINIT_DISK" ] || { echo "!! MICROPOD_SANDBOX_VMINIT_DISK not found: $MICROPOD_SANDBOX_VMINIT_DISK" >&2; exit 1; }
+    vminit_name="sandbox-vminit.ext4.zst"
+    if [[ "$MICROPOD_SANDBOX_VMINIT_DISK" == *.ext4 ]]; then vminit_name="sandbox-vminit.ext4"; fi
+    install -m 644 "$MICROPOD_SANDBOX_VMINIT_DISK" "$APP_BUNDLE/Contents/Resources/$vminit_name"
+    echo "==> Sandbox vminit base disk bundled ($vminit_name)"
 fi
 
 # The in-VM helper for sandbox file operations, watches and idle sandboxes
@@ -307,6 +320,10 @@ MICROPOD_RUNTIME_CONFIGURATION=release MICROPOD_RUNTIME_SIGN_IDENTITY=- \
     MICROPOD_RUNTIME_GUEST_TOOL="$ROOT/$APP_BUNDLE/Contents/Resources/micropod-guest" \
     bash scripts/package_runtime_setup.sh
 
+# Generate Contents/Resources/release-manifest.json before the final bundle seal
+# so codesign covers it alongside all bundled host, HVF and sandbox assets.
+bash scripts/write_release_manifest.sh "$APP_BUNDLE"
+
 # Re-seal: the helpers above were copied into Contents/MacOS after the
 # first bundle signature, which left it invalid ("a sealed resource is
 # missing or invalid") for unsigned/local installs. No --deep, so the
@@ -321,8 +338,12 @@ chmod +x "$DIST/micropod"
 # `micropod sandbox` drives Virtualization.framework in-process.
 codesign --force --sign - --entitlements signing/micropod-cli.entitlements "$DIST/micropod"
 
-echo "==> Staging tarball"
-tar -czf "$DIST/Micropod.$VERSION.tgz" -C "$DIST" "$APP_NAME.app" micropod-mcp micropod-mcp-bin micropod ${oci_archive[@]+"${oci_archive[@]}"} ${hvf_archive[@]+"${hvf_archive[@]}"} ${hvf_base_disk[@]+"${hvf_base_disk[@]}"}
+echo "==> Staging deduplicated tarball (Micropod.app + bin/ symlinks)"
+rm -rf "$DIST/bin"
+mkdir -p "$DIST/bin"
+ln -sfn "../$APP_NAME.app/Contents/MacOS/micropod-cli" "$DIST/bin/micropod"
+ln -sfn "../$APP_NAME.app/Contents/MacOS/MicropodMCP" "$DIST/bin/micropod-mcp"
+tar -czf "$DIST/Micropod.$VERSION.tgz" -C "$DIST" "$APP_NAME.app" bin/micropod bin/micropod-mcp
 
 # Nothing above fails when a piece of the HVF runtime could not be built or
 # found: this does, naming each one. MICROPOD_PACKAGE_WITHOUT_HVF=1 makes a

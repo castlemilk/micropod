@@ -80,6 +80,8 @@ final class SelfUpdateTransactionTests: XCTestCase {
     private let checks = SelfUpdate.ReleaseChecks(
         signedByRelease: { _ in true }, reportedVersion: { _ in "micropod 9.9.9\n" }, hvfEntitlement: false)
 
+    private var rollbackDir: URL { base.appendingPathComponent("cli-rollback") }
+
     private func installRelease() throws {
         let files = SelfUpdate.installedFiles(cli: install.appendingPathComponent("micropod"))
         XCTAssertEqual(
@@ -87,7 +89,8 @@ final class SelfUpdateTransactionTests: XCTestCase {
             ["micropod-cli", "MicropodMCP", "MicropodAPI", "micropod-docker-shim", "micropod-sharedfs"])
         try SelfUpdate.installRelease(
             from: app, version: try XCTUnwrap(ReleaseVersion("9.9.9")), revision: nil, files: files, hvf: hvf,
-            checks: checks, progress: { _ in })
+            checks: checks, cleanBackups: true, rollbackDirectory: rollbackDir, previousVersion: "0.14.0",
+            progress: { _ in })
     }
 
     private func installed(_ name: String) throws -> String {
@@ -95,19 +98,20 @@ final class SelfUpdateTransactionTests: XCTestCase {
     }
 
     private func leftovers() throws -> [String] {
-        try FileManager.default.contentsOfDirectory(atPath: install.path).filter { $0.contains(".update-") }
+        try FileManager.default.contentsOfDirectory(atPath: install.path).filter {
+            $0.contains(".update-") || $0.hasSuffix(".bak")
+        }
     }
 
-    func testEverythingIsReplacedAndTheHVFPayloadIsStagedNotActivated() throws {
+    func testEverythingIsReplacedBackupsAreCleanedAndRollbackRestoresPreviousBinaries() async throws {
         try fixture()
         try installRelease()
         XCTAssertEqual(try installed("micropod"), "new micropod-cli")
         XCTAssertEqual(try installed("micropod-mcp-bin"), "new MicropodMCP")
         XCTAssertEqual(try installed("micropod-api-bin"), "new MicropodAPI", "the API server updates too")
-        XCTAssertEqual(try installed("micropod-api-bin.bak"), "old micropod-api-bin")
         XCTAssertEqual(try installed("micropod-docker-shim"), "new micropod-docker-shim", "and the Docker shim")
         XCTAssertEqual(try installed("micropod-sharedfs"), "new micropod-sharedfs")
-        XCTAssertEqual(try leftovers(), [])
+        XCTAssertEqual(try leftovers(), [], "temporary staging files and .bak copies are cleaned up on success")
         let status = HVFPayloadStore.status(layout: hvf)
         XCTAssertEqual(status.staged?.version, "9.9.9")
         XCTAssertEqual(status.current?.origin, HVFPayloadManifest.flatOrigin, "the flat install stays current")
@@ -115,6 +119,16 @@ final class SelfUpdateTransactionTests: XCTestCase {
         XCTAssertTrue(status.updatePending)
         XCTAssertEqual(
             try String(contentsOf: hvf.kernel, encoding: .utf8), "kernel-old", "nothing boots the release yet")
+
+        // Roll back restores every binary from the snapshot cleanly.
+        let rolled = try await SelfUpdate.rollback(rollbackDirectory: rollbackDir, hvf: nil)
+        XCTAssertEqual(rolled.restoredVersion, "0.14.0")
+        XCTAssertEqual(rolled.fromVersion, "9.9.9")
+        XCTAssertEqual(try installed("micropod"), "old micropod")
+        XCTAssertEqual(try installed("micropod-mcp-bin"), "old micropod-mcp-bin")
+        XCTAssertEqual(try installed("micropod-api-bin"), "old micropod-api-bin")
+        XCTAssertEqual(try installed("micropod-docker-shim"), "old micropod-docker-shim")
+        XCTAssertEqual(try installed("micropod-sharedfs"), "old micropod-sharedfs")
     }
 
     /// A daemon started from a file the update replaced keeps the old
