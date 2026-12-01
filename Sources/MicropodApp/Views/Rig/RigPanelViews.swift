@@ -22,7 +22,7 @@ struct RigMenuBarPanel: View {
 
     var body: some View {
         let now = Date()
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
             header
             RigMachineCard(machine: machine, monitor: monitor, controls: controls, compact: true, now: now)
             containersSection(now: now)
@@ -38,12 +38,13 @@ struct RigMenuBarPanel: View {
 
     private var header: some View {
         let health = monitor.health(machine: machine)
-        return HStack(spacing: 10) {
-            BrandMark(size: 34)
-            VStack(alignment: .leading, spacing: 3) {
+        return HStack(spacing: Tokens.Spacing.md) {
+            BrandMark(size: 32)
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                 Text(AppInstance.marker.map { "Micropod \($0)" } ?? "Micropod")
                     .font(.system(size: 16, weight: .semibold))
-                HStack(spacing: 5) {
+                    .foregroundStyle(Tokens.Palette.primary)
+                HStack(spacing: Tokens.Spacing.xs) {
                     Image(systemName: health.indicator.symbol).font(.system(size: 7, weight: .bold))
                         .foregroundStyle(health.indicator.color)
                     Text(headerLine(health)).font(Tokens.Typography.metadata)
@@ -52,13 +53,14 @@ struct RigMenuBarPanel: View {
                 .accessibilityElement(children: .combine)
                 .help(health.reasons.joined(separator: "\n"))
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: Tokens.Spacing.xs)
             Button {
                 monitor.refreshNow()
             } label: {
-                Image(systemName: "arrow.clockwise").frame(width: 26, height: 26).contentShape(Rectangle())
+                Image(systemName: "arrow.clockwise").frame(width: 28, height: 28).contentShape(Rectangle())
             }
             .buttonStyle(.plain).foregroundStyle(Tokens.Palette.secondary)
+            .subtleHoverSurface(cornerRadius: Tokens.Radius.sm)
             .help("Read the machine again").accessibilityLabel("Refresh")
             overflowMenu
         }
@@ -86,9 +88,10 @@ struct RigMenuBarPanel: View {
             Divider()
             Button("Quit Micropod", systemImage: "power") { NSApp.terminate(nil) }
         } label: {
-            Image(systemName: "ellipsis").frame(width: 26, height: 26).contentShape(Rectangle())
+            Image(systemName: "ellipsis").frame(width: 28, height: 28).contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .subtleHoverSurface(cornerRadius: Tokens.Radius.sm)
         .help("Logs, status and more").accessibilityLabel("More actions")
     }
 
@@ -101,7 +104,7 @@ struct RigMenuBarPanel: View {
             containers, capacity: monitor.capacity.value, usage: monitor.usage,
             defaultTrust: monitor.caches.value?.policy?.defaultTrust, now: now)
         let starts = RigStartFacts.make(capacity: monitor.capacity.value, metrics: monitor.metrics.value)
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             RigSectionHeading(title: "Containers", icon: "container") {
                 Button("View all") { open(.rig) }
                     .buttonStyle(.plain).foregroundStyle(Tokens.Palette.accentText)
@@ -155,7 +158,7 @@ struct RigMenuBarPanel: View {
                                 Text(
                                     "+\(rest.count) more job\(rest.count == 1 ? "" : "s") · \(rest.reduce(0) { $0 + $1.running }) running"
                                 )
-                                .font(.system(size: 10)).foregroundStyle(Tokens.Palette.tertiary)
+                                .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.tertiary)
                             }
                         }
                     }
@@ -170,7 +173,7 @@ struct RigMenuBarPanel: View {
                                     failures > 0 ? Tokens.Palette.danger : Tokens.Palette.tertiary)
                             }
                         }
-                        .font(.system(size: 10).monospacedDigit())
+                        .font(Tokens.Typography.micro.monospacedDigit())
                         .help(
                             "Start latency over the engine's latest starts (create to process running). Teardown \(starts.teardownP50 ?? "—") p50, \(starts.teardownP95 ?? "—") p95."
                         )
@@ -185,7 +188,7 @@ struct RigMenuBarPanel: View {
     private func cachesSection(now: Date) -> some View {
         let facts = RigCacheFacts.make(monitor.caches.value, now: now)
         let storage = RigStorageFacts.make(monitor.diskUsage.value)
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             RigSectionHeading(title: "Caches", icon: "cache") {
                 Button("Manage") { open(.rig) }
                     .buttonStyle(.plain).foregroundStyle(Tokens.Palette.accentText)
@@ -263,7 +266,7 @@ struct RigMenuBarPanel: View {
     // MARK: Activity
 
     private var activitySection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             Text("Recent activity").font(Tokens.Typography.metadata.weight(.semibold))
                 .foregroundStyle(Tokens.Palette.secondary)
             ForEach(monitor.activity.prefix(Self.activityShown)) { entry in
@@ -273,11 +276,11 @@ struct RigMenuBarPanel: View {
     }
 
     private var bottomActions: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Tokens.Spacing.sm) {
             Button {
                 open(.rig)
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: Tokens.Spacing.xs) {
                     WorkspaceIcon(name: "microvm", size: 14, fallback: "server.rack")
                     Text("Rig details")
                 }
@@ -287,7 +290,7 @@ struct RigMenuBarPanel: View {
             Button {
                 Task { await controls.copyMachineStatus() }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: Tokens.Spacing.xs) {
                     Image(systemName: "doc.on.doc")
                     Text("Copy status")
                 }
@@ -319,28 +322,28 @@ struct RigMachineCard: View {
             version: monitor.version.value, capacity: monitor.capacity.value, now: now)
         let shown = compact ? facts.filter { Self.compactFacts.contains($0.label) } : facts
         VStack(alignment: .leading, spacing: compact ? 5 : 7) {
-            HStack(spacing: 8) {
-                StatusDot(color: machine.color, size: 7, active: machine.transitioning)
+            HStack(spacing: Tokens.Spacing.sm) {
+                StatusDot(color: machine.color, size: 8, active: machine.transitioning)
                 Text(machine.headline).font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Tokens.Palette.primary).lineLimit(1).fixedSize()
-                Spacer(minLength: 4)
+                Spacer(minLength: Tokens.Spacing.xs)
                 actions
             }
             if let reason = machine.reason {
-                Text(reason).font(.system(size: 10)).foregroundStyle(Tokens.Palette.danger)
+                Text(reason).font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.danger)
                     .lineLimit(2).truncationMode(.tail).help(reason)
             }
             ForEach(shown) { fact in
                 RigFactRow(fact: fact, compact: compact)
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
+        .padding(.horizontal, Tokens.Spacing.md).padding(.vertical, Tokens.Spacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface(cornerRadius: Tokens.Radius.lg, fillOpacity: 1)
     }
 
     @ViewBuilder private var actions: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: Tokens.Spacing.xs) {
             if machine.canStart {
                 Button("Start…") { Task { await controls.requestMachine(.start) } }
                     .accessibilityLabel("Start the machine")
@@ -428,7 +431,7 @@ struct RigGroupLine: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(group.title).font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Tokens.Palette.primary).lineLimit(1).truncationMode(.middle)
-                Text(subtitle).font(.system(size: 10)).foregroundStyle(Tokens.Palette.tertiary).lineLimit(1)
+                Text(subtitle).font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.tertiary).lineLimit(1)
                     .truncationMode(.tail)
             }
             Spacer(minLength: 4)
@@ -436,7 +439,7 @@ struct RigGroupLine: View {
                 Text(group.cores.map { "\(RigFormat.cores($0)) cores" } ?? "— cores")
                 Text(group.memoryBytes.map { RigFormat.bytes($0) } ?? "—")
             }
-            .font(.system(size: 10).monospacedDigit()).foregroundStyle(Tokens.Palette.secondary)
+            .font(Tokens.Typography.micro.monospacedDigit()).foregroundStyle(Tokens.Palette.secondary)
             .fixedSize(horizontal: true, vertical: false)
         }
         .frame(height: 36)
@@ -463,19 +466,19 @@ struct RigActivityLine: View {
     let entry: RigActivity
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: Tokens.Spacing.sm) {
             Image(
                 systemName: entry.level == .error
                     ? "exclamationmark.circle" : entry.level == .success ? "checkmark.circle" : "clock"
             )
-            .font(.system(size: 10))
+            .font(Tokens.Typography.micro)
             .foregroundStyle(entry.level == .error ? Tokens.Palette.danger : Tokens.Palette.tertiary).frame(width: 12)
             Text(entry.message).lineLimit(1).truncationMode(.tail)
-            Spacer(minLength: 4)
+            Spacer(minLength: Tokens.Spacing.xs)
             Text(entry.at.formatted(.relative(presentation: .named)))
                 .foregroundStyle(Tokens.Palette.tertiary).fixedSize(horizontal: true, vertical: false)
         }
-        .font(.system(size: 10)).foregroundStyle(Tokens.Palette.secondary)
+        .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.secondary)
         .help(entry.message).accessibilityElement(children: .combine)
     }
 }
@@ -486,11 +489,11 @@ struct RigSectionHeading<Action: View>: View {
     @ViewBuilder var action: () -> Action
 
     var body: some View {
-        HStack {
+        HStack(spacing: Tokens.Spacing.xs) {
             WorkspaceIcon(name: icon, size: 14, fallback: "square.stack.3d.up")
                 .foregroundStyle(Tokens.Palette.secondary)
             Text(title).fontWeight(.semibold).foregroundStyle(Tokens.Palette.secondary)
-            Spacer(minLength: 4)
+            Spacer(minLength: Tokens.Spacing.xs)
             action()
         }
         .font(Tokens.Typography.metadata)
@@ -501,7 +504,7 @@ struct RigCard<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        content().padding(.horizontal, 10).padding(.vertical, 8)
+        content().padding(.horizontal, Tokens.Spacing.md).padding(.vertical, Tokens.Spacing.sm)
             .frame(maxWidth: .infinity, alignment: .leading)
             .cardSurface(cornerRadius: Tokens.Radius.lg, fillOpacity: 1)
     }
@@ -515,7 +518,7 @@ struct RigValueRow: View {
         HStack(spacing: 4) {
             Text(title).foregroundStyle(Tokens.Palette.secondary).lineLimit(1)
             Spacer(minLength: 2)
-            Text(value).monospacedDigit().foregroundStyle(Tokens.Palette.primary).lineLimit(1)
+            Text(value).fontWeight(.medium).monospacedDigit().foregroundStyle(Tokens.Palette.primary).lineLimit(1)
                 .truncationMode(.head)
         }
         .font(Tokens.Typography.metadata)
@@ -540,7 +543,7 @@ struct RigStaleNote: View {
 
     var body: some View {
         Text("Stale (\(RigFormat.ago(since, now: now))): \(error)")
-            .font(.system(size: 10)).foregroundStyle(Tokens.Palette.warning).lineLimit(1).truncationMode(.tail)
+            .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.warning).lineLimit(1).truncationMode(.tail)
             .help(error)
     }
 }
@@ -551,7 +554,7 @@ struct RigMessageLine: View {
 
     var body: some View {
         Label(text, systemImage: error ? "exclamationmark.triangle" : "checkmark.circle")
-            .font(.system(size: 10)).foregroundStyle(error ? Tokens.Palette.danger : Tokens.Palette.success)
+            .font(Tokens.Typography.micro).foregroundStyle(error ? Tokens.Palette.danger : Tokens.Palette.success)
             .lineLimit(3).textSelection(.enabled)
     }
 }

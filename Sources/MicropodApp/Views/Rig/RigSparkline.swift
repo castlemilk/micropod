@@ -6,7 +6,7 @@ import SwiftUI
 enum RigResourceColor {
     static let cpu = Tokens.Chart.cpu
     static let memory = Tokens.Chart.memory
-    static let disk = Tokens.Chart.networkRx
+    static let disk = Tokens.Chart.storage
     static let pids = Tokens.Palette.tertiary
     static let io = Tokens.Chart.diskRead
     static let pressure = Tokens.Palette.warning

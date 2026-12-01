@@ -16,7 +16,7 @@ struct RigMonitorSettings: View {
             WorkspacePageHeader(
                 title: "Settings", subtitle: "A rig monitor: it watches the hvf machine and changes nothing by itself",
                 icon: "settings", fallback: "gearshape"
-            ) { EmptyView() }
+            )
             .padding(Tokens.Spacing.contentInset)
             .frame(maxWidth: 860)
             .frame(maxWidth: .infinity, alignment: .top)
@@ -37,7 +37,8 @@ struct RigMonitorSettings: View {
                     Text(
                         "Every 15 s while the panel or the Rig tab is open: one engine request per container running for 10 s or more. Unlike the other reads the engine counts it, and a container that exits during it adds an error to the engine's recent issues."
                     )
-                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.secondary).fixedSize(
+                        horizontal: false, vertical: true)
                 }
                 Section("Caches") {
                     Toggle("Read each job's cache record from the local Cuttlefish agent", isOn: $readCacheHistory)
@@ -45,7 +46,8 @@ struct RigMonitorSettings: View {
                     Text(
                         "Every minute while the Rig tab or the panel is open: the records after the last one read from 127.0.0.1:5555/cache/history (the newest 640 on the first read), kept in memory for 24 hours. They say which stores each job found, attached or skipped. Off, cache health shows the stores alone."
                     )
-                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.secondary).fixedSize(
+                        horizontal: false, vertical: true)
                 }
                 Section("Machine") {
                     LabeledContent("State", value: store.hvfMachine.headline)
@@ -53,7 +55,7 @@ struct RigMonitorSettings: View {
                     Text(
                         "Autostart, the watchdog mode, host reach and the cache trust policy are set with the `micropod` CLI, not here."
                     )
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.secondary)
                 }
                 Section("What this build does") {
                     Text(
@@ -68,7 +70,8 @@ struct RigMonitorSettings: View {
                         cache scope prune.
                         """
                     )
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.secondary).fixedSize(
+                        horizontal: false, vertical: true)
                     LabeledContent("Version") {
                         Text(
                             "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev") · \(Bundle.main.object(forInfoDictionaryKey: "MicropodSourceRevision") as? String ?? "unknown revision")"
