@@ -2,19 +2,28 @@
 # Cut a Micropod release tag (vX.Y.Z) on master after verifying clean tree,
 # origin/master sync, and a matching successful same-commit HVF runtime pin.
 #
+# A tag build publishes a GitHub Release (and makes it Latest) that NO update
+# feed offers: neither appcast lists it, so Sparkle, `micropod update` and
+# `cuttle micropod upgrade` without --version never see it, and the version can
+# never be qualified afterwards (qualification refuses an existing release).
+# Feed-reachable releases go through `task release:all` (qualify -> record ->
+# publish). This script therefore requires --no-feed.
+#
 # Usage:
-#   scripts/release_cut.sh [--repo <owner/repo>] [--no-watch] <X.Y.Z>
+#   scripts/release_cut.sh [--repo <owner/repo>] [--no-watch] --no-feed <X.Y.Z>
 set -euo pipefail
 
 REPO="${MICROPOD_REPO:-castlemilk/micropod}"
 WATCH=1
+NO_FEED=0
 VERSION=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --repo) REPO="$2"; shift 2 ;;
         --no-watch) WATCH=0; shift ;;
-        -h | --help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --no-feed) NO_FEED=1; shift ;;
+        -h | --help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "!! unknown option: $1" >&2; exit 2 ;;
         *)
             [ -z "$VERSION" ] || { echo "!! provide one version only" >&2; exit 2; }
@@ -29,6 +38,11 @@ if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; th
     exit 2
 fi
 TAG="v${VERSION}"
+if [ "$NO_FEED" -ne 1 ]; then
+    echo "!! a tag build of $TAG would be on no update feed, and $TAG could never be qualified afterwards." >&2
+    echo "!! Use 'task release:all VERSION=$VERSION' (qualify -> record -> publish), or pass --no-feed to cut it anyway." >&2
+    exit 2
+fi
 
 for tool in git gh jq; do
     command -v "$tool" >/dev/null 2>&1 || { echo "!! missing required tool: $tool" >&2; exit 1; }

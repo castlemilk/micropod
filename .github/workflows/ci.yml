@@ -37,6 +37,10 @@ jobs:
           actionlint .github/workflows/*.yml
       - name: Release publication policy tests
         run: node --test scripts/release_publication.test.mjs
+      - name: Qualified release record tests
+        run: node --test scripts/write_qualified_record.test.mjs
+      - name: Appcast policy and feed offer tests
+        run: python3 -m unittest discover -s scripts -p 'test_appcast_policy.py' -v
       - name: Qualify shell syntax gate
         run: node --test scripts/check_shell_syntax.test.mjs
       - name: Release payload verifier tests
