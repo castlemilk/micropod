@@ -678,6 +678,32 @@ final class FakeRigReader: RigReading, @unchecked Sendable {
         return pruneResult
     }
 
+    /// GetMachineResources' answer (nil: an API without it) and how
+    /// SetMachineResources answers each request.
+    var sizingAnswer: Micropod_V1_MachineResources?
+    var setResourcesAnswer:
+        @Sendable (Micropod_V1_SetMachineResourcesRequest) throws -> Micropod_V1_SetMachineResourcesResult = { _ in
+            .with { $0.changes = ["vCPUs 16 → 12 at the next restart"] }
+        }
+    private var setResources: [Micropod_V1_SetMachineResourcesRequest] = []
+    var setResourcesRequests: [Micropod_V1_SetMachineResourcesRequest] { lock.withLock { setResources } }
+
+    func machineResources() async throws -> Micropod_V1_MachineResources {
+        note("sizing")
+        guard let sizingAnswer else {
+            throw LocalAPI.RemoteError(code: "unimplemented", message: "machine resources are not available")
+        }
+        return sizingAnswer
+    }
+
+    func setMachineResources(_ request: Micropod_V1_SetMachineResourcesRequest) async throws
+        -> Micropod_V1_SetMachineResourcesResult
+    {
+        note(request.dryRun ? "setResources dry" : "setResources")
+        lock.withLock { setResources.append(request) }
+        return try setResourcesAnswer(request)
+    }
+
     /// The engine's stats answers, in order (the last repeats); none: an
     /// engine without the routes.
     var engineStatsAnswers: [Result<Micropod_V1_EngineContainerStatsList, Error>] = []
@@ -903,7 +929,10 @@ final class RigMonitorTests: XCTestCase {
         _ = await monitor.pass()
         try await waitUntil { reader.calls.contains("record") && reader.calls.contains("update") }
         try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(Set(reader.calls), ["record", "update"], "the engine routes wait for a serving machine")
+        // The machine's size is the API's (files on the Mac): a stopped
+        // machine still has one.
+        XCTAssertEqual(
+            Set(reader.calls), ["record", "update", "sizing"], "the engine routes wait for a serving machine")
     }
 
     // MARK: Controls

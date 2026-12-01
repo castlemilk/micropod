@@ -504,6 +504,21 @@ final class APIHandlers: Sendable {
                         "dockerEndpoint": "unix://" + linkURL.path,
                     ])
 
+            case ("rig", .get) where segments == ["v1", "rig", "resources"]:
+                return unary(await machineResources().message)
+
+            // The body is SetMachineResourcesRequest as JSON.
+            case ("rig", .put) where segments == ["v1", "rig", "resources"]:
+                do {
+                    let req = try decode(Micropod_V1_SetMachineResourcesRequest.self, request.body, binary: false)
+                    return unary(try await setMachineResources(req))
+                } catch let error as ConnectDecodeError {
+                    let status =
+                        [.invalidArgument: 400, .failedPrecondition: 409, .unavailable: 503][error.code] ?? 500
+                    return .json(
+                        status, ["code": error.code.rawValue, "message": error.message, "error": error.message])
+                }
+
             case ("rig", .get) where segments == ["v1", "rig", "capacity"]:
                 do {
                     return unary(try await machineCapacity())

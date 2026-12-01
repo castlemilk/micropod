@@ -19,7 +19,7 @@ final class IsolatedRuntimeRequestPolicyTests: XCTestCase {
         // SetDefaultRuntime does; the machine's payload and lifecycle.
         for method in [
             "GetRigMode", "SetRigMode", "GetHVFUpdateStatus", "ApplyHVFUpdate", "RollbackHVFUpdate", "ControlMachine",
-            "SetMachineAutostart", "SetupMachine",
+            "SetMachineAutostart", "SetupMachine", "GetMachineResources", "SetMachineResources",
         ] {
             for service in ["RigService", "SystemService"] {
                 XCTAssertFalse(
@@ -27,7 +27,10 @@ final class IsolatedRuntimeRequestPolicyTests: XCTestCase {
                 )
             }
         }
-        for path in ["/v1/rig/mode", "/v1/rig/hvf/update", "/v1/rig/hvf/update/rollback", "/v1/rig/hvf/link-socket"] {
+        for path in [
+            "/v1/rig/mode", "/v1/rig/hvf/update", "/v1/rig/hvf/update/rollback", "/v1/rig/hvf/link-socket",
+            "/v1/rig/resources",
+        ] {
             XCTAssertFalse(IsolatedRuntimeRequestPolicy.allows(path), path)
         }
         for path in [

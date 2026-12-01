@@ -15,7 +15,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file micropod/v1/rig.proto.
  */
 export const file_micropod_v1_rig: GenFile = /*@__PURE__*/
-  fileDesc("ChVtaWNyb3BvZC92MS9yaWcucHJvdG8SC21pY3JvcG9kLnYxIj4KDVJpZ01vZGVPcHRpb24SDAoEbmFtZRgBIAEoCRIOCgZlbmdpbmUYAiABKAkSDwoHc3VtbWFyeRgDIAEoCSJbCgdSaWdNb2RlEgwKBG1vZGUYASABKAkSFwoPZGVmYXVsdF9ydW50aW1lGAIgASgJEikKBW1vZGVzGAMgAygLMhoubWljcm9wb2QudjEuUmlnTW9kZU9wdGlvbiIqChFTZXRSaWdNb2RlUmVxdWVzdBIVCgRtb2RlGAEgASgJQge6SARyAhABIpkDCgxSaWdDYWNoZURpc2sSDwoHbW91bnRlZBgBIAEoCBISCgpjb25maWd1cmVkGAIgASgIEhQKB21pc3NpbmcYAyABKAlIAIgBARIOCgZzb3VyY2UYBCABKAkSEwoGcmVhc29uGAUgASgJSAGIAQESEgoFc3RhdGUYBiABKAlIAogBARITCgZkZXZpY2UYByABKAlIA4gBARIdChBtb3VudF9pbmZvX2Vycm9yGAggASgJSASIAQESFwoKc2l6ZV9ieXRlcxgJIAEoBEgFiAEBEhcKCmZyZWVfYnl0ZXMYCiABKARIBogBARIVCg1zaGFyZWRfY2FjaGVzGAsgASgJEhgKC3VuYXZhaWxhYmxlGAwgASgJSAeIAQESDwoHc3VtbWFyeRgNIAEoCUIKCghfbWlzc2luZ0IJCgdfcmVhc29uQggKBl9zdGF0ZUIJCgdfZGV2aWNlQhMKEV9tb3VudF9pbmZvX2Vycm9yQg0KC19zaXplX2J5dGVzQg0KC19mcmVlX2J5dGVzQg4KDF91bmF2YWlsYWJsZSL7AQoMUmlnSFZGSGVhbHRoEhEKCWluc3RhbGxlZBgBIAEoCBINCgVwaGFzZRgCIAEoCRIPCgdzdW1tYXJ5GAMgASgJEgwKBHJvb3QYBCABKAkSFwoPZG9ja2VyX2VuZHBvaW50GAUgASgJEhoKEmNhY2hlX2Rpc2tfcHJlc2VudBgGIAEoCBItCgpjYWNoZV9kaXNrGAcgASgLMhkubWljcm9wb2QudjEuUmlnQ2FjaGVEaXNrEhUKDXNoYXJlZF9jYWNoZXMYCCABKAkSFgoOdXBkYXRlX3BlbmRpbmcYCSABKAgSFwoPcGF5bG9hZF92ZXJzaW9uGAogASgJIqQBChVSaWdDYWNoZVBvbGljeVN1bW1hcnkSDAoEbW9kZRgBIAEoCRIRCglzaGFyZWRfbDAYAiABKAgSFQoNZGVmYXVsdF90cnVzdBgDIAEoCRIQCghnb19wcm94eRgEIAEoCRISCgp0b29sX2NvdW50GAUgASgFEhUKDWRvY2tlcl9zb2NrZXQYBiABKAkSFgoOZGVmYXVsdF9saW1pdHMYByABKAkiKwoLUmlnRGVwcHJveHkSCwoDdXJsGAEgASgJEg8KB2hlYWx0aHkYAiABKAgi7AEKCVJpZ0hlYWx0aBIMCgRtb2RlGAEgASgJEhcKD2RlZmF1bHRfcnVudGltZRgCIAEoCRImCgNodmYYAyABKAsyGS5taWNyb3BvZC52MS5SaWdIVkZIZWFsdGgSOAoMY2FjaGVfcG9saWN5GAQgASgLMiIubWljcm9wb2QudjEuUmlnQ2FjaGVQb2xpY3lTdW1tYXJ5EioKCGRlcHByb3h5GAUgASgLMhgubWljcm9wb2QudjEuUmlnRGVwcHJveHkSGQoMY29uZmlnX2Vycm9yGAYgASgJSACIAQFCDwoNX2NvbmZpZ19lcnJvciLsAQoSSFZGUGF5bG9hZE1hbmlmZXN0Eg4KBnNjaGVtYRgBIAEoBRIPCgd2ZXJzaW9uGAIgASgJEhAKCHJldmlzaW9uGAMgASgJEhQKDGluc3RhbGxlZF9hdBgEIAEoCRI9CgdkaWdlc3RzGAUgAygLMiwubWljcm9wb2QudjEuSFZGUGF5bG9hZE1hbmlmZXN0LkRpZ2VzdHNFbnRyeRITCgZvcmlnaW4YBiABKAlIAIgBARouCgxEaWdlc3RzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIJCgdfb3JpZ2luIpoFCg9IVkZVcGRhdGVTdGF0dXMSGQoMY3VycmVudF9wYXRoGAEgASgJSACIAQESGgoNcHJldmlvdXNfcGF0aBgCIAEoCUgBiAEBEhgKC3N0YWdlZF9wYXRoGAMgASgJSAKIAQESHAoPa25vd25fZ29vZF9wYXRoGAQgASgJSAOIAQESMAoHY3VycmVudBgFIAEoCzIfLm1pY3JvcG9kLnYxLkhWRlBheWxvYWRNYW5pZmVzdBIxCghwcmV2aW91cxgGIAEoCzIfLm1pY3JvcG9kLnYxLkhWRlBheWxvYWRNYW5pZmVzdBIvCgZzdGFnZWQYByABKAsyHy5taWNyb3BvZC52MS5IVkZQYXlsb2FkTWFuaWZlc3QSMwoKa25vd25fZ29vZBgIIAEoCzIfLm1pY3JvcG9kLnYxLkhWRlBheWxvYWRNYW5pZmVzdBIZCgxydW5uaW5nX3BhdGgYCSABKAlIBIgBARIcCg9ydW5uaW5nX3ZlcnNpb24YCiABKAlIBYgBARIdChBydW5uaW5nX3JldmlzaW9uGAsgASgJSAaIAQESFgoOdXBkYXRlX3BlbmRpbmcYDCABKAgSGgoSYXZhaWxhYmxlX3ZlcnNpb25zGA0gAygJEiQKF2xhc3RfYWN0aXZhdGlvbl9mYWlsdXJlGA4gASgJSAeIAQFCDwoNX2N1cnJlbnRfcGF0aEIQCg5fcHJldmlvdXNfcGF0aEIOCgxfc3RhZ2VkX3BhdGhCEgoQX2tub3duX2dvb2RfcGF0aEIPCg1fcnVubmluZ19wYXRoQhIKEF9ydW5uaW5nX3ZlcnNpb25CEwoRX3J1bm5pbmdfcmV2aXNpb25CGgoYX2xhc3RfYWN0aXZhdGlvbl9mYWlsdXJlIiEKEEhWRlVwZGF0ZVJlcXVlc3QSDQoFZm9yY2UYASABKAgikgIKD0hWRlVwZGF0ZVJlc3VsdBIOCgZhY3Rpb24YASABKAkSGQoMZnJvbV92ZXJzaW9uGAIgASgJSACIAQESFwoKdG9fdmVyc2lvbhgDIAEoCUgBiAEBEhkKEWFjdGl2ZV9jb250YWluZXJzGAQgASgFEg4KBmRldGFpbBgFIAEoCRIbCg50YXJnZXRfdmVyc2lvbhgGIAEoCUgCiAEBEiQKF3N3aXRjaG92ZXJfbWlsbGlzZWNvbmRzGAcgASgDSAOIAQFCDwoNX2Zyb21fdmVyc2lvbkINCgtfdG9fdmVyc2lvbkIRCg9fdGFyZ2V0X3ZlcnNpb25CGgoYX3N3aXRjaG92ZXJfbWlsbGlzZWNvbmRzIq8DCg9IVkZNYWNoaW5lU3RhdGUSDQoFcGhhc2UYASABKAkSFgoOc3VwZXJ2aXNvcl9waWQYAiABKAUSFAoHdm1tX3BpZBgDIAEoBUgAiAEBEhcKCnN0YXJ0ZWRfYXQYBCABKAlIAYgBARIVCghyZWFkeV9hdBgFIAEoCUgCiAEBEhUKDXJlc3RhcnRfY291bnQYBiABKAUSHQoQbGFzdF9leGl0X3JlYXNvbhgHIAEoCUgDiAEBEhsKDmxhc3RfZXhpdF9jb2RlGAggASgFSASIAQESIAoTbG9hZGVkX3BheWxvYWRfcGF0aBgJIAEoCUgFiAEBEiMKFmxvYWRlZF9wYXlsb2FkX3ZlcnNpb24YCiABKAlIBogBARISCgp1cGRhdGVkX2F0GAsgASgJQgoKCF92bW1fcGlkQg0KC19zdGFydGVkX2F0QgsKCV9yZWFkeV9hdEITChFfbGFzdF9leGl0X3JlYXNvbkIRCg9fbGFzdF9leGl0X2NvZGVCFgoUX2xvYWRlZF9wYXlsb2FkX3BhdGhCGQoXX2xvYWRlZF9wYXlsb2FkX3ZlcnNpb24ihQcKEEhWRk1hY2hpbmVTdGF0dXMSDAoEcm9vdBgBIAEoCRIOCgZzb2NrZXQYAiABKAkSDwoHbWlzc2luZxgDIAMoCRIRCglpbnN0YWxsZWQYBCABKAgSFAoHcHJvYmxlbRgFIAEoCUgAiAEBEhgKEHN1cGVydmlzb3JfYWxpdmUYBiABKAgSDQoFcGhhc2UYByABKAkSKwoFc3RhdGUYCCABKAsyHC5taWNyb3BvZC52MS5IVkZNYWNoaW5lU3RhdGUSGAoLc3RhdGVfZXJyb3IYCSABKAlIAYgBARIWCg51cGRhdGVfcGVuZGluZxgKIAEoCBIPCgdzdW1tYXJ5GAsgASgJEhoKEnN0b3BwZWRfb25fcmVxdWVzdBgMIAEoCBIbCg5lbmdpbmVfdmVyc2lvbhgNIAEoCUgCiAEBEh8KEmVuZ2luZV9hcGlfdmVyc2lvbhgOIAEoCUgDiAEBEiMKFmVuZ2luZV9taW5fYXBpX3ZlcnNpb24YDyABKAlIBIgBARISCgpkaXNrX2ZsdXNoGBAgASgJEh0KEGNvbnRhaW5lcnNfdG90YWwYESABKAVIBYgBARIfChJjb250YWluZXJzX3J1bm5pbmcYEiABKAVIBogBARIRCglyZWFkaW5lc3MYEyABKAkSGwoOZmFpbHVyZV9yZWFzb24YFCABKAlIB4gBARItCgpjYWNoZV9kaXNrGBUgASgLMhkubWljcm9wb2QudjEuUmlnQ2FjaGVEaXNrEjMKCWF1dG9zdGFydBgWIAEoCzIgLm1pY3JvcG9kLnYxLkhWRk1hY2hpbmVBdXRvc3RhcnQSFwoPZG9ja2VyX2VuZHBvaW50GBcgASgJEhwKD3BheWxvYWRfdmVyc2lvbhgYIAEoCUgIiAEBEhsKDnN0YWdlZF92ZXJzaW9uGBkgASgJSAmIAQFCCgoIX3Byb2JsZW1CDgoMX3N0YXRlX2Vycm9yQhEKD19lbmdpbmVfdmVyc2lvbkIVChNfZW5naW5lX2FwaV92ZXJzaW9uQhkKF19lbmdpbmVfbWluX2FwaV92ZXJzaW9uQhMKEV9jb250YWluZXJzX3RvdGFsQhUKE19jb250YWluZXJzX3J1bm5pbmdCEQoPX2ZhaWx1cmVfcmVhc29uQhIKEF9wYXlsb2FkX3ZlcnNpb25CEQoPX3N0YWdlZF92ZXJzaW9uIuoBChNIVkZNYWNoaW5lQXV0b3N0YXJ0Eg8KB2VuYWJsZWQYASABKAgSDgoGbG9hZGVkGAIgASgIEg0KBWxhYmVsGAMgASgJEhIKCnBsaXN0X3BhdGgYBCABKAkSFAoHcHJvZ3JhbRgFIAEoCUgAiAEBEiEKFGV4aXRfdGltZW91dF9zZWNvbmRzGAYgASgFSAGIAQESFAoHcHJvYmxlbRgHIAEoCUgCiAEBEg8KB3N1bW1hcnkYCCABKAlCCgoIX3Byb2dyYW1CFwoVX2V4aXRfdGltZW91dF9zZWNvbmRzQgoKCF9wcm9ibGVtIjwKGlNldE1hY2hpbmVBdXRvc3RhcnRSZXF1ZXN0Eg8KB2VuYWJsZWQYASABKAgSDQoFZm9yY2UYAiABKAgifgoTU2V0dXBNYWNoaW5lUmVxdWVzdBIUCgxwYXlsb2FkX3BhdGgYASABKAkSEQoJZGlza19mcm9tGAIgASgJEhgKEGNhY2hlX2Rpc2tfYnl0ZXMYAyABKAQSFQoNbm9fY2FjaGVfZGlzaxgEIAEoCBINCgVzdGFydBgFIAEoCCI9ChBTZXR1cE1hY2hpbmVTdGVwEgoKAmlkGAEgASgJEg0KBXN0YXRlGAIgASgJEg4KBmRldGFpbBgDIAEoCSJ+ChJTZXR1cE1hY2hpbmVSZXN1bHQSCgoCb2sYASABKAgSLAoFc3RlcHMYAiADKAsyHS5taWNyb3BvZC52MS5TZXR1cE1hY2hpbmVTdGVwEi4KB21hY2hpbmUYAyABKAsyHS5taWNyb3BvZC52MS5IVkZNYWNoaW5lU3RhdHVzIlMKFUNvbnRyb2xNYWNoaW5lUmVxdWVzdBIrCgZhY3Rpb24YASABKAlCG7pIGHIWUgVzdGFydFIEc3RvcFIHcmVzdGFydBINCgVmb3JjZRgCIAEoCCK4BAoPTWFjaGluZUNhcGFjaXR5EhcKD3NhbXBsZWRfdW5peF9tcxgBIAEoAxIMCgRjcHVzGAIgASgNEhQKDG1lbW9yeV9ieXRlcxgDIAEoBBIPCgdwaWRfbWF4GAQgASgEEhYKDm1heF9jb250YWluZXJzGAUgASgNEh0KFWZhbWlseV9jb250YWluZXJzX21heBgGIAEoDRIdChVyZWxheV9jb25uZWN0aW9uc19tYXgYByABKA0SKAoFdXNhZ2UYCCABKAsyGS5taWNyb3BvZC52MS5NYWNoaW5lVXNhZ2USMgoKY29udGFpbmVycxgJIAEoCzIeLm1pY3JvcG9kLnYxLk1hY2hpbmVDb250YWluZXJzEi4KBmVuZ2luZRgKIAEoCzIeLm1pY3JvcG9kLnYxLk1hY2hpbmVFbmdpbmVMb2FkEi4KCHByZXNzdXJlGAsgASgLMhwubWljcm9wb2QudjEuTWFjaGluZVByZXNzdXJlEikKB29zX2Rpc2sYDCABKAsyGC5taWNyb3BvZC52MS5NYWNoaW5lRGlzaxIxCgpjYWNoZV9kaXNrGA0gASgLMhgubWljcm9wb2QudjEuTWFjaGluZURpc2tIAIgBARIuCghoZWFkcm9vbRgOIAEoCzIcLm1pY3JvcG9kLnYxLk1hY2hpbmVIZWFkcm9vbRImCgRob3N0GA8gASgLMhgubWljcm9wb2QudjEuTWFjaGluZUhvc3RCDQoLX2NhY2hlX2Rpc2sirQIKDE1hY2hpbmVVc2FnZRIZChFjcHVfYnVzeV9mcmFjdGlvbhgBIAEoARIVCg1jcHVfYnVzeV9jcHVzGAIgASgBEg0KBWxvYWQxGAMgASgBEg0KBWxvYWQ1GAQgASgBEg4KBmxvYWQxNRgFIAEoARIQCghydW5uYWJsZRgGIAEoDRINCgV0YXNrcxgHIAEoDRIeChZtZW1vcnlfYXZhaWxhYmxlX2J5dGVzGAggASgEEhkKEW1lbW9yeV91c2VkX2J5dGVzGAkgASgEEhcKD3N3YXBfdXNlZF9ieXRlcxgKIAEoBBISCgpvcGVuX2ZpbGVzGAsgASgEEhkKEWNvbm50cmFja19lbnRyaWVzGAwgASgEEhkKEXJlbGF5X2Nvbm5lY3Rpb25zGA0gASgNIuwBChFNYWNoaW5lQ29udGFpbmVycxINCgV0b3RhbBgBIAEoDRIPCgdydW5uaW5nGAIgASgNEhAKCHN0YXJ0aW5nGAMgASgNEg8KB2NyZWF0ZWQYBCABKA0SDgoGZXhpdGVkGAUgASgNEhsKE3JlcXVlc3RlZF9taWxsaV9jcHUYBiABKAMSHgoWcmVxdWVzdGVkX21lbW9yeV9ieXRlcxgHIAEoAxIZChF3aXRob3V0X2NwdV9saW1pdBgIIAEoDRIsCghmYW1pbGllcxgJIAMoCzIaLm1pY3JvcG9kLnYxLk1hY2hpbmVGYW1pbHkiegoNTWFjaGluZUZhbWlseRIMCgRuYW1lGAEgASgJEg8KB3J1bm5pbmcYAiABKA0SDQoFdG90YWwYAyABKA0SGwoTcmVxdWVzdGVkX21pbGxpX2NwdRgEIAEoAxIeChZyZXF1ZXN0ZWRfbWVtb3J5X2J5dGVzGAUgASgDIowBChFNYWNoaW5lRW5naW5lTG9hZBIZChFjcmVhdGVzX2luX2ZsaWdodBgBIAEoDRIYChBzdGFydHNfaW5fZmxpZ2h0GAIgASgNEhQKDHN0YXJ0X3A1MF9tcxgDIAEoDRIUCgxzdGFydF9wOTVfbXMYBCABKA0SFgoOc3RhcnRzX3NhbXBsZWQYBSABKA0iqgEKD01hY2hpbmVQcmVzc3VyZRIRCglhdmFpbGFibGUYASABKAgSKgoDY3B1GAIgASgLMh0ubWljcm9wb2QudjEuUHJlc3N1cmVSZXNvdXJjZRItCgZtZW1vcnkYAyABKAsyHS5taWNyb3BvZC52MS5QcmVzc3VyZVJlc291cmNlEikKAmlvGAQgASgLMh0ubWljcm9wb2QudjEuUHJlc3N1cmVSZXNvdXJjZSJsChBQcmVzc3VyZVJlc291cmNlEisKBHNvbWUYASABKAsyHS5taWNyb3BvZC52MS5QcmVzc3VyZUF2ZXJhZ2VzEisKBGZ1bGwYAiABKAsyHS5taWNyb3BvZC52MS5QcmVzc3VyZUF2ZXJhZ2VzIkAKEFByZXNzdXJlQXZlcmFnZXMSDQoFYXZnMTAYASABKAESDQoFYXZnNjAYAiABKAESDgoGYXZnMzAwGAMgASgBIjYKC01hY2hpbmVEaXNrEhMKC3RvdGFsX2J5dGVzGAEgASgEEhIKCmZyZWVfYnl0ZXMYAiABKAQi2wEKD01hY2hpbmVIZWFkcm9vbRISCgpjb250YWluZXJzGAEgASgNEhYKDnVuZGVyX3ByZXNzdXJlGAIgASgIEg8KB3JlYXNvbnMYAyADKAkSEgoKbGltaXRlZF9ieRgEIAEoCRIQCgh1bml0X2NwdRgFIAEoARIZChF1bml0X21lbW9yeV9ieXRlcxgGIAEoBBIOCgZieV9jcHUYByABKA0SEQoJYnlfbWVtb3J5GAggASgNEhAKCGJ5X3Rhc2tzGAkgASgNEhUKDWJ5X2NvbnRhaW5lcnMYCiABKA0ieQoLTWFjaGluZUhvc3QSDAoEY3B1cxgBIAEoDRIUCgxtZW1vcnlfYnl0ZXMYAiABKAQSHgoWbWVtb3J5X2F2YWlsYWJsZV9ieXRlcxgDIAEoBBIXCg9tZW1vcnlfcHJlc3N1cmUYBCABKAkSDQoFbG9hZDEYBSABKAEyzwkKClJpZ1NlcnZpY2USOgoMR2V0UmlnSGVhbHRoEhIubWljcm9wb2QudjEuRW1wdHkaFi5taWNyb3BvZC52MS5SaWdIZWFsdGgSNgoKR2V0UmlnTW9kZRISLm1pY3JvcG9kLnYxLkVtcHR5GhQubWljcm9wb2QudjEuUmlnTW9kZRJCCgpTZXRSaWdNb2RlEh4ubWljcm9wb2QudjEuU2V0UmlnTW9kZVJlcXVlc3QaFC5taWNyb3BvZC52MS5SaWdNb2RlEkYKEkdldEhWRlVwZGF0ZVN0YXR1cxISLm1pY3JvcG9kLnYxLkVtcHR5GhwubWljcm9wb2QudjEuSFZGVXBkYXRlU3RhdHVzEk0KDkFwcGx5SFZGVXBkYXRlEh0ubWljcm9wb2QudjEuSFZGVXBkYXRlUmVxdWVzdBocLm1pY3JvcG9kLnYxLkhWRlVwZGF0ZVJlc3VsdBJQChFSb2xsYmFja0hWRlVwZGF0ZRIdLm1pY3JvcG9kLnYxLkhWRlVwZGF0ZVJlcXVlc3QaHC5taWNyb3BvZC52MS5IVkZVcGRhdGVSZXN1bHQSRQoQR2V0TWFjaGluZVN0YXR1cxISLm1pY3JvcG9kLnYxLkVtcHR5Gh0ubWljcm9wb2QudjEuSFZGTWFjaGluZVN0YXR1cxJGChJHZXRNYWNoaW5lQ2FwYWNpdHkSEi5taWNyb3BvZC52MS5FbXB0eRocLm1pY3JvcG9kLnYxLk1hY2hpbmVDYXBhY2l0eRJgChhMaXN0RW5naW5lQ29udGFpbmVyU3RhdHMSHS5taWNyb3BvZC52MS5FbmdpbmVTdGF0c1F1ZXJ5GiUubWljcm9wb2QudjEuRW5naW5lQ29udGFpbmVyU3RhdHNMaXN0Em4KF0dldEVuZ2luZUNvbnRhaW5lclN0YXRzEisubWljcm9wb2QudjEuR2V0RW5naW5lQ29udGFpbmVyU3RhdHNSZXF1ZXN0GiYubWljcm9wb2QudjEuRW5naW5lQ29udGFpbmVyU3RhdHNSZXBseRJaChVMaXN0RW5naW5lRmFtaWx5U3RhdHMSHS5taWNyb3BvZC52MS5FbmdpbmVTdGF0c1F1ZXJ5GiIubWljcm9wb2QudjEuRW5naW5lRmFtaWx5U3RhdHNMaXN0ElwKFUdldEVuZ2luZU1hY2hpbmVTdGF0cxIdLm1pY3JvcG9kLnYxLkVuZ2luZVN0YXRzUXVlcnkaJC5taWNyb3BvZC52MS5FbmdpbmVNYWNoaW5lU3RhdHNSZXBseRJTCg5Db250cm9sTWFjaGluZRIiLm1pY3JvcG9kLnYxLkNvbnRyb2xNYWNoaW5lUmVxdWVzdBodLm1pY3JvcG9kLnYxLkhWRk1hY2hpbmVTdGF0dXMSXQoTU2V0TWFjaGluZUF1dG9zdGFydBInLm1pY3JvcG9kLnYxLlNldE1hY2hpbmVBdXRvc3RhcnRSZXF1ZXN0Gh0ubWljcm9wb2QudjEuSFZGTWFjaGluZVN0YXR1cxJRCgxTZXR1cE1hY2hpbmUSIC5taWNyb3BvZC52MS5TZXR1cE1hY2hpbmVSZXF1ZXN0Gh8ubWljcm9wb2QudjEuU2V0dXBNYWNoaW5lUmVzdWx0QkJaQGdpdGh1Yi5jb20vY2FzdGxlbWlsay9taWNyb3BvZC9zZGsvZ28vZ2VuL21pY3JvcG9kL3YxO21pY3JvcG9kdjFiBnByb3RvMw", [file_buf_validate_validate, file_micropod_v1_api, file_micropod_v1_stats]);
+  fileDesc("ChVtaWNyb3BvZC92MS9yaWcucHJvdG8SC21pY3JvcG9kLnYxIj4KDVJpZ01vZGVPcHRpb24SDAoEbmFtZRgBIAEoCRIOCgZlbmdpbmUYAiABKAkSDwoHc3VtbWFyeRgDIAEoCSJbCgdSaWdNb2RlEgwKBG1vZGUYASABKAkSFwoPZGVmYXVsdF9ydW50aW1lGAIgASgJEikKBW1vZGVzGAMgAygLMhoubWljcm9wb2QudjEuUmlnTW9kZU9wdGlvbiIqChFTZXRSaWdNb2RlUmVxdWVzdBIVCgRtb2RlGAEgASgJQge6SARyAhABIpkDCgxSaWdDYWNoZURpc2sSDwoHbW91bnRlZBgBIAEoCBISCgpjb25maWd1cmVkGAIgASgIEhQKB21pc3NpbmcYAyABKAlIAIgBARIOCgZzb3VyY2UYBCABKAkSEwoGcmVhc29uGAUgASgJSAGIAQESEgoFc3RhdGUYBiABKAlIAogBARITCgZkZXZpY2UYByABKAlIA4gBARIdChBtb3VudF9pbmZvX2Vycm9yGAggASgJSASIAQESFwoKc2l6ZV9ieXRlcxgJIAEoBEgFiAEBEhcKCmZyZWVfYnl0ZXMYCiABKARIBogBARIVCg1zaGFyZWRfY2FjaGVzGAsgASgJEhgKC3VuYXZhaWxhYmxlGAwgASgJSAeIAQESDwoHc3VtbWFyeRgNIAEoCUIKCghfbWlzc2luZ0IJCgdfcmVhc29uQggKBl9zdGF0ZUIJCgdfZGV2aWNlQhMKEV9tb3VudF9pbmZvX2Vycm9yQg0KC19zaXplX2J5dGVzQg0KC19mcmVlX2J5dGVzQg4KDF91bmF2YWlsYWJsZSL7AQoMUmlnSFZGSGVhbHRoEhEKCWluc3RhbGxlZBgBIAEoCBINCgVwaGFzZRgCIAEoCRIPCgdzdW1tYXJ5GAMgASgJEgwKBHJvb3QYBCABKAkSFwoPZG9ja2VyX2VuZHBvaW50GAUgASgJEhoKEmNhY2hlX2Rpc2tfcHJlc2VudBgGIAEoCBItCgpjYWNoZV9kaXNrGAcgASgLMhkubWljcm9wb2QudjEuUmlnQ2FjaGVEaXNrEhUKDXNoYXJlZF9jYWNoZXMYCCABKAkSFgoOdXBkYXRlX3BlbmRpbmcYCSABKAgSFwoPcGF5bG9hZF92ZXJzaW9uGAogASgJIqQBChVSaWdDYWNoZVBvbGljeVN1bW1hcnkSDAoEbW9kZRgBIAEoCRIRCglzaGFyZWRfbDAYAiABKAgSFQoNZGVmYXVsdF90cnVzdBgDIAEoCRIQCghnb19wcm94eRgEIAEoCRISCgp0b29sX2NvdW50GAUgASgFEhUKDWRvY2tlcl9zb2NrZXQYBiABKAkSFgoOZGVmYXVsdF9saW1pdHMYByABKAkiKwoLUmlnRGVwcHJveHkSCwoDdXJsGAEgASgJEg8KB2hlYWx0aHkYAiABKAgi7AEKCVJpZ0hlYWx0aBIMCgRtb2RlGAEgASgJEhcKD2RlZmF1bHRfcnVudGltZRgCIAEoCRImCgNodmYYAyABKAsyGS5taWNyb3BvZC52MS5SaWdIVkZIZWFsdGgSOAoMY2FjaGVfcG9saWN5GAQgASgLMiIubWljcm9wb2QudjEuUmlnQ2FjaGVQb2xpY3lTdW1tYXJ5EioKCGRlcHByb3h5GAUgASgLMhgubWljcm9wb2QudjEuUmlnRGVwcHJveHkSGQoMY29uZmlnX2Vycm9yGAYgASgJSACIAQFCDwoNX2NvbmZpZ19lcnJvciLsAQoSSFZGUGF5bG9hZE1hbmlmZXN0Eg4KBnNjaGVtYRgBIAEoBRIPCgd2ZXJzaW9uGAIgASgJEhAKCHJldmlzaW9uGAMgASgJEhQKDGluc3RhbGxlZF9hdBgEIAEoCRI9CgdkaWdlc3RzGAUgAygLMiwubWljcm9wb2QudjEuSFZGUGF5bG9hZE1hbmlmZXN0LkRpZ2VzdHNFbnRyeRITCgZvcmlnaW4YBiABKAlIAIgBARouCgxEaWdlc3RzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIJCgdfb3JpZ2luIpoFCg9IVkZVcGRhdGVTdGF0dXMSGQoMY3VycmVudF9wYXRoGAEgASgJSACIAQESGgoNcHJldmlvdXNfcGF0aBgCIAEoCUgBiAEBEhgKC3N0YWdlZF9wYXRoGAMgASgJSAKIAQESHAoPa25vd25fZ29vZF9wYXRoGAQgASgJSAOIAQESMAoHY3VycmVudBgFIAEoCzIfLm1pY3JvcG9kLnYxLkhWRlBheWxvYWRNYW5pZmVzdBIxCghwcmV2aW91cxgGIAEoCzIfLm1pY3JvcG9kLnYxLkhWRlBheWxvYWRNYW5pZmVzdBIvCgZzdGFnZWQYByABKAsyHy5taWNyb3BvZC52MS5IVkZQYXlsb2FkTWFuaWZlc3QSMwoKa25vd25fZ29vZBgIIAEoCzIfLm1pY3JvcG9kLnYxLkhWRlBheWxvYWRNYW5pZmVzdBIZCgxydW5uaW5nX3BhdGgYCSABKAlIBIgBARIcCg9ydW5uaW5nX3ZlcnNpb24YCiABKAlIBYgBARIdChBydW5uaW5nX3JldmlzaW9uGAsgASgJSAaIAQESFgoOdXBkYXRlX3BlbmRpbmcYDCABKAgSGgoSYXZhaWxhYmxlX3ZlcnNpb25zGA0gAygJEiQKF2xhc3RfYWN0aXZhdGlvbl9mYWlsdXJlGA4gASgJSAeIAQFCDwoNX2N1cnJlbnRfcGF0aEIQCg5fcHJldmlvdXNfcGF0aEIOCgxfc3RhZ2VkX3BhdGhCEgoQX2tub3duX2dvb2RfcGF0aEIPCg1fcnVubmluZ19wYXRoQhIKEF9ydW5uaW5nX3ZlcnNpb25CEwoRX3J1bm5pbmdfcmV2aXNpb25CGgoYX2xhc3RfYWN0aXZhdGlvbl9mYWlsdXJlIiEKEEhWRlVwZGF0ZVJlcXVlc3QSDQoFZm9yY2UYASABKAgikgIKD0hWRlVwZGF0ZVJlc3VsdBIOCgZhY3Rpb24YASABKAkSGQoMZnJvbV92ZXJzaW9uGAIgASgJSACIAQESFwoKdG9fdmVyc2lvbhgDIAEoCUgBiAEBEhkKEWFjdGl2ZV9jb250YWluZXJzGAQgASgFEg4KBmRldGFpbBgFIAEoCRIbCg50YXJnZXRfdmVyc2lvbhgGIAEoCUgCiAEBEiQKF3N3aXRjaG92ZXJfbWlsbGlzZWNvbmRzGAcgASgDSAOIAQFCDwoNX2Zyb21fdmVyc2lvbkINCgtfdG9fdmVyc2lvbkIRCg9fdGFyZ2V0X3ZlcnNpb25CGgoYX3N3aXRjaG92ZXJfbWlsbGlzZWNvbmRzIq8DCg9IVkZNYWNoaW5lU3RhdGUSDQoFcGhhc2UYASABKAkSFgoOc3VwZXJ2aXNvcl9waWQYAiABKAUSFAoHdm1tX3BpZBgDIAEoBUgAiAEBEhcKCnN0YXJ0ZWRfYXQYBCABKAlIAYgBARIVCghyZWFkeV9hdBgFIAEoCUgCiAEBEhUKDXJlc3RhcnRfY291bnQYBiABKAUSHQoQbGFzdF9leGl0X3JlYXNvbhgHIAEoCUgDiAEBEhsKDmxhc3RfZXhpdF9jb2RlGAggASgFSASIAQESIAoTbG9hZGVkX3BheWxvYWRfcGF0aBgJIAEoCUgFiAEBEiMKFmxvYWRlZF9wYXlsb2FkX3ZlcnNpb24YCiABKAlIBogBARISCgp1cGRhdGVkX2F0GAsgASgJQgoKCF92bW1fcGlkQg0KC19zdGFydGVkX2F0QgsKCV9yZWFkeV9hdEITChFfbGFzdF9leGl0X3JlYXNvbkIRCg9fbGFzdF9leGl0X2NvZGVCFgoUX2xvYWRlZF9wYXlsb2FkX3BhdGhCGQoXX2xvYWRlZF9wYXlsb2FkX3ZlcnNpb24ihQcKEEhWRk1hY2hpbmVTdGF0dXMSDAoEcm9vdBgBIAEoCRIOCgZzb2NrZXQYAiABKAkSDwoHbWlzc2luZxgDIAMoCRIRCglpbnN0YWxsZWQYBCABKAgSFAoHcHJvYmxlbRgFIAEoCUgAiAEBEhgKEHN1cGVydmlzb3JfYWxpdmUYBiABKAgSDQoFcGhhc2UYByABKAkSKwoFc3RhdGUYCCABKAsyHC5taWNyb3BvZC52MS5IVkZNYWNoaW5lU3RhdGUSGAoLc3RhdGVfZXJyb3IYCSABKAlIAYgBARIWCg51cGRhdGVfcGVuZGluZxgKIAEoCBIPCgdzdW1tYXJ5GAsgASgJEhoKEnN0b3BwZWRfb25fcmVxdWVzdBgMIAEoCBIbCg5lbmdpbmVfdmVyc2lvbhgNIAEoCUgCiAEBEh8KEmVuZ2luZV9hcGlfdmVyc2lvbhgOIAEoCUgDiAEBEiMKFmVuZ2luZV9taW5fYXBpX3ZlcnNpb24YDyABKAlIBIgBARISCgpkaXNrX2ZsdXNoGBAgASgJEh0KEGNvbnRhaW5lcnNfdG90YWwYESABKAVIBYgBARIfChJjb250YWluZXJzX3J1bm5pbmcYEiABKAVIBogBARIRCglyZWFkaW5lc3MYEyABKAkSGwoOZmFpbHVyZV9yZWFzb24YFCABKAlIB4gBARItCgpjYWNoZV9kaXNrGBUgASgLMhkubWljcm9wb2QudjEuUmlnQ2FjaGVEaXNrEjMKCWF1dG9zdGFydBgWIAEoCzIgLm1pY3JvcG9kLnYxLkhWRk1hY2hpbmVBdXRvc3RhcnQSFwoPZG9ja2VyX2VuZHBvaW50GBcgASgJEhwKD3BheWxvYWRfdmVyc2lvbhgYIAEoCUgIiAEBEhsKDnN0YWdlZF92ZXJzaW9uGBkgASgJSAmIAQFCCgoIX3Byb2JsZW1CDgoMX3N0YXRlX2Vycm9yQhEKD19lbmdpbmVfdmVyc2lvbkIVChNfZW5naW5lX2FwaV92ZXJzaW9uQhkKF19lbmdpbmVfbWluX2FwaV92ZXJzaW9uQhMKEV9jb250YWluZXJzX3RvdGFsQhUKE19jb250YWluZXJzX3J1bm5pbmdCEQoPX2ZhaWx1cmVfcmVhc29uQhIKEF9wYXlsb2FkX3ZlcnNpb25CEQoPX3N0YWdlZF92ZXJzaW9uIuoBChNIVkZNYWNoaW5lQXV0b3N0YXJ0Eg8KB2VuYWJsZWQYASABKAgSDgoGbG9hZGVkGAIgASgIEg0KBWxhYmVsGAMgASgJEhIKCnBsaXN0X3BhdGgYBCABKAkSFAoHcHJvZ3JhbRgFIAEoCUgAiAEBEiEKFGV4aXRfdGltZW91dF9zZWNvbmRzGAYgASgFSAGIAQESFAoHcHJvYmxlbRgHIAEoCUgCiAEBEg8KB3N1bW1hcnkYCCABKAlCCgoIX3Byb2dyYW1CFwoVX2V4aXRfdGltZW91dF9zZWNvbmRzQgoKCF9wcm9ibGVtIjwKGlNldE1hY2hpbmVBdXRvc3RhcnRSZXF1ZXN0Eg8KB2VuYWJsZWQYASABKAgSDQoFZm9yY2UYAiABKAgifgoTU2V0dXBNYWNoaW5lUmVxdWVzdBIUCgxwYXlsb2FkX3BhdGgYASABKAkSEQoJZGlza19mcm9tGAIgASgJEhgKEGNhY2hlX2Rpc2tfYnl0ZXMYAyABKAQSFQoNbm9fY2FjaGVfZGlzaxgEIAEoCBINCgVzdGFydBgFIAEoCCI9ChBTZXR1cE1hY2hpbmVTdGVwEgoKAmlkGAEgASgJEg0KBXN0YXRlGAIgASgJEg4KBmRldGFpbBgDIAEoCSJ+ChJTZXR1cE1hY2hpbmVSZXN1bHQSCgoCb2sYASABKAgSLAoFc3RlcHMYAiADKAsyHS5taWNyb3BvZC52MS5TZXR1cE1hY2hpbmVTdGVwEi4KB21hY2hpbmUYAyABKAsyHS5taWNyb3BvZC52MS5IVkZNYWNoaW5lU3RhdHVzIlMKFUNvbnRyb2xNYWNoaW5lUmVxdWVzdBIrCgZhY3Rpb24YASABKAlCG7pIGHIWUgVzdGFydFIEc3RvcFIHcmVzdGFydBINCgVmb3JjZRgCIAEoCCK4BAoPTWFjaGluZUNhcGFjaXR5EhcKD3NhbXBsZWRfdW5peF9tcxgBIAEoAxIMCgRjcHVzGAIgASgNEhQKDG1lbW9yeV9ieXRlcxgDIAEoBBIPCgdwaWRfbWF4GAQgASgEEhYKDm1heF9jb250YWluZXJzGAUgASgNEh0KFWZhbWlseV9jb250YWluZXJzX21heBgGIAEoDRIdChVyZWxheV9jb25uZWN0aW9uc19tYXgYByABKA0SKAoFdXNhZ2UYCCABKAsyGS5taWNyb3BvZC52MS5NYWNoaW5lVXNhZ2USMgoKY29udGFpbmVycxgJIAEoCzIeLm1pY3JvcG9kLnYxLk1hY2hpbmVDb250YWluZXJzEi4KBmVuZ2luZRgKIAEoCzIeLm1pY3JvcG9kLnYxLk1hY2hpbmVFbmdpbmVMb2FkEi4KCHByZXNzdXJlGAsgASgLMhwubWljcm9wb2QudjEuTWFjaGluZVByZXNzdXJlEikKB29zX2Rpc2sYDCABKAsyGC5taWNyb3BvZC52MS5NYWNoaW5lRGlzaxIxCgpjYWNoZV9kaXNrGA0gASgLMhgubWljcm9wb2QudjEuTWFjaGluZURpc2tIAIgBARIuCghoZWFkcm9vbRgOIAEoCzIcLm1pY3JvcG9kLnYxLk1hY2hpbmVIZWFkcm9vbRImCgRob3N0GA8gASgLMhgubWljcm9wb2QudjEuTWFjaGluZUhvc3RCDQoLX2NhY2hlX2Rpc2sirQIKDE1hY2hpbmVVc2FnZRIZChFjcHVfYnVzeV9mcmFjdGlvbhgBIAEoARIVCg1jcHVfYnVzeV9jcHVzGAIgASgBEg0KBWxvYWQxGAMgASgBEg0KBWxvYWQ1GAQgASgBEg4KBmxvYWQxNRgFIAEoARIQCghydW5uYWJsZRgGIAEoDRINCgV0YXNrcxgHIAEoDRIeChZtZW1vcnlfYXZhaWxhYmxlX2J5dGVzGAggASgEEhkKEW1lbW9yeV91c2VkX2J5dGVzGAkgASgEEhcKD3N3YXBfdXNlZF9ieXRlcxgKIAEoBBISCgpvcGVuX2ZpbGVzGAsgASgEEhkKEWNvbm50cmFja19lbnRyaWVzGAwgASgEEhkKEXJlbGF5X2Nvbm5lY3Rpb25zGA0gASgNIuwBChFNYWNoaW5lQ29udGFpbmVycxINCgV0b3RhbBgBIAEoDRIPCgdydW5uaW5nGAIgASgNEhAKCHN0YXJ0aW5nGAMgASgNEg8KB2NyZWF0ZWQYBCABKA0SDgoGZXhpdGVkGAUgASgNEhsKE3JlcXVlc3RlZF9taWxsaV9jcHUYBiABKAMSHgoWcmVxdWVzdGVkX21lbW9yeV9ieXRlcxgHIAEoAxIZChF3aXRob3V0X2NwdV9saW1pdBgIIAEoDRIsCghmYW1pbGllcxgJIAMoCzIaLm1pY3JvcG9kLnYxLk1hY2hpbmVGYW1pbHkiegoNTWFjaGluZUZhbWlseRIMCgRuYW1lGAEgASgJEg8KB3J1bm5pbmcYAiABKA0SDQoFdG90YWwYAyABKA0SGwoTcmVxdWVzdGVkX21pbGxpX2NwdRgEIAEoAxIeChZyZXF1ZXN0ZWRfbWVtb3J5X2J5dGVzGAUgASgDIowBChFNYWNoaW5lRW5naW5lTG9hZBIZChFjcmVhdGVzX2luX2ZsaWdodBgBIAEoDRIYChBzdGFydHNfaW5fZmxpZ2h0GAIgASgNEhQKDHN0YXJ0X3A1MF9tcxgDIAEoDRIUCgxzdGFydF9wOTVfbXMYBCABKA0SFgoOc3RhcnRzX3NhbXBsZWQYBSABKA0iqgEKD01hY2hpbmVQcmVzc3VyZRIRCglhdmFpbGFibGUYASABKAgSKgoDY3B1GAIgASgLMh0ubWljcm9wb2QudjEuUHJlc3N1cmVSZXNvdXJjZRItCgZtZW1vcnkYAyABKAsyHS5taWNyb3BvZC52MS5QcmVzc3VyZVJlc291cmNlEikKAmlvGAQgASgLMh0ubWljcm9wb2QudjEuUHJlc3N1cmVSZXNvdXJjZSJsChBQcmVzc3VyZVJlc291cmNlEisKBHNvbWUYASABKAsyHS5taWNyb3BvZC52MS5QcmVzc3VyZUF2ZXJhZ2VzEisKBGZ1bGwYAiABKAsyHS5taWNyb3BvZC52MS5QcmVzc3VyZUF2ZXJhZ2VzIkAKEFByZXNzdXJlQXZlcmFnZXMSDQoFYXZnMTAYASABKAESDQoFYXZnNjAYAiABKAESDgoGYXZnMzAwGAMgASgBIjYKC01hY2hpbmVEaXNrEhMKC3RvdGFsX2J5dGVzGAEgASgEEhIKCmZyZWVfYnl0ZXMYAiABKAQi2wEKD01hY2hpbmVIZWFkcm9vbRISCgpjb250YWluZXJzGAEgASgNEhYKDnVuZGVyX3ByZXNzdXJlGAIgASgIEg8KB3JlYXNvbnMYAyADKAkSEgoKbGltaXRlZF9ieRgEIAEoCRIQCgh1bml0X2NwdRgFIAEoARIZChF1bml0X21lbW9yeV9ieXRlcxgGIAEoBBIOCgZieV9jcHUYByABKA0SEQoJYnlfbWVtb3J5GAggASgNEhAKCGJ5X3Rhc2tzGAkgASgNEhUKDWJ5X2NvbnRhaW5lcnMYCiABKA0i0AIKD01hY2hpbmVSZXNvdXJjZRIMCgRuYW1lGAEgASgJEgwKBHVuaXQYAiABKAkSFAoHY3VycmVudBgDIAEoBEgAiAEBEhIKCmNvbmZpZ3VyZWQYBCABKAQSFAoHcGVuZGluZxgFIAEoBEgBiAEBEhEKBHVzZWQYBiABKAFIAogBARILCgNtaW4YByABKAQSCwoDbWF4GAggASgEEgwKBHN0ZXAYCSABKAQSDwoHYXBwbGllcxgKIAEoCRIOCgZib3VuZHMYCyABKAkSGAoLdW5hdmFpbGFibGUYDCABKAlIA4gBARIhChRob3N0X2FsbG9jYXRlZF9ieXRlcxgNIAEoBEgEiAEBQgoKCF9jdXJyZW50QgoKCF9wZW5kaW5nQgcKBV91c2VkQg4KDF91bmF2YWlsYWJsZUIXChVfaG9zdF9hbGxvY2F0ZWRfYnl0ZXMisAEKFE1hY2hpbmVSZXNvdXJjZXNIb3N0EgwKBGNwdXMYASABKA0SFAoMbWVtb3J5X2J5dGVzGAIgASgEEhwKFG1lbW9yeV9yZXNlcnZlX2J5dGVzGAMgASgEEhkKEXZvbHVtZV9mcmVlX2J5dGVzGAQgASgEEhwKFHZvbHVtZV9yZXNlcnZlX2J5dGVzGAUgASgEEh0KFWRpc2tzX3Vud3JpdHRlbl9ieXRlcxgGIAEoBCLeAgoQTWFjaGluZVJlc291cmNlcxIvCglyZXNvdXJjZXMYASADKAsyHC5taWNyb3BvZC52MS5NYWNoaW5lUmVzb3VyY2USDQoFcGhhc2UYAiABKAkSFwoPcmVzdGFydF9wZW5kaW5nGAMgASgIEi8KBGhvc3QYBCABKAsyIS5taWNyb3BvZC52MS5NYWNoaW5lUmVzb3VyY2VzSG9zdBIfChJjb250YWluZXJzX3J1bm5pbmcYBSABKA1IAIgBARIZCgxsYXN0X291dGNvbWUYBiABKAlIAYgBARIcCg9sYXN0X291dGNvbWVfYXQYByABKAlIAogBARIbChNsYXN0X291dGNvbWVfZmFpbGVkGAggASgIEg0KBW5vdGVzGAkgAygJQhUKE19jb250YWluZXJzX3J1bm5pbmdCDwoNX2xhc3Rfb3V0Y29tZUISChBfbGFzdF9vdXRjb21lX2F0IsYDChpTZXRNYWNoaW5lUmVzb3VyY2VzUmVxdWVzdBIRCgRjcHVzGAEgASgNSACIAQESGQoMbWVtb3J5X2J5dGVzGAIgASgESAGIAQESGgoNb3NfZGlza19ieXRlcxgDIAEoBEgCiAEBEh0KEGNhY2hlX2Rpc2tfYnl0ZXMYBCABKARIA4gBARIfChJjYWNoZV9idWRnZXRfYnl0ZXMYBSABKARIBIgBARIqChJjYWNoZV9tYXhfYWdlX2RheXMYBiABKA1CCbpIBioEGJSdAkgFiAEBEiEKFGNhY2hlX21pbl9mcmVlX2J5dGVzGAcgASgESAaIAQESFgoOcmV2ZXJ0X3BlbmRpbmcYCCABKAgSDwoHZHJ5X3J1bhgJIAEoCBIPCgdyZXN0YXJ0GAogASgIEg0KBWZvcmNlGAsgASgIQgcKBV9jcHVzQg8KDV9tZW1vcnlfYnl0ZXNCEAoOX29zX2Rpc2tfYnl0ZXNCEwoRX2NhY2hlX2Rpc2tfYnl0ZXNCFQoTX2NhY2hlX2J1ZGdldF9ieXRlc0IVChNfY2FjaGVfbWF4X2FnZV9kYXlzQhcKFV9jYWNoZV9taW5fZnJlZV9ieXRlcyKFAQoZU2V0TWFjaGluZVJlc291cmNlc1Jlc3VsdBIwCglyZXNvdXJjZXMYASABKAsyHS5taWNyb3BvZC52MS5NYWNoaW5lUmVzb3VyY2VzEg8KB2NoYW5nZXMYAiADKAkSEAoId2FybmluZ3MYAyADKAkSEwoLYXBwbGllZF9ub3cYBCABKAgieQoLTWFjaGluZUhvc3QSDAoEY3B1cxgBIAEoDRIUCgxtZW1vcnlfYnl0ZXMYAiABKAQSHgoWbWVtb3J5X2F2YWlsYWJsZV9ieXRlcxgDIAEoBBIXCg9tZW1vcnlfcHJlc3N1cmUYBCABKAkSDQoFbG9hZDEYBSABKAEygQsKClJpZ1NlcnZpY2USOgoMR2V0UmlnSGVhbHRoEhIubWljcm9wb2QudjEuRW1wdHkaFi5taWNyb3BvZC52MS5SaWdIZWFsdGgSNgoKR2V0UmlnTW9kZRISLm1pY3JvcG9kLnYxLkVtcHR5GhQubWljcm9wb2QudjEuUmlnTW9kZRJCCgpTZXRSaWdNb2RlEh4ubWljcm9wb2QudjEuU2V0UmlnTW9kZVJlcXVlc3QaFC5taWNyb3BvZC52MS5SaWdNb2RlEkYKEkdldEhWRlVwZGF0ZVN0YXR1cxISLm1pY3JvcG9kLnYxLkVtcHR5GhwubWljcm9wb2QudjEuSFZGVXBkYXRlU3RhdHVzEk0KDkFwcGx5SFZGVXBkYXRlEh0ubWljcm9wb2QudjEuSFZGVXBkYXRlUmVxdWVzdBocLm1pY3JvcG9kLnYxLkhWRlVwZGF0ZVJlc3VsdBJQChFSb2xsYmFja0hWRlVwZGF0ZRIdLm1pY3JvcG9kLnYxLkhWRlVwZGF0ZVJlcXVlc3QaHC5taWNyb3BvZC52MS5IVkZVcGRhdGVSZXN1bHQSRQoQR2V0TWFjaGluZVN0YXR1cxISLm1pY3JvcG9kLnYxLkVtcHR5Gh0ubWljcm9wb2QudjEuSFZGTWFjaGluZVN0YXR1cxJGChJHZXRNYWNoaW5lQ2FwYWNpdHkSEi5taWNyb3BvZC52MS5FbXB0eRocLm1pY3JvcG9kLnYxLk1hY2hpbmVDYXBhY2l0eRJgChhMaXN0RW5naW5lQ29udGFpbmVyU3RhdHMSHS5taWNyb3BvZC52MS5FbmdpbmVTdGF0c1F1ZXJ5GiUubWljcm9wb2QudjEuRW5naW5lQ29udGFpbmVyU3RhdHNMaXN0Em4KF0dldEVuZ2luZUNvbnRhaW5lclN0YXRzEisubWljcm9wb2QudjEuR2V0RW5naW5lQ29udGFpbmVyU3RhdHNSZXF1ZXN0GiYubWljcm9wb2QudjEuRW5naW5lQ29udGFpbmVyU3RhdHNSZXBseRJaChVMaXN0RW5naW5lRmFtaWx5U3RhdHMSHS5taWNyb3BvZC52MS5FbmdpbmVTdGF0c1F1ZXJ5GiIubWljcm9wb2QudjEuRW5naW5lRmFtaWx5U3RhdHNMaXN0ElwKFUdldEVuZ2luZU1hY2hpbmVTdGF0cxIdLm1pY3JvcG9kLnYxLkVuZ2luZVN0YXRzUXVlcnkaJC5taWNyb3BvZC52MS5FbmdpbmVNYWNoaW5lU3RhdHNSZXBseRJTCg5Db250cm9sTWFjaGluZRIiLm1pY3JvcG9kLnYxLkNvbnRyb2xNYWNoaW5lUmVxdWVzdBodLm1pY3JvcG9kLnYxLkhWRk1hY2hpbmVTdGF0dXMSXQoTU2V0TWFjaGluZUF1dG9zdGFydBInLm1pY3JvcG9kLnYxLlNldE1hY2hpbmVBdXRvc3RhcnRSZXF1ZXN0Gh0ubWljcm9wb2QudjEuSFZGTWFjaGluZVN0YXR1cxJRCgxTZXR1cE1hY2hpbmUSIC5taWNyb3BvZC52MS5TZXR1cE1hY2hpbmVSZXF1ZXN0Gh8ubWljcm9wb2QudjEuU2V0dXBNYWNoaW5lUmVzdWx0EkgKE0dldE1hY2hpbmVSZXNvdXJjZXMSEi5taWNyb3BvZC52MS5FbXB0eRodLm1pY3JvcG9kLnYxLk1hY2hpbmVSZXNvdXJjZXMSZgoTU2V0TWFjaGluZVJlc291cmNlcxInLm1pY3JvcG9kLnYxLlNldE1hY2hpbmVSZXNvdXJjZXNSZXF1ZXN0GiYubWljcm9wb2QudjEuU2V0TWFjaGluZVJlc291cmNlc1Jlc3VsdEJCWkBnaXRodWIuY29tL2Nhc3RsZW1pbGsvbWljcm9wb2Qvc2RrL2dvL2dlbi9taWNyb3BvZC92MTttaWNyb3BvZHYxYgZwcm90bzM", [file_buf_validate_validate, file_micropod_v1_api, file_micropod_v1_stats]);
 
 /**
  * @generated from message micropod.v1.RigModeOption
@@ -1577,6 +1577,359 @@ export const MachineHeadroomSchema: GenMessage<MachineHeadroom> = /*@__PURE__*/
   messageDesc(file_micropod_v1_rig, 29);
 
 /**
+ * One resource of the machine's size (GetMachineResources). Every value is
+ * in `unit`.
+ *
+ * @generated from message micropod.v1.MachineResource
+ */
+export type MachineResource = Message<"micropod.v1.MachineResource"> & {
+  /**
+   * cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age or
+   * cache_min_free.
+   *
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * vcpus, bytes or days.
+   *
+   * @generated from field: string unit = 2;
+   */
+  unit: string;
+
+  /**
+   * What the running machine has; unset while it does not run or when it
+   * cannot be read. A cache setting is in force as configured.
+   *
+   * @generated from field: optional uint64 current = 3;
+   */
+  current?: bigint;
+
+  /**
+   * What the next start gets: machine.json, or the disk image's size. 0 is
+   * a cache setting that is off.
+   *
+   * @generated from field: uint64 configured = 4;
+   */
+  configured: bigint;
+
+  /**
+   * A change that waits for the next restart; unset when none waits.
+   *
+   * @generated from field: optional uint64 pending = 5;
+   */
+  pending?: bigint;
+
+  /**
+   * In use now: busy vCPUs, memory the guest uses, bytes on the disk's
+   * filesystem (the cache budget: on the cache disk); unset while the
+   * machine does not serve.
+   *
+   * @generated from field: optional double used = 6;
+   */
+  used?: number;
+
+  /**
+   * The values a change may take: min to max in steps of step. A disk's min
+   * is its size now; a cache setting may also be 0 (off).
+   *
+   * @generated from field: uint64 min = 7;
+   */
+  min: bigint;
+
+  /**
+   * @generated from field: uint64 max = 8;
+   */
+  max: bigint;
+
+  /**
+   * @generated from field: uint64 step = 9;
+   */
+  step: bigint;
+
+  /**
+   * live (applies at once), restart (at the next restart) or unavailable.
+   *
+   * @generated from field: string applies = 10;
+   */
+  applies: string;
+
+  /**
+   * Where min and max come from, one line.
+   *
+   * @generated from field: string bounds = 11;
+   */
+  bounds: string;
+
+  /**
+   * Why it cannot be changed (applies = unavailable).
+   *
+   * @generated from field: optional string unavailable = 12;
+   */
+  unavailable?: string;
+
+  /**
+   * What a disk image takes on the Mac now (it is sparse).
+   *
+   * @generated from field: optional uint64 host_allocated_bytes = 13;
+   */
+  hostAllocatedBytes?: bigint;
+};
+
+/**
+ * Describes the message micropod.v1.MachineResource.
+ * Use `create(MachineResourceSchema)` to create a new message.
+ */
+export const MachineResourceSchema: GenMessage<MachineResource> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_rig, 30);
+
+/**
+ * The Mac's share of the bounds.
+ *
+ * @generated from message micropod.v1.MachineResourcesHost
+ */
+export type MachineResourcesHost = Message<"micropod.v1.MachineResourcesHost"> & {
+  /**
+   * @generated from field: uint32 cpus = 1;
+   */
+  cpus: number;
+
+  /**
+   * @generated from field: uint64 memory_bytes = 2;
+   */
+  memoryBytes: bigint;
+
+  /**
+   * Kept for macOS and its apps: the machine gets at most memory_bytes less
+   * this.
+   *
+   * @generated from field: uint64 memory_reserve_bytes = 3;
+   */
+  memoryReserveBytes: bigint;
+
+  /**
+   * The volume that holds the disks: free space, the part kept free, and
+   * what the sparse disks may still write before they are full.
+   *
+   * @generated from field: uint64 volume_free_bytes = 4;
+   */
+  volumeFreeBytes: bigint;
+
+  /**
+   * @generated from field: uint64 volume_reserve_bytes = 5;
+   */
+  volumeReserveBytes: bigint;
+
+  /**
+   * @generated from field: uint64 disks_unwritten_bytes = 6;
+   */
+  disksUnwrittenBytes: bigint;
+};
+
+/**
+ * Describes the message micropod.v1.MachineResourcesHost.
+ * Use `create(MachineResourcesHostSchema)` to create a new message.
+ */
+export const MachineResourcesHostSchema: GenMessage<MachineResourcesHost> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_rig, 31);
+
+/**
+ * @generated from message micropod.v1.MachineResources
+ */
+export type MachineResources = Message<"micropod.v1.MachineResources"> & {
+  /**
+   * cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age,
+   * cache_min_free, in that order.
+   *
+   * @generated from field: repeated micropod.v1.MachineResource resources = 1;
+   */
+  resources: MachineResource[];
+
+  /**
+   * running, starting, stopping, stopped or failed.
+   *
+   * @generated from field: string phase = 2;
+   */
+  phase: string;
+
+  /**
+   * A change waits and the machine runs: a restart applies it.
+   *
+   * @generated from field: bool restart_pending = 3;
+   */
+  restartPending: boolean;
+
+  /**
+   * @generated from field: micropod.v1.MachineResourcesHost host = 4;
+   */
+  host?: MachineResourcesHost;
+
+  /**
+   * The containers running now, which a restart stops; unset when the
+   * guest did not say.
+   *
+   * @generated from field: optional uint32 containers_running = 5;
+   */
+  containersRunning?: number;
+
+  /**
+   * What the last start made of a change: applied, undone after a failed
+   * first boot, or a disk grow that failed; and when (RFC 3339).
+   *
+   * @generated from field: optional string last_outcome = 6;
+   */
+  lastOutcome?: string;
+
+  /**
+   * @generated from field: optional string last_outcome_at = 7;
+   */
+  lastOutcomeAt?: string;
+
+  /**
+   * @generated from field: bool last_outcome_failed = 8;
+   */
+  lastOutcomeFailed: boolean;
+
+  /**
+   * Why a figure is missing, and how to recover.
+   *
+   * @generated from field: repeated string notes = 9;
+   */
+  notes: string[];
+};
+
+/**
+ * Describes the message micropod.v1.MachineResources.
+ * Use `create(MachineResourcesSchema)` to create a new message.
+ */
+export const MachineResourcesSchema: GenMessage<MachineResources> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_rig, 32);
+
+/**
+ * Every field that is set is a change; one left out keeps its value. 0 turns
+ * a cache setting off.
+ *
+ * @generated from message micropod.v1.SetMachineResourcesRequest
+ */
+export type SetMachineResourcesRequest = Message<"micropod.v1.SetMachineResourcesRequest"> & {
+  /**
+   * @generated from field: optional uint32 cpus = 1;
+   */
+  cpus?: number;
+
+  /**
+   * A whole number of MiB.
+   *
+   * @generated from field: optional uint64 memory_bytes = 2;
+   */
+  memoryBytes?: bigint;
+
+  /**
+   * @generated from field: optional uint64 os_disk_bytes = 3;
+   */
+  osDiskBytes?: bigint;
+
+  /**
+   * @generated from field: optional uint64 cache_disk_bytes = 4;
+   */
+  cacheDiskBytes?: bigint;
+
+  /**
+   * The engine cache's total ceiling (machine.json cache.maxBytes).
+   *
+   * @generated from field: optional uint64 cache_budget_bytes = 5;
+   */
+  cacheBudgetBytes?: bigint;
+
+  /**
+   * @generated from field: optional uint32 cache_max_age_days = 6;
+   */
+  cacheMaxAgeDays?: number;
+
+  /**
+   * @generated from field: optional uint64 cache_min_free_bytes = 7;
+   */
+  cacheMinFreeBytes?: bigint;
+
+  /**
+   * Drop every change that waits for a restart: vCPUs and memory back to
+   * what runs (stopped: to the size before a change that never booted), no
+   * disk grow. Not with a change.
+   *
+   * @generated from field: bool revert_pending = 8;
+   */
+  revertPending: boolean;
+
+  /**
+   * Check only: the reply says what would change; nothing is written.
+   *
+   * @generated from field: bool dry_run = 9;
+   */
+  dryRun: boolean;
+
+  /**
+   * Apply what waits now: restart a running machine (as ControlMachine
+   * restart), or grow a stopped machine's disks without booting it.
+   *
+   * @generated from field: bool restart = 10;
+   */
+  restart: boolean;
+
+  /**
+   * With restart: restart even while containers run (interrupts them).
+   *
+   * @generated from field: bool force = 11;
+   */
+  force: boolean;
+};
+
+/**
+ * Describes the message micropod.v1.SetMachineResourcesRequest.
+ * Use `create(SetMachineResourcesRequestSchema)` to create a new message.
+ */
+export const SetMachineResourcesRequestSchema: GenMessage<SetMachineResourcesRequest> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_rig, 33);
+
+/**
+ * @generated from message micropod.v1.SetMachineResourcesResult
+ */
+export type SetMachineResourcesResult = Message<"micropod.v1.SetMachineResourcesResult"> & {
+  /**
+   * The machine's size afterwards.
+   *
+   * @generated from field: micropod.v1.MachineResources resources = 1;
+   */
+  resources?: MachineResources;
+
+  /**
+   * One line per change made (dry_run: that would be made).
+   *
+   * @generated from field: repeated string changes = 2;
+   */
+  changes: string[];
+
+  /**
+   * @generated from field: repeated string warnings = 3;
+   */
+  warnings: string[];
+
+  /**
+   * restart: the machine restarted, or its disks grew, to apply them.
+   *
+   * @generated from field: bool applied_now = 4;
+   */
+  appliedNow: boolean;
+};
+
+/**
+ * Describes the message micropod.v1.SetMachineResourcesResult.
+ * Use `create(SetMachineResourcesResultSchema)` to create a new message.
+ */
+export const SetMachineResourcesResultSchema: GenMessage<SetMachineResourcesResult> = /*@__PURE__*/
+  messageDesc(file_micropod_v1_rig, 34);
+
+/**
  * The Mac the machine runs on, read by the API process.
  *
  * @generated from message micropod.v1.MachineHost
@@ -1618,7 +1971,7 @@ export type MachineHost = Message<"micropod.v1.MachineHost"> & {
  * Use `create(MachineHostSchema)` to create a new message.
  */
 export const MachineHostSchema: GenMessage<MachineHost> = /*@__PURE__*/
-  messageDesc(file_micropod_v1_rig, 30);
+  messageDesc(file_micropod_v1_rig, 35);
 
 /**
  * The rootless rig: which execution mode new workloads use, the shared hvf
@@ -1816,6 +2169,40 @@ export const RigService: GenService<{
     methodKind: "unary";
     input: typeof SetupMachineRequestSchema;
     output: typeof SetupMachineResultSchema;
+  },
+  /**
+   * The machine's size (GET /v1/rig/resources): its vCPUs, memory, OS and
+   * cache disks and the engine cache's budget. For each: what the running
+   * machine has, what the next start gets, a change waiting for a restart,
+   * what is in use, the bounds this Mac allows and what a change needs.
+   * Never boots anything; while the machine serves, one guest request (the
+   * one GetMachineCapacity makes) for what is in use.
+   *
+   * @generated from rpc micropod.v1.RigService.GetMachineResources
+   */
+  getMachineResources: {
+    methodKind: "unary";
+    input: typeof EmptySchema;
+    output: typeof MachineResourcesSchema;
+  },
+  /**
+   * Change the machine's size (PUT /v1/rig/resources). Every field is
+   * checked against the bounds GetMachineResources reports before anything
+   * is written (a disk is never shrunk). The cache budget applies at once;
+   * vCPUs and memory are written to machine.json and apply at the next
+   * restart; a larger disk is recorded and grown offline before the next
+   * start's boot. `restart` applies what waits now: a running machine
+   * restarts as ControlMachine restart does, deferred
+   * (`failed_precondition`, the change kept) while containers run unless
+   * `force`. A new size whose first boot fails is undone and the machine
+   * boots with the size before it.
+   *
+   * @generated from rpc micropod.v1.RigService.SetMachineResources
+   */
+  setMachineResources: {
+    methodKind: "unary";
+    input: typeof SetMachineResourcesRequestSchema;
+    output: typeof SetMachineResourcesResultSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_micropod_v1_rig, 0);

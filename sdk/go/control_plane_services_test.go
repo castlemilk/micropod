@@ -2,6 +2,7 @@ package micropod
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -121,6 +122,16 @@ func (c *controlPlane) SetMachineAutostart(_ context.Context, r *connect.Request
 func (c *controlPlane) SetupMachine(_ context.Context, r *connect.Request[micropodv1.SetupMachineRequest]) (*connect.Response[micropodv1.SetupMachineResult], error) {
 	c.saw(r.Spec().Procedure)
 	return connect.NewResponse(&micropodv1.SetupMachineResult{Ok: true, Steps: []*micropodv1.SetupMachineStep{{Id: "disk", State: "kept", Detail: r.Msg.GetDiskFrom()}}}), nil
+}
+
+func (c *controlPlane) GetMachineResources(_ context.Context, r *connect.Request[micropodv1.Empty]) (*connect.Response[micropodv1.MachineResources], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.MachineResources{Phase: "running", Resources: []*micropodv1.MachineResource{{Name: "cpus", Unit: "vcpus", Configured: 16, Min: 1, Max: 18, Applies: "restart"}}}), nil
+}
+
+func (c *controlPlane) SetMachineResources(_ context.Context, r *connect.Request[micropodv1.SetMachineResourcesRequest]) (*connect.Response[micropodv1.SetMachineResourcesResult], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.SetMachineResourcesResult{Changes: []string{fmt.Sprintf("vCPUs 16 → %d at the next restart", r.Msg.GetCpus())}}), nil
 }
 
 func (c *controlPlane) ListEngineContainerStats(_ context.Context, r *connect.Request[micropodv1.EngineStatsQuery]) (*connect.Response[micropodv1.EngineContainerStatsList], error) {
@@ -277,6 +288,17 @@ func TestClientReachesEveryControlPlaneRPC(t *testing.T) {
 			must(err)
 			if !setup.Msg.GetOk() || setup.Msg.GetSteps()[0].GetDetail() != "/base.ext4" {
 				t.Fatalf("SetupMachine: %v", setup.Msg)
+			}
+			sizing, err := c.GetMachineResources(ctx, empty())
+			must(err)
+			if sizing.Msg.GetResources()[0].GetMax() != 18 {
+				t.Fatalf("GetMachineResources: %v", sizing.Msg)
+			}
+			cpus := uint32(12)
+			resized, err := c.SetMachineResources(ctx, connect.NewRequest(&micropodv1.SetMachineResourcesRequest{Cpus: &cpus, DryRun: true}))
+			must(err)
+			if resized.Msg.GetChanges()[0] != "vCPUs 16 → 12 at the next restart" {
+				t.Fatalf("SetMachineResources: %v", resized.Msg)
 			}
 
 			list, err := c.ListEngineContainerStats(ctx, connect.NewRequest(&micropodv1.EngineStatsQuery{Family: "job-1"}))

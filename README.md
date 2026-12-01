@@ -464,7 +464,10 @@ container, volume or cache: the disks are ext4 with sparse_super2, which the gue
 mounted, so the disk is cloned beside itself (APFS, instant), the clone extended and grown offline in a maintenance
 boot of the machine's own payload (e2fsck, resize2fs, e2fsck, from the tool bundle's `e2fsprogs/`), and it replaces
 the disk only once its superblock says it grew. A kill at any point leaves the disk as it was or grown and checked;
-a disk is never shrunk. Growing 32 to 48 GiB took about 4 s.
+a disk is never shrunk. Growing 32 to 48 GiB took about 4 s. `micropod machine resources` and `micropod machine
+resize --cpus 12 --memory 64g --disk 128g --cache-budget 32g` (RigService `GetMachineResources`/`SetMachineResources`,
+the app's Engine resources sliders) size the running machine within this Mac's bounds: the cache budget at once, the
+rest at the next restart, a disk grown this way before that boot ([Sizing the machine](docs/shared-engine-rig.md#sizing-the-machine)).
 
 An image the machine has answered for is on its OS disk: a `docker pull`, `docker load` or `docker build` (a
 build's Solve, and a scheduler job's pull) answers only after the engine has synced the filesystem that holds

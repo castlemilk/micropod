@@ -5,15 +5,17 @@ import MicropodRuntime
 import Observation
 
 /// The rig's controls: each asks first, and sends only what the operator
-/// confirmed (`RigMachineGuard`, `RigPruneGuard`). Nothing here runs on a
-/// timer or on a state change. Trust policy, the watchdog mode and host
-/// reach have no control at all.
+/// confirmed (`RigMachineGuard`, `RigPruneGuard`, and the engine's size,
+/// previewed by the API's dry run). Nothing here runs on a timer or on a
+/// state change. Trust policy, the watchdog mode and host reach have no
+/// control at all.
 @MainActor
 @Observable
 final class RigControls {
     /// A confirmation waiting for the operator.
     var machinePlan: RigMachinePlan?
     var prunePreview: RigPrunePreview?
+    var resizePlan: RigResizePlan?
     /// The last outcome, shown until the next request.
     private(set) var message: String?
     private(set) var messageIsError = false
@@ -51,7 +53,7 @@ final class RigControls {
 
     /// Asks for `action`; the plan names the running containers from the
     /// latest listing (read again first when it is older than a poll).
-    func requestMachine(_ action: MachineModel.Action) async {
+    func requestMachine(_ action: MachineModel.Action, resize: RigResize? = nil) async {
         guard !busy, machine.pendingAction == nil else { return }
         if monitor.containers.isStale(now: now(), after: 10) { await monitor.read(.containers) }
         let decision = RigMachineGuard.plan(
@@ -59,7 +61,9 @@ final class RigControls {
             listedAt: monitor.containers.failures == 0 ? monitor.containers.updatedAt : nil,
             apiRunning: machine.status.map { Int($0.containersRunning) }, now: now())
         switch decision {
-        case .confirm(let plan): machinePlan = plan
+        case .confirm(var plan):
+            plan.resize = resize
+            machinePlan = plan
         case .refuse(let why): report(why, error: true)
         }
     }
@@ -80,22 +84,104 @@ final class RigControls {
         case .refuse(let why): report(why, error: true)
         case .reconfirm(let again): machinePlan = again
         case .send(let force):
+            // A resize is saved first: a restart without it would apply
+            // nothing new.
+            if let request = plan.resize?.request {
+                do {
+                    _ = try await monitor.reader.setMachineResources(request)
+                } catch {
+                    report(
+                        "The change was not saved, so nothing was restarted: \(MachineModel.describe(error))",
+                        error: true)
+                    await monitor.read(.sizing)
+                    return
+                }
+            }
             await machine.perform(plan.action, force: force)
+            let saved = plan.resize?.request != nil ? " The change is saved and waits for the next restart." : ""
             if let deferral = machine.deferral {
                 // The API held it back. Its reason does not name the
                 // containers, so it is never forced from here.
                 machine.cancelDeferral()
                 report(
-                    "The API deferred the \(plan.action.rawValue): \(deferral.reason). Nothing was stopped.",
+                    "The API deferred the \(plan.action.rawValue): \(deferral.reason). Nothing was stopped.\(saved)",
                     error: true)
             } else if let error = machine.actionError {
-                report(error, error: true)
+                report(error + saved, error: true)
+            } else if plan.resize != nil {
+                report("Applied and restarted; \(machine.headline.lowercased()).")
             } else {
                 report("Machine \(plan.action.rawValue) sent; \(machine.headline.lowercased()).")
             }
             monitor.refreshNow()
         }
     }
+
+    // MARK: Engine resources
+
+    /// Previews `request` with the API (a dry run checks it against the
+    /// bounds and says what it would change), then asks: Save, or with
+    /// `restart` the machine's restart confirmation, which names every
+    /// container a restart stops. `request` nil with `restart` applies only
+    /// what already waits.
+    func requestResize(_ request: Micropod_V1_SetMachineResourcesRequest?, restart: Bool) async {
+        guard !busy, machine.pendingAction == nil else { return }
+        var resize = RigResize(request: nil, changes: [], warnings: [])
+        if var request {
+            request.dryRun = false
+            request.restart = false
+            request.force = false
+            var dry = request
+            dry.dryRun = true
+            busy = true
+            do {
+                let answer = try await monitor.reader.setMachineResources(dry)
+                resize = RigResize(request: request, changes: answer.changes, warnings: answer.warnings)
+            } catch {
+                busy = false
+                report("The API refused the change: \(MachineModel.describe(error))", error: true)
+                return
+            }
+            busy = false
+            if resize.changes.isEmpty {
+                resize.request = nil
+                if !restart {
+                    report(request.revertPending ? "Nothing waits for a restart." : "Nothing to change.")
+                    return
+                }
+            }
+        }
+        guard restart else {
+            resizePlan = RigResizePlan(resize: resize)
+            return
+        }
+        if resize.request == nil {
+            resize.changes = RigResizeGuard.pendingLines(monitor.sizing.value)
+            guard !resize.changes.isEmpty else {
+                report("Nothing waits for a restart.")
+                return
+            }
+        }
+        await requestMachine(.restart, resize: resize)
+    }
+
+    /// The operator confirmed a save (or a discard): sent as previewed.
+    func confirmResize(_ plan: RigResizePlan) async {
+        resizePlan = nil
+        guard !busy, let request = plan.resize.request else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await monitor.reader.setMachineResources(request)
+            let done = result.changes.isEmpty ? "nothing changed" : result.changes.joined(separator: "; ")
+            report("\(plan.reverting ? "Discarded" : "Saved"): \(done).")
+        } catch {
+            report("The change was not saved: \(MachineModel.describe(error))", error: true)
+        }
+        await monitor.read(.sizing)
+    }
+
+    func cancelResize() { resizePlan = nil }
 
     func cancelMachine() { machinePlan = nil }
 

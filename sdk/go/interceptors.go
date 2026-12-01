@@ -63,19 +63,21 @@ func DefaultRetryPolicy() RetryPolicy {
 // the machine's LaunchAgent, which restarts a running machine. SetupMachine
 // can run for minutes (a copy, a boot): a replay after a client deadline
 // would race the setup still running and report its install lock as a
-// failed step.
+// failed step. SetMachineResources with restart restarts the machine (after
+// growing its disks, which can take minutes).
 var neverReplayed = map[string]bool{
 	micropodv1connect.RigServiceApplyHVFUpdateProcedure:      true,
 	micropodv1connect.RigServiceRollbackHVFUpdateProcedure:   true,
 	micropodv1connect.RigServiceControlMachineProcedure:      true,
 	micropodv1connect.RigServiceSetMachineAutostartProcedure: true,
 	micropodv1connect.RigServiceSetupMachineProcedure:        true,
+	micropodv1connect.RigServiceSetMachineResourcesProcedure: true,
 }
 
 // ReplaySafe is DefaultRetryPolicy's Idempotent: true for every procedure
 // except the machine lifecycle ones (RigService ApplyHVFUpdate,
-// RollbackHVFUpdate, ControlMachine, SetMachineAutostart and SetupMachine),
-// which are sent once.
+// RollbackHVFUpdate, ControlMachine, SetMachineAutostart, SetupMachine and
+// SetMachineResources), which are sent once.
 func ReplaySafe(procedure string) bool { return !neverReplayed[procedure] }
 
 func (p RetryPolicy) retryable(code connect.Code) bool {

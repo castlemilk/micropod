@@ -272,6 +272,15 @@ public struct HVFMachineClient: Sendable {
         }
         if let problem = layout.configurationProblem() { throw MicropodError.message("failedPrecondition: \(problem)") }
         if isServing, await Self.ping(layout.dockerSocket) { return }
+        // A larger disk `machine resize` recorded is grown offline before the
+        // boot, while no supervisor runs (the grow checks again under the
+        // install lock). One look at resources.json when nothing waits.
+        if !HVFFileLock.isHeld(layout.supervisorLock) {
+            let log = layout.supervisorLog
+            await HVFMachineResources.growPendingDisks(layout: layout) { line in
+                Self.appendLog("resources: \(line)", to: log)
+            }
+        }
 
         let deadline = ContinuousClock.now + timeout
         var launched: Set<Int32> = []
@@ -579,6 +588,19 @@ public struct HVFMachineClient: Sendable {
     }
 
     // MARK: Logs
+
+    /// One timestamped line appended to `url` (the supervisor log), best
+    /// effort: a start never fails for its log.
+    static func appendLog(_ line: String, to url: URL) {
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        HVFFiles.writeBestEffort(Data("\(formatter.string(from: Date())) machine-start: \(line)\n".utf8), to: fd)
+    }
 
     /// The last lines of `logs/supervisor.log`, for error messages.
     func supervisorLogTail(lines: Int = 6) -> String {

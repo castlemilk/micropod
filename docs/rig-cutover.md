@@ -150,8 +150,9 @@ bash ~/rig_cutover_hvf.sh verify
 throwaway `docker run` on both sockets.
 
 12 vCPU and 32 GiB is a starting size for a 64 GB Mac (the primary runs
-16 vCPU and 48 GiB). `micropod machine install --cpus N --memory-mib N` resizes
-it later.
+16 vCPU and 48 GiB). `micropod machine resize --cpus N --memory 32g` (or the
+app's Engine resources) resizes it later, within this Mac's bounds:
+[Sizing the machine](shared-engine-rig.md#sizing-the-machine).
 
 ## Phase 4: Cuttlefish
 

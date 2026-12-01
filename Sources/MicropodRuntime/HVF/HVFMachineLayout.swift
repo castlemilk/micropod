@@ -120,6 +120,12 @@ public struct HVFMachineLayout: Sendable, Equatable {
     /// snapshots it refers to, so a replaced OS disk starts it empty and consistent.
     public var cacheDisk: URL { root.appendingPathComponent("caches.ext4") }
     public var config: URL { root.appendingPathComponent("machine.json") }
+    /// machine.json as it was before the last `machine resize` changed it.
+    public var configBeforeResize: URL { root.appendingPathComponent("machine.json.previous") }
+    /// Disk sizes the next start grows to, the size a resize replaced until
+    /// it boots, and what the last start made of a change
+    /// (`HVFMachineResources.Record`).
+    public var resourcesRecord: URL { root.appendingPathComponent("resources.json") }
     public var runDirectory: URL { root.appendingPathComponent("run") }
     public var dockerSocket: URL { dockerSocketOverride ?? runDirectory.appendingPathComponent("docker.sock") }
     public var buildkitSocket: URL { runDirectory.appendingPathComponent("buildkit.sock") }
@@ -131,6 +137,8 @@ public struct HVFMachineLayout: Sendable, Equatable {
     public var supervisorLock: URL { runDirectory.appendingPathComponent("supervisor.lock") }
     public var startLock: URL { runDirectory.appendingPathComponent("start.lock") }
     public var installLock: URL { runDirectory.appendingPathComponent("install.lock") }
+    /// Serialises writers of `resourcesRecord`.
+    var resourcesLock: URL { runDirectory.appendingPathComponent("resources.lock") }
     public var state: URL { runDirectory.appendingPathComponent("state.json") }
     public var containerIndex: URL { runDirectory.appendingPathComponent("containers.json") }
     var containerIndexLock: URL { runDirectory.appendingPathComponent("containers.lock") }
@@ -761,6 +769,10 @@ public struct HVFMachineState: Codable, Sendable, Equatable {
     /// counted in `restartCount`), and the last one.
     public var watchdogRestarts: Int?
     public var lastWatchdogRestartAt: Date?
+    /// The vCPUs and memory the current (or last) VMM was launched with; nil
+    /// from a supervisor that predates the record.
+    public var cpus: Int?
+    public var memoryMiB: Int?
     public var updatedAt: Date
 
     public init(

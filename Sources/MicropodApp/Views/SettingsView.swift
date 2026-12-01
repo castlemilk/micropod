@@ -248,6 +248,15 @@ struct SettingsView: View {
                 } message: { deferral in
                     Text("This interrupts \(deferral.reason).")
                 }
+                if store.hvfMachine.status?.installed == true {
+                    Section("Engine resources") {
+                        RigEngineResourcesSection(
+                            monitor: store.rig, controls: store.rigControls, machine: store.hvfMachine,
+                            showsMessage: true)
+                    }
+                    .rigMachineConfirmation(store.rigControls)
+                    .rigResizeConfirmation(store.rigControls)
+                }
                 Section("Agents") {
                     ForEach(store.agentSpecs, id: \.id) { spec in
                         agentRow(spec)

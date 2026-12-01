@@ -154,7 +154,9 @@ public enum HVFSupervisorOutcome: Sendable, Equatable {
 /// machine runs under test without a VM.
 public actor HVFMachineSupervisor {
     public nonisolated let layout: HVFMachineLayout
-    let config: HVFMachineConfig
+    /// What it launches with: machine.json when it started, or the size
+    /// before a resize whose first boot failed (`resizeFallback`).
+    private(set) var config: HVFMachineConfig
     let policy: HVFSupervisorPolicy
     let launcher: any HVFVMMLaunching
     let inspector: any HVFProcessInspecting
@@ -163,6 +165,9 @@ public actor HVFMachineSupervisor {
     let osDiskFlushSupport: @Sendable (URL) -> HVFVMMFlagSupport
     /// Whether it takes `--host-reach`, so refuses this Mac's addresses.
     let hostReachSupport: @Sendable (URL) -> HVFVMMFlagSupport
+    /// The size to go back to when the first boot of an unproven resize
+    /// fails (`HVFMachineResources.fallback`).
+    let resizeFallback: @Sendable (HVFMachineLayout, HVFMachineConfig) -> HVFMachineConfig?
     let log: @Sendable (String) -> Void
     let pid: Int32
     /// The guest watchdog's probe, clock and config (`HVFGuestWatchdog`).
@@ -202,6 +207,11 @@ public actor HVFMachineSupervisor {
     private var process: (any HVFVMMProcess)?
     private var launchedAt: ContinuousClock.Instant?
     private var ready = false
+    /// Some launch of this supervisor answered.
+    private var everReady = false
+    /// Resolved once at start: the size an unproven resize replaced, used
+    /// at most once.
+    private var fallbackConfig: HVFMachineConfig?
     private var stopping = false
     /// The generation already sent SIGTERM: micropod-vmm treats a second
     /// SIGTERM as a forced stop, so one VMM gets at most one.
@@ -225,6 +235,9 @@ public actor HVFMachineSupervisor {
         readiness: @escaping @Sendable (URL) async -> Bool,
         osDiskFlushSupport: @escaping @Sendable (URL) -> HVFVMMFlagSupport = { HVFVMMFeatures.osDiskFlush(vmm: $0) },
         hostReachSupport: @escaping @Sendable (URL) -> HVFVMMFlagSupport = { HVFVMMFeatures.hostReach(vmm: $0) },
+        resizeFallback: @escaping @Sendable (HVFMachineLayout, HVFMachineConfig) -> HVFMachineConfig? = {
+            HVFMachineResources.fallback(layout: $0, config: $1)
+        },
         log: @escaping @Sendable (String) -> Void, pid: Int32 = getpid(),
         guestProbe: (any HVFGuestProbing)? = nil, watchdogClock: any HVFWatchdogClock = HVFContinuousWatchdogClock(),
         watchdogOverride: HVFGuestWatchdogMode? = nil
@@ -237,6 +250,7 @@ public actor HVFMachineSupervisor {
         self.readiness = readiness
         self.osDiskFlushSupport = osDiskFlushSupport
         self.hostReachSupport = hostReachSupport
+        self.resizeFallback = resizeFallback
         self.log = log
         self.pid = pid
         self.guestProbe = guestProbe ?? HVFLiveGuestProbe(layout: layout)
@@ -298,6 +312,12 @@ public actor HVFMachineSupervisor {
         log("supervising \(layout.root.path) (pid \(pid), \(config.cpus) vCPU, \(config.memoryMiB) MiB)")
         log("payload \(payload.id) at \(payload.directory.path), kept for every relaunch")
         if let missing = layout.missingCacheDisk(config: config) { log("WARNING: \(missing)") }
+        fallbackConfig = resizeFallback(layout, config)
+        if let fallbackConfig {
+            log(
+                "a resize waits to be proven: if this boot fails it goes back to \(fallbackConfig.cpus) vCPU, "
+                    + "\(fallbackConfig.memoryMiB) MiB")
+        }
         // A cache disk machine.json does not expect yet (a machine installed
         // before it recorded one): from now on its loss is reported.
         do {
@@ -329,6 +349,11 @@ public actor HVFMachineSupervisor {
             state.phase = .running
             state.readyAt = Date()
             log("ready: Docker API answering on \(layout.dockerSocket.path)")
+            if !everReady {
+                everReady = true
+                fallbackConfig = nil
+                HVFMachineResources.noteBooted(layout: layout, config: config)
+            }
             armWatchdog(generation: g)
             persist()
         case .notReady(let g):
@@ -402,6 +427,27 @@ public actor HVFMachineSupervisor {
         pendingFailure = nil
         state.lastExitReason = reason
         removeSocket()
+        // The first boot of a resize did not answer: back to the size before
+        // it (machine.json too), once, whatever the failure.
+        if !everReady, let fallback = fallbackConfig {
+            fallbackConfig = nil
+            let failed = config
+            do {
+                let detail = try HVFMachineResources.noteRolledBack(
+                    layout: layout, failed: failed, fallback: fallback, reason: reason)
+                log("WARNING: \(detail)")
+            } catch {
+                log("WARNING: could not record the resize's rollback: \(error.localizedDescription)")
+            }
+            config = fallback
+            rapidFailures = 0
+            state.phase = .starting
+            state.restartCount += 1
+            persist()
+            log("relaunching with \(fallback.cpus) vCPU, \(fallback.memoryMiB) MiB")
+            schedule(.backoffElapsed(generation: generation), after: policy.backoff(afterFailures: 1))
+            return nil
+        }
         // A first launch that fails on its configuration fails the same way
         // every time. On a relaunch (the configuration has worked before) the
         // same failure may be transient — posix_spawn EAGAIN, a full disk for
@@ -480,6 +526,8 @@ public actor HVFMachineSupervisor {
             if diskFlush.flush != HVFDiskFlush() { log("disk flush: \(diskFlush.flush.description)") }
             process = try launcher.launch(executable: command.executable, arguments: command.arguments)
             state.allowHostPorts = hostPorts.ports
+            state.cpus = config.cpus
+            state.memoryMiB = config.memoryMiB
             state.diskFlush = diskFlush.flush
             state.diskFlushNotInEffect = diskFlush.notInEffect
             state.hostReach = hostReach.summary

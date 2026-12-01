@@ -81,6 +81,24 @@ service RigService {
   // reply (`ok` false), never a partial install: every source is checked
   // before anything is written.
   rpc SetupMachine(SetupMachineRequest) returns (SetupMachineResult);
+  // The machine's size (GET /v1/rig/resources): its vCPUs, memory, OS and
+  // cache disks and the engine cache's budget. For each: what the running
+  // machine has, what the next start gets, a change waiting for a restart,
+  // what is in use, the bounds this Mac allows and what a change needs.
+  // Never boots anything; while the machine serves, one guest request (the
+  // one GetMachineCapacity makes) for what is in use.
+  rpc GetMachineResources(Empty) returns (MachineResources);
+  // Change the machine's size (PUT /v1/rig/resources). Every field is
+  // checked against the bounds GetMachineResources reports before anything
+  // is written (a disk is never shrunk). The cache budget applies at once;
+  // vCPUs and memory are written to machine.json and apply at the next
+  // restart; a larger disk is recorded and grown offline before the next
+  // start's boot. `restart` applies what waits now: a running machine
+  // restarts as ControlMachine restart does, deferred
+  // (`failed_precondition`, the change kept) while containers run unless
+  // `force`. A new size whose first boot fails is undone and the machine
+  // boots with the size before it.
+  rpc SetMachineResources(SetMachineResourcesRequest) returns (SetMachineResourcesResult);
 }
 
 message RigModeOption {
@@ -492,6 +510,111 @@ message MachineHeadroom {
   uint32 by_memory = 8;
   uint32 by_tasks = 9;
   uint32 by_containers = 10;
+}
+
+// One resource of the machine's size (GetMachineResources). Every value is
+// in `unit`.
+message MachineResource {
+  // cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age or
+  // cache_min_free.
+  string name = 1;
+  // vcpus, bytes or days.
+  string unit = 2;
+  // What the running machine has; unset while it does not run or when it
+  // cannot be read. A cache setting is in force as configured.
+  optional uint64 current = 3;
+  // What the next start gets: machine.json, or the disk image's size. 0 is
+  // a cache setting that is off.
+  uint64 configured = 4;
+  // A change that waits for the next restart; unset when none waits.
+  optional uint64 pending = 5;
+  // In use now: busy vCPUs, memory the guest uses, bytes on the disk's
+  // filesystem (the cache budget: on the cache disk); unset while the
+  // machine does not serve.
+  optional double used = 6;
+  // The values a change may take: min to max in steps of step. A disk's min
+  // is its size now; a cache setting may also be 0 (off).
+  uint64 min = 7;
+  uint64 max = 8;
+  uint64 step = 9;
+  // live (applies at once), restart (at the next restart) or unavailable.
+  string applies = 10;
+  // Where min and max come from, one line.
+  string bounds = 11;
+  // Why it cannot be changed (applies = unavailable).
+  optional string unavailable = 12;
+  // What a disk image takes on the Mac now (it is sparse).
+  optional uint64 host_allocated_bytes = 13;
+}
+
+// The Mac's share of the bounds.
+message MachineResourcesHost {
+  uint32 cpus = 1;
+  uint64 memory_bytes = 2;
+  // Kept for macOS and its apps: the machine gets at most memory_bytes less
+  // this.
+  uint64 memory_reserve_bytes = 3;
+  // The volume that holds the disks: free space, the part kept free, and
+  // what the sparse disks may still write before they are full.
+  uint64 volume_free_bytes = 4;
+  uint64 volume_reserve_bytes = 5;
+  uint64 disks_unwritten_bytes = 6;
+}
+
+message MachineResources {
+  // cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age,
+  // cache_min_free, in that order.
+  repeated MachineResource resources = 1;
+  // running, starting, stopping, stopped or failed.
+  string phase = 2;
+  // A change waits and the machine runs: a restart applies it.
+  bool restart_pending = 3;
+  MachineResourcesHost host = 4;
+  // The containers running now, which a restart stops; unset when the
+  // guest did not say.
+  optional uint32 containers_running = 5;
+  // What the last start made of a change: applied, undone after a failed
+  // first boot, or a disk grow that failed; and when (RFC 3339).
+  optional string last_outcome = 6;
+  optional string last_outcome_at = 7;
+  bool last_outcome_failed = 8;
+  // Why a figure is missing, and how to recover.
+  repeated string notes = 9;
+}
+
+// Every field that is set is a change; one left out keeps its value. 0 turns
+// a cache setting off.
+message SetMachineResourcesRequest {
+  optional uint32 cpus = 1;
+  // A whole number of MiB.
+  optional uint64 memory_bytes = 2;
+  optional uint64 os_disk_bytes = 3;
+  optional uint64 cache_disk_bytes = 4;
+  // The engine cache's total ceiling (machine.json cache.maxBytes).
+  optional uint64 cache_budget_bytes = 5;
+  optional uint32 cache_max_age_days = 6 [(buf.validate.field).uint32.lte = 36500];
+  optional uint64 cache_min_free_bytes = 7;
+  // Drop every change that waits for a restart: vCPUs and memory back to
+  // what runs (stopped: to the size before a change that never booted), no
+  // disk grow. Not with a change.
+  bool revert_pending = 8;
+  // Check only: the reply says what would change; nothing is written.
+  bool dry_run = 9;
+  // Apply what waits now: restart a running machine (as ControlMachine
+  // restart), or grow a stopped machine's disks without booting it.
+  bool restart = 10;
+  // With restart: restart even while containers run (interrupts them).
+  bool force = 11;
+}
+
+message SetMachineResourcesResult {
+  // The machine's size afterwards.
+  MachineResources resources = 1;
+  // One line per change made (dry_run: that would be made).
+  repeated string changes = 2;
+  repeated string warnings = 3;
+  // restart: the machine restarted, or its disks grew, to apply them.
+  bool applied_now = 4;
 }
 
 // The Mac the machine runs on, read by the API process.

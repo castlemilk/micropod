@@ -9,10 +9,10 @@ enum IsolatedRuntimeRequestPolicy {
             "ListRuntimes", "SetDefaultRuntime", "UpdateRuntime", "CheckForUpdates", "GetUpdateStatus", "ApplyUpdate",
             // RigService: the rig mode is the default runtime by another
             // name (SetRigMode writes it), and the machine's payload and
-            // lifecycle are dependency lifecycle. Their REST twins are
-            // /v1/rig/mode and /v1/rig/hvf/*.
+            // lifecycle are dependency lifecycle, as is its size. Their REST
+            // twins are /v1/rig/mode, /v1/rig/hvf/* and /v1/rig/resources.
             "GetRigMode", "SetRigMode", "GetHVFUpdateStatus", "ApplyHVFUpdate", "RollbackHVFUpdate", "ControlMachine",
-            "SetMachineAutostart", "SetupMachine",
+            "SetMachineAutostart", "SetupMachine", "GetMachineResources", "SetMachineResources",
         ]
         // Connect dispatch selects procedures by their last path component.
         // Refuse aliases through any service name as well as the canonical one.
@@ -21,7 +21,10 @@ enum IsolatedRuntimeRequestPolicy {
         {
             return false
         }
-        return !["/v1/runtimes", "/v1/system/runtime", "/v1/system/update", "/v1/rig/mode", "/v1/rig/hvf"].contains {
+        return ![
+            "/v1/runtimes", "/v1/system/runtime", "/v1/system/update", "/v1/rig/mode", "/v1/rig/hvf",
+            "/v1/rig/resources",
+        ].contains {
             path == $0 || path.hasPrefix($0 + "/")
         }
     }

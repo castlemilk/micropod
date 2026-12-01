@@ -866,6 +866,56 @@ Measured on throwaway machines (4 vCPU) on Gamma, 29 Nov 2026:
 - With this VMM all of that was refused, the bridge having come up after the VMM started (`host_network` 4: TCP, UDP, ICMP, and a free bridge100 address). The gateway's allowed ports, the depproxy (`10.42.0.1:7677/healthz`), port 7678, DNS, HTTPS to the internet by name and by address, and the LAN router (HTTP, TCP 53, ping) worked as before. `hostReach: "allow"` reached the Mac and the peer again.
 - Cost: about 10 ns a connection for the address list and 0.2 µs for the source-address check. A guest SYN's whole path in the VMM took 41.7 µs to a new destination (the route probe's connect(2) is about 13 µs), 29.0 µs to a destination whose verdict is kept, and 29.1 µs allowing (medians of 10 batches of 400; the last two ranges overlap).
 
+## Sizing the machine
+
+`micropod machine resources` (RigService `GetMachineResources`, `GET /v1/rig/resources`) shows the machine's vCPUs,
+memory, OS disk, cache disk and the engine cache's budget. For each it gives what the machine runs with, what the next
+start gets, what is in use and the bounds this Mac allows. `micropod machine resize` (`SetMachineResources`,
+`PUT /v1/rig/resources`) changes them. The app's Rig tab and a desktop's Settings have a slider for each under Engine
+resources. In the rig-monitor build the app only asks: the API checks the change and writes it.
+
+| resource | what changes | when it applies | bounds |
+| --- | --- | --- | --- |
+| vCPUs | machine.json `cpus` | at the next restart | 1 to the Mac's cores |
+| memory | machine.json `memoryMiB` | at the next restart | 2 GiB to the Mac's memory less a quarter of it (at least 8 GiB) kept for macOS |
+| OS disk, cache disk | grown offline before the next boot (`machine disk grow`'s maintenance boot) | at the next restart or start | from its size now (never shrunk) up to what the volume can spare: its free space, less 5% of the volume (at least 16 GiB) kept free and less what the sparse disks may still write; both disks share that room |
+| cache budget, max age, free-space floor | machine.json `cache.maxBytes`, `maxAgeDays`, `minFreeBytes` | at once (the guest re-reads its policy) | budget 1 GiB to the disk that holds the stores, age 1 to 365 days, floor up to half that disk; 0 turns each off |
+
+```
+$ micropod machine resize --cpus 12 --memory 64g --cache-disk 128g --cache-budget 32g --dry-run
+would change: vCPUs 16 → 12 at the next restart
+would change: memory 48 GiB → 64 GiB at the next restart
+would change: cache disk 96 GiB → 128 GiB at the next restart, grown offline before the boot
+would change: cache budget 28 GiB → 32 GiB now
+```
+
+The API checks every value before it writes anything; one bad value writes nothing and names each problem. vCPUs and memory
+cannot change while the machine runs: micropod-vmm creates its vCPUs at boot, and its balloon device only returns pages
+the guest reports free to macOS, so there is no target to resize. The supervisor reads machine.json when it starts. A VMM it
+relaunches after a crash keeps the size the supervisor started with. A larger disk is recorded in `<root>/resources.json`
+and grown before a start through Micropod launches the supervisor: `machine start|restart`, ControlMachine, the app's
+Apply and restart engine… and on-demand starts. A start by launchd at login leaves it waiting. A grow that fails leaves
+the disk as it was, is dropped and is reported as the last outcome. A grow that cannot start yet (the payload has no
+`e2fsprogs`, an update or install runs) waits for the next start.
+
+`--restart` (`restart: true`) applies what waits now, as `machine restart` does. While containers run it is deferred, the
+change stays saved, and `--force` stops them. The app's Apply and restart engine… goes through the restart confirmation,
+which names every running container. On a stopped machine, `--restart` grows the disks without booting it.
+
+The change keeps the way back. machine.json before it is kept as `machine.json.previous`, and resources.json keeps the
+size that last booted until a boot with the new size answers. If that first boot fails (the VMM exits, or the engine never
+answers), the supervisor writes the previous vCPUs and memory back to machine.json and boots with them. It records why,
+with the command that asks again:
+
+```
+last:     2026-12-02T01:00:00Z FAILED: the first boot with 24 vCPU and 120 GiB failed (micropod-vmm exited with status 2), so the machine went back to 16 vCPU and 48 GiB. To try again: `micropod machine resize --cpus 24 --memory 122880m`
+```
+
+`micropod machine resize --revert` drops what waits: vCPUs and memory go back to what runs, and no disk grows. This
+fallback needs a supervisor built with it. Until the CLI the LaunchAgent runs is updated, a new size that does not boot
+leaves the machine failed: `micropod machine resize --revert` (or `cp machine.json.previous machine.json`) and a start
+recover it.
+
 ## Limits that scale with the machine
 
 The guest raises these at boot, since each one stops containers well before CPU or memory does:

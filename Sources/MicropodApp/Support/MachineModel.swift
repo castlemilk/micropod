@@ -59,14 +59,16 @@ struct LocalAPIMachineClient: MachineControlling {
             "RigService", "GetMachineStatus", Micropod_V1_Empty(), as: Micropod_V1_HVFMachineStatus.self, timeout: 10)
     }
 
-    /// A start returns once the guest answers (up to 180 s on the server).
+    /// A start returns once the guest answers (up to 180 s on the server),
+    /// after growing a disk a resize recorded (`machine resize`), which can
+    /// take minutes on a large, full disk.
     func control(_ action: String, force: Bool) async throws -> Micropod_V1_HVFMachineStatus {
         try await api.unary(
             "RigService", "ControlMachine",
             Micropod_V1_ControlMachineRequest.with {
                 $0.action = action
                 $0.force = force
-            }, as: Micropod_V1_HVFMachineStatus.self, timeout: 240)
+            }, as: Micropod_V1_HVFMachineStatus.self, timeout: action == "stop" ? 240 : 900)
     }
 
     func setAutostart(_ enabled: Bool, force: Bool) async throws -> Micropod_V1_HVFMachineStatus {
