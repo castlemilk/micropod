@@ -18,6 +18,17 @@ struct RigSourced<Value: Sendable>: Sendable {
     }
 }
 
+/// Two answers are the same when their value, error and failure count are;
+/// `updatedAt` is left out. Observation does not tell the views about an
+/// equal value (it still stores it), so a read that only confirms what is
+/// shown moves `updatedAt` without re-rendering the panel, the menu-bar
+/// label or the Rig tab.
+extension RigSourced: Equatable where Value: Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.value == rhs.value && lhs.error == rhs.error && lhs.failures == rhs.failures
+    }
+}
+
 /// The rig the menu bar watches: the hvf machine's engine, its capacity and
 /// caches, read on a modest cadence that slows while nothing is on screen and
 /// backs off when a source fails. Every read is off the main actor with its
@@ -32,7 +43,8 @@ final class RigMonitor {
 
         /// Seconds between reads while the panel or window shows, and while
         /// neither does (nil: not read then). The icon needs the record, the
-        /// listing and the capacity; the rest is read only when shown.
+        /// listing and the capacity; the rest is read only when shown, but
+        /// for `readOnceHidden`.
         var cadence: (visible: TimeInterval, hidden: TimeInterval?) {
             switch self {
             case .record: (5, 30)
@@ -56,6 +68,14 @@ final class RigMonitor {
             case .engineStats: (10, nil)
             }
         }
+
+        /// Read once while nothing shows (at start), so the panel's first
+        /// open draws its resources, start latency and payload at once
+        /// rather than growing as they arrive: answers the engine and the
+        /// API keep in memory. The cache inventory and `/system/df` walk the
+        /// disks, and the agent's records are read only while shown: those
+        /// wait for the panel.
+        var readOnceHidden: Bool { [.metrics, .update, .engineStats].contains(self) }
 
         /// Needs the guest engine (skipped while the machine does not serve).
         /// The agent's history is on the Mac and outlives the machine.
@@ -119,6 +139,8 @@ final class RigMonitor {
     @ObservationIgnored private var inFlight: Set<Source> = []
     @ObservationIgnored private var previousStats: [String: RigStatsSample] = [:]
     @ObservationIgnored private var observation = RigObservation()
+    /// The last cache health built and what from (`cacheHealth(now:)`).
+    @ObservationIgnored private var healthMemo: (key: RigCacheHealthKey, at: Date, report: RigCacheHealthReport)?
     @ObservationIgnored private let clock: @Sendable () -> Date
     /// Whether to sample per-container CPU and memory (`sampleStatsKey`).
     @ObservationIgnored var samplesStats: @MainActor () -> Bool = {
@@ -153,19 +175,57 @@ final class RigMonitor {
     }
 
     /// The panel or a window opened or closed. Opening reads at once what
-    /// is shown.
+    /// is shown and older than its visible cadence; an answer read within
+    /// it (the listing a few seconds ago, `/system/df` a minute ago) keeps
+    /// its turn, so opening the panel again and again does not make the
+    /// engine walk its caches and volumes each time.
     func setVisible(_ visible: Bool) {
         let opened = visible && !self.visible
         self.visible = visible
-        if opened { refreshNow() }
+        guard opened else { return }
+        due = Self.dueOnOpen(due: due, readAt: { self.readAt($0) }, now: clock())
+        restartLoop()
     }
 
-    /// Every source is due now (the refresh button, a window opening).
+    /// Every source is due now (the refresh button).
     func refreshNow() {
         due = [:]
+        restartLoop()
+    }
+
+    private func restartLoop() {
         if loop != nil {
             stop()
             start()
+        }
+    }
+
+    /// When each source is next read after the panel or a window opens:
+    /// at the latest its visible cadence after its last good read, now for
+    /// one never read (or not read since it last failed).
+    nonisolated static func dueOnOpen(due: [Source: Date], readAt: (Source) -> Date?, now: Date) -> [Source: Date] {
+        var next = due
+        for source in Source.allCases {
+            let fresh = readAt(source).map { $0.addingTimeInterval(source.cadence.visible) } ?? now
+            next[source] = min(due[source] ?? now, fresh)
+        }
+        return next
+    }
+
+    /// The last good read of a source (`docker stats` samples keep none).
+    func readAt(_ source: Source) -> Date? {
+        switch source {
+        case .record: record.updatedAt
+        case .containers: containers.updatedAt
+        case .capacity: capacity.updatedAt
+        case .version: version.updatedAt
+        case .metrics: metrics.updatedAt
+        case .caches: caches.updatedAt
+        case .update: update.updatedAt
+        case .diskUsage: diskUsage.updatedAt
+        case .cacheHistory: cacheHistory.updatedAt
+        case .engineStats: resources.updatedAt
+        case .stats: nil
         }
     }
 
@@ -180,6 +240,36 @@ final class RigMonitor {
             running: containers.value.map { $0.count(where: \.isRunning) }
                 ?? Int(machine.status?.containersRunning ?? 0),
             capacity: capacity.value)
+    }
+
+    /// How long a cache health report stands for its inputs: its ages and
+    /// its 24-hour window move with the clock.
+    static let cacheHealthReuse: TimeInterval = 10
+
+    /// The cache health the panel and the Rig tab draw. Building it walks
+    /// a day of job records, so it is built again only when what it reads
+    /// changed or it is `cacheHealthReuse` old; the panel and the Rig tab
+    /// re-render for other reads (the record, the capacity, the resource
+    /// series) many times in between. It reads every input either way, so
+    /// a view that calls it is told when one changes.
+    func cacheHealth(now: Date) -> RigCacheHealthReport { cacheHealthBuilt(now: now).report }
+
+    /// The cache health and the clock it was built at, for views that tell
+    /// its ages: drawn with that time, a reused report draws the same view,
+    /// which SwiftUI then does not draw again.
+    func cacheHealthBuilt(now: Date) -> (report: RigCacheHealthReport, at: Date) {
+        let input = cacheHealthInput(now: now)
+        let history = readsCacheHistory()
+        let key = RigCacheHealthKey(input, readsHistory: history)
+        if let memo = healthMemo, memo.key == key, now >= memo.at,
+            now.timeIntervalSince(memo.at) < Self.cacheHealthReuse
+        {
+            return (memo.report, memo.at)
+        }
+        var report = RigCacheHealth.make(input)
+        if !history { report.history = .off }
+        healthMemo = (key, now, report)
+        return (report, now)
     }
 
     /// The running count for the icon: the engine's listing, else the API's.
@@ -200,7 +290,12 @@ final class RigMonitor {
         engineReachable = await reader.engineReachable()
         var nextWake = visible ? 1.0 : 30.0
         for source in Source.allCases {
-            guard let cadence = visible ? source.cadence.visible : source.cadence.hidden else { continue }
+            // Hidden, what only the panel shows and costs the engine no
+            // walk is read once (never yet scheduled), then waits for the
+            // panel to open.
+            let hidden =
+                source.cadence.hidden ?? (source.readOnceHidden && due[source] == nil ? source.cadence.visible : nil)
+            guard let cadence = visible ? source.cadence.visible : hidden else { continue }
             if source.needsEngine, !engineReachable { continue }
             // Per-container CPU and memory come from the engine's series
             // when it keeps them; `docker stats` only for an older engine.
@@ -379,13 +474,19 @@ final class RigMonitor {
             default: throw error
             }
         }
-        let snapshot = RigResourceMerge.merge(previous: previous, answer: answer, legacy: legacy)
+        // Every series onto the grid, off the main actor: the views keep
+        // drawing the last snapshot meanwhile.
+        let clock = clock
+        let (snapshot, usage) = await Task.detached(priority: .userInitiated) { [answer, legacy] in
+            let snapshot = RigResourceMerge.merge(previous: previous, answer: answer, legacy: legacy)
+            return (snapshot, Self.usage(from: snapshot, at: clock()))
+        }.value
         resources = succeeded(resources, snapshot)
         if !engineStatsSupport.isSupported {
             engineStatsSupport = .supported
             previousStats = [:]
         }
-        usage = Self.usage(from: snapshot, at: clock())
+        self.usage = usage
     }
 
     /// CPU and working set by container from the series' latest samples,

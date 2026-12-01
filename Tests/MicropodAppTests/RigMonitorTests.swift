@@ -1,6 +1,7 @@
 import Foundation
 import MicropodCore
 import MicropodRuntime
+import Observation
 import SwiftProtobuf
 import XCTest
 
@@ -95,6 +96,43 @@ final class RigModelMappingTests: XCTestCase {
         XCTAssertEqual(RigFormat.shortImage("node:22@sha256:abc"), "node:22")
         XCTAssertEqual(
             RigContainer(id: "x", name: "x", state: "exited", status: "Exited (137) 3 minutes ago").exitCode, 137)
+    }
+
+    /// `io.micropod.source.url` and `.title`: an https page and its name,
+    /// from any creator; nothing else is linked.
+    func testSourceLinkLabelsLinkOnlyHTTPS() throws {
+        let url = "https://github.com/acme/api/actions/runs/123/job/456"
+        let link = try XCTUnwrap(
+            RigSourceLink(labels: [
+                RigSourceLink.urlLabel: " \(url) ", RigSourceLink.titleLabel: "  api · test (ubuntu)\n#123 ",
+            ]))
+        XCTAssertEqual(link.url.absoluteString, url)
+        XCTAssertEqual(link.title, "api · test (ubuntu) #123", "trimmed, control characters as spaces")
+        XCTAssertEqual(link.label, "api · test (ubuntu) #123")
+        XCTAssertEqual(
+            RigSourceLink(labels: [RigSourceLink.urlLabel: url])?.label, "github.com/acme/api/actions/runs/123/job/456",
+            "no title: host and path")
+        XCTAssertEqual(RigSourceLink(labels: [RigSourceLink.urlLabel: "https://ci.example"])?.label, "ci.example")
+        for refused in [
+            "http://github.com/acme/api", "javascript:alert(1)", "file:///etc/passwd", "https://", "github.com/acme",
+            "https://user:token@github.com/acme", "", "https://example.com/" + String(repeating: "a", count: 2048),
+        ] {
+            XCTAssertNil(RigSourceLink(labels: [RigSourceLink.urlLabel: refused]), refused)
+        }
+        XCTAssertNil(RigSourceLink(labels: [RigSourceLink.titleLabel: "a name alone"]))
+        let long = try XCTUnwrap(
+            RigSourceLink(labels: [
+                RigSourceLink.urlLabel: url, RigSourceLink.titleLabel: String(repeating: "x", count: 500),
+            ]))
+        XCTAssertEqual(long.title?.count, RigSourceLink.maxTitle)
+        // The rig's own rows read it from the engine's labels.
+        let row = RigResourceRow.make(
+            .with {
+                $0.id = "c1"
+                $0.name = "cf-attempt-1"
+                $0.labels = [RigSourceLink.urlLabel: url, "cuttle.kind": "attempt"]
+            }, machineCPUs: nil, machineMemory: nil)
+        XCTAssertEqual(row.sourceLink?.url.absoluteString, url)
     }
 
     func testContainersGroupByJobFamilyWithTheEngineCounts() throws {
@@ -743,6 +781,118 @@ final class RigMonitorTests: XCTestCase {
         try await waitUntil { reader.calls.contains("caches") }
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(reader.calls.count { $0.hasPrefix("stats") }, 1, "switched off: no more samples")
+    }
+
+    /// A read that only confirms the answer moves its time and tells no
+    /// view; a changed answer, or a failure, tells them.
+    func testAConfirmedAnswerMovesItsTimeWithoutWakingTheViews() async throws {
+        let clock = LockedBox(Date(timeIntervalSince1970: 1_796_000_000))
+        let reader = FakeRigReader()
+        let listing = try RigFixture.containers()
+        var changed = listing
+        changed[0].status = "Up 4 minutes"
+        reader.containersAnswers = [
+            .success(listing), .success(listing), .success(changed), .failure(URLError(.timedOut)),
+        ]
+        let monitor = RigMonitor(reader: reader, clock: { clock.get() })
+        await monitor.read(.containers)
+
+        func notifies(_ read: () async -> Void) async -> Bool {
+            let fired = LockedBox(false)
+            withObservationTracking {
+                _ = monitor.containers
+            } onChange: {
+                fired.set(true)
+            }
+            await read()
+            return fired.get()
+        }
+        clock.set(clock.get().addingTimeInterval(5))
+        let unchanged = await notifies { await monitor.read(.containers) }
+        XCTAssertFalse(unchanged, "the same listing: no view re-renders")
+        XCTAssertEqual(monitor.containers.updatedAt, clock.get(), "but the read is recorded")
+        let changedListing = await notifies { await monitor.read(.containers) }
+        XCTAssertTrue(changedListing)
+        XCTAssertEqual(monitor.containers.value, changed)
+        let failure = await notifies { await monitor.read(.containers) }
+        XCTAssertTrue(failure, "a failure is shown")
+        XCTAssertEqual(monitor.containers.failures, 1)
+    }
+
+    /// Opening the panel reads at once only what is older than its visible
+    /// cadence: the walks read a minute ago keep their turn.
+    func testOpeningReadsOnlyWhatIsStale() {
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        let readAt: [RigMonitor.Source: Date] = [
+            .containers: now.addingTimeInterval(-2), .record: now.addingTimeInterval(-20),
+            .diskUsage: now.addingTimeInterval(-60), .caches: now.addingTimeInterval(-10),
+            .metrics: now.addingTimeInterval(-10),
+        ]
+        let due: [RigMonitor.Source: Date] = [
+            .containers: now.addingTimeInterval(28), .record: now.addingTimeInterval(10),
+            .diskUsage: now.addingTimeInterval(60), .caches: now.addingTimeInterval(-1),
+            // Backing off after failures since its last good read.
+            .metrics: now.addingTimeInterval(100),
+        ]
+        let next = RigMonitor.dueOnOpen(due: due, readAt: { readAt[$0] }, now: now)
+        XCTAssertEqual(next[.containers], now.addingTimeInterval(3), "read 2 s ago: its turn in 3 s")
+        XCTAssertEqual(next[.record], now.addingTimeInterval(-15), "20 s old: now")
+        XCTAssertEqual(next[.diskUsage], now.addingTimeInterval(60), "/system/df a minute ago: not walked again")
+        XCTAssertEqual(next[.caches], now.addingTimeInterval(-1), "already due stays due")
+        XCTAssertEqual(next[.metrics], now.addingTimeInterval(5), "a backoff does not outlast the visible cadence")
+        XCTAssertEqual(next[.version], now, "never read: now")
+        XCTAssertEqual(next[.stats], now)
+    }
+
+    /// Hidden, the sources only the panel shows that cost the engine no walk
+    /// are read once, so its first open draws whole; the cache inventory,
+    /// `/system/df` and the agent's records wait for it.
+    func testHiddenReadsThePanelsMemoryAnswersOnceAndNeverWalks() async throws {
+        let reader = FakeRigReader()
+        reader.containersAnswers = [.success(try RigFixture.containers())]
+        reader.engineStatsAnswers = [.success(try RigFixture.engineStats())]
+        let monitor = RigMonitor(reader: reader)
+        _ = await monitor.pass()
+        try await waitUntil { Set(reader.calls).isSuperset(of: ["metrics", "update", "engineStats", "containers"]) }
+        try await waitUntil { monitor.resources.value != nil }
+        _ = await monitor.pass()
+        try await Task.sleep(for: .milliseconds(50))
+        for source in ["metrics", "update", "engineStats"] {
+            XCTAssertEqual(reader.calls.count { $0 == source }, 1, "\(source) once while hidden: \(reader.calls)")
+        }
+        XCTAssertFalse(reader.calls.contains("caches"), "no cache walk while hidden")
+        XCTAssertFalse(reader.calls.contains("diskUsage"), "no /system/df while hidden")
+    }
+
+    /// The cache health is built again only when what it reads changed (a
+    /// status line is not read) or it is `cacheHealthReuse` old.
+    func testCacheHealthIsReusedUntilItsInputsChange() throws {
+        let now = Date(timeIntervalSince1970: 1_796_010_000)
+        let monitor = RigMonitor(reader: FakeRigReader(), clock: { now })
+        monitor.readsCacheHistory = { true }
+        let listing = try RigFixture.containers()
+        monitor.applyForPreview(containers: listing, caches: try RigFixture.caches())
+        let first = monitor.cacheHealthBuilt(now: now)
+        XCTAssertEqual(first.at, now)
+        XCTAssertEqual(monitor.cacheHealthBuilt(now: now.addingTimeInterval(5)).at, now, "nothing changed")
+
+        var aged = listing
+        aged[0].status = "Up 9 minutes"
+        monitor.applyForPreview(containers: aged, caches: try RigFixture.caches())
+        XCTAssertEqual(
+            monitor.cacheHealthBuilt(now: now.addingTimeInterval(6)).at, now, "a status line is not an input")
+        XCTAssertEqual(
+            monitor.cacheHealthBuilt(now: now.addingTimeInterval(RigMonitor.cacheHealthReuse + 1)).at,
+            now.addingTimeInterval(RigMonitor.cacheHealthReuse + 1), "too old: built again")
+
+        var stopped = listing
+        stopped[0].state = "exited"
+        monitor.applyForPreview(containers: stopped, caches: try RigFixture.caches())
+        let rebuilt = monitor.cacheHealthBuilt(now: now.addingTimeInterval(12))
+        XCTAssertEqual(rebuilt.at, now.addingTimeInterval(12), "a running job stopped: built again")
+        XCTAssertEqual(rebuilt.report, RigCacheHealth.make(monitor.cacheHealthInput(now: rebuilt.at)))
+        XCTAssertEqual(
+            monitor.cacheHealthBuilt(now: now).at, now, "an earlier clock is never served a later report")
     }
 
     func testAMachineThatDoesNotServeIsNotAsked() async throws {

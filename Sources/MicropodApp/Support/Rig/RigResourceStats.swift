@@ -464,6 +464,8 @@ struct RigResourceRow: Identifiable, Equatable, Sendable {
     var run: String? {
         (labels["cuttle.run_id"] ?? labels["cuttle.run"]).flatMap { $0.isEmpty ? nil : $0 }
     }
+    /// The page it belongs to (`RigSourceLink`), when its creator named one.
+    var sourceLink: RigSourceLink? { RigSourceLink(labels: labels) }
 
     /// Why it stopped, most specific first; nil while it runs or for a
     /// clean exit.

@@ -5,6 +5,10 @@ import SwiftUI
 /// The Rig tab: everything the menu bar summarises, in full. The hvf
 /// machine, every container on it by job, start latency and failures, the
 /// shared caches and the sealed Go store, storage, and what changed.
+///
+/// Each card is its own view that reads only what it draws, so a read
+/// re-renders the cards it changed: the resource series redraw the
+/// resource cards, not the cache matrix, the timeline and the scopes.
 struct RigView: View {
     @Bindable var store: AppStore
     @State private var showStopped = false
@@ -18,30 +22,21 @@ struct RigView: View {
     private var controls: RigControls { store.rigControls }
 
     var body: some View {
-        let now = Date()
-        let health = monitor.cacheHealth(now: now)
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
-                header(now: now)
-                if let message = controls.message {
-                    RigMessageLine(text: message, error: controls.messageIsError)
-                        .font(Tokens.Typography.body)
-                }
-                machineCard(now: now)
-                if let snapshot = monitor.resources.value {
-                    resourcesCard(snapshot, now: now)
-                    resourceContainersCard(snapshot, now: now)
-                } else {
-                    containersCard(now: now)
-                }
-                startsCard
-                cacheHealthCard(health, now: now)
-                cacheTimelineCard(health, now: now)
-                cacheBudgetCard(health, now: now)
-                sealedCard(health, now: now)
-                cachesCard(now: now)
-                storageCard
-                activityCard
+            // Lazy: opening the tab builds the cards on screen (the header,
+            // the machine, the resources); the cache matrix, the timeline
+            // and the scopes below them are built when scrolled to.
+            LazyVStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
+                RigTabHeader(monitor: monitor, machine: store.hvfMachine, controls: controls)
+                RigTabMachine(monitor: monitor, machine: store.hvfMachine, controls: controls)
+                RigTabContainers(
+                    monitor: monitor, showStopped: $showStopped, expanded: $expanded, selection: $selection,
+                    order: $order, allStopped: $allStopped, inspecting: $inspecting)
+                RigTabStarts(monitor: monitor)
+                RigTabCacheHealth(monitor: monitor)
+                RigTabCaches(monitor: monitor, controls: controls)
+                RigTabStorage(monitor: monitor)
+                RigTabActivity(monitor: monitor)
             }
             .padding(Tokens.Spacing.xl)
             .frame(maxWidth: 1200, alignment: .leading)
@@ -95,6 +90,94 @@ struct RigView: View {
             .id(id)
         }
     }
+}
+
+/// The page header: the rig's health, Refresh, Copy status and the logs.
+private struct RigTabHeader: View {
+    let monitor: RigMonitor
+    let machine: MachineModel
+    let controls: RigControls
+
+    var body: some View {
+        let health = monitor.health(machine: machine)
+        WorkspacePageHeader(
+            title: "Rig",
+            subtitle: "The hvf machine: \(health.indicator.title) · \(health.reasons.joined(separator: " · "))",
+            icon: "microvm", fallback: "server.rack"
+        ) {
+            HStack(spacing: Tokens.Spacing.sm) {
+                Button {
+                    monitor.refreshNow()
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                Button {
+                    Task { await controls.copyMachineStatus() }
+                } label: {
+                    Label("Copy status", systemImage: "doc.on.doc")
+                }
+                .disabled(controls.busy)
+                .help("Copy `micropod machine status`")
+                Menu {
+                    ForEach(RigLogs.Kind.allCases) { kind in
+                        Button(kind.title) { controls.openLog(kind) }
+                    }
+                    Divider()
+                    Button("Reveal logs folder") { controls.revealLogs() }
+                } label: {
+                    Label("Logs", systemImage: "doc.text.magnifyingglass")
+                }
+                .fixedSize()
+            }
+        }
+        if let message = controls.message {
+            RigMessageLine(text: message, error: controls.messageIsError)
+                .font(Tokens.Typography.body)
+        }
+    }
+}
+
+/// The machine card and the record's stale note.
+private struct RigTabMachine: View {
+    let monitor: RigMonitor
+    let machine: MachineModel
+    let controls: RigControls
+
+    var body: some View {
+        let now = Date()
+        PanelCard(title: "Machine", icon: "microvm") {
+            RigMachineCard(machine: machine, monitor: monitor, controls: controls, compact: false, now: now)
+            if let error = monitor.record.error {
+                RigStaleNote(error: error, since: monitor.record.updatedAt, now: now)
+            }
+            Text(
+                "Start, stop and restart ask first and name every container a stop interrupts. Trust policy, the watchdog mode and host reach are not changed from here."
+            )
+            .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.tertiary)
+        }
+    }
+}
+
+/// The machine's resources and every container, from the engine's series,
+/// else the containers by job from the listing.
+private struct RigTabContainers: View {
+    let monitor: RigMonitor
+    @Binding var showStopped: Bool
+    @Binding var expanded: Set<String>
+    @Binding var selection: String?
+    @Binding var order: RigResourceOrder
+    @Binding var allStopped: Bool
+    @Binding var inspecting: RigInspectRequest?
+
+    var body: some View {
+        let now = Date()
+        if let snapshot = monitor.resources.value {
+            resourcesCard(snapshot, now: now)
+            resourceContainersCard(snapshot, now: now)
+        } else {
+            containersCard(now: now)
+        }
+    }
 
     private func resourcesCard(_ snapshot: RigResourceSnapshot, now: Date) -> some View {
         PanelCard(title: "Resources", icon: "activity") {
@@ -126,57 +209,6 @@ struct RigView: View {
                 snapshot: snapshot, now: now, selection: $selection, order: $order, allStopped: $allStopped)
         }
     }
-
-    private func header(now: Date) -> some View {
-        let health = monitor.health(machine: store.hvfMachine)
-        return WorkspacePageHeader(
-            title: "Rig",
-            subtitle: "The hvf machine: \(health.indicator.title) · \(health.reasons.joined(separator: " · "))",
-            icon: "microvm", fallback: "server.rack"
-        ) {
-            HStack(spacing: Tokens.Spacing.sm) {
-                Button {
-                    monitor.refreshNow()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                Button {
-                    Task { await controls.copyMachineStatus() }
-                } label: {
-                    Label("Copy status", systemImage: "doc.on.doc")
-                }
-                .disabled(controls.busy)
-                .help("Copy `micropod machine status`")
-                Menu {
-                    ForEach(RigLogs.Kind.allCases) { kind in
-                        Button(kind.title) { controls.openLog(kind) }
-                    }
-                    Divider()
-                    Button("Reveal logs folder") { controls.revealLogs() }
-                } label: {
-                    Label("Logs", systemImage: "doc.text.magnifyingglass")
-                }
-                .fixedSize()
-            }
-        }
-    }
-
-    // MARK: Machine
-
-    private func machineCard(now: Date) -> some View {
-        PanelCard(title: "Machine", icon: "microvm") {
-            RigMachineCard(machine: store.hvfMachine, monitor: monitor, controls: controls, compact: false, now: now)
-            if let error = monitor.record.error {
-                RigStaleNote(error: error, since: monitor.record.updatedAt, now: now)
-            }
-            Text(
-                "Start, stop and restart ask first and name every container a stop interrupts. Trust policy, the watchdog mode and host reach are not changed from here."
-            )
-            .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.tertiary)
-        }
-    }
-
-    // MARK: Containers
 
     private func containersCard(now: Date) -> some View {
         let containers = monitor.containers.value ?? []
@@ -234,12 +266,15 @@ struct RigView: View {
                 if open { expanded.insert(id) } else { expanded.remove(id) }
             })
     }
+}
 
-    // MARK: Starts
+/// Start latency, teardown and the engine's failures.
+private struct RigTabStarts: View {
+    let monitor: RigMonitor
 
-    private var startsCard: some View {
+    var body: some View {
         let starts = RigStartFacts.make(capacity: monitor.capacity.value, metrics: monitor.metrics.value)
-        return PanelCard(title: "Starts and failures", icon: "activity") {
+        PanelCard(title: "Starts and failures", icon: "activity") {
             Grid(alignment: .leading, horizontalSpacing: Tokens.Spacing.lg, verticalSpacing: Tokens.Spacing.xs) {
                 gridRow("Start latency", starts.startLine ?? "—")
                 gridRow("Slowest start", starts.maxMs.map { "\($0) ms" } ?? "—")
@@ -260,8 +295,21 @@ struct RigView: View {
             }
         }
     }
+}
 
-    // MARK: Cache health
+/// The cache health matrix, the jobs by hour, the budget and the sealed Go
+/// store: one report, drawn with the time it was built at, so a report the
+/// monitor reuses redraws none of them.
+private struct RigTabCacheHealth: View {
+    let monitor: RigMonitor
+
+    var body: some View {
+        let (health, now) = monitor.cacheHealthBuilt(now: Date())
+        cacheHealthCard(health, now: now)
+        cacheTimelineCard(health, now: now)
+        cacheBudgetCard(health, now: now)
+        sealedCard(health, now: now)
+    }
 
     private func cacheHealthCard(_ health: RigCacheHealthReport, now: Date) -> some View {
         PanelCard(
@@ -271,7 +319,7 @@ struct RigView: View {
         ) {
             RigCacheHealthSection(report: health, growth: monitor.cacheGrowth, now: now)
             if let error = monitor.caches.error {
-                RigStaleNote(error: error, since: monitor.caches.updatedAt, now: now)
+                RigStaleNote(error: error, since: monitor.caches.updatedAt, now: Date())
             }
         }
     }
@@ -292,11 +340,22 @@ struct RigView: View {
         }
     }
 
-    // MARK: Caches
+    private func sealedCard(_ health: RigCacheHealthReport, now: Date) -> some View {
+        PanelCard(title: "Sealed Go build store", icon: "cache-pin") {
+            RigSealedStoreSection(sealed: health.sealed, read: monitor.caches.value != nil, now: now)
+        }
+    }
+}
 
-    private func cachesCard(now: Date) -> some View {
+/// The cache stores by scope and tool, and their guarded prunes.
+private struct RigTabCaches: View {
+    let monitor: RigMonitor
+    let controls: RigControls
+
+    var body: some View {
+        let now = Date()
         let facts = RigCacheFacts.make(monitor.caches.value, now: now)
-        return PanelCard(title: "Cache stores and pruning", icon: "cache", subtitle: facts.totalLine) {
+        PanelCard(title: "Cache stores and pruning", icon: "cache", subtitle: facts.totalLine) {
             if let unavailable = facts.unavailable {
                 Text("No shared caches this boot: \(unavailable)").foregroundStyle(Tokens.Palette.warning)
             }
@@ -369,16 +428,15 @@ struct RigView: View {
             }
         }
     }
+}
 
-    private func sealedCard(_ health: RigCacheHealthReport, now: Date) -> some View {
-        PanelCard(title: "Sealed Go build store", icon: "cache-pin") {
-            RigSealedStoreSection(sealed: health.sealed, read: monitor.caches.value != nil, now: now)
-        }
-    }
+/// BuildKit, images, volumes and writable layers from `/system/df`.
+private struct RigTabStorage: View {
+    let monitor: RigMonitor
 
-    private var storageCard: some View {
+    var body: some View {
         let storage = RigStorageFacts.make(monitor.diskUsage.value)
-        return PanelCard(title: "Storage", icon: "storage") {
+        PanelCard(title: "Storage", icon: "storage") {
             Grid(alignment: .leading, horizontalSpacing: Tokens.Spacing.lg, verticalSpacing: Tokens.Spacing.xs) {
                 gridRow(
                     "BuildKit cache",
@@ -398,8 +456,13 @@ struct RigView: View {
             .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.tertiary)
         }
     }
+}
 
-    private var activityCard: some View {
+/// What changed since the monitor started, and the engine's counters.
+private struct RigTabActivity: View {
+    let monitor: RigMonitor
+
+    var body: some View {
         PanelCard(
             title: "Activity", icon: "activity", subtitle: RigActivityDiff.countersLine(metrics: monitor.metrics.value)
         ) {
@@ -412,12 +475,12 @@ struct RigView: View {
             }
         }
     }
+}
 
-    private func gridRow(_ title: String, _ value: String) -> some View {
-        GridRow {
-            Text(title).foregroundStyle(Tokens.Palette.secondary)
-            Text(value).textSelection(.enabled)
-        }
+private func gridRow(_ title: String, _ value: String) -> some View {
+    GridRow {
+        Text(title).foregroundStyle(Tokens.Palette.secondary)
+        Text(value).textSelection(.enabled)
     }
 }
 

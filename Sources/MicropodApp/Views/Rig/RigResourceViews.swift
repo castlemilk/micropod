@@ -376,7 +376,11 @@ struct RigResourceRowView: View {
                         Text(row.name).font(.system(size: 12))
                             .foregroundStyle(dim ? Tokens.Palette.secondary : Tokens.Palette.primary)
                             .lineLimit(1).truncationMode(.middle)
-                        if columns.image == nil {
+                        if let link = row.sourceLink {
+                            // Its page opens from the detail pane.
+                            Text("\(Image(systemName: "link")) \(link.label)").font(.system(size: 10))
+                                .foregroundStyle(Tokens.Palette.accentText).lineLimit(1).truncationMode(.middle)
+                        } else if columns.image == nil {
                             Text(row.image).font(.system(size: 10)).foregroundStyle(Tokens.Palette.tertiary)
                                 .lineLimit(1).truncationMode(.middle)
                         } else if let kind = row.kind {
@@ -450,6 +454,7 @@ struct RigResourceRowView: View {
 
     private var help: String {
         var lines = ["\(row.name) · \(row.imageFull)"]
+        if let link = row.sourceLink { lines.append("\(link.label) · \(link.url.absoluteString)") }
         if let limit = row.memoryLimit { lines.append("Memory limit \(RigStatsFormat.bytes(limit))") }
         if let peak = row.memoryPeak { lines.append("Memory peak since its start \(RigStatsFormat.bytes(peak))") }
         if let pressure = row.pressureFull {
@@ -754,7 +759,16 @@ struct RigResourceDetailPane: View {
         if let run = row.run { facts.append(("Run", run)) }
         if !row.ownerID.isEmpty { facts.append(("Created by", String(row.ownerID.prefix(12)))) }
         facts.append(("Restarts", "\(row.restarts)"))
-        return RigDetailFacts(title: "Job", facts: facts)
+        return VStack(alignment: .leading, spacing: 4) {
+            RigDetailFacts(title: "Job", facts: facts)
+            if let link = row.sourceLink {
+                Link(destination: link.url) {
+                    Label(link.label, systemImage: "arrow.up.right.square").lineLimit(2)
+                }
+                .font(Tokens.Typography.metadata)
+                .help(link.url.absoluteString)
+            }
+        }
     }
 
     @ViewBuilder private var mountsBlock: some View {
@@ -979,17 +993,29 @@ private struct RigPanelTopList: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(Tokens.Palette.secondary)
             ForEach(rows) { row in
+                // A job its creator named (RigSourceLink): its name, and
+                // its page one click away.
+                let link = row.sourceLink
                 HStack(spacing: 4) {
                     if let state = row.guardState, state.state == .hot || state.state == .wouldKill {
                         Image(systemName: state.symbol).font(.system(size: 8)).foregroundStyle(Tokens.Palette.warning)
                             .accessibilityLabel(state.title)
                     }
-                    Text(row.name).foregroundStyle(Tokens.Palette.primary).lineLimit(1).truncationMode(.middle)
+                    Text(link?.title ?? row.name).foregroundStyle(Tokens.Palette.primary).lineLimit(1)
+                        .truncationMode(.middle)
+                    if let link {
+                        Link(destination: link.url) {
+                            Image(systemName: "arrow.up.right.square").font(.system(size: 9))
+                        }
+                        .foregroundStyle(Tokens.Palette.accentText)
+                        .help("Open \(link.label)")
+                        .accessibilityLabel("Open \(link.label)")
+                    }
                     Spacer(minLength: 2)
                     Text(value(row)).foregroundStyle(Tokens.Palette.secondary).fixedSize()
                 }
                 .font(.system(size: 10).monospacedDigit())
-                .help("\(row.name) · \(row.image)")
+                .help(link.map { "\($0.label)\n\(row.name) · \(row.image)" } ?? "\(row.name) · \(row.image)")
                 .accessibilityElement(children: .combine)
             }
         }

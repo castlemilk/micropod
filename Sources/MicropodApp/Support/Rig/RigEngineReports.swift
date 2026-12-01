@@ -89,6 +89,40 @@ struct RigContainer: Decodable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// The page a workload belongs to, as whatever created it labelled it: a
+/// CI job, a pull request, a deploy. Any creator may set these labels; the
+/// rig shows the name and links to the page, nothing more.
+///
+///   io.micropod.source.url    the page, https only (anything else, or a
+///                             URL with credentials in it, is ignored)
+///   io.micropod.source.title  its name ("shorted · test (ubuntu) #1234");
+///                             without it the link reads as host and path
+struct RigSourceLink: Equatable, Sendable {
+    static let urlLabel = "io.micropod.source.url"
+    static let titleLabel = "io.micropod.source.title"
+    static let maxURL = 2048
+    static let maxTitle = 120
+
+    var url: URL
+    var title: String?
+
+    init?(labels: [String: String]) {
+        guard let raw = labels[Self.urlLabel]?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !raw.isEmpty, raw.count <= Self.maxURL,
+            let parts = URLComponents(string: raw), parts.scheme?.lowercased() == "https",
+            let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
+            let url = parts.url
+        else { return nil }
+        self.url = url
+        let title = (labels[Self.titleLabel] ?? "").components(separatedBy: .controlCharacters).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        self.title = title.isEmpty ? nil : String(title.prefix(Self.maxTitle))
+    }
+
+    /// The name, else the page's host and path.
+    var label: String { title ?? ((url.host ?? "") + (url.path == "/" ? "" : url.path)) }
+}
+
 /// `GET /version`: the engine's commit and API range.
 struct RigEngineVersion: Decodable, Equatable, Sendable {
     var gitCommit: String?

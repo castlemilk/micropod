@@ -49,11 +49,13 @@ struct MenuBarPanelView: View {
     }
 
     private var desktopPanel: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+        // Filtered and sorted once a render, not once a use.
+        let running = runningWorkloads
+        return VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
             header
             if store.hvfMachine.isShown { MachineStatusCard(model: store.hvfMachine, controls: store.rigControls) }
-            resourceSummary
-            workloadSection
+            resourceSummary(running)
+            workloadSection(running)
             cacheSection
             if !store.activity.isEmpty { activitySection }
             bottomActions
@@ -183,7 +185,7 @@ struct MenuBarPanelView: View {
         return store.isRuntimeRunning
     }
 
-    private var resourceSummary: some View {
+    private func resourceSummary(_ runningWorkloads: [WorkloadItem]) -> some View {
         let metrics = MenuBarGuestMetrics(workloads: runningWorkloads, available: computeAvailable)
         return card {
             VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
@@ -228,7 +230,7 @@ struct MenuBarPanelView: View {
         .accessibilityLabel("\(label): \(value)")
     }
 
-    private var workloadSection: some View {
+    private func workloadSection(_ runningWorkloads: [WorkloadItem]) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             sectionHeading("Running compute", icon: "workloads") {
                 Button("View all") { openAndSet { store.activeTab = .workloads } }
