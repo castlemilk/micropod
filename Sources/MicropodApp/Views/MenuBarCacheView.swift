@@ -35,8 +35,8 @@ struct MenuBarCacheView: View {
                         "Measured dependency-proxy requests on this host. Local means served by the proxy cache; upstream means fetched upstream. These counters are not attributed to the selected runtime, rig or owner."
                     )
                 Text(summary.status)
-                    .font(Tokens.Typography.micro).foregroundStyle(
-                        summary.hasWarning ? Tokens.Palette.warning : Tokens.Palette.tertiary
+                    .font(Tokens.Typography.metadata).foregroundStyle(
+                        summary.hasWarning ? Tokens.Palette.warning : Tokens.Palette.secondary
                     )
                     .fixedSize(horizontal: false, vertical: true)
                 Divider()
@@ -49,7 +49,7 @@ struct MenuBarCacheView: View {
                         "SharedFS chunk storage and its configured cap. Zero here does not mean CI volumes or the host dependency proxy are unused."
                     )
                 Text("Guest use, reclaimable space and benefit unknown")
-                    .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.tertiary)
+                    .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .font(Tokens.Typography.metadata)
@@ -60,7 +60,7 @@ struct MenuBarCacheView: View {
         HStack(spacing: Tokens.Spacing.xs) {
             Text(title).foregroundStyle(Tokens.Palette.secondary).lineLimit(1)
             Spacer(minLength: Tokens.Spacing.xs)
-            Text(value).monospacedDigit().foregroundStyle(Tokens.Palette.primary)
+            Text(value).fontWeight(.medium).monospacedDigit().foregroundStyle(Tokens.Palette.primary)
                 .fixedSize(horizontal: true, vertical: false)
         }
         .accessibilityElement(children: .combine)

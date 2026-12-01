@@ -99,7 +99,8 @@ jobs:
       - name: Build deterministic HVF base disk
         run: |
           set -euo pipefail
-          bash ci/build-base-disk.sh --output-dir "$RUNNER_TEMP/base-disk"
+          sudo bash ci/build-base-disk.sh --output-dir "$RUNNER_TEMP/base-disk"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/base-disk"
           digest=$(awk '{print $1}' "$RUNNER_TEMP/base-disk/hvf-base-disk.ext4.zst.sha256")
           {
             echo "### micropod-hvf-base-disk for $GITHUB_SHA"
