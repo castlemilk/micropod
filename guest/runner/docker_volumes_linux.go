@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -73,17 +75,34 @@ func ensureVolume(name string, labels map[string]string) error {
 // ensureVolumeBy is ensureVolume recording the delegated socket's owner that
 // created the volume (volumeInfo.createdBy); an existing volume keeps its own.
 func ensureVolumeBy(name string, labels map[string]string, creator string) error {
+	created, err := ensureVolumeNoSyncLocked(name, labels, creator)
+	if err != nil || !created {
+		return err
+	}
+	if err := syncVolumeNames(); err != nil {
+		os.Remove(volumeMeta(name))
+		os.Remove(volumePath(name))
+		return err
+	}
+	return nil
+}
+
+// ensureVolumeNoSyncLocked creates the volume directory and metadata file
+// without syncing the parent directories yet; callers that hold s.mu can
+// release s.mu before calling syncVolumeNames so disk fsyncs never stall
+// unrelated engine requests.
+func ensureVolumeNoSyncLocked(name string, labels map[string]string, creator string) (bool, error) {
 	if err := os.Mkdir(volumePath(name), 0755); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	// Explicit: the engine inherited umask 077 before it set 022, and a 0700
 	// volume is unusable by a non-root container user.
 	if err := os.Chmod(volumePath(name), 0755); err != nil {
 		os.Remove(volumePath(name))
-		return err
+		return false, err
 	}
 	metadata := volumeMetadata{formatTime(time.Now()), labels, creator}
 	b, err := json.Marshal(metadata)
@@ -95,14 +114,12 @@ func ensureVolumeBy(name string, labels map[string]string, creator string) error
 	if err == nil {
 		err = os.Rename(volumeMeta(name)+".tmp", volumeMeta(name))
 	}
-	if err == nil {
-		err = syncVolumeNames()
-	}
 	if err != nil {
 		os.Remove(volumeMeta(name))
 		os.Remove(volumePath(name))
+		return false, err
 	}
-	return err
+	return true, nil
 }
 
 // volumeInUse also counts auto-attached stores: the legacy alias
@@ -167,8 +184,9 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		viewer := viewerOf(r.Context())
 		s.mu.Lock()
 		err = s.socketOwnerGoneLocked(viewer)
+		var created bool
 		if err == nil {
-			err = ensureVolumeBy(opts.Name, stampFamily(r.Context(), opts.Labels), viewer)
+			created, err = ensureVolumeNoSyncLocked(opts.Name, stampFamily(r.Context(), opts.Labels), viewer)
 		}
 		var v volumeInfo
 		if err == nil {
@@ -183,6 +201,19 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 			err = fail(http.StatusConflict, "a volume named "+opts.Name+" already exists")
 		}
 		s.mu.Unlock()
+		if err == nil && created {
+			// Sync directories after releasing s.mu so disk fsyncs never block
+			// concurrent API requests, while staying durable before HTTP 201.
+			if syncErr := syncVolumeNames(); syncErr != nil {
+				s.mu.Lock()
+				if !s.volumeInUse(opts.Name) {
+					os.Remove(volumeMeta(opts.Name))
+					os.Remove(volumePath(opts.Name))
+				}
+				s.mu.Unlock()
+				return syncErr
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -266,13 +297,14 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		return fail(501, "unsupported volume operation")
 	}
 	data, err := s.removeVolumeLocked(name)
+	s.mu.Unlock()
 	if err == nil {
 		// Durable before the answer, as the create is: a crash never brings an
 		// answered removal back (whole, with its data: the rename into the
-		// trash was not on the disk). Only this explicit removal pays for it.
+		// trash was not on the disk). Run after releasing s.mu so disk fsyncs
+		// never stall unrelated engine requests.
 		err = syncVolumeNames()
 	}
-	s.mu.Unlock()
 	if err := errors.Join(err, discardVolumeData(data)); err != nil {
 		return err
 	}
@@ -293,7 +325,120 @@ func volumeTrash() string { return filepath.Join(volumeStore, "volume-trash") }
 
 // deleteVolumeData deletes a removed volume's data; a variable only so tests
 // can see when it runs.
-var deleteVolumeData = os.RemoveAll
+var deleteVolumeData = removeAllParallel
+
+// removeAllParallel removes path and any children it contains, using bounded
+// concurrency across subdirectories to speed up large workspace trees
+// (node_modules, Go caches) while never following symlinks and falling back to
+// os.RemoveAll on permission errors (such as 0555 module directories).
+func removeAllParallel(path string) error {
+	if path == "" {
+		return nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !info.IsDir() {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	sem := make(chan struct{}, dfConcurrency)
+	var removeDir func(dir string) error
+	removeDir = func(dir string) error {
+		f, err := os.Open(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			if errors.Is(err, os.ErrPermission) {
+				return os.RemoveAll(dir)
+			}
+			return err
+		}
+		entries, readErr := f.ReadDir(-1)
+		f.Close()
+		var (
+			subdirs  []string
+			firstErr error
+			permErr  bool
+		)
+		for _, e := range entries {
+			child := filepath.Join(dir, e.Name())
+			if e.Type() == fs.ModeDir {
+				subdirs = append(subdirs, child)
+				continue
+			}
+			if e.Type() == 0 {
+				if st, serr := os.Lstat(child); serr == nil && st.IsDir() {
+					subdirs = append(subdirs, child)
+					continue
+				}
+			}
+			if err := os.Remove(child); err != nil && !os.IsNotExist(err) {
+				if errors.Is(err, os.ErrPermission) {
+					permErr = true
+				} else if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+		if len(subdirs) == 1 {
+			if err := removeDir(subdirs[0]); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		} else if len(subdirs) > 1 {
+			var (
+				wg    sync.WaitGroup
+				errMu sync.Mutex
+			)
+			record := func(err error) {
+				if err == nil {
+					return
+				}
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+			}
+			for _, sub := range subdirs[1:] {
+				select {
+				case sem <- struct{}{}:
+					wg.Go(func() {
+						defer func() { <-sem }()
+						record(removeDir(sub))
+					})
+				default:
+					record(removeDir(sub))
+				}
+			}
+			record(removeDir(subdirs[0]))
+			wg.Wait()
+		}
+		if permErr {
+			return os.RemoveAll(dir)
+		}
+		if readErr != nil && firstErr == nil {
+			firstErr = readErr
+		}
+		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+			if errors.Is(err, os.ErrPermission) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST) {
+				return os.RemoveAll(dir)
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+		return firstErr
+	}
+	return removeDir(path)
+}
 
 // makeVolumeTrash makes volumeTrash (tests make it fail).
 var makeVolumeTrash = func() error { return os.MkdirAll(volumeTrash(), 0700) }

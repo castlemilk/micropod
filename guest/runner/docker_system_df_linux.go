@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -132,35 +134,73 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 	viewer := viewerOf(ctx)
 	report := dockerDiskUsage{}
 	layers := newLayerUsage(s.node)
+
+	var (
+		wg          sync.WaitGroup
+		imgErr      error
+		buildErr    error
+		imagesOut   []dockerDiskUsageImage
+		layersTotal int64
+		ctrsOut     []dockerDiskUsageContainer
+		volsOut     []dockerDiskUsageVolume
+		buildOut    []dockerBuildCacheRecord
+	)
 	if want["image"] || want["container"] {
-		images, total, err := s.imageDiskUsage(ctx, viewer, layers)
-		if err != nil {
-			return err
-		}
-		if want["image"] {
-			report.Images, report.LayersSize = images, total
-			// On the machine's socket, the disk also holds what the engine
-			// keeps of families' pulls for the next one
-			// (docker_image_retain_linux.go): no image, but the space is
-			// taken, and prune -a gives it back. A job's report does not
-			// learn what other jobs pulled.
-			if !familyScoped(ctx) {
-				report.LayersSize += s.node.retainedLayersSize(ctx, layers)
+		wg.Go(func() {
+			imgs, total, err := s.imageDiskUsage(ctx, viewer, layers)
+			if err != nil {
+				imgErr = err
+				return
 			}
-		}
-	}
-	if want["container"] {
-		report.Containers = s.containerDiskUsage(ctx, viewer, layers)
+			if want["image"] {
+				imagesOut, layersTotal = imgs, total
+				// On the machine's socket, the disk also holds what the engine
+				// keeps of families' pulls for the next one
+				// (docker_image_retain_linux.go): no image, but the space is
+				// taken, and prune -a gives it back. A job's report does not
+				// learn what other jobs pulled.
+				if !familyScoped(ctx) {
+					layersTotal += s.node.retainedLayersSize(ctx, layers)
+				}
+			}
+			if want["container"] {
+				ctrsOut = s.containerDiskUsage(ctx, viewer, layers)
+			}
+		})
 	}
 	if want["volume"] {
-		report.Volumes = s.volumeDiskUsage(viewer)
+		wg.Go(func() {
+			volsOut = s.volumeDiskUsage(viewer)
+		})
 	}
 	if want["build-cache"] {
-		records, err := s.buildCacheDiskUsage(ctx)
-		if err != nil {
-			return err
-		}
-		report.BuildCache = records
+		wg.Go(func() {
+			records, err := s.buildCacheDiskUsage(ctx)
+			if err != nil {
+				buildErr = err
+				return
+			}
+			buildOut = records
+		})
+	}
+	wg.Wait()
+	if imgErr != nil {
+		return imgErr
+	}
+	if buildErr != nil {
+		return buildErr
+	}
+	if want["image"] {
+		report.Images, report.LayersSize = imagesOut, layersTotal
+	}
+	if want["container"] {
+		report.Containers = ctrsOut
+	}
+	if want["volume"] {
+		report.Volumes = volsOut
+	}
+	if want["build-cache"] {
+		report.BuildCache = buildOut
 	}
 	writeJSON(w, http.StatusOK, report)
 	return nil
@@ -169,22 +209,30 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 // layerUsage measures layer snapshots and content blobs, each once per
 // report, and remembers each image's unpacked size for SizeRootFs.
 type layerUsage struct {
-	node      node
-	snapshots map[string]int64
-	blobs     map[string]int64
-	unpacked  map[string]int64
+	node              node
+	mu                sync.Mutex
+	snapshots         map[string]int64
+	blobs             map[string]int64
+	blobCatalog       map[string]int64
+	blobCatalogLoaded bool
+	unpacked          map[string]int64
 }
 
 func newLayerUsage(n node) *layerUsage {
 	return &layerUsage{node: n, snapshots: map[string]int64{}, blobs: map[string]int64{}, unpacked: map[string]int64{}}
 }
 
+const dfConcurrency = 8
+
 // snapshot is the disk a layer snapshot (or a container's writable layer)
 // takes; 0 when there is none (a layer not unpacked here).
 func (u *layerUsage) snapshot(ctx context.Context, key string) (int64, error) {
+	u.mu.Lock()
 	if size, ok := u.snapshots[key]; ok {
+		u.mu.Unlock()
 		return size, nil
 	}
+	u.mu.Unlock()
 	usage, err := u.node.imageUsage.Usage(dockerRootFSContext(ctx), &snapshots.UsageRequest{Snapshotter: dockerRootFSSnapshotter, Key: key})
 	if status.Code(err) == codes.NotFound {
 		usage, err = &snapshots.UsageResponse{}, nil
@@ -193,13 +241,119 @@ func (u *layerUsage) snapshot(ctx context.Context, key string) (int64, error) {
 		return 0, err
 	}
 	size := max(usage.GetSize(), 0)
+	u.mu.Lock()
 	u.snapshots[key] = size
+	u.mu.Unlock()
 	return size, nil
+}
+
+// prefetchSnapshots measures uncached snapshot keys with bounded concurrency.
+func (u *layerUsage) prefetchSnapshots(ctx context.Context, keys []string) error {
+	var missing []string
+	u.mu.Lock()
+	seen := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if _, ok := u.snapshots[k]; ok {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		missing = append(missing, k)
+	}
+	u.mu.Unlock()
+	if len(missing) <= 1 {
+		for _, k := range missing {
+			if _, err := u.snapshot(ctx, k); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	workers := min(len(missing), dfConcurrency)
+	jobs := make(chan string, len(missing))
+	for _, k := range missing {
+		jobs <- k
+	}
+	close(jobs)
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+	)
+	for range workers {
+		wg.Go(func() {
+			for k := range jobs {
+				if workCtx.Err() != nil {
+					return
+				}
+				if _, err := u.snapshot(workCtx, k); err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						cancel()
+					})
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return firstErr
+}
+
+// loadBlobCatalog populates blobCatalog in one streaming content.List RPC when
+// backed by a full containerd store (node.snapStore != nil), avoiding hundreds
+// of serial content.Info roundtrips without pre-populating u.blobs (which
+// retainedLayersSize reads as the set of already-counted blobs).
+func (u *layerUsage) loadBlobCatalog(ctx context.Context) {
+	u.mu.Lock()
+	if u.blobCatalogLoaded {
+		u.mu.Unlock()
+		return
+	}
+	u.blobCatalogLoaded = true
+	u.mu.Unlock()
+	if u.node.content == nil || u.node.snapStore == nil {
+		return
+	}
+	infos, err := (imageStoreClients{content: u.node.content}).contentInfos(imageMetadataContext(ctx))
+	if err != nil {
+		return
+	}
+	cat := make(map[string]int64, len(infos))
+	for _, info := range infos {
+		if d := info.GetDigest(); d != "" {
+			cat[d] = max(info.GetSize(), 0)
+		}
+	}
+	u.mu.Lock()
+	u.blobCatalog = cat
+	u.mu.Unlock()
 }
 
 // blob is the size of a content blob the store holds; -1 when it holds none.
 func (u *layerUsage) blob(ctx context.Context, digest string) (int64, error) {
+	u.mu.Lock()
 	if size, ok := u.blobs[digest]; ok {
+		u.mu.Unlock()
+		return size, nil
+	}
+	cat := u.blobCatalog
+	u.mu.Unlock()
+	if cat != nil {
+		size := int64(-1)
+		if n, ok := cat[digest]; ok {
+			size = n
+		}
+		u.mu.Lock()
+		u.blobs[digest] = size
+		u.mu.Unlock()
 		return size, nil
 	}
 	info, err := u.node.content.Info(imageMetadataContext(ctx), &contentapi.InfoRequest{Digest: digest})
@@ -211,7 +365,9 @@ func (u *layerUsage) blob(ctx context.Context, digest string) (int64, error) {
 	default:
 		size = max(info.GetInfo().GetSize(), 0)
 	}
+	u.mu.Lock()
 	u.blobs[digest] = size
+	u.mu.Unlock()
 	return size, nil
 }
 
@@ -314,15 +470,14 @@ func (s *dockerEngine) imageDiskUsage(ctx context.Context, viewer string, layers
 	}
 	s.mu.Unlock()
 
-	measured := make([]diskImage, 0, len(rows))
-	for _, row := range rows {
+	measured := make([]diskImage, len(rows))
+	for i, row := range rows {
 		id := row.GetId()
 		config := configs[id]
 		image := diskImage{
 			row: dockerDiskUsageImage{ID: id, RepoTags: row.GetRepoTags(), RepoDigests: row.GetRepoDigests(),
 				Created: config.created, Containers: using[id]},
-			chains:  config.chains,
-			digests: s.node.imageBlobs(ctx, targets[id]),
+			chains: config.chains,
 		}
 		if image.row.RepoTags == nil {
 			image.row.RepoTags = []string{}
@@ -330,7 +485,28 @@ func (s *dockerEngine) imageDiskUsage(ctx context.Context, viewer string, layers
 		if image.row.RepoDigests == nil {
 			image.row.RepoDigests = []string{}
 		}
-		measured = append(measured, image)
+		measured[i] = image
+	}
+	if len(rows) <= 1 {
+		for i, row := range rows {
+			measured[i].digests = s.node.imageBlobs(ctx, targets[row.GetId()])
+		}
+	} else {
+		workers := min(len(rows), dfConcurrency)
+		jobs := make(chan int, len(rows))
+		for i := range rows {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for i := range jobs {
+					measured[i].digests = s.node.imageBlobs(ctx, targets[rows[i].GetId()])
+				}
+			})
+		}
+		wg.Wait()
 	}
 	total, err := sizeImages(ctx, measured, layers)
 	if err != nil {
@@ -355,6 +531,16 @@ func sizeImages(ctx context.Context, images []diskImage, layers *layerUsage) (in
 			blobHolders[d]++
 		}
 	}
+	chains := make([]string, 0, len(chainHolders))
+	for chain := range chainHolders {
+		chains = append(chains, chain)
+	}
+	if err := layers.prefetchSnapshots(ctx, chains); err != nil {
+		return 0, err
+	}
+	if len(blobHolders) > 0 {
+		layers.loadBlobCatalog(ctx)
+	}
 	var total int64
 	for chain := range chainHolders {
 		size, err := layers.snapshot(ctx, chain)
@@ -362,6 +548,41 @@ func sizeImages(ctx context.Context, images []diskImage, layers *layerUsage) (in
 			return 0, err
 		}
 		total += size
+	}
+	if len(blobHolders) > 1 && layers.blobCatalog == nil {
+		workCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		jobs := make(chan string, len(blobHolders))
+		for d := range blobHolders {
+			jobs <- d
+		}
+		close(jobs)
+		workers := min(len(blobHolders), dfConcurrency)
+		var (
+			wg       sync.WaitGroup
+			errOnce  sync.Once
+			firstErr error
+		)
+		for range workers {
+			wg.Go(func() {
+				for d := range jobs {
+					if workCtx.Err() != nil {
+						return
+					}
+					if _, err := layers.blob(workCtx, d); err != nil {
+						errOnce.Do(func() {
+							firstErr = err
+							cancel()
+						})
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return 0, firstErr
+		}
 	}
 	for d := range blobHolders {
 		size, err := layers.blob(ctx, d)
@@ -436,6 +657,16 @@ func (s *dockerEngine) containerDiskUsage(ctx context.Context, viewer string, la
 		rows = append(rows, p)
 	}
 	s.mu.Unlock()
+	if len(rows) > 1 {
+		keys := make([]string, 0, len(rows))
+		for _, p := range rows {
+			if p.layer != "" {
+				keys = append(keys, p.layer)
+			}
+		}
+		// Best-effort parallel prefetch: a layer that vanished returns 0 below.
+		_ = layers.prefetchSnapshots(ctx, keys)
+	}
 	out := make([]dockerDiskUsageContainer, 0, len(rows))
 	for _, p := range rows {
 		if p.layer != "" {
@@ -477,11 +708,32 @@ func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 		rows = append(rows, dockerDiskUsageVolume{volumeInfo: v, UsageData: dockerVolumeUsage{RefCount: refs}})
 	}
 	s.mu.Unlock()
-	out := make([]dockerDiskUsageVolume, 0, len(rows))
-	for _, row := range rows {
-		row.UsageData.Size = treeDiskBytes(row.Mountpoint)
-		out = append(out, row)
+	out := make([]dockerDiskUsageVolume, len(rows))
+	if len(rows) <= 1 {
+		for i, row := range rows {
+			row.UsageData.Size = treeDiskBytes(row.Mountpoint)
+			out[i] = row
+		}
+		return out
 	}
+	volWorkers := min(len(rows), 4)
+	dirWorkers := max(dfConcurrency/volWorkers, 2)
+	jobs := make(chan int, len(rows))
+	for i := range rows {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for range volWorkers {
+		wg.Go(func() {
+			for i := range jobs {
+				row := rows[i]
+				row.UsageData.Size = treeDiskBytesWorkers(row.Mountpoint, dirWorkers)
+				out[i] = row
+			}
+		})
+	}
+	wg.Wait()
 	return out
 }
 
@@ -500,33 +752,132 @@ func (c *dockerContainer) mountsVolume(name string) bool {
 // blocks each file holds, a file with several links once. Unreadable entries
 // are skipped.
 func treeDiskBytes(dir string) int64 {
-	type inode struct{ dev, ino uint64 }
-	seen := map[inode]bool{}
-	var total int64
-	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
-			return nil
+	return treeDiskBytesWorkers(dir, dfConcurrency)
+}
+
+func treeDiskBytesWorkers(dir string, workers int) int64 {
+	rootInfo, err := os.Lstat(dir)
+	if err != nil {
+		return 0
+	}
+	if !rootInfo.IsDir() {
+		if rootInfo.Mode()&fs.ModeSymlink != 0 {
+			return 0
 		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
+		if st, ok := rootInfo.Sys().(*syscall.Stat_t); ok {
+			return st.Blocks * 512
+		}
+		return max(rootInfo.Size(), 0)
+	}
+	type inode struct{ dev, ino uint64 }
+	var (
+		total  atomic.Int64
+		seenMu sync.Mutex
+		seen   map[inode]struct{}
+	)
+	addFile := func(info fs.FileInfo) {
+		if info == nil || info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
+			return
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
 		if !ok {
-			total += max(info.Size(), 0)
-			return nil
+			total.Add(max(info.Size(), 0))
+			return
 		}
 		if st.Nlink > 1 {
 			key := inode{uint64(st.Dev), st.Ino}
-			if seen[key] {
-				return nil
+			seenMu.Lock()
+			if seen == nil {
+				seen = map[inode]struct{}{}
 			}
-			seen[key] = true
+			if _, dup := seen[key]; dup {
+				seenMu.Unlock()
+				return
+			}
+			seen[key] = struct{}{}
+			seenMu.Unlock()
 		}
-		total += st.Blocks * 512
-		return nil
-	})
-	return total
+		total.Add(st.Blocks * 512)
+	}
+
+	// Unsorted directory walk via os.Open + f.ReadDir(-1) (avoids
+	// filepath.WalkDir's lexicographical sort of every directory) with a
+	// bounded work-stealing stack so at most `workers` directory FDs are open.
+	var (
+		qMu    sync.Mutex
+		qCond  = sync.NewCond(&qMu)
+		queue  = []string{dir}
+		active int
+	)
+	walkOne := func(cur string) {
+		f, err := os.Open(cur)
+		if err != nil {
+			return
+		}
+		entries, _ := f.ReadDir(-1)
+		f.Close()
+		var subdirs []string
+		for _, d := range entries {
+			t := d.Type()
+			if t == fs.ModeDir {
+				subdirs = append(subdirs, filepath.Join(cur, d.Name()))
+				continue
+			}
+			if t == fs.ModeSymlink {
+				continue
+			}
+			info, err := d.Info()
+			if err != nil {
+				continue
+			}
+			if info.IsDir() {
+				subdirs = append(subdirs, filepath.Join(cur, d.Name()))
+				continue
+			}
+			addFile(info)
+		}
+		if len(subdirs) > 0 {
+			qMu.Lock()
+			queue = append(queue, subdirs...)
+			qCond.Broadcast()
+			qMu.Unlock()
+		}
+	}
+
+	if workers < 1 {
+		workers = 1
+	}
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for {
+				qMu.Lock()
+				for len(queue) == 0 && active > 0 {
+					qCond.Wait()
+				}
+				if len(queue) == 0 {
+					qMu.Unlock()
+					return
+				}
+				n := len(queue) - 1
+				cur := queue[n]
+				queue = queue[:n]
+				active++
+				qMu.Unlock()
+
+				walkOne(cur)
+
+				qMu.Lock()
+				active--
+				if len(queue) == 0 && active == 0 {
+					qCond.Broadcast()
+				}
+				qMu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return total.Load()
 }
 
 // buildCacheDiskUsage is BuildKit's record list. A bundle without BuildKit

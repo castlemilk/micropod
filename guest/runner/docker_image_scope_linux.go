@@ -419,6 +419,9 @@ func (s *dockerEngine) familyImageID(ctx context.Context, sc imageScope, raw str
 			candidates = append(candidates, record.GetName())
 		}
 	}
+	if len(candidates) == 0 {
+		return "", missing
+	}
 	seen, err := s.seesImageIDs(ctx, sc, candidates)
 	if err != nil {
 		return "", err
@@ -720,7 +723,8 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 	}
 	source := tag.Name() + "@" + root.Digest.String()
 	s.imageMu.RLock()
-	defer s.imageMu.RUnlock()
+	releaseImage := sync.OnceFunc(s.imageMu.RUnlock)
+	defer releaseImage()
 	// The record is stored without CRI's managed label, as a build's or a
 	// load's is, so CRI indexes it: it writes the image's config-ID record
 	// (sha256:<id>) and then labels the record (containerd's
@@ -741,17 +745,22 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 	if err := s.node.awaitEmulatedImage(ctx, name); err != nil {
 		return err
 	}
-	// The unpacked files are on the disk before the pull answers
-	// (image_durability_linux.go).
-	if err := imageSync.Sync(); err != nil {
-		return err
-	}
 	// What an anonymous pull stored outlives the family's names, so the next
 	// job's pull of the tag fetches nothing (docker_image_retain_linux.go).
+	// Attach the retention lease while imageMu is still held so a concurrent
+	// delete/prune cannot collect the layers before the lease lands.
 	if auth == nil {
 		if err := s.node.retainPulled(ctx, familiar, root, manifest, s.node.storedFirst(fetch)); err != nil {
 			log.Printf("pull %s: keep its content for the next job: %v", familiar, err)
 		}
+	}
+	releaseImage()
+	// The unpacked files are on the disk before the pull answers
+	// (image_durability_linux.go). imageSync.Sync only flushes the OS
+	// filesystem and updates image-sync, so it must not hold imageMu.RLock
+	// across a multi-second syncfs and stall writers/readers behind it.
+	if err := imageSync.Sync(); err != nil {
+		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "Downloaded " + familiar})
 	return nil
@@ -780,9 +789,29 @@ func (s *dockerEngine) removeScopeImages(ctx context.Context, key string, dryRun
 	if key == "" || s.node.imageStore == nil {
 		return nil, nil
 	}
+	// Check whether this scope has any records before acquiring imageMu.Lock().
+	// Most job families create zero private image records; taking an exclusive
+	// write lock on Go's writer-preferring RWMutex during every family reap
+	// blocks every concurrent image inspect and container create behind any
+	// in-flight pull or push.
+	records, err := s.node.scopeImageRecords(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if len(records) == 0 {
+		return nil, nil
+	}
+	if dryRun {
+		removed := make([]string, 0, len(records))
+		for _, record := range records {
+			removed = append(removed, record.GetName())
+		}
+		slices.Sort(removed)
+		return removed, nil
+	}
 	s.imageMu.Lock()
 	defer s.imageMu.Unlock()
-	records, err := s.node.scopeImageRecords(ctx, key)
+	records, err = s.node.scopeImageRecords(ctx, key)
 	if err != nil {
 		return nil, err
 	}

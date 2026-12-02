@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	images "github.com/containerd/containerd/api/services/images/v1"
@@ -92,6 +93,9 @@ func (s *dockerEngine) importImages(w http.ResponseWriter, r *http.Request, sc i
 	// gigabyte): the server's 30-second read limit is for request headers
 	// and small bodies, not this one.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	s.imageMu.RLock()
+	releaseImage := sync.OnceFunc(s.imageMu.RUnlock)
+	defer releaseImage()
 	ctx := r.Context()
 	var body io.Reader = r.Body
 	var spool *loadSpool
@@ -142,6 +146,7 @@ func (s *dockerEngine) importImages(w http.ResponseWriter, r *http.Request, sc i
 	if err != nil {
 		return fail(400, fmt.Sprintf("image import: %s: %v", sc.publicText(text), err))
 	}
+	releaseImage()
 	// ctr unpacked what it imported: on the disk before the load answers
 	// (image_durability_linux.go).
 	if err := imageSync.Sync(); err != nil {

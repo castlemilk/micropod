@@ -1021,6 +1021,8 @@ struct BlkShared {
     flush: FlushPolicy,
     metrics: Arc<BlkMetrics>,
     state: (Mutex<BlkQueueState>, Condvar),
+    /// Set on reset or snapshot resume so the next guest flush always syncs.
+    dirty_after_resume: AtomicBool,
     paused: AtomicBool,
     shutdown: AtomicBool,
 }
@@ -1103,6 +1105,10 @@ fn run_blk_io_loop(shared: Arc<BlkShared>) {
     let mut q_local: Option<VirtQueue> = None;
     let mut pending_flushes: Vec<(u16, u64)> = Vec::with_capacity(16);
     let mut bufs: Vec<DescBuf> = Vec::with_capacity(BLK_IOVECS + 2);
+    // Start at write_epoch 1 > flushed_epoch 0 so the first guest flush after
+    // open (or after a reset/snapshot resume) always runs a real host sync.
+    let mut write_epoch: u64 = 1;
+    let mut flushed_epoch: u64 = 0;
 
     loop {
         if shared.shutdown.load(Ordering::Relaxed) {
@@ -1158,6 +1164,9 @@ fn run_blk_io_loop(shared: Arc<BlkShared>) {
         };
         if !q.ready {
             continue;
+        }
+        if shared.dirty_after_resume.swap(false, Ordering::AcqRel) && write_epoch <= flushed_epoch {
+            write_epoch = flushed_epoch.wrapping_add(1);
         }
 
         q.set_no_notify(&mem, true);
@@ -1309,6 +1318,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>) {
                                         }
                                     }
                                 }
+                                write_epoch = write_epoch.wrapping_add(1);
                                 shared.metrics.write_ops.fetch_add(1, Ordering::Relaxed);
                                 shared
                                     .metrics
@@ -1350,6 +1360,9 @@ fn run_blk_io_loop(shared: Arc<BlkShared>) {
                                         }
                                     }
                                 }
+                                if punched > 0 {
+                                    write_epoch = write_epoch.wrapping_add(1);
+                                }
                                 shared.metrics.discard_ops.fetch_add(1, Ordering::Relaxed);
                                 shared
                                     .metrics
@@ -1378,14 +1391,27 @@ fn run_blk_io_loop(shared: Arc<BlkShared>) {
 
             if !pending_flushes.is_empty() {
                 // One host sync answers every flush of the batch: each was
-                // submitted after the writes it covers had completed.
-                let began = Instant::now();
-                let flush_status = if shared.flush.flush(fd).is_ok() { 0 } else { 1 };
-                shared.metrics.record_flush_sync(began.elapsed());
+                // submitted after the writes it covers had completed. When no
+                // write or discard has occurred since the last successful host
+                // sync, every prior write is already durable/ordered on disk,
+                // so the redundant host sync syscall is elided at zero cost.
                 shared
                     .metrics
                     .flush_ops
                     .fetch_add(pending_flushes.len() as u64, Ordering::Relaxed);
+                let flush_status = if write_epoch == flushed_epoch {
+                    0
+                } else {
+                    let began = Instant::now();
+                    if shared.flush.flush(fd).is_ok() {
+                        shared.metrics.record_flush_sync(began.elapsed());
+                        flushed_epoch = write_epoch;
+                        0
+                    } else {
+                        shared.metrics.record_flush_sync(began.elapsed());
+                        1
+                    }
+                };
                 for &(fhead, fstatus_addr) in &pending_flushes {
                     if let Some(st) = mem.write_slice(fstatus_addr, 1) {
                         st[0] = flush_status;
@@ -1460,6 +1486,7 @@ impl VirtioBlk {
                     }),
                     Condvar::new(),
                 ),
+                dirty_after_resume: AtomicBool::new(false),
                 paused: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
             }),
@@ -1531,6 +1558,9 @@ impl VirtioBackend for VirtioBlk {
         }
     }
     fn reset(&mut self) {
+        self.shared
+            .dirty_after_resume
+            .store(true, Ordering::Release);
         let mut st = self.shared.state.0.lock().unwrap();
         st.queue = None;
         st.kicked = false;
@@ -1557,6 +1587,9 @@ impl VirtioBackend for VirtioBlk {
         Vec::new()
     }
     fn snapshot_resume(&mut self) {
+        self.shared
+            .dirty_after_resume
+            .store(true, Ordering::Release);
         self.shared.paused.store(false, Ordering::Release);
         let mut st = self.shared.state.0.lock().unwrap();
         st.kicked = true;
@@ -2252,5 +2285,130 @@ mod tests {
                 "case {case}: the exit flush"
             );
         }
+    }
+
+    #[test]
+    fn virtio_blk_elides_clean_flushes_and_retries_after_error() {
+        const AVAIL: u64 = 0x200;
+        const USED: u64 = 0x300;
+        const HDR: u64 = 0x400;
+        const DATA: u64 = 0x600;
+        const STATUS: u64 = 0x800;
+
+        static SYNCS: AtomicU64 = AtomicU64::new(0);
+        static FAIL_NEXT: AtomicBool = AtomicBool::new(false);
+        fn sync_fn(_fd: std::os::fd::RawFd, _mode: DiskFlush) -> std::io::Result<()> {
+            SYNCS.fetch_add(1, Ordering::SeqCst);
+            if FAIL_NEXT.swap(false, Ordering::SeqCst) {
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            } else {
+                Ok(())
+            }
+        }
+        SYNCS.store(0, Ordering::SeqCst);
+        FAIL_NEXT.store(false, Ordering::SeqCst);
+
+        let path = std::env::temp_dir().join(format!("mp-blk-elide-{}.img", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(1 << 20).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        let metrics = Arc::new(BlkMetrics::default());
+        let block = VirtioBlk::with_flush_policy(
+            file,
+            false,
+            metrics.clone(),
+            FlushPolicy::with_sync(DiskFlush::Barrier, sync_fn),
+        )
+        .unwrap();
+        let mut backing = [0u64; 512];
+        let mem = Arc::new(unsafe {
+            GuestMemory::new(
+                backing.as_mut_ptr().cast(),
+                0,
+                std::mem::size_of_val(&backing),
+            )
+        });
+        let mut dev = VirtioMmioDevice::new(32, mem.clone(), Box::new(block));
+        let write_desc = |idx: u64, addr: u64, len: u32, flags: u16, next: u16| {
+            let d = 0x100 + idx * 16;
+            mem.write_slice(d, 8)
+                .unwrap()
+                .copy_from_slice(&addr.to_le_bytes());
+            mem.write_u32(d + 8, len).unwrap();
+            mem.write_u16(d + 12, flags).unwrap();
+            mem.write_u16(d + 14, next).unwrap();
+        };
+        // Chain 0: FLUSH (desc 0 -> desc 1)
+        write_desc(0, HDR, 16, VIRTQ_DESC_F_NEXT, 1);
+        write_desc(1, STATUS, 1, VIRTQ_DESC_F_WRITE, 0);
+        // Chain 2: WRITE 512B (desc 2 -> desc 3 -> desc 4)
+        write_desc(2, HDR + 32, 16, VIRTQ_DESC_F_NEXT, 3);
+        write_desc(3, DATA, 512, VIRTQ_DESC_F_NEXT, 4);
+        write_desc(4, STATUS + 1, 1, VIRTQ_DESC_F_WRITE, 0);
+        mem.write_u32(HDR, VIRTIO_BLK_T_FLUSH).unwrap();
+        mem.write_u32(HDR + 32, VIRTIO_BLK_T_OUT).unwrap();
+
+        for (reg, value) in [
+            (0x030, 0),
+            (0x038, 8),
+            (0x080, 0x100),
+            (0x090, AVAIL),
+            (0x0a0, USED),
+            (0x044, 1),
+        ] {
+            dev.mmio_write(reg, 4, value);
+        }
+
+        let mut avail_idx: u16 = 0;
+        let submit =
+            |dev: &mut VirtioMmioDevice, head: u16, status_addr: u64, idx: &mut u16| -> u8 {
+                mem.write_slice(status_addr, 1).unwrap()[0] = 0xff;
+                let slot = (*idx % 8) as u64;
+                mem.write_u16(AVAIL + 4 + 2 * slot, head).unwrap();
+                *idx = idx.wrapping_add(1);
+                mem.write_u16_release(AVAIL + 2, *idx).unwrap();
+                dev.mmio_write(0x050, 4, 0);
+                let limit = Instant::now() + Duration::from_secs(2);
+                while mem.read_u16_acquire(USED + 2) != Some(*idx) {
+                    assert!(Instant::now() < limit, "req {} stalled", *idx);
+                    thread::yield_now();
+                }
+                mem.read_slice(status_addr, 1).unwrap()[0]
+            };
+
+        // 1. First flush after open runs a host sync.
+        assert_eq!(submit(&mut dev, 0, STATUS, &mut avail_idx), 0);
+        assert_eq!(SYNCS.load(Ordering::SeqCst), 1);
+        assert_eq!(metrics.flush_ops.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.flush_syncs.load(Ordering::Relaxed), 1);
+
+        // 2. Second flush with zero intervening writes is elided.
+        assert_eq!(submit(&mut dev, 0, STATUS, &mut avail_idx), 0);
+        assert_eq!(SYNCS.load(Ordering::SeqCst), 1);
+        assert_eq!(metrics.flush_ops.load(Ordering::Relaxed), 2);
+        assert_eq!(metrics.flush_syncs.load(Ordering::Relaxed), 1);
+
+        // 3. Write followed by a failing flush does NOT advance flushed_epoch.
+        assert_eq!(submit(&mut dev, 2, STATUS + 1, &mut avail_idx), 0);
+        FAIL_NEXT.store(true, Ordering::SeqCst);
+        assert_eq!(submit(&mut dev, 0, STATUS, &mut avail_idx), 1);
+        assert_eq!(SYNCS.load(Ordering::SeqCst), 2);
+
+        // 4. Retry flush after error still runs a host sync and succeeds.
+        assert_eq!(submit(&mut dev, 0, STATUS, &mut avail_idx), 0);
+        assert_eq!(SYNCS.load(Ordering::SeqCst), 3);
+        assert_eq!(metrics.flush_ops.load(Ordering::Relaxed), 4);
+        assert_eq!(metrics.flush_syncs.load(Ordering::Relaxed), 3);
+
+        // 5. Subsequent clean flush is elided again.
+        assert_eq!(submit(&mut dev, 0, STATUS, &mut avail_idx), 0);
+        assert_eq!(SYNCS.load(Ordering::SeqCst), 3);
     }
 }
