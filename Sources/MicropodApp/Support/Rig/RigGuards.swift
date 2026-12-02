@@ -25,22 +25,27 @@ struct RigMachinePlan: Identifiable, Equatable, Sendable {
     var apiRunning: Int?
     /// The listing named containers that were not there at the last ask.
     var changed: Bool
+    /// A restart that applies a change of the engine's size: saved first,
+    /// then the machine restarts.
+    var resize: RigResize?
 
     init(
         action: MachineModel.Action, running: [Target]?, apiRunning: Int? = nil, changed: Bool = false,
-        id: UUID = UUID()
+        resize: RigResize? = nil, id: UUID = UUID()
     ) {
         self.id = id
         self.action = action
         self.running = running
         self.apiRunning = apiRunning
         self.changed = changed
+        self.resize = resize
     }
 
     static let namesShown = 8
 
     var title: String {
-        switch action {
+        if resize != nil { return "Apply and restart the engine?" }
+        return switch action {
         case .start: "Start the machine?"
         case .stop: "Stop the machine?"
         case .restart: "Restart the machine?"
@@ -48,7 +53,11 @@ struct RigMachinePlan: Identifiable, Equatable, Sendable {
     }
 
     var confirmLabel: String {
-        switch action {
+        if resize != nil {
+            return running?.isEmpty == false
+                ? "Apply and stop \(running!.count) container\(running!.count == 1 ? "" : "s")" : "Apply and restart"
+        }
+        return switch action {
         case .start: "Start"
         case .stop:
             running?.isEmpty == false ? "Stop \(running!.count) container\(running!.count == 1 ? "" : "s")" : "Stop"
@@ -65,6 +74,12 @@ struct RigMachinePlan: Identifiable, Equatable, Sendable {
         }
         let verb = action == .stop ? "Stopping" : "Restarting"
         var lines: [String] = []
+        if let resize {
+            lines.append(resize.request == nil ? "The restart applies what waits:" : "Saves, then restarts to apply:")
+            lines += resize.changes.map { "• \($0)" }
+            lines += resize.warnings.map { "Note: \($0)" }
+            lines.append("")
+        }
         if changed { lines.append("The running containers changed since you asked.") }
         guard let running else {
             lines.append(
@@ -160,7 +175,7 @@ enum RigMachineGuard {
         }
         let named = Set(confirmed.map(\.id))
         if now.contains(where: { !named.contains($0.id) }) {
-            return .reconfirm(RigMachinePlan(action: plan.action, running: now, changed: true))
+            return .reconfirm(RigMachinePlan(action: plan.action, running: now, changed: true, resize: plan.resize))
         }
         return .send(force: !now.isEmpty)
     }
@@ -177,6 +192,158 @@ enum RigMachineGuard {
         case .unavailable: "unreachable"
         }
     }
+}
+
+// MARK: - Engine resources
+
+/// What the operator moved on the engine resources' sliders: a value per
+/// resource (`MachineResource.name`) in its unit. A value equal to what the
+/// next start gets is no change and is not kept.
+struct RigResizeDraft: Equatable, Sendable {
+    private(set) var values: [String: UInt64] = [:]
+
+    var isEmpty: Bool { values.isEmpty }
+
+    mutating func set(_ resource: Micropod_V1_MachineResource, _ value: UInt64) {
+        values[resource.name] = value == resource.configured ? nil : value
+    }
+
+    mutating func revert() { values = [:] }
+
+    func value(_ resource: Micropod_V1_MachineResource) -> UInt64 { values[resource.name] ?? resource.configured }
+
+    func moved(_ resource: Micropod_V1_MachineResource) -> Bool {
+        values[resource.name].map { $0 != resource.configured } ?? false
+    }
+
+    /// The request that sends exactly what was moved from what the next
+    /// start gets; nil when nothing was.
+    func request(against report: Micropod_V1_MachineResources) -> Micropod_V1_SetMachineResourcesRequest? {
+        var request = Micropod_V1_SetMachineResourcesRequest()
+        var named = false
+        for resource in report.resources {
+            guard let value = values[resource.name], value != resource.configured else { continue }
+            switch resource.name {
+            case "cpus": request.cpus = UInt32(clamping: value)
+            case "memory": request.memoryBytes = value
+            case "os_disk": request.osDiskBytes = value
+            case "cache_disk": request.cacheDiskBytes = value
+            case "cache_budget": request.cacheBudgetBytes = value
+            case "cache_max_age": request.cacheMaxAgeDays = UInt32(clamping: value)
+            case "cache_min_free": request.cacheMinFreeBytes = value
+            default: continue
+            }
+            named = true
+        }
+        return named ? request : nil
+    }
+}
+
+/// A change of the engine's size as the API's dry run said it would go.
+struct RigResize: Equatable, Sendable {
+    /// What is sent once confirmed; nil when a restart only applies what
+    /// already waits.
+    var request: Micropod_V1_SetMachineResourcesRequest?
+    var changes: [String]
+    var warnings: [String]
+}
+
+/// "Save engine resources?" or "Discard what waits?": the change, as the
+/// API's dry run put it, before anything is written.
+struct RigResizePlan: Identifiable, Equatable, Sendable {
+    let id: UUID
+    var resize: RigResize
+
+    init(resize: RigResize, id: UUID = UUID()) {
+        self.id = id
+        self.resize = resize
+    }
+
+    var reverting: Bool { resize.request?.revertPending == true }
+
+    /// vCPUs, memory or a disk: saved now, applied at the next restart.
+    var waitsForRestart: Bool {
+        guard let request = resize.request, !reverting else { return false }
+        return request.hasCpus || request.hasMemoryBytes || request.hasOsDiskBytes || request.hasCacheDiskBytes
+    }
+
+    var title: String { reverting ? "Discard the changes that wait?" : "Save engine resources?" }
+    var confirmLabel: String { reverting ? "Discard" : "Save" }
+
+    var message: String {
+        var lines = resize.changes.map { "• \($0)" }
+        lines += resize.warnings.map { "Note: \($0)" }
+        if reverting {
+            lines.append("Nothing restarts; the machine keeps the size it runs with.")
+        } else if waitsForRestart {
+            lines.append(
+                "Nothing restarts now. vCPUs, memory and disks take effect at the next restart (Apply and restart engine…); a disk grows offline then and is never shrunk."
+            )
+        } else {
+            lines.append("Takes effect at once; nothing restarts.")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+enum RigResizeGuard {
+    /// What waits for the next restart, from the API's report: the lines a
+    /// restart plan shows when nothing new is saved first.
+    static func pendingLines(_ report: Micropod_V1_MachineResources?) -> [String] {
+        guard let report else { return [] }
+        return report.resources.compactMap { resource in
+            guard resource.hasPending else { return nil }
+            let now = resource.hasCurrent ? RigSizingFormat.value(resource, resource.current) : "—"
+            return
+                "\(RigSizingFormat.title(resource.name)) \(now) → \(RigSizingFormat.value(resource, resource.pending))"
+        }
+    }
+
+    /// A restart applies what was moved or what waits; the machine must run.
+    static func canApplyWithRestart(
+        draft: RigResizeDraft, report: Micropod_V1_MachineResources?, phase: MachineModel.Phase
+    ) -> Bool {
+        guard phase == .running, let report else { return false }
+        let restartKinds = ["cpus", "memory", "os_disk", "cache_disk"]
+        let moved = report.resources.contains { restartKinds.contains($0.name) && draft.moved($0) }
+        return moved || report.resources.contains(where: \.hasPending)
+    }
+}
+
+/// The engine's sizes for people: whole GiB, vCPUs and days.
+enum RigSizingFormat {
+    static func title(_ name: String) -> String {
+        switch name {
+        case "cpus": "CPU cores"
+        case "memory": "Memory"
+        case "os_disk": "OS disk"
+        case "cache_disk": "Cache disk"
+        case "cache_budget": "Cache budget"
+        case "cache_max_age": "Cache max age"
+        case "cache_min_free": "Cache min free"
+        default: name
+        }
+    }
+
+    static func value(_ resource: Micropod_V1_MachineResource, _ value: UInt64) -> String {
+        if value == 0, resource.name.hasPrefix("cache_") { return resource.name == "cache_budget" ? "No limit" : "Off" }
+        switch resource.unit {
+        case "vcpus": return "\(value) vCPU"
+        case "days": return value == 1 ? "1 day" : "\(value) days"
+        default: return bytes(value)
+        }
+    }
+
+    /// "64 GiB", "47.5 GiB", "512 MiB".
+    static func bytes(_ value: UInt64) -> String {
+        let gib = Double(value) / Double(1 << 30)
+        if value >= 1 << 30 {
+            return gib == gib.rounded() ? "\(Int(gib)) GiB" : String(format: "%.1f GiB", gib)
+        }
+        return "\(value >> 20) MiB"
+    }
+
+    static func bytes(_ value: Double) -> String { bytes(UInt64(max(0, value))) }
 }
 
 // MARK: - Cache scope prune

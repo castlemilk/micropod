@@ -74,6 +74,12 @@ const (
 	RigServiceSetMachineAutostartProcedure = "/micropod.v1.RigService/SetMachineAutostart"
 	// RigServiceSetupMachineProcedure is the fully-qualified name of the RigService's SetupMachine RPC.
 	RigServiceSetupMachineProcedure = "/micropod.v1.RigService/SetupMachine"
+	// RigServiceGetMachineResourcesProcedure is the fully-qualified name of the RigService's
+	// GetMachineResources RPC.
+	RigServiceGetMachineResourcesProcedure = "/micropod.v1.RigService/GetMachineResources"
+	// RigServiceSetMachineResourcesProcedure is the fully-qualified name of the RigService's
+	// SetMachineResources RPC.
+	RigServiceSetMachineResourcesProcedure = "/micropod.v1.RigService/SetMachineResources"
 )
 
 // RigServiceClient is a client for the micropod.v1.RigService service.
@@ -146,6 +152,24 @@ type RigServiceClient interface {
 	// reply (`ok` false), never a partial install: every source is checked
 	// before anything is written.
 	SetupMachine(context.Context, *connect.Request[v1.SetupMachineRequest]) (*connect.Response[v1.SetupMachineResult], error)
+	// The machine's size (GET /v1/rig/resources): its vCPUs, memory, OS and
+	// cache disks and the engine cache's budget. For each: what the running
+	// machine has, what the next start gets, a change waiting for a restart,
+	// what is in use, the bounds this Mac allows and what a change needs.
+	// Never boots anything; while the machine serves, one guest request (the
+	// one GetMachineCapacity makes) for what is in use.
+	GetMachineResources(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineResources], error)
+	// Change the machine's size (PUT /v1/rig/resources). Every field is
+	// checked against the bounds GetMachineResources reports before anything
+	// is written (a disk is never shrunk). The cache budget applies at once;
+	// vCPUs and memory are written to machine.json and apply at the next
+	// restart; a larger disk is recorded and grown offline before the next
+	// start's boot. `restart` applies what waits now: a running machine
+	// restarts as ControlMachine restart does, deferred
+	// (`failed_precondition`, the change kept) while containers run unless
+	// `force`. A new size whose first boot fails is undone and the machine
+	// boots with the size before it.
+	SetMachineResources(context.Context, *connect.Request[v1.SetMachineResourcesRequest]) (*connect.Response[v1.SetMachineResourcesResult], error)
 }
 
 // NewRigServiceClient constructs a client for the micropod.v1.RigService service. By default, it
@@ -249,6 +273,18 @@ func NewRigServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...
 			connect.WithSchema(rigServiceMethods.ByName("SetupMachine")),
 			connect.WithClientOptions(opts...),
 		),
+		getMachineResources: connect.NewClient[v1.Empty, v1.MachineResources](
+			httpClient,
+			baseURL+RigServiceGetMachineResourcesProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("GetMachineResources")),
+			connect.WithClientOptions(opts...),
+		),
+		setMachineResources: connect.NewClient[v1.SetMachineResourcesRequest, v1.SetMachineResourcesResult](
+			httpClient,
+			baseURL+RigServiceSetMachineResourcesProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("SetMachineResources")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -269,6 +305,8 @@ type rigServiceClient struct {
 	controlMachine           *connect.Client[v1.ControlMachineRequest, v1.HVFMachineStatus]
 	setMachineAutostart      *connect.Client[v1.SetMachineAutostartRequest, v1.HVFMachineStatus]
 	setupMachine             *connect.Client[v1.SetupMachineRequest, v1.SetupMachineResult]
+	getMachineResources      *connect.Client[v1.Empty, v1.MachineResources]
+	setMachineResources      *connect.Client[v1.SetMachineResourcesRequest, v1.SetMachineResourcesResult]
 }
 
 // GetRigHealth calls micropod.v1.RigService.GetRigHealth.
@@ -346,6 +384,16 @@ func (c *rigServiceClient) SetupMachine(ctx context.Context, req *connect.Reques
 	return c.setupMachine.CallUnary(ctx, req)
 }
 
+// GetMachineResources calls micropod.v1.RigService.GetMachineResources.
+func (c *rigServiceClient) GetMachineResources(ctx context.Context, req *connect.Request[v1.Empty]) (*connect.Response[v1.MachineResources], error) {
+	return c.getMachineResources.CallUnary(ctx, req)
+}
+
+// SetMachineResources calls micropod.v1.RigService.SetMachineResources.
+func (c *rigServiceClient) SetMachineResources(ctx context.Context, req *connect.Request[v1.SetMachineResourcesRequest]) (*connect.Response[v1.SetMachineResourcesResult], error) {
+	return c.setMachineResources.CallUnary(ctx, req)
+}
+
 // RigServiceHandler is an implementation of the micropod.v1.RigService service.
 type RigServiceHandler interface {
 	// Mode, machine phase, cache disk and policy summary, staged payloads and
@@ -416,6 +464,24 @@ type RigServiceHandler interface {
 	// reply (`ok` false), never a partial install: every source is checked
 	// before anything is written.
 	SetupMachine(context.Context, *connect.Request[v1.SetupMachineRequest]) (*connect.Response[v1.SetupMachineResult], error)
+	// The machine's size (GET /v1/rig/resources): its vCPUs, memory, OS and
+	// cache disks and the engine cache's budget. For each: what the running
+	// machine has, what the next start gets, a change waiting for a restart,
+	// what is in use, the bounds this Mac allows and what a change needs.
+	// Never boots anything; while the machine serves, one guest request (the
+	// one GetMachineCapacity makes) for what is in use.
+	GetMachineResources(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineResources], error)
+	// Change the machine's size (PUT /v1/rig/resources). Every field is
+	// checked against the bounds GetMachineResources reports before anything
+	// is written (a disk is never shrunk). The cache budget applies at once;
+	// vCPUs and memory are written to machine.json and apply at the next
+	// restart; a larger disk is recorded and grown offline before the next
+	// start's boot. `restart` applies what waits now: a running machine
+	// restarts as ControlMachine restart does, deferred
+	// (`failed_precondition`, the change kept) while containers run unless
+	// `force`. A new size whose first boot fails is undone and the machine
+	// boots with the size before it.
+	SetMachineResources(context.Context, *connect.Request[v1.SetMachineResourcesRequest]) (*connect.Response[v1.SetMachineResourcesResult], error)
 }
 
 // NewRigServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -515,6 +581,18 @@ func NewRigServiceHandler(svc RigServiceHandler, opts ...connect.HandlerOption) 
 		connect.WithSchema(rigServiceMethods.ByName("SetupMachine")),
 		connect.WithHandlerOptions(opts...),
 	)
+	rigServiceGetMachineResourcesHandler := connect.NewUnaryHandler(
+		RigServiceGetMachineResourcesProcedure,
+		svc.GetMachineResources,
+		connect.WithSchema(rigServiceMethods.ByName("GetMachineResources")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceSetMachineResourcesHandler := connect.NewUnaryHandler(
+		RigServiceSetMachineResourcesProcedure,
+		svc.SetMachineResources,
+		connect.WithSchema(rigServiceMethods.ByName("SetMachineResources")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/micropod.v1.RigService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case RigServiceGetRigHealthProcedure:
@@ -547,6 +625,10 @@ func NewRigServiceHandler(svc RigServiceHandler, opts ...connect.HandlerOption) 
 			rigServiceSetMachineAutostartHandler.ServeHTTP(w, r)
 		case RigServiceSetupMachineProcedure:
 			rigServiceSetupMachineHandler.ServeHTTP(w, r)
+		case RigServiceGetMachineResourcesProcedure:
+			rigServiceGetMachineResourcesHandler.ServeHTTP(w, r)
+		case RigServiceSetMachineResourcesProcedure:
+			rigServiceSetMachineResourcesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -614,4 +696,12 @@ func (UnimplementedRigServiceHandler) SetMachineAutostart(context.Context, *conn
 
 func (UnimplementedRigServiceHandler) SetupMachine(context.Context, *connect.Request[v1.SetupMachineRequest]) (*connect.Response[v1.SetupMachineResult], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.SetupMachine is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) GetMachineResources(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineResources], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.GetMachineResources is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) SetMachineResources(context.Context, *connect.Request[v1.SetMachineResourcesRequest]) (*connect.Response[v1.SetMachineResourcesResult], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.SetMachineResources is not implemented"))
 }

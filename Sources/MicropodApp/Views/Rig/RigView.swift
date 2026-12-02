@@ -29,6 +29,7 @@ struct RigView: View {
             LazyVStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
                 RigTabHeader(monitor: monitor, machine: store.hvfMachine, controls: controls)
                 RigTabMachine(monitor: monitor, machine: store.hvfMachine, controls: controls)
+                RigTabEngineResources(monitor: monitor, controls: controls, machine: store.hvfMachine)
                 RigTabContainers(
                     monitor: monitor, showStopped: $showStopped, expanded: $expanded, selection: $selection,
                     order: $order, allStopped: $allStopped, inspecting: $inspecting)
@@ -46,6 +47,7 @@ struct RigView: View {
         .onAppear { store.setRigTabVisible(true) }
         .onDisappear { store.setRigTabVisible(false) }
         .rigMachineConfirmation(controls)
+        .rigResizeConfirmation(controls)
         .sheet(item: Binding(get: { controls.prunePreview }, set: { if $0 == nil { controls.cancelPrune() } })) {
             preview in
             RigPruneSheet(preview: preview, controls: controls)

@@ -1,8 +1,8 @@
 import MicropodCore
-import MicropodRuntime
 import XCTest
 
 @testable import MicropodCLI
+@testable import MicropodRuntime
 
 /// `micropod machine …` argument handling: routing past the global flags,
 /// and sizes and counts that must be usage errors rather than traps.
@@ -24,6 +24,51 @@ final class MachineCommandsTests: XCTestCase {
         XCTAssertNil(route(["--cli"]))
         XCTAssertEqual(route(["machine", "cache", "policy", "--mode", "off"]), ["cache", "policy", "--mode", "off"])
         XCTAssertEqual(route(["--json", "machine", "builder", "status"]), ["builder", "status"])
+    }
+
+    /// `machine resize` names sizes as the rest of the CLI does, and `off`
+    /// turns a cache setting off; `machine resources` prints one row each.
+    func testResizeFlagsAndTheResourcesTable() throws {
+        XCTAssertEqual(MachineCommands.route(["machine", "resize", "--cpus", "2"])?.args, ["resize", "--cpus", "2"])
+        XCTAssertEqual(MachineCommands.route(["machine", "resources", "--json"])?.json, true)
+        func change(_ args: [String]) throws -> HVFMachineResources.Change {
+            try MachineCommands.resizeChange(
+                try parseArgs(
+                    args, boolFlags: ["--restart", "--force", "--dry-run", "--revert"],
+                    valueFlags: MachineCommands.resizeValueFlags, commandName: "machine resize"))
+        }
+        XCTAssertEqual(
+            try change([
+                "--cpus", "12", "--memory", "64g", "--disk", "128g", "--cache-disk", "131072m", "--cache-budget", "off",
+                "--cache-max-age", "30d", "--cache-min-free", "6g",
+            ]),
+            HVFMachineResources.Change(
+                cpus: 12, memoryBytes: 64 << 30, osDiskBytes: 128 << 30, cacheDiskBytes: 128 << 30, cacheBudgetBytes: 0,
+                cacheMaxAgeDays: 30, cacheMinFreeBytes: 6 << 30))
+        XCTAssertThrowsError(try change(["--cpus", "two"])) { XCTAssertTrue($0 is UsageError) }
+        XCTAssertThrowsError(try change(["--cpus", "0"])) { XCTAssertTrue($0 is UsageError) }
+        XCTAssertThrowsError(try change(["--memory", "lots"])) { XCTAssertTrue($0 is UsageError) }
+        XCTAssertThrowsError(try change(["--cache-max-age", "-1"])) { XCTAssertTrue($0 is UsageError) }
+        XCTAssertTrue(MachineCommands.helpText.contains("micropod machine resize [--cpus N]"))
+
+        let report = HVFMachineResources.report(
+            HVFMachineResources.Inputs(
+                config: HVFMachineConfig(cpus: 12, memoryMiB: 49152), phase: .running, running: true,
+                runningSize: .init(cpus: 16, memoryMiB: 49152),
+                disks: [.os: .init(imageBytes: 96 << 30, filesystemBytes: 96 << 30, allocatedBytes: 90 << 30)],
+                record: .init(),
+                host: .init(cpus: 18, memoryBytes: 128 << 30, volumeFreeBytes: 200 << 30, volumeTotalBytes: 1 << 40),
+                capacity: nil))
+        let lines = MachineCommands.resourceLines(report)
+        XCTAssertEqual(lines.first, "machine:  running · 16 vCPU and 48 GiB")
+        let cpus = try XCTUnwrap(lines.first { $0.hasPrefix("vCPUs") })
+        XCTAssertTrue(cpus.contains("12 (waits)"), cpus)
+        XCTAssertTrue(cpus.contains("1–18"), cpus)
+        XCTAssertTrue(lines.contains { $0.hasPrefix("memory") && $0.contains("2–96 GiB") }, "\(lines)")
+        XCTAssertTrue(
+            lines.contains { $0.hasPrefix("cache disk") && $0.contains("unavailable: this machine has no cache disk") })
+        XCTAssertTrue(lines.contains { $0.hasPrefix("cache budget") && $0.contains("off") && $0.contains("at once") })
+        XCTAssertTrue(lines.contains { $0.contains("a restart applies what waits") }, "\(lines)")
     }
 
     func testANewDiskDefaultsTo64GiB() throws {

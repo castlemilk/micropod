@@ -15,7 +15,8 @@ import Foundation
 /// `~/.micropod` files, no Apple runtime, no updates, no login item (it takes
 /// the per-user single-instance lock every build takes, AppInstance). The only
 /// requests that change the rig are the controls an operator confirms (a
-/// machine start, stop or restart, and a cache scope prune).
+/// machine start, stop or restart, a cache scope prune, and a change of the
+/// engine's resources, which the API validates and writes).
 ///
 /// Either source naming `rig-monitor` wins: an environment variable cannot
 /// turn a rig build back into one that relinks the CLI.

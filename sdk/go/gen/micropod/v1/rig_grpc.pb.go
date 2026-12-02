@@ -34,6 +34,8 @@ const (
 	RigService_ControlMachine_FullMethodName           = "/micropod.v1.RigService/ControlMachine"
 	RigService_SetMachineAutostart_FullMethodName      = "/micropod.v1.RigService/SetMachineAutostart"
 	RigService_SetupMachine_FullMethodName             = "/micropod.v1.RigService/SetupMachine"
+	RigService_GetMachineResources_FullMethodName      = "/micropod.v1.RigService/GetMachineResources"
+	RigService_SetMachineResources_FullMethodName      = "/micropod.v1.RigService/SetMachineResources"
 )
 
 // RigServiceClient is the client API for RigService service.
@@ -113,6 +115,24 @@ type RigServiceClient interface {
 	// reply (`ok` false), never a partial install: every source is checked
 	// before anything is written.
 	SetupMachine(ctx context.Context, in *SetupMachineRequest, opts ...grpc.CallOption) (*SetupMachineResult, error)
+	// The machine's size (GET /v1/rig/resources): its vCPUs, memory, OS and
+	// cache disks and the engine cache's budget. For each: what the running
+	// machine has, what the next start gets, a change waiting for a restart,
+	// what is in use, the bounds this Mac allows and what a change needs.
+	// Never boots anything; while the machine serves, one guest request (the
+	// one GetMachineCapacity makes) for what is in use.
+	GetMachineResources(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*MachineResources, error)
+	// Change the machine's size (PUT /v1/rig/resources). Every field is
+	// checked against the bounds GetMachineResources reports before anything
+	// is written (a disk is never shrunk). The cache budget applies at once;
+	// vCPUs and memory are written to machine.json and apply at the next
+	// restart; a larger disk is recorded and grown offline before the next
+	// start's boot. `restart` applies what waits now: a running machine
+	// restarts as ControlMachine restart does, deferred
+	// (`failed_precondition`, the change kept) while containers run unless
+	// `force`. A new size whose first boot fails is undone and the machine
+	// boots with the size before it.
+	SetMachineResources(ctx context.Context, in *SetMachineResourcesRequest, opts ...grpc.CallOption) (*SetMachineResourcesResult, error)
 }
 
 type rigServiceClient struct {
@@ -273,6 +293,26 @@ func (c *rigServiceClient) SetupMachine(ctx context.Context, in *SetupMachineReq
 	return out, nil
 }
 
+func (c *rigServiceClient) GetMachineResources(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*MachineResources, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MachineResources)
+	err := c.cc.Invoke(ctx, RigService_GetMachineResources_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) SetMachineResources(ctx context.Context, in *SetMachineResourcesRequest, opts ...grpc.CallOption) (*SetMachineResourcesResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetMachineResourcesResult)
+	err := c.cc.Invoke(ctx, RigService_SetMachineResources_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // RigServiceServer is the server API for RigService service.
 // All implementations must embed UnimplementedRigServiceServer
 // for forward compatibility.
@@ -350,6 +390,24 @@ type RigServiceServer interface {
 	// reply (`ok` false), never a partial install: every source is checked
 	// before anything is written.
 	SetupMachine(context.Context, *SetupMachineRequest) (*SetupMachineResult, error)
+	// The machine's size (GET /v1/rig/resources): its vCPUs, memory, OS and
+	// cache disks and the engine cache's budget. For each: what the running
+	// machine has, what the next start gets, a change waiting for a restart,
+	// what is in use, the bounds this Mac allows and what a change needs.
+	// Never boots anything; while the machine serves, one guest request (the
+	// one GetMachineCapacity makes) for what is in use.
+	GetMachineResources(context.Context, *Empty) (*MachineResources, error)
+	// Change the machine's size (PUT /v1/rig/resources). Every field is
+	// checked against the bounds GetMachineResources reports before anything
+	// is written (a disk is never shrunk). The cache budget applies at once;
+	// vCPUs and memory are written to machine.json and apply at the next
+	// restart; a larger disk is recorded and grown offline before the next
+	// start's boot. `restart` applies what waits now: a running machine
+	// restarts as ControlMachine restart does, deferred
+	// (`failed_precondition`, the change kept) while containers run unless
+	// `force`. A new size whose first boot fails is undone and the machine
+	// boots with the size before it.
+	SetMachineResources(context.Context, *SetMachineResourcesRequest) (*SetMachineResourcesResult, error)
 	mustEmbedUnimplementedRigServiceServer()
 }
 
@@ -404,6 +462,12 @@ func (UnimplementedRigServiceServer) SetMachineAutostart(context.Context, *SetMa
 }
 func (UnimplementedRigServiceServer) SetupMachine(context.Context, *SetupMachineRequest) (*SetupMachineResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetupMachine not implemented")
+}
+func (UnimplementedRigServiceServer) GetMachineResources(context.Context, *Empty) (*MachineResources, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetMachineResources not implemented")
+}
+func (UnimplementedRigServiceServer) SetMachineResources(context.Context, *SetMachineResourcesRequest) (*SetMachineResourcesResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetMachineResources not implemented")
 }
 func (UnimplementedRigServiceServer) mustEmbedUnimplementedRigServiceServer() {}
 func (UnimplementedRigServiceServer) testEmbeddedByValue()                    {}
@@ -696,6 +760,42 @@ func _RigService_SetupMachine_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RigService_GetMachineResources_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).GetMachineResources(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_GetMachineResources_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).GetMachineResources(ctx, req.(*Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_SetMachineResources_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetMachineResourcesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).SetMachineResources(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_SetMachineResources_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).SetMachineResources(ctx, req.(*SetMachineResourcesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // RigService_ServiceDesc is the grpc.ServiceDesc for RigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -762,6 +862,14 @@ var RigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetupMachine",
 			Handler:    _RigService_SetupMachine_Handler,
+		},
+		{
+			MethodName: "GetMachineResources",
+			Handler:    _RigService_GetMachineResources_Handler,
+		},
+		{
+			MethodName: "SetMachineResources",
+			Handler:    _RigService_SetMachineResources_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

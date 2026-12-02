@@ -114,6 +114,13 @@ extension APIHandlers {
                 return unary(
                     await setupMachine(req, diskImage: diskImage, allowDownload: allowDownload), binary: binary)
 
+            case "GetMachineResources":
+                return unary(await machineResources().message, binary: binary)
+
+            case "SetMachineResources":
+                let req = try decode(Micropod_V1_SetMachineResourcesRequest.self, body, binary: binary)
+                return unary(try await setMachineResources(req), binary: binary)
+
             case "GetTelemetryHealth":
                 return unary(RigProto.telemetryHealth(try await ciHealth()), binary: binary)
 
@@ -175,6 +182,84 @@ extension APIHandlers {
             return try await hvfMachineClient().capacityMessage()
         } catch let error as HVFMachineClient.CapacityUnavailable {
             throw ConnectDecodeError(code: .unavailable, message: error.message)
+        }
+    }
+
+    /// `GetMachineResources` and `GET /v1/rig/resources`: files, the volume
+    /// and, while the machine serves, one guest request for what is in use.
+    func machineResources() async -> HVFMachineResources.Report {
+        let client = hvfMachineClient()
+        let capacity = client.isServing ? try? await client.capacityMessage(timeout: .seconds(1)) : nil
+        return HVFMachineResources.report(layout: client.layout, capacity: capacity)
+    }
+
+    /// `SetMachineResources` and `PUT /v1/rig/resources`: checked against
+    /// the bounds, written, and with `restart` applied now under
+    /// ControlMachine restart's guard (deferred while containers run unless
+    /// `force`; the change stays saved).
+    func setMachineResources(_ req: Micropod_V1_SetMachineResourcesRequest) async throws
+        -> Micropod_V1_SetMachineResourcesResult
+    {
+        let change = HVFMachineResources.Change(req)
+        if req.revertPending, !change.isEmpty {
+            throw ConnectDecodeError(
+                code: .invalidArgument, message: "revert_pending takes no change with it; nothing was written")
+        }
+        guard !change.isEmpty || req.revertPending || req.restart else {
+            throw ConnectDecodeError(
+                code: .invalidArgument,
+                message: "name a resource to change (cpus, memory_bytes, os_disk_bytes, cache_disk_bytes, "
+                    + "cache_budget_bytes, cache_max_age_days, cache_min_free_bytes), revert_pending or restart; "
+                    + "nothing was written")
+        }
+        let client = hvfMachineClient()
+        let capacity = client.isServing ? try? await client.capacityMessage(timeout: .seconds(1)) : nil
+        var applied: HVFMachineResources.Applied
+        do {
+            if req.revertPending {
+                applied = try HVFMachineResources.revertPending(
+                    layout: client.layout, capacity: capacity, dryRun: req.dryRun)
+            } else if change.isEmpty {
+                applied = HVFMachineResources.Applied(
+                    report: HVFMachineResources.report(layout: client.layout, capacity: capacity), changes: [],
+                    warnings: [], dryRun: req.dryRun)
+            } else {
+                applied = try HVFMachineResources.apply(
+                    change, layout: client.layout, capacity: capacity, dryRun: req.dryRun)
+            }
+        } catch {
+            throw Self.connectError(error)
+        }
+        var appliedNow = false
+        if req.restart, !req.dryRun, applied.report.resources.contains(where: { $0.pending != nil }) {
+            if client.isServing {
+                if !req.force, let busy = await Self.machineBusy(client) {
+                    throw ConnectDecodeError(
+                        code: .failedPrecondition,
+                        message: "deferred: \(busy); the change is saved and waits for the next restart "
+                            + "(force: true to restart now)")
+                }
+                do {
+                    try await client.restart()
+                } catch {
+                    throw Self.connectError(error)
+                }
+                appliedNow = true
+            } else {
+                // Stopped: grow its disks now, without booting it; vCPUs
+                // and memory are already what its next start gets.
+                let grew = await HVFMachineResources.growPendingDisks(layout: client.layout) != nil
+                appliedNow =
+                    grew && HVFMachineResources.report(layout: client.layout, capacity: nil).outcome?.failed == false
+            }
+            applied.report = await machineResources()
+        }
+        let result = applied
+        return .with {
+            $0.resources = result.report.message
+            $0.changes = result.changes
+            $0.warnings = result.warnings
+            $0.appliedNow = appliedNow
         }
     }
 

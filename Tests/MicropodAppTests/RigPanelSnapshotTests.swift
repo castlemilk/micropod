@@ -74,7 +74,8 @@ final class RigPanelSnapshotTests: XCTestCase {
                         "Seed failed: modules cgo1 cf-x: proxy: the dependency proxy holds none of the 1 required modules"
                 ),
             ],
-            containersError: containersError, resources: resources ? try labelledResources(labelled) : nil)
+            containersError: containersError, resources: resources ? try labelledResources(labelled) : nil,
+            sizing: RigSizingFixture.report())
     }
 
     /// The fixture's series with `labels` added to every container.
@@ -318,17 +319,104 @@ final class RigPanelSnapshotTests: XCTestCase {
         try populate(store)
         let name = "micropod-rig-tab"
         _ = try render(
-            RigView(store: store).frame(width: 1180, height: 4600), scheme: .light, name: name,
-            size: NSSize(width: 1180, height: 4600))
+            RigView(store: store).frame(width: 1180, height: 5000), scheme: .light, name: name,
+            size: NSSize(width: 1180, height: 5000))
         // Vision reads a tall page poorly in one pass: read it in bands.
-        let text = try recognizedText(name, bands: 8).lowercased()
+        let text = try recognizedText(name, bands: 9).lowercased()
         for label in [
-            "rig", "machine", "containers", "resources", "memory pressure", "starts and failures", "caches",
+            "rig", "machine", "engine resources", "apply and restart engine", "containers", "resources",
+            "memory pressure", "starts and failures", "caches",
             "by scope", "prune", "by tool",
             "sealed go build store", "storage", "activity", "decision", "pinned", "cache health by workload",
             "jobs by hour", "cache budget", "first out", "seeds",
         ] {
             XCTAssertTrue(text.contains(label), "\(label) in \(text)")
+        }
+    }
+
+    // MARK: Engine resources
+
+    private func sizingStore(_ report: Micropod_V1_MachineResources) throws -> AppStore {
+        let store = try rigStore()
+        store.rig.applyForPreview(sizing: report)
+        return store
+    }
+
+    /// The Rig tab's engine resources: a slider per resource with its use,
+    /// this Mac's bounds at its ends, and what waits for a restart.
+    func testEngineResourcesCardInLightAndDark() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let store = try sizingStore(RigSizingFixture.report())
+            let name = "micropod-engine-resources-\(scheme == .dark ? "dark" : "light")"
+            let size = try render(
+                RigTabEngineResources(monitor: store.rig, controls: store.rigControls, machine: store.hvfMachine)
+                    .frame(width: 900),
+                scheme: scheme, name: name, size: NSSize(width: 900, height: 520))
+            print("engine resources \(name): \(size)")
+            XCTAssertLessThanOrEqual(size.height, 520, name)
+            // Folded: text recognition reads a small "vCPU" as "VCPU" and
+            // "GiB" as "GİB" now and then.
+            let text = try recognizedText(name).folding(
+                options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            for label in [
+                "Engine resources", "CPU cores", "Memory", "OS disk", "Cache disk", "Cache budget", "12 vCPU", "64 GiB",
+                "128 GiB", "applies at next restart", "3.2 busy", "runs 16 vCPU", "94 GiB on the Mac", "No limit",
+                "Discard pending", "Revert", "Save", "Apply and restart engine", "kept for macOS",
+            ] {
+                let folded = label.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                XCTAssertTrue(text.contains(folded), "\(label) in \(name): \(text)")
+            }
+            XCTAssertFalse(text.contains("/Users/"), "no paths: \(text)")
+        }
+    }
+
+    /// Moved sliders are marked as such, and a resize whose first boot
+    /// failed says so with the command that asks again.
+    func testEngineResourcesWithMovedSlidersAndAFailedResize() throws {
+        let report = RigSizingFixture.report(pending: false, failedOutcome: true)
+        let store = try sizingStore(report)
+        var draft = RigResizeDraft()
+        draft.set(try RigSizingFixture.resource("cpus", in: report), 12)
+        draft.set(try RigSizingFixture.resource("memory", in: report), 64 << 30)
+        draft.set(try RigSizingFixture.resource("cache_budget", in: report), 0)
+        let name = "micropod-engine-resources-moved"
+        _ = try render(
+            RigTabEngineResources(
+                monitor: store.rig, controls: store.rigControls, machine: store.hvfMachine, draft: draft
+            )
+            .frame(width: 900),
+            scheme: .light, name: name, size: NSSize(width: 900, height: 560))
+        let text = try recognizedText(name)
+        for label in [
+            "12 vCPU", "64 GiB", "applies when saved", "applies at next restart", "Last change", "To try again",
+        ] {
+            XCTAssertTrue(text.contains(label), "\(label) in \(text)")
+        }
+        XCTAssertFalse(text.contains("Discard pending"), "nothing waits: \(text)")
+    }
+
+    /// The same section in a desktop's Settings, at a settings window's
+    /// width: nothing truncated that matters, in light and dark.
+    func testEngineResourcesInSettingsInLightAndDark() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let store = try sizingStore(RigSizingFixture.report())
+            let name = "micropod-engine-resources-settings-\(scheme == .dark ? "dark" : "light")"
+            _ = try render(
+                Form {
+                    Section("Engine resources") {
+                        RigEngineResourcesSection(
+                            monitor: store.rig, controls: store.rigControls, machine: store.hvfMachine,
+                            showsMessage: true)
+                    }
+                }
+                .formStyle(.grouped).frame(width: 640, height: 470),
+                scheme: scheme, name: name, size: NSSize(width: 640, height: 470))
+            let text = try recognizedText(name)
+            for label in [
+                "Engine resources", "CPU cores", "Cache budget", "applies at next restart", "Apply and restart engine",
+            ] {
+                XCTAssertTrue(text.contains(label), "\(label) in \(name): \(text)")
+            }
         }
     }
 

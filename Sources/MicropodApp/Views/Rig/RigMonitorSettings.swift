@@ -53,7 +53,7 @@ struct RigMonitorSettings: View {
                     LabeledContent("State", value: store.hvfMachine.headline)
                     LabeledContent("Autostart", value: store.hvfMachine.autostartSummary ?? "unknown")
                     Text(
-                        "Autostart, the watchdog mode, host reach and the cache trust policy are set with the `micropod` CLI, not here."
+                        "The engine's CPU cores, memory, disks and cache budget are sized in the Rig tab (Engine resources). Autostart, the watchdog mode, host reach and the cache trust policy are set with the `micropod` CLI, not here."
                     )
                     .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.secondary)
                 }
@@ -62,12 +62,13 @@ struct RigMonitorSettings: View {
                         """
                         Reads the machine through the API socket (~/.micropod/api.sock), the engine socket \
                         (~/.micropod/hvf/run/docker.sock) and the machine's state file: every 5 s while the \
-                        panel or the Rig tab is open (caches and metrics every 15 s, disk usage every 2 \
-                        minutes), every 30 s otherwise, backing off up to 2 minutes when a read fails. While \
+                        panel or the Rig tab is open (caches and metrics every 15 s, the machine's size every \
+                        30 s, disk usage every 2 minutes), every 30 s otherwise, backing off up to 2 minutes \
+                        when a read fails. While \
                         shown it also reads the local Cuttlefish agent's cache records once a minute. It does \
                         not update itself, link the CLI, start agents, write under ~/.micropod, or start at \
-                        login. It changes the rig only when you confirm a machine start, stop or restart, or a \
-                        cache scope prune.
+                        login. It changes the rig only when you confirm a machine start, stop or restart, a \
+                        cache scope prune, or a change of the engine's resources (saved and applied by the API).
                         """
                     )
                     .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.secondary).fixedSize(

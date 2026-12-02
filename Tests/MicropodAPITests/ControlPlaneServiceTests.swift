@@ -496,6 +496,100 @@ final class ControlPlaneServiceTests: XCTestCase {
         XCTAssertNil(down, "nothing runs on a machine that is not serving")
     }
 
+    /// GetMachineResources reports every resource in order with its bounds;
+    /// SetMachineResources refuses what is out of bounds before writing
+    /// anything, previews with dry_run, and writes machine.json otherwise.
+    /// The REST twin answers the same.
+    func testMachineResourcesAreReportedCheckedAndWritten() async throws {
+        let api = await makeHandlers()
+        let report = try decoded(
+            Micropod_V1_MachineResources.self,
+            try await rpc(api, "RigService", "GetMachineResources", Micropod_V1_Empty()))
+        XCTAssertEqual(
+            report.resources.map(\.name),
+            ["cpus", "memory", "os_disk", "cache_disk", "cache_budget", "cache_max_age", "cache_min_free"])
+        XCTAssertEqual(report.phase, "stopped")
+        let cpus = try XCTUnwrap(report.resources.first)
+        XCTAssertEqual(cpus.configured, 4)
+        // Never below what is configured: a small host still offers the size it runs.
+        XCTAssertEqual(cpus.max, max(4, UInt64(min(ProcessInfo.processInfo.activeProcessorCount, 64))))
+        XCTAssertEqual(report.resources[2].applies, "unavailable", "no disk.ext4: nothing to grow")
+        let rest = await rest(api, .get, "/v1/rig/resources")
+        XCTAssertEqual(rest.status, 200)
+        XCTAssertEqual((rest.json["resources"] as? [[String: Any]])?.count, 7, "\(rest.json)")
+
+        let original = try Data(contentsOf: layout.config)
+        let refused = try await rpc(
+            api, "RigService", "SetMachineResources", Micropod_V1_SetMachineResourcesRequest.with { $0.cpus = 999 })
+        XCTAssertEqual(refused.json["code"] as? String, "invalid_argument", "\(refused.json)")
+        XCTAssertTrue((refused.json["message"] as? String ?? "").contains("nothing was changed"), "\(refused.json)")
+        let empty = try await rpc(api, "RigService", "SetMachineResources", Micropod_V1_SetMachineResourcesRequest())
+        XCTAssertEqual(empty.json["code"] as? String, "invalid_argument")
+        let both = try await rpc(
+            api, "RigService", "SetMachineResources",
+            Micropod_V1_SetMachineResourcesRequest.with {
+                $0.cpus = 2
+                $0.revertPending = true
+            })
+        XCTAssertEqual(both.json["code"] as? String, "invalid_argument")
+
+        let dry = try decoded(
+            Micropod_V1_SetMachineResourcesResult.self,
+            try await rpc(
+                api, "RigService", "SetMachineResources",
+                Micropod_V1_SetMachineResourcesRequest.with {
+                    $0.cpus = 2
+                    $0.cacheBudgetBytes = 4 << 30
+                    $0.dryRun = true
+                }))
+        XCTAssertEqual(dry.changes, ["vCPUs 4 → 2 at the next start", "cache budget off → 4 GiB now"])
+        XCTAssertEqual(try Data(contentsOf: layout.config), original, "a dry run writes nothing")
+
+        let applied = try decoded(
+            Micropod_V1_SetMachineResourcesResult.self,
+            try await rpc(
+                api, "RigService", "SetMachineResources",
+                Micropod_V1_SetMachineResourcesRequest.with {
+                    $0.cpus = 2
+                    $0.cacheBudgetBytes = 4 << 30
+                }, binary: false))
+        XCTAssertEqual(applied.changes.count, 2)
+        XCTAssertFalse(applied.appliedNow)
+        let saved = try HVFMachineConfig.load(from: layout.config)
+        XCTAssertEqual(saved.cpus, 2)
+        XCTAssertEqual(saved.cache?.maxBytes, 4 << 30)
+        XCTAssertEqual(applied.resources.resources.first?.pending, 2, "it waits for the next start")
+    }
+
+    /// `restart` applies what waits under ControlMachine restart's guard:
+    /// deferred while containers run, and the change stays saved.
+    func testARestartToApplyAResizeIsDeferredWhileContainersRunAndTheChangeStays() async throws {
+        let api = await makeHandlers()
+        let held = try XCTUnwrap(try HVFFileLock.acquire(layout.supervisorLock, wait: .zero))
+        defer { held.release() }
+        try HVFMachineState(phase: .running, supervisorPID: getpid()).save(to: layout.state)
+        let guest = try FakeGuestDockerAPI(path: layout.dockerSocket.path) { request in
+            if request.path.contains("/containers/json") { return (200, Data(#"[{"Id": "ci-job-1"}]"#.utf8)) }
+            if request.path.contains("/micropod/metrics") {
+                return (200, Data(#"{"reaper": {"active_sessions": 0}}"#.utf8))
+            }
+            return (404, Data())
+        }
+        defer { guest.stop() }
+        let deferred = try await rpc(
+            api, "RigService", "SetMachineResources",
+            Micropod_V1_SetMachineResourcesRequest.with {
+                $0.cpus = 2
+                $0.restart = true
+            })
+        XCTAssertEqual(deferred.json["code"] as? String, "failed_precondition", "\(deferred.json)")
+        let message = deferred.json["message"] as? String ?? ""
+        XCTAssertTrue(message.contains("1 running container"), message)
+        XCTAssertTrue(message.contains("the change is saved"), message)
+        XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).cpus, 2, "saved, waiting for a restart")
+        XCTAssertTrue(HVFFileLock.isHeld(layout.supervisorLock), "nothing was stopped")
+    }
+
     /// What the menu bar and `micropod status` show of a running machine:
     /// the engine, its containers, the cache disk, disk flush, readiness and
     /// autostart, read from the guest within a second each.

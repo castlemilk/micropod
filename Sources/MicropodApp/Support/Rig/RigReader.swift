@@ -3,8 +3,9 @@ import MicropodCore
 import MicropodRuntime
 import SwiftProtobuf
 
-/// Where the rig's facts come from. Reads only, except `prune`, which the
-/// monitor sends only for a preview the operator confirmed.
+/// Where the rig's facts come from. Reads only, except `prune` and
+/// `setMachineResources`, which the controls send only for a preview the
+/// operator confirmed.
 protocol RigReading: Sendable {
     /// The engine's own listing (not the router's merged one).
     func containers() async throws -> [RigContainer]
@@ -37,6 +38,13 @@ protocol RigReading: Sendable {
     /// One container's series (`GET /micropod/stats/containers/{id}`).
     func engineContainerStats(id: String, _ query: Micropod_V1_EngineStatsQuery) async throws
         -> Micropod_V1_EngineContainerStatsReply
+    /// RigService `GetMachineResources` over the API socket: the machine's
+    /// size, what waits for a restart, what is in use and the bounds.
+    func machineResources() async throws -> Micropod_V1_MachineResources
+    /// RigService `SetMachineResources`: a dry run to preview a change, or
+    /// the change the operator confirmed.
+    func setMachineResources(_ request: Micropod_V1_SetMachineResourcesRequest) async throws
+        -> Micropod_V1_SetMachineResourcesResult
 }
 
 extension RigReading {
@@ -54,6 +62,17 @@ extension RigReading {
         -> Micropod_V1_EngineContainerStatsReply
     {
         throw RigEngineStatsError.unsupported("not read")
+    }
+
+    /// A reader without RigService's sizing (an API that predates it).
+    func machineResources() async throws -> Micropod_V1_MachineResources {
+        throw LocalAPI.RemoteError(code: "unimplemented", message: "machine resources are not available")
+    }
+
+    func setMachineResources(_ request: Micropod_V1_SetMachineResourcesRequest) async throws
+        -> Micropod_V1_SetMachineResourcesResult
+    {
+        throw LocalAPI.RemoteError(code: "unimplemented", message: "machine resources are not available")
     }
 }
 
@@ -180,6 +199,24 @@ struct LiveRigReader: RigReading {
 
     func cacheHistory(after: UInt64) async throws -> RigCacheHistoryPage {
         try await RigCacheHistoryReader.page(after: after)
+    }
+
+    func machineResources() async throws -> Micropod_V1_MachineResources {
+        try await withDeadline(.seconds(Deadline.api + 1)) {
+            try await api.unary(
+                "RigService", "GetMachineResources", Micropod_V1_Empty(), as: Micropod_V1_MachineResources.self,
+                timeout: Deadline.api)
+        }
+    }
+
+    /// A dry run answers at once; a change writes files; with `restart` the
+    /// machine restarts, its disks grown first (minutes for a large disk).
+    func setMachineResources(_ request: Micropod_V1_SetMachineResourcesRequest) async throws
+        -> Micropod_V1_SetMachineResourcesResult
+    {
+        try await api.unary(
+            "RigService", "SetMachineResources", request, as: Micropod_V1_SetMachineResourcesResult.self,
+            timeout: request.restart ? 900 : 30)
     }
 
     func engineStats(_ query: Micropod_V1_EngineStatsQuery) async throws -> Micropod_V1_EngineContainerStatsList {

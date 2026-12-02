@@ -1451,6 +1451,338 @@ public nonisolated struct Micropod_V1_MachineHeadroom: Sendable {
   public init() {}
 }
 
+/// One resource of the machine's size (GetMachineResources). Every value is
+/// in `unit`.
+public nonisolated struct Micropod_V1_MachineResource: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age or
+  /// cache_min_free.
+  public var name: String = String()
+
+  /// vcpus, bytes or days.
+  public var unit: String = String()
+
+  /// What the running machine has; unset while it does not run or when it
+  /// cannot be read. A cache setting is in force as configured.
+  public var current: UInt64 {
+    get {_current ?? 0}
+    set {_current = newValue}
+  }
+  /// Returns true if `current` has been explicitly set.
+  public var hasCurrent: Bool {self._current != nil}
+  /// Clears the value of `current`. Subsequent reads from it will return its default value.
+  public mutating func clearCurrent() {self._current = nil}
+
+  /// What the next start gets: machine.json, or the disk image's size. 0 is
+  /// a cache setting that is off.
+  public var configured: UInt64 = 0
+
+  /// A change that waits for the next restart; unset when none waits.
+  public var pending: UInt64 {
+    get {_pending ?? 0}
+    set {_pending = newValue}
+  }
+  /// Returns true if `pending` has been explicitly set.
+  public var hasPending: Bool {self._pending != nil}
+  /// Clears the value of `pending`. Subsequent reads from it will return its default value.
+  public mutating func clearPending() {self._pending = nil}
+
+  /// In use now: busy vCPUs, memory the guest uses, bytes on the disk's
+  /// filesystem (the cache budget: on the cache disk); unset while the
+  /// machine does not serve.
+  public var used: Double {
+    get {_used ?? 0}
+    set {_used = newValue}
+  }
+  /// Returns true if `used` has been explicitly set.
+  public var hasUsed: Bool {self._used != nil}
+  /// Clears the value of `used`. Subsequent reads from it will return its default value.
+  public mutating func clearUsed() {self._used = nil}
+
+  /// The values a change may take: min to max in steps of step. A disk's min
+  /// is its size now; a cache setting may also be 0 (off).
+  public var min: UInt64 = 0
+
+  public var max: UInt64 = 0
+
+  public var step: UInt64 = 0
+
+  /// live (applies at once), restart (at the next restart) or unavailable.
+  public var applies: String = String()
+
+  /// Where min and max come from, one line.
+  public var bounds: String = String()
+
+  /// Why it cannot be changed (applies = unavailable).
+  public var unavailable: String {
+    get {_unavailable ?? String()}
+    set {_unavailable = newValue}
+  }
+  /// Returns true if `unavailable` has been explicitly set.
+  public var hasUnavailable: Bool {self._unavailable != nil}
+  /// Clears the value of `unavailable`. Subsequent reads from it will return its default value.
+  public mutating func clearUnavailable() {self._unavailable = nil}
+
+  /// What a disk image takes on the Mac now (it is sparse).
+  public var hostAllocatedBytes: UInt64 {
+    get {_hostAllocatedBytes ?? 0}
+    set {_hostAllocatedBytes = newValue}
+  }
+  /// Returns true if `hostAllocatedBytes` has been explicitly set.
+  public var hasHostAllocatedBytes: Bool {self._hostAllocatedBytes != nil}
+  /// Clears the value of `hostAllocatedBytes`. Subsequent reads from it will return its default value.
+  public mutating func clearHostAllocatedBytes() {self._hostAllocatedBytes = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _current: UInt64? = nil
+  fileprivate var _pending: UInt64? = nil
+  fileprivate var _used: Double? = nil
+  fileprivate var _unavailable: String? = nil
+  fileprivate var _hostAllocatedBytes: UInt64? = nil
+}
+
+/// The Mac's share of the bounds.
+public nonisolated struct Micropod_V1_MachineResourcesHost: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var cpus: UInt32 = 0
+
+  public var memoryBytes: UInt64 = 0
+
+  /// Kept for macOS and its apps: the machine gets at most memory_bytes less
+  /// this.
+  public var memoryReserveBytes: UInt64 = 0
+
+  /// The volume that holds the disks: free space, the part kept free, and
+  /// what the sparse disks may still write before they are full.
+  public var volumeFreeBytes: UInt64 = 0
+
+  public var volumeReserveBytes: UInt64 = 0
+
+  public var disksUnwrittenBytes: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Micropod_V1_MachineResources: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age,
+  /// cache_min_free, in that order.
+  public var resources: [Micropod_V1_MachineResource] = []
+
+  /// running, starting, stopping, stopped or failed.
+  public var phase: String = String()
+
+  /// A change waits and the machine runs: a restart applies it.
+  public var restartPending: Bool = false
+
+  public var host: Micropod_V1_MachineResourcesHost {
+    get {_host ?? Micropod_V1_MachineResourcesHost()}
+    set {_host = newValue}
+  }
+  /// Returns true if `host` has been explicitly set.
+  public var hasHost: Bool {self._host != nil}
+  /// Clears the value of `host`. Subsequent reads from it will return its default value.
+  public mutating func clearHost() {self._host = nil}
+
+  /// The containers running now, which a restart stops; unset when the
+  /// guest did not say.
+  public var containersRunning: UInt32 {
+    get {_containersRunning ?? 0}
+    set {_containersRunning = newValue}
+  }
+  /// Returns true if `containersRunning` has been explicitly set.
+  public var hasContainersRunning: Bool {self._containersRunning != nil}
+  /// Clears the value of `containersRunning`. Subsequent reads from it will return its default value.
+  public mutating func clearContainersRunning() {self._containersRunning = nil}
+
+  /// What the last start made of a change: applied, undone after a failed
+  /// first boot, or a disk grow that failed; and when (RFC 3339).
+  public var lastOutcome: String {
+    get {_lastOutcome ?? String()}
+    set {_lastOutcome = newValue}
+  }
+  /// Returns true if `lastOutcome` has been explicitly set.
+  public var hasLastOutcome: Bool {self._lastOutcome != nil}
+  /// Clears the value of `lastOutcome`. Subsequent reads from it will return its default value.
+  public mutating func clearLastOutcome() {self._lastOutcome = nil}
+
+  public var lastOutcomeAt: String {
+    get {_lastOutcomeAt ?? String()}
+    set {_lastOutcomeAt = newValue}
+  }
+  /// Returns true if `lastOutcomeAt` has been explicitly set.
+  public var hasLastOutcomeAt: Bool {self._lastOutcomeAt != nil}
+  /// Clears the value of `lastOutcomeAt`. Subsequent reads from it will return its default value.
+  public mutating func clearLastOutcomeAt() {self._lastOutcomeAt = nil}
+
+  public var lastOutcomeFailed: Bool = false
+
+  /// Why a figure is missing, and how to recover.
+  public var notes: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _host: Micropod_V1_MachineResourcesHost? = nil
+  fileprivate var _containersRunning: UInt32? = nil
+  fileprivate var _lastOutcome: String? = nil
+  fileprivate var _lastOutcomeAt: String? = nil
+}
+
+/// Every field that is set is a change; one left out keeps its value. 0 turns
+/// a cache setting off.
+public nonisolated struct Micropod_V1_SetMachineResourcesRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var cpus: UInt32 {
+    get {_cpus ?? 0}
+    set {_cpus = newValue}
+  }
+  /// Returns true if `cpus` has been explicitly set.
+  public var hasCpus: Bool {self._cpus != nil}
+  /// Clears the value of `cpus`. Subsequent reads from it will return its default value.
+  public mutating func clearCpus() {self._cpus = nil}
+
+  /// A whole number of MiB.
+  public var memoryBytes: UInt64 {
+    get {_memoryBytes ?? 0}
+    set {_memoryBytes = newValue}
+  }
+  /// Returns true if `memoryBytes` has been explicitly set.
+  public var hasMemoryBytes: Bool {self._memoryBytes != nil}
+  /// Clears the value of `memoryBytes`. Subsequent reads from it will return its default value.
+  public mutating func clearMemoryBytes() {self._memoryBytes = nil}
+
+  public var osDiskBytes: UInt64 {
+    get {_osDiskBytes ?? 0}
+    set {_osDiskBytes = newValue}
+  }
+  /// Returns true if `osDiskBytes` has been explicitly set.
+  public var hasOsDiskBytes: Bool {self._osDiskBytes != nil}
+  /// Clears the value of `osDiskBytes`. Subsequent reads from it will return its default value.
+  public mutating func clearOsDiskBytes() {self._osDiskBytes = nil}
+
+  public var cacheDiskBytes: UInt64 {
+    get {_cacheDiskBytes ?? 0}
+    set {_cacheDiskBytes = newValue}
+  }
+  /// Returns true if `cacheDiskBytes` has been explicitly set.
+  public var hasCacheDiskBytes: Bool {self._cacheDiskBytes != nil}
+  /// Clears the value of `cacheDiskBytes`. Subsequent reads from it will return its default value.
+  public mutating func clearCacheDiskBytes() {self._cacheDiskBytes = nil}
+
+  /// The engine cache's total ceiling (machine.json cache.maxBytes).
+  public var cacheBudgetBytes: UInt64 {
+    get {_cacheBudgetBytes ?? 0}
+    set {_cacheBudgetBytes = newValue}
+  }
+  /// Returns true if `cacheBudgetBytes` has been explicitly set.
+  public var hasCacheBudgetBytes: Bool {self._cacheBudgetBytes != nil}
+  /// Clears the value of `cacheBudgetBytes`. Subsequent reads from it will return its default value.
+  public mutating func clearCacheBudgetBytes() {self._cacheBudgetBytes = nil}
+
+  public var cacheMaxAgeDays: UInt32 {
+    get {_cacheMaxAgeDays ?? 0}
+    set {_cacheMaxAgeDays = newValue}
+  }
+  /// Returns true if `cacheMaxAgeDays` has been explicitly set.
+  public var hasCacheMaxAgeDays: Bool {self._cacheMaxAgeDays != nil}
+  /// Clears the value of `cacheMaxAgeDays`. Subsequent reads from it will return its default value.
+  public mutating func clearCacheMaxAgeDays() {self._cacheMaxAgeDays = nil}
+
+  public var cacheMinFreeBytes: UInt64 {
+    get {_cacheMinFreeBytes ?? 0}
+    set {_cacheMinFreeBytes = newValue}
+  }
+  /// Returns true if `cacheMinFreeBytes` has been explicitly set.
+  public var hasCacheMinFreeBytes: Bool {self._cacheMinFreeBytes != nil}
+  /// Clears the value of `cacheMinFreeBytes`. Subsequent reads from it will return its default value.
+  public mutating func clearCacheMinFreeBytes() {self._cacheMinFreeBytes = nil}
+
+  /// Drop every change that waits for a restart: vCPUs and memory back to
+  /// what runs (stopped: to the size before a change that never booted), no
+  /// disk grow. Not with a change.
+  public var revertPending: Bool = false
+
+  /// Check only: the reply says what would change; nothing is written.
+  public var dryRun: Bool = false
+
+  /// Apply what waits now: restart a running machine (as ControlMachine
+  /// restart), or grow a stopped machine's disks without booting it.
+  public var restart: Bool = false
+
+  /// With restart: restart even while containers run (interrupts them).
+  public var force: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _cpus: UInt32? = nil
+  fileprivate var _memoryBytes: UInt64? = nil
+  fileprivate var _osDiskBytes: UInt64? = nil
+  fileprivate var _cacheDiskBytes: UInt64? = nil
+  fileprivate var _cacheBudgetBytes: UInt64? = nil
+  fileprivate var _cacheMaxAgeDays: UInt32? = nil
+  fileprivate var _cacheMinFreeBytes: UInt64? = nil
+}
+
+public nonisolated struct Micropod_V1_SetMachineResourcesResult: @unchecked Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The machine's size afterwards.
+  public var resources: Micropod_V1_MachineResources {
+    get {_storage._resources ?? Micropod_V1_MachineResources()}
+    set {_uniqueStorage()._resources = newValue}
+  }
+  /// Returns true if `resources` has been explicitly set.
+  public var hasResources: Bool {_storage._resources != nil}
+  /// Clears the value of `resources`. Subsequent reads from it will return its default value.
+  public mutating func clearResources() {_uniqueStorage()._resources = nil}
+
+  /// One line per change made (dry_run: that would be made).
+  public var changes: [String] {
+    get {_storage._changes}
+    set {_uniqueStorage()._changes = newValue}
+  }
+
+  public var warnings: [String] {
+    get {_storage._warnings}
+    set {_uniqueStorage()._warnings = newValue}
+  }
+
+  /// restart: the machine restarted, or its disks grew, to apply them.
+  public var appliedNow: Bool {
+    get {_storage._appliedNow}
+    set {_uniqueStorage()._appliedNow = newValue}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
 /// The Mac the machine runs on, read by the API process.
 public nonisolated struct Micropod_V1_MachineHost: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
@@ -3582,6 +3914,404 @@ nonisolated extension Micropod_V1_MachineHeadroom: SwiftProtobuf.Message, SwiftP
     if lhs.byMemory != rhs.byMemory {return false}
     if lhs.byTasks != rhs.byTasks {return false}
     if lhs.byContainers != rhs.byContainers {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineResource: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineResource"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}unit\0\u{1}current\0\u{1}configured\0\u{1}pending\0\u{1}used\0\u{1}min\0\u{1}max\0\u{1}step\0\u{1}applies\0\u{1}bounds\0\u{1}unavailable\0\u{3}host_allocated_bytes\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.unit) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self._current) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.configured) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self._pending) }()
+      case 6: try { try decoder.decodeSingularDoubleField(value: &self._used) }()
+      case 7: try { try decoder.decodeSingularUInt64Field(value: &self.min) }()
+      case 8: try { try decoder.decodeSingularUInt64Field(value: &self.max) }()
+      case 9: try { try decoder.decodeSingularUInt64Field(value: &self.step) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self.applies) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self.bounds) }()
+      case 12: try { try decoder.decodeSingularStringField(value: &self._unavailable) }()
+      case 13: try { try decoder.decodeSingularUInt64Field(value: &self._hostAllocatedBytes) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
+    }
+    if !self.unit.isEmpty {
+      try visitor.visitSingularStringField(value: self.unit, fieldNumber: 2)
+    }
+    try { if let v = self._current {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 3)
+    } }()
+    if self.configured != 0 {
+      try visitor.visitSingularUInt64Field(value: self.configured, fieldNumber: 4)
+    }
+    try { if let v = self._pending {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._used {
+      try visitor.visitSingularDoubleField(value: v, fieldNumber: 6)
+    } }()
+    if self.min != 0 {
+      try visitor.visitSingularUInt64Field(value: self.min, fieldNumber: 7)
+    }
+    if self.max != 0 {
+      try visitor.visitSingularUInt64Field(value: self.max, fieldNumber: 8)
+    }
+    if self.step != 0 {
+      try visitor.visitSingularUInt64Field(value: self.step, fieldNumber: 9)
+    }
+    if !self.applies.isEmpty {
+      try visitor.visitSingularStringField(value: self.applies, fieldNumber: 10)
+    }
+    if !self.bounds.isEmpty {
+      try visitor.visitSingularStringField(value: self.bounds, fieldNumber: 11)
+    }
+    try { if let v = self._unavailable {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 12)
+    } }()
+    try { if let v = self._hostAllocatedBytes {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 13)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineResource, rhs: Micropod_V1_MachineResource) -> Bool {
+    if lhs.name != rhs.name {return false}
+    if lhs.unit != rhs.unit {return false}
+    if lhs._current != rhs._current {return false}
+    if lhs.configured != rhs.configured {return false}
+    if lhs._pending != rhs._pending {return false}
+    if lhs._used != rhs._used {return false}
+    if lhs.min != rhs.min {return false}
+    if lhs.max != rhs.max {return false}
+    if lhs.step != rhs.step {return false}
+    if lhs.applies != rhs.applies {return false}
+    if lhs.bounds != rhs.bounds {return false}
+    if lhs._unavailable != rhs._unavailable {return false}
+    if lhs._hostAllocatedBytes != rhs._hostAllocatedBytes {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineResourcesHost: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineResourcesHost"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}cpus\0\u{3}memory_bytes\0\u{3}memory_reserve_bytes\0\u{3}volume_free_bytes\0\u{3}volume_reserve_bytes\0\u{3}disks_unwritten_bytes\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.cpus) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.memoryBytes) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.memoryReserveBytes) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.volumeFreeBytes) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.volumeReserveBytes) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.disksUnwrittenBytes) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.cpus != 0 {
+      try visitor.visitSingularUInt32Field(value: self.cpus, fieldNumber: 1)
+    }
+    if self.memoryBytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.memoryBytes, fieldNumber: 2)
+    }
+    if self.memoryReserveBytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.memoryReserveBytes, fieldNumber: 3)
+    }
+    if self.volumeFreeBytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.volumeFreeBytes, fieldNumber: 4)
+    }
+    if self.volumeReserveBytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.volumeReserveBytes, fieldNumber: 5)
+    }
+    if self.disksUnwrittenBytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.disksUnwrittenBytes, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineResourcesHost, rhs: Micropod_V1_MachineResourcesHost) -> Bool {
+    if lhs.cpus != rhs.cpus {return false}
+    if lhs.memoryBytes != rhs.memoryBytes {return false}
+    if lhs.memoryReserveBytes != rhs.memoryReserveBytes {return false}
+    if lhs.volumeFreeBytes != rhs.volumeFreeBytes {return false}
+    if lhs.volumeReserveBytes != rhs.volumeReserveBytes {return false}
+    if lhs.disksUnwrittenBytes != rhs.disksUnwrittenBytes {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineResources: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineResources"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}resources\0\u{1}phase\0\u{3}restart_pending\0\u{1}host\0\u{3}containers_running\0\u{3}last_outcome\0\u{3}last_outcome_at\0\u{3}last_outcome_failed\0\u{1}notes\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.resources) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.phase) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.restartPending) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._host) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self._containersRunning) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self._lastOutcome) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self._lastOutcomeAt) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.lastOutcomeFailed) }()
+      case 9: try { try decoder.decodeRepeatedStringField(value: &self.notes) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.resources.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.resources, fieldNumber: 1)
+    }
+    if !self.phase.isEmpty {
+      try visitor.visitSingularStringField(value: self.phase, fieldNumber: 2)
+    }
+    if self.restartPending != false {
+      try visitor.visitSingularBoolField(value: self.restartPending, fieldNumber: 3)
+    }
+    try { if let v = self._host {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._containersRunning {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._lastOutcome {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 6)
+    } }()
+    try { if let v = self._lastOutcomeAt {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 7)
+    } }()
+    if self.lastOutcomeFailed != false {
+      try visitor.visitSingularBoolField(value: self.lastOutcomeFailed, fieldNumber: 8)
+    }
+    if !self.notes.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.notes, fieldNumber: 9)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineResources, rhs: Micropod_V1_MachineResources) -> Bool {
+    if lhs.resources != rhs.resources {return false}
+    if lhs.phase != rhs.phase {return false}
+    if lhs.restartPending != rhs.restartPending {return false}
+    if lhs._host != rhs._host {return false}
+    if lhs._containersRunning != rhs._containersRunning {return false}
+    if lhs._lastOutcome != rhs._lastOutcome {return false}
+    if lhs._lastOutcomeAt != rhs._lastOutcomeAt {return false}
+    if lhs.lastOutcomeFailed != rhs.lastOutcomeFailed {return false}
+    if lhs.notes != rhs.notes {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_SetMachineResourcesRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SetMachineResourcesRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}cpus\0\u{3}memory_bytes\0\u{3}os_disk_bytes\0\u{3}cache_disk_bytes\0\u{3}cache_budget_bytes\0\u{3}cache_max_age_days\0\u{3}cache_min_free_bytes\0\u{3}revert_pending\0\u{3}dry_run\0\u{1}restart\0\u{1}force\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self._cpus) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self._memoryBytes) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self._osDiskBytes) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self._cacheDiskBytes) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self._cacheBudgetBytes) }()
+      case 6: try { try decoder.decodeSingularUInt32Field(value: &self._cacheMaxAgeDays) }()
+      case 7: try { try decoder.decodeSingularUInt64Field(value: &self._cacheMinFreeBytes) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.revertPending) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.dryRun) }()
+      case 10: try { try decoder.decodeSingularBoolField(value: &self.restart) }()
+      case 11: try { try decoder.decodeSingularBoolField(value: &self.force) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._cpus {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 1)
+    } }()
+    try { if let v = self._memoryBytes {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._osDiskBytes {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._cacheDiskBytes {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._cacheBudgetBytes {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._cacheMaxAgeDays {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 6)
+    } }()
+    try { if let v = self._cacheMinFreeBytes {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 7)
+    } }()
+    if self.revertPending != false {
+      try visitor.visitSingularBoolField(value: self.revertPending, fieldNumber: 8)
+    }
+    if self.dryRun != false {
+      try visitor.visitSingularBoolField(value: self.dryRun, fieldNumber: 9)
+    }
+    if self.restart != false {
+      try visitor.visitSingularBoolField(value: self.restart, fieldNumber: 10)
+    }
+    if self.force != false {
+      try visitor.visitSingularBoolField(value: self.force, fieldNumber: 11)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_SetMachineResourcesRequest, rhs: Micropod_V1_SetMachineResourcesRequest) -> Bool {
+    if lhs._cpus != rhs._cpus {return false}
+    if lhs._memoryBytes != rhs._memoryBytes {return false}
+    if lhs._osDiskBytes != rhs._osDiskBytes {return false}
+    if lhs._cacheDiskBytes != rhs._cacheDiskBytes {return false}
+    if lhs._cacheBudgetBytes != rhs._cacheBudgetBytes {return false}
+    if lhs._cacheMaxAgeDays != rhs._cacheMaxAgeDays {return false}
+    if lhs._cacheMinFreeBytes != rhs._cacheMinFreeBytes {return false}
+    if lhs.revertPending != rhs.revertPending {return false}
+    if lhs.dryRun != rhs.dryRun {return false}
+    if lhs.restart != rhs.restart {return false}
+    if lhs.force != rhs.force {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_SetMachineResourcesResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SetMachineResourcesResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}resources\0\u{1}changes\0\u{1}warnings\0\u{3}applied_now\0")
+
+  fileprivate class _StorageClass {
+    var _resources: Micropod_V1_MachineResources? = nil
+    var _changes: [String] = []
+    var _warnings: [String] = []
+    var _appliedNow: Bool = false
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _resources = source._resources
+      _changes = source._changes
+      _warnings = source._warnings
+      _appliedNow = source._appliedNow
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._resources) }()
+        case 2: try { try decoder.decodeRepeatedStringField(value: &_storage._changes) }()
+        case 3: try { try decoder.decodeRepeatedStringField(value: &_storage._warnings) }()
+        case 4: try { try decoder.decodeSingularBoolField(value: &_storage._appliedNow) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._resources {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      if !_storage._changes.isEmpty {
+        try visitor.visitRepeatedStringField(value: _storage._changes, fieldNumber: 2)
+      }
+      if !_storage._warnings.isEmpty {
+        try visitor.visitRepeatedStringField(value: _storage._warnings, fieldNumber: 3)
+      }
+      if _storage._appliedNow != false {
+        try visitor.visitSingularBoolField(value: _storage._appliedNow, fieldNumber: 4)
+      }
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_SetMachineResourcesResult, rhs: Micropod_V1_SetMachineResourcesResult) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._resources != rhs_storage._resources {return false}
+        if _storage._changes != rhs_storage._changes {return false}
+        if _storage._warnings != rhs_storage._warnings {return false}
+        if _storage._appliedNow != rhs_storage._appliedNow {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

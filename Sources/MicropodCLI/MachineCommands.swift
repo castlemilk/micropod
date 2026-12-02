@@ -47,6 +47,19 @@ enum MachineCommands {
                                                   the series the engine samples every 5 s
                                                   (RigService/ListEngineContainerStats); --watch
                                                   refreshes. `machine stats <name>` is Apple machines'
+          micropod machine resources [--json]     the machine's size: vCPUs, memory, both disks and the
+                                                  engine cache budget, now, at the next start and in
+                                                  use, with the bounds this Mac allows and what a
+                                                  change needs (RigService/GetMachineResources)
+          micropod machine resize [--cpus N] [--memory 64g] [--disk 128g] [--cache-disk 128g]
+                                  [--cache-budget 32g|off] [--cache-max-age DAYS|off]
+                                  [--cache-min-free 6g|off] [--dry-run] [--revert] [--restart [--force]]
+                                                  change it within those bounds: the cache budget at
+                                                  once; vCPUs and memory at the next restart; a disk
+                                                  grows offline before the next boot and never
+                                                  shrinks. --restart applies it now (deferred while
+                                                  containers run unless --force); --revert drops what
+                                                  waits; a size whose first boot fails is undone
           micropod machine disk [--json]          each disk's size: the image the guest sees, the
                                                   filesystem on it, and what it takes on the Mac
           micropod machine disk grow [--os 64g] [--cache 64g]
@@ -117,7 +130,7 @@ enum MachineCommands {
     static let hvfOnly: Set<String> = [
         "install", "start", "restart", "status", "capacity", "top", "serve", "docker-endpoint", "buildkit-endpoint",
         "link-socket",
-        "help", "cache", "builder", "autostart", "disk",
+        "help", "cache", "builder", "autostart", "disk", "resources", "resize",
     ]
 
     /// The hvf machine command in a whole `micropod` argv, if it is one: the
@@ -216,6 +229,10 @@ enum MachineCommands {
                     client: client, environment: environment, json: json)
             case "cache": try cache(rest, client: client, json: json)
             case "disk": try await disk(rest, layout: client.layout, json: json)
+            case "resources":
+                _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "machine resources")
+                try await resources(client, json: json)
+            case "resize": try await resize(rest, client: client, json: json)
             case "builder": try builder(rest, layout: client.layout, environment: environment, json: json)
             default:
                 print(helpText)
@@ -475,6 +492,191 @@ enum MachineCommands {
         default:
             throw UsageError(message: "machine disk: unknown subcommand '\(args[0])' (status or grow)")
         }
+    }
+
+    // MARK: resources and resize
+
+    /// `machine resources`: the report `GetMachineResources` answers, read
+    /// in this process.
+    static func resources(_ client: HVFMachineClient, json: Bool) async throws {
+        let capacity = client.isServing ? try? await client.capacityMessage(timeout: .seconds(2)) : nil
+        let report = HVFMachineResources.report(layout: client.layout, capacity: capacity)
+        if json {
+            print(try report.message.jsonString())
+            return
+        }
+        for line in resourceLines(report) { print(line) }
+    }
+
+    static let resizeValueFlags: Set<String> = [
+        "--cpus", "--memory", "--disk", "--cache-disk", "--cache-budget", "--cache-max-age", "--cache-min-free",
+    ]
+
+    /// The change `machine resize`'s flags name.
+    static func resizeChange(_ parsed: ParsedArgs) throws -> HVFMachineResources.Change {
+        func off(_ raw: String) -> Bool {
+            ["off", "none", "0"].contains(raw.trimmingCharacters(in: .whitespaces).lowercased())
+        }
+        var change = HVFMachineResources.Change()
+        if let raw = parsed.value("--cpus") {
+            guard let cpus = Int(raw), cpus > 0 else {
+                throw UsageError(message: "--cpus wants a whole number of vCPUs, got '\(raw)'")
+            }
+            change.cpus = cpus
+        }
+        if let raw = parsed.value("--memory") { change.memoryBytes = try parseCacheSizeBytes(raw, flag: "--memory") }
+        if let raw = parsed.value("--disk") { change.osDiskBytes = try parseCacheSizeBytes(raw, flag: "--disk") }
+        if let raw = parsed.value("--cache-disk") {
+            change.cacheDiskBytes = try parseCacheSizeBytes(raw, flag: "--cache-disk")
+        }
+        if let raw = parsed.value("--cache-budget") {
+            change.cacheBudgetBytes = off(raw) ? 0 : try parseCacheSizeBytes(raw, flag: "--cache-budget")
+        }
+        if let raw = parsed.value("--cache-max-age") {
+            if off(raw) {
+                change.cacheMaxAgeDays = 0
+            } else {
+                let trimmed = raw.lowercased().hasSuffix("d") ? String(raw.dropLast()) : raw
+                guard let days = Int(trimmed), days > 0 else {
+                    throw UsageError(message: "--cache-max-age wants a number of days or off, got '\(raw)'")
+                }
+                change.cacheMaxAgeDays = days
+            }
+        }
+        if let raw = parsed.value("--cache-min-free") {
+            change.cacheMinFreeBytes = off(raw) ? 0 : try parseCacheSizeBytes(raw, flag: "--cache-min-free")
+        }
+        return change
+    }
+
+    /// `machine resize`: checked and written in this process as the API's
+    /// SetMachineResources does, then with `--restart` applied now.
+    static func resize(_ args: [String], client: HVFMachineClient, json: Bool) async throws {
+        let parsed = try parseArgs(
+            args, boolFlags: ["--restart", "--force", "--dry-run", "--revert"], valueFlags: resizeValueFlags,
+            commandName: "machine resize")
+        guard parsed.positionals.isEmpty else {
+            throw UsageError(message: "machine resize takes no positional arguments")
+        }
+        let change = try resizeChange(parsed)
+        let revert = parsed.has("--revert")
+        let restart = parsed.has("--restart")
+        let dryRun = parsed.has("--dry-run")
+        if revert, !change.isEmpty {
+            throw UsageError(message: "machine resize: --revert takes no new size with it")
+        }
+        if parsed.has("--force"), !restart {
+            throw UsageError(message: "machine resize: --force goes with --restart")
+        }
+        guard !change.isEmpty || revert || restart else {
+            throw UsageError(
+                message: "machine resize: name a size (--cpus N, --memory 64g, --disk 128g, --cache-disk 128g, "
+                    + "--cache-budget 32g, --cache-max-age 30, --cache-min-free 6g), --revert or --restart; "
+                    + "`micropod machine resources` shows the bounds")
+        }
+        let layout = client.layout
+        let capacity = client.isServing ? try? await client.capacityMessage(timeout: .seconds(2)) : nil
+        var applied: HVFMachineResources.Applied
+        if revert {
+            applied = try HVFMachineResources.revertPending(layout: layout, capacity: capacity, dryRun: dryRun)
+        } else if change.isEmpty {
+            applied = HVFMachineResources.Applied(
+                report: HVFMachineResources.report(layout: layout, capacity: capacity), changes: [], warnings: [],
+                dryRun: dryRun)
+        } else {
+            applied = try HVFMachineResources.apply(change, layout: layout, capacity: capacity, dryRun: dryRun)
+        }
+        if !json {
+            for line in applied.changes { print("\(dryRun ? "would change" : "changed"): \(line)") }
+        }
+        for warning in applied.warnings { FileHandle.standardError.write(Data("warning: \(warning)\n".utf8)) }
+        var appliedNow = false
+        if restart, !dryRun, applied.report.resources.contains(where: { $0.pending != nil }) {
+            if client.isServing {
+                if !parsed.has("--force"), let busy = await client.activeWorkloadSummary() {
+                    throw MicropodError.message(
+                        "failedPrecondition: deferred: \(busy); the change is saved and waits for the next restart "
+                            + "(--force to restart now, stopping them)")
+                }
+                if !json { print("restarting the machine to apply it…") }
+                try await client.restart()
+                autoLink(client)
+                appliedNow = true
+            } else {
+                let grew = await HVFMachineResources.growPendingDisks(layout: layout) { line in
+                    if !json { print(line) }
+                }
+                appliedNow = grew != nil
+            }
+            let after = client.isServing ? try? await client.capacityMessage(timeout: .seconds(2)) : nil
+            applied.report = HVFMachineResources.report(layout: layout, capacity: after)
+            if appliedNow, let outcome = applied.report.outcome, outcome.failed {
+                throw MicropodError.message("internal: \(outcome.detail)")
+            }
+        }
+        if json {
+            let report = applied.report
+            let result = Micropod_V1_SetMachineResourcesResult.with {
+                $0.resources = report.message
+                $0.changes = applied.changes
+                $0.warnings = applied.warnings
+                $0.appliedNow = appliedNow
+            }
+            print(try result.jsonString())
+            return
+        }
+        for line in resourceLines(applied.report) { print(line) }
+    }
+
+    /// `machine resources` as text: one row per resource, then the Mac's
+    /// share, the last outcome and the notes.
+    static func resourceLines(_ r: HVFMachineResources.Report) -> [String] {
+        func label(_ kind: HVFMachineResources.Kind) -> String {
+            kind == .cacheMinFree ? "cache min free" : kind.title
+        }
+        func value(_ kind: HVFMachineResources.Kind, _ number: UInt64?) -> String { number.map(kind.format) ?? "—" }
+        func used(_ resource: HVFMachineResources.Resource) -> String {
+            guard let used = resource.used else { return "—" }
+            return resource.kind == .cpus
+                ? String(format: "%.1f busy", used) : HVFMachineResources.size(UInt64(max(0, used)))
+        }
+        func pad(_ text: String, _ width: Int) -> String {
+            text.count >= width ? text + " " : text + String(repeating: " ", count: width - text.count)
+        }
+        let size = r.runningSize.map { " · \($0.summary)" } ?? ""
+        let containers = r.containersRunning.map { " · \($0) container\($0 == 1 ? "" : "s") running" } ?? ""
+        var lines = ["machine:  \(r.phase.rawValue)\(size)\(containers)"]
+        lines.append(
+            pad("", 16) + pad("NOW", 11) + pad("NEXT START", 18) + pad("IN USE", 12) + pad("RANGE", 22) + "CHANGE")
+        for resource in r.resources {
+            let kind = resource.kind
+            var next = value(kind, resource.configured)
+            if resource.pending != nil { next += " (waits)" }
+            var range =
+                resource.applies == .unavailable
+                ? "—" : kind.formatRange(resource.min, resource.max)
+            if kind.zeroClears, resource.applies != .unavailable { range += ", off" }
+            let change: String =
+                switch resource.applies {
+                case .live: "at once"
+                case .restart: kind.isDisk ? "restart (grows offline)" : "restart"
+                case .unavailable: "unavailable: \(resource.unavailable ?? "")"
+                }
+            lines.append(
+                pad(label(kind), 16) + pad(value(kind, resource.current), 11) + pad(next, 18) + pad(used(resource), 12)
+                    + pad(range, 22) + change)
+        }
+        let gib = HVFMachineResources.size
+        lines.append(
+            "host:     \(r.host.cpus) cores · \(gib(r.host.memoryBytes)) memory, \(gib(r.host.memoryReserveBytes)) "
+                + "kept for macOS · volume \(gib(r.host.volumeFreeBytes)) free, \(gib(r.host.volumeReserveBytes)) "
+                + "kept free, the disks may still write \(gib(r.disksUnwrittenBytes))")
+        if let outcome = r.outcome {
+            let at = ISO8601DateFormatter().string(from: outcome.at)
+            lines.append("last:     \(at) \(outcome.failed ? "FAILED: " : "")\(outcome.detail)")
+        }
+        for note in r.notes where note != r.outcome?.detail { lines.append("note:     \(note)") }
+        return lines
     }
 
     /// `auto, scope default (engine 1a2b3c4d5e6f)`, or why there are none.
