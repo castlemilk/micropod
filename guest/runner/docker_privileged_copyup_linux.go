@@ -17,17 +17,36 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	mounttypes "github.com/containerd/containerd/api/types"
 	"golang.org/x/sys/unix"
 )
 
 // copyUpLocks serialises the copy-ups of one container: a second start of
 // it waits, then finds the volumes filled.
 var copyUpLocks sync.Map // container ID -> *sync.Mutex
+
+// copyUpFileSlots caps total concurrent file copies across all simultaneous
+// volume copy-ups (e.g. a 3-node kind cluster starting 3 nodes at once) so
+// ext4's block allocator and VirtioBlk stay saturated without thrashing.
+var (
+	copyUpSlotsOnce sync.Once
+	copyUpFileSlots chan struct{}
+)
+
+func copyUpSlots() chan struct{} {
+	copyUpSlotsOnce.Do(func() {
+		n := min(max(runtime.GOMAXPROCS(0)/2, 2), 4)
+		copyUpFileSlots = make(chan struct{}, n)
+	})
+	return copyUpFileSlots
+}
 
 // copyUpVolumes fills each of privileged container c's own anonymous volumes
 // that is still empty with what c's image has at the volume's path. A path
@@ -61,27 +80,16 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if err := os.MkdirAll(probeRoot, 0o700); err != nil {
-		return err
-	}
-	root, err := os.MkdirTemp(probeRoot, "v")
+
+	rootFD, cleanup, err := s.openCopyUpRoot(ctx, c.ID, image, platform)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		done, stop := context.WithTimeout(context.Background(), 30*time.Second)
-		defer stop()
-		if _, err := runCtr(done, "images", "unmount", "--rm", root); err != nil {
-			log.Printf("volume copy-up: %v", err)
-		}
-		os.Remove(root)
-	}()
-	if _, err := runCtr(ctx, "images", "mount", "--platform", platform, image, root); err != nil {
-		return fmt.Errorf("volume copy-up: mount the image: %w", err)
-	}
+	defer cleanup()
+
 	for _, f := range fills {
 		begin := time.Now()
-		files, bytes, err := copyImagePath(root, f.target, volumePath(f.volume))
+		files, bytes, err := copyImagePathFD(rootFD, f.target, volumePath(f.volume))
 		if err != nil {
 			return fmt.Errorf("volume copy-up of the image's %s: %w", f.target, err)
 		}
@@ -90,6 +98,75 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) error {
 		}
 	}
 	return nil
+}
+
+// openCopyUpRoot mounts the container's image read-only and returns an open
+// directory FD for its root. Prefers containerd's in-process snapshot view
+// with a detached kernel overlay mount (no ctr subprocesses and no shared
+// mount-namespace umount contention across concurrent node starts), falling
+// back to `ctr images mount` when snapshots/leases aren't wired or the layout
+// cannot be mounted directly.
+func (s *dockerEngine) openCopyUpRoot(ctx context.Context, containerID, image, platform string) (int, func(), error) {
+	if s.node.snapshots != nil && s.node.leases != nil && s.node.images != nil && fullContainerID.MatchString(containerID) {
+		viewCtx := dockerRootFSContext(ctx)
+		s.imageMu.RLock()
+		parent, pErr := s.node.archiveImageParent(viewCtx, image)
+		var snapshot archiveImageView
+		var mounts []*mounttypes.Mount
+		var vErr error
+		if pErr == nil {
+			snapshot, mounts, vErr = s.node.prepareArchiveImageView(viewCtx, containerID, parent)
+		}
+		s.imageMu.RUnlock()
+		if pErr == nil && vErr == nil {
+			rootFile, mErr := mountArchiveSnapshot(mounts, true)
+			if mErr == nil {
+				if parent != "" {
+					if rErr := snapshot.remove(snapshot.leased(viewCtx)); rErr == nil {
+						snapshot.pending = false
+					}
+				}
+				cleanup := func() {
+					_ = rootFile.Close()
+					if cErr := snapshot.close(viewCtx); cErr != nil {
+						log.Printf("volume copy-up: release snapshot %s: %v", snapshot.key, cErr)
+					}
+				}
+				return int(rootFile.Fd()), cleanup, nil
+			}
+			_ = snapshot.close(viewCtx)
+		}
+	}
+
+	if err := os.MkdirAll(probeRoot, 0o700); err != nil {
+		return -1, nil, err
+	}
+	root, err := os.MkdirTemp(probeRoot, "v")
+	if err != nil {
+		return -1, nil, err
+	}
+	if _, err := runCtr(ctx, "images", "mount", "--platform", platform, image, root); err != nil {
+		_ = os.Remove(root)
+		return -1, nil, fmt.Errorf("volume copy-up: mount the image: %w", err)
+	}
+	fd, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		done, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		_, _ = runCtr(done, "images", "unmount", "--rm", root)
+		stop()
+		_ = os.Remove(root)
+		return -1, nil, err
+	}
+	cleanup := func() {
+		_ = unix.Close(fd)
+		done, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if _, err := runCtr(done, "images", "unmount", "--rm", root); err != nil {
+			log.Printf("volume copy-up: %v", err)
+		}
+		_ = os.Remove(root)
+	}
+	return fd, cleanup, nil
 }
 
 // copyImagePath copies the directory target of the root file system at
@@ -103,6 +180,27 @@ func copyImagePath(root, target, dst string) (files int, size int64, err error) 
 		return 0, 0, err
 	}
 	defer unix.Close(rootFD)
+	return copyImagePathFD(rootFD, target, dst)
+}
+
+type copyFileJob struct {
+	src string
+	dst string
+	st  unix.Stat_t
+}
+
+type copyDirMeta struct {
+	src string
+	dst string
+	st  unix.Stat_t
+}
+
+type copyHardLink struct {
+	first string
+	to    string
+}
+
+func copyImagePathFD(rootFD int, target, dst string) (files int, size int64, err error) {
 	rel, err := filepath.Rel("/", filepath.Join("/", target))
 	if err != nil {
 		return 0, 0, err
@@ -126,6 +224,10 @@ func copyImagePath(root, target, dst string) (files int, size int64, err error) 
 	// it is the image's, never a link followed.
 	src := "/proc/self/fd/" + strconv.Itoa(srcFD) + "/."
 	links := map[[2]uint64]string{}
+	var jobs []copyFileJob
+	var dirs []copyDirMeta
+	var deferredLinks []copyHardLink
+
 	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -139,7 +241,6 @@ func copyImagePath(root, target, dst string) (files int, size int64, err error) 
 		if err := unix.Lstat(p, &st); err != nil {
 			return err
 		}
-		mode := os.FileMode(st.Mode & 0o7777)
 		switch st.Mode & unix.S_IFMT {
 		case unix.S_IFDIR:
 			if r != "." {
@@ -147,21 +248,24 @@ func copyImagePath(root, target, dst string) (files int, size int64, err error) 
 					return err
 				}
 			}
+			// Finalize ownership, permissions, xattrs and timestamps bottom-up
+			// after children are written so read-only dirs still accept entries
+			// and we avoid a second full WalkDir pass.
+			dirs = append(dirs, copyDirMeta{src: p, dst: to, st: st})
+			return nil
 		case unix.S_IFREG:
 			key := [2]uint64{st.Dev, st.Ino}
 			if first, ok := links[key]; ok && st.Nlink > 1 {
 				files++
-				return os.Link(first, to)
-			}
-			n, err := copyRegularFile(p, to)
-			if err != nil {
-				return err
+				deferredLinks = append(deferredLinks, copyHardLink{first: first, to: to})
+				return nil
 			}
 			files++
-			size += n
+			jobs = append(jobs, copyFileJob{src: p, dst: to, st: st})
 			if st.Nlink > 1 {
 				links[key] = to
 			}
+			return nil
 		case unix.S_IFLNK:
 			link, err := os.Readlink(p)
 			if err != nil {
@@ -181,34 +285,187 @@ func copyImagePath(root, target, dst string) (files int, size int64, err error) 
 				return err
 			}
 			files++
+			if err := unix.Lchown(to, int(st.Uid), int(st.Gid)); err != nil {
+				return err
+			}
+			if err := os.Chmod(to, os.FileMode(st.Mode&0o7777)|fileModeBits(st.Mode)); err != nil {
+				return err
+			}
+			copyXattrs(p, to)
+			return unix.UtimesNanoAt(unix.AT_FDCWD, to, []unix.Timespec{st.Atim, st.Mtim}, unix.AT_SYMLINK_NOFOLLOW)
 		default:
 			return nil // a socket: dockerd's copy leaves it out too
 		}
-		if err := unix.Lchown(to, int(st.Uid), int(st.Gid)); err != nil {
-			return err
-		}
-		if err := os.Chmod(to, mode|fileModeBits(st.Mode)); err != nil {
-			return err
-		}
-		copyXattrs(p, to)
-		return unix.UtimesNanoAt(unix.AT_FDCWD, to, []unix.Timespec{st.Atim, st.Mtim}, unix.AT_SYMLINK_NOFOLLOW)
 	})
 	if err != nil {
 		return files, size, err
 	}
-	// Directory times again: copying their entries moved them.
-	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || !d.IsDir() {
-			return walkErr
+
+	copiedBytes, err := copyRegularFilesParallel(jobs)
+	size += copiedBytes
+	if err != nil {
+		return files, size, err
+	}
+
+	for _, l := range deferredLinks {
+		if err := os.Link(l.first, l.to); err != nil {
+			return files, size, err
 		}
-		r, _ := filepath.Rel(src, p)
-		var st unix.Stat_t
-		if err := unix.Lstat(p, &st); err != nil {
-			return err
+	}
+
+	for i := len(dirs) - 1; i >= 0; i-- {
+		d := dirs[i]
+		if err := unix.Lchown(d.dst, int(d.st.Uid), int(d.st.Gid)); err != nil {
+			return files, size, err
 		}
-		return unix.UtimesNanoAt(unix.AT_FDCWD, filepath.Join(dst, r), []unix.Timespec{st.Atim, st.Mtim}, unix.AT_SYMLINK_NOFOLLOW)
-	})
-	return files, size, err
+		if err := os.Chmod(d.dst, os.FileMode(d.st.Mode&0o7777)|fileModeBits(d.st.Mode)); err != nil {
+			return files, size, err
+		}
+		copyXattrs(d.src, d.dst)
+		if err := unix.UtimesNanoAt(unix.AT_FDCWD, d.dst, []unix.Timespec{d.st.Atim, d.st.Mtim}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return files, size, err
+		}
+	}
+	return files, size, nil
+}
+
+func copyRegularFilesParallel(jobs []copyFileJob) (int64, error) {
+	if len(jobs) == 0 {
+		return 0, nil
+	}
+	slots := copyUpSlots()
+	if len(jobs) == 1 {
+		slots <- struct{}{}
+		defer func() { <-slots }()
+		buf := make([]byte, 256<<10)
+		return copyRegularFileJob(jobs[0], buf)
+	}
+	workers := min(cap(slots), len(jobs))
+	var idx atomic.Int64
+	var total atomic.Int64
+	var failed atomic.Bool
+	var errMu sync.Mutex
+	var firstErr error
+	recordErr := func(e error) {
+		failed.Store(true)
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = e
+		}
+		errMu.Unlock()
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, 256<<10)
+			for !failed.Load() {
+				i := int(idx.Add(1) - 1)
+				if i >= len(jobs) {
+					return
+				}
+				slots <- struct{}{}
+				n, err := copyRegularFileJob(jobs[i], buf)
+				<-slots
+				total.Add(n)
+				if err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return total.Load(), firstErr
+}
+
+func copyRegularFileJob(j copyFileJob, buf []byte) (int64, error) {
+	in, err := os.OpenFile(j.src, os.O_RDONLY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(j.dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	n, err := copyFileBytes(out, in, j.st.Size, buf)
+	if err != nil {
+		_ = out.Close()
+		return n, err
+	}
+	// Ownership first: chown clears setuid/setgid bits on Linux.
+	if err := unix.Fchown(int(out.Fd()), int(j.st.Uid), int(j.st.Gid)); err != nil {
+		_ = out.Close()
+		return n, err
+	}
+	if err := unix.Fchmod(int(out.Fd()), j.st.Mode&0o7777); err != nil {
+		_ = out.Close()
+		return n, err
+	}
+	copyXattrsFD(int(in.Fd()), int(out.Fd()))
+	if err := out.Close(); err != nil {
+		return n, err
+	}
+	if err := unix.UtimesNanoAt(unix.AT_FDCWD, j.dst, []unix.Timespec{j.st.Atim, j.st.Mtim}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+// copyFileBytes copies from in to out using kernel copy_file_range when
+// available, falling back to io.CopyBuffer with a reusable large buffer.
+func copyFileBytes(out, in *os.File, expected int64, buf []byte) (int64, error) {
+	if expected == 0 {
+		return 0, nil
+	}
+	inFD, outFD := int(in.Fd()), int(out.Fd())
+	var written int64
+	for {
+		chunk := 1 << 24 // 16 MiB per syscall keeps signals/cancellation responsive
+		if rem := expected - written; rem > 0 && rem < int64(chunk) {
+			chunk = int(rem)
+		}
+		n, err := unix.CopyFileRange(inFD, nil, outFD, nil, chunk, 0)
+		if n > 0 {
+			written += int64(n)
+			if expected > 0 && written >= expected {
+				// Confirm EOF (in case expected was stale, keep looping if needed).
+				n2, err2 := unix.CopyFileRange(inFD, nil, outFD, nil, 1, 0)
+				if err2 == nil && n2 == 0 {
+					return written, nil
+				}
+				if n2 > 0 {
+					written += int64(n2)
+					continue
+				}
+				if err2 != nil && !errors.Is(err2, unix.EINTR) {
+					err = err2
+				} else {
+					continue
+				}
+			}
+			if err == nil {
+				continue
+			}
+		}
+		if err == nil && n == 0 {
+			return written, nil
+		}
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if written == 0 && (errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP)) {
+			return io.CopyBuffer(out, in, buf)
+		}
+		if written > 0 && (errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP)) {
+			more, copyErr := io.CopyBuffer(out, in, buf)
+			return written + more, copyErr
+		}
+		return written, err
+	}
 }
 
 // fileModeBits are the setuid, setgid and sticky bits of a stat mode as
@@ -226,21 +483,6 @@ func fileModeBits(mode uint32) os.FileMode {
 		m |= os.ModeSticky
 	}
 	return m
-}
-
-// copyRegularFile copies from's content into a new file at to.
-func copyRegularFile(from, to string) (int64, error) {
-	in, err := os.OpenFile(from, os.O_RDONLY|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return 0, err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return 0, err
-	}
-	n, err := io.Copy(out, in)
-	return n, errors.Join(err, out.Close())
 }
 
 // copyXattrs copies from's extended attributes to to, as far as the file
@@ -264,6 +506,28 @@ func copyXattrs(from, to string) {
 			continue
 		}
 		_ = unix.Lsetxattr(to, name, value[:n], 0)
+	}
+}
+
+func copyXattrsFD(fromFD, toFD int) {
+	size, err := unix.Flistxattr(fromFD, nil)
+	if err != nil || size <= 0 {
+		return
+	}
+	buf := make([]byte, size)
+	if size, err = unix.Flistxattr(fromFD, buf); err != nil {
+		return
+	}
+	for _, name := range splitXattrNames(buf[:size]) {
+		n, err := unix.Fgetxattr(fromFD, name, nil)
+		if err != nil {
+			continue
+		}
+		value := make([]byte, n)
+		if n, err = unix.Fgetxattr(fromFD, name, value); err != nil {
+			continue
+		}
+		_ = unix.Fsetxattr(toFD, name, value[:n], 0)
 	}
 }
 

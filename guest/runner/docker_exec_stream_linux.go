@@ -26,7 +26,23 @@ const (
 	dockerExecWriteTimeout = 30 * time.Second
 	dockerExecSpecType     = "types.containerd.io/opencontainers/runtime-spec/1/Spec"
 	dockerExecProcessType  = "types.containerd.io/opencontainers/runtime-spec/1/Process"
+	dockerExecPipeSize     = 1 << 20   // 1 MiB FIFO capacity for streaming (e.g. kind/k3s image import)
+	dockerExecCopyBufSize  = 256 << 10 // 256 KiB userspace copy buffer (vs Go's 32 KiB default)
 )
+
+var dockerExecBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, dockerExecCopyBufSize)
+		return &b
+	},
+}
+
+func tuneExecPipeSize(f *os.File) {
+	if f == nil {
+		return
+	}
+	_, _ = unix.FcntlInt(f.Fd(), unix.F_SETPIPE_SZ, dockerExecPipeSize)
+}
 
 type dockerExecStream struct {
 	conn     net.Conn
@@ -116,7 +132,11 @@ func openDockerExecOutput(path string) (*os.File, error) {
 	}
 	// The shim opens its writer as part of Start. Keep the reader open
 	// before Start and begin copying after the writer has been connected.
-	return os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err == nil {
+		tuneExecPipeSize(f)
+	}
+	return f, err
 }
 
 func (p *dockerExecPipes) close() {
@@ -240,11 +260,15 @@ func (s *dockerEngine) startNativeTaskExec(ctx context.Context, id string, e *do
 }
 
 func (p *nativeDockerExec) openInput(ctx context.Context) (*os.File, error) {
-	retry := time.NewTicker(10 * time.Millisecond)
-	defer retry.Stop()
+	delay := time.Millisecond
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for {
 		f, err := os.OpenFile(p.pipes.stdinPath, os.O_WRONLY|unix.O_NONBLOCK, 0)
 		if !errors.Is(err, unix.ENXIO) {
+			if err == nil {
+				tuneExecPipeSize(f)
+			}
 			return f, err
 		}
 		// The shim opens the read end asynchronously. If the process has
@@ -255,7 +279,9 @@ func (p *nativeDockerExec) openInput(ctx context.Context) (*os.File, error) {
 			return nil, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-retry.C:
+		case <-timer.C:
+			delay = min(delay*2, 10*time.Millisecond)
+			timer.Reset(delay)
 		}
 	}
 }
@@ -329,7 +355,9 @@ func (s *dockerEngine) relayNativeExec(p *nativeDockerExec, e *dockerExec, strea
 		inputDone = make(chan struct{})
 		go func() {
 			defer close(inputDone)
-			_, _ = io.Copy(p.pipes.stdin, stream.input)
+			bufp := dockerExecBufPool.Get().(*[]byte)
+			defer dockerExecBufPool.Put(bufp)
+			_, _ = io.CopyBuffer(p.pipes.stdin, stream.input, *bufp)
 			if !e.tty {
 				p.closeStdin()
 			}
@@ -387,7 +415,9 @@ func (p *nativeDockerExec) copyOutput(e *dockerExec, stream *dockerExecStream) d
 			dst.stream = stream
 		}
 		wg.Go(func() {
-			_, _ = io.Copy(dst, f)
+			bufp := dockerExecBufPool.Get().(*[]byte)
+			defer dockerExecBufPool.Put(bufp)
+			_, _ = io.CopyBuffer(dst, f, *bufp)
 		})
 	}
 	copyPipe(p.pipes.stdout, 1, e.stdout || e.tty && e.stderr)

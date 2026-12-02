@@ -1,6 +1,56 @@
-# Kubernetes on Micropod — the lightweight engine
+# Kubernetes on Micropod
 
-Micropod can run a full Kubernetes cluster as **one micro-VM**: a k3s image
+Micropod provides two Kubernetes paths:
+
+1. **`micropod kind` (Recommended on HVF)** — fast, lightweight, `kind`-compatible
+   clusters running directly on Micropod's shared Hypervisor.framework Linux engine
+   (requires `micropod machine cache policy --privileged host`). No Apple
+   `container` runtime needed, no systemd/kubeadm/etcd overhead, static CNI for
+   instant single-node networking, and zero-vsock guest-native image loading.
+2. **`micropod k8s` (Legacy Apple micro-VM)** — single micro-VM running `k3s` via
+   Apple's `container` CLI (documented below).
+
+## `micropod kind` — fast `kind`-compatible clusters on HVF
+
+```bash
+# One-time opt-in on the HVF machine
+micropod machine cache policy --privileged host
+
+# Create a ready-to-use cluster (merges context `kind-<name>` into ~/.kube/config)
+micropod kind create cluster                          # default name "kind", 1-node static CNI
+micropod kind create cluster --name dev --nodes 3     # multi-node (control-plane + 2 workers)
+micropod kind create cluster --config kind.yaml       # supports kind.x-k8s.io/v1alpha4 configs
+
+# Zero-vsock guest-native image loading (also accelerates stock `kind` clusters!)
+micropod kind load docker-image myapp:dev --name dev
+micropod kind load image-archive ./myapp.tar --name dev
+
+# Inspect and clean up
+micropod kind get clusters
+micropod kind get nodes --name dev
+micropod kind get kubeconfig --name dev
+micropod kind export kubeconfig --name dev
+micropod kind status --name dev --json
+micropod kind delete cluster --name dev
+```
+
+Why it's fast and lightweight:
+- **Tuned `rancher/k3s` + tmpfs datastore** (`--ephemeral` default; pass `--persistent`
+  for a named volume) eliminates systemd, kubeadm, and etcd WAL `fsync` storms.
+- **Zero-latency static CNI** (`--cni static`, default on 1-node) avoids flannel
+  boot delays using `10.244.0.0/16` / `10.96.0.0/12` (never colliding with
+  Micropod's `10.42.0.0/24` / `10.43.0.0/24` VM subnets); multi-node clusters
+  automatically use flannel `host-gw`.
+- **Guest-native image loading** (`POST /micropod/containers/{id}/import-image`)
+  streams directly from Micropod's local containerd blobs into the cluster's
+  containerd inside the Linux VM without crossing vsock (~6–7× faster than stock
+  `kind load`, and works on both `micropod kind` and stock `kind` clusters).
+
+---
+
+## `micropod k8s` — the legacy Apple micro-VM engine
+
+Micropod can also run a full Kubernetes cluster as **one Apple micro-VM**: a k3s image
 whose `server` command is the VM's workload — etcd, apiserver, kubelet, and
 containerd inside a single ~700 MB guest. No second runtime daemon, no
 nested docker-in-docker, no Desktop-grade VM underneath.
