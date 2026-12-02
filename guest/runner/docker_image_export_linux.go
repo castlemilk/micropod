@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"log"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -28,6 +31,44 @@ import (
 // This mirrors Moby's orphan lease expiry. The save follows the HTTP
 // request lifetime without imposing a maximum transfer duration.
 const dockerImageExportLeaseLifetime = 8 * time.Hour
+
+// containerdContentBlobsRoot is containerd's local immutable blob directory.
+// Reading leased blobs directly from ext4/page cache avoids 32 KiB gRPC chunk
+// copies through containerd on `docker save`, `kind load`, and in-guest image
+// injection; any miss falls back transparently to containerd's gRPC Content API.
+var containerdContentBlobsRoot = "/var/lib/containerd/io.containerd.content.v1.content/blobs"
+
+type localContentProvider struct {
+	blobsRoot string
+	fallback  content.Provider
+}
+
+type localBlobReaderAt struct {
+	*os.File
+	size int64
+}
+
+func (r *localBlobReaderAt) Size() int64 { return r.size }
+
+func (p localContentProvider) ReaderAt(ctx context.Context, desc ocispec.Descriptor) (content.ReaderAt, error) {
+	if p.blobsRoot != "" && desc.Digest.Validate() == nil {
+		blobPath := filepath.Join(p.blobsRoot, desc.Digest.Algorithm().String(), desc.Digest.Encoded())
+		if f, err := os.Open(blobPath); err == nil {
+			if st, err := f.Stat(); err == nil && st.Mode().IsRegular() && (desc.Size <= 0 || st.Size() == desc.Size) {
+				return &localBlobReaderAt{File: f, size: st.Size()}, nil
+			}
+			_ = f.Close()
+		}
+	}
+	return p.fallback.ReaderAt(ctx, desc)
+}
+
+func (s *dockerEngine) exportContentProvider() content.Provider {
+	return localContentProvider{
+		blobsRoot: containerdContentBlobsRoot,
+		fallback:  struct{ content.Provider }{proxy.NewContentStore(s.node.content)},
+	}
+}
 
 func (s *dockerEngine) exportDigestImages(w http.ResponseWriter, r *http.Request, refs []string, sc imageScope) error {
 	if s.node.content == nil || s.node.leases == nil {
@@ -61,11 +102,24 @@ func (s *dockerEngine) exportDigestImages(w http.ResponseWriter, r *http.Request
 		archive.WithSkipNonDistributableBlobs())
 	// The archive library skips roots on Info errors when copying source
 	// labels. Pass only the read interface so missing content fails the save.
-	store := struct{ content.Provider }{proxy.NewContentStore(s.node.content)}
-	var out io.Writer = response
-	finish := func(cause error) error { return cause }
+	store := s.exportContentProvider()
+	bufOut := bufio.NewWriterSize(response, 256<<10)
+	var out io.Writer = bufOut
+	finish := func(cause error) error {
+		if cause != nil {
+			return cause
+		}
+		return bufOut.Flush()
+	}
 	if sc.family() {
-		out, finish = renamedArchive(response, sc.saveName)
+		rawOut, rawFinish := renamedArchive(bufOut, sc.saveName)
+		out = rawOut
+		finish = func(cause error) error {
+			if err := rawFinish(cause); err != nil {
+				return err
+			}
+			return bufOut.Flush()
+		}
 	}
 	if err := finish(archive.Export(storeCtx, store, out, options...)); err != nil {
 		if response.started {

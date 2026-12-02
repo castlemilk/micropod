@@ -443,8 +443,8 @@ func recordSysctlBaseline(root, saved string) *privilegedSysctls {
 }
 
 // changed is what differs from the baseline now: path, baseline, now.
+// Reads only the keys recorded in the baseline instead of walking all of /proc/sys.
 func (p *privilegedSysctls) changed() [][3]string {
-	now := readSysctls(p.root)
 	var out [][3]string
 	for _, k := range slices.Sorted(func(yield func(string) bool) {
 		for k := range p.baseline {
@@ -453,7 +453,11 @@ func (p *privilegedSysctls) changed() [][3]string {
 			}
 		}
 	}) {
-		if v, ok := now[k]; ok && v != p.baseline[k] {
+		b, err := os.ReadFile(filepath.Join(p.root, k))
+		if err != nil {
+			continue
+		}
+		if v := strings.TrimSpace(string(b)); v != p.baseline[k] {
 			out = append(out, [3]string{k, p.baseline[k], v})
 		}
 	}
