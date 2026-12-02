@@ -26,6 +26,10 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://castlemilk.github.io/micropod/blog/kind-and-docker-in-docker-on-a-shared-engine/</loc>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://castlemilk.github.io/micropod/blog/hvf-engine-1000-containers/</loc>
     <priority>0.8</priority>
   </url>
