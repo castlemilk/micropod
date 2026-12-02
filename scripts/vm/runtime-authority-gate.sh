@@ -400,7 +400,9 @@ r2_cli() {
 }
 
 # r2_refused <cli> <app>: install-authority, run as root from a CLI the
-# administrator owns, refuses for that reason (not merely fails).
+# administrator owns, refuses for that reason (not merely fails). The
+# mismatched --confirm pin is a backstop: should the path check ever pass,
+# the pin still refuses before anything is installed.
 r2_refused() {
   local out
   out=$(sudo "$1" runtime install-authority --app "$2" --confirm x 2>&1) && return 1
@@ -416,6 +418,8 @@ cdhash12() {
 # install_authority <name> [checkpoint]: the administrator procedure. With
 # a checkpoint, a root-owned gate-kill.json (that checkpoint, this CLI's
 # CDHash, a 30-minute expiry) makes the CLI die there like a SIGKILL, once.
+# The --confirm pin is optional (the CLI installs without one); the gate
+# passes it to keep the pin path exercised.
 install_authority() {
   local name=$1 point=${2:-} cli app cdhash
   cli=$(root_cli "$name") || return 1

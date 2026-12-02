@@ -55,4 +55,22 @@ final class RuntimeUpdateCommandsTests: XCTestCase {
             RuntimeAuthorityCommands.launchPathProblem(cli, owners: owners), "\(bin.path) carries an ACL")
         XCTAssertTrue(RuntimeAuthorityCommands.instructions.contains("/var/root/micropod-install"))
     }
+
+    // No one types a hash: --confirm is an optional pin, a prefix of at least
+    // 12 hex characters (or the whole CDHash) in any case; anything else is a
+    // mismatch that refuses the install.
+    func testInstallAuthorityConfirmIsAnOptionalCDHashPin() {
+        let cdhash = "0123456789abcdef0123456789abcdef01234567"
+        for pin in [
+            "0123456789ab", "0123456789AB", " 0123456789abc\n", cdhash, cdhash.uppercased(),
+        ] {
+            XCTAssertTrue(RuntimeAuthorityCommands.confirmPins(pin, cdhash: cdhash), pin)
+        }
+        for pin in [
+            "", "x", "0123456789a", "123456789abc", "0123456789ax", cdhash + "8", "0123456789ab-",
+            "０123456789ab",
+        ] {
+            XCTAssertFalse(RuntimeAuthorityCommands.confirmPins(pin, cdhash: cdhash), pin)
+        }
+    }
 }
