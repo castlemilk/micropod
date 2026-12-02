@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Micropod: High-Speed Container Engine for Apple Silicon</title>
-  <meta name="description" content="Rootless HVF container engine, VM sandboxes, GitHub Actions runners, and 15-tool shared caches for macOS on Apple Silicon." />
+  <title>Micropod | Linux containers on Apple Silicon</title>
+  <meta name="description" content="Manage Linux containers on an Apple Silicon Mac with Micropod. Check the macOS and Apple container CLI requirements and read the v0.12.6 release notes for manual installation." />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://castlemilk.github.io/micropod/" />
   <link rel="icon" type="image/png" href="icon.png" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://castlemilk.github.io/micropod/" />
-  <meta property="og:title" content="Micropod: High-Speed Container Engine for Apple Silicon" />
-  <meta property="og:description" content="271 ms cold boot, 10.7 ms CoW VM forks, 1,000 live containers, and 11.1x faster Virtio-FS on Apple Silicon." />
+  <meta property="og:title" content="Micropod | Linux containers on Apple Silicon" />
+  <meta property="og:description" content="Manage Linux containers on an Apple Silicon Mac with Micropod. Check the macOS and Apple container CLI requirements and read the v0.12.6 release notes for manual installation." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -22,7 +22,7 @@
 
   <header class="masthead">
     <div class="container masthead-inner">
-      <a class="wordmark" href="/">
+      <a class="wordmark" href="./">
         <span class="wordmark-mark" aria-hidden="true">M</span>
         <span>Micropod</span>
       </a>
@@ -42,17 +42,13 @@
     <section class="hero field-band">
       <div class="container hero-grid">
         <div class="hero-copy">
-          <h1>Containers at Silicon speed</h1>
-          <p class="lead">Rootless HVF containers, VM sandboxes, GitHub runners, and 15-tool caches.</p>
+          <h1>Linux containers on Apple Silicon</h1>
+          <p class="lead">Micropod v0.12.6 requires macOS 26 or later. To run containers, use Apple’s <code>container</code> CLI 1.2.x or later (tested with 1.3.1).</p>
+          <p class="muted">The stable updater lists this version as a notice only. Before a manual installation, stop Micropod workloads and quit the app.</p>
           <div class="hero-actions">
-            <a class="key key--primary" href="https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg">Download for macOS</a>
+            <a class="key key--primary" href="https://github.com/castlemilk/micropod/releases/tag/v0.12.6">Read v0.12.6 release notes</a>
             <a class="key" href="benchmarks/">Read benchmarks</a>
           </div>
-          <div class="cmd-chip">
-            <code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | sh</code>
-            <button class="cmd-copy" type="button" data-copy="install-cmd">Copy</button>
-          </div>
-          <p class="muted">macOS 26+ on Apple Silicon. Apache-2.0. Signed self-updates.</p>
         </div>
 
         <aside class="graphite engine-pane" aria-label="Measured HVF engine telemetry on Apple M5 Max">
@@ -313,7 +309,7 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
       <div class="container">
         <div class="band-head">
           <h2>Agent skills, APIs, and updates</h2>
-          <p>Install four skills via npx, drive 75 MCP tools or Connect/REST, and ship signed updates.</p>
+          <p>Install four skills via npx, explore the MCP and Connect/REST APIs, and check the stable update feed.</p>
         </div>
 
         <div class="ledger">
@@ -338,9 +334,9 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
           </div>
 
           <div class="ledger-row">
-            <h3>Signed self-updates</h3>
-            <p>Ed25519 manifests stage host and HVF payloads with rollback and Cuttlefish drain hooks.</p>
-            <div class="ledger-meta"><a class="ledger-link" href="docs/#updates">Update guide</a></div>
+            <h3>Stable update feed</h3>
+            <p>Each entry links to release notes or offers a signed download through the updater.</p>
+            <div class="ledger-meta"><a class="ledger-link" href="appcast.xml">View feed (XML)</a></div>
           </div>
         </div>
 
@@ -396,7 +392,7 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
         <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
       </div>
       <div class="mast-meta">
-        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>Built by skunkworq.</span>
         <span>macOS 26+ on Apple Silicon.</span>
       </div>
     </div>
