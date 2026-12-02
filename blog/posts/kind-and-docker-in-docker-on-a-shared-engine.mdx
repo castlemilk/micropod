@@ -1,0 +1,212 @@
+---
+title: "kind and docker-in-docker on a shared engine"
+date: "2026-12-02"
+reading: "7 min read"
+tags: [benchmarks, kind, docker-in-docker, ci, isolation]
+description: "Micropod runs kind v0.32 and docker:dind from the Mac and from inside a CI job, once the machine's owner allows privileged containers. Measured against OrbStack 2.2.5, Docker Desktop 4.101.0 and Colima 0.10.3 on one Apple M5 Max: on par with Docker Desktop and Colima, ahead of OrbStack, and the only one of the four where a second, ordinary job could not list or remove the first job's cluster."
+standfirst: "Micropod's shared engine now runs kind clusters and docker:dind, from the Mac and from inside a CI job, once the machine's owner allows privileged containers. It ships in v0.14.3. On one Apple M5 Max that was also running live CI, a one-node cluster was Ready in a median 25.2 s on Micropod, 25.8 s on Docker Desktop, 26.7 s on Colima and 29.9 s on OrbStack. The larger difference was isolation: on the other three engines, a second, ordinary job on the same engine listed the first job's cluster and deleted its node. On Micropod it could do neither."
+---
+
+<StatGrid
+  title="kind v0.32 on four engines: Apple M5 Max (128 GB), each engine 8 vCPU / 16 GiB, medians of 11 interleaved rounds"
+  items={[
+    { value: "25.2 s", label: "One node to Ready from the Mac (Docker Desktop 25.8 s, Colima 26.7 s, OrbStack 29.9 s)" },
+    { value: "31.6 s", label: "Three nodes to Ready from the Mac (Docker Desktop 31.5 s, Colima 32.5 s, OrbStack 35.4 s)" },
+    { value: "0 of 2", label: "First job's containers a second job could list on Micropod (2 of 2 on each of the other three)" },
+    { value: "0", label: "Extra steps kind needed inside a CI job on Micropod (2 on each of the other three)" },
+  ]}
+/>
+
+## What changed
+
+Until now Micropod's engine refused every privileged container. Every job's containers share the machine's kernel, so a `--privileged` create was answered with an error that named the reason. That ruled out kind, whose nodes are privileged containers running systemd as PID 1, and `docker:dind`, whose nested daemon needs one too.
+
+The engine now creates privileged containers the way kind and dind expect from dockerd (every capability, no seccomp filter, a cgroup namespace of their own), on the sockets the machine's owner allows. One setting decides which sockets those are:
+
+<DataTable
+  title="micropod machine cache policy --privileged off | host | trusted"
+  columns={["Setting", "The machine's socket (the Mac's CLI)", "A trusted job's own socket", "An untrusted job's socket"]}
+  align={["left", "left", "left", "left"]}
+  rows={[
+    ["off (the default)", "refused", "refused", "refused"],
+    ["host", "allowed", "refused", "refused"],
+    ["trusted", "allowed", "allowed", "refused"],
+  ]}
+/>
+
+Stock kind, kubectl and docker CLIs work against it. The benchmark used kind v0.32.0 with the `kindest/node:v1.36.1` image and `docker:28-dind`, unmodified. The change is merged and ships in v0.14.3. v0.14.2, the current release, does not have it. The numbers below come from an engine built from master at commit `ded6407fa`.
+
+## How to use it
+
+### kind from the Mac
+
+```sh
+micropod machine cache policy --privileged host
+export DOCKER_HOST=unix://$HOME/.micropod/docker.sock
+kind create cluster
+kubectl get nodes
+kind load docker-image app:dev     # then imagePullPolicy: Never
+kind delete cluster
+```
+
+A running machine picks up the policy without a restart. kind asks for an IPv6 network first; the engine answers as a dockerd without IPv6 would, and kind creates its `kind` network IPv4 only.
+
+### kind in a CI job
+
+The owner allows trusted jobs to hold their own socket and create privileged containers:
+
+```sh
+micropod machine cache policy --docker-socket any --privileged trusted
+```
+
+The job's container is of the trusted tier (`--label io.micropod.cache.trust=trusted`) and binds the socket (`-v /var/run/docker.sock:/var/run/docker.sock`). In the job:
+
+```sh
+kind create cluster
+kubectl wait --for=condition=Ready nodes --all
+docker buildx build --load -t app:ci .
+kind load docker-image app:ci
+kind delete cluster
+```
+
+That is the whole job. kind writes a kubeconfig that names `https://127.0.0.1:<port>`, and the engine publishes the API server's port on the job's own loopback, so the kubeconfig works as written. The node containers belong to the job: they go when the job's container is removed.
+
+On OrbStack, Docker Desktop and Colima the API server's port is published on the engine's loopback, not the job's, so the same job needs two more steps before `kubectl` reaches the cluster:
+
+```sh
+docker network connect kind "$(hostname)"
+kind export kubeconfig --internal
+```
+
+They took a median 0.1 s on each of the three. A job written for Micropod leaves them out.
+
+A scheduler or a job can check first. The socket's `GET /version` lists `privileged-containers` in `MicropodCapabilities` exactly when a privileged create would be taken there (`curl -s --unix-socket /var/run/docker.sock http://d/version`; the docker CLI drops the field).
+
+### docker-in-docker
+
+GitLab's `services: [docker:dind]` pattern works the same way: a privileged `docker:dind` beside the job, on the job's network, with the job's `docker` pointed at it.
+
+```sh
+docker run -d --privileged --name docker --network <the job's network> \
+  -e DOCKER_TLS_CERTDIR=/certs docker:28-dind
+docker cp docker:/certs/client ./certs   # once it logs "API listen on [::]:2376"
+export DOCKER_HOST=tcp://docker:2376 DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH=$PWD/certs
+docker run --rm alpine echo hi
+```
+
+The nested daemon's `/var/lib/docker` is an anonymous volume on the machine's disk, so it runs overlay2 on a real file system. `docker rm -f -v` removes the volume with the container.
+
+## Test setup
+
+- **One Mac**: Gamma, an Apple M5 Max with 128 GB, macOS 26.5.1. It kept running its own CI rig throughout. The load average during the rounds was mostly between 5 and 20 (median 9.4).
+- **Four engines, each sized 8 vCPU and 16 GiB**: Micropod (a throwaway machine, engine built from master at `ded6407fa`), OrbStack 2.2.5 (Docker 29.8.2), Docker Desktop 4.101.0 (Docker 29.10.1) and Colima 0.10.3 (Docker 29.5.2).
+- **Workloads**: kind v0.32.0 with `kindest/node:v1.36.1`, from the Mac and from inside a CI job container; `docker:28-dind` from the Mac.
+- **Rounds**: 11 interleaved rounds for kind and 19 for docker-in-docker. Each round visits every engine once per scenario, one engine at a time, in an order rotated every round. Every timing here is a median. All 252 timed samples succeeded.
+
+Round 1 ran at load averages of 11 to 53 and holds every engine's slowest one-node create; on a busier Mac every time here would be longer. For 92 s during round 7 the Mac's own rig restarted, so a few Docker Desktop and Colima samples and that round's docker-in-docker samples ran without its load. The benchmark write-up lists both events.
+
+## Timings
+
+<DataTable
+  title="Medians, seconds, lower is better (11 rounds; 19 for docker-in-docker)"
+  columns={["Step", "Micropod", "OrbStack 2.2.5", "Docker Desktop 4.101.0", "Colima 0.10.3"]}
+  align={["left", "right", "right", "right", "right"]}
+  rows={[
+    ["One node from the Mac: kind create cluster returns", "8.3 s", "11.6 s", "9.9 s", "9.5 s"],
+    ["One node: node Ready, from the start of create", "25.2 s", "29.9 s", "25.8 s", "26.7 s"],
+    ["One node: kind delete cluster", "0.7 s", "1.4 s", "0.5 s", "0.6 s"],
+    ["Three nodes from the Mac: kind create cluster returns", "18.8 s", "22.5 s", "19.9 s", "20.2 s"],
+    ["Three nodes: all Ready, from the start of create", "31.6 s", "35.4 s", "31.5 s", "32.5 s"],
+    ["Three nodes: 30-replica Deployment Available", "1.6 s", "1.9 s", "1.3 s", "1.6 s"],
+    ["Three nodes: kind delete cluster", "1.8 s", "2.6 s", "1.5 s", "1.1 s"],
+    ["kind load docker-image, 212 MiB image, three nodes", "4.0 s", "3.8 s", "4.3 s", "4.4 s"],
+    ["In a CI job: kind create cluster", "7.6 s", "9.4 s", "8.0 s", "7.6 s"],
+    ["In a CI job: create to a pod Running", "25.2 s", "27.8 s", "25.4 s", "25.0 s"],
+    ["docker:28-dind: run until the nested docker info answers", "1.1 s", "1.1 s", "1.2 s", "1.4 s"],
+  ]}
+/>
+
+### Against OrbStack: consistently ahead
+
+The one comparison that held round after round was OrbStack. Micropod's sample was the faster of the pair in 9 to 11 of 11 rounds for create, Ready and delete, from the Mac and from a job. The median per-round difference to Ready was 4.62 s for one node, 3.84 s for three nodes and 1.98 s in a job.
+
+<PerfChart
+  title="Micropod vs OrbStack 2.2.5, median seconds (right: rounds of 11 in which Micropod was faster)"
+  unit="s"
+  columns={["Micropod", "OrbStack 2.2.5"]}
+  rows={[
+    { label: "1 node: create", values: [8.3, 11.6], note: "10/11" },
+    { label: "1 node: Ready", values: [25.2, 29.9], note: "11/11" },
+    { label: "3 nodes: create", values: [18.8, 22.5], note: "9/11" },
+    { label: "3 nodes: Ready", values: [31.6, 35.4], note: "10/11" },
+    { label: "Job: create", values: [7.6, 9.4], note: "10/11" },
+    { label: "Job: node Ready", values: [24.5, 26.4], note: "9/11" },
+    { label: "Job: pod Running", values: [25.2, 27.8], note: "9/11" },
+  ]}
+/>
+
+kind prints a line as each step of `kind create cluster` finishes, and the harness timestamped them (rounds 2 to 11, so n=10). OrbStack spent longer than the other three in "Preparing nodes", where the node containers are created and started, and in "Starting control-plane", where kubeadm runs in the node. The benchmark does not measure why.
+
+<DataTable
+  title="kind create cluster, step by step: median seconds (n=10)"
+  columns={["Step", "Micropod", "OrbStack", "Docker Desktop", "Colima"]}
+  align={["left", "right", "right", "right", "right"]}
+  rows={[
+    ["One node: Preparing nodes", "0.9 s", "2.0 s", "1.6 s", "1.4 s"],
+    ["One node: Starting control-plane", "6.1 s", "8.1 s", "6.4 s", "6.5 s"],
+    ["Three nodes: Preparing nodes", "1.2 s", "3.2 s", "1.8 s", "2.0 s"],
+    ["Three nodes: Starting control-plane", "6.4 s", "7.8 s", "5.9 s", "6.3 s"],
+    ["Three nodes: Joining worker nodes", "10.7 s", "10.7 s", "8.6 s", "10.7 s"],
+  ]}
+/>
+
+### Against Docker Desktop and Colima: on par
+
+Most differences against Docker Desktop and Colima were under a second, and which engine was ahead changed from round to round. Micropod's node was Ready before Docker Desktop's in 4 of 11 rounds for one node and 6 of 11 for three. We do not rank the three engines on node Ready, the Deployments, `kind load` or the in-job path.
+
+The same holds for docker-in-docker. The nested daemon answered in a median 1.1 to 1.4 s on all four engines, and the harness polled `docker info` every 0.25 s, so the resolution is about 0.3 s. Those times are too close to rank.
+
+## What a second job sees
+
+Once per engine, a first job ran `kind create cluster` through its socket. On Micropod that job was of the trusted tier. A second, ordinary job was then started beside it with the engine's socket bound the same way, and from inside it we listed containers, tried a privileged container and tried to remove the first job's control-plane node:
+
+<DataTable
+  title="From inside the second job"
+  columns={["Command", "Micropod", "OrbStack", "Docker Desktop", "Colima"]}
+  align={["left", "left", "left", "left", "left"]}
+  rows={[
+    ["docker ps -a: the first job's 2 containers listed", "0 of 2", "2 of 2", "2 of 2", "2 of 2"],
+    ["docker run --rm --privileged alpine", "refused", "ran", "ran", "ran"],
+    ["docker rm -f on the first job's kind node", "no such container", "removed", "removed", "removed"],
+  ]}
+/>
+
+On Micropod, `docker ps -a` in the second job listed one container, its own, and the first job's node stayed up after the `docker rm -f`. The privileged run was refused (exit 125) with the reason:
+
+```
+docker: Error response from daemon: --privileged is not available on a shared engine:
+every job's containers share this machine's kernel, so it would reach the other jobs
+and the machine itself. ...
+```
+
+On the other three, the privileged container ran with `CapEff: 000001ffffffffff`, every capability, and `docker rm -f kbf-control-plane` deleted the first job's cluster out from under it. On those engines every container that holds the socket is in effect root on the engine: it can list, stop and remove every other job's containers and start privileged ones of its own. That is how they are meant to be used on a developer's Mac, and it is why they are not shared between CI jobs.
+
+<Callout title="What the policy trusts" tone="warn">
+The table above is about what a neighbouring job can see and do through its Docker socket. It does not make a kind node a sandbox. A privileged container is root on the machine's kernel, which every job shares: it can read and change every other job's containers, the caches and the engine's own state. `trusted` trusts every trusted job with the whole machine and every job on it, and `host` trusts only what reaches the machine's own socket. kind's systemd and kubelet also change kernel settings that no namespace covers, panic on oops among them, so while a kind node runs an oops anywhere on the machine reboots it and every job on it. The engine writes those settings back when the last privileged container is gone. Allow `trusted` on a rig whose trusted jobs you would give the machine itself.
+</Callout>
+
+## Where Micropod was slower
+
+- **`kind delete cluster`** against Docker Desktop and Colima: one node 0.7 s against 0.5 s and 0.6 s (Micropod the faster in 3 and 4 of 11 rounds); three nodes 1.8 s against 1.5 s and 1.1 s (5 and 3 of 11).
+- **Joining two workers** (kind's "Joining worker nodes" step): 10.7 s on Micropod, OrbStack and Colima against 8.6 s on Docker Desktop. Docker Desktop's three-node `kind create cluster` was the faster in 4 of 11 rounds, and the two reached three Ready nodes in about the same time (31.6 s and 31.5 s).
+- **One-node Ready against Docker Desktop**: Micropod's `kind create cluster` returned first in 9 of 11 rounds, but its node was Ready first in only 4 of 11. From create returning to the node Ready took Micropod 16.3 s against Docker Desktop's 15.9 s, so the create time alone overstates the lead.
+- **The 30-replica Deployment** against Docker Desktop: 1.6 s against 1.3 s.
+- **`kind load`** against Colima: a lower median (4.0 s against 4.4 s), but Colima was the faster in 6 of 11 rounds.
+- **Idle cost**: with one idle one-node cluster, Micropod's VM used 16.9 % of a core against OrbStack's 10.9 % and Colima's 12.9 % (Docker Desktop's 19.4 %), and held 4.2 GiB against OrbStack's 3.1 GiB. This was best effort: two clusters per engine and four 90 s windows, one engine at a time. It shows the order of magnitude, not a capacity planning number.
+- **Setup**: privileged containers stay off until the owner sets the policy, and a job also needs `dockerSocket: any` and the trusted tier. kind cannot make an IPv6 or dual-stack cluster on Micropod, because the engine makes no IPv6 networks. The kernel loads no modules, and host namespaces (`--network host`, `--pid host`, `--cgroupns=host`) stay refused under every setting.
+
+## Reproduce it
+
+The [benchmark write-up](https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-02/kind-engines.md) has the minimum, maximum and paired round counts for every row, the idle-cost tables and the events during the run. [Every sample and engine fact](https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-02/kind-engines.json) is in one JSON file. The [harness](https://github.com/castlemilk/micropod/blob/master/scripts/bench_kind_engines.sh) brings each engine up at the same size, runs the interleaved rounds, and restores each engine's settings afterwards.
+
+The feature itself is documented in [kind and docker-in-docker in a job](https://github.com/castlemilk/micropod/blob/master/docs/shared-engine-rig.md#kind-and-docker-in-docker-in-a-job), including what a privileged container gets and what no setting gives, and the per-option Docker API answers are in [docker-api-coverage.md](https://github.com/castlemilk/micropod/blob/master/docs/docker-api-coverage.md).
