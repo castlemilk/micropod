@@ -15,11 +15,19 @@ import MicropodRuntimeHostKit
 /// there (``instructions``). Running as root, it refuses unless its own
 /// executable is Micropod's Developer ID CLI on a path only root can change
 /// (root-owned to `/`, no group or other write, no ACL, no symbolic link),
-/// prints exactly what it installs, and asks to confirm.
+/// and unless the setup app matches the release's signed manifest. It
+/// prints exactly what it installs and then installs it: running it as root
+/// is the consent, and no one types a hash. `--confirm` is an optional pin
+/// on the CDHash (``confirmPins(_:cdhash:)``).
 enum RuntimeAuthorityCommands {
+    /// The shortest `--confirm` pin accepted: 12 hex characters (48 bits).
+    static let minimumConfirmLength = 12
+
     static let usage = """
         usage: sudo /var/root/micropod-install/<version>/micropod runtime install-authority \
                  [--app <Micropod.app>] [--confirm <CDHash prefix>]
+          --confirm  optional pin: the setup CDHash or its first 12 or more hex characters; it refuses
+                     when they differ. Without it, the install proceeds once every check passes.
         """
 
     static func run(_ args: [String]) async throws {
@@ -103,17 +111,14 @@ enum RuntimeAuthorityCommands {
         print(
             "  steps               \(pending.isEmpty ? "none: already installed" : pending.map(\.rawValue).joined(separator: ", "))"
         )
+        print(
+            "The setup app is notarized and matches the release's signed manifest (CDHash, helper, API and guest "
+                + "digests, version, revision).")
         guard !pending.isEmpty else { return }
-        let expected = String(target.cdhash.prefix(12))
-        if let confirmation = parsed.value("--confirm") {
-            guard confirmation == expected else {
-                throw MicropodError.message("--confirm does not match the CDHash shown; nothing was changed")
-            }
-        } else {
-            print("Type the first 12 characters of the setup CDHash to install it: ", terminator: "")
-            guard readLine()?.trimmingCharacters(in: .whitespaces) == expected else {
-                throw MicropodError.message("Not confirmed; nothing was changed")
-            }
+        // Running this as root is the consent; the checks above are the
+        // validation. --confirm, if given, pins the CDHash.
+        if let confirmation = parsed.value("--confirm"), !confirmPins(confirmation, cdhash: target.cdhash) {
+            throw MicropodError.message("--confirm does not match the CDHash shown; nothing was changed")
         }
         let done: [RuntimeAuthorityInstaller.Step]
         do {
@@ -154,6 +159,15 @@ enum RuntimeAuthorityCommands {
                sudo /var/root/micropod-install/<version>/micropod runtime install-authority --app ./Micropod.app
         It refuses to run from any path that is not root-owned all the way to /.
         """
+
+    /// Whether `confirmation` pins `cdhash`: at least
+    /// ``minimumConfirmLength`` hex characters (or the whole CDHash), in any
+    /// case, that begin it.
+    static func confirmPins(_ confirmation: String, cdhash: String) -> Bool {
+        let pin = confirmation.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return pin.count >= minimumConfirmLength && pin.allSatisfy(\.isHexDigit)
+            && cdhash.lowercased().hasPrefix(pin)
+    }
 
     static func selfExecutable() throws -> URL {
         var count: UInt32 = 4096

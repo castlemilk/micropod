@@ -268,11 +268,15 @@ changes anything:
    report the same authority definition this CLI writes.
 4. **Version.** It refuses anything below root's high-water mark or below
    the signed security floor.
-5. **Confirmation.** It prints exactly what it will install (version,
+5. **No typed hash.** It prints exactly what it will install (version,
    revision, setup CDHash, helper, API and guest digests, the definition
-   digest, the program and plist paths, and the steps left to do), then asks
-   for the first 12 characters of the CDHash. `--confirm` gives them
-   non-interactively.
+   digest, the program and plist paths, and the steps left to do) and a line
+   saying the setup app matched its signed manifest, then installs it.
+   Running it as root under sudo is the consent; checks 1–4 are the
+   validation, so no one is asked to type a hash. `--confirm` is an optional
+   pin for scripts: the CDHash or its first 12 or more hex characters, in any
+   case. A value that does not begin the CDHash refuses the install and
+   changes nothing.
 
 Then, from that sealed copy, it runs `RuntimeAuthorityInstaller`. Each step
 is chosen by inspection, so a kill anywhere is finished by running it again,
