@@ -1352,8 +1352,8 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			return
 		}
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		if c.removed || c.Phase != "created" {
+			s.mu.Unlock()
 			return
 		}
 		c.Phase = "dead"
@@ -1361,12 +1361,19 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		c.Exit = -1
 		c.Exits++
 		c.Finished = time.Now().UTC()
+		var finalize func() error
 		if c.Config.HostConfig.AutoRemove {
-			startErr = errors.Join(startErr, s.removeLocked(c))
+			var remErr error
+			finalize, remErr = s.retireContainerLocked(c)
+			startErr = errors.Join(startErr, remErr)
 		} else {
 			startErr = errors.Join(startErr, c.save())
 		}
 		c.signal()
+		s.mu.Unlock()
+		if finalize != nil {
+			startErr = errors.Join(startErr, finalize())
+		}
 	}()
 	lease, err := startLease()
 	if err != nil {
@@ -1602,7 +1609,6 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			s.recordGoViewExit(c, goView)
 		}
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		if goView != nil {
 			c.CacheGoView = goView
 		}
@@ -1648,8 +1654,10 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 				"execDuration": strconv.FormatInt(max(0, int64(c.Finished.Sub(c.Started)/time.Second)), 10),
 			})
 		}
+		var finalizeRemove func() error
 		if c.Config.HostConfig.AutoRemove {
-			if err := s.removeLocked(c); err != nil {
+			var err error
+			if finalizeRemove, err = s.retireContainerLocked(c); err != nil {
 				c.Phase = "dead"
 				if !res.ExitKnown || runErr != nil {
 					c.Exit = -1
@@ -1675,6 +1683,12 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		c.signal()
 		if !launched {
 			started <- runErr
+		}
+		s.mu.Unlock()
+		if finalizeRemove != nil {
+			if err := finalizeRemove(); err != nil {
+				log.Printf("remove Docker container %s after exit %d: %v", c.ID, c.Exit, err)
+			}
 		}
 	}()
 	return <-started
@@ -2020,12 +2034,24 @@ func (n node) installDockerOCI(ctx context.Context, podID, id string, config doc
 	return nil
 }
 
-func (s *dockerEngine) removeLocked(c *dockerContainer) (err error) {
+func (s *dockerEngine) removeLocked(c *dockerContainer) error {
+	finalize, err := s.retireContainerLocked(c)
+	if err != nil {
+		return err
+	}
+	return finalize()
+}
+
+// retireContainerLocked detaches c from the engine and atomically renames its
+// state directory into retired/ while s.mu is held. The returned finalize
+// function runs directory fsyncs and recursive cleanup after s.mu is released
+// so disk syncs and directory unlinks never stall unrelated API requests.
+func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func() error, err error) {
 	if c.RootFSBinding != nil {
-		return fail(409, "previous writable rootfs attachment needs worker recovery")
+		return nil, fail(409, "previous writable rootfs attachment needs worker recovery")
 	}
 	if c.BridgeGeneration != nil {
-		return fail(409, "previous named network sandbox needs worker recovery")
+		return nil, fail(409, "previous named network sandbox needs worker recovery")
 	}
 	defer func() {
 		if err == nil && c.RootFS == nil {
@@ -2035,8 +2061,9 @@ func (s *dockerEngine) removeLocked(c *dockerContainer) (err error) {
 	// Retire the catalog entry atomically. An already attached log reader
 	// retains its open inode while the next boot can finish any interrupted unlink.
 	retired := filepath.Join(dockerStateRoot, "retired", c.ID)
+	containersDir := filepath.Dir(c.dir())
 	if err := os.Rename(c.dir(), retired); err != nil {
-		return err
+		return nil, err
 	}
 	c.Phase = "removing"
 	delete(s.containers, c.ID)
@@ -2062,15 +2089,19 @@ func (s *dockerEngine) removeLocked(c *dockerContainer) (err error) {
 		}()
 	}
 	c.signal()
-	if c.Config.HostConfig.AutoRemove {
-		return os.RemoveAll(retired)
-	}
-	if c.RootFS != nil {
-		// Commit both sides of the rename before deleting the snapshot. A
-		// crash must leave a tombstone, never a live record with a lost layer.
-		return errors.Join(syncDir(filepath.Dir(c.dir())), syncDir(filepath.Dir(retired)))
-	}
-	return errors.Join(syncDir(filepath.Dir(c.dir())), os.RemoveAll(retired))
+	autoRemove := c.Config.HostConfig.AutoRemove
+	hasRootFS := c.RootFS != nil
+	return func() error {
+		if autoRemove {
+			return os.RemoveAll(retired)
+		}
+		if hasRootFS {
+			// Commit both sides of the rename before deleting the snapshot. A
+			// crash must leave a tombstone, never a live record with a lost layer.
+			return errors.Join(syncDir(containersDir), syncDir(filepath.Dir(retired)))
+		}
+		return errors.Join(syncDir(containersDir), os.RemoveAll(retired))
+	}, nil
 }
 func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int64, action string) error {
 	s.thawForStop(ctx, c)
@@ -2200,8 +2231,11 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 				}
 				continue
 			}
-			err := s.removeLocked(c)
+			finalize, err := s.retireContainerLocked(c)
 			s.mu.Unlock()
+			if err == nil && finalize != nil {
+				err = finalize()
+			}
 			if err == nil && c.RootFS != nil {
 				if err := s.reclaimDockerRootFS(context.WithoutCancel(ctx), c, filepath.Join(dockerStateRoot, "retired", c.ID)); err != nil {
 					return err

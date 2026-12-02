@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,12 +32,15 @@ import (
 // only knows the size of.
 type dfContent struct {
 	buildxDeleteContent
+	mu     sync.Mutex
 	layers map[string]int64
 	infos  []string
 }
 
 func (c *dfContent) Info(_ context.Context, req *content.InfoRequest, _ ...grpc.CallOption) (*content.InfoResponse, error) {
+	c.mu.Lock()
 	c.infos = append(c.infos, req.GetDigest())
+	c.mu.Unlock()
 	if size, ok := c.layers[req.GetDigest()]; ok {
 		return &content.InfoResponse{Info: &content.Info{Digest: req.GetDigest(), Size: size}}, nil
 	}
@@ -47,12 +51,15 @@ func (c *dfContent) Info(_ context.Context, req *content.InfoRequest, _ ...grpc.
 }
 
 type dfSnapshots struct {
+	mu    sync.Mutex
 	sizes map[string]int64
 	calls []string
 }
 
 func (u *dfSnapshots) Usage(_ context.Context, req *snapshots.UsageRequest, _ ...grpc.CallOption) (*snapshots.UsageResponse, error) {
+	u.mu.Lock()
 	u.calls = append(u.calls, req.GetKey())
+	u.mu.Unlock()
 	if req.GetSnapshotter() != dockerRootFSSnapshotter {
 		return nil, status.Error(codes.InvalidArgument, "wrong snapshotter")
 	}

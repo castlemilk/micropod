@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	leases "github.com/containerd/containerd/api/services/leases/v1"
@@ -219,8 +221,11 @@ func (s *dockerEngine) pruneVolumes(w http.ResponseWriter, r *http.Request) erro
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	deleted := []string{}
-	var reclaimed int64
+	type removedVol struct {
+		name string
+		data string
+	}
+	var removed []removedVol
 	for _, e := range entries {
 		if !e.IsDir() || !all && !anonymousVolume.MatchString(e.Name()) {
 			continue
@@ -231,23 +236,58 @@ func (s *dockerEngine) pruneVolumes(w http.ResponseWriter, r *http.Request) erro
 			s.mu.Unlock()
 			continue
 		}
-		size := treeDiskBytes(v.Mountpoint)
 		data, err := s.removeVolumeLocked(v.Name)
-		if err == nil {
-			err = syncVolumeNames()
-		}
 		s.mu.Unlock()
-		if err := errors.Join(err, discardVolumeData(data)); err != nil {
+		if err != nil {
 			var api apiError
 			if errors.As(err, &api) && api.code == http.StatusConflict {
 				continue
 			}
+			// Sync and discard any volumes already unlinked before returning.
+			if len(removed) > 0 {
+				_ = syncVolumeNames()
+				for _, r := range removed {
+					_ = discardVolumeData(r.data)
+				}
+			}
 			return err
 		}
-		deleted = append(deleted, v.Name)
-		reclaimed += size
+		removed = append(removed, removedVol{name: v.Name, data: data})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"VolumesDeleted": deleted, "SpaceReclaimed": reclaimed})
+	deleted := make([]string, 0, len(removed))
+	var reclaimed atomic.Int64
+	if len(removed) > 0 {
+		// Commit all pruned volume name removals in one sync outside s.mu,
+		// then measure and delete the trashed trees outside s.mu in parallel.
+		syncErr := syncVolumeNames()
+		errs := make([]error, len(removed))
+		workers := min(len(removed), 4)
+		jobs := make(chan int, len(removed))
+		for i := range removed {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for i := range jobs {
+					d := removed[i].data
+					if d != "" {
+						reclaimed.Add(treeDiskBytesWorkers(d, max(dfConcurrency/workers, 2)))
+					}
+					errs[i] = discardVolumeData(d)
+				}
+			})
+		}
+		wg.Wait()
+		if err := errors.Join(append([]error{syncErr}, errs...)...); err != nil {
+			return err
+		}
+		for _, r := range removed {
+			deleted = append(deleted, r.name)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"VolumesDeleted": deleted, "SpaceReclaimed": reclaimed.Load()})
 	return nil
 }
 
@@ -344,10 +384,13 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 	}
 	layers := newLayerUsage(s.node)
 	chains := map[string]int64{}
+	var chainKeys []string
+	seenChain := map[string]struct{}{}
 	for _, row := range candidates {
 		for _, chain := range configs[row.GetId()].chains {
-			if _, ok := chains[chain]; !ok {
-				chains[chain], _ = layers.snapshot(ctx, chain)
+			if _, ok := seenChain[chain]; !ok {
+				seenChain[chain] = struct{}{}
+				chainKeys = append(chainKeys, chain)
 			}
 		}
 	}
@@ -355,9 +398,16 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 	// unpacked files count too once the collection takes them.
 	for _, l := range retained {
 		for _, r := range s.node.pulledResources(ctx, l.GetID()) {
-			if _, ok := chains[r.GetID()]; !ok && r.GetType() == snapshotLeaseType() && s.node.imageUsage != nil {
-				chains[r.GetID()], _ = layers.snapshot(ctx, r.GetID())
+			if _, ok := seenChain[r.GetID()]; !ok && r.GetType() == snapshotLeaseType() && s.node.imageUsage != nil {
+				seenChain[r.GetID()] = struct{}{}
+				chainKeys = append(chainKeys, r.GetID())
 			}
+		}
+	}
+	if s.node.imageUsage != nil {
+		_ = layers.prefetchSnapshots(ctx, chainKeys)
+		for _, chain := range chainKeys {
+			chains[chain], _ = layers.snapshot(ctx, chain)
 		}
 	}
 	deleted := []map[string]string{}

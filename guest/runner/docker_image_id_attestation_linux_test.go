@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
 
 	content "github.com/containerd/containerd/api/services/content/v1"
@@ -23,14 +24,17 @@ import (
 
 type buildxDeleteContent struct {
 	content.ContentClient
+	mu    sync.Mutex
 	blobs map[string][]byte
 	reads []string
 }
 
 func (s *buildxDeleteContent) Read(_ context.Context, request *content.ReadContentRequest, _ ...grpc.CallOption) (content.Content_ReadClient, error) {
 	key := request.GetDigest()
+	s.mu.Lock()
 	s.reads = append(s.reads, key)
 	data, ok := s.blobs[key]
+	s.mu.Unlock()
 	if !ok {
 		return nil, status.Error(codes.NotFound, "fixture blob missing")
 	}

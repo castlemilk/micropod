@@ -15,6 +15,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	images "github.com/containerd/containerd/api/services/images/v1"
@@ -308,7 +309,8 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 	// The same lock a native pull holds: a pull may store while other pulls
 	// store, never while a tag or an ID is being removed.
 	s.imageMu.RLock()
-	defer s.imageMu.RUnlock()
+	releaseImage := sync.OnceFunc(s.imageMu.RUnlock)
+	defer releaseImage()
 	// The transfer replaces a record that exists: keep its labels (CRI's,
 	// and the tags other pulls left on this image).
 	stored := maps.Clone(labels)
@@ -350,6 +352,7 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 			return err
 		}
 	}
+	releaseImage()
 	// The unpacked files are on the disk before the pull answers
 	// (image_durability_linux.go).
 	if err := imageSync.Sync(); err != nil {

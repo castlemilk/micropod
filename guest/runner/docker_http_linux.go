@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/distribution/reference"
@@ -642,8 +643,6 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 	case path == "prune" && r.Method == "POST":
 		return s.pruneImages(w, r)
 	case path == "load" && r.Method == "POST":
-		s.imageMu.RLock()
-		defer s.imageMu.RUnlock()
 		return s.importImages(w, r, s.imageScopeOf(r.Context()))
 	case path == "get" && r.Method == "GET":
 		return s.exportImages(w, r, q["names"])
@@ -763,7 +762,8 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		}
 		// An explicit Docker pull refreshes a tag. Credentials are scoped to this call.
 		s.imageMu.RLock()
-		defer s.imageMu.RUnlock()
+		releaseImage := sync.OnceFunc(s.imageMu.RUnlock)
+		defer releaseImage()
 		_, err = s.node.images.PullImage(r.Context(), &cri.PullImageRequest{Image: &cri.ImageSpec{Image: ref}, Auth: auth})
 		if err != nil {
 			return pullPlatformError(ref, err)
@@ -773,8 +773,10 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		if err := s.node.rememberPulledTag(r.Context(), ref); err != nil {
 			log.Printf("pull %s: remember its tag: %v", ref, err)
 		}
+		releaseImage()
 		// The unpacked files are on the disk before the pull answers
-		// (image_durability_linux.go).
+		// (image_durability_linux.go). Release imageMu.RLock before the
+		// multi-second syncfs so writers and subsequent readers do not stall.
 		if err := imageSync.Sync(); err != nil {
 			return err
 		}
