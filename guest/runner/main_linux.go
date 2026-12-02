@@ -473,6 +473,9 @@ type processHooks struct {
 	// teardown removes its CRI container.
 	exited func()
 	output outputSink
+	// privileged: the container is privileged, so its pod must be too
+	// (CRI admits a privileged container only into a privileged pod).
+	privileged bool
 }
 
 func (n node) run(ctx context.Context, j job, hooks processHooks) (res result, err error) {
@@ -545,6 +548,11 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	pod, container, err := config(p.id, dir, image, j)
 	if err != nil {
 		return res, err
+	}
+	if hooks.privileged {
+		// CRI checks the sandbox configuration the create names; the pod
+		// itself (its pause process) stays as the pool made it.
+		pod.Linux.SecurityContext.Privileged = true
 	}
 	writeRuntimeLog := hooks.output
 	if hooks.runtimeLogDir != "" {

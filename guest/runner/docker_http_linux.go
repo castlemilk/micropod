@@ -85,7 +85,7 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		}
 		return nil
 	case path == "version" && method == "GET":
-		writeJSON(w, 200, map[string]any{"Version": "micropod", "ApiVersion": dockerAPI, "MinAPIVersion": "1.44", "Os": "linux", "Arch": "arm64", "Platform": map[string]string{"Name": "Micropod"}, "GitCommit": engineCommit, "MicropodCapabilities": engineCapabilities(s.buildkitSocket != "")})
+		writeJSON(w, 200, map[string]any{"Version": "micropod", "ApiVersion": dockerAPI, "MinAPIVersion": "1.44", "Os": "linux", "Arch": "arm64", "Platform": map[string]string{"Name": "Micropod"}, "GitCommit": engineCommit, "MicropodCapabilities": s.socketCapabilities(r.Context(), engineCapabilities(s.buildkitSocket != ""))})
 		return nil
 	case path == "events" && method == "GET":
 		return s.serveEvents(w, r)
@@ -121,6 +121,14 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 			metrics["host"] = hostMetrics("/proc")
 		}
 		writeJSON(w, 200, metrics)
+		return nil
+	case path == "micropod/debug/residue" && method == "GET":
+		// What a privileged container could leave in the machine
+		// (docker_privileged_linux.go): the machine's socket only.
+		if !cacheOriginOf(r.Context()).hostFacing {
+			return fail(http.StatusForbidden, "only the machine's own socket reads the machine's residue")
+		}
+		writeJSON(w, 200, s.residue())
 		return nil
 	case path == "micropod/traces" && (method == "GET" || method == "POST"):
 		s.serveObservabilityTraces(w, r)
@@ -162,7 +170,7 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 				info["Labels"] = append(info["Labels"].([]string), delegatedPortsLabel)
 			}
 		}
-		info["MicropodCapabilities"] = []string{"restart"}
+		info["MicropodCapabilities"] = s.socketCapabilities(r.Context(), []string{"restart"})
 		info["NEventsListener"] = s.events.subscribers()
 		writeJSON(w, 200, info)
 		return nil
@@ -198,7 +206,7 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		if err := s.standInUnavailable(standIn); err != nil {
 			return err
 		}
-		spec, err := parseDockerConfig(b)
+		spec, err := parseDockerConfigWith(b, s.privilegedAllowed(r.Context()))
 		if err != nil {
 			return fail(400, err.Error())
 		}

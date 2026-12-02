@@ -41,6 +41,7 @@ func installConsoleIO(socket, mode string) error {
 		}
 		defer unix.Close(slave)
 		defer unix.Close(master)
+		consoleDevice(master, slave)
 		local = [3]int{slave, slave, slave}
 		remote = []int{master}
 	case "pipes", "output":
@@ -93,6 +94,32 @@ func installConsoleIO(socket, mode string) error {
 		}
 	}
 	return nil
+}
+
+// consoleDevice gives a -t container the /dev/console Docker gives it: its
+// terminal, where systemd as PID 1 writes its status (a kind node's "Reached
+// target Multi-User System", which kind waits for in its logs). A process
+// that may mount (a privileged container) gets the terminal bound there, as
+// runc binds it; any other a link to it. A container that already has a
+// /dev/console, or whose user may not write /dev, is left as it is.
+func consoleDevice(master, slave int) {
+	const console = "/dev/console"
+	if _, err := os.Lstat(console); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	n, err := unix.IoctlGetUint32(master, unix.TIOCGPTN)
+	if err != nil {
+		return
+	}
+	pts := fmt.Sprintf("/dev/pts/%d", n)
+	if fd, err := unix.Open(console, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0o600); err == nil {
+		unix.Close(fd)
+		if unix.Mount(fmt.Sprintf("/proc/self/fd/%d", slave), console, "", unix.MS_BIND, "") == nil {
+			return
+		}
+		_ = unix.Unlink(console)
+	}
+	_ = os.Symlink(pts, console)
 }
 
 func openContainerPTY() (master, slave int, err error) {

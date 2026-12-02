@@ -294,6 +294,47 @@ final class CacheRoutesTests: XCTestCase {
         XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.dockerSocket, .trusted)
     }
 
+    /// Who may create privileged containers is set only with the CLI: the
+    /// API neither names it nor drops it when it writes another field.
+    func testPolicyPutKeepsPrivilegedContainersAndCannotSetThem() async throws {
+        var config = HVFMachineConfig()
+        config.cache = HVFMachineCachePolicy(privilegedContainers: .trusted)
+        _ = try writeConfig(config)
+        let api = await makeHandlers()
+
+        var reply = await send(api, .put, "/v1/caches/policy", #"{"sharedL0": true, "maxAgeDays": 9}"#)
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        XCTAssertEqual(reply.body["privilegedContainers"] as? String, "trusted", "\(reply.body)")
+        var policy = try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy
+        XCTAssertTrue(policy.sharedL0)
+        XCTAssertEqual(policy.privilegedContainers, .trusted, "fields the body does not name keep their values")
+        XCTAssertTrue(policy.extra.isEmpty, "\(policy.extra)")
+        let rendered = try String(contentsOf: layout.cachePolicyFile, encoding: .utf8)
+        XCTAssertTrue(rendered.contains(#""privilegedContainers" : "trusted""#), rendered)
+
+        reply = await RequestOrigin.$ownerSocket.withValue(true) {
+            await send(api, .put, "/v1/caches/policy", #"{"defaultLimits": "none"}"#)
+        }
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        policy = try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy
+        XCTAssertEqual(policy.privilegedContainers, .trusted, "an owner-socket write keeps it too")
+
+        reply = await send(api, .get, "/v1/caches/policy", "")
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        XCTAssertEqual(reply.body["privilegedContainers"] as? String, "trusted", "\(reply.body)")
+
+        let saved = try Data(contentsOf: layout.config)
+        for origin in [false, true] {
+            reply = await RequestOrigin.$ownerSocket.withValue(origin) {
+                await send(api, .put, "/v1/caches/policy", #"{"privilegedContainers": "host"}"#)
+            }
+            XCTAssertEqual(reply.status, 400, "\(reply.body)")
+            let error = reply.body["error"] as? String ?? ""
+            XCTAssertTrue(error.contains("unknown field 'privilegedContainers'"), "\(reply.body)")
+        }
+        XCTAssertEqual(try Data(contentsOf: layout.config), saved, "a refused write leaves machine.json alone")
+    }
+
     func testPolicyPutNeverReplacesAnUnreadableMachineConfigWithDefaults() async throws {
         let broken = Data(#"{"cpus": "#.utf8)
         try broken.write(to: layout.config)

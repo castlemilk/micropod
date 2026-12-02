@@ -58,7 +58,7 @@ func delegatedBinds(owner *dockerContainer, spec *dockerConfig) (map[string]stri
 	roots := map[string]string{}
 	var nested []dockerMount
 	for _, m := range mounts {
-		if m.Type != "bind" || dockerSocketMount(m) || spec.cleanupMount(m) {
+		if m.Type != "bind" || dockerSocketMount(m) || spec.cleanupMount(m) || kernelModulesBind(*spec, m) {
 			continue
 		}
 		root, writable := ownerReach(ownMounts, ownBinds, m.Source)
@@ -234,7 +234,7 @@ func ownerView(owner *dockerContainer, spec *dockerConfig, makeMissing bool) err
 			continue
 		}
 		m := dockerMount{Type: "bind", Source: path.Clean(p[0]), Target: p[1], ReadOnly: len(p) == 3 && p[2] == "ro"}
-		if dockerSocketMount(m) || spec.cleanupMount(m) {
+		if dockerSocketMount(m) || spec.cleanupMount(m) || kernelModulesBind(*spec, m) {
 			binds = append(binds, b)
 			continue
 		}
@@ -264,7 +264,7 @@ func ownerView(owner *dockerContainer, spec *dockerConfig, makeMissing bool) err
 			continue
 		}
 		m.Source = path.Clean(m.Source)
-		if dockerSocketMount(m) || spec.cleanupMount(m) {
+		if dockerSocketMount(m) || spec.cleanupMount(m) || kernelModulesBind(*spec, m) {
 			spec.HostConfig.Mounts[i] = m
 			continue
 		}

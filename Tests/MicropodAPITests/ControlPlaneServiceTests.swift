@@ -297,6 +297,27 @@ final class ControlPlaneServiceTests: XCTestCase {
         XCTAssertEqual(shown.dockerSocket, "any")
     }
 
+    /// SetCachePolicy (and the MCP tool and app that send it) has no field
+    /// for privileged containers, and a write of another field keeps them.
+    func testSetCachePolicyKeepsPrivilegedContainers() async throws {
+        var config = HVFMachineConfig()
+        config.cache = HVFMachineCachePolicy(privilegedContainers: .host)
+        try config.save(to: layout.config)
+        let api = await makeHandlers()
+        for binary in [true, false] {
+            _ = try decoded(
+                Micropod_V1_SetCachePolicyResponse.self,
+                try await rpc(
+                    api, "CacheService", "SetCachePolicy",
+                    Micropod_V1_SetCachePolicyRequest.with { $0.maxAgeDays = binary ? 7 : 8 }, binary: binary))
+            let policy = try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy
+            XCTAssertEqual(policy.maxAgeDays, binary ? 7 : 8)
+            XCTAssertEqual(policy.privilegedContainers, .host)
+        }
+        let rendered = try String(contentsOf: layout.cachePolicyFile, encoding: .utf8)
+        XCTAssertTrue(rendered.contains(#""privilegedContainers" : "host""#), rendered)
+    }
+
     func testSetCachePolicyNamingNothingIsInvalidAndWritesNothing() async throws {
         let api = await makeHandlers()
         let before = try Data(contentsOf: layout.config)

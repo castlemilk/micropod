@@ -29,6 +29,8 @@ type dockerExec struct {
 	stdout    bool
 	stderr    bool
 	tty       bool
+	// privileged: docker exec --privileged, allowed (privilegedAllowed).
+	privileged bool
 
 	// The engine mutex protects the mutable state below.
 	started  bool
@@ -67,12 +69,13 @@ func (s *dockerEngine) createExec(w http.ResponseWriter, r *http.Request, c *doc
 	// Fields that are no exec option are ignored, as dockerd ignores them
 	// (testcontainers-node sends dockerode's "stdin"). Accepted as dockerd
 	// takes them: DetachKeys are read at start, Detach at start too; and
-	// Privileged is refused by name.
+	// Privileged is refused by name unless the request may have it.
 	dropUnknownDockerFields(options, "User Privileged Tty ConsoleSize AttachStdin AttachStderr AttachStdout Detach DetachKeys Env WorkingDir Cmd")
 	delete(options, "DetachKeys")
 	delete(options, "Detach")
-	if p, _ := options["Privileged"].(bool); p {
-		return fail(400, "docker exec --privileged is not available on a shared engine: a privileged process has every capability of the machine's kernel, which every job on the machine shares")
+	privileged, _ := options["Privileged"].(bool)
+	if privileged && !s.privilegedAllowed(r.Context()) {
+		return fail(400, "docker exec --privileged is not available on a shared engine: a privileged process has every capability of the machine's kernel, which every job on the machine shares. "+privilegedAdvice)
 	}
 	delete(options, "Privileged")
 	if err := supportedOptions(options, "Cmd Env WorkingDir AttachStdin AttachStdout AttachStderr Tty ConsoleSize User"); err != nil {
@@ -114,7 +117,7 @@ func (s *dockerEngine) createExec(w http.ResponseWriter, r *http.Request, c *doc
 	id := engineID()
 	s.execs[id] = &dockerExec{
 		container: c, target: c.RuntimeID, cmd: v.Cmd, env: v.Env, workdir: v.WorkingDir, size: v.ConsoleSize, user: user,
-		stdin: v.AttachStdin, stdout: v.AttachStdout, stderr: v.AttachStderr, tty: v.Tty,
+		stdin: v.AttachStdin, stdout: v.AttachStdout, stderr: v.AttachStderr, tty: v.Tty, privileged: privileged,
 	}
 	s.containerEvent(c, dockerExecEventAction("exec_create", v.Cmd), map[string]string{"execID": id})
 	s.mu.Unlock()

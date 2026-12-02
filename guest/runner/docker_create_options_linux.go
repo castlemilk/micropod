@@ -61,16 +61,16 @@ func dropUnknownDockerFields(m map[string]any, fields string) {
 // machine's kernel, which every job on the machine shares, or into another
 // job's: the reason is the refusal's message.
 var dockerSharedKernelRefusals = map[string]string{
-	"Privileged":         "--privileged is not available on a shared engine: a privileged container has every capability and device of the machine's kernel, which every job on the machine shares (build images with the default builder, or run the job on a machine of its own)",
-	"CapAdd":             "--cap-add is not available on a shared engine: the added capabilities act on the machine's kernel, which every job on the machine shares",
-	"Devices":            "--device is not available on a shared engine: a host device is the machine's, shared by every job on it",
+	"Privileged":         "--privileged is not available on a shared engine: a privileged container has every capability and device of the machine's kernel, which every job on the machine shares (build images with the default builder, or run the job on a machine of its own). " + privilegedAdvice,
+	"CapAdd":             "--cap-add is not available on a shared engine: the added capabilities act on the machine's kernel, which every job on the machine shares. " + privilegedAdvice,
+	"Devices":            "--device is not available on a shared engine: a host device is the machine's, shared by every job on it. " + privilegedAdvice,
 	"DeviceCgroupRules":  "--device-cgroup-rule is not available on a shared engine: device access is the machine's, shared by every job on it",
 	"DeviceRequests":     "--gpus is not available: the machine has no GPU to share",
-	"SecurityOpt":        "--security-opt is not available on a shared engine: every container keeps the machine's seccomp, no-new-privileges and LSM profile, which keep it from reaching the kernel every job shares",
+	"SecurityOpt":        "--security-opt is not available on a shared engine: every container keeps the machine's seccomp, no-new-privileges and LSM profile, which keep it from reaching the kernel every job shares. " + privilegedAdvice,
 	"CgroupParent":       "--cgroup-parent is not available on a shared engine: a container's cgroup is placed by the engine, beside other jobs' and never inside them",
 	"Cgroup":             "--cgroup is not available on a shared engine: a container's cgroup is its own",
-	"MaskedPaths":        "masked paths cannot be changed on a shared engine: the kernel's /proc and /sys files they hide are the machine's",
-	"ReadonlyPaths":      "read-only paths cannot be changed on a shared engine: the kernel's /proc and /sys files they protect are the machine's",
+	"MaskedPaths":        "masked paths cannot be changed on a shared engine: the kernel's /proc and /sys files they hide are the machine's. " + privilegedAdvice,
+	"ReadonlyPaths":      "read-only paths cannot be changed on a shared engine: the kernel's /proc and /sys files they protect are the machine's. " + privilegedAdvice,
 	"OomKillDisable":     "--oom-kill-disable is not available on a shared engine: a container that cannot be killed when out of memory would take the machine's memory from every job",
 	"Runtime":            "--runtime is not available: this engine runs every container with its own runtime",
 	"Isolation":          "--isolation is not available: this engine runs Linux containers only",
@@ -180,21 +180,61 @@ func (p dockerRestartPolicy) validate(autoRemove bool) error {
 	return nil
 }
 
-// dockerStopSignal is a stop signal as Docker names one: SIGTERM, TERM or 15.
+// dockerStopSignal is a stop signal as Docker names one: SIGTERM, TERM, 15
+// or a real-time one (SIGRTMIN+3, systemd's, which kind's node image names).
 func dockerStopSignal(raw string) (unix.Signal, error) {
 	if raw == "" {
 		return unix.SIGTERM, nil
 	}
-	if n, err := strconv.Atoi(raw); err == nil {
-		if n <= 0 || n > 64 {
-			return 0, fmt.Errorf("invalid stop signal %q", raw)
-		}
-		return unix.Signal(n), nil
-	}
-	if sig := unix.SignalNum("SIG" + strings.TrimPrefix(strings.ToUpper(raw), "SIG")); sig != 0 {
+	if sig, ok := linuxSignal(raw); ok {
 		return sig, nil
 	}
 	return 0, fmt.Errorf("invalid stop signal %q", raw)
+}
+
+// The real-time signals as Linux numbers them for a process (glibc and musl
+// keep 32 and 33 for themselves, so SIGRTMIN is 34).
+const (
+	linuxSIGRTMIN = 34
+	linuxSIGRTMAX = 64
+)
+
+// linuxSignal is a signal by number (1 to 64), by name with or without SIG
+// (TERM, SIGTERM), or real-time by offset (RTMIN, SIGRTMIN+3, RTMAX-2), as
+// Docker reads one.
+func linuxSignal(raw string) (unix.Signal, bool) {
+	if n, err := strconv.Atoi(raw); err == nil {
+		return unix.Signal(n), n > 0 && n <= linuxSIGRTMAX
+	}
+	name := strings.TrimPrefix(strings.ToUpper(raw), "SIG")
+	for _, rt := range []struct {
+		prefix string
+		base   int
+		sign   int
+	}{{"RTMIN", linuxSIGRTMIN, 1}, {"RTMAX", linuxSIGRTMAX, -1}} {
+		rest, ok := strings.CutPrefix(name, rt.prefix)
+		if !ok {
+			continue
+		}
+		if rest == "" {
+			return unix.Signal(rt.base), true
+		}
+		op := "+"
+		if rt.sign < 0 {
+			op = "-"
+		}
+		off, ok := strings.CutPrefix(rest, op)
+		n, err := strconv.Atoi(off)
+		if !ok || err != nil || n < 0 || off != strconv.Itoa(n) {
+			return 0, false
+		}
+		sig := rt.base + rt.sign*n
+		return unix.Signal(sig), sig >= linuxSIGRTMIN && sig <= linuxSIGRTMAX
+	}
+	if sig := unix.SignalNum("SIG" + name); sig != 0 {
+		return sig, true
+	}
+	return 0, false
 }
 
 // validateDockerExtraHosts checks --add-host entries: NAME:ADDRESS or

@@ -86,10 +86,18 @@ type dockerHost struct {
 	Links                                 []string `json:",omitempty"`
 	VolumesFrom                           []string `json:",omitempty"`
 	OomScoreAdj                           int64    `json:",omitempty"`
-	// CapAdd names capabilities every container has (refusePrivilegeOptions
-	// refuses any other), by their names without CAP_: what a CapDrop of ALL
-	// keeps (configure).
+	// CapAdd names capabilities by their names without CAP_ ("ALL" for
+	// every one): only ones every container has (refusePrivilegeOptions
+	// refuses any other) unless the create was allowed privileges
+	// (docker_privileged_linux.go). What a CapDrop of ALL keeps (configure).
 	CapAdd []string `json:",omitempty"`
+	// The privileges an allowed create asked for (privilegedAllowed); a
+	// create that was not allowed them has none of these set.
+	Privileged    bool           `json:",omitempty"`
+	SecurityOpt   []string       `json:",omitempty"`
+	Devices       []dockerDevice `json:",omitempty"`
+	MaskedPaths   *[]string      `json:",omitempty"`
+	ReadonlyPaths *[]string      `json:",omitempty"`
 }
 type dockerConfig struct {
 	Aliases                           []string                         `json:"MicropodAliases,omitempty"`
@@ -169,6 +177,14 @@ func supportedOptions(m map[string]any, names string) error {
 	return nil
 }
 func parseDockerConfig(body []byte) (dockerConfig, error) {
+	return parseDockerConfigWith(body, false)
+}
+
+// parseDockerConfigWith is parseDockerConfig for a request that may
+// (privileged) or may not ask for privileges: --privileged, --cap-add beyond
+// what every container has, --device, --security-opt beyond
+// no-new-privileges, masked and read-only paths (privilegedAllowed decides).
+func parseDockerConfigWith(body []byte, privileged bool) (dockerConfig, error) {
 	var spec dockerConfig
 	var raw map[string]any
 	if err := json.Unmarshal(body, &spec); err != nil {
@@ -233,7 +249,13 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 		// --cap-add and --security-opt of what every container has are kept,
 		// any other is refused naming it, before the shared kernel's refusals
 		// below, which then refuse such a field in another letter case too.
-		if err := refusePrivilegeOptions(h); err != nil {
+		// A create allowed privileges keeps what it asked for
+		// (docker_privileged_linux.go).
+		if privileged {
+			if err := takePrivilegeOptions(h); err != nil {
+				return spec, err
+			}
+		} else if err := refusePrivilegeOptions(h); err != nil {
 			return spec, err
 		}
 		if err := refuseSharedKernelOptions(h); err != nil {
@@ -309,6 +331,15 @@ func parseDockerConfig(body []byte) (dockerConfig, error) {
 		return spec, errors.New("image is required")
 	}
 	spec.HostConfig.CapAdd = capabilityNames(spec.HostConfig.CapAdd)
+	if !privileged {
+		// Refused above when set; what a request spelt empty changes nothing
+		// (an empty MaskedPaths would unmask /proc).
+		spec.HostConfig.Privileged, spec.HostConfig.SecurityOpt, spec.HostConfig.Devices = false, nil, nil
+		spec.HostConfig.MaskedPaths, spec.HostConfig.ReadonlyPaths = nil, nil
+	}
+	if err := validateDockerDevices(spec.HostConfig.Devices); err != nil {
+		return spec, err
+	}
 	h := spec.HostConfig
 	spec.HostConfig.LogConfig = h.LogConfig.withDefault()
 	if err := spec.HostConfig.LogConfig.validate(); err != nil {
@@ -530,9 +561,13 @@ func (h dockerHost) limits() dockerLimits {
 // machine's memory and unlimitedPids processes, where the shipped default
 // (limits) is one CPU, 1 GiB and 512. The values go into the container's
 // record, so inspect shows them and a later policy change leaves the
-// container as it was created. A limit the create names is kept.
+// container as it was created. A limit the create names is kept. A
+// privileged container gets these under either setting: a kind node or a
+// Docker daemon runs a machine's worth of work, as it would under dockerd.
+// Through a delegated socket the owner's limits still cap it
+// (delegatedCreateLocked).
 func (h *dockerHost) applyDefaultLimits(pol cachePolicy) {
-	if !pol.unlimitedByDefault() {
+	if !pol.unlimitedByDefault() && !h.Privileged {
 		return
 	}
 	if h.NanoCpus == 0 && h.CpuQuota == 0 {
@@ -2144,6 +2179,19 @@ func (s *dockerEngine) openMountsWith(spec dockerConfig, rules cacheVolumeRules,
 			}
 			continue
 		}
+		if kernelModulesBind(spec, m) {
+			// The machine's kernel modules, read-only, for an allowed
+			// privileged create (docker_privileged_linux.go): outside the
+			// workspace and any creator's binds.
+			f, e := openMount(kernelModulesPath, kernelModulesPath)
+			if e != nil {
+				err = e
+				break
+			}
+			files = append(files, f)
+			mounts = append(mounts, &cri.Mount{HostPath: dockerMountFDPath(f), ContainerPath: m.Target, Readonly: true})
+			continue
+		}
 		if m.Type == "bind" && sockets.bindRoots != nil {
 			if m.root = sockets.bindRoots[m.Target]; m.root == "" {
 				err = errors.New("bind source " + m.Source + " was not inside the creating container's binds at create")
@@ -2440,14 +2488,8 @@ func (s dockerConfig) configure(c *cri.ContainerConfig, mounts []*cri.Mount, ext
 		return err
 	}
 	// Trusted service images initialize files and switch to their packaged service UID.
-	sec.Capabilities.AddCapabilities = slices.Clone(defaultContainerCapabilities)
-	if len(s.HostConfig.CapDrop) > 0 {
-		// --cap-drop ALL, then what --cap-add names back, as Docker does:
-		// only ever ones every container has.
-		sec.Capabilities.AddCapabilities = slices.DeleteFunc(sec.Capabilities.AddCapabilities, func(c string) bool {
-			return !slices.Contains(s.HostConfig.CapAdd, c)
-		})
-	}
+	sec.Capabilities.AddCapabilities = containerCapabilities(s.HostConfig)
+	s.HostConfig.configurePrivileges(c)
 	r := c.Linux.Resources
 	h := s.HostConfig
 	r.CpusetCpus = h.CpusetCpus

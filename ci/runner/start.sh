@@ -172,6 +172,9 @@ raise_limit vm/max_map_count 262144
 raise_limit net/ipv4/neigh/default/gc_thresh2 4096
 raise_limit net/ipv4/neigh/default/gc_thresh3 8192
 mkdir -p /run/containerd /var/lib/micropod /etc/cni/net.d /etc/cni/micropod-private
+# kind binds the kernel's modules into each node (-v /lib/modules:/lib/modules:ro);
+# this kernel loads none, so the directory is empty, but it is there.
+mkdir -p "/lib/modules/$(uname -r)" 2>/dev/null || true
 # No network namespace outlives a boot, so no address the default network
 # handed out before this boot is in use. BuildKit cannot give back the ones
 # its pooled namespaces held (its DEL of a namespace left from an earlier

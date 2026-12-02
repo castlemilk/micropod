@@ -41,7 +41,10 @@ func (s *dockerEngine) kernelStats(r *http.Request, id string, sample map[string
 		return
 	}
 	cg, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "0::")
-	if !ok || !filepath.IsAbs(cg) || filepath.Base(cg) != id || filepath.Clean(cg) != cg {
+	if !ok {
+		return
+	}
+	if cg, ok = containerCgroupRoot(cg, id); !ok {
 		return
 	}
 	if r.URL.Query().Get("micropod-cgroup") == "1" {

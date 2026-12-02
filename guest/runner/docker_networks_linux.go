@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,17 @@ import (
 )
 
 const siblingTCPOption = "com.micropod.network.tcp-congestion"
+
+// dockerNameFilterMatch is Docker's name filter: the value is the name, or a
+// regular expression found in it (kind looks its network up as "^kind$").
+// A value that is not an expression matches only itself.
+func dockerNameFilterMatch(value, name string) bool {
+	if value == name {
+		return true
+	}
+	matched, err := regexp.MatchString(value, name)
+	return err == nil && matched
+}
 
 type workerNetwork struct {
 	Name, ID, Driver     string
@@ -218,6 +230,10 @@ func (s *dockerEngine) createNetwork(w http.ResponseWriter, r *http.Request) err
 	if json.Unmarshal(b, &req) != nil || json.Unmarshal(b, &raw) != nil || !dockerName.MatchString(req.Name) || builtinNetwork(req.Name) || req.Name == "default" || req.Name == "host" {
 		return fail(400, "invalid network name or configuration")
 	}
+	if ipv6, _ := raw["EnableIPv6"].(bool); ipv6 {
+		return fail(400, ipv6UnavailableMessage(req.Name))
+	}
+	delete(raw, "EnableIPv6")
 	if err = supportedOptions(raw, "Name Driver Scope Internal Labels Options IPAM CheckDuplicate Attachable EnableIPv4"); err != nil {
 		return fail(400, err.Error())
 	}
@@ -238,6 +254,12 @@ func (s *dockerEngine) createNetwork(w http.ResponseWriter, r *http.Request) err
 			mtu, err = strconv.Atoi(v)
 			if err != nil || mtu < 576 || mtu > 9000 {
 				return fail(400, "invalid MTU")
+			}
+		case "com.docker.network.bridge.enable_ip_masquerade", "com.docker.network.bridge.enable_icc":
+			// What a bridge network here does: its containers reach out
+			// through the machine's address, and one another.
+			if on, err := strconv.ParseBool(v); err != nil || !on || req.Driver != "bridge" {
+				return fail(400, "unsupported network option "+k+"="+v+": a bridge network here always masquerades its outbound traffic and lets its containers reach one another")
 			}
 		case siblingTCPOption:
 			if !req.Internal || req.Driver == "macvlan" || privateRootless() {
@@ -510,7 +532,7 @@ func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path str
 			}
 			found := false
 			for _, v := range values {
-				found = found || field == "name" && strings.Contains(n.Name, v) || field == "id" && strings.HasPrefix(n.ID, v) || field == "driver" && n.Driver == v || field == "type" && typ == v || field == "scope" && v == "local"
+				found = found || field == "name" && dockerNameFilterMatch(v, n.Name) || field == "id" && strings.HasPrefix(n.ID, v) || field == "driver" && n.Driver == v || field == "type" && typ == v || field == "scope" && v == "local"
 			}
 			match = match && found
 		}
@@ -530,7 +552,7 @@ func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path str
 				opts["com.docker.network.bridge.name"] = n.linkName()
 			}
 		}
-		details := map[string]any{"Name": n.Name, "Id": n.ID, "Driver": n.Driver, "Scope": "local", "Internal": n.Internal, "Attachable": n.Attachable, "Labels": n.Labels, "Created": n.Created, "EnableIPv4": true, "Options": opts, "IPAM": map[string]any{"Driver": "default", "Config": ranges}}
+		details := map[string]any{"Name": n.Name, "Id": n.ID, "Driver": n.Driver, "Scope": "local", "Internal": n.Internal, "Attachable": n.Attachable, "Labels": n.Labels, "Created": n.Created, "EnableIPv4": true, "EnableIPv6": false, "Options": opts, "IPAM": map[string]any{"Driver": "default", "Config": ranges}}
 		if key != "" {
 			details["Containers"] = s.dockerNetworkMembersFor(n, viewer)
 			writeJSON(w, 200, details)
@@ -596,4 +618,13 @@ func (s *dockerEngine) pruneNetworks(w http.ResponseWriter, r *http.Request) err
 	slices.Sort(deleted)
 	writeJSON(w, 200, map[string]any{"NetworksDeleted": deleted})
 	return nil
+}
+
+// ipv6UnavailableMessage answers a network create that asks for IPv6, on
+// every socket: this engine's container networks are IPv4 only. Its first
+// words are dockerd's when the daemon has IPv6 turned off, which kind
+// (sigs.k8s.io/kind, isIPv6UnavailableError) reads as "create the network
+// IPv4 only" and does.
+func ipv6UnavailableMessage(name string) string {
+	return "Cannot read IPv6 setup for bridge " + name + ": this engine's container networks are IPv4 only (create the network without --ipv6)"
 }

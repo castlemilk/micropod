@@ -26,7 +26,8 @@ import (
 // engine's resolver in place, as dockerd's embedded DNS stays at 127.0.0.11,
 // but the engine resolves other names through the machine's resolvers, not
 // the servers named. Each file is written at every start into the
-// container's directory and bound read-only, in place of the pod's.
+// container's directory and bound read-only, in place of the pod's; a
+// privileged container's are bound writable.
 
 const dockerHostsHeader = "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\nfe00::\tip6-localnet\nff00::\tip6-mcastprefix\nff02::1\tip6-allnodes\nff02::2\tip6-allrouters\n"
 
@@ -56,6 +57,10 @@ func (s *dockerEngine) dockerEtcFiles(ctx context.Context, c *dockerContainer, p
 	}
 	dir := c.dir()
 	mounts := []*cri.Mount{}
+	// A privileged container's are its own to change, as Docker's are: a
+	// kind node rewrites its resolv.conf at boot. Each is its copy, never
+	// the network's resolver file.
+	writable := c.Config.HostConfig.Privileged
 	for _, f := range []struct {
 		name, target string
 		data         []byte
@@ -67,7 +72,7 @@ func (s *dockerEngine) dockerEtcFiles(ctx context.Context, c *dockerContainer, p
 		if err := os.WriteFile(path, f.data, 0644); err != nil {
 			return nil, err
 		}
-		mounts = append(mounts, &cri.Mount{HostPath: path, ContainerPath: f.target, Readonly: true})
+		mounts = append(mounts, &cri.Mount{HostPath: path, ContainerPath: f.target, Readonly: !writable})
 	}
 	h := c.Config.HostConfig
 	if len(h.Dns) > 0 || len(h.DnsSearch) > 0 || len(h.DnsOptions) > 0 {
@@ -90,8 +95,19 @@ func (s *dockerEngine) dockerEtcFiles(ctx context.Context, c *dockerContainer, p
 		}
 		resolver = path
 	}
+	if resolver != "" && writable && filepath.Dir(resolver) != dir {
+		original, err := os.ReadFile(resolver)
+		if err != nil {
+			return nil, err
+		}
+		path := filepath.Join(dir, "resolv.conf")
+		if err := os.WriteFile(path, original, 0644); err != nil {
+			return nil, err
+		}
+		resolver = path
+	}
 	if resolver != "" {
-		mounts = append(mounts, &cri.Mount{HostPath: resolver, ContainerPath: "/etc/resolv.conf", Readonly: true})
+		mounts = append(mounts, &cri.Mount{HostPath: resolver, ContainerPath: "/etc/resolv.conf", Readonly: !writable})
 	}
 	return mounts, nil
 }

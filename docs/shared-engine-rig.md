@@ -88,6 +88,49 @@ DOCKER_HOST=$sock docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | gr
 
 A line `diff` prints is a tag that named another image than its registry's: look at what ran it. A tag that prints `NOT PULLED` is in no registry the machine reaches: load it again from its source, or remove it (`docker rmi`). Nothing needs undoing: a pull only makes a tag name its registry's image.
 
+### `privilegedContainers: host | trusted` (default `off`)
+
+As shipped, no socket creates a privileged container. This key lets the machine's owner allow them, for kind and docker-in-docker ([how-to below](#kind-and-docker-in-docker-in-a-job)):
+
+```
+micropod machine cache policy --privileged host      # the machine's own socket
+micropod machine cache policy --privileged trusted   # and a trusted job's own socket
+micropod machine cache policy --privileged off       # none (the default)
+```
+
+machine.json keeps it as a string, `cache.privilegedContainers`: `"off"`, `"host"` or `"trusted"`, or no key (off). Only the CLI and machine.json set it; `SetCachePolicy` and `PUT /v1/caches/policy` refuse the field. A running machine applies a change within 2 s. The guest reads anything else (another string, `true`) as a policy it cannot parse, and fails the whole policy closed: no privileged container, every container untrusted.
+
+Who may create one:
+
+| Setting | The machine's socket (the Mac's CLI, the agent, an operator) | A trusted job's own socket | An untrusted or read-only job's socket |
+| --- | --- | --- | --- |
+| `off`, or no key | refused | refused | refused |
+| `host` | allowed | refused | refused |
+| `trusted` | allowed | allowed | refused |
+
+A job's socket is trusted when the container that holds it is of the trusted tier (`io.micropod.cache.trust=trusted`, or no label under `defaultTrust: trusted`). A child on that socket that binds `docker.sock` in turn shares its creator's socket, so it gets the same answer; a child that labels itself trusted is not. The machine's private rootless engine never allows one. One function decides for every route that can ask (create, `exec --privileged`, and the capability below), and a container that was created privileged starts, restarts and is recovered as it was created, whatever the setting is later.
+
+`MicropodCapabilities` in `GET /version` and `GET /info` lists `privileged-containers` exactly when the socket asked would take a privileged create, so a scheduler can send kind or dind jobs only where they run, and a job can check before it starts.
+
+What it relaxes, plainly: a privileged container is root on the machine's kernel, which every job shares. It has every capability and no seccomp filter, can mount file systems, load BPF programs, change the kernel settings no namespace covers, read the kernel log and create device nodes (the device cgroup allows all devices, so `mknod` of the machine's disk works even though the machine's devices are not in its `/dev`). It can therefore read and change every other job's containers, the caches and the engine's own state. `trusted` trusts every trusted job with the whole machine and every job on it; `host` trusts only what reaches the machine's socket, which is the Mac's own user already. Allow it on a rig whose trusted jobs you would give the machine itself.
+
+What a privileged container gets, as Docker gives it:
+
+- Every capability, seccomp unconfined, no masked or read-only `/proc` paths, writable `/sys` and cgroup file system, and a cgroup namespace of its own (cgroup v2; `--cgroupns=private` is what it always gets, and kind's nodes run systemd as PID 1 in it). `docker exec --privileged` gives an exec process every capability.
+- `/dev/kmsg`, `/dev/fuse` and `/dev/net/tun`, and no other device of the machine (containerd's `privileged_without_host_devices`). `--device` adds a device by path.
+- Writable `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf`: its own copies (a kind node rewrites its resolver at boot).
+- Its image's `VOLUME`s as anonymous volumes on the machine's disk, as Docker makes them (docker:dind's `/var/lib/docker` needs a real file system under its overlay storage), and a new anonymous volume of its own filled at its first start with what the image has at that path, as Docker copies it (kind's `--volume /var` must hold the node image's `/var`: 988 files, 370 MiB, copied in 0.4 to 2.4 s before the node starts). Other containers' anonymous volumes still start empty.
+- `-v /lib/modules:/lib/modules:ro`, which kind sends, binds the machine's module directory. The kernel loads no modules (`CONFIG_MODULES` is off) and has what kind and dind need built in, so the directory is empty.
+- `--cap-add`, `--security-opt seccomp=unconfined|apparmor=unconfined|label=disable|systempaths=unconfined`, `--device` without `--privileged`, on the same sockets.
+- No CPU quota, the machine's memory and 65536 processes when the create names no limit, under either `defaultLimits`. On a job's socket the job's own limits still cap it.
+- Published ports through the machine's NAT (MP-PUB-IN), so a kind node's own NodePort and hostPort NAT stay the node's.
+
+What no setting gives: `--pid`, `--ipc`, `--uts`, `--userns` or `--network` host or another container's, `--cgroupns=host`, `--device-cgroup-rule`, `--gpus`, a negative `--oom-score-adj`, bind propagation other than private, a seccomp profile file, an AppArmor profile other than `unconfined`, and IPv6 networks. A network create with `--ipv6` is answered on every socket with Docker's own words for a daemon without IPv6 (`Cannot read IPv6 setup for bridge ...`); kind then creates its network IPv4 only, as on such a dockerd, and `docker network inspect` shows `EnableIPv6: false`.
+
+What stays as it was: a buildx docker-container builder and tonistiigi/binfmt, which ask for `--privileged`, are still the [unprivileged stand-ins](#builds-buildx-builders-the-classic-builder-privileged-containers). A job's privileged children are its family like any other: its socket sees only them, binds only its own mounts, publishes on its own loopback, and they go when the job's container is removed.
+
+The kernel settings no namespace covers are the machine's: kubelet sets some at every start. The engine records them before the first privileged container starts (once per boot, in `/run/micropod-oci/sysctl-baseline.json`) and, when the last privileged container is gone, writes back every one that changed and logs one line (`no privileged container runs: restored the kernel settings they changed: fs.file-max 9223372036854775807->1642092, ..., kernel.panic 10->-1, ...`). Until then every job sees what the privileged container set. What kind and dind changed on the throwaway machine is listed in the [how-to](#kind-and-docker-in-docker-in-a-job).
+
 ## Admission: the capacity report
 
 `RigService/GetMachineCapacity` (Connect, gRPC, `GET /v1/rig/capacity`, `micropod machine capacity [--json]`) answers in one request to the guest engine, from the engine's own counters and a once-a-second sample of the kernel's. No subprocess runs and nothing is listed; on a 16-CPU machine the guest route answers in about 0.2 ms (p95 0.3 ms), a new connection each time. It never boots a machine: `unavailable` while the machine does not serve.
@@ -799,6 +842,84 @@ A DNAT rule in the owner's namespace was the other way to put the port on its lo
 
 Not held apart yet: the default network is one network. A container that names no network, a job's or a family's, reaches the others' addresses on it, as on a Docker host (the gateway relay no longer adds to that for a family's port). Until families are held apart on it, a service that must stay a job's own goes on a network of the job's (compose makes one per project; a GitHub Actions job's `services:` are on a per-job network).
 
+## kind and docker-in-docker in a job
+
+Both need [`privilegedContainers`](#privilegedcontainers-host--trusted-default-off): `host` for kind driven from the Mac, `trusted` for a job that runs them through its own socket (which also needs `dockerSocket: any`). Check first: the socket's `GET /version` (`curl -s --unix-socket /var/run/docker.sock http://d/version`; the docker CLI drops the field) lists `privileged-containers` in `MicropodCapabilities` exactly when a privileged create would be taken there.
+
+### kind from the Mac
+
+```
+micropod machine cache policy --privileged host
+export DOCKER_HOST=unix://$HOME/.micropod/docker.sock
+kind create cluster
+kubectl get nodes                      # kind's kubeconfig names 127.0.0.1:<port> on the Mac
+kind load docker-image app:dev         # then imagePullPolicy: Never
+kind delete cluster
+```
+
+kind's node runs as on Docker: `--privileged`, systemd as PID 1 in a cgroup namespace of its own, `--volume /var` filled from the image, `/lib/modules` bound read-only, its API server published on `127.0.0.1`. kind asks for an IPv6 network first; the engine answers as a dockerd without IPv6, and kind makes its `kind` network IPv4 only. `kind delete cluster` leaves no container and no volume; the `kind` network stays, as on Docker (`docker network rm kind`).
+
+### kind in a job
+
+The job's container is of the trusted tier and holds its own socket:
+
+```
+micropod machine cache policy --docker-socket any --privileged trusted
+docker run --label io.micropod.cache.trust=trusted -v /var/run/docker.sock:/var/run/docker.sock <job image> ...
+```
+
+In the job, with the stock `docker`, `kind` and `kubectl`:
+
+```
+kind create cluster --config cluster.yaml   # one node, or a control plane and workers
+kubectl wait --for=condition=Ready nodes --all
+docker buildx build --load -t app:ci .
+kind load docker-image app:ci
+kind delete cluster
+```
+
+The nodes are the job's children: its socket sees and removes only them, and they go when the job's container is removed. The API server's port is published on the job's own loopback, so the kubeconfig kind writes (`https://127.0.0.1:<port>`) works in the job as it is. No other job reaches the nodes or that port.
+
+### docker-in-docker
+
+GitLab's `services: [docker:dind]` pattern: a privileged `docker:dind` beside the job, on the job's network, with the job's `docker` pointed at it.
+
+```
+docker run -d --privileged --name docker --network <the job's network> -e DOCKER_TLS_CERTDIR=/certs docker:28-dind
+docker cp docker:/certs/client ./certs            # once it logs "API listen on [::]:2376"
+export DOCKER_HOST=tcp://docker:2376 DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH=$PWD/certs
+docker run --rm alpine echo hi                    # the nested daemon pulls, builds and runs
+docker run -d -p 8080:80 nginx; wget -qO- http://docker:8080/
+```
+
+The nested daemon's `/var/lib/docker` is an anonymous volume on the machine's disk (the image's `VOLUME`), so its storage is overlay2 on a real file system, with cgroup v2. A port it publishes is on the dind container's address, reached from the job by the container's name. Remove the dind container with `docker rm -f -v` (or let the job's removal take it) to drop that volume.
+
+### Measured
+
+`scripts/gates/nested.sh --engine-from-tree` on a throwaway machine of 8 vCPUs and 16 GiB, kind v0.32.0 with `kindest/node:v1.36.1`, docker:28-dind, two runs on 2 Dec on a Mac that was also running its CI rig (load average near 60 during the second); receipts in `~/.micropod/gates/nested/<UTC>/`, with `timings.tsv`:
+
+| workload | first run | second run |
+| --- | --- | --- |
+| kind from the Mac, 1 node: `kind create cluster` returns / every node Ready | 13.8 s / 30.2 s | 62.0 s / 73.3 s |
+| kind in a job, 2 nodes | 28.9 s / 43.0 s | 32.1 s / 57.8 s |
+| kind in a job, 1 node, beside a running dind | 22.0 s / 40.6 s | 17.3 s / 35.4 s |
+| a node's `/var` filled from its image at its first start (988 files, 370 MiB) | | 0.5 to 2.4 s |
+| `kind load docker-image` of a small image, then a pod with `imagePullPolicy: Never` | | 1.3 s from the Mac, 3.7 s in the job |
+| docker:28-dind, `docker run` to its TLS API answering | 2.8 s | 6.0 s |
+| the job removed: its nodes and dind gone, no network or volume left | 1.3 s | 5.3 s |
+| an untrusted job's own `docker run` beside them | 1.8 s | 0.3 s |
+
+Every check passed in the second run (61): the refusals with the policy unset (and kind failing on them), kind from the Mac and in a job (a pod pulled by the node, Service DNS across two nodes, kubectl, kind load), dind (nested run, build and published port), an untrusted job that sees, reaches and may do none of it, and, after each cluster and after the job, no process, mount, populated cgroup, network namespace or kernel setting left over.
+
+Kernel settings no namespace covers, changed while kind ran, and written back when the last privileged container went (the engine's one line, after each cluster in both runs): `fs.file-max` 1642092 to 9223372036854775807 and `fs.nr_open` 1048576 to 1073741816 (the node's systemd), `kernel.panic` -1 to 10, `kernel.panic_on_oops` 0 to 1 and `vm.overcommit_memory` 0 to 1 (its kubelet). While a kind node runs, an oops anywhere on the machine panics it and every job on it goes with the reboot. docker:dind changed none. Every other difference after them was the per-interface `net.ipv4.conf.*` and `net.ipv6.conf.*` settings of the bridges and veths their networks added, which go with the interfaces.
+
+### What does not work
+
+- IPv6 and dual-stack clusters (kind's `networking.ipFamily: ipv6` or `dual`): the engine makes no IPv6 network.
+- Anything that loads a kernel module: the kernel has none to load (`CONFIG_MODULES` is off). What kind's nodes (kube-proxy, kindnetd, CoreDNS) and dind (overlay2, its bridge and NAT for a published port) used in the gate is built in.
+- `--network host`, `--pid host`, `--cgroupns=host` and the other host namespaces, under every setting.
+- kind's `extraMounts` of a path, like any bind, only from the job's own mounts on a job's socket.
+
 ## A GitHub Actions runner on the machine
 
 A runner that runs as a container on the machine, with `-v /var/run/docker.sock:/var/run/docker.sock`, drives `container:` jobs and `services:` through its family socket with the stock docker CLI. `scripts/gates/scale/runner-job.sh` runs the runner's command sequence for one job, command for command, and a step that uses the socket (run, build with the default builder and `cache-to`/`cache-from` `type=local` and inline, compose with health checks, `docker wait`, the Testcontainers reaper). Two things the runner's container must be given, as with any Docker daemon a runner container shares:
@@ -814,7 +935,7 @@ What the engine answers for each Docker CLI, compose and Testcontainers operatio
 
 ## Builds: buildx builders, the classic builder, privileged containers
 
-No job gets a privileged container, an added capability, a device or a weaker security profile: every job's containers share the machine's kernel. A create that asks for one is refused with HTTP 400 naming the Docker option and its value (`--privileged is not available on a shared engine: ...`, `--cap-add NET_ADMIN is not available on a shared engine ...`, `--security-opt seccomp=unconfined ...`, `--device /dev/kvm ...`, `--gpus ...`). `--security-opt no-new-privileges` and `--cap-add` of a capability every container already has (CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID) are accepted: alone they change nothing, and after `--cap-drop ALL` (compose's `cap_drop: [ALL]` with `cap_add: [CHOWN, SETGID, SETUID]`) the container keeps exactly those, as on Docker. Two privileged containers that CI tooling asks for are served instead, unprivileged (guest/runner `docker_standin_linux.go`):
+Unless the machine's owner allows them for a socket ([`privilegedContainers`](#privilegedcontainers-host--trusted-default-off)), no job gets a privileged container, an added capability, a device or a weaker security profile: every job's containers share the machine's kernel. A create that asks for one is refused with HTTP 400 naming the Docker option and its value (`--privileged is not available on a shared engine: ...`, `--cap-add NET_ADMIN is not available on a shared engine ...`, `--security-opt seccomp=unconfined ...`, `--device /dev/kvm ...`, `--gpus ...`), and each refusal ends with how the owner allows it (`micropod machine cache policy --privileged host`, or `trusted` for a trusted job's own socket). `--gpus` stays refused under every setting. `--security-opt no-new-privileges` and `--cap-add` of a capability every container already has (CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID) are accepted: alone they change nothing, and after `--cap-drop ALL` (compose's `cap_drop: [ALL]` with `cap_add: [CHOWN, SETGID, SETUID]`) the container keeps exactly those, as on Docker. Two privileged containers that CI tooling asks for are served instead, unprivileged, under every setting (guest/runner `docker_standin_linux.go`):
 
 - **A buildx docker-container builder** (`docker/setup-buildx-action` with its defaults, `docker buildx create --driver docker-container`): buildx creates `buildx_buildkit_<node>` from moby/buildkit, privileged, and talks to it by exec (`buildctl debug workers`, then `buildctl dial-stdio`). The engine creates that container offline (`NetworkMode none`), with no mount, no capability and no dependency cache, running its own idle launcher instead of buildkitd, labelled `io.micropod.stand-in=buildkitd`. It answers the builder's `buildctl dial-stdio` with the machine's buildkitd, through the same proxy as the socket's `/grpc`: a build there is the caller's (its own builds only, its family's cache-mount namespace, its image names), as with the default builder. `buildctl debug workers` and `buildkitd --version` answer for the machine's buildkitd; any other exec runs in the container. inspect, start, stop, logs, `docker cp`, `buildx inspect --bootstrap`, `buildx ls`, `buildx stop` and `buildx rm` work as on Docker, and the builder goes with its family. A builder's name is its job's, as with an engine for each job: two jobs at once whose workflow names its builder (setup-buildx-action's `name` with `cleanup: false`, as shorted's build-images does) each get a `buildx_buildkit_<name>0` of their own, and each socket finds only its own by that name: the host's socket finds its own builder by the name, and a job's by its ID, so a buildx on the Mac with the same builder name makes and removes its own. Any other container's name is still the machine's. What the create asked of its own buildkitd does not apply: its flags (setup-buildx-action's `--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host`), `network=host`, a config file. The machine's buildkitd grants no insecure entitlement, so `--allow security.insecure` or `--allow network.host` fails in buildkitd, as with a builder started without those flags. An image such a builder exports (`--push`, `--output type=image`) stays in the builder (`store=false`), as a builder container's own buildkitd keeps it; `--load` puts it in Docker's store through `docker load`.
 - **tonistiigi/binfmt** (`docker/setup-qemu-action`, or a script that runs it) registers QEMU in the kernel's binfmt_misc, which is the machine's. The engine answers what binfmt prints (`--version`; the status JSON setup-qemu-action reads, whose `supported` is the machine's platforms) and registers nothing: `--install` of a platform the machine runs (`amd64`, `arm64`, `all`) succeeds, `--install riscv64` (any platform the machine cannot run) fails naming it, and `--uninstall` leaves the machine's emulators in place.

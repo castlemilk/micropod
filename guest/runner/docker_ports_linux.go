@@ -798,7 +798,12 @@ func (s *dockerEngine) publish(ctx context.Context, c *dockerContainer, podID st
 	var open []*publishedPort
 	if kernelPublishedPorts() {
 		ip = os.Getenv("MICROPOD_PUBLISH_IPV4")
-		if s.direct != nil && (network == nil || network.Driver == "bridge") {
+		// Not for a privileged container: the direct path's NAT runs in the
+		// container's own network namespace, where a kind node's kube-proxy
+		// keeps its NodePort and hostPort NAT, and the first NAT of a
+		// connection is the only one, so a mapped NodePort would reach no
+		// pod. The machine's NAT (MP-PUB-IN) leaves the node's to the node.
+		if s.direct != nil && (network == nil || network.Driver == "bridge") && !c.Config.HostConfig.Privileged {
 			direct, err = s.direct.attach(ctx, s.node, podID, target)
 			if direct != nil {
 				open = append(open, &publishedPort{endpoint: direct})

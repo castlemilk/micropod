@@ -876,6 +876,13 @@ type cachePolicy struct {
 	// unlimitedPids processes: what a Docker daemon gives, for a machine
 	// whose scheduler admits work by the machine's real load). Host-owned.
 	DefaultLimits string `json:"defaultLimits,omitempty"`
+	// PrivilegedContainers says whose requests may create a privileged
+	// container (--privileged, --cap-add, --device, a weaker --security-opt;
+	// docker_privileged_linux.go): "" (no one's, the shipped default),
+	// privilegedHost (the machine's own socket) or privilegedTrusted (also a
+	// trusted job's own socket). A privileged container is root on the
+	// machine's kernel, which every job shares. Host-owned.
+	PrivilegedContainers string `json:"privilegedContainers,omitempty"`
 	// ImageNames says whose image names a job's tag, build, load and pull
 	// write, and which names a job's references resolve to: "" (the
 	// machine's one set of names, the shipped default) or imageNamesFamily
@@ -928,6 +935,14 @@ func (p cachePolicy) unlimitedByDefault() bool { return p.DefaultLimits == defau
 const (
 	dockerSocketTrusted = "trusted"
 	dockerSocketAny     = "any"
+)
+
+// The values of cachePolicy.PrivilegedContainers as the host writes them;
+// privilegedOff is recorded as "".
+const (
+	privilegedOff     = "off"
+	privilegedHost    = "host"
+	privilegedTrusted = "trusted"
 )
 
 // socketForAnyTier reports whether an untrusted or read-only container may be
@@ -1002,6 +1017,7 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 		ProxyUntrust  *bool           `json:"proxyUntrusted"`
 		DockerSocket  *string         `json:"dockerSocket"`
 		DefaultLimits *string         `json:"defaultLimits"`
+		Privileged    *string         `json:"privilegedContainers"`
 		ImageNames    *string         `json:"imageNames"`
 		SealedGo      json.RawMessage `json:"sealedGo"`
 		TrimStamp     *bool           `json:"goViewTrimStamp"`
@@ -1038,6 +1054,15 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 			pol.DefaultLimits = defaultLimitsNone
 		default:
 			return failClosedCachePolicy(), fmt.Errorf("unknown defaultLimits %q (expected job or none)", *wire.DefaultLimits)
+		}
+	}
+	if wire.Privileged != nil {
+		switch *wire.Privileged {
+		case "", privilegedOff:
+		case privilegedHost, privilegedTrusted:
+			pol.PrivilegedContainers = *wire.Privileged
+		default:
+			return failClosedCachePolicy(), fmt.Errorf("unknown privilegedContainers %q (expected off, host or trusted)", *wire.Privileged)
 		}
 	}
 	if wire.DefaultTrust != nil {
