@@ -511,7 +511,8 @@ final class ControlPlaneServiceTests: XCTestCase {
         XCTAssertEqual(report.phase, "stopped")
         let cpus = try XCTUnwrap(report.resources.first)
         XCTAssertEqual(cpus.configured, 4)
-        XCTAssertEqual(cpus.max, UInt64(min(ProcessInfo.processInfo.activeProcessorCount, 64)))
+        // Never below what is configured: a small host still offers the size it runs.
+        XCTAssertEqual(cpus.max, max(4, UInt64(min(ProcessInfo.processInfo.activeProcessorCount, 64))))
         XCTAssertEqual(report.resources[2].applies, "unavailable", "no disk.ext4: nothing to grow")
         let rest = await rest(api, .get, "/v1/rig/resources")
         XCTAssertEqual(rest.status, 200)
