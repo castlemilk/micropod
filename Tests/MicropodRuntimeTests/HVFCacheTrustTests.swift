@@ -106,6 +106,79 @@ final class HVFCacheTrustTests: XCTestCase {
         }
     }
 
+    func testPrivilegedContainersAreOffUntilSetRenderedForTheGuestAndNamedInTheSummary() throws {
+        let shipped = HVFMachineCachePolicy()
+        XCTAssertNil(shipped.privilegedContainers)
+        XCTAssertEqual(shipped.effectivePrivilegedContainers, .off)
+        XCTAssertNil(try rendered(shipped)["privilegedContainers"], "the shipped default leaves the guest's default")
+        let storedShipped = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(shipped)) as? [String: Any])
+        XCTAssertNil(storedShipped["privilegedContainers"], "unset is omitted from machine.json too")
+        XCTAssertFalse(shipped.summary.contains("privileged"), shipped.summary)
+        let absent = try JSONDecoder().decode(HVFMachineCachePolicy.self, from: Data(#"{"mode":"auto"}"#.utf8))
+        XCTAssertNil(absent.privilegedContainers)
+        XCTAssertEqual(absent.effectivePrivilegedContainers, .off)
+
+        for setting in HVFMachineCachePolicy.PrivilegedContainers.allCases {
+            var policy = shipped
+            policy.privilegedContainers = setting
+            XCTAssertEqual(policy.effectivePrivilegedContainers, setting)
+            // machine.json and the guest's copy carry the same string.
+            let stored = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: JSONEncoder().encode(policy)) as? [String: Any])
+            XCTAssertEqual(stored["privilegedContainers"] as? String, setting.rawValue)
+            XCTAssertEqual(try rendered(policy)["privilegedContainers"] as? String, setting.rawValue)
+            XCTAssertNil(try rendered(policy)["dockerSocket"], "the socket policy is its own setting")
+
+            let decoded = try JSONDecoder().decode(HVFMachineCachePolicy.self, from: JSONEncoder().encode(policy))
+            XCTAssertEqual(decoded, policy)
+            XCTAssertEqual(decoded.privilegedContainers, setting, "an explicit value is kept, off too")
+            XCTAssertTrue(
+                decoded.extra.isEmpty, "privilegedContainers is a known key, not passed through as an unknown one")
+            let fromWire = try JSONDecoder().decode(
+                HVFMachineCachePolicy.self, from: Data(#"{"privilegedContainers":"\#(setting.rawValue)"}"#.utf8))
+            XCTAssertEqual(fromWire.privilegedContainers, setting)
+        }
+
+        var host = shipped
+        host.privilegedContainers = .host
+        XCTAssertTrue(
+            host.summary.hasSuffix("; \(HVFMachineCachePolicy.privilegedContainersHostSummary)"), host.summary)
+        XCTAssertTrue(host.summary.contains("own Docker socket only"), host.summary)
+        XCTAssertFalse(host.summary.contains("trusted jobs"), host.summary)
+
+        var trusted = shipped
+        trusted.privilegedContainers = .trusted
+        XCTAssertTrue(
+            trusted.summary.hasSuffix("; \(HVFMachineCachePolicy.privilegedContainersTrustedSummary)"),
+            trusted.summary)
+        XCTAssertTrue(trusted.summary.contains("for trusted jobs"), trusted.summary)
+        XCTAssertTrue(trusted.summary.contains("root on the machine's kernel"), trusted.summary)
+        // Said whatever the cache mode, beside the other machine-wide settings.
+        trusted.mode = .off
+        trusted.dockerSocket = .any
+        XCTAssertEqual(
+            trusted.summary,
+            "off; \(HVFMachineCachePolicy.dockerSocketAnySummary); "
+                + HVFMachineCachePolicy.privilegedContainersTrustedSummary)
+
+        var off = shipped
+        off.privilegedContainers = .off
+        XCTAssertEqual(off.summary, shipped.summary, "off says nothing, set or not")
+
+        for raw in ["on", "true", "HOST", "any", "untrusted", ""] {
+            XCTAssertThrowsError(
+                try JSONDecoder().decode(
+                    HVFMachineCachePolicy.self, from: Data(#"{"privilegedContainers":"\#(raw)"}"#.utf8)), raw
+            ) { error in
+                XCTAssertTrue("\(error)".contains("off, host or trusted"), "\(error)")
+            }
+        }
+        // The earlier draft's boolean is not a value of this key.
+        XCTAssertThrowsError(
+            try JSONDecoder().decode(HVFMachineCachePolicy.self, from: Data(#"{"privilegedContainers":true}"#.utf8)))
+    }
+
     func testAnUnknownDockerSocketIsRefused() {
         for raw in ["everyone", "ANY", "untrusted", ""] {
             XCTAssertThrowsError(

@@ -62,6 +62,21 @@ func (s *dockerEngine) execUser(ctx context.Context, c *dockerContainer, user st
 }
 
 func (e *dockerExec) applyProcessOverrides(process map[string]json.RawMessage) error {
+	if e.privileged {
+		// docker exec --privileged: every capability, and privileges a
+		// set-ID program may raise, as dockerd gives the process. Its
+		// container's seccomp profile stays, as dockerd keeps it.
+		process["noNewPrivileges"] = json.RawMessage("false")
+		caps := make([]string, 0, len(allLinuxCapabilities))
+		for _, c := range allLinuxCapabilities {
+			caps = append(caps, "CAP_"+c)
+		}
+		set, err := json.Marshal(map[string][]string{"bounding": caps, "effective": caps, "permitted": caps})
+		if err != nil {
+			return err
+		}
+		process["capabilities"] = set
+	}
 	if e.user != nil {
 		user, err := json.Marshal(e.user)
 		if err != nil {

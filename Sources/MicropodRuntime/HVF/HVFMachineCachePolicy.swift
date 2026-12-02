@@ -71,6 +71,20 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         case none
     }
 
+    /// Who may create a privileged container (`docker run --privileged`:
+    /// every capability and device, no seccomp or AppArmor), as local
+    /// Kubernetes (kind) and docker-in-docker need. A privileged container is
+    /// root on the machine's kernel, which every job on the machine shares.
+    public enum PrivilegedContainers: String, Codable, Sendable, Equatable, CaseIterable {
+        /// Refused on every socket: the shipped default.
+        case off
+        /// Only requests on the machine's own Docker socket (the Mac's side).
+        case host
+        /// The machine's own socket, and the Docker socket of a job container
+        /// of the trusted tier. An untrusted job never gets one.
+        case trusted
+    }
+
     /// `sealedGo`: the sealed rig-wide Go build store the guest engine's own
     /// seeder fills with compiled standard-library and public third-party
     /// packages, and every Go build-cache view of every tier reads as its top
@@ -355,6 +369,9 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     /// What a container naming no limit gets (`DefaultLimits`). nil is not
     /// set: `job`. Host-owned like `dockerSocket`.
     public var defaultLimits: DefaultLimits?
+    /// Who may create privileged containers (`PrivilegedContainers`). nil is
+    /// not set: `off`. Host-owned like `dockerSocket`.
+    public var privilegedContainers: PrivilegedContainers?
     /// Optional L0 rig Go proxy list, a `GOPROXY` value (e.g.
     /// `http://10.42.0.1:7677/go|direct`). A gateway URL opens a host port
     /// only as `HVFHostPortAllowlist` allows.
@@ -383,7 +400,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         pnpmLegacyEnv: Bool = true, sharedL0: Bool = false, goProxy: String? = nil, npmRegistry: String? = nil,
         maxBytes: UInt64? = nil, maxAgeDays: Int? = nil, minFreeBytes: UInt64? = nil,
         defaultTrust: Trust? = nil, proxyUntrusted: Bool = false, dockerSocket: DockerSocket? = nil,
-        defaultLimits: DefaultLimits? = nil,
+        defaultLimits: DefaultLimits? = nil, privilegedContainers: PrivilegedContainers? = nil,
         buildkit: BuildKit = BuildKit(), sealedGo: SealedGo? = nil, goViewTrimStamp: Bool? = nil,
         extra: [String: JSONValue] = [:]
     ) {
@@ -404,6 +421,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         self.proxyUntrusted = proxyUntrusted
         self.dockerSocket = dockerSocket
         self.defaultLimits = defaultLimits
+        self.privilegedContainers = privilegedContainers
         self.buildkit = buildkit
         self.sealedGo = sealedGo
         self.goViewTrimStamp = goViewTrimStamp
@@ -419,10 +437,14 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     /// `defaultLimits` as the guest applies it.
     public var effectiveDefaultLimits: DefaultLimits { defaultLimits ?? .job }
 
+    /// `privilegedContainers` as the guest applies it.
+    public var effectivePrivilegedContainers: PrivilegedContainers { privilegedContainers ?? .off }
+
     static let knownKeys: Set<String> = [
         "version", "mode", "defaultScope", "allowedScopes", "tools", "goTrimpath", "pnpmLegacyEnv",
         "sharedL0", "goProxy", "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "defaultTrust",
-        "proxyUntrusted", "dockerSocket", "defaultLimits", "buildkit", "sealedGo", "goViewTrimStamp",
+        "proxyUntrusted", "dockerSocket", "defaultLimits", "privilegedContainers", "buildkit", "sealedGo",
+        "goViewTrimStamp",
     ]
 
     /// Missing keys take their defaults, like the rest of machine.json.
@@ -482,6 +504,16 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         } else {
             defaultLimits = nil
         }
+        if let raw = try c.decodeIfPresent(String.self, forKey: key("privilegedContainers")) {
+            guard let privileged = PrivilegedContainers(rawValue: raw) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: key("privilegedContainers"), in: c,
+                    debugDescription: "cache privilegedContainers must be off, host or trusted, got '\(raw)'")
+            }
+            privilegedContainers = privileged
+        } else {
+            privilegedContainers = nil
+        }
         buildkit = try c.decodeIfPresent(BuildKit.self, forKey: key("buildkit")) ?? defaults.buildkit
         sealedGo = try c.decodeIfPresent(SealedGo.self, forKey: key("sealedGo"))
         goViewTrimStamp = try c.decodeIfPresent(Bool.self, forKey: key("goViewTrimStamp"))
@@ -512,6 +544,9 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         if proxyUntrusted { try c.encode(proxyUntrusted, forKey: HVFJSONKey("proxyUntrusted")) }
         if let dockerSocket { try c.encode(dockerSocket.rawValue, forKey: HVFJSONKey("dockerSocket")) }
         if let defaultLimits { try c.encode(defaultLimits.rawValue, forKey: HVFJSONKey("defaultLimits")) }
+        if let privilegedContainers {
+            try c.encode(privilegedContainers.rawValue, forKey: HVFJSONKey("privilegedContainers"))
+        }
         try c.encode(buildkit, forKey: HVFJSONKey("buildkit"))
         try c.encodeIfPresent(sealedGo, forKey: HVFJSONKey("sealedGo"))
         try c.encodeIfPresent(goViewTrimStamp, forKey: HVFJSONKey("goViewTrimStamp"))
@@ -658,6 +693,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         let socket =
             (effectiveDockerSocket == .any ? "; \(Self.dockerSocketAnySummary)" : "")
             + (effectiveDefaultLimits == .none ? "; \(Self.defaultLimitsNoneSummary)" : "")
+            + (Self.privilegedContainersSummary(effectivePrivilegedContainers).map { "; \($0)" } ?? "")
         switch mode {
         case .off: return "off\(socket)"
         case .auto:
@@ -680,6 +716,25 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     public static let dockerSocketAnySummary =
         "docker socket for any container (shared engine: untrusted jobs get a family-scoped Docker socket and "
         + "share this machine's kernel, images and build cache; they still only read the dependency caches)"
+
+    /// What `privilegedContainers: host` relaxes, in one line.
+    public static let privilegedContainersHostSummary =
+        "privileged containers on the machine's own Docker socket only (kind, docker-in-docker; each is root on "
+        + "the machine's kernel, which every job shares)"
+
+    /// What `privilegedContainers: trusted` relaxes, in one line.
+    public static let privilegedContainersTrustedSummary =
+        "privileged containers on the machine's own Docker socket and for trusted jobs (kind, docker-in-docker; "
+        + "each is root on the machine's kernel, which every job shares; an untrusted job never gets one)"
+
+    /// The summary's words for `setting`; nil for `off`, which says nothing.
+    public static func privilegedContainersSummary(_ setting: PrivilegedContainers) -> String? {
+        switch setting {
+        case .off: return nil
+        case .host: return privilegedContainersHostSummary
+        case .trusted: return privilegedContainersTrustedSummary
+        }
+    }
 }
 
 // MARK: - The rendered file

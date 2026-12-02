@@ -182,6 +182,55 @@ final class MachineCommandsTests: XCTestCase {
         }
     }
 
+    func testPrivilegedFlag() throws {
+        let trusted = try policy(["--privileged", "trusted"])
+        XCTAssertEqual(trusted.privilegedContainers, .trusted)
+        XCTAssertNil(trusted.dockerSocket, "privileged containers leave the socket policy alone")
+        XCTAssertNil(trusted.defaultLimits)
+        XCTAssertEqual(try policy(["--privileged", "HOST"]).privilegedContainers, .host)
+        // off is kept as a value, as --default-limits job is.
+        let off = try policy(["--privileged", "off"], from: trusted)
+        XCTAssertEqual(off.privilegedContainers, .off)
+        XCTAssertEqual(off.effectivePrivilegedContainers, .off)
+        XCTAssertEqual(
+            try policy(["--share-l0", "on"], from: trusted).privilegedContainers, .trusted, "other flags keep it")
+        XCTAssertNil(try policy(["--share-l0", "on"]).privilegedContainers, "other flags leave it unset")
+        for bad in ["on", "true", "1", "any", "untrusted", ""] {
+            XCTAssertThrowsError(try policy(["--privileged", bad]), bad) { error in
+                XCTAssertTrue(error is UsageError, "\(bad): \(error)")
+                XCTAssertTrue(
+                    "\(error)".contains("--privileged wants off, host or trusted, got '\(bad)'"), "\(bad): \(error)")
+            }
+        }
+    }
+
+    func testPrivilegedLineSaysWhatEachSettingMeans() {
+        var policy = HVFMachineCachePolicy()
+        XCTAssertEqual(
+            MachineCommands.privilegedLine(policy),
+            "privileged:      off (not set) (privileged containers are refused on every socket)")
+        policy.privilegedContainers = .off
+        XCTAssertEqual(
+            MachineCommands.privilegedLine(policy),
+            "privileged:      off (privileged containers are refused on every socket)")
+        policy.privilegedContainers = .host
+        XCTAssertEqual(
+            MachineCommands.privilegedLine(policy),
+            "privileged:      host (privileged containers (kind, docker-in-docker) may be created only on the "
+                + "machine's own Docker socket; a privileged container is root on the machine's kernel, which "
+                + "every job shares)")
+        policy.privilegedContainers = .trusted
+        XCTAssertEqual(
+            MachineCommands.privilegedLine(policy),
+            "privileged:      trusted (privileged containers (kind, docker-in-docker) may be created on the "
+                + "machine's own Docker socket and by trusted jobs on theirs; a privileged container is root on "
+                + "the machine's kernel, which every job shares)")
+        for setting in HVFMachineCachePolicy.PrivilegedContainers.allCases {
+            policy.privilegedContainers = setting
+            XCTAssertFalse(MachineCommands.privilegedLine(policy).contains("\n"), "one line: \(setting)")
+        }
+    }
+
     func testCapacityLines() {
         var report = Micropod_V1_MachineCapacity.with {
             $0.cpus = 16

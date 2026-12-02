@@ -165,6 +165,11 @@ type dockerContainer struct {
 }
 type dockerEngine struct {
 	buildkitSocket string
+	// sysctls is the kernel settings' baseline privileged containers'
+	// changes go back to (docker_privileged_linux.go), recorded before the
+	// first one starts.
+	sysctls     *privilegedSysctls
+	sysctlsOnce sync.Once
 	// builds records the socket each build solved through the Docker
 	// socket proxy came from, so a delegated socket reaches only its own
 	// (dockerBuildRefs).
@@ -867,6 +872,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		imagePlatformName = platforms.Format(p)
 	}
 	spec.ExposedPorts = mergeImageExposedPorts(spec.ExposedPorts, img.GetInfo()["info"])
+	spec.withImageVolumes(imageVolumes(img.GetInfo()["info"]))
 	if err := s.configureDockerHealth(ctx, &spec, img.GetImage().GetId()); err != nil {
 		return nil, err
 	}
@@ -1038,15 +1044,7 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 			if creator.Cache != nil && creator.Cache.Scope != "" {
 				req.origin.creatorScope = creator.Cache.Scope // decided at its create
 			}
-			req.origin.creatorTier = trustTrusted
-			if creator.cacheReadOnly(pol) {
-				// A reader's own name for its tier (readonly or untrusted);
-				// a legacy plan read as untrusted has none.
-				req.origin.creatorTier = trustUntrusted
-				if creator.Cache != nil && creator.Cache.ReadOnly {
-					req.origin.creatorTier = creator.Cache.tier()
-				}
-			}
+			req.origin.creatorTier = creator.creatorTier(pol)
 		}
 		s.mu.Unlock()
 	}
@@ -1374,6 +1372,10 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 	if err != nil {
 		return err
 	}
+	if err := s.copyUpVolumes(c); err != nil {
+		lease.Close()
+		return err
+	}
 	p, err := s.prepareStart(c, viewer)
 	if err != nil {
 		lease.Close()
@@ -1413,7 +1415,7 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		var bridgeRetireErr error
 		hooks := processHooks{
 			created: func(ctx context.Context, podID, id string) error {
-				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 && !c.Config.needsOCISpec() {
+				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 && !c.Config.needsOCISpec() && !c.Config.HostConfig.Privileged {
 					return nil
 				}
 				if jobParent != "" {
@@ -1544,6 +1546,11 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			hooks.runtimeLogDir = c.dir()
 		}
 		hooks.tornDown = s.metrics.teardownPhase.observe
+		if c.Config.HostConfig.Privileged {
+			// CRI admits a privileged container only into a privileged pod.
+			hooks.privileged = true
+			s.recordSysctlBaseline()
+		}
 		hooks.exited = func() {
 			s.memoryPressure.remove(runtimeID)
 			s.mu.Lock()
@@ -1564,6 +1571,9 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 			}
 		}
 		res, runErr := s.node.runProcess(ctx, j, "crun", hooks)
+		if c.Config.HostConfig.Privileged {
+			s.privilegedGone(c)
+		}
 		if runtimeID != "" {
 			s.memoryPressure.remove(runtimeID)
 		}
@@ -1962,6 +1972,12 @@ func (n node) installDockerOCI(ctx context.Context, podID, id string, config doc
 		record.GetSpec().GetTypeUrl() != dockerExecSpecType {
 		return errors.New("containerd OCI spec does not match the owned CRI container")
 	}
+	if config.HostConfig.Privileged {
+		record.Spec.Value, err = specWithPrivileged(record.Spec.Value)
+		if err != nil {
+			return fmt.Errorf("configure OCI cgroup namespace: %w", err)
+		}
+	}
 	if len(config.HostConfig.Tmpfs) != 0 {
 		record.Spec.Value, err = config.specWithTmpfs(record.Spec.Value)
 		if err != nil {
@@ -2027,6 +2043,7 @@ func (s *dockerEngine) removeLocked(c *dockerContainer) (err error) {
 	c.removed = true
 	c.cancelRestartLocked()
 	s.dropAnonymousVolumesLocked(c)
+	copyUpLocks.Delete(c.ID)
 	for id, e := range s.execs {
 		if e.container == c {
 			delete(s.execs, id)

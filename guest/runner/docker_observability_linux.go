@@ -141,6 +141,7 @@ var micropodRouteKeys = map[string]bool{
 	"micropod/capacity":            true,
 	"micropod/families/prune":      true,
 	"micropod/containers/summary":  true,
+	"micropod/debug/residue":       true,
 	"micropod/metrics":             true,
 	"micropod/stats/containers":    true,
 	"micropod/stats/families":      true,

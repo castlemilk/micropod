@@ -310,6 +310,9 @@ func (p *dockerPID1) startCopies(write outputSink, abort context.CancelFunc) {
 				p.output.advanced()
 			}
 			if err != nil {
+				if p.tty && errors.Is(err, unix.EIO) && p.ttyReopened() {
+					continue
+				}
 				if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) &&
 					!(p.tty && errors.Is(err, unix.EIO)) {
 					p.recordOutputError(err, abort)
@@ -334,6 +337,19 @@ func (p *dockerPID1) startCopies(write outputSink, abort context.CancelFunc) {
 			input = p.files[2]
 		}
 		go p.runInput(input)
+	}
+}
+
+// ttyReopened waits out a terminal no process has open (EIO on its
+// master): systemd as PID 1 hangs up its console (vhangup) and opens it
+// again, and what it writes after is the container's output, as Docker's
+// logs show it. It reports false once the generation is finishing.
+func (p *dockerPID1) ttyReopened() bool {
+	select {
+	case <-p.closed:
+		return false
+	case <-time.After(100 * time.Millisecond):
+		return true
 	}
 }
 

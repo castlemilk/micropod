@@ -136,10 +136,7 @@ func dockerPID1Signal(raw string) (unix.Signal, error) {
 	if raw == "" {
 		return unix.SIGKILL, nil
 	}
-	if value, err := strconv.ParseUint(raw, 10, 8); err == nil && value > 0 && value <= 64 {
-		return unix.Signal(value), nil
-	}
-	if sig := unix.SignalNum("SIG" + strings.TrimPrefix(strings.ToUpper(raw), "SIG")); sig != 0 {
+	if sig, ok := linuxSignal(raw); ok {
 		return sig, nil
 	}
 	return 0, fail(400, "invalid container signal")

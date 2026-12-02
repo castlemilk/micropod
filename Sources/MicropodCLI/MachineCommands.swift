@@ -82,6 +82,7 @@ enum MachineCommands {
                                    [--allow-scopes a,b*] [--tools go,npm,…|all] [--go-trimpath on|off]
                                    [--default-trust trusted|untrusted] [--proxy-untrusted on|off]
                                    [--docker-socket trusted|any] [--default-limits job|none]
+                                   [--privileged off|host|trusted]
                                    [--pnpm-legacy-env on|off] [--register-buildx on|off]
                                                   the dependency-cache policy every container on the
                                                   machine's Docker socket gets (machine.json `cache`);
@@ -743,7 +744,7 @@ enum MachineCommands {
         "--mode", "--default-scope", "--allow-scopes", "--tools", "--go-trimpath", "--pnpm-legacy-env",
         "--register-buildx", "--share-l0", "--go-proxy", "--npm-registry", "--max-bytes", "--max-age-days",
         "--min-free-bytes", "--default-trust", "--proxy-untrusted", "--docker-socket",
-        "--default-limits",
+        "--default-limits", "--privileged",
     ]
 
     /// `machine capacity`: the report `GetMachineCapacity` answers, read
@@ -818,7 +819,7 @@ enum MachineCommands {
                     + "[--go-proxy URL|off] [--npm-registry URL|off] [--max-bytes SIZE|off] "
                     + "[--max-age-days N|off] [--min-free-bytes SIZE|off] "
                     + "[--default-trust trusted|untrusted] [--proxy-untrusted on|off] "
-                    + "[--docker-socket trusted|any] [--default-limits job|none] "
+                    + "[--docker-socket trusted|any] [--default-limits job|none] [--privileged off|host|trusted] "
                     + "[--go-trimpath on|off] [--pnpm-legacy-env on|off] [--register-buildx on|off]")
         }
         let parsed = try parseArgs(
@@ -925,6 +926,13 @@ enum MachineCommands {
                     message: "machine cache policy: --default-limits wants job or none, got '\(raw)'")
             }
             policy.defaultLimits = limits
+        }
+        if let raw = parsed.value("--privileged") {
+            guard let privileged = HVFMachineCachePolicy.PrivilegedContainers(rawValue: raw.lowercased()) else {
+                throw UsageError(
+                    message: "machine cache policy: --privileged wants off, host or trusted, got '\(raw)'")
+            }
+            policy.privilegedContainers = privileged
         }
         if let raw = parsed.value("--go-proxy") {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
@@ -1072,6 +1080,7 @@ enum MachineCommands {
                 + (policy.effectiveDefaultLimits == .none
                     ? " (a container naming no limit gets no CPU quota, the machine's memory and 65536 processes)"
                     : " (a container naming no limit gets 1 CPU, 1 GiB and 512 processes)"))
+        print(privilegedLine(policy))
         if let gp = policy.goProxy { print("go proxy (L0):   \(gp)") }
         if let nr = policy.npmRegistry { print("npm proxy (L0):  \(nr)") }
         if let maxB = policy.maxBytes { print("budget ceiling:  \(CacheCommands.formatBytes(maxB))") }
@@ -1084,6 +1093,26 @@ enum MachineCommands {
         case false?: print("applies at next start")
         case nil: break
         }
+    }
+
+    /// The `privileged:` line of `machine cache policy`.
+    static func privilegedLine(_ policy: HVFMachineCachePolicy) -> String {
+        let kernel = "; a privileged container is root on the machine's kernel, which every job shares"
+        let meaning: String
+        switch policy.effectivePrivilegedContainers {
+        case .off:
+            meaning = "privileged containers are refused on every socket"
+        case .host:
+            meaning =
+                "privileged containers (kind, docker-in-docker) may be created only on the machine's own "
+                + "Docker socket\(kernel)"
+        case .trusted:
+            meaning =
+                "privileged containers (kind, docker-in-docker) may be created on the machine's own Docker "
+                + "socket and by trusted jobs on theirs\(kernel)"
+        }
+        return "privileged:      \(policy.effectivePrivilegedContainers.rawValue)"
+            + (policy.privilegedContainers == nil ? " (not set)" : "") + " (\(meaning))"
     }
 
     // MARK: builder

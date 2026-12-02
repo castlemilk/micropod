@@ -176,7 +176,7 @@ func refusePrivilegeOptions(h map[string]any) error {
 	const why = "every job's containers share this machine's kernel, so it would reach the other jobs and the machine itself"
 	if privileged, _ := h["Privileged"].(bool); privileged {
 		return errors.New("--privileged is not available on a shared engine: " + why +
-			". A BuildKit builder (docker buildx create --driver docker-container, docker/setup-buildx-action) and tonistiigi/binfmt (docker/setup-qemu-action) are served without it; build other images with the default builder, or run the job on a machine of its own")
+			". A BuildKit builder (docker buildx create --driver docker-container, docker/setup-buildx-action) and tonistiigi/binfmt (docker/setup-qemu-action) are served without it; build other images with the default builder, or run the job on a machine of its own. " + privilegedAdvice)
 	}
 	delete(h, "Privileged")
 	if caps := capabilityNames(stringList(h["CapAdd"])); len(caps) > 0 {
@@ -187,15 +187,15 @@ func refusePrivilegeOptions(h map[string]any) error {
 			}
 		}
 		if len(refused) > 0 {
-			return fmt.Errorf("--cap-add %s is not available on a shared engine: %s; --cap-add is not available beyond what every container keeps: %s", strings.Join(refused, ","), why,
-				strings.Join(defaultContainerCapabilities, ", "))
+			return fmt.Errorf("--cap-add %s is not available on a shared engine: %s; --cap-add is not available beyond what every container keeps: %s. %s", strings.Join(refused, ","), why,
+				strings.Join(defaultContainerCapabilities, ", "), privilegedAdvice)
 		}
 	}
 	delete(h, "CapAdd")
 	if opts := stringList(h["SecurityOpt"]); len(opts) > 0 {
 		for _, o := range opts {
 			if !noNewPrivilegesOption(o) {
-				return fmt.Errorf("--security-opt %s is not available on a shared engine: %s; every container runs with no-new-privileges and the engine's seccomp profile, and --security-opt is not available beyond no-new-privileges", o, why)
+				return fmt.Errorf("--security-opt %s is not available on a shared engine: %s; every container runs with no-new-privileges and the engine's seccomp profile, and --security-opt is not available beyond no-new-privileges. %s", o, why, privilegedAdvice)
 			}
 		}
 	}
@@ -211,7 +211,7 @@ func refusePrivilegeOptions(h map[string]any) error {
 		if len(names) > 0 {
 			option += " " + strings.Join(names, ",")
 		}
-		return fmt.Errorf("%s is not available on a shared engine: %s; --device is not available for any of the machine's devices", option, why)
+		return fmt.Errorf("%s is not available on a shared engine: %s; --device is not available for any of the machine's devices. %s", option, why, privilegedAdvice)
 	}
 	if requests, ok := h["DeviceRequests"].([]any); ok && len(requests) > 0 {
 		return errors.New("--gpus is not available: this machine has no GPU to give a container")

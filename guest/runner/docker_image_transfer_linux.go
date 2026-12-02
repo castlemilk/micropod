@@ -88,6 +88,10 @@ var runImageImport = func(ctx context.Context, args []string, stdin io.Reader, o
 // before the rename, and the second import goes through the same rename, and
 // the same check, as the first.
 func (s *dockerEngine) importImages(w http.ResponseWriter, r *http.Request, sc imageScope) error {
+	// The body is an image archive of any size (a kind node image is over a
+	// gigabyte): the server's 30-second read limit is for request headers
+	// and small bodies, not this one.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	ctx := r.Context()
 	var body io.Reader = r.Body
 	var spool *loadSpool
@@ -223,21 +227,9 @@ func (n node) loadedImage(ctx context.Context, target *types.Descriptor, loaded 
 // their names renamed (renameImageArchive); wait closes it and returns the
 // rename's error once every byte is out.
 func renamedArchive(dst io.Writer, rename func(string) (string, error)) (io.Writer, func(error) error) {
-	reader, writer := io.Pipe()
-	done := make(chan error, 1)
-	go func() {
-		err := renameImageArchive(dst, reader, rename)
-		reader.CloseWithError(err)
-		done <- err
-	}()
-	return writer, func(cause error) error {
-		writer.CloseWithError(cause)
-		err := <-done
-		if cause != nil {
-			return cause
-		}
-		return err
-	}
+	return filteredArchive(dst, func(dst io.Writer, src io.Reader) error {
+		return renameImageArchive(dst, src, rename)
+	})
 }
 
 func (s *dockerEngine) exportImages(w http.ResponseWriter, r *http.Request, refs []string) error {
@@ -300,6 +292,14 @@ func (s *dockerEngine) exportImages(w http.ResponseWriter, r *http.Request, refs
 	if sc.family() {
 		out, finish = renamedArchive(w, sc.saveName)
 	}
+	// Each image's entry names the manifest the archive holds
+	// (onePlatformArchive), and then the family's names.
+	renamed, finishRename := out, finish
+	out, finish = filteredArchive(renamed, func(dst io.Writer, src io.Reader) error {
+		return onePlatformArchive(dst, src, "linux/arm64")
+	})
+	finishOne := finish
+	finish = func(cause error) error { return finishRename(finishOne(cause)) }
 	_, err = out.Write(first[:n])
 	if err == nil {
 		_, err = io.Copy(out, p)

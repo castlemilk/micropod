@@ -71,8 +71,9 @@ func (s *dockerEngine) containerCgroup(ctx context.Context, c *dockerContainer) 
 // for every exit under a poll.
 var errProcessGone = errors.New("the container's process has exited")
 
-// processCgroup is the cgroup v2 path of pid, read under procRoot, checked to
-// be the cgroup CRI made for runtime container id.
+// processCgroup is the cgroup CRI made for runtime container id, from the
+// cgroup v2 path of pid read under procRoot: pid's own, or the one it lies
+// below (containerCgroupRoot).
 func processCgroup(procRoot string, pid int, id string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cgroup"))
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
@@ -82,10 +83,31 @@ func processCgroup(procRoot string, pid int, id string) (string, error) {
 		return "", err
 	}
 	cg, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "0::")
-	if !ok || !filepath.IsAbs(cg) || filepath.Base(cg) != id || filepath.Clean(cg) != cg {
-		return "", errors.New("the container's process is not in its cgroup")
+	if root, inside := containerCgroupRoot(cg, id); ok && inside {
+		return root, nil
 	}
-	return cg, nil
+	return "", errors.New("the container's process is not in its cgroup")
+}
+
+// containerCgroupRoot is the cgroup of container id that cg (a cgroup v2
+// path) is, or lies below: a container with a cgroup namespace of its own
+// may move its processes into cgroups it makes in it (systemd as a kind
+// node's PID 1 moves itself to init.scope). False when cg is not clean and
+// absolute, or names no cgroup of id's.
+func containerCgroupRoot(cg, id string) (string, bool) {
+	if id == "" || !filepath.IsAbs(cg) || filepath.Clean(cg) != cg {
+		return "", false
+	}
+	if filepath.Base(cg) == id {
+		return cg, true
+	}
+	parts := strings.Split(cg, "/")
+	for i, part := range parts {
+		if part == id {
+			return strings.Join(parts[:i+1], "/"), true
+		}
+	}
+	return "", false
 }
 
 // pauseContainer is POST /containers/{id}/pause and /unpause.

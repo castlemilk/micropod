@@ -4,6 +4,12 @@ version = 3
   default_runtime_name = "crun"
 [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.crun]
   runtime_type = "io.containerd.runc.v2"
+  # A privileged container (only when the machine's policy allows one) sees
+  # the runtime's default devices and the few the engine adds, not the
+  # machine's disks; its device cgroup still allows every device, as
+  # Docker's --privileged does. Tidiness against accidents, not isolation.
+  privileged_without_host_devices = true
+  privileged_without_host_devices_all_devices_allowed = true
 [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.crun.options]
   BinaryName = "/opt/micropod-oci/crun-1.31-arm64"
 
