@@ -88,6 +88,9 @@ struct MicropodCLI {
         if let docker = DockerCommands.route(args) {
             exit(await DockerCommands.main(docker.args, json: docker.json))
         }
+        if let kind = KindCommands.route(args) {
+            exit(await KindCommands.main(kind.args, json: kind.json))
+        }
         if let status = StatusCommand.route(args) {
             exit(await StatusCommand.main(status.args, json: status.json, cliPath: status.cliPath))
         }
@@ -271,6 +274,10 @@ struct MicropodCLI {
                                              docker context `micropod` on the hvf machine for the
                                              docker CLI, compose and buildx; --use selects it
                                              (`micropod docker help`)
+          kind create|delete|get|export|load|status
+                                             fast, lightweight, kind-compatible Kubernetes on the hvf
+                                             machine (k3s + static CNI + zero-vsock image loading;
+                                             `micropod kind help`)
           k8s enable|up|down|status          lightweight Kubernetes (opt-in; k3s micro-VM + MetalLB)
           k8s load <ref|file.tar>|images     push images into the cluster via the host puller
           system start|stop|logs             daemon control + log access
