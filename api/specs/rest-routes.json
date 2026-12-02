@@ -96,6 +96,16 @@
   },
   {
     "method": "GET",
+    "path": "/v1/rig/resources",
+    "description": ""
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/rig/resources",
+    "description": ""
+  },
+  {
+    "method": "GET",
     "path": "/v1/rig/capacity",
     "description": "Live HVF guest CPU, memory, and container capacity (0.2 ms RPC)."
   },

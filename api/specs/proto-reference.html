@@ -1363,6 +1363,18 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.MachineResource"><span class="badge">M</span>MachineResource</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineResources"><span class="badge">M</span>MachineResources</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineResourcesHost"><span class="badge">M</span>MachineResourcesHost</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.MachineUsage"><span class="badge">M</span>MachineUsage</a>
                 </li>
               
@@ -1404,6 +1416,14 @@
               
                 <li>
                   <a href="#micropod.v1.SetMachineAutostartRequest"><span class="badge">M</span>SetMachineAutostartRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.SetMachineResourcesRequest"><span class="badge">M</span>SetMachineResourcesRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.SetMachineResourcesResult"><span class="badge">M</span>SetMachineResourcesResult</a>
                 </li>
               
                 <li>
@@ -15488,6 +15508,264 @@ when it could not be read. </p></td>
 
         
       
+        <h3 id="micropod.v1.MachineResource">MachineResource</h3>
+        <p>One resource of the machine's size (GetMachineResources). Every value is</p><p>in `unit`.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>name</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age or
+cache_min_free. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unit</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>vcpus, bytes or days. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>current</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>What the running machine has; unset while it does not run or when it
+cannot be read. A cache setting is in force as configured. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>configured</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>What the next start gets: machine.json, or the disk image&#39;s size. 0 is
+a cache setting that is off. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pending</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>A change that waits for the next restart; unset when none waits. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>used</td>
+                  <td><a href="#double">double</a></td>
+                  <td>optional</td>
+                  <td><p>In use now: busy vCPUs, memory the guest uses, bytes on the disk&#39;s
+filesystem (the cache budget: on the cache disk); unset while the
+machine does not serve. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>min</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>The values a change may take: min to max in steps of step. A disk&#39;s min
+is its size now; a cache setting may also be 0 (off). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>max</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>step</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>applies</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>live (applies at once), restart (at the next restart) or unavailable. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>bounds</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Where min and max come from, one line. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unavailable</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Why it cannot be changed (applies = unavailable). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>host_allocated_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>What a disk image takes on the Mac now (it is sparse). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineResources">MachineResources</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>resources</td>
+                  <td><a href="#micropod.v1.MachineResource">MachineResource</a></td>
+                  <td>repeated</td>
+                  <td><p>cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age,
+cache_min_free, in that order. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>phase</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>running, starting, stopping, stopped or failed. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>restart_pending</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>A change waits and the machine runs: a restart applies it. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>host</td>
+                  <td><a href="#micropod.v1.MachineResourcesHost">MachineResourcesHost</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers_running</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td>optional</td>
+                  <td><p>The containers running now, which a restart stops; unset when the
+guest did not say. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last_outcome</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>What the last start made of a change: applied, undone after a failed
+first boot, or a disk grow that failed; and when (RFC 3339). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last_outcome_at</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last_outcome_failed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>notes</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>Why a figure is missing, and how to recover. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineResourcesHost">MachineResourcesHost</h3>
+        <p>The Mac's share of the bounds.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>cpus</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>memory_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>memory_reserve_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>Kept for macOS and its apps: the machine gets at most memory_bytes less
+this. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>volume_free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>The volume that holds the disks: free space, the part kept free, and
+what the sparse disks may still write before they are full. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>volume_reserve_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>disks_unwritten_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.MachineUsage">MachineUsage</h3>
         <p></p>
 
@@ -16126,6 +16404,148 @@ and the same as a number of CPUs. </p></td>
 
         
       
+        <h3 id="micropod.v1.SetMachineResourcesRequest">SetMachineResourcesRequest</h3>
+        <p>Every field that is set is a change; one left out keeps its value. 0 turns</p><p>a cache setting off.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>cpus</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>memory_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>A whole number of MiB. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>os_disk_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_disk_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_budget_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>The engine cache&#39;s total ceiling (machine.json cache.maxBytes). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_max_age_days</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cache_min_free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>revert_pending</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Drop every change that waits for a restart: vCPUs and memory back to
+what runs (stopped: to the size before a change that never booted), no
+disk grow. Not with a change. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>dry_run</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Check only: the reply says what would change; nothing is written. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>restart</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Apply what waits now: restart a running machine (as ControlMachine
+restart), or grow a stopped machine&#39;s disks without booting it. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>force</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>With restart: restart even while containers run (interrupts them). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.SetMachineResourcesResult">SetMachineResourcesResult</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>resources</td>
+                  <td><a href="#micropod.v1.MachineResources">MachineResources</a></td>
+                  <td></td>
+                  <td><p>The machine&#39;s size afterwards. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>changes</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>One line per change made (dry_run: that would be made). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>warnings</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>applied_now</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>restart: the machine restarted, or its disks grew, to apply them. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.SetRigModeRequest">SetRigModeRequest</h3>
         <p></p>
 
@@ -16437,6 +16857,34 @@ when `start`. Local sources only: nothing is downloaded. Re-running
 keeps what is there. A step that cannot be done is a failed step in the
 reply (`ok` false), never a partial install: every source is checked
 before anything is written.</p></td>
+              </tr>
+            
+              <tr>
+                <td>GetMachineResources</td>
+                <td><a href="#micropod.v1.Empty">Empty</a></td>
+                <td><a href="#micropod.v1.MachineResources">MachineResources</a></td>
+                <td><p>The machine&#39;s size (GET /v1/rig/resources): its vCPUs, memory, OS and
+cache disks and the engine cache&#39;s budget. For each: what the running
+machine has, what the next start gets, a change waiting for a restart,
+what is in use, the bounds this Mac allows and what a change needs.
+Never boots anything; while the machine serves, one guest request (the
+one GetMachineCapacity makes) for what is in use.</p></td>
+              </tr>
+            
+              <tr>
+                <td>SetMachineResources</td>
+                <td><a href="#micropod.v1.SetMachineResourcesRequest">SetMachineResourcesRequest</a></td>
+                <td><a href="#micropod.v1.SetMachineResourcesResult">SetMachineResourcesResult</a></td>
+                <td><p>Change the machine&#39;s size (PUT /v1/rig/resources). Every field is
+checked against the bounds GetMachineResources reports before anything
+is written (a disk is never shrunk). The cache budget applies at once;
+vCPUs and memory are written to machine.json and apply at the next
+restart; a larger disk is recorded and grown offline before the next
+start&#39;s boot. `restart` applies what waits now: a running machine
+restarts as ControlMachine restart does, deferred
+(`failed_precondition`, the change kept) while containers run unless
+`force`. A new size whose first boot fails is undone and the machine
+boots with the size before it.</p></td>
               </tr>
             
           </tbody>

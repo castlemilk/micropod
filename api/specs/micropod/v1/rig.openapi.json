@@ -368,6 +368,65 @@
         }
       }
     },
+    "/api/micropod.v1.RigService/GetMachineResources": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetMachineResources",
+        "description": "The machine's size (GET /v1/rig/resources): its vCPUs, memory, OS and\n cache disks and the engine cache's budget. For each: what the running\n machine has, what the next start gets, a change waiting for a restart,\n what is in use, the bounds this Mac allows and what a change needs.\n Never boots anything; while the machine serves, one guest request (the\n one GetMachineCapacity makes) for what is in use.",
+        "operationId": "micropod.v1.RigService.GetMachineResources",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.MachineResources"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/micropod.v1.RigService/GetMachineStatus": {
       "post": {
         "tags": [
@@ -774,6 +833,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.HVFMachineStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/SetMachineResources": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "SetMachineResources",
+        "description": "Change the machine's size (PUT /v1/rig/resources). Every field is\n checked against the bounds GetMachineResources reports before anything\n is written (a disk is never shrunk). The cache budget applies at once;\n vCPUs and memory are written to machine.json and apply at the next\n restart; a larger disk is recorded and grown offline before the next\n start's boot. `restart` applies what waits now: a running machine\n restarts as ControlMachine restart does, deferred\n (`failed_precondition`, the change kept) while containers run unless\n `force`. A new size whose first boot fails is undone and the machine\n boots with the size before it.",
+        "operationId": "micropod.v1.RigService.SetMachineResources",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.SetMachineResourcesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.SetMachineResourcesResult"
                 }
               }
             }
@@ -3398,6 +3516,233 @@
         "additionalProperties": false,
         "description": "The guest kernel's pressure stall information: the percentage of the last\n 10, 60 and 300 seconds in which some, or all, tasks were stalled on a\n resource. available is false on a kernel without it."
       },
+      "micropod.v1.MachineResource": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "name",
+            "description": "cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age or\n cache_min_free."
+          },
+          "unit": {
+            "type": "string",
+            "title": "unit",
+            "description": "vcpus, bytes or days."
+          },
+          "current": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "current",
+            "format": "int64",
+            "description": "What the running machine has; unset while it does not run or when it\n cannot be read. A cache setting is in force as configured."
+          },
+          "configured": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "configured",
+            "format": "int64",
+            "description": "What the next start gets: machine.json, or the disk image's size. 0 is\n a cache setting that is off."
+          },
+          "pending": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "pending",
+            "format": "int64",
+            "description": "A change that waits for the next restart; unset when none waits."
+          },
+          "used": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "used",
+            "format": "double",
+            "description": "In use now: busy vCPUs, memory the guest uses, bytes on the disk's\n filesystem (the cache budget: on the cache disk); unset while the\n machine does not serve."
+          },
+          "min": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "min",
+            "format": "int64",
+            "description": "The values a change may take: min to max in steps of step. A disk's min\n is its size now; a cache setting may also be 0 (off)."
+          },
+          "max": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "max",
+            "format": "int64"
+          },
+          "step": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "step",
+            "format": "int64"
+          },
+          "applies": {
+            "type": "string",
+            "title": "applies",
+            "description": "live (applies at once), restart (at the next restart) or unavailable."
+          },
+          "bounds": {
+            "type": "string",
+            "title": "bounds",
+            "description": "Where min and max come from, one line."
+          },
+          "unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "unavailable",
+            "description": "Why it cannot be changed (applies = unavailable)."
+          },
+          "hostAllocatedBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "host_allocated_bytes",
+            "format": "int64",
+            "description": "What a disk image takes on the Mac now (it is sparse)."
+          }
+        },
+        "title": "MachineResource",
+        "additionalProperties": false,
+        "description": "One resource of the machine's size (GetMachineResources). Every value is\n in `unit`."
+      },
+      "micropod.v1.MachineResources": {
+        "type": "object",
+        "properties": {
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.MachineResource"
+            },
+            "title": "resources",
+            "description": "cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age,\n cache_min_free, in that order."
+          },
+          "phase": {
+            "type": "string",
+            "title": "phase",
+            "description": "running, starting, stopping, stopped or failed."
+          },
+          "restartPending": {
+            "type": "boolean",
+            "title": "restart_pending",
+            "description": "A change waits and the machine runs: a restart applies it."
+          },
+          "host": {
+            "title": "host",
+            "$ref": "#/components/schemas/micropod.v1.MachineResourcesHost"
+          },
+          "containersRunning": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "containers_running",
+            "description": "The containers running now, which a restart stops; unset when the\n guest did not say."
+          },
+          "lastOutcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "last_outcome",
+            "description": "What the last start made of a change: applied, undone after a failed\n first boot, or a disk grow that failed; and when (RFC 3339)."
+          },
+          "lastOutcomeAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "last_outcome_at"
+          },
+          "lastOutcomeFailed": {
+            "type": "boolean",
+            "title": "last_outcome_failed"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "notes",
+            "description": "Why a figure is missing, and how to recover."
+          }
+        },
+        "title": "MachineResources",
+        "additionalProperties": false
+      },
+      "micropod.v1.MachineResourcesHost": {
+        "type": "object",
+        "properties": {
+          "cpus": {
+            "type": "integer",
+            "title": "cpus"
+          },
+          "memoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_bytes",
+            "format": "int64"
+          },
+          "memoryReserveBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_reserve_bytes",
+            "format": "int64",
+            "description": "Kept for macOS and its apps: the machine gets at most memory_bytes less\n this."
+          },
+          "volumeFreeBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "volume_free_bytes",
+            "format": "int64",
+            "description": "The volume that holds the disks: free space, the part kept free, and\n what the sparse disks may still write before they are full."
+          },
+          "volumeReserveBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "volume_reserve_bytes",
+            "format": "int64"
+          },
+          "disksUnwrittenBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "disks_unwritten_bytes",
+            "format": "int64"
+          }
+        },
+        "title": "MachineResourcesHost",
+        "additionalProperties": false,
+        "description": "The Mac's share of the bounds."
+      },
       "micropod.v1.MachineUsage": {
         "type": "object",
         "properties": {
@@ -3809,6 +4154,128 @@
           }
         },
         "title": "SetMachineAutostartRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.SetMachineResourcesRequest": {
+        "type": "object",
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "cpus"
+          },
+          "memoryBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "memory_bytes",
+            "format": "int64",
+            "description": "A whole number of MiB."
+          },
+          "osDiskBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "os_disk_bytes",
+            "format": "int64"
+          },
+          "cacheDiskBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cache_disk_bytes",
+            "format": "int64"
+          },
+          "cacheBudgetBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cache_budget_bytes",
+            "format": "int64",
+            "description": "The engine cache's total ceiling (machine.json cache.maxBytes)."
+          },
+          "cacheMaxAgeDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "cache_max_age_days",
+            "maximum": 36500
+          },
+          "cacheMinFreeBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cache_min_free_bytes",
+            "format": "int64"
+          },
+          "revertPending": {
+            "type": "boolean",
+            "title": "revert_pending",
+            "description": "Drop every change that waits for a restart: vCPUs and memory back to\n what runs (stopped: to the size before a change that never booted), no\n disk grow. Not with a change."
+          },
+          "dryRun": {
+            "type": "boolean",
+            "title": "dry_run",
+            "description": "Check only: the reply says what would change; nothing is written."
+          },
+          "restart": {
+            "type": "boolean",
+            "title": "restart",
+            "description": "Apply what waits now: restart a running machine (as ControlMachine\n restart), or grow a stopped machine's disks without booting it."
+          },
+          "force": {
+            "type": "boolean",
+            "title": "force",
+            "description": "With restart: restart even while containers run (interrupts them)."
+          }
+        },
+        "title": "SetMachineResourcesRequest",
+        "additionalProperties": false,
+        "description": "Every field that is set is a change; one left out keeps its value. 0 turns\n a cache setting off."
+      },
+      "micropod.v1.SetMachineResourcesResult": {
+        "type": "object",
+        "properties": {
+          "resources": {
+            "title": "resources",
+            "description": "The machine's size afterwards.",
+            "$ref": "#/components/schemas/micropod.v1.MachineResources"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "changes",
+            "description": "One line per change made (dry_run: that would be made)."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "warnings"
+          },
+          "appliedNow": {
+            "type": "boolean",
+            "title": "applied_now",
+            "description": "restart: the machine restarted, or its disks grew, to apply them."
+          }
+        },
+        "title": "SetMachineResourcesResult",
         "additionalProperties": false
       },
       "micropod.v1.SetRigModeRequest": {
