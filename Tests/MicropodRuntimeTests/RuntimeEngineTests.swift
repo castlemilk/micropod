@@ -17,6 +17,7 @@ final class RuntimeEngineTests: XCTestCase {
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: configURL)
+        try? FileManager.default.removeItem(at: EngineRegistry.lockURL(for: configURL))
     }
 
     private func registry(_ extra: [String: String] = [:]) -> EngineRegistry {
@@ -217,6 +218,67 @@ final class RuntimeEngineTests: XCTestCase {
         }
 
         func release(_ point: EngineRegistry.Checkpoint) { proceed[point]?.signal() }
+    }
+
+    /// A change in another process (the CLI's beside the API's) holds
+    /// `.runtimes.json.lock` across its read, edit and write: a change here
+    /// waits for it, so neither change is lost, and gives up with nothing
+    /// changed when it is held too long. Another process's hold is its own
+    /// open file description, which `flock` treats as another holder.
+    func testAChangeWaitsForAnotherProcessesLockAndGivesUpClearly() throws {
+        let url: URL = configURL
+        let lock = EngineRegistry.lockURL(for: url)
+        XCTAssertEqual(lock.lastPathComponent, ".\(url.lastPathComponent).lock")
+        func registry(wait: Duration) -> EngineRegistry {
+            EngineRegistry(
+                environment: registryEnvironment,
+                sandbox: SandboxEngine(
+                    root: FileManager.default.temporaryDirectory.appendingPathComponent("sbx-\(UUID())")),
+                refreshInterval: .zero, log: { _ in }, checkpoint: { _ in }, lockWait: wait)
+        }
+        try Data(#"{"default": "sandbox"}"#.utf8).write(to: url)
+        let api = registry(wait: .milliseconds(200))
+        try api.update("docker", enabled: true, endpoint: nil)
+        var info = stat()
+        XCTAssertEqual(stat(lock.path, &info), 0, "the lock file stays")
+        XCTAssertEqual(info.st_mode & 0o777, 0o600)
+
+        let other = open(lock.path, O_RDWR)
+        XCTAssertGreaterThanOrEqual(other, 0)
+        defer { close(other) }
+        XCTAssertEqual(flock(other, LOCK_EX | LOCK_NB), 0)
+        let before = try Data(contentsOf: url)
+        let started = ContinuousClock.now
+        XCTAssertThrowsError(try api.update("ci", enabled: true, endpoint: nil)) { error in
+            XCTAssertEqual(ConnectCodeMapping.code(for: error), "unavailable")
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("another process is changing \(url.path)"), message)
+            XCTAssertTrue(message.contains("stayed locked for 200 ms"), message)
+            XCTAssertTrue(message.contains("nothing was changed"), message)
+        }
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(200))
+        XCTAssertEqual(try Data(contentsOf: url), before, "nothing was written")
+
+        // Released while a change waits: the change goes ahead only then,
+        // on the file as the other process left it.
+        let patient = registry(wait: .seconds(30))
+        let released = DispatchSemaphore(value: 0)
+        let heldOff = Mutex(false)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(150)) {
+            let seen = EngineConfig.load(from: url)
+            heldOff.withLock { $0 = seen.engines["ci"]?.enabled == nil }
+            try? Data(#"{"default": "hvf", "engines": {"docker": {"enabled": true}}}"#.utf8)
+                .write(to: url, options: .atomic)
+            flock(other, LOCK_UN)
+            released.signal()
+        }
+        try patient.update("ci", enabled: true, endpoint: nil)
+        released.wait()
+        XCTAssertTrue(heldOff.withLock { $0 }, "nothing was written while the other process held the lock")
+        let written = EngineConfig.load(from: url)
+        XCTAssertEqual(written.default, "hvf", "the other process's change is kept")
+        XCTAssertEqual(written.engines["docker"]?.enabled, true)
+        XCTAssertEqual(written.engines["ci"]?.enabled, true)
     }
 
     private var registryEnvironment: [String: String] {

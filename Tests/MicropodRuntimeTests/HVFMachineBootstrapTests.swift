@@ -272,157 +272,209 @@ final class HVFMachineBootstrapTests: XCTestCase {
                 + "context: `micropod runtime use hvf` makes the engine the default runtime)")
     }
 
-    /// `setup --headless`'s stand-in runtimes: runtimes.json's default,
-    /// whether someone chose it, and what `adopt` records or throws.
-    private func headless(
-        persisted: String = "apple", chosen: Bool = false, environment: String? = nil,
-        adopted: Adopted, adopt: (@Sendable (String) throws -> EngineRegistry.SetupDefault)? = nil
+    /// Stand-in runtimes: runtimes.json's default, the environment's, and
+    /// what `makeDefault` records or throws.
+    private func runtimes(
+        persisted: String = "apple", environment: String? = nil, made: Made,
+        makeDefault: (@Sendable (String) throws -> EngineRegistry.SetupDefault)? = nil
     ) -> HVFMachineBootstrap.Runtimes {
         HVFMachineBootstrap.Runtimes(
-            defaultName: { environment ?? persisted }, origin: { .existing },
-            persisted: { .init(name: persisted, chosen: chosen) }, environmentDefault: environment,
-            adopt: { name in
-                adopted.names.withLock { $0.append(name) }
-                return try adopt?(name) ?? .selected(previous: persisted)
+            defaultName: { environment ?? persisted }, origin: { .existing }, persisted: { persisted },
+            environmentDefault: environment,
+            makeDefault: { name in
+                made.names.withLock { $0.append(name) }
+                return try makeDefault?(name) ?? .selected(previous: persisted)
             })
     }
 
     /// The engines setup asked to make the default.
-    private final class Adopted: Sendable {
+    private final class Made: Sendable {
         let names = Mutex<[String]>([])
         var all: [String] { names.withLock { $0 } }
     }
 
-    private func headlessOptions(_ dist: URL) -> HVFMachineBootstrap.Options {
+    /// How often the engine was asked whether it runs.
+    private final class Asked: Sendable {
+        let count = Mutex(0)
+        func next() -> Int {
+            count.withLock { value in
+                value += 1
+                return value
+            }
+        }
+        var all: Int { count.withLock { $0 } }
+    }
+
+    /// A headless setup's options (launchd starts the engine), with or
+    /// without `--make-default`.
+    private func headlessOptions(_ dist: URL, makeDefault: Bool = true) -> HVFMachineBootstrap.Options {
         var options = HVFMachineBootstrap.Options(payload: dist, cacheDiskBytes: 256 << 20, start: false)
         options.startedBy = "launchd starts it (--autostart, below)"
-        options.selectDefault = true
+        options.makeDefault = makeDefault
         return options
     }
 
-    /// `setup --headless` (a rig's setup) never switches the default before
-    /// the engine has booted: step 5 says it is still the old one, and the
-    /// last step, once the engine answers, makes hvf the default and says
-    /// how to put the old one back.
-    func testSelectDefaultIsTheLastStepOnceTheEngineRuns() async throws {
+    /// Unasked, setup never changes the default runtime (Cuttlefish
+    /// switches a rig itself, once it has drained): step 5 says what it is,
+    /// and one line says when the engine runs but is not it.
+    func testWithoutMakeDefaultSetupNeverChangesTheDefault() async throws {
         let dist = try package()
-        let adopted = Adopted()
-        var setup = bootstrap(headlessOptions(dist), runtimes: headless(adopted: adopted))
-        XCTAssertTrue(setup.selectsDefaultLast)
-        XCTAssertEqual(
-            setup.plan()[4].detail, "apple until the engine runs: setup makes hvf the default as its last step")
+        let made = Made()
+        var setup = bootstrap(headlessOptions(dist, makeDefault: false), runtimes: runtimes(made: made))
+        XCTAssertFalse(setup.makesDefaultLast)
+        XCTAssertFalse(setup.engineIsDefault)
         let steps = await setup.run()
-        XCTAssertFalse(steps.contains { $0.state == .failed }, "\(steps)")
-        XCTAssertEqual(steps[4].state, .pending)
-        XCTAssertEqual(steps[4].detail, "apple until the engine runs: setup makes hvf the default as its last step")
-        XCTAssertEqual(adopted.all, [], "nothing switched while the engine has not booted")
+        XCTAssertEqual(steps[4].state, .kept)
+        XCTAssertTrue(steps[4].detail.hasPrefix("apple (kept: an existing install keeps its default"), steps[4].detail)
+        XCTAssertEqual(made.all, [])
 
         setup.engineRunning = { true }
-        let selection = await setup.selectDefaultLast()
-        XCTAssertEqual(adopted.all, ["hvf"])
+        let running = await setup.engineDefault()
+        XCTAssertEqual(running, .init(isDefault: false, notice: HVFMachineBootstrap.notDefaultNotice))
         XCTAssertEqual(
-            selection,
-            .init(state: .done, detail: "hvf (was apple; `micropod runtime use apple` puts it back)", previous: "apple")
-        )
+            HVFMachineBootstrap.notDefaultNotice,
+            "the engine is set up but not the default runtime: micropod runtime use hvf makes it the default")
+        setup.engineRunning = { false }
+        let down = await setup.engineDefault()
+        XCTAssertEqual(down, .init(isDefault: false, notice: nil), "said only of an engine that runs")
+        var already = bootstrap(
+            headlessOptions(dist, makeDefault: false), runtimes: runtimes(persisted: "hvf", made: made))
+        already.engineRunning = { true }
+        let isDefault = await already.engineDefault()
+        XCTAssertEqual(isDefault, .init(isDefault: true, notice: nil))
+        XCTAssertEqual(made.all, [])
     }
 
-    func testTheDefaultStaysUntilTheEngineAnswers() async throws {
+    /// `--make-default` never switches the default before the engine has
+    /// booted: step 5 says it is still the old one, and the last step, once
+    /// the engine answers, makes hvf the default and says how to put the
+    /// old one back.
+    func testMakeDefaultIsTheLastStepOnceTheEngineRuns() async throws {
         let dist = try package()
-        let adopted = Adopted()
-        var setup = bootstrap(headlessOptions(dist), runtimes: headless(adopted: adopted))
-        setup.engineRunning = { false }
-        let down = await setup.selectDefaultLast()
-        XCTAssertEqual(down.state, .failed)
-        XCTAssertTrue(down.detail.hasPrefix("apple is still the default: the engine is not running"), down.detail)
-        XCTAssertTrue(down.detail.contains("`micropod runtime use hvf`"), down.detail)
-        XCTAssertNil(down.previous)
+        let made = Made()
+        var setup = bootstrap(headlessOptions(dist), runtimes: runtimes(made: made))
+        XCTAssertTrue(setup.makesDefaultLast)
+        let pending = "apple until the engine runs: --make-default makes hvf the default as setup's last step"
+        XCTAssertEqual(setup.plan()[4].detail, pending)
+        let steps = await setup.run()
+        XCTAssertFalse(steps.contains { $0.state == .failed }, "\(steps)")
+        XCTAssertEqual(steps[4], .init(.defaultRuntime, .pending, pending))
+        XCTAssertEqual(made.all, [], "nothing switched while the engine has not booted")
 
-        // --no-start: nothing was to boot it, so it is skipped, not failed.
+        setup.engineRunning = { true }
+        let selection = await setup.makeDefaultLast()
+        XCTAssertEqual(made.all, ["hvf"])
+        let detail = "hvf (was apple; `micropod runtime use apple` puts it back)"
+        XCTAssertEqual(selection, .init(state: .done, detail: detail, previous: "apple"))
+        XCTAssertEqual(selection.step, .init(.defaultRuntime, .done, detail), "step 5 as the run leaves it")
+    }
+
+    /// A moment's drop between autostart and the last step is waited out
+    /// (the engine is asked again, never started); an engine that stays
+    /// down past the wait leaves the default as it was.
+    func testMakeDefaultWaitsOutABriefDropAndGivesUpAfterTheWait() async throws {
+        let dist = try package()
+        let made = Made()
+        let asked = Asked()
+        var setup = bootstrap(headlessOptions(dist), runtimes: runtimes(made: made))
+        setup.engineWait = .seconds(10)
+        setup.engineRetry = .milliseconds(10)
+        setup.engineRunning = { asked.next() >= 3 }
+        let selection = await setup.makeDefaultLast()
+        XCTAssertEqual(selection.state, .done, selection.detail)
+        XCTAssertEqual(asked.all, 3)
+        XCTAssertEqual(made.all, ["hvf"])
+
+        var down = bootstrap(headlessOptions(dist), runtimes: runtimes(made: made))
+        down.engineWait = .milliseconds(100)
+        down.engineRetry = .milliseconds(10)
+        down.engineRunning = { false }
+        let started = ContinuousClock.now
+        let failed = await down.makeDefaultLast()
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(100))
+        XCTAssertEqual(failed.state, .failed)
+        XCTAssertTrue(
+            failed.detail.hasPrefix("apple is still the default: the engine did not answer within 100 ms"),
+            failed.detail)
+        XCTAssertTrue(failed.detail.contains("`micropod runtime use hvf`"), failed.detail)
+        XCTAssertNil(failed.previous)
+        XCTAssertEqual(failed.step.state, .kept, "step 5: unchanged")
+
+        // --no-start: nothing was to boot it, so there is nothing to wait
+        // for: skipped at once, not failed.
         var unstarted = headlessOptions(dist)
         unstarted.startedBy = nil
-        var idle = bootstrap(unstarted, runtimes: headless(adopted: adopted))
-        idle.engineRunning = { false }
-        let skipped = await idle.selectDefaultLast()
+        var idle = bootstrap(unstarted, runtimes: runtimes(made: made))
+        let once = Asked()
+        idle.engineRunning = { once.next() > 1 }
+        let skipped = await idle.makeDefaultLast()
         XCTAssertEqual(skipped.state, .skipped)
         XCTAssertTrue(skipped.detail.contains("(--no-start)"), skipped.detail)
-        XCTAssertEqual(adopted.all, [])
+        XCTAssertEqual(once.all, 1)
+        XCTAssertEqual(made.all, ["hvf"])
     }
 
-    /// A selection that fails fails only the last step: step 5 never does,
-    /// so the steps between them run as before.
-    func testASelectionThatFailsFailsOnlyTheLastStep() async throws {
+    /// A switch that fails fails only the last step: step 5 never does, so
+    /// the steps between them run as before.
+    func testASwitchThatFailsFailsOnlyTheLastStep() async throws {
         let dist = try package()
-        let adopted = Adopted()
+        let made = Made()
         var setup = bootstrap(
             headlessOptions(dist),
-            runtimes: headless(adopted: adopted) { _ in throw MicropodError.message("runtime 'hvf' unavailable") })
+            runtimes: runtimes(made: made) { _ in throw MicropodError.message("runtime 'hvf' unavailable") })
         let steps = await setup.run()
         XCTAssertFalse(steps.contains { $0.state == .failed }, "\(steps)")
         setup.engineRunning = { true }
-        let selection = await setup.selectDefaultLast()
+        let selection = await setup.makeDefaultLast()
         XCTAssertEqual(selection.state, .failed)
         XCTAssertTrue(selection.detail.hasPrefix("apple is still the default: runtime 'hvf' unavailable"))
         XCTAssertTrue(selection.detail.contains("`micropod runtime use hvf`"), selection.detail)
-    }
-
-    /// A default chosen on this Mac is left, in one line that names the
-    /// command that switches; nothing is selected.
-    func testADefaultChosenOnThisMacIsLeftWithTheCommand() async throws {
-        let dist = try package()
-        let adopted = Adopted()
-        var setup = bootstrap(headlessOptions(dist), runtimes: headless(chosen: true, adopted: adopted))
-        XCTAssertFalse(setup.selectsDefaultLast)
-        let steps = await setup.run()
-        XCTAssertEqual(steps[4].state, .kept)
-        XCTAssertEqual(
-            steps[4].detail,
-            "apple (chosen on this Mac, so setup leaves it: `micropod runtime use hvf` makes the engine the default "
-                + "runtime)")
-        // Chosen between the check and the write: the registry says so.
-        var raced = bootstrap(
-            headlessOptions(dist), runtimes: headless(adopted: adopted) { _ in .chosen("sandbox") })
-        raced.engineRunning = { true }
-        let selection = await raced.selectDefaultLast()
-        XCTAssertEqual(selection.state, .kept)
-        XCTAssertTrue(selection.detail.hasPrefix("sandbox (chosen on this Mac"), selection.detail)
-        XCTAssertEqual(adopted.all, ["hvf"])
+        XCTAssertEqual(selection.step.state, .kept)
     }
 
     func testAnEngineAlreadyTheDefaultIsLeftAsItIs() async throws {
         let dist = try package()
-        let adopted = Adopted()
-        let setup = bootstrap(headlessOptions(dist), runtimes: headless(persisted: "hvf", adopted: adopted))
-        XCTAssertFalse(setup.selectsDefaultLast)
+        let made = Made()
+        var setup = bootstrap(headlessOptions(dist), runtimes: runtimes(persisted: "hvf", made: made))
+        XCTAssertFalse(setup.makesDefaultLast)
+        XCTAssertTrue(setup.engineIsDefault)
         let steps = await setup.run()
-        XCTAssertEqual(steps[4].state, .done)
-        XCTAssertEqual(steps[4].detail, "hvf")
-        XCTAssertEqual(adopted.all, [])
+        XCTAssertEqual(steps[4], .init(.defaultRuntime, .done, "hvf"))
+        XCTAssertEqual(made.all, [])
+        // Made the default by another process between the check and the
+        // write: the registry says so, and nothing is recorded.
+        setup = bootstrap(headlessOptions(dist), runtimes: runtimes(made: made) { _ in .already })
+        setup.engineRunning = { true }
+        let selection = await setup.makeDefaultLast()
+        XCTAssertEqual(selection, .init(state: .kept, detail: "hvf", previous: nil))
     }
 
     /// `MICROPOD_DEFAULT_RUNTIME` overrides runtimes.json wherever it is
-    /// set: every default step says which default is in effect there.
+    /// set: every default step, and the notice, say which default is in
+    /// effect there.
     func testTheEnvironmentDefaultIsSaidWhereItOverridesTheFile() async throws {
         let dist = try package()
-        let adopted = Adopted()
-        var setup = bootstrap(headlessOptions(dist), runtimes: headless(environment: "apple", adopted: adopted))
+        let made = Made()
+        let note =
+            "MICROPOD_DEFAULT_RUNTIME=apple overrides runtimes.json, so apple is the effective default wherever it "
+            + "is set (here too)"
+        var setup = bootstrap(headlessOptions(dist), runtimes: runtimes(environment: "apple", made: made))
         setup.engineRunning = { true }
-        let selection = await setup.selectDefaultLast()
+        let selection = await setup.makeDefaultLast()
         XCTAssertEqual(selection.state, .done)
-        XCTAssertEqual(
-            selection.detail,
-            "hvf (was apple; `micropod runtime use apple` puts it back); MICROPOD_DEFAULT_RUNTIME=apple overrides "
-                + "runtimes.json, so apple is the effective default wherever it is set (here too)")
+        XCTAssertEqual(selection.detail, "hvf (was apple; `micropod runtime use apple` puts it back); " + note)
 
-        var plain = HVFMachineBootstrap.Options(payload: dist, cacheDiskBytes: 256 << 20, start: false)
-        plain.selectDefault = false
-        let steps = await bootstrap(plain, runtimes: headless(environment: "hvf", adopted: adopted)).run()
+        let hvfNote = note.replacingOccurrences(of: "apple", with: "hvf")
+        var plain = bootstrap(
+            headlessOptions(dist, makeDefault: false), runtimes: runtimes(environment: "hvf", made: made))
+        let steps = await plain.run()
         XCTAssertEqual(steps[4].state, .kept)
         XCTAssertTrue(steps[4].detail.hasPrefix("apple (kept: an existing install keeps its default"), steps[4].detail)
-        XCTAssertTrue(
-            steps[4].detail.hasSuffix(
-                "MICROPOD_DEFAULT_RUNTIME=hvf overrides runtimes.json, so hvf is the effective "
-                    + "default wherever it is set (here too)"), steps[4].detail)
-        XCTAssertEqual(adopted.all, ["hvf"])
+        XCTAssertTrue(steps[4].detail.hasSuffix(hvfNote), steps[4].detail)
+        plain.engineRunning = { true }
+        let notice = await plain.engineDefault().notice
+        XCTAssertEqual(notice, HVFMachineBootstrap.notDefaultNotice + "; " + hvfNote)
+        XCTAssertEqual(made.all, ["hvf"])
     }
 
     func testSizesReadAsWholeUnits() {

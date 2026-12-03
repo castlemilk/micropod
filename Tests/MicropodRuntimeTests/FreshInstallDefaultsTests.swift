@@ -130,7 +130,7 @@ final class FreshInstallDefaultsTests: XCTestCase {
         XCTAssertEqual(registry().defaultName, "sandbox", "a file without `engines` is still read")
     }
 
-    // MARK: setup --headless's default
+    // MARK: setup --make-default
 
     /// Stand-in machine files (never run), so the engine probes available.
     private func installStandInMachine() throws {
@@ -146,43 +146,44 @@ final class FreshInstallDefaultsTests: XCTestCase {
         XCTAssertEqual(chmod(layout.vmm.path, 0o755), 0)
     }
 
-    /// An existing install's implicit default becomes the engine, and the
-    /// one it replaced is recorded beside the origin; a default chosen
-    /// afterwards (`runtime use`) is never moved again by setup.
-    func testSetupMakesTheEngineTheDefaultOnlyWhereNoOneChoseOne() async throws {
+    /// `setup --make-default`: the operator asked, so the engine becomes
+    /// the default whatever the file named (implicit, chosen with `runtime
+    /// use`, or hand-written), and the one it replaced is recorded beside
+    /// the origin; an engine that is the default already is left, unwritten.
+    func testMakeDefaultSwitchesWhateverTheFileNamedAndRecordsIt() async throws {
         try installStandInMachine()
         try write(.existing)
         let reg = registry()
-        XCTAssertEqual(reg.persistedDefault, .init(name: "apple", chosen: false), "implicit: no `default` key")
+        XCTAssertEqual(reg.persistedDefault, "apple", "implicit: no `default` key")
 
-        let selected = try await reg.adoptDefault(fromSetup: "hvf")
+        let selected = try await reg.makeDefault(fromSetup: "hvf")
         XCTAssertEqual(selected, .selected(previous: "apple"))
         let saved = EngineConfig.load(from: configURL)
         XCTAssertEqual(saved.default, "hvf")
         XCTAssertEqual(saved.previousDefault, "apple")
         XCTAssertEqual(saved.defaultOrigin, "existing-install", "the origin is kept")
         XCTAssertEqual(registry().defaultName, "hvf")
-        XCTAssertEqual(reg.persistedDefault, .init(name: "hvf", chosen: false), "setup's own choice")
-        let again = try await reg.adoptDefault(fromSetup: "hvf")
+        let switched = try Data(contentsOf: configURL)
+        let again = try await reg.makeDefault(fromSetup: "hvf")
         XCTAssertEqual(again, .already)
+        XCTAssertEqual(try Data(contentsOf: configURL), switched, "nothing written")
 
-        // `micropod runtime use apple`: chosen, and the record of setup's
-        // switch goes with it.
+        // `micropod runtime use apple`: the record of setup's switch goes
+        // with it; asked again, setup switches the chosen default too.
         try await reg.setDefault("apple", apple: apple())
         XCTAssertNil(EngineConfig.load(from: configURL).previousDefault)
-        XCTAssertEqual(reg.persistedDefault, .init(name: "apple", chosen: true))
-        let chosen = try Data(contentsOf: configURL)
-        let left = try await reg.adoptDefault(fromSetup: "hvf")
-        XCTAssertEqual(left, .chosen("apple"))
-        XCTAssertEqual(try Data(contentsOf: configURL), chosen, "nothing written")
+        XCTAssertEqual(reg.persistedDefault, "apple")
+        let overChosen = try await reg.makeDefault(fromSetup: "hvf")
+        XCTAssertEqual(overChosen, .selected(previous: "apple"))
 
-        // A hand-written default is chosen too; the fresh pin's hvf is not.
         try Data(#"{"default": "sandbox", "defaultOrigin": "existing-install"}"#.utf8).write(to: configURL)
-        let handWritten = try await registry().adoptDefault(fromSetup: "hvf")
-        XCTAssertEqual(handWritten, .chosen("sandbox"))
+        let overHandWritten = try await registry().makeDefault(fromSetup: "hvf")
+        XCTAssertEqual(overHandWritten, .selected(previous: "sandbox"))
+        XCTAssertEqual(EngineConfig.load(from: configURL).previousDefault, "sandbox")
+
+        // A fresh install's pin is hvf already.
         try write(.fresh)
-        XCTAssertEqual(registry().persistedDefault, .init(name: "hvf", chosen: false))
-        let pinned = try await registry().adoptDefault(fromSetup: "hvf")
+        let pinned = try await registry().makeDefault(fromSetup: "hvf")
         XCTAssertEqual(pinned, .already)
         XCTAssertEqual(try Data(contentsOf: configURL), InstallOrigin.pinData(.fresh), "nothing written")
     }
@@ -194,9 +195,9 @@ final class FreshInstallDefaultsTests: XCTestCase {
         try write(.existing)
         let reg = registry(["MICROPOD_DEFAULT_RUNTIME": "Apple"])
         XCTAssertEqual(reg.environmentDefault, "apple")
-        let selected = try await reg.adoptDefault(fromSetup: "hvf")
+        let selected = try await reg.makeDefault(fromSetup: "hvf")
         XCTAssertEqual(selected, .selected(previous: "apple"))
-        XCTAssertEqual(reg.persistedDefault.name, "hvf")
+        XCTAssertEqual(reg.persistedDefault, "hvf")
         XCTAssertEqual(reg.defaultName, "apple", "the variable still wins in this process")
         XCTAssertNil(registry().environmentDefault)
     }
@@ -218,7 +219,7 @@ final class FreshInstallDefaultsTests: XCTestCase {
         }
         try installStandInMachine()
         try write(.existing)
-        _ = try await registry().adoptDefault(fromSetup: "hvf")
+        _ = try await registry().makeDefault(fromSetup: "hvf")
         let data = try Data(contentsOf: configURL)
         XCTAssertTrue(String(decoding: data, as: UTF8.self).contains(#""previousDefault" : "apple""#))
         let old = try JSONDecoder().decode(Config0144.self, from: data)

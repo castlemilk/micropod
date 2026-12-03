@@ -19,7 +19,7 @@ public struct HVFSetupEvent: Codable, Sendable, Equatable {
     public var kind: Kind
     /// runtime-files, disk, cache-disk, start, default-runtime, or an extra
     /// step: autostart, api, links, sandbox-kernel, docker, and, last,
-    /// `--headless`'s default.
+    /// `--make-default`'s default.
     public var step: String?
     public var state: String?
     public var detail: String
@@ -32,10 +32,14 @@ public struct HVFSetupEvent: Codable, Sendable, Equatable {
     /// The one command that finishes setup from a terminal, when it is not
     /// simply the same command again.
     public var retry: String?
+    /// The result's: runtimes.json's default is the engine. Setup changes
+    /// it only with `--make-default`; `micropod runtime use hvf` does.
+    public var engineIsDefault: Bool?
 
     public init(
         kind: Kind, step: String? = nil, state: String? = nil, detail: String = "", index: Int? = nil,
-        total: Int? = nil, ok: Bool? = nil, failure: String? = nil, retry: String? = nil
+        total: Int? = nil, ok: Bool? = nil, failure: String? = nil, retry: String? = nil,
+        engineIsDefault: Bool? = nil
     ) {
         self.kind = kind
         self.step = step
@@ -46,6 +50,7 @@ public struct HVFSetupEvent: Codable, Sendable, Equatable {
         self.ok = ok
         self.failure = failure
         self.retry = retry
+        self.engineIsDefault = engineIsDefault
     }
 
     /// The event as one line of JSON (no newline).

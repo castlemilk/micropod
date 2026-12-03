@@ -14,8 +14,8 @@ enum SetupCommands {
           micropod setup [--payload <Micropod.app|dir>] [--disk-from <ext4|ext4.zst> | --disk-image <ref>|default]
                          [--disk-size 64g] [--cache-disk-size 32g | --no-cache-disk]
                          [--cpus N] [--memory-mib N] [--no-start] [--timeout S]
-                         [--docker] [--use] [--autostart] [--headless] [--allow-download] [--force]
-                         [--dry-run] [--json | --events]
+                         [--docker] [--use] [--autostart] [--headless] [--make-default]
+                         [--allow-download] [--force] [--dry-run] [--json | --events]
 
         Steps, each reported done, kept, skipped or failed:
           1 runtime files   micropod-vmm, Image, mp-hvf-init.cpio and tools/ from the app bundle
@@ -27,17 +27,20 @@ enum SetupCommands {
           3 cache disk      a sparse ext4 for dependency caches (32 GiB for a new machine)
           4 start           boots the machine and waits for its Docker API (--no-start skips it)
           5 default runtime hvf on a fresh install; an existing install keeps its default
-                            (--headless makes it hvf last; `micropod runtime use hvf` does it alone)
+                            (--make-default makes it hvf last; `micropod runtime use hvf` does it alone)
         --autostart starts the machine at login (`micropod machine autostart on`; launchd then
         starts it now too, instead of step 4), --docker adds the docker context `micropod`
         (`micropod docker install`), --use also selects that docker context (only the docker
         CLI's: it does not change the default runtime). --headless implies --autostart,
         --docker and --use, installs the `com.skunkworq.micropod.api` LaunchAgent, refreshes
-        ~/.local/bin/{micropod,micropod-mcp} symlinks, refreshes the sandbox kernel if
-        available, and, as its last step, once the engine runs, makes hvf the default runtime
-        (runtimes.json records the one it replaced as previousDefault). A default chosen on
-        this Mac (`micropod runtime use`, the app) is left as it is. Nothing is selected or
-        loaded without them. Re-running keeps what is there.
+        ~/.local/bin/{micropod,micropod-mcp} symlinks, and refreshes the sandbox kernel if
+        available. Nothing is selected or loaded without them. Re-running keeps what is there.
+        Setup never changes the default runtime unless asked: when the engine runs but is not
+        the default it says so in one line (`engineIsDefault` in --json and --events).
+        --make-default asks: as setup's last step, once the engine answers (it waits up to
+        30 s, and never starts it), hvf becomes the default runtime whatever it was, and
+        runtimes.json records the one it replaced as previousDefault
+        (`micropod runtime use <it>` puts it back).
         --allow-download downloads the engine's disk image when the bundled one cannot be used
         here (it is zstd-compressed and this Mac has no zstd); --headless and --force imply it.
         --dry-run prints the steps without changing anything (exit 1 when one would fail).
@@ -78,7 +81,7 @@ enum SetupCommands {
             args,
             boolFlags: [
                 "--no-cache-disk", "--no-start", "--docker", "--use", "--autostart", "--headless", "--force",
-                "--dry-run", "--help", HVFMachineBootstrap.allowDownloadFlag, "--events",
+                "--dry-run", "--help", HVFMachineBootstrap.allowDownloadFlag, "--events", "--make-default",
             ],
             valueFlags: [
                 "--payload", "--disk-from", "--disk-image", "--disk-size", "--cache-disk-size", "--cpus",
@@ -122,8 +125,9 @@ enum SetupCommands {
             options.start = false
             options.startedBy = "launchd starts it (--autostart, below)"
         }
-        // A rig's setup: its API (and Cuttlefish) must answer for the engine.
-        options.selectDefault = headless
+        // Only when asked: Cuttlefish switches a rig's default itself, once
+        // the rig has drained, and undoes only the switches it made.
+        options.makeDefault = parsed.has("--make-default")
         return Parsed(
             options: options,
             docker: parsed.has("--docker") || parsed.has("--use") || headless,
@@ -176,6 +180,9 @@ enum SetupCommands {
         var steps: [HVFMachineBootstrap.Step]
         var extra: [Extra]
         var next: [String]
+        /// runtimes.json's default is the engine (`micropod runtime use hvf`
+        /// makes it so).
+        var engineIsDefault: Bool
     }
 
     struct Extra: Encodable, Equatable {
@@ -188,7 +195,8 @@ enum SetupCommands {
         var previousDefault: String? = nil
     }
 
-    /// `--headless`'s last extra step: the engine becomes the default runtime.
+    /// `--make-default`'s last extra step: the engine becomes the default
+    /// runtime.
     static let defaultStepID = "default"
 
     static func main(_ args: [String], json: Bool) async -> Int32 {
@@ -227,13 +235,16 @@ enum SetupCommands {
         if parsed.autostart { extras.append("autostart") }
         if parsed.headless { extras.append(contentsOf: ["api", "links", "sandbox-kernel"]) }
         if parsed.docker { extras.append("docker") }
-        let selectsDefault = bootstrap.selectsDefaultLast
-        if selectsDefault { extras.append(defaultStepID) }
+        let makesDefault = bootstrap.makesDefaultLast
+        if makesDefault { extras.append(defaultStepID) }
         let total = HVFMachineBootstrap.StepID.allCases.count + extras.count
         if parsed.dryRun {
             let steps = bootstrap.plan()
             if json {
-                emit(Report(ok: true, root: bootstrap.layout.root.path, steps: steps, extra: [], next: []), out: out)
+                emit(
+                    Report(
+                        ok: true, root: bootstrap.layout.root.path, steps: steps, extra: [], next: [],
+                        engineIsDefault: bootstrap.engineIsDefault), out: out)
             } else {
                 out("setup would, under \(bootstrap.layout.root.path):")
                 for step in steps { out(line(step, total: total)) }
@@ -245,7 +256,7 @@ enum SetupCommands {
         }
         let quiet = json || parsed.events
         if !quiet { out("setting up the hvf machine under \(bootstrap.layout.root.path)") }
-        let steps = await bootstrap.run { event in
+        var steps = await bootstrap.run { event in
             if parsed.events {
                 out(record(event, total: total).line())
                 return
@@ -318,13 +329,22 @@ enum SetupCommands {
                             bootstrap.layout, use: parsed.use, force: parsed.force, environment: environment)
                     })
             }
-            if selectsDefault, extra.allSatisfy({ $0.state != .failed }) {
-                begin(defaultStepID, "making the engine the default runtime")
-                let selection = await bootstrap.selectDefaultLast()
-                announce(
-                    Extra(
-                        id: defaultStepID, state: selection.state, detail: selection.detail, lines: [],
-                        previousDefault: selection.previous))
+            if makesDefault, let index = steps.firstIndex(where: { $0.id == .defaultRuntime }) {
+                // Step 5 said "until the engine runs"; once the run is over it
+                // says what came of it: switched, or unchanged and why.
+                if extra.allSatisfy({ $0.state != .failed }) {
+                    begin(defaultStepID, "making the engine the default runtime")
+                    let selection = await bootstrap.makeDefaultLast()
+                    announce(
+                        Extra(
+                            id: defaultStepID, state: selection.state, detail: selection.detail, lines: [],
+                            previousDefault: selection.previous))
+                    steps[index] = selection.step
+                } else {
+                    steps[index] = .init(
+                        .defaultRuntime, .kept,
+                        "\(bootstrap.persistedDefault) (unchanged: setup stopped before its last step)")
+                }
             }
         }
         let stopped = steps.contains { $0.id == .start && $0.state == .skipped } && parsed.options.startedBy == nil
@@ -336,21 +356,28 @@ enum SetupCommands {
             failure == nil
             ? nextSteps(bootstrap.layout, parsed: parsed, environment: environment, stopped: stopped) : []
         let retry = retryCommand(parsed.arguments, failed: failedStep)
+        // Unasked, the default is never changed: one line says when the
+        // engine runs but is not it.
+        let notice =
+            !quiet && failure == nil && !parsed.options.makeDefault ? await bootstrap.engineDefault().notice : nil
+        let engineIsDefault = bootstrap.engineIsDefault
         if parsed.events {
             out(
                 HVFSetupEvent(
                     kind: .result, detail: next.joined(separator: "    "), ok: failure == nil, failure: failure,
-                    retry: retry
+                    retry: retry, engineIsDefault: engineIsDefault
                 ).line())
         } else if json {
             emit(
-                Report(ok: failure == nil, root: bootstrap.layout.root.path, steps: steps, extra: extra, next: next),
-                out: out)
+                Report(
+                    ok: failure == nil, root: bootstrap.layout.root.path, steps: steps, extra: extra, next: next,
+                    engineIsDefault: engineIsDefault), out: out)
         } else if let failure {
             err("error: setup stopped at \(failure)")
             if let retry { err("next: \(retry)") }
-        } else if !next.isEmpty {
-            out("next: " + next.joined(separator: "    "))
+        } else {
+            if let notice { out(notice) }
+            if !next.isEmpty { out("next: " + next.joined(separator: "    ")) }
         }
         return failure == nil ? ExitCode.ok : ExitCode.failure
     }

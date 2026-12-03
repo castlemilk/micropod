@@ -141,8 +141,8 @@ public struct EngineConfig: Codable, Sendable, Equatable {
     /// the Apple runtime opt-in; "existing-install" (or none) keeps Apple.
     /// It records how the install began, not who set `default`.
     public var defaultOrigin: String?
-    /// The default `micropod setup --headless` replaced when it made the
-    /// engine the default (`EngineRegistry.adoptDefault(fromSetup:)`):
+    /// The default `micropod setup --make-default` replaced when it made the
+    /// engine the default (`EngineRegistry.makeDefault(fromSetup:)`):
     /// `micropod runtime use <previousDefault>` puts it back. Present only
     /// while `default` is the one setup chose; choosing a default any other
     /// way removes it. 0.14.4 and earlier read past the key (and drop it
@@ -258,7 +258,13 @@ public struct EngineConfig: Codable, Sendable, Equatable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let staged = directory.appendingPathComponent(".\(url.lastPathComponent).\(getpid()).\(UUID().uuidString)")
-        try encoder.encode(self).write(to: staged)
+        do {
+            try encoder.encode(self).write(to: staged)
+        } catch {
+            // A write cut short (a full disk) leaves no staged file behind.
+            unlink(staged.path)
+            throw error
+        }
         let stamp = EngineRegistry.ConfigStamp.of(staged)
         guard rename(staged.path, url.path) == 0 else {
             let code = errno
@@ -319,8 +325,11 @@ public final class EngineRegistry: Sendable {
 
     private let state: Mutex<State>
     /// Held across a change's read, edit and write of `runtimes.json`, so
-    /// two changes in this process never write over each other.
+    /// two changes in this process never write over each other; the lock
+    /// file (`withFileLock`) does the same across processes.
     private let writing = Mutex(())
+    /// How long a change waits for another process's change to finish.
+    private let lockWait: Duration
     /// How often a read may look at `runtimes.json` again: every read by
     /// default (one `stat`); a longer interval only where reads are hot and
     /// staleness is harmless.
@@ -362,10 +371,12 @@ public final class EngineRegistry: Sendable {
 
     init(
         environment: [String: String], sandbox: SandboxEngine, refreshInterval: Duration,
-        log: @escaping @Sendable (String) -> Void, checkpoint: @escaping @Sendable (Checkpoint) -> Void
+        log: @escaping @Sendable (String) -> Void, checkpoint: @escaping @Sendable (Checkpoint) -> Void,
+        lockWait: Duration = .seconds(5)
     ) {
         configURL = EngineConfig.url(environment: environment)
         self.refreshInterval = refreshInterval
+        self.lockWait = lockWait
         self.log = log
         self.checkpoint = checkpoint
         dockerEnvironment = environment.filter { $0.key == "DOCKER_HOST" || $0.key == "DOCKER_API_VERSION" }
@@ -549,79 +560,48 @@ public final class EngineRegistry: Sendable {
         try await select(name, target: name == "apple" ? apple : engine(name)!)
     }
 
-    /// `runtimes.json`'s default, whatever `MICROPOD_DEFAULT_RUNTIME` says.
-    public struct PersistedDefault: Sendable, Equatable {
-        public var name: String
-        /// Someone chose it on this Mac (`micropod runtime use`, the app,
-        /// `SetRigMode`, a hand edit): `micropod setup --headless` leaves it.
-        /// False when the file names none (the implicit default), names the
-        /// first-run pin's (`fresh-install`'s hvf), or names the one setup
-        /// chose (it recorded `previousDefault`).
-        public var chosen: Bool
-
-        public init(name: String, chosen: Bool) {
-            self.name = name
-            self.chosen = chosen
-        }
-    }
-
-    public var persistedDefault: PersistedDefault { Self.persistedDefault(config) }
-
-    static func persistedDefault(_ config: EngineConfig) -> PersistedDefault {
-        guard let explicit = config.default.map(canonicalName) else {
-            return PersistedDefault(name: config.implicitDefault, chosen: false)
-        }
-        let pinned = config.origin == .fresh && explicit == InstallOrigin.freshDefaultRuntime
-        return PersistedDefault(name: explicit, chosen: config.previousDefault == nil && !pinned)
-    }
+    /// `runtimes.json`'s default, whatever `MICROPOD_DEFAULT_RUNTIME` says:
+    /// the one `micropod runtime use` and `setup --make-default` change.
+    public var persistedDefault: String { Self.defaultName(config: config, environmentDefault: nil) }
 
     /// `MICROPOD_DEFAULT_RUNTIME`, when set: it wins over `runtimes.json` in
     /// every process that has it.
     public var environmentDefault: String? { envDefault.map(Self.canonicalName) }
 
-    /// What `adoptDefault(fromSetup:)` did.
+    /// What `makeDefault(fromSetup:)` did.
     public enum SetupDefault: Sendable, Equatable {
-        /// The engine was the default in `runtimes.json` already.
+        /// The engine was the default in `runtimes.json` already: nothing
+        /// was written.
         case already
-        /// Someone chose this default on this Mac: left as it is.
-        case chosen(String)
         /// The engine is the default now; `previous` was, and is recorded as
         /// `previousDefault` (`micropod runtime use <previous>` puts it back).
         case selected(previous: String)
     }
 
-    /// `micropod setup --headless`'s last step, once the engine it set up
-    /// runs: makes `rawName` the default in `runtimes.json` when the file
-    /// names no default, or names one setup chose before; a default someone
-    /// chose (`PersistedDefault.chosen`) is left. Decided on the file as it
-    /// is when written, under the write lock, so a `micropod runtime use`
-    /// just before it is never overwritten.
-    public func adoptDefault(fromSetup rawName: String) async throws -> SetupDefault {
+    /// `micropod setup --make-default`'s last step, once the engine it set
+    /// up runs: the operator asked for it, so `rawName` becomes
+    /// `runtimes.json`'s default whatever the file named, and the default it
+    /// replaces is recorded as `previousDefault`. Decided on the file as it
+    /// is when written, under the lock, so a change another process made
+    /// just before is what is recorded, never lost.
+    public func makeDefault(fromSetup rawName: String) async throws -> SetupDefault {
         let name = Self.canonicalName(rawName)
         guard name != "apple", Self.engineNames.contains(name), let target = engine(name) else {
             throw MicropodError.message("failedPrecondition: unknown runtime '\(rawName)'")
         }
-        let before = persistedDefault
-        if before.name == name { return .already }
-        if before.chosen { return .chosen(before.name) }
+        if persistedDefault == name { return .already }
         let probe = await target.probe()
         guard probe.available else {
             throw MicropodError.message("failedPrecondition: runtime '\(name)' unavailable: \(probe.reason)")
         }
         var outcome = SetupDefault.already
         try mutate { config in
-            let current = Self.persistedDefault(config)
-            if current.name == name { return false }
-            if current.chosen {
-                outcome = .chosen(current.name)
-                return false
-            }
-            // A default setup chose before keeps the one it replaced first.
-            let previous = config.previousDefault ?? current.name
-            config.previousDefault = previous
+            let current = Self.defaultName(config: config, environmentDefault: nil)
+            if current == name { return false }
+            config.previousDefault = current
             config.default = name
             config.engines[name, default: .init()].enabled = true
-            outcome = .selected(previous: previous)
+            outcome = .selected(previous: current)
             return true
         }
         return outcome
@@ -634,7 +614,7 @@ public final class EngineRegistry: Sendable {
         }
         try mutate { config in
             config.default = name
-            // Chosen now, not setup's: setup leaves it from here on.
+            // Chosen with `runtime use`: no longer the one setup replaced.
             config.previousDefault = nil
             config.engines[name, default: .init()].enabled = true
             return true
@@ -706,33 +686,91 @@ public final class EngineRegistry: Sendable {
     /// Changes `runtimes.json` as it is on disk now, so a change another
     /// process made since the last read is kept, not overwritten with this
     /// one's old copy; `body` returns false when there is nothing to write.
-    /// A file that is there but does not decode is never written over: the
-    /// change is refused with the file's path and what is wrong with it,
-    /// and the last configuration that decoded stays in use.
+    /// The read, the edit and the write hold this process's `writing` lock
+    /// and the lock file every process's change takes (`withFileLock`), so
+    /// the CLI's change and the API's never cross. A file that is there but
+    /// does not decode is never written over: the change is refused with
+    /// the file's path and what is wrong with it, and the last
+    /// configuration that decoded stays in use.
     private func mutate(_ body: (inout EngineConfig) -> Bool) throws {
         try writing.withLock { _ in
-            let stamp = ConfigStamp.of(configURL)
-            var config: EngineConfig
-            switch EngineConfig.read(from: configURL) {
-            case .missing: config = EngineConfig()
-            case .config(let read): config = read
-            case .unreadable(let why):
-                throw MicropodError.message(
-                    "failedPrecondition: \(configURL.path) \(why); nothing was changed: fix the file (or move it "
-                        + "aside to start over) and try again")
+            try Self.withFileLock(Self.lockURL(for: configURL), guarding: configURL, wait: lockWait) {
+                try change(body)
             }
-            guard body(&config) else {
-                state.withLock { adopt(config, stamp: stamp, into: &$0) }
-                return
-            }
-            let written = try config.save(to: configURL)
-            checkpoint(.written)
-            // The configuration and the stamp of the file it was written as,
-            // together: a read that raced this one may have stored an older
-            // file's configuration, but never with this file's stamp, so the
-            // next read reads this file again.
-            state.withLock { adopt(config, stamp: written, into: &$0) }
         }
+    }
+
+    /// `mutate`'s read, edit and write, under both locks.
+    private func change(_ body: (inout EngineConfig) -> Bool) throws {
+        let stamp = ConfigStamp.of(configURL)
+        var config: EngineConfig
+        switch EngineConfig.read(from: configURL) {
+        case .missing: config = EngineConfig()
+        case .config(let read): config = read
+        case .unreadable(let why):
+            throw MicropodError.message(
+                "failedPrecondition: \(configURL.path) \(why); nothing was changed: fix the file (or move it "
+                    + "aside to start over) and try again")
+        }
+        guard body(&config) else {
+            state.withLock { adopt(config, stamp: stamp, into: &$0) }
+            return
+        }
+        let written = try config.save(to: configURL)
+        checkpoint(.written)
+        // The configuration and the stamp of the file it was written as,
+        // together: a read that raced this one may have stored an older
+        // file's configuration, but never with this file's stamp, so the
+        // next read reads this file again.
+        state.withLock { adopt(config, stamp: written, into: &$0) }
+    }
+
+    /// `runtimes.json`'s lock file, beside it: `.runtimes.json.lock`.
+    static func lockURL(for url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).lock")
+    }
+
+    /// Runs `body` holding an exclusive `flock` on `lock`, which every
+    /// process's change of `config` takes. The lock file is created 0600
+    /// and never deleted: one removed while another process waits on it
+    /// would let two changes each hold a lock, on two files. Waits at most
+    /// `wait` for another holder, then refuses with nothing changed.
+    static func withFileLock<T>(_ lock: URL, guarding config: URL, wait: Duration, _ body: () throws -> T) throws
+        -> T
+    {
+        try FileManager.default.createDirectory(
+            at: lock.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let descriptor = open(lock.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else {
+            throw MicropodError.message(
+                "failedPrecondition: cannot open \(lock.path): \(String(cString: strerror(errno))); nothing was "
+                    + "changed")
+        }
+        defer { close(descriptor) }
+        let deadline = ContinuousClock.now + wait
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            let code = errno
+            guard code == EWOULDBLOCK || code == EINTR else {
+                throw MicropodError.message(
+                    "failedPrecondition: cannot lock \(lock.path): \(String(cString: strerror(code))); nothing was "
+                        + "changed")
+            }
+            guard ContinuousClock.now < deadline else {
+                throw MicropodError.message(
+                    "unavailable: another process is changing \(config.path) (\(lock.path) stayed locked for "
+                        + "\(spoken(wait))); nothing was changed: try again")
+            }
+            usleep(10_000)
+        }
+        defer { flock(descriptor, LOCK_UN) }
+        return try body()
+    }
+
+    /// "5 s", or "250 ms" for less than whole seconds.
+    static func spoken(_ duration: Duration) -> String {
+        let (seconds, attoseconds) = duration.components
+        let milliseconds = seconds * 1000 + attoseconds / 1_000_000_000_000_000
+        return milliseconds % 1000 == 0 ? "\(milliseconds / 1000) s" : "\(milliseconds) ms"
     }
 
     /// `ListRuntimes` payload; `apple` is the live apple engine.

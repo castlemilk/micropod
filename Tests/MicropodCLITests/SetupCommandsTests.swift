@@ -111,39 +111,49 @@ final class SetupCommandsTests: XCTestCase {
     }
 
     /// The app's setup (`--allow-download --events`) may download the disk
-    /// image; a plain setup never does. `--use` selects only the docker
-    /// context; `--headless` (a rig) also makes the engine the default.
-    func testTheAppsFlagsAllowTheDownloadAndHeadlessSelectsTheEngine() throws {
+    /// image; a plain setup never does. Only `--make-default` changes the
+    /// default runtime: not `--use` (the docker context), not `--headless`.
+    func testTheAppsFlagsAllowTheDownloadAndOnlyMakeDefaultSwitchesTheDefault() throws {
         let app = try SetupCommands.parse(["--autostart", "--docker", "--use", "--allow-download", "--events"])
         XCTAssertTrue(app.options.allowDownload)
         XCTAssertTrue(app.events)
-        XCTAssertFalse(app.options.selectDefault, "--use selects only the docker context")
+        XCTAssertFalse(app.options.makeDefault, "--use selects only the docker context")
         XCTAssertFalse(try SetupCommands.parse(["--use"]).options.allowDownload, "nothing is downloaded unasked")
         XCTAssertFalse(
             try SetupCommands.parse(["--allow-download", "--disk-from", "/a.ext4"]).options.allowDownload,
             "a disk of one's own is never replaced by a download")
         let headless = try SetupCommands.parse(["--headless"])
-        XCTAssertTrue(headless.options.selectDefault, "a rig's setup leaves the engine the default runtime")
+        XCTAssertFalse(headless.options.makeDefault, "a rig's setup leaves the default to Cuttlefish")
         XCTAssertTrue(headless.options.allowDownload)
-        XCTAssertTrue(SetupCommands.helpText.contains("--use"))
+        XCTAssertTrue(try SetupCommands.parse(["--headless", "--make-default"]).options.makeDefault)
+        let alone = try SetupCommands.parse(["--make-default"])
+        XCTAssertTrue(alone.options.makeDefault)
+        XCTAssertFalse(alone.headless)
+        XCTAssertTrue(SetupCommands.helpText.contains("--make-default"), SetupCommands.helpText)
         XCTAssertTrue(SetupCommands.helpText.contains("micropod runtime use hvf"), SetupCommands.helpText)
     }
 
-    /// `--headless` on an installed machine whose engine answers, with the
-    /// extra steps stubbed (the real ones load LaunchAgents and link
-    /// `~/.local/bin`): which ran, in order, and what setup printed.
-    private func runHeadless(
-        _ args: [String] = ["--headless"], layout: HVFMachineLayout, json: Bool = false,
-        adopt: @escaping @Sendable (String) throws -> EngineRegistry.SetupDefault
+    /// Setup on an installed machine, with the extra steps stubbed (the
+    /// real ones load LaunchAgents and link `~/.local/bin`): which ran, in
+    /// order, and what setup printed. runtimes.json names `persisted`.
+    private func runSetup(
+        _ args: [String], layout: HVFMachineLayout, json: Bool = false, persisted: String = "apple",
+        running: Bool = true,
+        makeDefault: @escaping @Sendable (String) throws -> EngineRegistry.SetupDefault = { _ in
+            XCTFail("the default is changed only with --make-default")
+            return .already
+        }
     ) async throws -> (code: Int32, out: [String], err: [String], ran: [String]) {
         let parsed = try SetupCommands.parse(args)
         var bootstrap = HVFMachineBootstrap(
             layout: layout, options: parsed.options, environment: ["MICROPOD_HVF_ROOT": layout.root.path],
             packagedExecutable: nil,
             runtimes: .init(
-                defaultName: { "apple" }, origin: { .existing }, persisted: { .init(name: "apple", chosen: false) },
-                adopt: { try adopt($0) }))
-        bootstrap.engineRunning = { true }
+                defaultName: { persisted }, origin: { .existing }, persisted: { persisted },
+                makeDefault: { try makeDefault($0) }))
+        bootstrap.engineRunning = { running }
+        bootstrap.engineWait = .milliseconds(50)
+        bootstrap.engineRetry = .milliseconds(10)
         let out = Lines()
         let err = Lines()
         let ran = Lines()
@@ -160,50 +170,102 @@ final class SetupCommandsTests: XCTestCase {
         return (code, out.lines, err.lines, ran.lines)
     }
 
-    /// The engine becomes the default only as the last step, after every
-    /// other one, and a selection that fails stops none of them.
-    func testHeadlessMakesTheEngineTheDefaultLastAndAFailureThereStopsNothing() async throws {
+    private func report(_ lines: [String]) throws -> [String: Any] {
+        try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(lines.joined(separator: "\n").utf8)) as? [String: Any])
+    }
+
+    /// `--headless` (a rig's setup, install.sh's) never changes the default
+    /// runtime: Cuttlefish switches a rig itself once it has drained. When
+    /// the engine runs but is not the default, one line says so, and
+    /// `engineIsDefault` in --json and --events says the same.
+    func testHeadlessNeverChangesTheDefaultAndSaysSoInOneLine() async throws {
         let layout = try installedRoot()
-        let failed = try await runHeadless(layout: layout) { _ in
+        let text = try await runSetup(["--headless"], layout: layout)
+        XCTAssertEqual(text.code, ExitCode.ok, "\(text)")
+        XCTAssertEqual(text.ran, ["autostart", "api", "links", "sandbox-kernel", "docker"])
+        XCTAssertTrue(
+            text.out.contains { $0.hasPrefix("[5/10] default runtime apple (kept: an existing install keeps its") },
+            "\(text.out)")
+        XCTAssertEqual(text.out.filter { $0 == HVFMachineBootstrap.notDefaultNotice }.count, 1, "\(text.out)")
+        XCTAssertFalse(text.out.contains { $0.contains("] default         ") }, "no default step: \(text.out)")
+
+        let json = try await runSetup(["--headless"], layout: layout, json: true)
+        let report = try report(json.out)
+        XCTAssertEqual(report["engineIsDefault"] as? Bool, false)
+        let steps = try XCTUnwrap(report["steps"] as? [[String: Any]])
+        XCTAssertEqual(steps.last?["state"] as? String, "kept")
+        let extra = try XCTUnwrap(report["extra"] as? [[String: Any]])
+        XCTAssertFalse(extra.contains { $0["id"] as? String == "default" })
+
+        let events = try await runSetup(["--headless", "--events"], layout: layout)
+        let result = try XCTUnwrap(events.out.last.flatMap { HVFSetupEvent.parse(Substring($0)) })
+        XCTAssertEqual(result.kind, .result)
+        XCTAssertEqual(result.engineIsDefault, false)
+        XCTAssertTrue(events.out.allSatisfy { HVFSetupEvent.parse(Substring($0)) != nil }, "only events")
+
+        let down = try await runSetup(["--headless"], layout: layout, running: false)
+        XCTAssertFalse(down.out.contains(HVFMachineBootstrap.notDefaultNotice), "said only of an engine that runs")
+        let isDefault = try await runSetup(["--headless"], layout: layout, persisted: "hvf")
+        XCTAssertFalse(isDefault.out.contains(HVFMachineBootstrap.notDefaultNotice))
+        let isDefaultJSON = try await runSetup(["--headless"], layout: layout, json: true, persisted: "hvf")
+        XCTAssertEqual(try self.report(isDefaultJSON.out)["engineIsDefault"] as? Bool, true)
+    }
+
+    /// `--make-default`: the engine becomes the default only as the last
+    /// step, after every other one, a switch that fails stops none of them,
+    /// and step 5 in --json says what came of it once the run is over.
+    func testMakeDefaultSwitchesLastAndAFailureThereStopsNothing() async throws {
+        let layout = try installedRoot()
+        let args = ["--headless", "--make-default"]
+        let failed = try await runSetup(args, layout: layout) { _ in
             throw MicropodError.message("failedPrecondition: runtime 'hvf' unavailable: x")
         }
         XCTAssertEqual(failed.ran, ["autostart", "api", "links", "sandbox-kernel", "docker"], "every other step ran")
         XCTAssertEqual(failed.code, ExitCode.failure)
         XCTAssertTrue(
             failed.out.contains(
-                "[5/11] default runtime pending: apple until the engine runs: setup makes hvf the default as its "
-                    + "last step"), "\(failed.out)")
+                "[5/11] default runtime pending: apple until the engine runs: --make-default makes hvf the default as "
+                    + "setup's last step"), "\(failed.out)")
         XCTAssertTrue(failed.out.last?.hasPrefix("[11/11] default         failed: apple is still the default") == true)
         XCTAssertTrue(failed.err.contains { $0.hasPrefix("error: setup stopped at default: apple is still") })
+        XCTAssertFalse(failed.out.contains(HVFMachineBootstrap.notDefaultNotice), "the step says it")
 
-        let done = try await runHeadless(layout: layout, json: true) { _ in .selected(previous: "apple") }
+        let done = try await runSetup(args, layout: layout, json: true) { _ in .selected(previous: "apple") }
         XCTAssertEqual(done.code, ExitCode.ok, "\(done)")
-        let report = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(done.out.joined(separator: "\n").utf8)) as? [String: Any])
+        let report = try report(done.out)
         let extra = try XCTUnwrap(report["extra"] as? [[String: Any]])
         XCTAssertEqual(
             extra.map { $0["id"] as? String }, ["autostart", "api", "links", "sandbox-kernel", "docker", "default"])
         XCTAssertEqual(extra.last?["state"] as? String, "done")
         XCTAssertEqual(extra.last?["previousDefault"] as? String, "apple", "the replaced default, for an undo")
-        XCTAssertEqual(
-            extra.last?["detail"] as? String, "hvf (was apple; `micropod runtime use apple` puts it back)")
+        let switched = "hvf (was apple; `micropod runtime use apple` puts it back)"
+        XCTAssertEqual(extra.last?["detail"] as? String, switched)
         XCTAssertNil(extra.first?["previousDefault"])
+        let step5 = try XCTUnwrap((report["steps"] as? [[String: Any]])?.last)
+        XCTAssertEqual(step5["state"] as? String, "done", "switched, not pending")
+        XCTAssertEqual(step5["detail"] as? String, switched)
+
+        let unchanged = try await runSetup(args, layout: layout, json: true, running: false)
+        XCTAssertEqual(unchanged.code, ExitCode.failure)
+        let left = try XCTUnwrap((try self.report(unchanged.out)["steps"] as? [[String: Any]])?.last)
+        XCTAssertEqual(left["state"] as? String, "kept", "unchanged, not pending")
+        XCTAssertTrue(
+            (left["detail"] as? String)?.hasPrefix("apple is still the default: the engine did not answer within 50 ms")
+                == true, "\(left)")
     }
 
-    func testAHeadlessDryRunListsTheDefaultLast() async throws {
+    func testAMakeDefaultDryRunListsTheDefaultLast() async throws {
         let layout = try installedRoot()
-        let plan = try await runHeadless(["--headless", "--dry-run"], layout: layout) { _ in
-            XCTFail("a dry run changes nothing")
-            return .already
-        }
+        let plan = try await runSetup(["--headless", "--make-default", "--dry-run"], layout: layout)
         XCTAssertEqual(plan.code, ExitCode.ok, "\(plan)")
         XCTAssertEqual(plan.ran, [])
         XCTAssertTrue(
             plan.out.contains(
-                "[5/11] default runtime pending: apple until the engine runs: setup makes hvf the default as its "
-                    + "last step"), "\(plan.out)")
+                "[5/11] default runtime pending: apple until the engine runs: --make-default makes hvf the default as "
+                    + "setup's last step"), "\(plan.out)")
         XCTAssertEqual(plan.out.last, "[11/11] default         pending")
-        XCTAssertTrue(SetupCommands.helpText.contains("as its last step"), SetupCommands.helpText)
+        XCTAssertTrue(SetupCommands.helpText.contains("last step"), SetupCommands.helpText)
     }
 
     func testANoZstdFailureNamesTheOneCommandThatGetsPastIt() {
