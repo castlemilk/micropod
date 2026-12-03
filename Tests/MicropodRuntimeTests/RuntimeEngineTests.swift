@@ -43,11 +43,11 @@ final class RuntimeEngineTests: XCTestCase {
         ]
         let sandbox = SandboxEngine(
             root: FileManager.default.temporaryDirectory.appendingPathComponent("sbx-\(UUID())"))
-        let api = EngineRegistry(environment: environment, sandbox: sandbox, refreshInterval: .zero)
+        let api = EngineRegistry(environment: environment, sandbox: sandbox)
         XCTAssertEqual(api.defaultName, "apple", "no file: an existing install's default")
 
         try Data(#"{"default": "hvf", "engines": {"apple": {"enabled": false}}}"#.utf8).write(to: configURL)
-        XCTAssertEqual(api.defaultName, "hvf", "the other process's choice, on the next read")
+        XCTAssertEqual(api.defaultName, "hvf", "the other process's choice, on the very next read")
         XCTAssertFalse(api.isEnabled("apple"))
 
         try api.update("docker", enabled: true, endpoint: nil)

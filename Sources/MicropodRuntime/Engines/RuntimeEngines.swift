@@ -205,9 +205,10 @@ public struct EngineConfig: Codable, Sendable, Equatable {
 ///
 /// The configuration follows `engines.json` on disk: another process
 /// changing it (`micropod runtime use hvf`, `micropod setup --headless`, a
-/// rig cutover) is read again within `refreshInterval`, so a long-lived API
-/// (the app's, a LaunchAgent's) never keeps answering for a default runtime
-/// the Mac no longer has.
+/// rig cutover) is read on the next read after it, so a long-lived API (the
+/// app's, a LaunchAgent's) never answers for a default runtime the Mac no
+/// longer has: a client that runs `micropod runtime use hvf` and then pings
+/// sees hvf.
 public final class EngineRegistry: Sendable {
     public static let shared = EngineRegistry()
 
@@ -239,7 +240,9 @@ public final class EngineRegistry: Sendable {
     }
 
     private let state: Mutex<State>
-    /// How often a read may look at `engines.json` again.
+    /// How often a read may look at `engines.json` again: every read by
+    /// default (one `stat`); a longer interval only where reads are hot and
+    /// staleness is harmless.
     private let refreshInterval: Duration
     private let configURL: URL
     private let dockerEnvironment: [String: String]
@@ -256,7 +259,7 @@ public final class EngineRegistry: Sendable {
 
     public init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        sandbox: SandboxEngine = SandboxEngine(), refreshInterval: Duration = .seconds(1)
+        sandbox: SandboxEngine = SandboxEngine(), refreshInterval: Duration = .zero
     ) {
         configURL = EngineConfig.url(environment: environment)
         self.refreshInterval = refreshInterval
@@ -280,7 +283,7 @@ public final class EngineRegistry: Sendable {
 
     /// Reads `engines.json` again when another process changed it: at most
     /// once per `refreshInterval` unless `force`, and only when its stamp
-    /// differs, so a read costs one clock comparison almost always.
+    /// (one `stat`) differs, so a read almost never parses the file.
     private func refreshFromDisk(force: Bool = false) {
         let now = ContinuousClock.now
         let due = state.withLock { state -> Bool in
