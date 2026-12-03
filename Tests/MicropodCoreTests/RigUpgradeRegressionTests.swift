@@ -91,10 +91,12 @@ final class RigUpgradeRegressionTests: XCTestCase {
     func testSparkleInstallerRunningRefusesBeforeStopping() async throws {
         let fixture = try RigFixture()
         try await fixture.engine.prepare(fixture.staged, options: fixture.options)
-        fixture.installerRunning.update { $0 = true }
+        let installer = "pid 4242 at /Applications/Micropod.app/Contents/Frameworks/Sparkle.framework/Autoupdate"
+        fixture.installer.update { $0 = installer }
         let journal = try await fixture.engine.run()
         XCTAssertEqual(journal.phase, .refused)
         XCTAssertTrue(journal.reason?.contains("Sparkle") == true, journal.reason ?? "")
+        XCTAssertTrue(journal.reason?.contains(installer) == true, "names the process: \(journal.reason ?? "")")
         XCTAssertEqual(fixture.app.calls.get(), [])
         XCTAssertEqual(fixture.drain.drains.get(), 0, "refused before the rig was asked to drain")
     }
@@ -443,9 +445,10 @@ final class RigUpgradeSecondReviewTests: XCTestCase {
         try await fixture.engine.prepare(fixture.staged, options: fixture.options)
         fixture.crash.target.update { $0 = "stopping" }
         _ = try? await fixture.engine.run()
-        fixture.installerRunning.update { $0 = true }
+        fixture.installer.update { $0 = "pid 4242 at /Applications/Micropod.app/Contents/MacOS/Updater" }
         let journal = try await fixture.engine.run()
         XCTAssertTrue(journal.failure?.contains("Sparkle") == true, journal.failure ?? "")
+        XCTAssertTrue(journal.failure?.contains("pid 4242") == true, journal.failure ?? "")
         fixture.assertRestored(journal)
     }
 

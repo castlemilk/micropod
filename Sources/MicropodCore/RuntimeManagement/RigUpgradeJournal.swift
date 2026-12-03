@@ -8,6 +8,8 @@ public struct RigUpgradeLayout: Sendable, Equatable {
     public var home: URL
     /// The installed desktop app the upgrade replaces in place.
     public var appPath: URL
+    /// The release app's bundle identifier.
+    public static let appBundleIdentifier = "com.skunkworq.micropod"
 
     public init(
         home: URL = URL(fileURLWithPath: NSHomeDirectory()),

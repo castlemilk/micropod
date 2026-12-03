@@ -143,8 +143,9 @@ public struct RigUpgradeEnvironment: Sendable {
     /// Maintenance sockets of Cuttlefish agents run by other accounts, which
     /// this upgrade does not ask to drain.
     public var otherCoordinators: @Sendable () -> [String]
-    /// A Sparkle installer for this app is running.
-    public var desktopInstallerRunning: @Sendable () -> Bool
+    /// The Sparkle installer running for this app, as its pid and path;
+    /// nil when none is.
+    public var desktopInstaller: @Sendable () -> String?
     /// Throws unless this process may replace apps signed by Micropod's team
     /// (App Management lets a same-team signed process update its apps).
     public var verifySwapper: @Sendable () throws -> Void
@@ -167,7 +168,7 @@ public struct RigUpgradeEnvironment: Sendable {
         swap: @escaping @Sendable (URL, URL) throws -> Void = RigUpgradeEngine.swapItems,
         dedicatedRuntime: @escaping @Sendable () -> Bool,
         runtimeMaintenance: @escaping @Sendable () -> Bool = { false },
-        desktopInstallerRunning: @escaping @Sendable () -> Bool = { false },
+        desktopInstaller: @escaping @Sendable () -> String? = { nil },
         otherCoordinators: @escaping @Sendable () -> [String] = { [] },
         verifySwapper: @escaping @Sendable () throws -> Void = {},
         runningExecutables: @escaping @Sendable () -> [String],
@@ -186,7 +187,7 @@ public struct RigUpgradeEnvironment: Sendable {
         self.swap = swap
         self.dedicatedRuntime = dedicatedRuntime
         self.runtimeMaintenance = runtimeMaintenance
-        self.desktopInstallerRunning = desktopInstallerRunning
+        self.desktopInstaller = desktopInstaller
         self.otherCoordinators = otherCoordinators
         self.verifySwapper = verifySwapper
         self.runningExecutables = runningExecutables
@@ -641,8 +642,9 @@ public struct RigUpgradeEngine: Sendable {
     private func forward(_ journal: inout RigUpgradeJournal) async throws {
         let entry = journal.phase
         // Sparkle may have started installing while this engine was down.
-        if [.stopping, .swapping].contains(entry), environment.desktopInstallerRunning() {
-            throw MicropodError.message("Sparkle's installer started for Micropod while the upgrade was interrupted")
+        if [.stopping, .swapping].contains(entry), let installer = environment.desktopInstaller() {
+            throw MicropodError.message(
+                "Sparkle's installer started for Micropod while the upgrade was interrupted (\(installer))")
         }
         if journal.phase == .prepared { try transition(&journal, to: .draining) }
         if journal.phase == .draining {

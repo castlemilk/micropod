@@ -132,6 +132,31 @@ public enum RigProcessTable {
 
     @Sendable public static func executables() -> [String] { processes().map(\.path) }
 
+    /// A process's argv from `KERN_PROCARGS2` (argc, the exec path, padding,
+    /// then argv); nil when it cannot be read, as for another user's process.
+    public static func arguments(_ pid: Int32) -> [String]? {
+        var argmax: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        var mib: [Int32] = [CTL_KERN, KERN_ARGMAX]
+        guard sysctl(&mib, 2, &argmax, &size, nil, 0) == 0, argmax > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: Int(argmax))
+        size = buffer.count
+        mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return nil }
+        let argc = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
+        var index = 4
+        while index < size, buffer[index] != 0 { index += 1 }  // exec path
+        while index < size, buffer[index] == 0 { index += 1 }  // padding
+        var out: [String] = []
+        while out.count < Int(argc), index < size {
+            let start = index
+            while index < size, buffer[index] != 0 { index += 1 }
+            out.append(String(decoding: buffer[start..<index], as: UTF8.self))
+            index += 1
+        }
+        return out
+    }
+
     /// The executable of a TCP port's single listener.
     @Sendable public static func portOwner(_ port: UInt16) -> String? {
         guard let owners = EndpointOwners.tcpListeners(port: port), owners.count == 1, let pid = owners.first else {
@@ -386,7 +411,7 @@ public struct RigCodeSignatureVerifier: RigBundleVerifying {
         var requirement: SecRequirement?
         let rule =
             "anchor apple generic and certificate leaf[subject.OU] = \"" + IsolatedRuntimePolicy.teamIdentifier
-            + "\" and identifier \"com.skunkworq.micropod\""
+            + "\" and identifier \"" + RigUpgradeLayout.appBundleIdentifier + "\""
         let flags = SecCSFlags(
             rawValue: UInt32(kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode))
         guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &code) == errSecSuccess, let code,
@@ -421,25 +446,99 @@ extension RigCodeSignatureVerifier {
     }
 }
 
-extension RigUpgradeEnvironment {
-    /// A Sparkle installer launched for Micropod. A candidate is matched by
-    /// its code signature (a Sparkle identifier signed by Micropod's team),
-    /// wherever Sparkle put it; by its path under the app or its cache only
-    /// when its signature cannot be read.
-    static func sparkleInstallerRunning(_ layout: RigUpgradeLayout) -> Bool {
-        let roots = [
-            layout.appPath.path + "/",
-            layout.home.appendingPathComponent("Library/Caches/com.skunkworq.micropod").path + "/",
-        ]
-        return RigProcessTable.processes().contains { process in
-            let path = process.path
-            guard path.contains("Sparkle") || ["Autoupdate", "Updater", "Installer"].contains(where: path.contains)
-            else { return false }
-            if let identifier = signingIdentifier(process.pid, team: IsolatedRuntimePolicy.teamIdentifier) {
-                return identifier.hasPrefix("org.sparkle-project.")
-            }
-            return roots.contains { path.hasPrefix($0) } && path.contains("Sparkle")
+/// Which running Sparkle helpers are installing Micropod. A helper carries
+/// the signature of whoever ships its host app, so another app from the
+/// same developer runs helpers signed by Micropod's team with Sparkle's
+/// identifiers: the signature says a process is Sparkle's, never whose.
+/// Sparkle ties each helper to its host: `Autoupdate` takes the host's
+/// bundle identifier as its first argument and `Updater.app` the host app's
+/// path, and they run from the host's Sparkle framework or from Sparkle's
+/// cache for the host, `~/Library/Caches/<bundle identifier>/org.sparkle-project.Sparkle/`.
+struct RigSparkleInstallerMatcher: Sendable, Equatable {
+    /// Micropod's app, as installed and as the process table reports it.
+    var appPaths: [String]
+    /// The installed app's bundle identifier and the release's.
+    var bundleIdentifiers: [String]
+    /// Sparkle's cache for each of those identifiers, ending in `/`.
+    var cacheRoots: [String]
+
+    init(appPaths: [String], bundleIdentifiers: [String], homes: [String]) {
+        let identifiers = Self.unique(bundleIdentifiers)
+        self.appPaths = Self.unique(appPaths.map(Self.normalized))
+        self.bundleIdentifiers = identifiers
+        cacheRoots = Self.unique(homes.map(Self.normalized)).flatMap { home in
+            identifiers.map { home + "/Library/Caches/" + $0 + "/org.sparkle-project.Sparkle/" }
         }
+    }
+
+    /// The app `layout` installs; its bundle identifier from its Info.plist.
+    init(layout: RigUpgradeLayout) {
+        let app = RigAppProcesses.real(layout.appPath)
+        let info = FileManager.default.contents(atPath: app.appendingPathComponent("Contents/Info.plist").path)
+            .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+        let installed = (info?["CFBundleIdentifier"] as? String).map { [$0] } ?? []
+        self.init(
+            appPaths: [layout.appPath.path, app.path],
+            bundleIdentifiers: installed + [RigUpgradeLayout.appBundleIdentifier],
+            homes: [layout.home.path, RigAppProcesses.real(layout.home).path])
+    }
+
+    /// A path one of Sparkle's helpers may run from: worth a closer look.
+    static func isCandidate(_ path: String) -> Bool {
+        path.contains("Sparkle") || ["Autoupdate", "Updater", "Installer"].contains(where: path.contains)
+    }
+
+    /// Sparkle's helpers sign as `Autoupdate` (the installer) or
+    /// `org.sparkle-project.*` (Updater.app and the XPC services).
+    static func isSparkleIdentifier(_ identifier: String) -> Bool {
+        identifier == "Autoupdate" || identifier.hasPrefix("org.sparkle-project.")
+    }
+
+    /// Whether the process at `path` with `arguments` (argv, from argv[0])
+    /// is a Sparkle helper for Micropod. `signingIdentifier` is its signing
+    /// identifier when Micropod's team signed it; nil when another team did
+    /// or its signature cannot be read, and then only its path can tie it to
+    /// Micropod.
+    func matches(path: String, arguments: [String], signingIdentifier: String?) -> Bool {
+        guard Self.isCandidate(path) else { return false }
+        let inApp = path.contains("Sparkle") && appPaths.contains { path.hasPrefix($0 + "/") }
+        let inCache = cacheRoots.contains { path.hasPrefix($0) }
+        guard let signingIdentifier else { return inApp || inCache }
+        guard Self.isSparkleIdentifier(signingIdentifier) else { return false }
+        let namesMicropod = arguments.dropFirst().contains { argument in
+            bundleIdentifiers.contains(argument)
+                || (argument.hasPrefix("/") && appPaths.contains(Self.normalized(argument)))
+        }
+        return inApp || inCache || namesMicropod
+    }
+
+    /// Without trailing slashes. Not `standardizedFileURL`, which strips
+    /// /private, so never matches proc_pidpath for anything under /var or /tmp.
+    private static func normalized(_ path: String) -> String {
+        var path = path
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        return path
+    }
+
+    private static func unique(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values.filter { seen.insert($0).inserted }
+    }
+}
+
+extension RigUpgradeEnvironment {
+    /// The Sparkle installers running for Micropod (``RigSparkleInstallerMatcher``),
+    /// each as its pid and path; nil when none is.
+    static func sparkleInstaller(_ layout: RigUpgradeLayout) -> String? {
+        let matcher = RigSparkleInstallerMatcher(layout: layout)
+        let found = RigProcessTable.processes().filter { process in
+            RigSparkleInstallerMatcher.isCandidate(process.path)
+                && matcher.matches(
+                    path: process.path, arguments: RigProcessTable.arguments(process.pid) ?? [],
+                    signingIdentifier: signingIdentifier(process.pid, team: IsolatedRuntimePolicy.teamIdentifier))
+        }
+        guard !found.isEmpty else { return nil }
+        return found.map { "pid \($0.pid) at \($0.path)" }.joined(separator: ", ")
     }
 
     /// The signing identifier of a process signed by `team`; nil when it is
@@ -487,7 +586,7 @@ extension RigUpgradeEnvironment {
                 RuntimeAdmission(root: ManagedRuntimeLocation.root.appendingPathComponent("admission")).isClosed
                     || RuntimeAdmission(root: IsolatedRuntimePolicy.admissionRoot).isClosed
             },
-            desktopInstallerRunning: { sparkleInstallerRunning(layout) },
+            desktopInstaller: { sparkleInstaller(layout) },
             otherCoordinators: { otherCoordinators(layout) },
             verifySwapper: RigCodeSignatureVerifier.verifySelf,
             runningExecutables: RigProcessTable.executables, portOwner: RigProcessTable.portOwner, log: log)

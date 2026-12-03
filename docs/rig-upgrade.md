@@ -81,7 +81,7 @@ before every step) under a kernel lock that only a running engine holds.
 
 `prepared` refuses when any of these hold:
 
-- a Sparkle transaction, Sparkle's installer or runtime maintenance is in flight (an installer is recognised by a Sparkle signing identifier signed by Micropod's team);
+- a Sparkle transaction, Sparkle's installer or runtime maintenance is in flight. An installer is Micropod's when Micropod's team signed it as Sparkle (`Autoupdate` or `org.sparkle-project.*`) and Sparkle tied it to Micropod: it runs from the app's Sparkle framework or from `~/Library/Caches/<app bundle identifier>/org.sparkle-project.Sparkle/`, or its arguments name the app's bundle identifier (`Autoupdate`) or path (`Updater.app`). Another app's Sparkle installer never counts, even one signed by the same team. A process whose signature cannot be read counts only by where it runs. The refusal names the process (pid and path);
 - the installed app is not Micropod's signed app;
 - this process is not signed by Micropod's team, which App Management requires of a process that replaces the app;
 - either bundle is not a directory this account owns and can write, or the bundles are on different volumes;
