@@ -342,7 +342,7 @@ final class RigFixture: @unchecked Sendable {
     let crash = CrashPlan()
     let running = Locked<[String]>([])
     let runtimeMaintenance = Locked(false)
-    let installerRunning = Locked(false)
+    let installer = Locked<String?>(nil)
     let otherCoordinators = Locked<[String]>([])
     var heartbeat: Duration = .seconds(20)
     let dedicated: Bool
@@ -540,7 +540,7 @@ final class RigFixture: @unchecked Sendable {
             launch: launch, app: app, drain: drain, health: health, verifier: FakeVerifier(), hvf: hvf,
             dedicatedRuntime: { dedicated },
             runtimeMaintenance: { [runtimeMaintenance] in runtimeMaintenance.get() },
-            desktopInstallerRunning: { [installerRunning] in installerRunning.get() },
+            desktopInstaller: { [installer] in installer.get() },
             otherCoordinators: { [otherCoordinators] in otherCoordinators.get() },
             runningExecutables: {
                 Array(launch.executables().values) + running.get()

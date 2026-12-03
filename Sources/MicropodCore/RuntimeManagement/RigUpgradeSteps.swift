@@ -184,8 +184,9 @@ extension RigUpgradeEngine {
                 "Runtime maintenance holds the runtime's admission gate; let it finish or run "
                     + "`micropod runtime recover` first")
         }
-        guard !environment.desktopInstallerRunning() else {
-            throw MicropodError.message("Sparkle's installer is running for Micropod; let it finish first")
+        if let installer = environment.desktopInstaller() {
+            throw MicropodError.message(
+                "Sparkle's installer is running for Micropod (\(installer)); let it finish first")
         }
         let receipt: UpdateContinuityReceipt?
         do {

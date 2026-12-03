@@ -176,28 +176,7 @@ public struct HVFDarwinProcessInspector: HVFProcessInspecting {
     }
 
     /// argv from `KERN_PROCARGS2`: argc, the exec path, padding, then argv.
-    static func arguments(_ pid: Int32) -> [String]? {
-        var argmax: Int32 = 0
-        var size = MemoryLayout<Int32>.size
-        var mib: [Int32] = [CTL_KERN, KERN_ARGMAX]
-        guard sysctl(&mib, 2, &argmax, &size, nil, 0) == 0, argmax > 0 else { return nil }
-        var buffer = [UInt8](repeating: 0, count: Int(argmax))
-        size = buffer.count
-        mib = [CTL_KERN, KERN_PROCARGS2, pid]
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return nil }
-        let argc = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
-        var index = 4
-        while index < size, buffer[index] != 0 { index += 1 }  // exec path
-        while index < size, buffer[index] == 0 { index += 1 }  // padding
-        var out: [String] = []
-        while out.count < Int(argc), index < size {
-            let start = index
-            while index < size, buffer[index] != 0 { index += 1 }
-            out.append(String(decoding: buffer[start..<index], as: UTF8.self))
-            index += 1
-        }
-        return out
-    }
+    static func arguments(_ pid: Int32) -> [String]? { RigProcessTable.arguments(pid) }
 }
 
 // MARK: - Bounded logs
