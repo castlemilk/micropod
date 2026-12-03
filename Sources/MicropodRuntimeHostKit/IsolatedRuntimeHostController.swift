@@ -33,6 +33,14 @@ public actor IsolatedRuntimeHostController {
     /// `RuntimeHost` (the journal's directory): what no record keeps is
     /// removed once every operation and update has settled.
     private let storage: RuntimeHostPruner
+    /// The prune running off the actor, if any. Removing gigabytes takes
+    /// longer than a client waits, and nothing else may wait behind it.
+    private var pruning: PruneRun?
+    /// The last few finished prunes, for the requests still asking for them.
+    private var finishedPrunes: [PruneRun] = []
+    /// How long a `prune` request waits for the prune before it replies
+    /// with its progress: well inside the client's 10 s.
+    private let pruneReplyWait: Duration
 
     /// Exits with EX_TEMPFAIL shortly after the reply that reported the swap.
     public static let exitForRelaunch: @Sendable () -> Void = {
@@ -58,11 +66,14 @@ public actor IsolatedRuntimeHostController {
         registration: @escaping @Sendable (IsolatedRuntimeIdentity) throws -> IsolatedRuntimeRigRegistration?,
         drainTimeout: Duration, components: RuntimeComponentUpdater? = nil,
         relaunch: @escaping @Sendable () -> Void = IsolatedRuntimeHostController.exitForRelaunch,
-        liveExecutables: @escaping @Sendable ([uid_t]) throws -> [String] = RuntimeHostPruner.processExecutables
+        liveExecutables: @escaping @Sendable ([uid_t]) throws -> RuntimeHostProcessUse = RuntimeHostPruner
+            .processExecutables,
+        pruneReplyWait: Duration = .seconds(4)
     ) {
         self.components = components
         self.relaunch = relaunch
         self.storage = RuntimeHostPruner(root: journal.deletingLastPathComponent(), liveExecutables: liveExecutables)
+        self.pruneReplyWait = pruneReplyWait
         self.driver = driver
         self.registration = registration
         self.journal = journal
@@ -83,11 +94,14 @@ public actor IsolatedRuntimeHostController {
         },
         drainTimeout: Duration = .seconds(120), components: RuntimeComponentUpdater? = nil,
         relaunch: @escaping @Sendable () -> Void = IsolatedRuntimeHostController.exitForRelaunch,
-        liveExecutables: @escaping @Sendable ([uid_t]) throws -> [String] = RuntimeHostPruner.processExecutables
+        liveExecutables: @escaping @Sendable ([uid_t]) throws -> RuntimeHostProcessUse = RuntimeHostPruner
+            .processExecutables,
+        pruneReplyWait: Duration = .seconds(4)
     ) {
         self.components = components
         self.relaunch = relaunch
         self.storage = RuntimeHostPruner(root: journal.deletingLastPathComponent(), liveExecutables: liveExecutables)
+        self.pruneReplyWait = pruneReplyWait
         self.driver = driver
         self.registration = { _ in nil }
         self.journal = journal
@@ -164,8 +178,9 @@ public actor IsolatedRuntimeHostController {
         }
         if request.action == .storage || request.action == .prune {
             // Never an operation: nothing is journaled or recorded.
+            let report = request.action == .prune ? await submitPrune(request.operation) : await storageReport()
             var snapshot = state
-            snapshot.storage = storageReport(prune: request.action == .prune)
+            snapshot.storage = report
             return snapshot
         }
         if request.action == .probe {
@@ -266,6 +281,9 @@ public actor IsolatedRuntimeHostController {
         state.phase = "preparing"
         state.message = "Preparing the dedicated runtime"
         try save()
+        // Operations come first: a prune stops after the item it is removing,
+        // and nothing is staged until it has (``settlePrune()``).
+        pruning?.progress.cancel()
         task = Task { await execute(request, ownerUID: ownerUID, staging: staging) }
         return state
     }
@@ -276,6 +294,7 @@ public actor IsolatedRuntimeHostController {
             followComponentRuntime()
             pruneSettledStorage()
         }
+        await settlePrune()
         do {
             if request.action == .install {
                 try update("installing", "Verifying Apple's runtime and creating the locked service account")
@@ -520,6 +539,7 @@ public actor IsolatedRuntimeHostController {
             followComponentRuntime()
             pruneSettledStorage()
         }
+        await settlePrune()
         do {
             guard let id = state.operation, let identity = state.identity, let digest = state.workerSHA256,
                 let selection = state.selection ?? state.pendingSelection
@@ -1027,18 +1047,42 @@ public actor IsolatedRuntimeHostController {
 
     // MARK: Storage
 
-    /// Why `RuntimeHost` cannot be pruned now, or nil once every runtime
-    /// operation and component update has settled. Staging happens only
-    /// inside an operation, so nothing a prune sees can be half-staged.
-    private func storageBlocked() -> String? {
-        guard state.identity != nil else { return "the dedicated runtime is not installed" }
+    /// A prune running (or run) off the actor.
+    struct PruneRun: Sendable {
+        let id: UUID
+        /// The `prune` requests it answers. An automatic prune answers none
+        /// until a request joins it.
+        var operations: Set<UUID>
+        let progress: RuntimeHostPruneProgress
+        /// Ends once the actor has recorded the outcome (``pruneFinished(_:)``).
+        let task: Task<Void, Never>
+    }
+
+    /// Why `RuntimeHost` cannot be pruned now (and the label every item is
+    /// kept for meanwhile), or nil once every runtime operation, component
+    /// update and prune has settled. Staging happens only inside an
+    /// operation, which waits for any prune before it stages
+    /// (``settlePrune()``), so nothing a prune sees can be half-staged.
+    private func storageBlocked() -> (label: String, reason: String)? {
+        guard state.identity != nil else {
+            return ("runtime not installed", "the dedicated runtime is not installed")
+        }
+        if pruning != nil { return ("being pruned", "a prune is already removing what nothing keeps") }
         guard (try? componentsIdle) == true else {
-            return "a runtime operation is in progress or needs verification (`micropod runtime recover`)"
+            return (
+                "operation in progress",
+                "a runtime operation is in progress or needs verification (`micropod runtime recover`)"
+            )
         }
         if let components, Self.exists(components.journal) {
-            guard let record = try? components.read() else { return "the runtime component journal is unreadable" }
+            guard let record = try? components.read() else {
+                return ("records unreadable", "the runtime component journal is unreadable")
+            }
             guard record.phase.isTerminal else {
-                return "runtime component update \(record.operation.uuidString) is \(record.phase.rawValue)"
+                return (
+                    "update in progress",
+                    "runtime component update \(record.operation.uuidString) is \(record.phase.rawValue)"
+                )
             }
         }
         return nil
@@ -1046,8 +1090,9 @@ public actor IsolatedRuntimeHostController {
 
     /// Every record that keeps part of `RuntimeHost`: the serving and staged
     /// Apple builds and worker, the observed install root, the active and
-    /// staged dedicated API configurations, and the rollback target. Throws
-    /// when one exists but cannot be read: then nothing is unreferenced.
+    /// staged dedicated API configurations and launchd jobs, and the
+    /// rollback target. Throws when one exists but cannot be read: then
+    /// nothing is unreferenced.
     private func storageReferences() throws -> RuntimeHostReferences {
         var references = RuntimeHostReferences()
         references.keep(state.selection, for: "serving")
@@ -1058,17 +1103,7 @@ public actor IsolatedRuntimeHostController {
         if let identity = state.identity, let api = components?.environment.activeAPI(identity: identity) {
             references.keepTool(api.toolDirectoryName, for: "dedicated API")
         }
-        for (file, reason) in [
-            ("api-configuration.json", "dedicated API"), ("pending-api-configuration.json", "staged dedicated API"),
-        ] {
-            let url = storage.root.appendingPathComponent(file)
-            guard Self.exists(url) else { continue }
-            let configuration = try JSONDecoder().decode(
-                IsolatedRuntimeAPIConfiguration.self,
-                from: RuntimeDurableFile.read(url, maximumBytes: 16384, ownerUID: geteuid()))
-            references.keep(configuration.selection, for: reason)
-            references.keepTool(configuration.toolDirectoryName, for: reason)
-        }
+        try RuntimeHostStorage.addServiceReferences(to: &references, root: storage.root, owner: geteuid(), strict: true)
         if let components, Self.exists(components.journal), let record = try components.read(),
             let previous = record.previousRuntime
         {
@@ -1084,47 +1119,155 @@ public actor IsolatedRuntimeHostController {
         return lstat(url.path, &info) == 0
     }
 
-    /// `storage` and `prune` replies. A prune that cannot run now says why
-    /// and removes nothing.
-    private func storageReport(prune: Bool) -> IsolatedRuntimeStorageReport {
-        func unpruned(_ references: RuntimeHostReferences, _ note: String?) -> IsolatedRuntimeStorageReport {
-            var report = storage.report(references: references)
-            if let note { report.note = note }
-            if prune {
-                report.removed = []
-                report.removedBytes = 0
-            }
-            return report
+    private static func unreadable(_ error: Error) -> RuntimeHostReferences {
+        var unknown = RuntimeHostReferences()
+        unknown.keepEverything(
+            for: "A runtime record is unreadable (\(error.localizedDescription)); nothing counts as reclaimable")
+        return unknown
+    }
+
+    /// A prune reply that removed nothing, and why.
+    private static func unpruned(_ report: IsolatedRuntimeStorageReport, _ note: String?)
+        -> IsolatedRuntimeStorageReport
+    {
+        var report = report
+        if let note { report.note = note }
+        report.removed = []
+        report.removedBytes = 0
+        report.incomplete = true
+        return report
+    }
+
+    /// The `storage` reply: exactly what a prune would remove now. The same
+    /// records and the same live processes decide it, and while an operation,
+    /// update or prune is in flight nothing is reclaimable, as a prune then
+    /// removes nothing. Measured off the actor.
+    private func storageReport() async -> IsolatedRuntimeStorageReport {
+        let references: RuntimeHostReferences
+        do { references = try storageReferences() } catch { references = Self.unreadable(error) }
+        let blocked = storageBlocked()
+        let uids = state.identity.map { [$0.serviceUID, $0.ownerUID] } ?? []
+        let pruner = storage
+        return await Task.detached { pruner.report(references: references, uids: uids, blocked: blocked) }.value
+    }
+
+    /// A `prune` request. Starts the prune off the actor, or joins the one
+    /// running (one at a time), then waits up to ``pruneReplyWait``: the
+    /// reply is its outcome, or its progress (`inProgress`) while it still
+    /// removes. Asking again with the same operation waits again, and
+    /// returns the outcome once it has finished. A prune that cannot run
+    /// now removes nothing and says why.
+    private func submitPrune(_ operation: UUID) async -> IsolatedRuntimeStorageReport {
+        if let run = pruning, run.operations.contains(operation) { return await reply(run) }
+        if let run = finishedPrunes.last(where: { $0.operations.contains(operation) }) { return await reply(run) }
+        if var run = pruning {
+            run.operations.insert(operation)
+            pruning = run
+            return await reply(run)
         }
         let references: RuntimeHostReferences
         do { references = try storageReferences() } catch {
-            var unknown = RuntimeHostReferences()
-            unknown.keepEverything(
-                for: "A runtime record is unreadable (\(error.localizedDescription)); nothing counts as reclaimable")
-            return unpruned(unknown, nil)
+            let pruner = storage
+            let unknown = Self.unreadable(error)
+            return Self.unpruned(await Task.detached { pruner.report(references: unknown) }.value, nil)
         }
-        let blocked = storageBlocked()
-        guard prune, blocked == nil, let identity = state.identity else {
-            return unpruned(references, blocked.map { (prune ? "Nothing was pruned: " : "Pruning waits: ") + $0 })
+        guard let identity = state.identity, storageBlocked() == nil else {
+            let blocked = storageBlocked() ?? ("runtime not installed", "the dedicated runtime is not installed")
+            let pruner = storage
+            let report = await Task.detached { pruner.report(references: references, uids: [], blocked: blocked) }
+                .value
+            return Self.unpruned(report, "Nothing was pruned: " + blocked.reason)
         }
-        do {
-            return try storage.prune(references: references, uids: [identity.serviceUID, identity.ownerUID])
-        } catch {
-            return unpruned(references, "Nothing was pruned: " + error.localizedDescription)
+        return await reply(startPrune(references: references, identity: identity, answering: [operation]))
+    }
+
+    /// `run`'s outcome once it has one, else its progress after
+    /// ``pruneReplyWait``.
+    private func reply(_ run: PruneRun) async -> IsolatedRuntimeStorageReport {
+        let deadline = ContinuousClock.now.advanced(by: pruneReplyWait)
+        while run.progress.result == nil, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return run.progress.result ?? run.progress.snapshot()
+    }
+
+    /// Starts a prune off the actor. The caller has established that
+    /// nothing is in flight (``storageBlocked()``).
+    private func startPrune(
+        references: RuntimeHostReferences, identity: IsolatedRuntimeIdentity, answering operations: Set<UUID>
+    ) -> PruneRun {
+        let id = UUID()
+        let progress = RuntimeHostPruneProgress()
+        let pruner = storage
+        let uids = [identity.serviceUID, identity.ownerUID]
+        let task = Task.detached {
+            let report: IsolatedRuntimeStorageReport
+            do { report = try pruner.prune(references: references, uids: uids, progress: progress) } catch {
+                // What live processes use is unknown: nothing went.
+                var held = references
+                held.keepEverything(
+                    for: "Nothing was pruned: \(error.localizedDescription)", label: "process unidentified")
+                report = Self.unpruned(pruner.report(references: held), nil)
+            }
+            progress.finish(report)
+            await self.pruneFinished(id)
+        }
+        let run = PruneRun(id: id, operations: operations, progress: progress, task: task)
+        pruning = run
+        return run
+    }
+
+    /// Records a finished prune (kept briefly for the requests polling it)
+    /// and logs what it did, or why it did not.
+    private func pruneFinished(_ id: UUID) {
+        guard let run = pruning, run.id == id else { return }
+        pruning = nil
+        finishedPrunes.append(run)
+        if finishedPrunes.count > 8 { finishedPrunes.removeFirst(finishedPrunes.count - 8) }
+        guard let report = run.progress.result else { return }
+        let removed = report.removed ?? []
+        if !removed.isEmpty {
+            fputs(
+                "Pruned \(removed.count) unreferenced runtime item(s): "
+                    + "\(ByteFormat.string(report.removedBytes ?? 0))\n", stderr)
+        }
+        if report.incomplete == true || !(report.failed ?? []).isEmpty, let note = report.note {
+            fputs("Runtime prune incomplete: \(note)\n", stderr)
         }
     }
 
+    /// Waits for the running prune, asking it to stop after the item it is
+    /// removing. Every operation calls this before it stages anything; none
+    /// can start meanwhile (``storageBlocked()``).
+    private func settlePrune() async {
+        while let run = pruning {
+            run.progress.cancel()
+            await run.task.value
+        }
+    }
+
+    /// Waits for a running prune to finish on its own (tests).
+    func waitForPrune() async {
+        while let run = pruning { await run.task.value }
+    }
+
     /// Runs whenever an operation, a recovery or a component update settles,
-    /// and at every helper start: removes what no record keeps. Silent when
-    /// it cannot run now; the next settled operation runs it.
+    /// and at every helper start: removes, off the actor, what no record
+    /// keeps. When it cannot run now it logs why; the next settled operation
+    /// tries again.
     private func pruneSettledStorage() {
-        guard storageBlocked() == nil, let identity = state.identity, let references = try? storageReferences(),
-            let report = try? storage.prune(references: references, uids: [identity.serviceUID, identity.ownerUID]),
-            let removed = report.removed, !removed.isEmpty
-        else { return }
-        fputs(
-            "Pruned \(removed.count) unreferenced runtime item(s): "
-                + "\(ByteFormat.string(report.removedBytes ?? 0))\n", stderr)
+        if let blocked = storageBlocked() {
+            fputs("Automatic runtime prune skipped: \(blocked.reason)\n", stderr)
+            return
+        }
+        guard let identity = state.identity else { return }
+        do {
+            _ = startPrune(references: try storageReferences(), identity: identity, answering: [])
+        } catch {
+            fputs(
+                "Automatic runtime prune skipped: a runtime record is unreadable (\(error.localizedDescription))\n",
+                stderr)
+        }
     }
 
     // MARK: Runtime component updates
@@ -1186,8 +1329,10 @@ public actor IsolatedRuntimeHostController {
                     + "components")
         }
         // Planning reads and hashes another account's files: never on the
-        // actor, and nothing else starts meanwhile.
+        // actor, and nothing else starts meanwhile. A prune stops first: the
+        // swap may relaunch this helper.
         componentPlanning = true
+        await settlePrune()
         let runtime = componentRuntime
         let rollback = request.action == .rollback
         let planned = await Task.detached {

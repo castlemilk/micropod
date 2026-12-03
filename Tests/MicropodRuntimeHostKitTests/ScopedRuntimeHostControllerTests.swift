@@ -312,7 +312,12 @@ final class ScopedRuntimeHostControllerTests: XCTestCase {
     private func terminal(_ controller: IsolatedRuntimeHostController) async throws -> IsolatedRuntimeStatus {
         for _ in 0..<200 {
             let status = try await controller.submit(.init(action: .status), ownerUID: getuid())
-            if status.isTerminal { return status }
+            if status.isTerminal {
+                // The prune a settled operation starts runs off the actor:
+                // let it finish before the test lays anything else out.
+                await controller.waitForPrune()
+                return status
+            }
             try await Task.sleep(for: .milliseconds(5))
         }
         throw CocoaError(.fileReadUnknown)
@@ -1277,6 +1282,15 @@ extension ScopedRuntimeHostControllerTests {
         XCTAssertTrue(busy.note?.hasPrefix("Nothing was pruned") == true, busy.note ?? "")
         XCTAssertTrue(entries(root, "apple/versions").contains(abandoned.directoryName))
 
+        // A dry run reports the same: nothing is reclaimable mid-operation
+        // (a half-staged copy looks exactly like an abandoned one).
+        let waitingReply = try await controller.submit(.init(action: .storage), ownerUID: getuid())
+        let waiting = try XCTUnwrap(waitingReply.storage)
+        XCTAssertEqual(waiting.reclaimableBytes, 0)
+        XCTAssertTrue(waiting.note?.hasPrefix("Pruning waits") == true, waiting.note ?? "")
+        XCTAssertEqual(
+            waiting.items.first { $0.name == abandoned.directoryName }?.keptFor, ["operation in progress"])
+
         // Once it settles (here: the drain is abandoned), the leftover goes.
         _ = try await terminal(controller)
         await driver.setHoldDrain(false)
@@ -1284,6 +1298,213 @@ extension ScopedRuntimeHostControllerTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertEqual(entries(root, "apple/versions"), [driver.selection.directoryName])
+    }
+
+    /// The dedicated API's configurations and launchd jobs keep what they
+    /// name, including a job left naming a directory no configuration does
+    /// (activation writes the configuration, then renames the job).
+    func testTheDedicatedAPIRecordsKeepWhatTheyName() async throws {
+        let rig = try await componentRig()
+        let controller = rig.make(nil)
+        let serving = rig.driver.selection
+        let configured = freshSelection()
+        let staged = freshSelection()
+        let abandoned = freshSelection()
+        for selection in [serving, configured, staged, abandoned] { try layOutVersion(rig.root, selection) }
+        let (configuredAPI, stagedAPI, jobAPI, stagedJobAPI, guest, oldAPI) = (
+            String(repeating: "c1", count: 32), String(repeating: "c2", count: 32), String(repeating: "c3", count: 32),
+            String(repeating: "c4", count: 32), String(repeating: "c5", count: 32), String(repeating: "c6", count: 32)
+        )
+        for tool in [configuredAPI, stagedAPI, jobAPI + "-" + guest, stagedJobAPI, oldAPI] {
+            try layOutTool(rig.root, tool)
+        }
+        try RuntimeDurableFile.write(
+            IsolatedRuntimeAPIConfiguration(
+                instance: UUID(), selection: configured, executableSHA256: configuredAPI, guestSHA256: nil),
+            to: rig.root.appendingPathComponent("api-configuration.json"))
+        try RuntimeDurableFile.write(
+            IsolatedRuntimeAPIConfiguration(
+                instance: UUID(), selection: staged, executableSHA256: stagedAPI, guestSHA256: nil),
+            to: rig.root.appendingPathComponent("pending-api-configuration.json"))
+        func job(_ directory: String, guest: String?) throws -> Data {
+            var environment = ["MICROPOD_ISOLATED_RUNTIME": "1"]
+            if let guest {
+                environment["MICROPOD_GUEST_TOOL"] =
+                    rig.root.appendingPathComponent("tools/\(guest)/micropod-guest")
+                    .path
+            }
+            return try PropertyListSerialization.data(
+                fromPropertyList: [
+                    "Label": IsolatedRuntimeAPIConfiguration.serviceLabel,
+                    "ProgramArguments": [rig.root.appendingPathComponent("tools/\(directory)/MicropodAPI").path],
+                    "EnvironmentVariables": environment,
+                ] as [String: Any], format: .xml, options: 0)
+        }
+        try job(jobAPI + "-" + guest, guest: jobAPI + "-" + guest).write(
+            to: rig.root.appendingPathComponent("runtime-api.plist"))
+        try job(stagedJobAPI, guest: nil).write(to: rig.root.appendingPathComponent("pending-runtime-api.plist"))
+
+        let preview = try await storage(controller, .init(action: .storage))
+        XCTAssertEqual(
+            Set(preview.items.filter(\.reclaimable).map(\.name)), [abandoned.directoryName, oldAPI], preview.note ?? "")
+        let kept = Dictionary(uniqueKeysWithValues: preview.items.map { ($0.name, $0.keptFor) })
+        XCTAssertEqual(kept[configured.directoryName], ["dedicated API"])
+        XCTAssertEqual(kept[staged.directoryName], ["staged dedicated API"])
+        XCTAssertEqual(kept[configuredAPI], ["dedicated API"])
+        XCTAssertEqual(kept[stagedAPI], ["staged dedicated API"])
+        XCTAssertEqual(kept[jobAPI + "-" + guest], ["dedicated API service"])
+        XCTAssertEqual(kept[stagedJobAPI], ["staged dedicated API service"])
+
+        let pruned = try await storage(controller, .init(action: .prune))
+        XCTAssertEqual(Set(pruned.removed?.map(\.name) ?? []), [abandoned.directoryName, oldAPI])
+        XCTAssertNil(pruned.incomplete)
+        XCTAssertEqual(
+            entries(rig.root, "apple/versions"),
+            [serving.directoryName, configured.directoryName, staged.directoryName])
+        XCTAssertTrue(
+            entries(rig.root, "tools").isSuperset(
+                of: [configuredAPI, stagedAPI, jobAPI + "-" + guest, stagedJobAPI]))
+        XCTAssertFalse(entries(rig.root, "tools").contains(oldAPI))
+
+        // A job that exists but cannot be read keeps everything.
+        try Data("not a plist".utf8).write(to: rig.root.appendingPathComponent("pending-runtime-api.plist"))
+        try layOutVersion(rig.root, abandoned)
+        let refused = try await storage(controller, .init(action: .prune))
+        XCTAssertEqual(refused.removed, [])
+        XCTAssertEqual(refused.incomplete, true)
+        XCTAssertTrue(entries(rig.root, "apple/versions").contains(abandoned.directoryName))
+    }
+
+    /// A dry run applies the live-process rule a prune applies: what a live
+    /// process runs is not reclaimable, and a process list that cannot be
+    /// read makes nothing reclaimable.
+    func testADryRunReportsExactlyWhatAPruneRemoves() async throws {
+        let rig = try await componentRig()
+        let running = freshSelection()
+        let abandoned = freshSelection()
+        for selection in [rig.driver.selection, running, abandoned] { try layOutVersion(rig.root, selection) }
+        let executable = rig.root.appendingPathComponent("apple/versions/\(running.directoryName)/bin/container").path
+        let unlistable = LockedFlag()
+        let controller = IsolatedRuntimeHostController(
+            driver: rig.driver, journal: rig.root.appendingPathComponent("operation.json"),
+            admissionRoot: rig.root.appendingPathComponent("admission"),
+            coordinator: RuntimeCoordinatorAuthority(
+                fileURL: rig.root.appendingPathComponent("runtime-coordinator.json"), ownerUID: getuid(),
+                verifier: rig.driver.proofs.verifier),
+            verifyCoordinatorAccount: { _ in }, components: rig.updater, relaunch: {},
+            liveExecutables: { _ in
+                if unlistable.value { throw MicropodError.message("process 42 could not be identified") }
+                return [executable]
+            })
+
+        unlistable.value = true
+        let unknown = try await storage(controller, .init(action: .storage))
+        XCTAssertEqual(unknown.reclaimableBytes, 0)
+        XCTAssertTrue(unknown.note?.contains("process 42") == true, unknown.note ?? "")
+        let refused = try await storage(controller, .init(action: .prune))
+        XCTAssertEqual(refused.removed, [])
+        XCTAssertEqual(refused.incomplete, true)
+        XCTAssertTrue(refused.note?.contains("process 42") == true, refused.note ?? "")
+        XCTAssertEqual(entries(rig.root, "apple/versions").count, 3)
+
+        unlistable.value = false
+        let preview = try await storage(controller, .init(action: .storage))
+        XCTAssertEqual(preview.items.filter(\.reclaimable).map(\.name), [abandoned.directoryName])
+        XCTAssertEqual(preview.items.first { $0.name == running.directoryName }?.keptFor, ["running process"])
+        let pruned = try await storage(controller, .init(action: .prune))
+        XCTAssertEqual(pruned.removed?.map(\.name), preview.items.filter(\.reclaimable).map(\.name))
+        XCTAssertEqual(pruned.removedBytes, preview.reclaimableBytes)
+    }
+
+    /// Removing gigabytes outlasts the client's 10 s: the prune runs off the
+    /// actor, status stays responsive, a reply carries progress, the same
+    /// request returns the outcome, and an operation waits for the prune.
+    func testAPruneRunsOffTheActorAndRepliesWithProgressUntilItFinishes() async throws {
+        let rig = try await componentRig()
+        let abandoned = (0..<3).map { _ in freshSelection() }
+        for selection in [rig.driver.selection] + abandoned { try layOutVersion(rig.root, selection) }
+        let gate = LockedFlag()
+        gate.value = true
+        let controller = IsolatedRuntimeHostController(
+            driver: rig.driver, journal: rig.root.appendingPathComponent("operation.json"),
+            admissionRoot: rig.root.appendingPathComponent("admission"),
+            coordinator: RuntimeCoordinatorAuthority(
+                fileURL: rig.root.appendingPathComponent("runtime-coordinator.json"), ownerUID: getuid(),
+                verifier: rig.driver.proofs.verifier),
+            verifyCoordinatorAccount: { _ in }, components: rig.updater, relaunch: {},
+            liveExecutables: { _ in
+                // A slow process inventory stands in for a slow removal.
+                while gate.value { usleep(5000) }
+                return []
+            },
+            pruneReplyWait: .milliseconds(100))
+
+        let request = IsolatedRuntimeRequest(action: .prune)
+        let first = try await storage(controller, request)
+        XCTAssertEqual(first.inProgress, true)
+        XCTAssertEqual(first.removed, [])
+        XCTAssertTrue(first.note?.hasPrefix("Pruning") == true, first.note ?? "")
+        let clock = ContinuousClock()
+        let started = clock.now
+        let status = try await controller.submit(.init(action: .status), ownerUID: getuid())
+        XCTAssertTrue(status.isTerminal)
+        XCTAssertLessThan(clock.now - started, .seconds(1), "Status does not wait behind a prune")
+        // A dry run meanwhile reports nothing reclaimable: it is being removed.
+        let meanwhile = try await storage(controller, .init(action: .storage))
+        XCTAssertEqual(meanwhile.reclaimableBytes, 0)
+        // Another request joins the running prune rather than starting one.
+        let joined = try await storage(controller, .init(action: .prune))
+        XCTAssertEqual(joined.inProgress, true)
+        XCTAssertEqual(entries(rig.root, "apple/versions").count, 4)
+
+        gate.value = false
+        var outcome = first
+        for _ in 0..<100 where outcome.inProgress == true {
+            outcome = try await storage(controller, request)
+        }
+        XCTAssertNil(outcome.inProgress)
+        XCTAssertEqual(Set(outcome.removed?.map(\.name) ?? []), Set(abandoned.map(\.directoryName)))
+        XCTAssertEqual(entries(rig.root, "apple/versions"), [rig.driver.selection.directoryName])
+        // Asked again, the finished prune answers; it does not run again.
+        let again = try await storage(controller, request)
+        XCTAssertEqual(again.removed, outcome.removed)
+
+        // An operation that starts during a prune stops it after the item it
+        // is removing, and stages nothing until it has.
+        try layOutVersion(rig.root, freshSelection())
+        gate.value = true
+        let interrupted = IsolatedRuntimeRequest(action: .prune)
+        let running = try await storage(controller, interrupted)
+        XCTAssertEqual(running.inProgress, true)
+        _ = try await controller.submit(.init(action: .restart), ownerUID: getuid())
+        gate.value = false
+        _ = try await terminal(controller)
+        var stopped = running
+        for _ in 0..<100 where stopped.inProgress == true {
+            stopped = try await storage(controller, interrupted)
+        }
+        XCTAssertEqual(stopped.incomplete, true)
+        XCTAssertTrue(stopped.note?.contains("stopped early") == true, stopped.note ?? "")
+    }
+}
+
+extension ScopedRuntimeHostControllerTests {
+    /// A `storage` or `prune` reply's report.
+    fileprivate func storage(_ controller: IsolatedRuntimeHostController, _ request: IsolatedRuntimeRequest)
+        async throws -> IsolatedRuntimeStorageReport
+    {
+        let status = try await controller.submit(request, ownerUID: getuid())
+        return try XCTUnwrap(status.storage, status.error ?? status.message)
+    }
+}
+
+/// A flag a test flips while a closure on another thread reads it.
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool {
+        get { lock.withLock { flag } }
+        set { lock.withLock { flag = newValue } }
     }
 }
 

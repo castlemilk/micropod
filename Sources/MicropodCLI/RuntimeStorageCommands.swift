@@ -11,8 +11,10 @@ enum RuntimeStorageCommands {
           Removes what the dedicated Apple runtime keeps under RuntimeHost that no record references: copies of
           the Apple container build and runtime tools that are not serving, not staged for the next restart, not
           the rollback target and not in use, abandoned staging, and temporary install copies. The runtime
-          helper decides and removes; it refuses while a runtime operation or update is in flight.
-          --dry-run  list everything RuntimeHost keeps and why, and remove nothing
+          helper decides and removes; it refuses while a runtime operation or update is in flight. The command
+          waits for the helper to finish, showing progress, and fails if any item could not be removed.
+          --dry-run  list everything RuntimeHost keeps and why (exactly what a prune would remove now), and
+                     remove nothing
         """
 
     static func run(_ args: [String]) async throws {
@@ -25,7 +27,9 @@ enum RuntimeStorageCommands {
         let dryRun = parsed.has("--dry-run")
         let report: IsolatedRuntimeStorageReport
         do {
-            report = try await helperReport(prune: !dryRun)
+            report = try await helperReport(
+                prune: !dryRun,
+                progress: { line in FileHandle.standardError.write(Data((line + "\n").utf8)) })
         } catch {
             // A dry run still shows what this account can measure; only the
             // helper can say what is kept, and only it removes anything.
@@ -38,21 +42,73 @@ enum RuntimeStorageCommands {
         } else {
             print(render(report, dryRun: dryRun))
         }
-        if !dryRun, let note = report.note, (report.removed ?? []).isEmpty, report.reclaimableBytes > 0 {
-            throw MicropodError.message(note)
+        try requireSuccess(report, dryRun: dryRun)
+    }
+
+    /// How long `prune` keeps waiting for a helper that is still removing.
+    /// Removing ~10 GB of copies takes seconds to a few minutes.
+    static let pruneWaitLimit: Duration = .seconds(3600)
+
+    /// The helper's report. A prune runs in the helper, off its request
+    /// path: while it removes, each reply carries its progress
+    /// (`inProgress`) and the same request is asked again until the outcome
+    /// comes back. A request that times out is asked again as well, as the
+    /// prune goes on in the helper regardless. A helper that predates storage
+    /// reporting refuses the action; it is named rather than guessed around.
+    static func helperReport(
+        prune: Bool,
+        call: @Sendable (IsolatedRuntimeRequest) async throws -> IsolatedRuntimeStatus = {
+            try await IsolatedRuntimeClient().call($0)
+        },
+        waitLimit: Duration = pruneWaitLimit, pollInterval: Duration = .milliseconds(250),
+        progress: (String) -> Void = { _ in }
+    ) async throws -> IsolatedRuntimeStorageReport {
+        let request = IsolatedRuntimeRequest(action: prune ? .prune : .storage)
+        let deadline = ContinuousClock.now.advanced(by: waitLimit)
+        func stillWaiting() throws {
+            guard ContinuousClock.now < deadline else {
+                throw MicropodError.message(
+                    "The runtime helper is still pruning after \(waitLimit.components.seconds / 60) minutes; it finishes "
+                        + "on its own. `micropod runtime prune --dry-run` shows what remains")
+            }
+        }
+        while true {
+            let status: IsolatedRuntimeStatus
+            do { status = try await call(request) } catch is RuntimeHelperTimedOut where prune {
+                try stillWaiting()
+                progress("Pruning: the runtime helper has not answered yet; still waiting")
+                try await Task.sleep(for: pollInterval)
+                continue
+            }
+            guard let report = status.storage else {
+                throw MicropodError.message(
+                    "The runtime helper cannot report or prune its storage (\(status.error ?? status.message)). "
+                        + "`micropod runtime update` installs a helper that can")
+            }
+            guard prune, report.inProgress == true else { return report }
+            progress(report.note ?? "Pruning")
+            try stillWaiting()
+            try await Task.sleep(for: pollInterval)
         }
     }
 
-    /// The helper's report. A helper that predates storage reporting refuses
-    /// the action; it is named rather than guessed around.
-    static func helperReport(prune: Bool) async throws -> IsolatedRuntimeStorageReport {
-        let status = try await IsolatedRuntimeClient().call(.init(action: prune ? .prune : .storage))
-        guard let report = status.storage else {
+    /// A prune that failed to remove an item, or did not run to the end,
+    /// fails the command, naming what was left and why.
+    static func requireSuccess(_ report: IsolatedRuntimeStorageReport, dryRun: Bool) throws {
+        guard !dryRun else { return }
+        if let failed = report.failed, !failed.isEmpty {
             throw MicropodError.message(
-                "The runtime helper cannot report or prune its storage (\(status.error ?? status.message)). "
-                    + "`micropod runtime update` installs a helper that can")
+                (report.note ?? "Could not remove \(failed.count) item(s)") + ": "
+                    + failed.map { "\($0.kind) \($0.name): \($0.error)" }.joined(separator: "; "))
         }
-        return report
+        if report.incomplete == true { throw MicropodError.message(report.note ?? "The prune did not finish") }
+        // A helper that predates `incomplete`: a note, nothing removed and
+        // something reclaimable.
+        if report.incomplete == nil, let note = report.note, (report.removed ?? []).isEmpty,
+            report.reclaimableBytes > 0
+        {
+            throw MicropodError.message(note)
+        }
     }
 
     static func render(_ report: IsolatedRuntimeStorageReport, dryRun: Bool) -> String {
@@ -74,6 +130,10 @@ enum RuntimeStorageCommands {
                 lines.append("Removed \(removed.count) item(s), \(ByteFormat.string(report.removedBytes ?? 0)):")
                 for item in removed { lines.append("  \(item.kind) \(shortName(item.name))") }
             }
+        }
+        if let failed = report.failed, !failed.isEmpty {
+            lines.append("Not removed:")
+            for item in failed { lines.append("  \(item.kind) \(shortName(item.name)): \(item.error)") }
         }
         lines.append(
             "RuntimeHost holds \(report.complete ? "" : "at least ")\(ByteFormat.string(report.totalBytes)); "

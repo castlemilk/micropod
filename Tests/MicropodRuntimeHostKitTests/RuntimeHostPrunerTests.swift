@@ -1,3 +1,4 @@
+import CPtyShim
 import Darwin
 import Foundation
 import XCTest
@@ -195,7 +196,7 @@ final class RuntimeHostPrunerTests: XCTestCase {
             runningDirectory.appendingPathComponent("bin/container").path,
             runningTool.appendingPathComponent("MicropodRuntimeHost").path, "/usr/bin/true",
         ]
-        let report = try RuntimeHostPruner(root: fixture.root, liveExecutables: { _ in paths })
+        let report = try RuntimeHostPruner(root: fixture.root, liveExecutables: { _ in .init(paths: paths) })
             .prune(references: RuntimeHostReferences(), uids: [getuid()])
         XCTAssertEqual(report.removed?.map(\.name), [abandoned.directoryName])
         XCTAssertEqual(try fixture.names("apple/versions"), [running.directoryName])
@@ -236,7 +237,199 @@ final class RuntimeHostPrunerTests: XCTestCase {
             .prune(references: RuntimeHostReferences(), uids: [])
         XCTAssertEqual(report.removed, [])
         XCTAssertNotNil(report.note)
+        XCTAssertEqual(report.failed?.map(\.name), [abandoned.directoryName])
         XCTAssertTrue(fixture.exists("apple/versions/" + abandoned.directoryName))
+    }
+
+    // MARK: The real process lister
+
+    /// Starts a copy of /bin/sleep at `executable`; it is ended at teardown.
+    private func sleeper(at executable: URL) throws -> Process {
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["60"]
+        // posix_spawn returns once the child runs the new image.
+        try process.run()
+        addTeardownBlock {
+            process.terminate()
+            process.waitUntilExit()
+        }
+        return process
+    }
+
+    // proc_pidpath cannot name an executable deleted (or replaced, as an app
+    // updated in place) while it runs; on a long-running Mac some always
+    // are. Such a process used to make every prune remove nothing.
+    func testTheRealProcessListerPlacesAProcessWhoseExecutableWasDeleted() throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        let copy = fixture.outside.appendingPathComponent("sleep")
+        let process = try sleeper(at: copy)
+        var info = stat()
+        XCTAssertEqual(lstat(copy.path, &info), 0)
+        let identity = RuntimeFileIdentity(device: UInt32(bitPattern: info.st_dev), inode: UInt64(info.st_ino))
+        try FileManager.default.removeItem(at: copy)
+        var buffer = [CChar](repeating: 0, count: 4096)
+        XCTAssertEqual(
+            micropod_process_path(process.processIdentifier, &buffer, Int32(buffer.count)), -1,
+            "The kernel can no longer name the executable")
+
+        let use = try RuntimeHostPruner.processExecutables([getuid()])
+        XCTAssertTrue(use.files.contains(identity), "It is placed by the file it still maps")
+        XCTAssertTrue(use.paths.contains { $0.hasSuffix("/outside/sleep") }, "Its start path is kept as a hint")
+
+        let abandoned = StorageFixture.selection()
+        try fixture.version(abandoned)
+        let report = try RuntimeHostPruner(root: fixture.root).prune(
+            references: RuntimeHostReferences(), uids: [getuid()])
+        XCTAssertEqual(report.removed?.map(\.name), [abandoned.directoryName])
+        XCTAssertNil(report.incomplete)
+        XCTAssertTrue(process.isRunning)
+    }
+
+    func testTheRealProcessListerKeepsTheCopyALiveProcessRunsFrom() throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        let running = StorageFixture.selection()
+        let abandoned = StorageFixture.selection()
+        let directory = try fixture.version(running)
+        try fixture.version(abandoned)
+        let process = try sleeper(at: directory.appendingPathComponent("bin/sleep"))
+        // The kernel names it /private/var/…; the fixture lives at /var/….
+        let pruner = RuntimeHostPruner(root: fixture.root)
+
+        let preview = pruner.report(references: RuntimeHostReferences(), uids: [getuid()])
+        XCTAssertEqual(preview.items.filter(\.reclaimable).map(\.name), [abandoned.directoryName])
+        let report = try pruner.prune(references: RuntimeHostReferences(), uids: [getuid()])
+        XCTAssertEqual(report.removed?.map(\.name), [abandoned.directoryName], report.note ?? "")
+        XCTAssertEqual(report.items.first { $0.name == running.directoryName }?.keptFor, ["running process"])
+        XCTAssertTrue(fixture.exists("apple/versions/\(running.directoryName)/bin/sleep"))
+        XCTAssertTrue(process.isRunning)
+    }
+
+    /// Placed by inode, a process keeps the item holding a file it maps,
+    /// whatever path (if any) the kernel gives that file.
+    func testAFileALiveProcessMapsKeepsTheItemHoldingIt() throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        let mapped = StorageFixture.selection()
+        let abandoned = StorageFixture.selection()
+        let directory = try fixture.version(mapped)
+        try fixture.version(abandoned)
+        let tool = try fixture.tool(digestA)
+        var info = stat()
+        XCTAssertEqual(lstat(directory.appendingPathComponent("bin/container").path, &info), 0)
+        var toolInfo = stat()
+        XCTAssertEqual(lstat(tool.appendingPathComponent("MicropodRuntimeHost").path, &toolInfo), 0)
+        let files: Set = [RuntimeFileIdentity(info), RuntimeFileIdentity(toolInfo)]
+        let pruner = RuntimeHostPruner(
+            root: fixture.root, liveExecutables: { _ in .init(paths: ["/usr/bin/true"], files: files) })
+        let preview = pruner.report(references: RuntimeHostReferences(), uids: [getuid()])
+        let report = try pruner.prune(references: RuntimeHostReferences(), uids: [getuid()])
+        XCTAssertEqual(report.removed?.map(\.name), [abandoned.directoryName])
+        XCTAssertEqual(report.removed?.map(\.name), preview.items.filter(\.reclaimable).map(\.name))
+        XCTAssertEqual(report.items.first { $0.name == mapped.directoryName }?.keptFor, ["running process"])
+        XCTAssertEqual(report.items.first { $0.name == digestA }?.keptFor, ["running process"])
+    }
+
+    /// A dry run is the prune's own decision: an unknown process list or an
+    /// operation in flight makes nothing reclaimable.
+    func testADryRunReclaimsNothingAPruneWouldNotRemove() throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        let abandoned = StorageFixture.selection()
+        try fixture.version(abandoned)
+        let unknown = RuntimeHostPruner(
+            root: fixture.root, liveExecutables: { _ in throw MicropodError.message("process 7 is unplaceable") })
+        let unplaced = unknown.report(references: RuntimeHostReferences(), uids: [getuid()])
+        XCTAssertEqual(unplaced.reclaimableBytes, 0)
+        XCTAssertEqual(unplaced.items.first?.keptFor, ["process unidentified"])
+        XCTAssertTrue(unplaced.note?.contains("process 7") == true, unplaced.note ?? "")
+
+        let idle = RuntimeHostPruner(root: fixture.root, liveExecutables: { _ in [] })
+        let waiting = idle.report(
+            references: RuntimeHostReferences(), uids: [], blocked: ("operation in progress", "an update is staging"))
+        XCTAssertEqual(waiting.reclaimableBytes, 0)
+        XCTAssertEqual(waiting.items.first?.keptFor, ["operation in progress"])
+        XCTAssertEqual(waiting.note, "Pruning waits: an update is staging")
+        XCTAssertGreaterThan(idle.report(references: RuntimeHostReferences(), uids: []).reclaimableBytes, 0)
+    }
+
+    // MARK: Links, failures, interruption
+
+    func testASymlinkedVersionsDirectoryIsNeitherListedNorPrunedThrough() throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        let elsewhere = fixture.outside.appendingPathComponent("versions")
+        let target = StorageFixture.selection()
+        let copy = elsewhere.appendingPathComponent(target.directoryName + "/bin/container")
+        try FileManager.default.createDirectory(
+            at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: copy)
+        let versions = fixture.root.appendingPathComponent("apple/versions")
+        try FileManager.default.removeItem(at: versions)
+        try FileManager.default.createSymbolicLink(at: versions, withDestinationURL: elsewhere)
+
+        let report = try RuntimeHostPruner(root: fixture.root, liveExecutables: { _ in [] })
+            .prune(references: RuntimeHostReferences(), uids: [])
+        XCTAssertEqual(report.removed, [])
+        XCTAssertFalse(report.complete, "An area that is not a real directory is reported as unread")
+        XCTAssertFalse(report.items.contains { $0.name == target.directoryName })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertThrowsError(try RuntimeHostPruner.requireProtected(versions, under: fixture.root))
+
+        // Nor through a linked parent: `apple` itself a link.
+        try FileManager.default.removeItem(at: versions)
+        let apple = fixture.root.appendingPathComponent("apple")
+        let otherApple = fixture.outside.appendingPathComponent("apple")
+        try FileManager.default.moveItem(at: apple, to: otherApple)
+        try FileManager.default.createDirectory(
+            at: otherApple.appendingPathComponent("versions"), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(
+            at: elsewhere.appendingPathComponent(target.directoryName),
+            to: otherApple.appendingPathComponent("versions/" + target.directoryName))
+        try FileManager.default.createSymbolicLink(at: apple, withDestinationURL: otherApple)
+        let throughParent = try RuntimeHostPruner(root: fixture.root, liveExecutables: { _ in [] })
+            .prune(references: RuntimeHostReferences(), uids: [])
+        XCTAssertEqual(throughParent.removed, [])
+        XCTAssertEqual(throughParent.failed?.map(\.name), [target.directoryName])
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: otherApple.appendingPathComponent("versions/\(target.directoryName)/bin/container").path))
+    }
+
+    func testAnItemThatCannotBeRemovedIsNamedAndTheRestStillGo() throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        let deep = StorageFixture.selection()
+        let other = StorageFixture.selection()
+        var nested = try fixture.version(deep)
+        try fixture.version(other)
+        for _ in 0...RuntimeSecureCopy.maximumRemovalDepth { nested.appendPathComponent("d") }
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+
+        let report = try RuntimeHostPruner(root: fixture.root, liveExecutables: { _ in [] })
+            .prune(references: RuntimeHostReferences(), uids: [])
+        XCTAssertEqual(report.removed?.map(\.name), [other.directoryName])
+        XCTAssertEqual(report.failed?.map(\.name), [deep.directoryName])
+        XCTAssertTrue(report.note?.hasPrefix("Could not remove 1 item(s)") == true, report.note ?? "")
+        XCTAssertNil(report.incomplete)
+    }
+
+    func testACancelledPruneStopsBeforeTheNextItem() throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        for _ in 0..<2 { try fixture.version(StorageFixture.selection()) }
+        let progress = RuntimeHostPruneProgress()
+        progress.cancel()
+        let report = try RuntimeHostPruner(root: fixture.root, liveExecutables: { _ in [] })
+            .prune(references: RuntimeHostReferences(), uids: [], progress: progress)
+        XCTAssertEqual(report.removed, [])
+        XCTAssertEqual(report.incomplete, true)
+        XCTAssertTrue(report.note?.contains("stopped early") == true, report.note ?? "")
+        XCTAssertEqual(try fixture.names("apple/versions").count, 2)
+        XCTAssertGreaterThan(report.reclaimableBytes, 0, "What was left is still reclaimable")
     }
 
     func testReadableReferencesComeFromTheDedicatedAPIConfigurations() throws {
@@ -295,6 +488,10 @@ final class RuntimeHostPrunerTests: XCTestCase {
         var worst = report
         worst.removed = report.items
         worst.removedBytes = 0
+        worst.failed = report.items.prefix(RuntimeHostStorage.maximumFailures).map {
+            .init(kind: $0.kind, name: $0.name, error: String(repeating: "e", count: 4096))
+        }
+        worst.incomplete = true
         worst.note = String(repeating: "x", count: 512)
         var status = IsolatedRuntimeStatus(phase: "idle")
         status.storage = worst

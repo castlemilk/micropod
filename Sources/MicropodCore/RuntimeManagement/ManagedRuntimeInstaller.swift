@@ -53,9 +53,12 @@ public actor ManagedRuntimeInstaller {
     /// same digests, no other file, no link. On top of that, every entry must
     /// be owned by this process's user and writable by no one else, with no
     /// ACL, so nothing but root can change it after it is hashed (the worker
-    /// verifies it again before every action). A candidate that fails any
-    /// check is not reused; it is left for `prune` and a fresh copy is
-    /// staged. An explicit repair (`install`) always stages a fresh copy.
+    /// verifies it again before every action). The package's digest,
+    /// signature and notarization are not checked again here (no package is
+    /// read): the copy's integrity rests on that compiled inventory and on
+    /// root-only ownership. A candidate that fails any check is not reused;
+    /// it is left for `prune` and a fresh copy is staged. An explicit repair
+    /// (`install`) always stages a fresh copy.
     public func prepare(reusing candidates: [ManagedRuntimeLocation.Selection]) async throws
         -> ManagedRuntimeReceipt
     {

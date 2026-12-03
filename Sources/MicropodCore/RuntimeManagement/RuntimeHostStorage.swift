@@ -44,6 +44,19 @@ public struct IsolatedRuntimeStorageReport: Codable, Sendable, Equatable {
         }
     }
 
+    /// An item a prune tried and failed to remove.
+    public struct Failure: Codable, Sendable, Equatable {
+        public let kind: String
+        public let name: String
+        public let error: String
+        public init(kind: String, name: String, error: String) {
+            self.kind = kind
+            self.name = name
+            // Bounded: a reply carries up to ``RuntimeHostStorage/maximumFailures``.
+            self.error = String(error.prefix(160))
+        }
+    }
+
     public var items: [Item]
     public var totalBytes: Int64
     public var reclaimableBytes: Int64
@@ -55,6 +68,14 @@ public struct IsolatedRuntimeStorageReport: Codable, Sendable, Equatable {
     /// Prune replies: what was removed, and its size.
     public var removed: [Item]?
     public var removedBytes: Int64?
+    /// Prune replies: what could not be removed, and why.
+    public var failed: [Failure]?
+    /// Prune replies: the helper is still removing (`removed` lists what has
+    /// gone so far). Asking again with the same operation waits for more.
+    public var inProgress: Bool?
+    /// Prune replies: the prune did not run, or stopped before it removed
+    /// everything it found reclaimable; `note` says why.
+    public var incomplete: Bool?
     /// Why nothing was or can be pruned, or what failed.
     public var note: String?
 
@@ -78,8 +99,13 @@ public struct RuntimeHostReferences: Sendable, Equatable {
     public private(set) var versions: [String: [String]] = [:]
     /// Directory name under `tools` → reasons.
     public private(set) var tools: [String: [String]] = [:]
-    /// Set when the records could not be read: every item is kept for it.
+    /// Any other item (`staging`, `temporary`), by `<kind>/<name>` → reasons.
+    public private(set) var others: [String: [String]] = [:]
+    /// Set when nothing may be removed now (records unreadable, an operation
+    /// in flight): the report's note, and every item is kept for
+    /// ``everythingLabel``.
     public private(set) var everything: String?
+    public private(set) var everythingLabel = "records unreadable"
 
     public init() {}
 
@@ -93,21 +119,51 @@ public struct RuntimeHostReferences: Sendable, Equatable {
         add(&tools, directoryName, reason)
     }
 
-    /// Keeps the version or tool directory `path` lies in, if it lies in one
-    /// under `root`.
+    /// Keeps the version, tool, temporary or staging item `path` lies in, if
+    /// it lies in one under `root`.
     public mutating func keep(path: String?, under root: URL, for reason: String) {
         guard let path else { return }
-        for (area, isVersion) in [("apple/versions/", true), ("tools/", false)] {
+        let areas = [
+            ("apple/versions/", IsolatedRuntimeStorageReport.Kind.appleRuntime),
+            ("tools/", IsolatedRuntimeStorageReport.Kind.tool),
+            ("apple/staging/", IsolatedRuntimeStorageReport.Kind.staging),
+        ]
+        for (area, kind) in areas {
             let prefix = root.standardizedFileURL.path + "/" + area
             guard path.hasPrefix(prefix) else { continue }
             let name = String(path.dropFirst(prefix.count).prefix { $0 != "/" })
             guard !name.isEmpty else { continue }
-            if isVersion { add(&versions, name, reason) } else { add(&tools, name, reason) }
+            let temporary =
+                kind == IsolatedRuntimeStorageReport.Kind.tool && RuntimeHostStorage.isTemporaryToolName(name)
+            keep(kind: temporary ? IsolatedRuntimeStorageReport.Kind.temporary : kind, name: name, for: reason)
         }
     }
 
-    /// The records are unknown: nothing may be called reclaimable.
-    public mutating func keepEverything(for reason: String) { everything = reason }
+    /// Keeps one inventoried item, whatever its kind.
+    public mutating func keep(kind: String, name: String, for reason: String) {
+        switch kind {
+        case IsolatedRuntimeStorageReport.Kind.appleRuntime: add(&versions, name, reason)
+        case IsolatedRuntimeStorageReport.Kind.tool: add(&tools, name, reason)
+        default: add(&others, kind + "/" + name, reason)
+        }
+    }
+
+    /// Why `kind`/`name` is kept, by any record.
+    public func reasons(kind: String, name: String) -> [String] {
+        switch kind {
+        case IsolatedRuntimeStorageReport.Kind.appleRuntime: versions[name] ?? []
+        case IsolatedRuntimeStorageReport.Kind.tool: tools[name] ?? []
+        default: others[kind + "/" + name] ?? []
+        }
+    }
+
+    /// The records are unknown, or nothing may be removed now: nothing may
+    /// be called reclaimable. `reason` is the report's note; each item that
+    /// nothing else keeps is kept for `label`.
+    public mutating func keepEverything(for reason: String, label: String = "records unreadable") {
+        everything = reason
+        everythingLabel = label
+    }
 
     private func add(_ table: inout [String: [String]], _ name: String, _ reason: String) {
         if !(table[name]?.contains(reason) ?? false) { table[name, default: []].append(reason) }
@@ -119,8 +175,10 @@ public enum RuntimeHostStorage {
     /// count every item. Bounded so a reply stays well inside the client's
     /// 64 KiB response limit.
     public static let maximumItems = 64
+    /// How many failed removals a reply lists; its note counts them all.
+    public static let maximumFailures = 8
     /// Entries one item's size walk visits before it stops counting.
-    static let maximumEntriesPerItem = 50_000
+    public static let maximumEntriesPerItem = 50_000
 
     public static func versions(_ root: URL) -> URL { root.appendingPathComponent("apple/versions") }
     public static func staging(_ root: URL) -> URL { root.appendingPathComponent("apple/staging") }
@@ -194,7 +252,7 @@ public enum RuntimeHostStorage {
         func add(_ kind: String, _ directory: URL, _ name: String, _ kept: [String]) {
             let (bytes, counted) = allocatedBytes(directory.appendingPathComponent(name))
             if !counted { complete = false }
-            let reasons = references.everything == nil || !kept.isEmpty ? kept : ["records unreadable"]
+            let reasons = references.everything == nil || !kept.isEmpty ? kept : [references.everythingLabel]
             items.append(.init(kind: kind, name: name, bytes: bytes, keptFor: reasons))
         }
         func entries(_ directory: URL) -> [String] {
@@ -222,14 +280,16 @@ public enum RuntimeHostStorage {
             if isToolDirectoryName(name), isDirectory(tools.appendingPathComponent(name)) {
                 add(IsolatedRuntimeStorageReport.Kind.tool, tools, name, references.tools[name] ?? [])
             } else if isTemporaryToolName(name) {
-                add(IsolatedRuntimeStorageReport.Kind.temporary, tools, name, [])
+                let kind = IsolatedRuntimeStorageReport.Kind.temporary
+                add(kind, tools, name, references.reasons(kind: kind, name: name))
             } else {
                 add(IsolatedRuntimeStorageReport.Kind.unrecognized, tools, name, ["unrecognized"])
             }
         }
         let staging = staging(root)
         for name in entries(staging) {
-            add(IsolatedRuntimeStorageReport.Kind.staging, staging, name, [])
+            let kind = IsolatedRuntimeStorageReport.Kind.staging
+            add(kind, staging, name, references.reasons(kind: kind, name: name))
         }
         let packages = packages(root)
         for name in entries(packages) {
@@ -273,22 +333,62 @@ public enum RuntimeHostStorage {
     }
 
     /// What an account without root can establish: the world-readable
-    /// dedicated API configurations (serving and staged). The operation and
-    /// component journals that name the rollback target are root-only.
+    /// dedicated API configurations and launchd jobs (serving and staged).
+    /// The operation and component journals that name the rollback target
+    /// are root-only.
     public static func readableReferences(root: URL, owner: uid_t = 0) -> RuntimeHostReferences {
         var references = RuntimeHostReferences()
+        try? addServiceReferences(to: &references, root: root, owner: owner, strict: false)
+        return references
+    }
+
+    /// The dedicated API's records in `root`: the active and staged
+    /// configurations, and the launchd jobs (`runtime-api.plist`, and
+    /// `pending-runtime-api.plist` that activation renames over it). launchd
+    /// runs the job's `ProgramArguments[0]` (with `MICROPOD_GUEST_TOOL`
+    /// beside it) whatever the configurations say, and activation writes the
+    /// configuration before it renames the job: a helper that stops between
+    /// the two leaves the job naming the directory only it still references.
+    /// `strict`: a record that exists but cannot be read or decoded throws.
+    public static func addServiceReferences(
+        to references: inout RuntimeHostReferences, root: URL, owner: uid_t, strict: Bool
+    ) throws {
+        func read(_ file: String) throws -> Data? {
+            let url = root.appendingPathComponent(file)
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { return nil }
+            do { return try RuntimeDurableFile.read(url, maximumBytes: 65536, ownerUID: owner) } catch {
+                if strict { throw MicropodError.message("\(file) is unreadable") }
+                return nil
+            }
+        }
         for (file, reason) in [
             ("api-configuration.json", "dedicated API"), ("pending-api-configuration.json", "staged dedicated API"),
         ] {
-            guard
-                let data = try? RuntimeDurableFile.read(
-                    root.appendingPathComponent(file), maximumBytes: 16384, ownerUID: owner),
-                let configuration = try? JSONDecoder().decode(IsolatedRuntimeAPIConfiguration.self, from: data)
-            else { continue }
+            guard let data = try read(file) else { continue }
+            guard let configuration = try? JSONDecoder().decode(IsolatedRuntimeAPIConfiguration.self, from: data)
+            else {
+                if strict { throw MicropodError.message("\(file) cannot be decoded") }
+                continue
+            }
             references.keep(configuration.selection, for: reason)
             references.keepTool(configuration.toolDirectoryName, for: reason)
         }
-        return references
+        for (file, reason) in [
+            ("runtime-api.plist", "dedicated API service"),
+            ("pending-runtime-api.plist", "staged dedicated API service"),
+        ] {
+            guard let data = try read(file) else { continue }
+            guard let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                let program = (job["ProgramArguments"] as? [Any])?.first as? String
+            else {
+                if strict { throw MicropodError.message("\(file) cannot be decoded") }
+                continue
+            }
+            references.keep(path: program, under: root, for: reason)
+            let environment = job["EnvironmentVariables"] as? [String: Any]
+            references.keep(path: environment?["MICROPOD_GUEST_TOOL"] as? String, under: root, for: reason)
+        }
     }
 
     /// The report a client builds without the helper: sizes of what it can
