@@ -4,6 +4,15 @@ clean: true
 # TypeScript and Swift. Go gen lives in the main buf.gen.yaml (the api/
 # module shares it via replace). All plugins remote so it runs anywhere;
 # driven by scripts/gen-sdk.sh.
+#
+# Remote plugins are pinned to exact versions. An unpinned plugin follows
+# the BSR's latest release, so an upstream release rewrites the committed
+# code and fails `scripts/gen-sdk.sh --check` on every branch at once.
+# To bump: change the version here (apple/swift also in buf.gen.yaml), run
+# scripts/gen-sdk.sh, and commit the regenerated code in the same PR.
+# Generator and runtime move together: apple/swift tracks swift-protobuf in
+# Package.resolved and sdk/swift/Package.resolved, bufbuild/es tracks
+# @bufbuild/protobuf in sdk/ts/package.json.
 plugins:
   # TypeScript: protobuf-es v2 emits messages AND connect service stubs.
   # buf.validate options land in the embedded descriptors; the generated
@@ -21,7 +30,7 @@ plugins:
       - rewrite_imports=**/gnostic/openapi/v3/annotations_pb.js:../vendor
   # Swift: standalone copy for the MicropodSDK library target (kept
   # separate from MicropodCore/Generated so the SDK stays dependency-light).
-  - remote: buf.build/apple/swift
+  - remote: buf.build/apple/swift:v1.38.1
     out: sdk/swift/Sources/MicropodSDK/Generated
     opt:
       - Visibility=public

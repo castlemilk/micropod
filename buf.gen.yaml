@@ -1,7 +1,14 @@
 version: v2
 clean: true
+# Remote plugins are pinned to exact versions. An unpinned plugin follows
+# the BSR's latest release, so an upstream release rewrites the committed
+# code and fails `scripts/gen-sdk.sh --check` on every branch at once.
+# To bump: change the version here (apple/swift also in buf.gen.sdk.yaml),
+# run scripts/gen-sdk.sh, and commit the regenerated code in the same PR.
+# Keep apple/swift on the swift-protobuf version in Package.resolved and
+# sdk/swift/Package.resolved: generator and runtime move together.
 plugins:
-  - remote: buf.build/apple/swift
+  - remote: buf.build/apple/swift:v1.38.1
     out: Sources/MicropodCore/Generated
     opt:
       - Visibility=public

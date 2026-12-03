@@ -3,7 +3,9 @@ version: v2
 # landing/api/ for the GitHub Pages site. Deliberately separate from
 # buf.gen.yaml: no `clean`, no code outputs. All plugins are remote so
 # `buf generate --template buf.gen.docs.yaml` works anywhere (incl. CI);
-# driven by scripts/gen-api-docs.py.
+# driven by scripts/gen-api-docs.py. Remote plugins stay pinned to exact
+# versions (scripts/gen-sdk.sh refuses unpinned ones); bump the version and
+# commit the regenerated landing/api output in the same PR.
 plugins:
   # OpenAPI v3 per service (Connect/REST surface).
   - remote: buf.build/community/sudorandom-connect-openapi:v0.25.4
