@@ -23,7 +23,7 @@ rig, and neither could a patched Apple build.
 | Runtime Setup app | `/Applications/Micropod Runtime Setup.app`: unprivileged UI. Nothing in it runs as root once the authority is installed | the desktop app | no |
 | Worker | `RuntimeHost/tools/<sha256>/MicropodRuntimeHost`, a copy of the helper | staging, then the restart | yes |
 | Dedicated API and guest tool | `RuntimeHost/tools/<config>/MicropodAPI`, LaunchAgent in `_micropod`'s Background session | staging (pending configuration), then the restart | yes |
-| Apple container build | `RuntimeHost/apple/versions/<version>-<package sha>-<incarnation>` | staging (verified payload), then the restart | yes |
+| Apple container build | `RuntimeHost/apple/versions/<version>-<package sha>-<incarnation>` | staging (the serving copy when it still verifies, else a fresh verified payload), then the restart | yes |
 
 `RuntimeHost` is `/Library/Application Support/Micropod/RuntimeHost`. Workers,
 API tools and Apple payloads are content-addressed and kept, so the exact
@@ -83,8 +83,9 @@ activates them by switching the API configuration to the new tool directory.
 An update writes only these paths:
 
 - the setup app, and `RuntimeHost/components/`;
-- new content-addressed directories under `RuntimeHost/tools/` and
-  `RuntimeHost/apple/versions/`;
+- new content-addressed directories under `RuntimeHost/tools/`, and under
+  `RuntimeHost/apple/versions/` only when no copy of the Apple build it
+  installs still verifies (see "Apple build copies" below);
 - the API configuration and its LaunchAgent definition;
 - `operation.json`, `component-update.json` and `component-state.json`.
 
@@ -92,7 +93,71 @@ It never deletes, moves or migrates anything in the dedicated account's
 home. That home holds the Apple app root, images and volumes, and the
 dedicated API's own state under its Micropod directory: `reclaim/` (#135)
 and `volume-templates/` (#177). All of that survives an update and a
-rollback unchanged. Pruning touches only `RuntimeHost/components/`.
+rollback unchanged. The update's own pruning touches only
+`RuntimeHost/components/`; the helper's storage pruning (below) touches only
+`RuntimeHost/apple/versions/`, `RuntimeHost/apple/staging/` and
+`RuntimeHost/tools/`, never the dedicated home.
+
+### Apple build copies and storage pruning
+
+Each copy of Apple's runtime under `apple/versions/` is about 420 MB. Before
+this change every component update and every install attempt expanded the
+package into a new `<version>-<package sha>-<incarnation>` directory and
+nothing removed the old ones: one owner's Mac held 15 identical 1.5.0 copies
+(6.2 GB).
+
+- **Reuse.** A component update stages the Apple build with
+  `ManagedRuntimeInstaller.prepare(reusing:)`, offering the serving
+  selection, then the staged one. The first that is exactly the release this
+  helper installs (same version and package SHA-256) is reused when it
+  verifies in place: every file matches the SHA-256 inventory compiled into
+  the helper (`AppleRuntimeRelease.payloadSHA256`, the same check a fresh
+  copy's payload must pass), there is no other file and no link, and every
+  entry is owned by root and writable by no one else, without an ACL. A
+  fresh copy proves the same inventory after it proves the package (digest,
+  Apple's installer signature, notarization, no scripts); the inventory is
+  what the runtime executes, and root-only ownership means nothing but root
+  could have changed it since. The worker re-verifies the copy before every
+  action, as before. `install` and `repair` always stage a fresh copy.
+- **Pruning.** When every runtime operation and component update has
+  settled (no task, probe or worker, gate open, the operation terminal and
+  not awaiting recovery, the component journal terminal or absent), the
+  helper removes what no record keeps:
+  - `apple/versions/` copies that are not the serving selection, the staged
+    selection, the observed install root, a rig maintenance install root,
+    the active or staged dedicated API configuration's selection, or the
+    rollback target in `component-update.json`;
+  - `tools/` directories that are not the worker, the active or staged API,
+    or the rollback target's worker and API;
+  - everything under `apple/staging/` and `tools/.api-*`, `.guest-*`,
+    `.worker-*` temporary copies;
+  - and in every case nothing a live process of the dedicated account or
+    its owner executes from. When the process list cannot be read, nothing
+    is removed.
+
+  It runs at every helper start, after every operation and recovery, and
+  after a component update that restarts nothing. A record that exists but
+  cannot be read keeps everything. Removal is
+  `RuntimeSecureCopy.remove`: descriptor-relative, `O_NOFOLLOW`, checked
+  against the inode it listed, and a link is unlinked as itself. The
+  directory removed from must be root-owned and writable by no one else.
+  `apple/packages/` (the verified package, kept for an offline repair),
+  `components/` and any name it does not recognise are never removed.
+- **Commands.** `micropod runtime prune [--dry-run]` asks the helper over
+  its authenticated service (`storage` / `prune` actions: the owner's
+  client identity and uid, as every action) to report or prune. Neither is
+  an operation: nothing is journaled. A prune while an operation is in
+  flight removes nothing and says why. `micropod df` shows a "DEDICATED
+  APPLE RUNTIME" section (`dedicatedRuntime` in `--json`) from the helper,
+  or measured locally (world-readable parts only, an upper bound) when the
+  helper predates these actions. `micropod machine disk` prints a one-line
+  local measurement.
+- **Not covered.** The dedicated home (`/private/var/db/micropod-runtime`:
+  images, volumes, the Apple app root) and `components/` retained bundles.
+  There is no command that removes the dedicated runtime as a whole; on a
+  rig that does not use it, prune leaves the serving copy, its tools and the
+  rollback target (two copies at most, one once the next update reuses the
+  serving copy).
 
 A rollback can therefore start an older dedicated API over state a newer
 one wrote. That is safe only while every on-disk addition is one older
@@ -855,8 +920,10 @@ micropod runtime operation --json    # componentUpdate, componentProtection, hel
 
 ### Deferred
 
-- **Pruning old `apple/versions/` incarnations** (L3). It needs the selection
-  in use and the rollback target kept.
+- **Removing the dedicated runtime as a whole** on a rig that does not use
+  it (the serving copy, its tools and the dedicated home). Pruning old
+  `apple/versions/` incarnations (L3) is done: see "Apple build copies and
+  storage pruning".
 - **A CDHash-pinned SpawnConstraint.** The authority's files are root-only,
   so this would only add to the constraint, at the cost of an
   `install-authority` per release.

@@ -57,6 +57,9 @@ public struct RuntimeComponentAPI: Codable, Sendable, Equatable {
         self.executableSHA256 = executableSHA256
         self.guestSHA256 = guestSHA256
     }
+    /// Its directory under `RuntimeHost/tools`
+    /// (``IsolatedRuntimeAPIConfiguration/toolDirectoryName``).
+    public var toolDirectoryName: String { executableSHA256 + (guestSHA256.map { "-" + $0 } ?? "") }
 }
 
 /// The runtime a component update replaced: what a rollback restores. Every

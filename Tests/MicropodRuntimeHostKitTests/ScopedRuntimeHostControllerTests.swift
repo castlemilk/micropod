@@ -133,6 +133,14 @@ private actor ScopedHostDriverFixture: IsolatedRuntimeHostDriving {
     func setUnqualified(_ value: Bool) { unqualified = value }
     func refuseNextDrainUnprocessed(_ reason: String) { refuseNextDrainUnprocessed = reason }
     func restoredRuntimes() -> [RuntimeComponentRuntime] { restored }
+    /// The Apple builds each component staging offered for reuse.
+    var reusedCandidates: [[ManagedRuntimeLocation.Selection]] = []
+    func prepare(
+        ownerUID: UInt32, components: RuntimeComponentSource, reusing: [ManagedRuntimeLocation.Selection]
+    ) throws -> PreparedIsolatedRuntime {
+        reusedCandidates.append(reusing)
+        return try prepare(ownerUID: ownerUID, components: components)
+    }
     func prepare(ownerUID: UInt32, components: RuntimeComponentSource) throws -> PreparedIsolatedRuntime {
         let api =
             tamperStaging
@@ -331,7 +339,8 @@ final class ScopedRuntimeHostControllerTests: XCTestCase {
         return (
             IsolatedRuntimeHostController(
                 driver: driver, journal: journal, admissionRoot: admissionRoot,
-                coordinator: coordinator, verifyCoordinatorAccount: { _ in }, drainTimeout: drainTimeout), driver, root
+                coordinator: coordinator, verifyCoordinatorAccount: { _ in }, drainTimeout: drainTimeout,
+                liveExecutables: { _ in [] }), driver, root
         )
     }
 
@@ -725,7 +734,7 @@ extension ScopedRuntimeHostControllerTests {
                 coordinator: RuntimeCoordinatorAuthority(
                     fileURL: coordinatorURL, ownerUID: getuid(), verifier: verifier),
                 verifyCoordinatorAccount: { _ in }, components: updater,
-                relaunch: { recorder?.mark() })
+                relaunch: { recorder?.mark() }, liveExecutables: { _ in [] })
         }
         let first = make(nil)
         _ = try await first.submit(.init(action: .start), ownerUID: getuid())
@@ -1141,6 +1150,140 @@ extension ScopedRuntimeHostControllerTests {
         XCTAssertEqual(settled.phase, "cancelled", settled.error ?? "")
         XCTAssertEqual(settled.componentUpdate?.phase, "helperUpdated")
         XCTAssertFalse(RuntimeAdmission(root: rig.root.appendingPathComponent("admission")).isClosed)
+    }
+}
+
+// MARK: - RuntimeHost storage (copies of the Apple build, tools, staging)
+
+/// An Apple build copy at `<root>/apple/versions/<selection>`: the
+/// controller's storage root is its journal's directory, a temporary one here.
+private func layOutVersion(_ root: URL, _ selection: ManagedRuntimeLocation.Selection) throws {
+    let directory = root.appendingPathComponent("apple/versions/" + selection.directoryName + "/bin")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Data(repeating: 7, count: 8192).write(to: directory.appendingPathComponent("container"))
+}
+
+private func layOutTool(_ root: URL, _ name: String) throws {
+    let directory = root.appendingPathComponent("tools/" + name)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Data(repeating: 1, count: 4096).write(to: directory.appendingPathComponent("MicropodRuntimeHost"))
+}
+
+private func freshSelection() -> ManagedRuntimeLocation.Selection {
+    .init(
+        version: AppleRuntimeRelease.supported.version, packageSHA256: AppleRuntimeRelease.supported.packageSHA256,
+        incarnation: UUID())
+}
+
+private func entries(_ root: URL, _ relative: String) -> Set<String> {
+    Set((try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(relative).path)) ?? [])
+}
+
+extension ScopedRuntimeHostControllerTests {
+    // The owner's Mac held 15 copies of the same Apple build: each update
+    // attempt expanded the package again and nothing removed the last one.
+    func testComponentUpdateReusesTheServingBuildAndPrunesWhatNothingKeeps() async throws {
+        let rig = try await componentRig()
+        let serving = rig.driver.selection
+        let abandoned = (0..<3).map { _ in freshSelection() }
+        for selection in [serving] + abandoned { try layOutVersion(rig.root, selection) }
+        try FileManager.default.createDirectory(
+            at: rig.root.appendingPathComponent("apple/staging/\(UUID().uuidString)/payload"),
+            withIntermediateDirectories: true)
+        let source = ComponentEnvironmentFixture.source
+        let target = ComponentEnvironmentFixture.target
+        let oldWorker = String(repeating: "9", count: 64)
+        for tool in [source.helperSHA256, target.helperSHA256, source.apiSHA256, oldWorker] {
+            try layOutTool(rig.root, tool)
+        }
+
+        let operation = UUID()
+        let new = try await swapAndRelaunch(rig, operation: operation)
+        let summary = try await componentOutcome(new, operation)
+        XCTAssertEqual(summary.phase, "completed", summary.reason ?? "")
+        let offered = await rig.driver.reusedCandidates
+        XCTAssertEqual(offered.last?.first, serving, "Staging restarts onto the serving build first")
+
+        for _ in 0..<400 where entries(rig.root, "apple/versions").count > 1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(entries(rig.root, "apple/versions"), [serving.directoryName])
+        XCTAssertEqual(entries(rig.root, "apple/staging"), [])
+        XCTAssertEqual(
+            entries(rig.root, "tools"), [source.helperSHA256, target.helperSHA256, source.apiSHA256],
+            "The worker, and the rollback target's worker and API, stay")
+
+        let status = try await new.submit(.init(action: .storage), ownerUID: getuid())
+        let report = try XCTUnwrap(status.storage)
+        XCTAssertEqual(report.reclaimableBytes, 0)
+        let kept = Dictionary(uniqueKeysWithValues: report.items.map { ($0.name, $0.keptFor) })
+        XCTAssertEqual(kept[serving.directoryName]?.contains("serving"), true)
+        XCTAssertEqual(kept[serving.directoryName]?.contains("rollback"), true)
+        XCTAssertEqual(kept[source.helperSHA256]?.contains("rollback worker"), true)
+        XCTAssertEqual(kept[target.helperSHA256]?.contains("worker"), true)
+    }
+
+    func testStorageReportsAndPruneRemovesOnlyOnRequestWithoutAnOperation() async throws {
+        let rig = try await componentRig()
+        let controller = rig.make(nil)
+        let serving = rig.driver.selection
+        let abandoned = (0..<2).map { _ in freshSelection() }
+        for selection in [serving] + abandoned { try layOutVersion(rig.root, selection) }
+        let journal = rig.root.appendingPathComponent("operation.json")
+        let before = try Data(contentsOf: journal)
+
+        let preview = try await controller.submit(.init(action: .storage), ownerUID: getuid())
+        let report = try XCTUnwrap(preview.storage)
+        XCTAssertTrue(report.complete)
+        XCTAssertNil(report.removed)
+        XCTAssertEqual(Set(report.items.filter(\.reclaimable).map(\.name)), Set(abandoned.map(\.directoryName)))
+        XCTAssertEqual(entries(rig.root, "apple/versions").count, 3, "A report removes nothing")
+
+        let pruned = try await controller.submit(.init(action: .prune), ownerUID: getuid())
+        let removed = try XCTUnwrap(pruned.storage?.removed)
+        XCTAssertNil(pruned.storage?.note)
+        XCTAssertEqual(Set(removed.map(\.name)), Set(abandoned.map(\.directoryName)))
+        XCTAssertEqual(pruned.storage?.removedBytes, report.reclaimableBytes)
+        XCTAssertEqual(entries(rig.root, "apple/versions"), [serving.directoryName])
+        XCTAssertEqual(try Data(contentsOf: journal), before, "Neither is an operation: nothing is journaled")
+        let status = try await controller.submit(.init(action: .status), ownerUID: getuid())
+        XCTAssertNil(status.storage, "Only storage and prune replies carry it")
+
+        // A record that exists but cannot be read keeps everything.
+        try Data("{not json".utf8).write(to: rig.root.appendingPathComponent("api-configuration.json"))
+        let another = freshSelection()
+        try layOutVersion(rig.root, another)
+        let refusedReply = try await controller.submit(.init(action: .prune), ownerUID: getuid())
+        let refused = try XCTUnwrap(refusedReply.storage)
+        XCTAssertEqual(refused.removed, [])
+        XCTAssertEqual(refused.reclaimableBytes, 0)
+        XCTAssertTrue(refused.note?.contains("unreadable") == true, refused.note ?? "")
+        XCTAssertTrue(entries(rig.root, "apple/versions").contains(another.directoryName))
+    }
+
+    func testPruneWaitsWhileARuntimeOperationIsInFlight() async throws {
+        let (controller, driver, root) = try await fixture(drainTimeout: .milliseconds(500))
+        _ = try await controller.submit(.init(action: .start), ownerUID: getuid())
+        _ = try await terminal(controller)
+        let abandoned = freshSelection()
+        try layOutVersion(root, driver.selection)
+        try layOutVersion(root, abandoned)
+
+        await driver.setHoldDrain(true)
+        _ = try await controller.submit(.init(action: .restart), ownerUID: getuid())
+        let busyReply = try await controller.submit(.init(action: .prune), ownerUID: getuid())
+        let busy = try XCTUnwrap(busyReply.storage)
+        XCTAssertEqual(busy.removed, [])
+        XCTAssertTrue(busy.note?.hasPrefix("Nothing was pruned") == true, busy.note ?? "")
+        XCTAssertTrue(entries(root, "apple/versions").contains(abandoned.directoryName))
+
+        // Once it settles (here: the drain is abandoned), the leftover goes.
+        _ = try await terminal(controller)
+        await driver.setHoldDrain(false)
+        for _ in 0..<400 where entries(root, "apple/versions").count > 1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(entries(root, "apple/versions"), [driver.selection.directoryName])
     }
 }
 

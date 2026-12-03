@@ -30,6 +30,9 @@ public actor IsolatedRuntimeHostController {
     /// Ends this process once a swapped-in helper must take over; launchd
     /// (KeepAlive on failure) starts the bundle installed now.
     private let relaunch: @Sendable () -> Void
+    /// `RuntimeHost` (the journal's directory): what no record keeps is
+    /// removed once every operation and update has settled.
+    private let storage: RuntimeHostPruner
 
     /// Exits with EX_TEMPFAIL shortly after the reply that reported the swap.
     public static let exitForRelaunch: @Sendable () -> Void = {
@@ -54,10 +57,12 @@ public actor IsolatedRuntimeHostController {
         driver: any IsolatedRuntimeHostDriving, journal: URL, admissionRoot: URL,
         registration: @escaping @Sendable (IsolatedRuntimeIdentity) throws -> IsolatedRuntimeRigRegistration?,
         drainTimeout: Duration, components: RuntimeComponentUpdater? = nil,
-        relaunch: @escaping @Sendable () -> Void = IsolatedRuntimeHostController.exitForRelaunch
+        relaunch: @escaping @Sendable () -> Void = IsolatedRuntimeHostController.exitForRelaunch,
+        liveExecutables: @escaping @Sendable ([uid_t]) throws -> [String] = RuntimeHostPruner.processExecutables
     ) {
         self.components = components
         self.relaunch = relaunch
+        self.storage = RuntimeHostPruner(root: journal.deletingLastPathComponent(), liveExecutables: liveExecutables)
         self.driver = driver
         self.registration = registration
         self.journal = journal
@@ -77,10 +82,12 @@ public actor IsolatedRuntimeHostController {
             try ServiceAccountProvisioner.verifyExisting(identity: $0)
         },
         drainTimeout: Duration = .seconds(120), components: RuntimeComponentUpdater? = nil,
-        relaunch: @escaping @Sendable () -> Void = IsolatedRuntimeHostController.exitForRelaunch
+        relaunch: @escaping @Sendable () -> Void = IsolatedRuntimeHostController.exitForRelaunch,
+        liveExecutables: @escaping @Sendable ([uid_t]) throws -> [String] = RuntimeHostPruner.processExecutables
     ) {
         self.components = components
         self.relaunch = relaunch
+        self.storage = RuntimeHostPruner(root: journal.deletingLastPathComponent(), liveExecutables: liveExecutables)
         self.driver = driver
         self.registration = { _ in nil }
         self.journal = journal
@@ -153,6 +160,12 @@ public actor IsolatedRuntimeHostController {
                     }
                 }
             }
+            return snapshot
+        }
+        if request.action == .storage || request.action == .prune {
+            // Never an operation: nothing is journaled or recorded.
+            var snapshot = state
+            snapshot.storage = storageReport(prune: request.action == .prune)
             return snapshot
         }
         if request.action == .probe {
@@ -261,6 +274,7 @@ public actor IsolatedRuntimeHostController {
         defer {
             task = nil
             followComponentRuntime()
+            pruneSettledStorage()
         }
         do {
             if request.action == .install {
@@ -282,7 +296,14 @@ public actor IsolatedRuntimeHostController {
                 let prepared: PreparedIsolatedRuntime
                 switch staging {
                 case .install(let source):
-                    prepared = try await driver.prepare(ownerUID: ownerUID, components: source)
+                    // The serving build first: restarting onto the copy that
+                    // already runs needs no new one (prune removes the rest).
+                    var reusing: [ManagedRuntimeLocation.Selection] = []
+                    for candidate in [state.selection, state.pendingSelection].compactMap({ $0 })
+                    where !reusing.contains(candidate) {
+                        reusing.append(candidate)
+                    }
+                    prepared = try await driver.prepare(ownerUID: ownerUID, components: source, reusing: reusing)
                     guard prepared.workerSHA256 == source.helperSHA256, prepared.api == source.api else {
                         throw MicropodError.message("The staged runtime components are not the verified release")
                     }
@@ -497,6 +518,7 @@ public actor IsolatedRuntimeHostController {
         defer {
             task = nil
             followComponentRuntime()
+            pruneSettledStorage()
         }
         do {
             guard let id = state.operation, let identity = state.identity, let digest = state.workerSHA256,
@@ -1003,6 +1025,108 @@ public actor IsolatedRuntimeHostController {
             localGeneration: Int64(generation), selection: selection)
     }
 
+    // MARK: Storage
+
+    /// Why `RuntimeHost` cannot be pruned now, or nil once every runtime
+    /// operation and component update has settled. Staging happens only
+    /// inside an operation, so nothing a prune sees can be half-staged.
+    private func storageBlocked() -> String? {
+        guard state.identity != nil else { return "the dedicated runtime is not installed" }
+        guard (try? componentsIdle) == true else {
+            return "a runtime operation is in progress or needs verification (`micropod runtime recover`)"
+        }
+        if let components, Self.exists(components.journal) {
+            guard let record = try? components.read() else { return "the runtime component journal is unreadable" }
+            guard record.phase.isTerminal else {
+                return "runtime component update \(record.operation.uuidString) is \(record.phase.rawValue)"
+            }
+        }
+        return nil
+    }
+
+    /// Every record that keeps part of `RuntimeHost`: the serving and staged
+    /// Apple builds and worker, the observed install root, the active and
+    /// staged dedicated API configurations, and the rollback target. Throws
+    /// when one exists but cannot be read: then nothing is unreferenced.
+    private func storageReferences() throws -> RuntimeHostReferences {
+        var references = RuntimeHostReferences()
+        references.keep(state.selection, for: "serving")
+        references.keep(state.pendingSelection, for: "staged for the next restart")
+        references.keep(path: state.nativeInstallRoot, under: storage.root, for: "running")
+        references.keep(path: state.runtimeRig?.operation.installRoot, under: storage.root, for: "rig maintenance")
+        references.keepTool(state.workerSHA256, for: "worker")
+        if let identity = state.identity, let api = components?.environment.activeAPI(identity: identity) {
+            references.keepTool(api.toolDirectoryName, for: "dedicated API")
+        }
+        for (file, reason) in [
+            ("api-configuration.json", "dedicated API"), ("pending-api-configuration.json", "staged dedicated API"),
+        ] {
+            let url = storage.root.appendingPathComponent(file)
+            guard Self.exists(url) else { continue }
+            let configuration = try JSONDecoder().decode(
+                IsolatedRuntimeAPIConfiguration.self,
+                from: RuntimeDurableFile.read(url, maximumBytes: 16384, ownerUID: geteuid()))
+            references.keep(configuration.selection, for: reason)
+            references.keepTool(configuration.toolDirectoryName, for: reason)
+        }
+        if let components, Self.exists(components.journal), let record = try components.read(),
+            let previous = record.previousRuntime
+        {
+            references.keep(previous.selection, for: "rollback")
+            references.keepTool(previous.workerSHA256, for: "rollback worker")
+            references.keepTool(previous.api.toolDirectoryName, for: "rollback dedicated API")
+        }
+        return references
+    }
+
+    private static func exists(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
+    /// `storage` and `prune` replies. A prune that cannot run now says why
+    /// and removes nothing.
+    private func storageReport(prune: Bool) -> IsolatedRuntimeStorageReport {
+        func unpruned(_ references: RuntimeHostReferences, _ note: String?) -> IsolatedRuntimeStorageReport {
+            var report = storage.report(references: references)
+            if let note { report.note = note }
+            if prune {
+                report.removed = []
+                report.removedBytes = 0
+            }
+            return report
+        }
+        let references: RuntimeHostReferences
+        do { references = try storageReferences() } catch {
+            var unknown = RuntimeHostReferences()
+            unknown.keepEverything(
+                for: "A runtime record is unreadable (\(error.localizedDescription)); nothing counts as reclaimable")
+            return unpruned(unknown, nil)
+        }
+        let blocked = storageBlocked()
+        guard prune, blocked == nil, let identity = state.identity else {
+            return unpruned(references, blocked.map { (prune ? "Nothing was pruned: " : "Pruning waits: ") + $0 })
+        }
+        do {
+            return try storage.prune(references: references, uids: [identity.serviceUID, identity.ownerUID])
+        } catch {
+            return unpruned(references, "Nothing was pruned: " + error.localizedDescription)
+        }
+    }
+
+    /// Runs whenever an operation, a recovery or a component update settles,
+    /// and at every helper start: removes what no record keeps. Silent when
+    /// it cannot run now; the next settled operation runs it.
+    private func pruneSettledStorage() {
+        guard storageBlocked() == nil, let identity = state.identity, let references = try? storageReferences(),
+            let report = try? storage.prune(references: references, uids: [identity.serviceUID, identity.ownerUID]),
+            let removed = report.removed, !removed.isEmpty
+        else { return }
+        fputs(
+            "Pruned \(removed.count) unreferenced runtime item(s): "
+                + "\(ByteFormat.string(report.removedBytes ?? 0))\n", stderr)
+    }
+
     // MARK: Runtime component updates
 
     /// What a component restart stages before it drains.
@@ -1107,6 +1231,8 @@ public actor IsolatedRuntimeHostController {
         }
         task = nil
         if let swapped, swapped.phase == .helperReady { try? continueRuntime(swapped) }
+        // A refused or re-seated update that restarts nothing settles here.
+        pruneSettledStorage()
     }
 
     /// Called once the helper serves: records this helper's protection,
@@ -1131,6 +1257,8 @@ public actor IsolatedRuntimeHostController {
             confirmed = false
             fputs("Runtime component update could not continue: \(error.localizedDescription)\n", stderr)
         }
+        // At every start: whatever an earlier helper (or attempt) left.
+        pruneSettledStorage()
         return confirmed
     }
 

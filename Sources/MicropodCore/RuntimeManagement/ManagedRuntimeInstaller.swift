@@ -17,17 +17,106 @@ public actor ManagedRuntimeInstaller {
     public let root: URL
     public let release: AppleRuntimeRelease
     private let download: @Sendable (URL) async throws -> URL
+    /// The SHA-256 of every payload file of a build: the compiled-in table.
+    /// Tests substitute a small payload of their own.
+    private let payloads: @Sendable (ManagedRuntimeLocation.Selection) -> [String: String]?
 
     public init(root: URL = ManagedRuntimeLocation.root) {
         self.root = root
         self.release = .supported
         self.download = { try await RuntimePackageDownload(release: .supported, destination: $0).download() }
+        self.payloads = { AppleRuntimeRelease.payload(for: $0) }
     }
 
-    init(root: URL, download: @escaping @Sendable (URL) async throws -> URL) {
+    init(
+        root: URL, download: @escaping @Sendable (URL) async throws -> URL,
+        payloads: @escaping @Sendable (ManagedRuntimeLocation.Selection) -> [String: String]? = {
+            AppleRuntimeRelease.payload(for: $0)
+        }
+    ) {
         self.root = root
         self.release = .supported
         self.download = download
+        self.payloads = payloads
+    }
+
+    /// A component update's staging: restart onto the first of `candidates`
+    /// that is still exactly this release, instead of expanding the package
+    /// into yet another copy. Otherwise, or when none verifies, stage a fresh
+    /// one as ``prepare()`` does.
+    ///
+    /// Reuse keeps every check a fresh copy gets that the bytes can still
+    /// fail. A fresh copy proves the package (digest, Apple's installer
+    /// signature, notarization, no scripts) and then that its payload is,
+    /// file for file, the SHA-256 inventory compiled into this build. Reuse
+    /// proves that same inventory directly against the files on disk: the
+    /// same digests, no other file, no link. On top of that, every entry must
+    /// be owned by this process's user and writable by no one else, with no
+    /// ACL, so nothing but root can change it after it is hashed (the worker
+    /// verifies it again before every action). A candidate that fails any
+    /// check is not reused; it is left for `prune` and a fresh copy is
+    /// staged. An explicit repair (`install`) always stages a fresh copy.
+    public func prepare(reusing candidates: [ManagedRuntimeLocation.Selection]) async throws
+        -> ManagedRuntimeReceipt
+    {
+        try Task.checkCancellation()
+        if let receipt = reusable(candidates) { return receipt }
+        return try await prepare()
+    }
+
+    /// The first candidate that is this release and verifies in place.
+    public func reusable(_ candidates: [ManagedRuntimeLocation.Selection]) -> ManagedRuntimeReceipt? {
+        for selection in candidates
+        where selection.version == release.version && selection.packageSHA256 == release.packageSHA256 {
+            guard let files = payloads(selection) else { continue }
+            let receipt = ManagedRuntimeReceipt(selection: selection, files: files)
+            let directory = root.appendingPathComponent("versions/" + selection.directoryName)
+            do {
+                try assertProtected(directory)
+                try verify(receipt, at: directory)
+                let file = directory.appendingPathComponent("micropod-receipt.json")
+                let recorded = try? JSONDecoder().decode(
+                    ManagedRuntimeReceipt.self,
+                    from: RuntimeDurableFile.read(file, maximumBytes: 65536, ownerUID: geteuid()))
+                if recorded != receipt { try RuntimeDurableFile.write(receipt, to: file) }
+                return receipt
+            } catch {
+                continue
+            }
+        }
+        return nil
+    }
+
+    /// Every entry of `directory` (an lstat walk, nothing followed) is a
+    /// directory or regular file owned by this process's user, writable by no
+    /// group or other account, without setuid/setgid/sticky bits or an ACL.
+    private func assertProtected(_ directory: URL) throws {
+        let owner = geteuid()
+        var pending = [directory.path]
+        var count = 0
+        while let path = pending.popLast() {
+            count += 1
+            var info = stat()
+            guard count <= 256, lstat(path, &info) == 0 else {
+                throw MicropodError.message("Managed runtime directory changed")
+            }
+            let kind = info.st_mode & S_IFMT
+            guard kind == S_IFDIR || kind == S_IFREG, info.st_uid == owner, info.st_mode & 0o7022 == 0 else {
+                throw MicropodError.message("Managed runtime directory is not protected")
+            }
+            if let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) {
+                defer { acl_free(UnsafeMutableRawPointer(acl)) }
+                var entry: acl_entry_t?
+                if acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry) == 0 {
+                    throw MicropodError.message("Managed runtime directory carries an ACL")
+                }
+            }
+            if kind == S_IFDIR {
+                for name in try FileManager.default.contentsOfDirectory(atPath: path) {
+                    pending.append(path + "/" + name)
+                }
+            }
+        }
     }
 
     public func prepare() async throws -> ManagedRuntimeReceipt {
@@ -121,14 +210,14 @@ public actor ManagedRuntimeInstaller {
     }
 
     public func verify(_ receipt: ManagedRuntimeReceipt) throws {
-        guard receipt.selection.isSupported, receipt.files == AppleRuntimeRelease.payload(for: receipt.selection) else {
+        guard receipt.selection.isSupported, receipt.files == payloads(receipt.selection) else {
             throw MicropodError.message("Unqualified runtime receipt")
         }
         try verify(receipt, at: root.appendingPathComponent("versions/" + receipt.selection.directoryName))
     }
 
     private func verify(_ receipt: ManagedRuntimeReceipt, at directory: URL) throws {
-        guard receipt.files == AppleRuntimeRelease.payload(for: receipt.selection) else {
+        guard receipt.files == payloads(receipt.selection) else {
             throw MicropodError.message("Unqualified runtime file inventory")
         }
         guard try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,

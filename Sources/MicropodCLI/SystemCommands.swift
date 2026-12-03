@@ -38,16 +38,20 @@ enum SystemCommands {
         let parsed = try parseArgs(args, boolFlags: [], valueFlags: [], commandName: "df")
         _ = parsed
         let hvf = HVFMachineClient(environment: ProcessInfo.processInfo.environment)
+        // The dedicated Apple runtime's RuntimeHost is outside every engine:
+        // shown whichever engine answers, so its copies are never invisible.
+        async let dedicatedTask = RuntimeStorageCommands.dfReport()
         if FileManager.default.fileExists(atPath: hvf.layout.dockerSocket.path) {
-            try await dfHVF(client: hvf)
+            try await dfHVF(client: hvf, dedicated: await dedicatedTask)
             return
         }
         async let diskTask = services.system.diskUsage()
         async let reportTask = services.usage.report()
         let (usage, report) = try await (diskTask, reportTask)
+        let dedicated = await dedicatedTask
 
         if MicropodCLI.jsonOutput {
-            let payload: [String: Any] = [
+            var payload: [String: Any] = [
                 "images": report.images.map { entry -> [String: Any] in
                     [
                         "id": entry.image.id,
@@ -71,6 +75,9 @@ enum SystemCommands {
                 "reclaimableVolumeBytes": report.reclaimableVolumeBytes,
                 "stoppedContainerCount": report.stoppedContainerCount,
             ]
+            if let dedicated {
+                payload["dedicatedRuntime"] = RuntimeStorageCommands.dfJSON(dedicated.report, source: dedicated.source)
+            }
             let data = try JSONSerialization.data(
                 withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
             print(String(data: data, encoding: .utf8) ?? "{}")
@@ -128,9 +135,14 @@ enum SystemCommands {
                 + "\(ByteFormat.string(report.reclaimableVolumeBytes)) volumes, "
                 + "\(report.stoppedContainerCount) stopped container(s)")
         print("Cleanup: micropod prune [--dry-run] [--images] [--volumes] [--all]")
+        if let dedicated {
+            print("\n" + RuntimeStorageCommands.dfText(dedicated.report, source: dedicated.source))
+        }
     }
 
-    private static func dfHVF(client: HVFMachineClient) async throws {
+    private static func dfHVF(
+        client: HVFMachineClient, dedicated: (report: IsolatedRuntimeStorageReport, source: String)?
+    ) async throws {
         async let dfTask = client.systemDF()
         async let cacheTask: HVFCacheInspection? = try? await client.cacheInspection(includeStats: true)
         let (df, cache) = try await (dfTask, cacheTask)
@@ -204,6 +216,9 @@ enum SystemCommands {
                 ]
             }
             payload["hostDisks"] = hostDisks
+            if let dedicated {
+                payload["dedicatedRuntime"] = RuntimeStorageCommands.dfJSON(dedicated.report, source: dedicated.source)
+            }
             let data = try JSONSerialization.data(
                 withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
             print(String(decoding: data, as: UTF8.self))
@@ -294,6 +309,9 @@ enum SystemCommands {
             "Reclaimable in HVF: \(ByteFormat.string(df.images.reclaimableBytes)) images + "
                 + "\(ByteFormat.string(df.volumes.reclaimableBytes)) volumes + "
                 + "\(ByteFormat.string(df.buildCache.reclaimableBytes)) build cache")
+        if let dedicated {
+            print("\n" + RuntimeStorageCommands.dfText(dedicated.report, source: dedicated.source))
+        }
     }
 
     /// System-level prune: stopped containers, dangling (or with --all every

@@ -7,6 +7,12 @@ public enum IsolatedRuntimeAction: String, Codable, Sendable {
     case update
     /// Return to the exact setup app bytes the last component update replaced.
     case rollback
+    /// Report what the dedicated runtime keeps under `RuntimeHost` and why
+    /// (read-only; `micropod runtime prune --dry-run`, `micropod df`).
+    case storage
+    /// Remove what no record keeps: Apple builds, tools and staging leftovers
+    /// that are neither serving, staged, the rollback target nor in use.
+    case prune
 }
 
 public struct IsolatedRuntimeRequest: Codable, Sendable {
@@ -65,6 +71,9 @@ public struct IsolatedRuntimeStatus: Codable, Sendable {
     /// A VM release-gate fault file is present in `RuntimeHost`
     /// (docs/vm-release-gate.md). Status replies only.
     public var gateFaultArmed: Bool?
+    /// What `RuntimeHost` holds and why. `storage` and `prune` replies only;
+    /// `operation.json` never carries it.
+    public var storage: IsolatedRuntimeStorageReport?
     public var isTerminal: Bool {
         ["idle", "completed", "cancelled", "blocked", "failed", "recoveryRequired"].contains(phase)
     }
