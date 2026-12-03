@@ -557,6 +557,21 @@ final class APIHandlers: Sendable {
                     return try explainMachineVolumes(req)
                 }
 
+            case ("rig", .get) where segments == ["v1", "rig", "drain"]:
+                return unary(await rigDrainStatus())
+
+            case ("rig", .post) where segments == ["v1", "rig", "drain"]:
+                return try await restVolumeCall {
+                    let payload = request.body.isEmpty ? Data("{}".utf8) : request.body
+                    let req = try decode(Micropod_V1_DrainRigRequest.self, payload, binary: false)
+                    return try await drainRig(req)
+                }
+
+            case ("rig", .delete) where segments == ["v1", "rig", "drain"]:
+                return try await restVolumeCall {
+                    try await releaseRigDrain()
+                }
+
             case ("rig", .get) where segments == ["v1", "rig", "capacity"]:
                 do {
                     return unary(try await machineCapacity())

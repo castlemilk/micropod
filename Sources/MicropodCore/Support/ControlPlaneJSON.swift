@@ -349,6 +349,7 @@ public enum ControlPlaneJSON {
                 "dockerEndpoint": h.hvf.dockerEndpoint, "cacheDiskPresent": h.hvf.cacheDiskPresent,
                 "cacheDisk": rigCacheDisk(h.hvf.cacheDisk), "sharedCaches": h.hvf.sharedCaches,
                 "updatePending": h.hvf.updatePending, "payloadVersion": h.hvf.payloadVersion,
+                "draining": h.hvf.draining,
             ] as [String: Any],
             "cachePolicy": [
                 "mode": h.cachePolicy.mode, "sharedL0": h.cachePolicy.sharedL0,

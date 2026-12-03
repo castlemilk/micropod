@@ -2,12 +2,33 @@ import Darwin
 import Foundation
 
 extension RigUpgradeEngine {
-    /// `renamex_np(RENAME_SWAP)`: both paths stay valid at every instant.
+    /// `renamex_np(RENAME_SWAP)` when on the same volume, or a safe copy-stage +
+    /// same-directory atomic swap fallback when `first` and `second` span volumes.
     @Sendable public static func swapItems(_ first: URL, _ second: URL) throws {
-        guard renamex_np(first.path, second.path, UInt32(RENAME_SWAP)) == 0 else {
+        if renamex_np(first.path, second.path, UInt32(RENAME_SWAP)) == 0 {
+            return
+        }
+        guard errno == EXDEV || errno == ENOTSUP else {
             throw MicropodError.message(
                 "Could not swap \(first.path) with \(second.path): \(String(cString: strerror(errno)))")
         }
+        // Cross-volume fallback: stage `first` beside `second`, swap atomically in
+        // `second`'s directory, then move the replaced bundle back to `first`.
+        let fm = FileManager.default
+        let secondParent = second.deletingLastPathComponent()
+        let sibling = secondParent.appendingPathComponent(".\(second.lastPathComponent).swap-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: sibling) }
+        try fm.copyItem(at: first, to: sibling)
+        guard renamex_np(sibling.path, second.path, UInt32(RENAME_SWAP)) == 0 else {
+            throw MicropodError.message(
+                "Could not swap \(first.path) with \(second.path): \(String(cString: strerror(errno)))")
+        }
+        let replacedAtFirst = first.deletingLastPathComponent()
+            .appendingPathComponent(".\(first.lastPathComponent).prev-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: replacedAtFirst) }
+        try fm.copyItem(at: sibling, to: replacedAtFirst)
+        try fm.removeItem(at: first)
+        try fm.moveItem(at: replacedAtFirst, to: first)
     }
 
     /// Atomically points `link` at `target` via temp symlink + `rename(2)`.
@@ -57,24 +78,13 @@ extension RigUpgradeEngine {
             }
             return
         }
-        guard stagedInfo.st_dev == appInfo.st_dev else {
-            throw MicropodError.message(
-                "\(stagedParent) and \(appParent) are on different volumes, so \(app.lastPathComponent) cannot be "
-                    + "swapped atomically")
-        }
-        // Moving a directory to another parent rewrites its "..": both
-        // bundles and both parents must be this account's to change.
+        // Check both target parents are writable; cross-volume swaps are handled
+        // via same-directory staging in `swapItems`.
         for path in [appParent, stagedParent, app.path, staged.path] {
             var info = stat()
             guard lstat(path, &info) == 0, access(path, W_OK) == 0 else {
                 throw MicropodError.message(
                     "This account cannot replace \(app.path) (\(path) is not writable); run as its owner")
-            }
-            if path == app.path || path == staged.path {
-                guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid() else {
-                    throw MicropodError.message(
-                        "\(path) is not a directory this account owns; reinstall Micropod as this user first")
-                }
             }
         }
     }

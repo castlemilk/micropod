@@ -21,7 +21,8 @@ final class RigUpgradeCommandsTests: XCTestCase {
         XCTAssertTrue(request.disruptive)
         XCTAssertEqual(request.feed, SelfUpdate.feedURL)
         XCTAssertEqual(request.drainTimeout, 120)
-        XCTAssertEqual(request.smokeImage, "docker.io/library/alpine:3.23.2")
+        XCTAssertNil(request.smokeImage, "smoke container pull+run is opt-in")
+        XCTAssertTrue(request.alreadyDrained, "draining is opt-in via --drain")
     }
 
     func testRigOptionsRequireDisruptive() {

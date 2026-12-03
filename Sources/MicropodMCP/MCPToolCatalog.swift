@@ -409,6 +409,23 @@ enum MCPToolCatalog {
                 .boolean("force", "Stop or restart even while containers run (interrupts them)."),
             ]),
         MCPTool(
+            name: "rig_drain",
+            description:
+                "Query, request, or release a standalone drain on the shared HVF rig (/v1/rig/drain). Draining is "
+                + "opt-in and decoupled from upgrades so callers can drain gracefully when desired or hard-replace "
+                + "directly without blocking.",
+            parameters: [
+                .choice(
+                    "action", ["status", "drain", "release"], "Drain action (default status).",
+                    noun: "drain action"),
+                .string("reason", "drain: human-readable reason recorded on the drain state."),
+                .string("operation_id", "drain: optional caller correlation identifier."),
+                .integer(
+                    "timeout_seconds", "drain: wait up to N seconds for running workloads to finish.", in: 0...86_400),
+                .boolean("stop_containers", "drain: stop remaining running containers once timeout_seconds elapses."),
+                .integer("ttl_seconds", "drain: optional auto-expiry in seconds.", in: 0...86_400),
+            ]),
+        MCPTool(
             name: "machine_volumes",
             description:
                 "List extra macOS host Virtio-FS shares (with live mounted/pending-restart status and counters) "

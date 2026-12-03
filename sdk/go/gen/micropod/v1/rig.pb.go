@@ -351,8 +351,10 @@ type RigHVFHealth struct {
 	SharedCaches     string        `protobuf:"bytes,8,opt,name=shared_caches,json=sharedCaches,proto3" json:"shared_caches,omitempty"`
 	UpdatePending    bool          `protobuf:"varint,9,opt,name=update_pending,json=updatePending,proto3" json:"update_pending,omitempty"`
 	PayloadVersion   string        `protobuf:"bytes,10,opt,name=payload_version,json=payloadVersion,proto3" json:"payload_version,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// True when an operator or orchestrator has requested a rig drain via DrainRig.
+	Draining      bool `protobuf:"varint,11,opt,name=draining,proto3" json:"draining,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RigHVFHealth) Reset() {
@@ -453,6 +455,13 @@ func (x *RigHVFHealth) GetPayloadVersion() string {
 		return x.PayloadVersion
 	}
 	return ""
+}
+
+func (x *RigHVFHealth) GetDraining() bool {
+	if x != nil {
+		return x.Draining
+	}
+	return false
 }
 
 type RigCachePolicySummary struct {
@@ -4738,6 +4747,207 @@ func (x *ExplainMachineVolumesResult) GetMatches() []*MatchedMachineVolumeGrant 
 	return nil
 }
 
+type DrainRigRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Human-readable reason for the drain (e.g. "host maintenance").
+	Reason string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// Optional caller-supplied correlation identifier.
+	OperationId string `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	// Wait up to this many seconds for running containers and sessions to finish
+	// before returning (0 marks draining and returns immediately).
+	TimeoutSeconds uint32 `protobuf:"varint,3,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
+	// When true, stop any containers still running once timeout_seconds elapses.
+	StopContainers bool `protobuf:"varint,4,opt,name=stop_containers,json=stopContainers,proto3" json:"stop_containers,omitempty"`
+	// Optional auto-expiry for the drain state in seconds (0 = does not auto-expire).
+	TtlSeconds    uint32 `protobuf:"varint,5,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DrainRigRequest) Reset() {
+	*x = DrainRigRequest{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DrainRigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DrainRigRequest) ProtoMessage() {}
+
+func (x *DrainRigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DrainRigRequest.ProtoReflect.Descriptor instead.
+func (*DrainRigRequest) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *DrainRigRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *DrainRigRequest) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+func (x *DrainRigRequest) GetTimeoutSeconds() uint32 {
+	if x != nil {
+		return x.TimeoutSeconds
+	}
+	return 0
+}
+
+func (x *DrainRigRequest) GetStopContainers() bool {
+	if x != nil {
+		return x.StopContainers
+	}
+	return false
+}
+
+func (x *DrainRigRequest) GetTtlSeconds() uint32 {
+	if x != nil {
+		return x.TtlSeconds
+	}
+	return 0
+}
+
+type RigDrainStatus struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Draining bool                   `protobuf:"varint,1,opt,name=draining,proto3" json:"draining,omitempty"`
+	// True when the machine is stopped or has zero active containers and sessions.
+	Drained     bool    `protobuf:"varint,2,opt,name=drained,proto3" json:"drained,omitempty"`
+	Reason      *string `protobuf:"bytes,3,opt,name=reason,proto3,oneof" json:"reason,omitempty"`
+	OperationId *string `protobuf:"bytes,4,opt,name=operation_id,json=operationId,proto3,oneof" json:"operation_id,omitempty"`
+	// RFC 3339 timestamp when drain began.
+	StartedAt *string `protobuf:"bytes,5,opt,name=started_at,json=startedAt,proto3,oneof" json:"started_at,omitempty"`
+	// RFC 3339 timestamp when drain auto-expires, if ttl_seconds was set.
+	ExpiresAt        *string `protobuf:"bytes,6,opt,name=expires_at,json=expiresAt,proto3,oneof" json:"expires_at,omitempty"`
+	ActiveContainers int32   `protobuf:"varint,7,opt,name=active_containers,json=activeContainers,proto3" json:"active_containers,omitempty"`
+	ActiveSessions   int32   `protobuf:"varint,8,opt,name=active_sessions,json=activeSessions,proto3" json:"active_sessions,omitempty"`
+	MachineRunning   bool    `protobuf:"varint,9,opt,name=machine_running,json=machineRunning,proto3" json:"machine_running,omitempty"`
+	Summary          string  `protobuf:"bytes,10,opt,name=summary,proto3" json:"summary,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RigDrainStatus) Reset() {
+	*x = RigDrainStatus{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RigDrainStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RigDrainStatus) ProtoMessage() {}
+
+func (x *RigDrainStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RigDrainStatus.ProtoReflect.Descriptor instead.
+func (*RigDrainStatus) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *RigDrainStatus) GetDraining() bool {
+	if x != nil {
+		return x.Draining
+	}
+	return false
+}
+
+func (x *RigDrainStatus) GetDrained() bool {
+	if x != nil {
+		return x.Drained
+	}
+	return false
+}
+
+func (x *RigDrainStatus) GetReason() string {
+	if x != nil && x.Reason != nil {
+		return *x.Reason
+	}
+	return ""
+}
+
+func (x *RigDrainStatus) GetOperationId() string {
+	if x != nil && x.OperationId != nil {
+		return *x.OperationId
+	}
+	return ""
+}
+
+func (x *RigDrainStatus) GetStartedAt() string {
+	if x != nil && x.StartedAt != nil {
+		return *x.StartedAt
+	}
+	return ""
+}
+
+func (x *RigDrainStatus) GetExpiresAt() string {
+	if x != nil && x.ExpiresAt != nil {
+		return *x.ExpiresAt
+	}
+	return ""
+}
+
+func (x *RigDrainStatus) GetActiveContainers() int32 {
+	if x != nil {
+		return x.ActiveContainers
+	}
+	return 0
+}
+
+func (x *RigDrainStatus) GetActiveSessions() int32 {
+	if x != nil {
+		return x.ActiveSessions
+	}
+	return 0
+}
+
+func (x *RigDrainStatus) GetMachineRunning() bool {
+	if x != nil {
+		return x.MachineRunning
+	}
+	return false
+}
+
+func (x *RigDrainStatus) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
 var File_micropod_v1_rig_proto protoreflect.FileDescriptor
 
 const file_micropod_v1_rig_proto_rawDesc = "" +
@@ -4780,7 +4990,7 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\x11_mount_info_errorB\r\n" +
 	"\v_size_bytesB\r\n" +
 	"\v_free_bytesB\x0e\n" +
-	"\f_unavailable\"\xf6\x02\n" +
+	"\f_unavailable\"\x92\x03\n" +
 	"\fRigHVFHealth\x12\x1c\n" +
 	"\tinstalled\x18\x01 \x01(\bR\tinstalled\x12\x14\n" +
 	"\x05phase\x18\x02 \x01(\tR\x05phase\x12\x18\n" +
@@ -4793,7 +5003,8 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\rshared_caches\x18\b \x01(\tR\fsharedCaches\x12%\n" +
 	"\x0eupdate_pending\x18\t \x01(\bR\rupdatePending\x12'\n" +
 	"\x0fpayload_version\x18\n" +
-	" \x01(\tR\x0epayloadVersion\"\xf3\x01\n" +
+	" \x01(\tR\x0epayloadVersion\x12\x1a\n" +
+	"\bdraining\x18\v \x01(\bR\bdraining\"\xf3\x01\n" +
 	"\x15RigCachePolicySummary\x12\x12\n" +
 	"\x04mode\x18\x01 \x01(\tR\x04mode\x12\x1b\n" +
 	"\tshared_l0\x18\x02 \x01(\bR\bsharedL0\x12#\n" +
@@ -5256,7 +5467,32 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"y\n" +
 	"\x1bExplainMachineVolumesResult\x12\x18\n" +
 	"\atrusted\x18\x01 \x01(\bR\atrusted\x12@\n" +
-	"\amatches\x18\x02 \x03(\v2&.micropod.v1.MatchedMachineVolumeGrantR\amatches2\x91\x10\n" +
+	"\amatches\x18\x02 \x03(\v2&.micropod.v1.MatchedMachineVolumeGrantR\amatches\"\xbf\x01\n" +
+	"\x0fDrainRigRequest\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\x12!\n" +
+	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12'\n" +
+	"\x0ftimeout_seconds\x18\x03 \x01(\rR\x0etimeoutSeconds\x12'\n" +
+	"\x0fstop_containers\x18\x04 \x01(\bR\x0estopContainers\x12\x1f\n" +
+	"\vttl_seconds\x18\x05 \x01(\rR\n" +
+	"ttlSeconds\"\xa6\x03\n" +
+	"\x0eRigDrainStatus\x12\x1a\n" +
+	"\bdraining\x18\x01 \x01(\bR\bdraining\x12\x18\n" +
+	"\adrained\x18\x02 \x01(\bR\adrained\x12\x1b\n" +
+	"\x06reason\x18\x03 \x01(\tH\x00R\x06reason\x88\x01\x01\x12&\n" +
+	"\foperation_id\x18\x04 \x01(\tH\x01R\voperationId\x88\x01\x01\x12\"\n" +
+	"\n" +
+	"started_at\x18\x05 \x01(\tH\x02R\tstartedAt\x88\x01\x01\x12\"\n" +
+	"\n" +
+	"expires_at\x18\x06 \x01(\tH\x03R\texpiresAt\x88\x01\x01\x12+\n" +
+	"\x11active_containers\x18\a \x01(\x05R\x10activeContainers\x12'\n" +
+	"\x0factive_sessions\x18\b \x01(\x05R\x0eactiveSessions\x12'\n" +
+	"\x0fmachine_running\x18\t \x01(\bR\x0emachineRunning\x12\x18\n" +
+	"\asummary\x18\n" +
+	" \x01(\tR\asummaryB\t\n" +
+	"\a_reasonB\x0f\n" +
+	"\r_operation_idB\r\n" +
+	"\v_started_atB\r\n" +
+	"\v_expires_at2\xdc\x11\n" +
 	"\n" +
 	"RigService\x12:\n" +
 	"\fGetRigHealth\x12\x12.micropod.v1.Empty\x1a\x16.micropod.v1.RigHealth\x126\n" +
@@ -5283,7 +5519,10 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\x18RemoveMachineVolumeShare\x12,.micropod.v1.RemoveMachineVolumeShareRequest\x1a+.micropod.v1.RemoveMachineVolumeShareResult\x12u\n" +
 	"\x18UpsertMachineVolumeGrant\x12,.micropod.v1.UpsertMachineVolumeGrantRequest\x1a+.micropod.v1.UpsertMachineVolumeGrantResult\x12u\n" +
 	"\x18RevokeMachineVolumeGrant\x12,.micropod.v1.RevokeMachineVolumeGrantRequest\x1a+.micropod.v1.RevokeMachineVolumeGrantResult\x12l\n" +
-	"\x15ExplainMachineVolumes\x12).micropod.v1.ExplainMachineVolumesRequest\x1a(.micropod.v1.ExplainMachineVolumesResultBBZ@github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1b\x06proto3"
+	"\x15ExplainMachineVolumes\x12).micropod.v1.ExplainMachineVolumesRequest\x1a(.micropod.v1.ExplainMachineVolumesResult\x12>\n" +
+	"\vGetRigDrain\x12\x12.micropod.v1.Empty\x1a\x1b.micropod.v1.RigDrainStatus\x12E\n" +
+	"\bDrainRig\x12\x1c.micropod.v1.DrainRigRequest\x1a\x1b.micropod.v1.RigDrainStatus\x12B\n" +
+	"\x0fReleaseRigDrain\x12\x12.micropod.v1.Empty\x1a\x1b.micropod.v1.RigDrainStatusBBZ@github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1b\x06proto3"
 
 var (
 	file_micropod_v1_rig_proto_rawDescOnce sync.Once
@@ -5297,7 +5536,7 @@ func file_micropod_v1_rig_proto_rawDescGZIP() []byte {
 	return file_micropod_v1_rig_proto_rawDescData
 }
 
-var file_micropod_v1_rig_proto_msgTypes = make([]protoimpl.MessageInfo, 58)
+var file_micropod_v1_rig_proto_msgTypes = make([]protoimpl.MessageInfo, 60)
 var file_micropod_v1_rig_proto_goTypes = []any{
 	(*RigModeOption)(nil),                   // 0: micropod.v1.RigModeOption
 	(*RigMode)(nil),                         // 1: micropod.v1.RigMode
@@ -5351,19 +5590,21 @@ var file_micropod_v1_rig_proto_goTypes = []any{
 	(*ExplainMachineVolumesRequest)(nil),    // 49: micropod.v1.ExplainMachineVolumesRequest
 	(*MatchedMachineVolumeGrant)(nil),       // 50: micropod.v1.MatchedMachineVolumeGrant
 	(*ExplainMachineVolumesResult)(nil),     // 51: micropod.v1.ExplainMachineVolumesResult
-	nil,                                     // 52: micropod.v1.HVFPayloadManifest.DigestsEntry
-	nil,                                     // 53: micropod.v1.MachineVolumeMatcher.LabelsEntry
-	nil,                                     // 54: micropod.v1.MachineVolumeGrant.EnvEntry
-	nil,                                     // 55: micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry
-	nil,                                     // 56: micropod.v1.ExplainMachineVolumesRequest.LabelsEntry
-	nil,                                     // 57: micropod.v1.MatchedMachineVolumeGrant.EnvEntry
-	(*Empty)(nil),                           // 58: micropod.v1.Empty
-	(*EngineStatsQuery)(nil),                // 59: micropod.v1.EngineStatsQuery
-	(*GetEngineContainerStatsRequest)(nil),  // 60: micropod.v1.GetEngineContainerStatsRequest
-	(*EngineContainerStatsList)(nil),        // 61: micropod.v1.EngineContainerStatsList
-	(*EngineContainerStatsReply)(nil),       // 62: micropod.v1.EngineContainerStatsReply
-	(*EngineFamilyStatsList)(nil),           // 63: micropod.v1.EngineFamilyStatsList
-	(*EngineMachineStatsReply)(nil),         // 64: micropod.v1.EngineMachineStatsReply
+	(*DrainRigRequest)(nil),                 // 52: micropod.v1.DrainRigRequest
+	(*RigDrainStatus)(nil),                  // 53: micropod.v1.RigDrainStatus
+	nil,                                     // 54: micropod.v1.HVFPayloadManifest.DigestsEntry
+	nil,                                     // 55: micropod.v1.MachineVolumeMatcher.LabelsEntry
+	nil,                                     // 56: micropod.v1.MachineVolumeGrant.EnvEntry
+	nil,                                     // 57: micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry
+	nil,                                     // 58: micropod.v1.ExplainMachineVolumesRequest.LabelsEntry
+	nil,                                     // 59: micropod.v1.MatchedMachineVolumeGrant.EnvEntry
+	(*Empty)(nil),                           // 60: micropod.v1.Empty
+	(*EngineStatsQuery)(nil),                // 61: micropod.v1.EngineStatsQuery
+	(*GetEngineContainerStatsRequest)(nil),  // 62: micropod.v1.GetEngineContainerStatsRequest
+	(*EngineContainerStatsList)(nil),        // 63: micropod.v1.EngineContainerStatsList
+	(*EngineContainerStatsReply)(nil),       // 64: micropod.v1.EngineContainerStatsReply
+	(*EngineFamilyStatsList)(nil),           // 65: micropod.v1.EngineFamilyStatsList
+	(*EngineMachineStatsReply)(nil),         // 66: micropod.v1.EngineMachineStatsReply
 }
 var file_micropod_v1_rig_proto_depIdxs = []int32{
 	0,  // 0: micropod.v1.RigMode.modes:type_name -> micropod.v1.RigModeOption
@@ -5371,7 +5612,7 @@ var file_micropod_v1_rig_proto_depIdxs = []int32{
 	4,  // 2: micropod.v1.RigHealth.hvf:type_name -> micropod.v1.RigHVFHealth
 	5,  // 3: micropod.v1.RigHealth.cache_policy:type_name -> micropod.v1.RigCachePolicySummary
 	6,  // 4: micropod.v1.RigHealth.depproxy:type_name -> micropod.v1.RigDepproxy
-	52, // 5: micropod.v1.HVFPayloadManifest.digests:type_name -> micropod.v1.HVFPayloadManifest.DigestsEntry
+	54, // 5: micropod.v1.HVFPayloadManifest.digests:type_name -> micropod.v1.HVFPayloadManifest.DigestsEntry
 	8,  // 6: micropod.v1.HVFUpdateStatus.current:type_name -> micropod.v1.HVFPayloadManifest
 	8,  // 7: micropod.v1.HVFUpdateStatus.previous:type_name -> micropod.v1.HVFPayloadManifest
 	8,  // 8: micropod.v1.HVFUpdateStatus.staged:type_name -> micropod.v1.HVFPayloadManifest
@@ -5398,67 +5639,73 @@ var file_micropod_v1_rig_proto_depIdxs = []int32{
 	30, // 29: micropod.v1.MachineResources.resources:type_name -> micropod.v1.MachineResource
 	31, // 30: micropod.v1.MachineResources.host:type_name -> micropod.v1.MachineResourcesHost
 	32, // 31: micropod.v1.SetMachineResourcesResult.resources:type_name -> micropod.v1.MachineResources
-	53, // 32: micropod.v1.MachineVolumeMatcher.labels:type_name -> micropod.v1.MachineVolumeMatcher.LabelsEntry
+	55, // 32: micropod.v1.MachineVolumeMatcher.labels:type_name -> micropod.v1.MachineVolumeMatcher.LabelsEntry
 	37, // 33: micropod.v1.MachineVolumeGrant.match:type_name -> micropod.v1.MachineVolumeMatcher
-	54, // 34: micropod.v1.MachineVolumeGrant.env:type_name -> micropod.v1.MachineVolumeGrant.EnvEntry
+	56, // 34: micropod.v1.MachineVolumeGrant.env:type_name -> micropod.v1.MachineVolumeGrant.EnvEntry
 	36, // 35: micropod.v1.MachineVolumes.shares:type_name -> micropod.v1.MachineVolumeShare
 	38, // 36: micropod.v1.MachineVolumes.grants:type_name -> micropod.v1.MachineVolumeGrant
 	39, // 37: micropod.v1.MachineVolumes.counters:type_name -> micropod.v1.MachineVolumeCounters
 	36, // 38: micropod.v1.UpsertMachineVolumeShareResult.share:type_name -> micropod.v1.MachineVolumeShare
 	37, // 39: micropod.v1.UpsertMachineVolumeGrantRequest.match:type_name -> micropod.v1.MachineVolumeMatcher
-	55, // 40: micropod.v1.UpsertMachineVolumeGrantRequest.env:type_name -> micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry
+	57, // 40: micropod.v1.UpsertMachineVolumeGrantRequest.env:type_name -> micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry
 	38, // 41: micropod.v1.UpsertMachineVolumeGrantResult.grant:type_name -> micropod.v1.MachineVolumeGrant
-	56, // 42: micropod.v1.ExplainMachineVolumesRequest.labels:type_name -> micropod.v1.ExplainMachineVolumesRequest.LabelsEntry
-	57, // 43: micropod.v1.MatchedMachineVolumeGrant.env:type_name -> micropod.v1.MatchedMachineVolumeGrant.EnvEntry
+	58, // 42: micropod.v1.ExplainMachineVolumesRequest.labels:type_name -> micropod.v1.ExplainMachineVolumesRequest.LabelsEntry
+	59, // 43: micropod.v1.MatchedMachineVolumeGrant.env:type_name -> micropod.v1.MatchedMachineVolumeGrant.EnvEntry
 	50, // 44: micropod.v1.ExplainMachineVolumesResult.matches:type_name -> micropod.v1.MatchedMachineVolumeGrant
-	58, // 45: micropod.v1.RigService.GetRigHealth:input_type -> micropod.v1.Empty
-	58, // 46: micropod.v1.RigService.GetRigMode:input_type -> micropod.v1.Empty
+	60, // 45: micropod.v1.RigService.GetRigHealth:input_type -> micropod.v1.Empty
+	60, // 46: micropod.v1.RigService.GetRigMode:input_type -> micropod.v1.Empty
 	2,  // 47: micropod.v1.RigService.SetRigMode:input_type -> micropod.v1.SetRigModeRequest
-	58, // 48: micropod.v1.RigService.GetHVFUpdateStatus:input_type -> micropod.v1.Empty
+	60, // 48: micropod.v1.RigService.GetHVFUpdateStatus:input_type -> micropod.v1.Empty
 	10, // 49: micropod.v1.RigService.ApplyHVFUpdate:input_type -> micropod.v1.HVFUpdateRequest
 	10, // 50: micropod.v1.RigService.RollbackHVFUpdate:input_type -> micropod.v1.HVFUpdateRequest
-	58, // 51: micropod.v1.RigService.GetMachineStatus:input_type -> micropod.v1.Empty
-	58, // 52: micropod.v1.RigService.GetMachineCapacity:input_type -> micropod.v1.Empty
-	59, // 53: micropod.v1.RigService.ListEngineContainerStats:input_type -> micropod.v1.EngineStatsQuery
-	60, // 54: micropod.v1.RigService.GetEngineContainerStats:input_type -> micropod.v1.GetEngineContainerStatsRequest
-	59, // 55: micropod.v1.RigService.ListEngineFamilyStats:input_type -> micropod.v1.EngineStatsQuery
-	59, // 56: micropod.v1.RigService.GetEngineMachineStats:input_type -> micropod.v1.EngineStatsQuery
+	60, // 51: micropod.v1.RigService.GetMachineStatus:input_type -> micropod.v1.Empty
+	60, // 52: micropod.v1.RigService.GetMachineCapacity:input_type -> micropod.v1.Empty
+	61, // 53: micropod.v1.RigService.ListEngineContainerStats:input_type -> micropod.v1.EngineStatsQuery
+	62, // 54: micropod.v1.RigService.GetEngineContainerStats:input_type -> micropod.v1.GetEngineContainerStatsRequest
+	61, // 55: micropod.v1.RigService.ListEngineFamilyStats:input_type -> micropod.v1.EngineStatsQuery
+	61, // 56: micropod.v1.RigService.GetEngineMachineStats:input_type -> micropod.v1.EngineStatsQuery
 	19, // 57: micropod.v1.RigService.ControlMachine:input_type -> micropod.v1.ControlMachineRequest
 	15, // 58: micropod.v1.RigService.SetMachineAutostart:input_type -> micropod.v1.SetMachineAutostartRequest
 	16, // 59: micropod.v1.RigService.SetupMachine:input_type -> micropod.v1.SetupMachineRequest
-	58, // 60: micropod.v1.RigService.GetMachineResources:input_type -> micropod.v1.Empty
+	60, // 60: micropod.v1.RigService.GetMachineResources:input_type -> micropod.v1.Empty
 	33, // 61: micropod.v1.RigService.SetMachineResources:input_type -> micropod.v1.SetMachineResourcesRequest
-	58, // 62: micropod.v1.RigService.GetMachineVolumes:input_type -> micropod.v1.Empty
+	60, // 62: micropod.v1.RigService.GetMachineVolumes:input_type -> micropod.v1.Empty
 	41, // 63: micropod.v1.RigService.UpsertMachineVolumeShare:input_type -> micropod.v1.UpsertMachineVolumeShareRequest
 	43, // 64: micropod.v1.RigService.RemoveMachineVolumeShare:input_type -> micropod.v1.RemoveMachineVolumeShareRequest
 	45, // 65: micropod.v1.RigService.UpsertMachineVolumeGrant:input_type -> micropod.v1.UpsertMachineVolumeGrantRequest
 	47, // 66: micropod.v1.RigService.RevokeMachineVolumeGrant:input_type -> micropod.v1.RevokeMachineVolumeGrantRequest
 	49, // 67: micropod.v1.RigService.ExplainMachineVolumes:input_type -> micropod.v1.ExplainMachineVolumesRequest
-	7,  // 68: micropod.v1.RigService.GetRigHealth:output_type -> micropod.v1.RigHealth
-	1,  // 69: micropod.v1.RigService.GetRigMode:output_type -> micropod.v1.RigMode
-	1,  // 70: micropod.v1.RigService.SetRigMode:output_type -> micropod.v1.RigMode
-	9,  // 71: micropod.v1.RigService.GetHVFUpdateStatus:output_type -> micropod.v1.HVFUpdateStatus
-	11, // 72: micropod.v1.RigService.ApplyHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
-	11, // 73: micropod.v1.RigService.RollbackHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
-	13, // 74: micropod.v1.RigService.GetMachineStatus:output_type -> micropod.v1.HVFMachineStatus
-	20, // 75: micropod.v1.RigService.GetMachineCapacity:output_type -> micropod.v1.MachineCapacity
-	61, // 76: micropod.v1.RigService.ListEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsList
-	62, // 77: micropod.v1.RigService.GetEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsReply
-	63, // 78: micropod.v1.RigService.ListEngineFamilyStats:output_type -> micropod.v1.EngineFamilyStatsList
-	64, // 79: micropod.v1.RigService.GetEngineMachineStats:output_type -> micropod.v1.EngineMachineStatsReply
-	13, // 80: micropod.v1.RigService.ControlMachine:output_type -> micropod.v1.HVFMachineStatus
-	13, // 81: micropod.v1.RigService.SetMachineAutostart:output_type -> micropod.v1.HVFMachineStatus
-	18, // 82: micropod.v1.RigService.SetupMachine:output_type -> micropod.v1.SetupMachineResult
-	32, // 83: micropod.v1.RigService.GetMachineResources:output_type -> micropod.v1.MachineResources
-	34, // 84: micropod.v1.RigService.SetMachineResources:output_type -> micropod.v1.SetMachineResourcesResult
-	40, // 85: micropod.v1.RigService.GetMachineVolumes:output_type -> micropod.v1.MachineVolumes
-	42, // 86: micropod.v1.RigService.UpsertMachineVolumeShare:output_type -> micropod.v1.UpsertMachineVolumeShareResult
-	44, // 87: micropod.v1.RigService.RemoveMachineVolumeShare:output_type -> micropod.v1.RemoveMachineVolumeShareResult
-	46, // 88: micropod.v1.RigService.UpsertMachineVolumeGrant:output_type -> micropod.v1.UpsertMachineVolumeGrantResult
-	48, // 89: micropod.v1.RigService.RevokeMachineVolumeGrant:output_type -> micropod.v1.RevokeMachineVolumeGrantResult
-	51, // 90: micropod.v1.RigService.ExplainMachineVolumes:output_type -> micropod.v1.ExplainMachineVolumesResult
-	68, // [68:91] is the sub-list for method output_type
-	45, // [45:68] is the sub-list for method input_type
+	60, // 68: micropod.v1.RigService.GetRigDrain:input_type -> micropod.v1.Empty
+	52, // 69: micropod.v1.RigService.DrainRig:input_type -> micropod.v1.DrainRigRequest
+	60, // 70: micropod.v1.RigService.ReleaseRigDrain:input_type -> micropod.v1.Empty
+	7,  // 71: micropod.v1.RigService.GetRigHealth:output_type -> micropod.v1.RigHealth
+	1,  // 72: micropod.v1.RigService.GetRigMode:output_type -> micropod.v1.RigMode
+	1,  // 73: micropod.v1.RigService.SetRigMode:output_type -> micropod.v1.RigMode
+	9,  // 74: micropod.v1.RigService.GetHVFUpdateStatus:output_type -> micropod.v1.HVFUpdateStatus
+	11, // 75: micropod.v1.RigService.ApplyHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
+	11, // 76: micropod.v1.RigService.RollbackHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
+	13, // 77: micropod.v1.RigService.GetMachineStatus:output_type -> micropod.v1.HVFMachineStatus
+	20, // 78: micropod.v1.RigService.GetMachineCapacity:output_type -> micropod.v1.MachineCapacity
+	63, // 79: micropod.v1.RigService.ListEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsList
+	64, // 80: micropod.v1.RigService.GetEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsReply
+	65, // 81: micropod.v1.RigService.ListEngineFamilyStats:output_type -> micropod.v1.EngineFamilyStatsList
+	66, // 82: micropod.v1.RigService.GetEngineMachineStats:output_type -> micropod.v1.EngineMachineStatsReply
+	13, // 83: micropod.v1.RigService.ControlMachine:output_type -> micropod.v1.HVFMachineStatus
+	13, // 84: micropod.v1.RigService.SetMachineAutostart:output_type -> micropod.v1.HVFMachineStatus
+	18, // 85: micropod.v1.RigService.SetupMachine:output_type -> micropod.v1.SetupMachineResult
+	32, // 86: micropod.v1.RigService.GetMachineResources:output_type -> micropod.v1.MachineResources
+	34, // 87: micropod.v1.RigService.SetMachineResources:output_type -> micropod.v1.SetMachineResourcesResult
+	40, // 88: micropod.v1.RigService.GetMachineVolumes:output_type -> micropod.v1.MachineVolumes
+	42, // 89: micropod.v1.RigService.UpsertMachineVolumeShare:output_type -> micropod.v1.UpsertMachineVolumeShareResult
+	44, // 90: micropod.v1.RigService.RemoveMachineVolumeShare:output_type -> micropod.v1.RemoveMachineVolumeShareResult
+	46, // 91: micropod.v1.RigService.UpsertMachineVolumeGrant:output_type -> micropod.v1.UpsertMachineVolumeGrantResult
+	48, // 92: micropod.v1.RigService.RevokeMachineVolumeGrant:output_type -> micropod.v1.RevokeMachineVolumeGrantResult
+	51, // 93: micropod.v1.RigService.ExplainMachineVolumes:output_type -> micropod.v1.ExplainMachineVolumesResult
+	53, // 94: micropod.v1.RigService.GetRigDrain:output_type -> micropod.v1.RigDrainStatus
+	53, // 95: micropod.v1.RigService.DrainRig:output_type -> micropod.v1.RigDrainStatus
+	53, // 96: micropod.v1.RigService.ReleaseRigDrain:output_type -> micropod.v1.RigDrainStatus
+	71, // [71:97] is the sub-list for method output_type
+	45, // [45:71] is the sub-list for method input_type
 	45, // [45:45] is the sub-list for extension type_name
 	45, // [45:45] is the sub-list for extension extendee
 	0,  // [0:45] is the sub-list for field type_name
@@ -5485,13 +5732,14 @@ func file_micropod_v1_rig_proto_init() {
 	file_micropod_v1_rig_proto_msgTypes[33].OneofWrappers = []any{}
 	file_micropod_v1_rig_proto_msgTypes[41].OneofWrappers = []any{}
 	file_micropod_v1_rig_proto_msgTypes[45].OneofWrappers = []any{}
+	file_micropod_v1_rig_proto_msgTypes[53].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_micropod_v1_rig_proto_rawDesc), len(file_micropod_v1_rig_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   58,
+			NumMessages:   60,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

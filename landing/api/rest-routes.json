@@ -136,6 +136,21 @@
   },
   {
     "method": "GET",
+    "path": "/v1/rig/drain",
+    "description": "Query whether this rig is currently draining and how many active workloads remain."
+  },
+  {
+    "method": "POST",
+    "path": "/v1/rig/drain",
+    "description": "Mark this rig as draining (opt-in API; optionally waits for workloads or stops remaining containers)."
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/rig/drain",
+    "description": "Release the rig drain flag so schedulers may resume admitting work."
+  },
+  {
+    "method": "GET",
     "path": "/v1/rig/capacity",
     "description": "Live HVF guest CPU, memory, and container capacity (0.2 ms RPC)."
   },

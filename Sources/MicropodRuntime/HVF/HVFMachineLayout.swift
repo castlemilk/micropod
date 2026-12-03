@@ -90,6 +90,8 @@ public struct HVFMachineLayout: Sendable, Equatable {
     public var updateLock: URL { root.appendingPathComponent("update.lock") }
     /// Why the last activation of the staged payload failed.
     public var activationFailureRecord: URL { root.appendingPathComponent("activation-failure.json") }
+    /// Persistent rig drain state (`HVFMachineDrain`), decoupled from upgrades.
+    public var drainState: URL { root.appendingPathComponent("drain.json") }
 
     /// The payload a supervisor started now would boot, resolved once: the
     /// trial of a live activation, else `current`, else the legacy flat

@@ -42,6 +42,9 @@ const (
 	RigService_UpsertMachineVolumeGrant_FullMethodName = "/micropod.v1.RigService/UpsertMachineVolumeGrant"
 	RigService_RevokeMachineVolumeGrant_FullMethodName = "/micropod.v1.RigService/RevokeMachineVolumeGrant"
 	RigService_ExplainMachineVolumes_FullMethodName    = "/micropod.v1.RigService/ExplainMachineVolumes"
+	RigService_GetRigDrain_FullMethodName              = "/micropod.v1.RigService/GetRigDrain"
+	RigService_DrainRig_FullMethodName                 = "/micropod.v1.RigService/DrainRig"
+	RigService_ReleaseRigDrain_FullMethodName          = "/micropod.v1.RigService/ReleaseRigDrain"
 )
 
 // RigServiceClient is the client API for RigService service.
@@ -169,6 +172,16 @@ type RigServiceClient interface {
 	// project, scope, labels, name and trust tier will receive
 	// (POST /v1/rig/volumes/explain).
 	ExplainMachineVolumes(ctx context.Context, in *ExplainMachineVolumesRequest, opts ...grpc.CallOption) (*ExplainMachineVolumesResult, error)
+	// Query whether this rig is currently draining and how many workloads remain
+	// active (GET /v1/rig/drain). Draining is a standalone opt-in API and is not
+	// required to perform upgrades or hard replacements.
+	GetRigDrain(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*RigDrainStatus, error)
+	// Mark this rig as draining, optionally waiting for active workloads to finish
+	// and optionally stopping remaining containers (POST /v1/rig/drain).
+	DrainRig(ctx context.Context, in *DrainRigRequest, opts ...grpc.CallOption) (*RigDrainStatus, error)
+	// Clear the drain state so schedulers may resume admitting work
+	// (DELETE /v1/rig/drain).
+	ReleaseRigDrain(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*RigDrainStatus, error)
 }
 
 type rigServiceClient struct {
@@ -409,6 +422,36 @@ func (c *rigServiceClient) ExplainMachineVolumes(ctx context.Context, in *Explai
 	return out, nil
 }
 
+func (c *rigServiceClient) GetRigDrain(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*RigDrainStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RigDrainStatus)
+	err := c.cc.Invoke(ctx, RigService_GetRigDrain_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) DrainRig(ctx context.Context, in *DrainRigRequest, opts ...grpc.CallOption) (*RigDrainStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RigDrainStatus)
+	err := c.cc.Invoke(ctx, RigService_DrainRig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) ReleaseRigDrain(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*RigDrainStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RigDrainStatus)
+	err := c.cc.Invoke(ctx, RigService_ReleaseRigDrain_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // RigServiceServer is the server API for RigService service.
 // All implementations must embed UnimplementedRigServiceServer
 // for forward compatibility.
@@ -534,6 +577,16 @@ type RigServiceServer interface {
 	// project, scope, labels, name and trust tier will receive
 	// (POST /v1/rig/volumes/explain).
 	ExplainMachineVolumes(context.Context, *ExplainMachineVolumesRequest) (*ExplainMachineVolumesResult, error)
+	// Query whether this rig is currently draining and how many workloads remain
+	// active (GET /v1/rig/drain). Draining is a standalone opt-in API and is not
+	// required to perform upgrades or hard replacements.
+	GetRigDrain(context.Context, *Empty) (*RigDrainStatus, error)
+	// Mark this rig as draining, optionally waiting for active workloads to finish
+	// and optionally stopping remaining containers (POST /v1/rig/drain).
+	DrainRig(context.Context, *DrainRigRequest) (*RigDrainStatus, error)
+	// Clear the drain state so schedulers may resume admitting work
+	// (DELETE /v1/rig/drain).
+	ReleaseRigDrain(context.Context, *Empty) (*RigDrainStatus, error)
 	mustEmbedUnimplementedRigServiceServer()
 }
 
@@ -612,6 +665,15 @@ func (UnimplementedRigServiceServer) RevokeMachineVolumeGrant(context.Context, *
 }
 func (UnimplementedRigServiceServer) ExplainMachineVolumes(context.Context, *ExplainMachineVolumesRequest) (*ExplainMachineVolumesResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExplainMachineVolumes not implemented")
+}
+func (UnimplementedRigServiceServer) GetRigDrain(context.Context, *Empty) (*RigDrainStatus, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRigDrain not implemented")
+}
+func (UnimplementedRigServiceServer) DrainRig(context.Context, *DrainRigRequest) (*RigDrainStatus, error) {
+	return nil, status.Error(codes.Unimplemented, "method DrainRig not implemented")
+}
+func (UnimplementedRigServiceServer) ReleaseRigDrain(context.Context, *Empty) (*RigDrainStatus, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReleaseRigDrain not implemented")
 }
 func (UnimplementedRigServiceServer) mustEmbedUnimplementedRigServiceServer() {}
 func (UnimplementedRigServiceServer) testEmbeddedByValue()                    {}
@@ -1048,6 +1110,60 @@ func _RigService_ExplainMachineVolumes_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RigService_GetRigDrain_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).GetRigDrain(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_GetRigDrain_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).GetRigDrain(ctx, req.(*Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_DrainRig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DrainRigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).DrainRig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_DrainRig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).DrainRig(ctx, req.(*DrainRigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_ReleaseRigDrain_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).ReleaseRigDrain(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_ReleaseRigDrain_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).ReleaseRigDrain(ctx, req.(*Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // RigService_ServiceDesc is the grpc.ServiceDesc for RigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1146,6 +1262,18 @@ var RigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExplainMachineVolumes",
 			Handler:    _RigService_ExplainMachineVolumes_Handler,
+		},
+		{
+			MethodName: "GetRigDrain",
+			Handler:    _RigService_GetRigDrain_Handler,
+		},
+		{
+			MethodName: "DrainRig",
+			Handler:    _RigService_DrainRig_Handler,
+		},
+		{
+			MethodName: "ReleaseRigDrain",
+			Handler:    _RigService_ReleaseRigDrain_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

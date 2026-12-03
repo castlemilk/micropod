@@ -23,6 +23,8 @@ import Security
 ///    the HVF stage is dropped. A running `micropod` keeps its old image.
 enum SelfUpdate {
     static let feedURL = URL(string: "https://castlemilk.github.io/micropod/appcast.xml")!
+    static let latestManifestURL = URL(
+        string: "https://github.com/castlemilk/micropod/releases/latest/download/release-manifest.json")!
     static let releaseManifestBaseURL = "https://github.com/castlemilk/micropod/releases/download"
     /// The app's `SUPublicEDKey` (shared with `MicropodReleaseSigning.publicKey`).
     static let publicKey = MicropodReleaseSigning.publicKey
@@ -181,6 +183,15 @@ enum SelfUpdate {
             }
             return match
         }
+        let effectiveChannel = channel ?? savedChannel() ?? "stable"
+        // For the default stable channel without an explicit feed override, prefer
+        // GitHub Releases' Ed25519-signed /releases/latest/download/release-manifest.json
+        // before falling back to the Sparkle appcast.
+        if feed == nil, environment["MICROPOD_UPDATE_FEED"] == nil, effectiveChannel == "stable",
+            let manifest = try? await fetchManifest(from: latestManifestURL, publicKey: publicKey)
+        {
+            return try release(from: manifest, preferTarball: preferTarball)
+        }
         let resolvedFeed =
             try feed
             ?? RigUpgradeCommands.feedURL(
@@ -189,7 +200,14 @@ enum SelfUpdate {
             let manifest = try await fetchManifest(from: resolvedFeed, publicKey: publicKey)
             return try release(from: manifest, preferTarball: preferTarball)
         }
-        return try await latest(feed: resolvedFeed)
+        let newest = try await latest(feed: resolvedFeed)
+        if feed == nil, environment["MICROPOD_UPDATE_FEED"] == nil,
+            let verURL = URL(string: "\(releaseManifestBaseURL)/v\(newest.version)/\(ReleaseManifest.fileName)"),
+            let manifest = try? await fetchManifest(from: verURL, publicKey: publicKey)
+        {
+            return try release(from: manifest, preferTarball: preferTarball)
+        }
+        return newest
     }
 
     /// Enforces `UpdaterPolicy` constraints (`minimumUpdateVersion` and

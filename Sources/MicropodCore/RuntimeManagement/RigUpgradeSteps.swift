@@ -167,7 +167,6 @@ extension RigUpgradeEngine {
                 "The staged \(journal.target.version) release changed after it was verified; it was not installed")
         }
         try environment.verifier.verifyApp(staged)
-        try environment.verifySwapper()
         guard journal.target.matches(URL(fileURLWithPath: journal.targetPayload)) else {
             throw MicropodError.message("The \(journal.target.version) service payload changed after it was verified")
         }

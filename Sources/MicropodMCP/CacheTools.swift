@@ -10,7 +10,7 @@ enum CacheTools {
     static let names: Set<String> = [
         "cache_status", "cache_ls", "cache_explain", "cache_dedupe", "cache_prune", "cache_policy", "cache_policy_set",
         "runtime_mode", "rig_health", "update_hvf_status", "update_hvf_apply", "update_hvf_rollback",
-        "machine_status", "machine_control", "telemetry_health", "telemetry_issues", "telemetry_traces",
+        "machine_status", "machine_control", "rig_drain", "telemetry_health", "telemetry_issues", "telemetry_traces",
         "engine_stats",
     ]
 
@@ -97,6 +97,37 @@ enum CacheTools {
                 },
                 as: Micropod_V1_HVFMachineStatus.self, timeout: api.longCallSeconds)
             return ControlPlaneJSON.text(ControlPlaneJSON.machineStatus(status))
+        case "rig_drain":
+            let action = args.optionalString("action") ?? "status"
+            let status: Micropod_V1_RigDrainStatus
+            switch action {
+            case "status":
+                status = try await api.unary("RigService", "GetRigDrain", empty, as: Micropod_V1_RigDrainStatus.self)
+            case "drain", "start":
+                let req = Micropod_V1_DrainRigRequest.with {
+                    if let reason = args.optionalString("reason") { $0.reason = reason }
+                    if let op = args.optionalString("operation_id") { $0.operationID = op }
+                    if let timeout = args.integer("timeout_seconds"), timeout > 0 {
+                        $0.timeoutSeconds = UInt32(timeout)
+                    }
+                    $0.stopContainers = args.flag("stop_containers")
+                    if let ttl = args.integer("ttl_seconds"), ttl > 0 {
+                        $0.ttlSeconds = UInt32(ttl)
+                    }
+                }
+                status = try await api.unary(
+                    "RigService", "DrainRig", req, as: Micropod_V1_RigDrainStatus.self, timeout: api.longCallSeconds)
+            case "release":
+                status = try await api.unary(
+                    "RigService", "ReleaseRigDrain", empty, as: Micropod_V1_RigDrainStatus.self)
+            default:
+                throw MCPArgumentError(
+                    message: "rig_drain: unknown action '\(action)' (expected status, drain, or release)")
+            }
+            var options = JSONEncodingOptions()
+            options.alwaysPrintInt64sAsNumbers = true
+            options.preserveProtoFieldNames = false
+            return String(decoding: try status.jsonUTF8Data(options: options), as: UTF8.self)
         case "engine_stats":
             return try await engineStats(args, api: api)
         case "telemetry_health":
