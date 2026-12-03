@@ -28,6 +28,31 @@ public protocol RigAppControlling: Sendable {
     func launch(_ app: URL) async throws
 }
 
+/// A component as the Connect API's Ping reports it.
+public struct RigObservedComponent: Codable, Sendable, Equatable {
+    public let name: String
+    public let version: String
+    public let state: String
+    public init(name: String, version: String, state: String) {
+        self.name = name
+        self.version = version
+        self.state = state
+    }
+}
+
+/// A component the health gate requires Ping to report `running` at
+/// `version`, and what to look at when it does not.
+public struct RigComponentExpectation: Sendable, Equatable {
+    public let name: String
+    public let version: String
+    public let remedy: String
+    public init(name: String, version: String, remedy: String) {
+        self.name = name
+        self.version = version
+        self.remedy = remedy
+    }
+}
+
 public struct RigHealthExpectation: Sendable, Equatable {
     public let operation: UUID
     public let version: String
@@ -40,8 +65,10 @@ public struct RigHealthExpectation: Sendable, Equatable {
     public let connectRequired: Bool
     /// That API is replaced, so it must report `version`.
     public let connectVersionGated: Bool
-    /// Components (`docker-shim`, `shared-fs`) whose records were replaced.
-    public let retainedComponents: [String]
+    /// Components that ran before the upgrade (`docker-shim`, `shared-fs`,
+    /// `hvf-machine`), each at the release it must report now. A service
+    /// this host does not run is never here.
+    public let components: [RigComponentExpectation]
 }
 
 public struct RigHealthReport: Sendable, Equatable {
@@ -62,6 +89,12 @@ public protocol RigHealthProbing: Sendable {
     /// Runs one `run --rm`-style container to completion and removes it.
     func smoke(_ expectation: RigHealthExpectation, image: String) async throws
     func connectAnswers(port: UInt16) async -> Bool
+    /// The components the Connect API's Ping reports; nil when it does not answer.
+    func components(port: UInt16) async -> [RigObservedComponent]?
+}
+
+extension RigHealthProbing {
+    public func components(port: UInt16) async -> [RigObservedComponent]? { nil }
 }
 
 public protocol RigBundleVerifying: Sendable {
@@ -267,32 +300,44 @@ public struct RigUpgradeEngine: Sendable {
         var files: [RigFileReplacement] = []
         var baseline = RigHealthBaseline()
         var retainedAPI = false
+        var notes: [String] = []
         for id in RetainedServiceLaunchAgent.ids {
             let recordURL = RetainedServiceLaunchAgent.recordURL(id, servicesRoot: layout.servicesRoot)
             guard try Self.existingRegularFile(recordURL) else { continue }
-            let record = try RetainedServiceLaunchAgent.readRecord(recordURL)
-            guard record.schema == 1, record.identifier == RetainedServiceLaunchAgent.identifier(id) else {
-                throw MicropodError.message("The retained \(id) record is not one this upgrade can replace")
-            }
-            let binary = URL(fileURLWithPath: record.executable).lastPathComponent
-            let executable = payload.appendingPathComponent("Contents/MacOS/" + binary)
-            try environment.verifier.verifyExecutable(executable, identifier: record.identifier)
-            let moved = record.moved(
-                to: payload, sourceVersion: target.build, sha256: try UpdateServiceWitness.digest(executable),
-                definition: definitions?[id] ?? RetainedServiceLaunchAgent.definition(id))
             let label = RetainedServiceLaunchAgent.label(id)
+            let loaded = await environment.launch.isLoaded(label)
             let plist = RetainedServiceLaunchAgent.plistURL(id, launchAgents: layout.launchAgents)
-            files.append(
-                try replacement(installed: recordURL, bytes: JSONEncoder().encode(moved), in: directory, mode: 0o600))
-            files.append(
-                try replacement(
-                    installed: plist,
-                    bytes: RetainedServiceLaunchAgent.plistData(id, record: moved, servicesRoot: layout.servicesRoot),
-                    in: directory, mode: 0o644))
-            services.append(
-                .init(
-                    id: id, kind: .retained, label: label, plist: plist.path,
-                    wasLoaded: await environment.launch.isLoaded(label)))
+            let replaced: [RigFileReplacement]
+            do {
+                let record = try RetainedServiceLaunchAgent.readRecord(recordURL)
+                guard record.schema == 1, record.identifier == RetainedServiceLaunchAgent.identifier(id) else {
+                    throw MicropodError.message("The retained \(id) record is not one this upgrade can replace")
+                }
+                let binary = URL(fileURLWithPath: record.executable).lastPathComponent
+                let executable = payload.appendingPathComponent("Contents/MacOS/" + binary)
+                try environment.verifier.verifyExecutable(executable, identifier: record.identifier)
+                let moved = record.moved(
+                    to: payload, sourceVersion: target.build, sha256: try UpdateServiceWitness.digest(executable),
+                    definition: definitions?[id] ?? RetainedServiceLaunchAgent.definition(id))
+                replaced = [
+                    try replacement(
+                        installed: recordURL, bytes: JSONEncoder().encode(moved), in: directory, mode: 0o600),
+                    try replacement(
+                        installed: plist,
+                        bytes: RetainedServiceLaunchAgent.plistData(
+                            id, record: moved, servicesRoot: layout.servicesRoot),
+                        in: directory, mode: 0o644),
+                ]
+            } catch {
+                // A service this host does not run never holds the upgrade.
+                guard !loaded else { throw error }
+                notes.append(
+                    "\(id) was left as it is: its launchd job \(label) is not loaded, so this rig does not run it, "
+                        + "and its record could not be moved (\(Self.describe(error))).")
+                continue
+            }
+            files += replaced
+            services.append(.init(id: id, kind: .retained, label: label, plist: plist.path, wasLoaded: loaded))
             if id == "api-server" { retainedAPI = true } else { baseline.retainedComponents.append(id) }
         }
         var connectInstalled = false
@@ -352,10 +397,15 @@ public struct RigUpgradeEngine: Sendable {
             apiInstalled = true
         }
 
+        // Through links: `~/.micropod/docker.sock` may link to the engine's
+        // own Docker socket, and the endpoint, not the shim, is what jobs use.
         baseline.sockets = [options.dockerShimSocket, options.sharedFSSocket].filter {
-            ComponentProbe.observeSocket($0) == .accepting
+            ComponentProbe.observeSocket($0, followingLinks: true) == .accepting
         }
         baseline.connectAnswered = await environment.health.connectAnswers(port: options.connectPort)
+        if baseline.connectAnswered {
+            baseline.observed = await environment.health.components(port: options.connectPort)
+        }
         if baseline.connectAnswered, let reported = environment.portOwner(options.connectPort) {
             func real(_ url: URL) -> String { url.resolvingSymlinksInPath().path }
             let owner = real(URL(fileURLWithPath: reported))
@@ -366,7 +416,6 @@ public struct RigUpgradeEngine: Sendable {
                 || owner.hasPrefix(real(app) + "/")
         }
         let appWasRunning = await environment.app.isRunning(app)
-        var notes: [String] = []
         if !source.revisionIsKnown {
             notes.append(
                 "The installed Micropod \(source.version) predates MicropodSourceRevision, so its revision is recorded "
@@ -377,7 +426,7 @@ public struct RigUpgradeEngine: Sendable {
             let probe = RigHealthExpectation(
                 operation: operation, version: source.version, revision: source.revision, appRunning: false,
                 appControlSocket: options.appControlSocket, sockets: [], connectPort: options.connectPort,
-                connectRequired: true, connectVersionGated: false, retainedComponents: [])
+                connectRequired: true, connectVersionGated: false, components: [])
             do {
                 try await environment.health.smoke(probe, image: image)
                 baseline.smokeImage = image
@@ -387,7 +436,7 @@ public struct RigUpgradeEngine: Sendable {
                         + "after the upgrade: \(Self.describe(error))")
             }
         }
-        let journal = RigUpgradeJournal(
+        var journal = RigUpgradeJournal(
             operation: operation, createdAt: environment.now(), source: source, target: target, appPath: app.path,
             stagedBundle: stagedBundle.path,
             previousBundle: layout.releaseDirectory(source).appendingPathComponent("Micropod.app").path,
@@ -396,6 +445,7 @@ public struct RigUpgradeEngine: Sendable {
             appIsSymlink: appIsSymlink, previousSymlinkTarget: previousSymlinkTarget,
             services: services, files: files,
             baseline: baseline, options: options, notes: notes)
+        journal.notes += gatePlan(journal, restoring: false).ungated
         try store.write(journal)
         environment.log("rig upgrade \(operation.uuidString): prepared \(source.version) → \(target.version)")
         try environment.checkpoint("prepared")

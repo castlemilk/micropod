@@ -258,20 +258,27 @@ public struct RigHealthBaseline: Codable, Equatable, Sendable {
     /// Whether that API is one this upgrade replaces, so it must report the
     /// target release afterwards (a foreign dev server is only pinged).
     public var connectReplaced: Bool
-    /// Components whose retained records this upgrade replaces.
+    /// Components whose retained records this upgrade replaces. The gate
+    /// requires only those whose launchd job was loaded and that Ping
+    /// reported running (`RigUpgradeEngine.gatePlan`).
     public var retainedComponents: [String]
     /// The smoke container ran on the previous release; it must run after.
     public var smokeImage: String?
+    /// The components Ping reported before the upgrade: which ran, and at
+    /// which release, so a rollback is gated on what ran before rather than
+    /// on the app's version. Absent in journals written before it was kept.
+    public var observed: [RigObservedComponent]?
 
     public init(
         sockets: [String] = [], connectAnswered: Bool = false, connectReplaced: Bool = false,
-        retainedComponents: [String] = [], smokeImage: String? = nil
+        retainedComponents: [String] = [], smokeImage: String? = nil, observed: [RigObservedComponent]? = nil
     ) {
         self.sockets = sockets
         self.connectAnswered = connectAnswered
         self.connectReplaced = connectReplaced
         self.retainedComponents = retainedComponents
         self.smokeImage = smokeImage
+        self.observed = observed
     }
 }
 

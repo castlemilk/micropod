@@ -157,20 +157,52 @@ final class FakeDrain: RigDrainCoordinating, @unchecked Sendable {
     }
 }
 
-/// Healthy when every loaded job and the app run bytes of the expected release.
+/// Healthy when every loaded job and the app run bytes of the expected
+/// release, and Ping, as modelled here, reports each component the gate
+/// requires running at its release (judged by the live gate's own rule).
 final class FakeHealth: RigHealthProbing, @unchecked Sendable {
+    static let reportedServices = ["docker-shim", "shared-fs"]
     let launch: FakeLaunchctl
     let app: FakeApp
+    let hvf: FakeRigHVF
+    /// Where Ping reads retained records: a component's release is the
+    /// payload bundle its record names, as in `ComponentProbe`.
+    let servicesRoot: URL
     let failVersions = Locked<Set<String>>([])
     /// Versions whose Connect API does not answer.
     let connectDown = Locked<Set<String>>([])
+    /// "<id> <version>": that release of a retained service does not serve
+    /// even when launchd runs it.
+    let brokenServices = Locked<Set<String>>([])
     let smokes = Locked<[String]>([])
     let smokeFails = Locked(false)
-    init(launch: FakeLaunchctl, app: FakeApp) {
+    let checks = Locked<[RigHealthExpectation]>([])
+    init(launch: FakeLaunchctl, app: FakeApp, hvf: FakeRigHVF, servicesRoot: URL) {
         self.launch = launch
         self.app = app
+        self.hvf = hvf
+        self.servicesRoot = servicesRoot
     }
+
+    /// Ping's docker-shim, shared-fs and hvf-machine.
+    func reported() -> [RigObservedComponent] {
+        var components: [RigObservedComponent] = Self.reportedServices.compactMap { id in
+            guard
+                let probe = ComponentProbe.retainedService(
+                    id == "docker-shim" ? .dockerShim : .sharedFS, id: id, servicesRoot: servicesRoot,
+                    socket: "/nonexistent/\(id).sock", digest: false)
+            else { return nil }
+            let serving =
+                launch.loaded.get()[RetainedServiceLaunchAgent.label(id)] != nil
+                && !brokenServices.get().contains("\(id) \(probe.version)")
+            return RigObservedComponent(name: id, version: probe.version, state: serving ? "running" : probe.state)
+        }
+        if let machine = hvf.machine() { components.append(machine) }
+        return components
+    }
+
     func check(_ expectation: RigHealthExpectation) async -> RigHealthReport {
+        checks.update { $0.append(expectation) }
         var report = RigHealthReport(runtimeAvailable: true)
         if failVersions.get().contains(expectation.version) {
             report.failures.append("\(expectation.version) is configured to fail")
@@ -178,11 +210,23 @@ final class FakeHealth: RigHealthProbing, @unchecked Sendable {
         if expectation.connectRequired, connectDown.get().contains(expectation.version) {
             report.failures.append("The Connect API did not answer Ping")
         }
+        let retained = Dictionary(
+            uniqueKeysWithValues: Self.reportedServices.map { (RetainedServiceLaunchAgent.label($0), $0) })
         for (label, executable) in launch.executables() {
-            let bytes = (try? String(contentsOfFile: executable, encoding: .utf8)) ?? ""
-            if !bytes.hasSuffix(" " + expectation.version) {
-                report.failures.append("\(label) runs '\(bytes)', not \(expectation.version)")
+            // A retained service is held to its own release, and only when
+            // the gate requires it.
+            var version = expectation.version
+            if let id = retained[label] {
+                guard let required = expectation.components.first(where: { $0.name == id }) else { continue }
+                version = required.version
             }
+            let bytes = (try? String(contentsOfFile: executable, encoding: .utf8)) ?? ""
+            if !bytes.hasSuffix(" " + version) {
+                report.failures.append("\(label) runs '\(bytes)', not \(version)")
+            }
+        }
+        if expectation.connectRequired {
+            report.failures += RigHealthProbe.componentFailures(expectation.components, reported: reported())
         }
         if expectation.appRunning, app.running.get() != "Micropod " + expectation.version {
             report.failures.append("the app runs '\(app.running.get() ?? "nothing")'")
@@ -194,6 +238,7 @@ final class FakeHealth: RigHealthProbing, @unchecked Sendable {
         if smokeFails.get() { throw MicropodError.message("smoke failed") }
     }
     func connectAnswers(port: UInt16) async -> Bool { true }
+    func components(port: UInt16) async -> [RigObservedComponent]? { reported() }
 }
 
 /// Stands in for codesign: a bundle carries a seal over all its files.
@@ -238,26 +283,45 @@ final class CrashPlan: @unchecked Sendable {
     }
 }
 
-/// Fake HVF payload controller recording stage/activate/rollback calls.
+/// Fake HVF payload controller recording stage/activate/rollback calls, and
+/// the machine Ping reports as `hvf-machine` when one runs.
 final class FakeRigHVF: RigHVFControlling, @unchecked Sendable {
     let installed: Bool
     let calls = Locked<[String]>([])
     let failStage = Locked(false)
     let failActivate = Locked(false)
+    /// The payload the machine runs; nil: no machine is running.
+    let running = Locked<String?>(nil)
+    /// Activation reports success but the machine keeps its payload.
+    let activationKeepsPayload = Locked(false)
+    private let staged = Locked<String?>(nil)
+    private let previous = Locked<String?>(nil)
 
-    init(installed: Bool = false) { self.installed = installed }
+    init(installed: Bool = false, running: String? = nil) {
+        self.installed = installed
+        self.running.update { $0 = running }
+    }
+
+    func machine() -> RigObservedComponent? {
+        running.get().map { RigObservedComponent(name: "hvf-machine", version: $0, state: "running") }
+    }
 
     func isInstalled() -> Bool { installed }
     func stage(from bundle: URL, version: String, revision: String) throws {
         calls.update { $0.append("stage \(version)") }
         if failStage.get() { throw MicropodError.message("fake HVF stage failed") }
+        staged.update { $0 = version }
     }
     func activate(force: Bool, drainTimeout: TimeInterval) async throws {
         calls.update { $0.append("activate force=\(force)") }
         if failActivate.get() { throw MicropodError.message("fake HVF activation failed") }
+        guard let version = staged.get(), running.get() != nil, !activationKeepsPayload.get() else { return }
+        previous.update { $0 = running.get() }
+        running.update { $0 = version }
     }
     func rollback(fromVersion: String?, force: Bool) async throws {
         calls.update { $0.append("rollback from=\(fromVersion ?? "nil") force=\(force)") }
+        if running.get() == fromVersion, let previous = previous.get() { running.update { $0 = previous } }
     }
 }
 
@@ -301,7 +365,7 @@ final class RigFixture: @unchecked Sendable {
         self.drain = drain
         self.dedicated = dedicated
         self.hvf = hvf
-        health = FakeHealth(launch: launch, app: app)
+        health = FakeHealth(launch: launch, app: app, hvf: hvf, servicesRoot: layout.servicesRoot)
         try build(connect: connect, headlessSymlink: headlessSymlink, apiAgent: apiAgent)
     }
 
@@ -396,6 +460,36 @@ final class RigFixture: @unchecked Sendable {
         app.running.update { $0 = headlessSymlink ? nil : "Micropod 0.14.0" }
         staged = try stage(version: "0.14.1", revision: Self.targetRevision)
         originals = snapshot()
+    }
+
+    /// Points a retained service's record and launch agent at a payload of
+    /// `version`, as a host keeps them when it was installed some way other
+    /// than a rig upgrade (only a rig upgrade moves a record). `loaded` is
+    /// whether launchd runs the job.
+    func retain(_ id: String, onPayload version: String, loaded: Bool = true) throws {
+        let payload = layout.payloadsRoot.appendingPathComponent(version + "-earlier/Micropod.app")
+        if !FileManager.default.fileExists(atPath: payload.path) {
+            try Self.makeBundle(payload, version: version, revision: String(repeating: "c", count: 40))
+        }
+        let binary = id == "docker-shim" ? "micropod-docker-shim" : "micropod-sharedfs"
+        let executable = payload.appendingPathComponent("Contents/MacOS/" + binary)
+        let record = RetainedServiceRecord(
+            schema: 1, sourceVersion: version, executable: executable.path,
+            identifier: RetainedServiceLaunchAgent.identifier(id), sha256: try UpdateServiceWitness.digest(executable),
+            arguments: [], environment: ["MICROPOD_RUNTIME_CONTEXT": "existing", "MICROPOD_PARENT_PID": ""])
+        try RuntimeDurableFile.write(
+            record, to: RetainedServiceLaunchAgent.recordURL(id, servicesRoot: layout.servicesRoot))
+        let plist = RetainedServiceLaunchAgent.plistURL(id, launchAgents: layout.launchAgents)
+        try RetainedServiceLaunchAgent.plistData(id, record: record, servicesRoot: layout.servicesRoot).write(to: plist)
+        unload(id)
+        if loaded { launch.load(RetainedServiceLaunchAgent.label(id), plist) }
+        originals = snapshot()
+    }
+
+    /// launchd does not run this retained service (its job was booted out
+    /// and disabled, as an hvf rig's docker-shim is).
+    func unload(_ id: String) {
+        launch.loaded.update { $0[RetainedServiceLaunchAgent.label(id)] = nil }
     }
 
     /// Unpacks a verified release into `releases/` as the stager does.

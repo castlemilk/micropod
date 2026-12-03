@@ -268,7 +268,7 @@ extension RigUpgradeEngine {
     }
 
     func verify(_ journal: inout RigUpgradeJournal) async throws {
-        let expectation = expectation(journal, for: journal.target)
+        let expectation = expectation(journal, restoring: false)
         let report = try await gate(expectation, timeout: journal.options.healthTimeout)
         for note in report.notes where !journal.notes.contains(note) { journal.notes.append(note) }
         if let image = journal.baseline.smokeImage {
@@ -361,7 +361,7 @@ extension RigUpgradeEngine {
             guard problems.isEmpty else { return }
             do {
                 _ = try await gate(
-                    expectation(journal, for: journal.source), timeout: min(journal.options.healthTimeout, 60))
+                    expectation(journal, restoring: true), timeout: min(journal.options.healthTimeout, 60))
             } catch let interruption as RigUpgradeInterruption {
                 throw interruption
             } catch {
@@ -470,13 +470,75 @@ extension RigUpgradeEngine {
         return problems
     }
 
-    func expectation(_ journal: RigUpgradeJournal, for identity: RigBundleIdentity) -> RigHealthExpectation {
-        RigHealthExpectation(
+    /// The gate for the target release, or, `restoring`, for the release a
+    /// rollback brings back.
+    func expectation(_ journal: RigUpgradeJournal, restoring: Bool) -> RigHealthExpectation {
+        let identity = restoring ? journal.source : journal.target
+        return RigHealthExpectation(
             operation: journal.operation, version: identity.version, revision: identity.revision,
             appRunning: journal.appWasRunning, appControlSocket: journal.options.appControlSocket,
             sockets: journal.baseline.sockets, connectPort: journal.options.connectPort,
             connectRequired: journal.baseline.connectAnswered,
             connectVersionGated: journal.baseline.connectReplaced,
-            retainedComponents: journal.baseline.retainedComponents)
+            components: gatePlan(journal, restoring: restoring).required)
+    }
+
+    /// What the gate requires of the components it reads from Ping, judged
+    /// on what this host ran before the upgrade:
+    ///
+    /// - a retained service (`docker-shim`, `shared-fs`) whose launchd job
+    ///   was loaded and that Ping reported running must run again: at the
+    ///   target, or after a rollback at the release it ran before. That need
+    ///   not be the app's: only a rig upgrade moves a retained record, so a
+    ///   host installed another way keeps an older one;
+    /// - the hvf machine, if Ping reported it running, must run again: at
+    ///   the target when this upgrade installs its payload, else at the
+    ///   release it ran before.
+    ///
+    /// A service whose job was not loaded is one this host does not run (an
+    /// hvf rig's engine serves the Docker endpoint itself, and its
+    /// docker-shim job stays disabled), and one that was not running cannot
+    /// be required to run now. `ungated` says why for each.
+    func gatePlan(_ journal: RigUpgradeJournal, restoring: Bool) -> (
+        required: [RigComponentExpectation], ungated: [String]
+    ) {
+        let observed = journal.baseline.observed
+        func before(_ name: String) -> RigObservedComponent? { observed?.first { $0.name == name } }
+        var required: [RigComponentExpectation] = []
+        var ungated: [String] = []
+        for id in journal.baseline.retainedComponents {
+            guard let service = journal.services.first(where: { $0.id == id }) else { continue }
+            guard service.wasLoaded else {
+                ungated.append(
+                    "\(id) is not health-gated: its launchd job \(service.label) was not loaded before the upgrade, "
+                        + "so this rig does not run it. Its record still moves to \(journal.target.version), which "
+                        + "is what it would start if the job were loaded later.")
+                continue
+            }
+            let seen = before(id)
+            // Journals written before `observed` was kept: loaded is all
+            // that is known.
+            if observed != nil, seen?.state != "running" {
+                ungated.append(
+                    "\(id) is not health-gated: its launchd job \(service.label) was loaded, but Ping reported it "
+                        + "\(seen?.state ?? "unreported") before the upgrade, so the gate does not require it to run "
+                        + "now.")
+                continue
+            }
+            let log = layout.servicesRoot.appendingPathComponent(id + ".log").path
+            required.append(
+                RigComponentExpectation(
+                    name: id,
+                    version: restoring ? seen?.version ?? journal.source.version : journal.target.version,
+                    remedy: "it ran before the upgrade from launchd job \(service.label); its log is \(log)"))
+        }
+        if let machine = before("hvf-machine"), machine.state == "running" {
+            required.append(
+                RigComponentExpectation(
+                    name: machine.name,
+                    version: !restoring && journal.hvfInstalled ? journal.target.version : machine.version,
+                    remedy: "it ran before the upgrade; `micropod machine status` says why it does not now"))
+        }
+        return (required, ungated)
     }
 }
