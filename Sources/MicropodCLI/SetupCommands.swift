@@ -14,7 +14,7 @@ enum SetupCommands {
           micropod setup [--payload <Micropod.app|dir>] [--disk-from <ext4|ext4.zst> | --disk-image <ref>|default]
                          [--disk-size 64g] [--cache-disk-size 32g | --no-cache-disk]
                          [--cpus N] [--memory-mib N] [--no-start] [--timeout S]
-                         [--docker] [--use] [--autostart] [--headless] [--dry-run] [--json]
+                         [--docker] [--use] [--autostart] [--headless] [--force] [--dry-run] [--json]
 
         Steps, each reported done, kept, skipped or failed:
           1 runtime files   micropod-vmm, Image, mp-hvf-init.cpio and tools/ from the app bundle
@@ -55,6 +55,7 @@ enum SetupCommands {
         var use: Bool
         var autostart: Bool
         var headless: Bool = false
+        var force: Bool = false
         var dryRun: Bool
     }
 
@@ -62,8 +63,8 @@ enum SetupCommands {
         let parsed = try parseArgs(
             args,
             boolFlags: [
-                "--no-cache-disk", "--no-start", "--docker", "--use", "--autostart", "--headless", "--dry-run",
-                "--help",
+                "--no-cache-disk", "--no-start", "--docker", "--use", "--autostart", "--headless", "--force",
+                "--dry-run", "--help",
             ],
             valueFlags: [
                 "--payload", "--disk-from", "--disk-image", "--disk-size", "--cache-disk-size", "--cpus",
@@ -89,14 +90,17 @@ enum SetupCommands {
             throw UsageError(message: "setup: --no-cache-disk and --cache-disk-size contradict each other")
         }
         let image = parsed.value("--disk-image").map { $0 == "default" ? HVFMachineInstaller.defaultDiskImage : $0 }
+        let headless = parsed.has("--headless")
+        let force = parsed.has("--force")
+        let autostart = parsed.has("--autostart") || headless
         var options = HVFMachineBootstrap.Options(
             payload: url("--payload"), diskFrom: url("--disk-from"), diskImage: image,
+            allowDownload: (headless || force) && parsed.value("--disk-from") == nil,
+            force: force,
             diskBytes: try MachineCommands.diskBytes(parsed.value("--disk-size") ?? MachineCommands.defaultDiskSize),
             cacheDiskBytes: try parsed.value("--cache-disk-size").map { try MachineCommands.diskBytes($0) },
             noCacheDisk: parsed.has("--no-cache-disk"), cpus: try int("--cpus"), memoryMiB: try int("--memory-mib"),
             start: !parsed.has("--no-start"), startTimeout: .seconds(try int("--timeout") ?? 180))
-        let headless = parsed.has("--headless")
-        let autostart = parsed.has("--autostart") || headless
         if autostart, options.start {
             // launchd starts it when the LaunchAgent loads (RunAtLoad): a
             // machine started here first would only be restarted under it.
@@ -109,6 +113,7 @@ enum SetupCommands {
             use: parsed.has("--use") || headless,
             autostart: autostart,
             headless: headless,
+            force: force,
             dryRun: parsed.has("--dry-run"))
     }
 
@@ -194,7 +199,7 @@ enum SetupCommands {
         if failedStep == nil {
             if parsed.autostart {
                 let item = await autostartStep(
-                    bootstrap.layout, environment: environment,
+                    bootstrap.layout, environment: environment, force: parsed.force,
                     waitFor: parsed.options.startedBy != nil ? parsed.options.startTimeout : nil)
                 extra.append(item)
                 if !json { report(item, index: steps.count + extra.count, total: total, out: out, err: err) }
@@ -215,7 +220,8 @@ enum SetupCommands {
                 if !json { report(kernelItem, index: steps.count + extra.count, total: total, out: out, err: err) }
             }
             if parsed.docker, extra.allSatisfy({ $0.state != .failed }) {
-                let item = await dockerStep(bootstrap.layout, use: parsed.use, environment: environment)
+                let item = await dockerStep(
+                    bootstrap.layout, use: parsed.use, force: parsed.force, environment: environment)
                 extra.append(item)
                 if !json { report(item, index: steps.count + extra.count, total: total, out: out, err: err) }
             }
@@ -268,12 +274,14 @@ enum SetupCommands {
     }
 
     /// `micropod docker install [--use]` as a step.
-    static func dockerStep(_ layout: HVFMachineLayout, use: Bool, environment: [String: String]) async -> Extra {
+    static func dockerStep(
+        _ layout: HVFMachineLayout, use: Bool, force: Bool = false, environment: [String: String]
+    ) async -> Extra {
         let wiring = HVFDockerWiring(layout: layout, environment: environment)
         let client = HVFMachineClient(layout: layout, environment: environment)
         do {
             let outcome = try wiring.install(
-                use: use, builder: .auto, force: false, machine: await DockerCommands.machine(client))
+                use: use, builder: .auto, force: force, machine: await DockerCommands.machine(client))
             let actions = outcome.actions
             return Extra(
                 id: "docker", state: .done, detail: actions.first ?? "docker context micropod",
@@ -285,14 +293,16 @@ enum SetupCommands {
 
     /// `micropod machine autostart on` as a step; with `waitFor`, then waits
     /// for the machine launchd starts (a start kickstarts the job).
-    static func autostartStep(_ layout: HVFMachineLayout, environment: [String: String], waitFor: Duration?) async
+    static func autostartStep(
+        _ layout: HVFMachineLayout, environment: [String: String], force: Bool = false, waitFor: Duration?
+    ) async
         -> Extra
     {
         let agent = HVFMachineAutostartAgent(layout: layout, environment: environment)
         let program = HVFMachineAutostartAgent.resolveProgram(
             explicit: nil, environment: environment, current: CLIInstall.currentExecutable())
         do {
-            var lines = try await agent.enable(load: true, program: program, force: false)
+            var lines = try await agent.enable(load: true, program: program, force: force)
             let summary = await agent.status().summary
             if let waitFor {
                 try await HVFMachineClient(layout: layout, environment: environment).ensureRunning(timeout: waitFor)

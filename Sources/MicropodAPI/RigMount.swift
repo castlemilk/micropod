@@ -144,6 +144,16 @@ extension APIHandlers {
                 let req = try decode(Micropod_V1_ExplainMachineVolumesRequest.self, body, binary: binary)
                 return unary(try explainMachineVolumes(req), binary: binary)
 
+            case "GetRigDrain":
+                return unary(await rigDrainStatus(), binary: binary)
+
+            case "DrainRig":
+                let req = try decode(Micropod_V1_DrainRigRequest.self, body, binary: binary)
+                return unary(try await drainRig(req), binary: binary)
+
+            case "ReleaseRigDrain":
+                return unary(try await releaseRigDrain(), binary: binary)
+
             case "GetTelemetryHealth":
                 return unary(RigProto.telemetryHealth(try await ciHealth()), binary: binary)
 
@@ -460,6 +470,7 @@ extension APIHandlers {
         var payload: HVFPayloadStatus
         var depproxyHealthy: Bool
         var cacheDisk: HVFCacheDiskObservation
+        var draining: Bool
     }
 
     func rigHealthSnapshot() async -> RigHealthSnapshot {
@@ -475,7 +486,8 @@ extension APIHandlers {
             defaultRuntime: engineRegistry.defaultName, hvf: hvf, dockerEndpoint: client.layout.dockerEndpoint,
             config: (try? loaded.get()) ?? HVFMachineConfig(), configError: configError,
             payload: HVFPayloadStore.status(layout: client.layout),
-            depproxyHealthy: await Self.probeLoopbackDepproxy(), cacheDisk: await client.cacheDiskObservation())
+            depproxyHealthy: await Self.probeLoopbackDepproxy(), cacheDisk: await client.cacheDiskObservation(),
+            draining: HVFMachineDrain.isDraining(layout: client.layout))
     }
 
     /// `GET /v1/rig/health`'s body.
@@ -497,6 +509,7 @@ extension APIHandlers {
                 "sharedCaches": s.cacheDisk.sharedCaches,
                 "updatePending": s.hvf.updatePending,
                 "payloadVersion": s.payload.current?.version ?? "",
+                "draining": s.draining,
             ],
             "cachePolicy": [
                 "mode": policy.mode.rawValue,
@@ -564,6 +577,7 @@ enum RigProto {
                 $0.sharedCaches = disk.sharedCaches
                 $0.updatePending = s.hvf.updatePending
                 $0.payloadVersion = s.payload.current?.version ?? ""
+                $0.draining = s.draining
             }
             $0.cachePolicy = .with {
                 $0.mode = policy.mode.rawValue

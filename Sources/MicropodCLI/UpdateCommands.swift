@@ -14,16 +14,24 @@ enum UpdateCommands {
         Usage:
           micropod update [status]     the app's and this CLI's versions and updates
           micropod update check        look for a newer version now
-          micropod update apply        download, install and verify the app update
-          micropod update apply --disruptive [--drain-timeout S] [--health-timeout S]
+          micropod update replace [--from <app|tgz|dmg>] [--version V] [--channel C]
+                [--manifest URL] [--feed URL] [--app PATH] [--headless]
+                [--no-verify] [--no-hvf] [--no-restart]
+                                       hard-replace the installed Micropod bundle, CLI/MCP links,
+                                       HVF runtime payload and services directly — no drain required
+                                       (call `micropod machine drain` or POST /v1/rig/drain first if
+                                       you want graceful draining)
+          micropod update apply [--force] [--from <app|tgz|dmg>] [...]
+                                       install the update; --force / --from (or headless hosts)
+                                       performs a direct hard replacement without draining
+          micropod update apply --disruptive [--drain] [--drain-timeout S] [--health-timeout S]
                 [--smoke-image IMAGE | --no-smoke] [--force-undrained] [--already-drained]
                 [--drain-socket PATH] [--foreground] [--detach] [--channel C]
                 [--feed URL] [--manifest URL] [--version V] [--app PATH]
                                        rig upgrade: replace the app (or headless symlink root),
                                        CLI/MCP, docker-shim, shared-fs, Connect API, and HVF
-                                       payload at once; jobs may be interrupted, a failed health
-                                       gate rolls back both host and HVF. Refused when Cuttlefish
-                                       does not drain, unless --force-undrained or --already-drained
+                                       payload at once; draining is opt-in (--drain) and smoke
+                                       containers are opt-in (--smoke-image)
           micropod update apply --abandon
                                        drop a rig upgrade that has not stopped anything
           micropod update stage [--channel C] [--feed URL] [--manifest URL] [--version V]
@@ -86,10 +94,22 @@ enum UpdateCommands {
                 try await status(json: json, check: false)
             case "check":
                 try await status(json: json, check: true)
+            case "replace":
+                return try await HardReplaceUpgrade.run(Array(args.dropFirst()), json: json)
             case "apply":
-                let request = try RigUpgradeCommands.parseApply(
-                    Array(args.dropFirst()), policy: RigUpgradePolicy.read())
-                guard request.disruptive else { return try await applyApp(json: json) }
+                let applyArgs = Array(args.dropFirst())
+                if applyArgs.contains("--force") || applyArgs.contains("--replace") || applyArgs.contains("--hard")
+                    || applyArgs.contains("--from")
+                {
+                    return try await HardReplaceUpgrade.run(applyArgs, json: json)
+                }
+                let request = try RigUpgradeCommands.parseApply(applyArgs, policy: RigUpgradePolicy.read())
+                guard request.disruptive else {
+                    if !AppControlClient().isReachable {
+                        return try await HardReplaceUpgrade.run(applyArgs, json: json)
+                    }
+                    return try await applyApp(json: json)
+                }
                 return try await RigUpgradeCommands.apply(request, json: json)
             case "stage":
                 return try await RigUpgradeCommands.stage(Array(args.dropFirst()), json: json)
@@ -345,8 +365,8 @@ enum UpdateCommands {
     private static func updateCLI(_ args: [String]) async throws -> Int32 {
         let parsed = try parseArgs(
             args,
-            boolFlags: ["--force", "--rollback", "--no-activate-hvf"],
-            valueFlags: ["--channel", "--feed", "--manifest", "--version"],
+            boolFlags: ["--force", "--rollback", "--no-activate-hvf", "--wait-idle"],
+            valueFlags: ["--channel", "--feed", "--manifest", "--version", "--from"],
             commandName: "update cli")
         let force = parsed.has("--force")
         let progress: @Sendable (String) -> Void = { FileHandle.standardError.write(Data("\($0)\n".utf8)) }
@@ -367,13 +387,23 @@ enum UpdateCommands {
         let exe = CLIInstall.currentExecutable()
         switch CLIInstall.kind(of: exe) {
         case .appManaged(let app):
-            print("This micropod is part of \(app.path) and updates with it.")
+            // Allow direct hard replacement of an app-managed or headless bundle
+            // when --force, --from, --version, or --manifest is specified.
+            if force || parsed.value("--from") != nil || parsed.value("--version") != nil
+                || parsed.value("--manifest") != nil
+            {
+                return try await HardReplaceUpgrade.run(args, json: false)
+            }
+            print("This micropod is part of \(app.path) (`micropod update replace` hard-replaces it).")
             if AppControlClient().isReachable {
                 print(appLine(try await AppControlClient().updateStatus()))
             }
             return ExitCode.ok
         case .development:
-            throw MicropodError.message("\(exe.path) is a development build — rebuild it instead")
+            if parsed.value("--from") != nil || force {
+                return try await HardReplaceUpgrade.run(args, json: false)
+            }
+            throw MicropodError.message("\(exe.path) is a development build — pass --from <app|tgz> or rebuild it")
         case .standalone:
             break
         }
@@ -389,11 +419,9 @@ enum UpdateCommands {
             feed: explicitFeed,
             manifestURL: manifestURL,
             version: parsed.value("--version"),
-            channel: parsed.value("--channel"))
+            channel: parsed.value("--channel"),
+            preferTarball: true)
         UpdateNotice.save(.init(checkedAt: Date(), latest: release.version.description))
-        if !force {
-            try SelfUpdate.checkPolicy(release)
-        }
         if parsed.value("--version") == nil, parsed.value("--manifest") == nil,
             let running = ReleaseVersion(MicropodBuildInfo.version), release.version <= running, !force
         {
@@ -412,8 +440,10 @@ enum UpdateCommands {
         if !parsed.has("--no-activate-hvf"), SelfUpdate.hvfInstalled(hvfLayout),
             HVFPayloadStore.status(layout: hvfLayout).staged != nil
         {
+            // Hard-replace the HVF payload by default; pass --wait-idle to defer when busy.
+            let activateForce = !parsed.has("--wait-idle")
             let (result, signal) = try await withSignalsDeferred(notice: Self.transactionNotice) {
-                try await HVFPayloadStore.activate(layout: hvfLayout, force: force, progress: progress)
+                try await HVFPayloadStore.activate(layout: hvfLayout, force: activateForce, progress: progress)
             }
             print("HVF payload \(result.action.rawValue): \(result.detail)")
             return signal.map { 128 + $0 } ?? hvfExitCode(result.action)
@@ -543,7 +573,8 @@ enum UpdateCommands {
 
         case "apply":
             let parsed = try parseArgs(
-                rest, boolFlags: ["--force"], valueFlags: ["--drain-timeout"], commandName: "update hvf apply")
+                rest, boolFlags: ["--force", "--hard"], valueFlags: ["--drain-timeout"], commandName: "update hvf apply"
+            )
             let drainSeconds = try parsed.value("--drain-timeout").map { raw -> Int in
                 guard let seconds = Int(raw), seconds >= 0 else {
                     throw UsageError(message: "--drain-timeout wants whole seconds, got '\(raw)'")
@@ -553,7 +584,7 @@ enum UpdateCommands {
             let (result, signal) = try await withSignalsDeferred(notice: Self.transactionNotice) {
                 try await HVFPayloadStore.activate(
                     layout: layout,
-                    force: parsed.has("--force"),
+                    force: parsed.has("--force") || parsed.has("--hard"),
                     drainTimeout: .seconds(drainSeconds ?? 0),
                     progress: { if !json { FileHandle.standardError.write(Data("\($0)\n".utf8)) } })
             }

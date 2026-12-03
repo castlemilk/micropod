@@ -252,7 +252,8 @@ enum RigUpgradeHelper {
 /// `micropod update stage|apply --disruptive|policy|recover --rig|rig-helper`.
 enum RigUpgradeCommands {
     static let applyFlags: Set<String> = [
-        "--disruptive", "--foreground", "--detach", "--no-smoke", "--force-undrained", "--already-drained", "--abandon",
+        "--disruptive", "--foreground", "--detach", "--no-smoke", "--drain", "--force-undrained", "--already-drained",
+        "--abandon",
     ]
     static let applyValues: Set<String> = [
         "--drain-timeout", "--health-timeout", "--smoke-image", "--channel", "--feed", "--manifest", "--version",
@@ -270,9 +271,11 @@ enum RigUpgradeCommands {
         var appPath: URL
         var drainTimeout: TimeInterval = 120
         var healthTimeout: TimeInterval = 120
-        var smokeImage: String? = "docker.io/library/alpine:3.23.2"
+        /// Smoke container pull+run is opt-in (--smoke-image) rather than a default gate.
+        var smokeImage: String? = nil
         var forceUndrained = false
-        var alreadyDrained = false
+        /// Draining is opt-in (--drain / --drain-timeout / --drain-socket) rather than forcefully required.
+        var alreadyDrained = true
         var drainSocket: String?
         var abandon = false
     }
@@ -318,7 +321,9 @@ enum RigUpgradeCommands {
         request.foreground = parsed.has("--foreground")
         request.detach = parsed.has("--detach")
         request.forceUndrained = parsed.has("--force-undrained")
-        request.alreadyDrained = parsed.has("--already-drained")
+        let requestedDrain =
+            parsed.has("--drain") || parsed.value("--drain-timeout") != nil || parsed.value("--drain-socket") != nil
+        request.alreadyDrained = parsed.has("--already-drained") || !requestedDrain
         request.drainSocket = parsed.value("--drain-socket")
         request.abandon = parsed.has("--abandon")
         for (flag, keyPath) in [

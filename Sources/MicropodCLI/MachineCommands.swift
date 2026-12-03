@@ -33,6 +33,8 @@ enum MachineCommands {
           micropod machine start [--timeout S]    boot it (detached supervisor) and wait for Docker
           micropod machine stop                   power the guest off gracefully
           micropod machine restart
+          micropod machine drain [status|start|release] [--reason R] [--timeout S] [--ttl S] [--stop-containers]
+                                                  standalone opt-in drain API (not required for upgrades)
           micropod machine status [--json]        phase, pids, restarts, last exit, endpoints and
                                                   capabilities (caches, docker build, BuildKit,
                                                   engine API range)
@@ -236,6 +238,7 @@ enum MachineCommands {
                     client: client, environment: environment, json: json)
             case "cache": try cache(rest, client: client, json: json)
             case "volume", "volumes": try await MachineVolumeCommands.run(rest, client: client, json: json)
+            case "drain": try await drain(rest, client: client, json: json)
             case "disk": try await disk(rest, layout: client.layout, json: json)
             case "resources":
                 _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "machine resources")
@@ -1359,6 +1362,46 @@ enum MachineCommands {
                 return
             }
             try? await Task.sleep(for: poll)
+        }
+    }
+
+    // MARK: Standalone Rig Drain
+
+    static func drain(_ args: [String], client: HVFMachineClient, json: Bool) async throws {
+        let sub = args.first ?? "status"
+        let rest = args.isEmpty ? [] : Array(args.dropFirst())
+        let status: HVFMachineDrainStatus
+        switch sub {
+        case "status":
+            _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "machine drain status")
+            status = await HVFMachineDrain.status(layout: client.layout, client: client)
+        case "start", "drain":
+            let parsed = try parseArgs(
+                rest, boolFlags: ["--stop-containers"], valueFlags: ["--reason", "--operation", "--timeout", "--ttl"],
+                commandName: "machine drain start")
+            let timeout = parsed.intValue("--timeout", default: 0)
+            let ttl = parsed.intValue("--ttl", default: 0)
+            status = try await HVFMachineDrain.drain(
+                layout: client.layout,
+                reason: parsed.value("--reason"),
+                operationID: parsed.value("--operation"),
+                timeout: timeout > 0 ? .seconds(timeout) : .zero,
+                stopContainers: parsed.has("--stop-containers"),
+                ttl: ttl > 0 ? .seconds(ttl) : .zero,
+                client: client)
+        case "release", "clear", "off":
+            _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "machine drain release")
+            status = try await HVFMachineDrain.release(layout: client.layout, client: client)
+        default:
+            throw UsageError(message: "unknown machine drain action '\(sub)' (want status, start, or release)")
+        }
+        if json {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            print(String(decoding: try encoder.encode(status), as: UTF8.self))
+        } else {
+            print(status.summary)
         }
     }
 }

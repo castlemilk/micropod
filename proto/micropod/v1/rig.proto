@@ -129,6 +129,16 @@ service RigService {
   // project, scope, labels, name and trust tier will receive
   // (POST /v1/rig/volumes/explain).
   rpc ExplainMachineVolumes(ExplainMachineVolumesRequest) returns (ExplainMachineVolumesResult);
+  // Query whether this rig is currently draining and how many workloads remain
+  // active (GET /v1/rig/drain). Draining is a standalone opt-in API and is not
+  // required to perform upgrades or hard replacements.
+  rpc GetRigDrain(Empty) returns (RigDrainStatus);
+  // Mark this rig as draining, optionally waiting for active workloads to finish
+  // and optionally stopping remaining containers (POST /v1/rig/drain).
+  rpc DrainRig(DrainRigRequest) returns (RigDrainStatus);
+  // Clear the drain state so schedulers may resume admitting work
+  // (DELETE /v1/rig/drain).
+  rpc ReleaseRigDrain(Empty) returns (RigDrainStatus);
 }
 
 message RigModeOption {
@@ -187,6 +197,8 @@ message RigHVFHealth {
   string shared_caches = 8;
   bool update_pending = 9;
   string payload_version = 10;
+  // True when an operator or orchestrator has requested a rig drain via DrainRig.
+  bool draining = 11;
 }
 
 message RigCachePolicySummary {
@@ -840,4 +852,34 @@ message MatchedMachineVolumeGrant {
 message ExplainMachineVolumesResult {
   bool trusted = 1;
   repeated MatchedMachineVolumeGrant matches = 2;
+}
+
+message DrainRigRequest {
+  // Human-readable reason for the drain (e.g. "host maintenance").
+  string reason = 1;
+  // Optional caller-supplied correlation identifier.
+  string operation_id = 2;
+  // Wait up to this many seconds for running containers and sessions to finish
+  // before returning (0 marks draining and returns immediately).
+  uint32 timeout_seconds = 3;
+  // When true, stop any containers still running once timeout_seconds elapses.
+  bool stop_containers = 4;
+  // Optional auto-expiry for the drain state in seconds (0 = does not auto-expire).
+  uint32 ttl_seconds = 5;
+}
+
+message RigDrainStatus {
+  bool draining = 1;
+  // True when the machine is stopped or has zero active containers and sessions.
+  bool drained = 2;
+  optional string reason = 3;
+  optional string operation_id = 4;
+  // RFC 3339 timestamp when drain began.
+  optional string started_at = 5;
+  // RFC 3339 timestamp when drain auto-expires, if ttl_seconds was set.
+  optional string expires_at = 6;
+  int32 active_containers = 7;
+  int32 active_sessions = 8;
+  bool machine_running = 9;
+  string summary = 10;
 }

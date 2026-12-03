@@ -98,6 +98,13 @@ const (
 	// RigServiceExplainMachineVolumesProcedure is the fully-qualified name of the RigService's
 	// ExplainMachineVolumes RPC.
 	RigServiceExplainMachineVolumesProcedure = "/micropod.v1.RigService/ExplainMachineVolumes"
+	// RigServiceGetRigDrainProcedure is the fully-qualified name of the RigService's GetRigDrain RPC.
+	RigServiceGetRigDrainProcedure = "/micropod.v1.RigService/GetRigDrain"
+	// RigServiceDrainRigProcedure is the fully-qualified name of the RigService's DrainRig RPC.
+	RigServiceDrainRigProcedure = "/micropod.v1.RigService/DrainRig"
+	// RigServiceReleaseRigDrainProcedure is the fully-qualified name of the RigService's
+	// ReleaseRigDrain RPC.
+	RigServiceReleaseRigDrainProcedure = "/micropod.v1.RigService/ReleaseRigDrain"
 )
 
 // RigServiceClient is a client for the micropod.v1.RigService service.
@@ -218,6 +225,16 @@ type RigServiceClient interface {
 	// project, scope, labels, name and trust tier will receive
 	// (POST /v1/rig/volumes/explain).
 	ExplainMachineVolumes(context.Context, *connect.Request[v1.ExplainMachineVolumesRequest]) (*connect.Response[v1.ExplainMachineVolumesResult], error)
+	// Query whether this rig is currently draining and how many workloads remain
+	// active (GET /v1/rig/drain). Draining is a standalone opt-in API and is not
+	// required to perform upgrades or hard replacements.
+	GetRigDrain(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error)
+	// Mark this rig as draining, optionally waiting for active workloads to finish
+	// and optionally stopping remaining containers (POST /v1/rig/drain).
+	DrainRig(context.Context, *connect.Request[v1.DrainRigRequest]) (*connect.Response[v1.RigDrainStatus], error)
+	// Clear the drain state so schedulers may resume admitting work
+	// (DELETE /v1/rig/drain).
+	ReleaseRigDrain(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error)
 }
 
 // NewRigServiceClient constructs a client for the micropod.v1.RigService service. By default, it
@@ -369,6 +386,24 @@ func NewRigServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...
 			connect.WithSchema(rigServiceMethods.ByName("ExplainMachineVolumes")),
 			connect.WithClientOptions(opts...),
 		),
+		getRigDrain: connect.NewClient[v1.Empty, v1.RigDrainStatus](
+			httpClient,
+			baseURL+RigServiceGetRigDrainProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("GetRigDrain")),
+			connect.WithClientOptions(opts...),
+		),
+		drainRig: connect.NewClient[v1.DrainRigRequest, v1.RigDrainStatus](
+			httpClient,
+			baseURL+RigServiceDrainRigProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("DrainRig")),
+			connect.WithClientOptions(opts...),
+		),
+		releaseRigDrain: connect.NewClient[v1.Empty, v1.RigDrainStatus](
+			httpClient,
+			baseURL+RigServiceReleaseRigDrainProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("ReleaseRigDrain")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -397,6 +432,9 @@ type rigServiceClient struct {
 	upsertMachineVolumeGrant *connect.Client[v1.UpsertMachineVolumeGrantRequest, v1.UpsertMachineVolumeGrantResult]
 	revokeMachineVolumeGrant *connect.Client[v1.RevokeMachineVolumeGrantRequest, v1.RevokeMachineVolumeGrantResult]
 	explainMachineVolumes    *connect.Client[v1.ExplainMachineVolumesRequest, v1.ExplainMachineVolumesResult]
+	getRigDrain              *connect.Client[v1.Empty, v1.RigDrainStatus]
+	drainRig                 *connect.Client[v1.DrainRigRequest, v1.RigDrainStatus]
+	releaseRigDrain          *connect.Client[v1.Empty, v1.RigDrainStatus]
 }
 
 // GetRigHealth calls micropod.v1.RigService.GetRigHealth.
@@ -512,6 +550,21 @@ func (c *rigServiceClient) RevokeMachineVolumeGrant(ctx context.Context, req *co
 // ExplainMachineVolumes calls micropod.v1.RigService.ExplainMachineVolumes.
 func (c *rigServiceClient) ExplainMachineVolumes(ctx context.Context, req *connect.Request[v1.ExplainMachineVolumesRequest]) (*connect.Response[v1.ExplainMachineVolumesResult], error) {
 	return c.explainMachineVolumes.CallUnary(ctx, req)
+}
+
+// GetRigDrain calls micropod.v1.RigService.GetRigDrain.
+func (c *rigServiceClient) GetRigDrain(ctx context.Context, req *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error) {
+	return c.getRigDrain.CallUnary(ctx, req)
+}
+
+// DrainRig calls micropod.v1.RigService.DrainRig.
+func (c *rigServiceClient) DrainRig(ctx context.Context, req *connect.Request[v1.DrainRigRequest]) (*connect.Response[v1.RigDrainStatus], error) {
+	return c.drainRig.CallUnary(ctx, req)
+}
+
+// ReleaseRigDrain calls micropod.v1.RigService.ReleaseRigDrain.
+func (c *rigServiceClient) ReleaseRigDrain(ctx context.Context, req *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error) {
+	return c.releaseRigDrain.CallUnary(ctx, req)
 }
 
 // RigServiceHandler is an implementation of the micropod.v1.RigService service.
@@ -632,6 +685,16 @@ type RigServiceHandler interface {
 	// project, scope, labels, name and trust tier will receive
 	// (POST /v1/rig/volumes/explain).
 	ExplainMachineVolumes(context.Context, *connect.Request[v1.ExplainMachineVolumesRequest]) (*connect.Response[v1.ExplainMachineVolumesResult], error)
+	// Query whether this rig is currently draining and how many workloads remain
+	// active (GET /v1/rig/drain). Draining is a standalone opt-in API and is not
+	// required to perform upgrades or hard replacements.
+	GetRigDrain(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error)
+	// Mark this rig as draining, optionally waiting for active workloads to finish
+	// and optionally stopping remaining containers (POST /v1/rig/drain).
+	DrainRig(context.Context, *connect.Request[v1.DrainRigRequest]) (*connect.Response[v1.RigDrainStatus], error)
+	// Clear the drain state so schedulers may resume admitting work
+	// (DELETE /v1/rig/drain).
+	ReleaseRigDrain(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error)
 }
 
 // NewRigServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -779,6 +842,24 @@ func NewRigServiceHandler(svc RigServiceHandler, opts ...connect.HandlerOption) 
 		connect.WithSchema(rigServiceMethods.ByName("ExplainMachineVolumes")),
 		connect.WithHandlerOptions(opts...),
 	)
+	rigServiceGetRigDrainHandler := connect.NewUnaryHandler(
+		RigServiceGetRigDrainProcedure,
+		svc.GetRigDrain,
+		connect.WithSchema(rigServiceMethods.ByName("GetRigDrain")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceDrainRigHandler := connect.NewUnaryHandler(
+		RigServiceDrainRigProcedure,
+		svc.DrainRig,
+		connect.WithSchema(rigServiceMethods.ByName("DrainRig")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceReleaseRigDrainHandler := connect.NewUnaryHandler(
+		RigServiceReleaseRigDrainProcedure,
+		svc.ReleaseRigDrain,
+		connect.WithSchema(rigServiceMethods.ByName("ReleaseRigDrain")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/micropod.v1.RigService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case RigServiceGetRigHealthProcedure:
@@ -827,6 +908,12 @@ func NewRigServiceHandler(svc RigServiceHandler, opts ...connect.HandlerOption) 
 			rigServiceRevokeMachineVolumeGrantHandler.ServeHTTP(w, r)
 		case RigServiceExplainMachineVolumesProcedure:
 			rigServiceExplainMachineVolumesHandler.ServeHTTP(w, r)
+		case RigServiceGetRigDrainProcedure:
+			rigServiceGetRigDrainHandler.ServeHTTP(w, r)
+		case RigServiceDrainRigProcedure:
+			rigServiceDrainRigHandler.ServeHTTP(w, r)
+		case RigServiceReleaseRigDrainProcedure:
+			rigServiceReleaseRigDrainHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -926,4 +1013,16 @@ func (UnimplementedRigServiceHandler) RevokeMachineVolumeGrant(context.Context, 
 
 func (UnimplementedRigServiceHandler) ExplainMachineVolumes(context.Context, *connect.Request[v1.ExplainMachineVolumesRequest]) (*connect.Response[v1.ExplainMachineVolumesResult], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.ExplainMachineVolumes is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) GetRigDrain(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.GetRigDrain is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) DrainRig(context.Context, *connect.Request[v1.DrainRigRequest]) (*connect.Response[v1.RigDrainStatus], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.DrainRig is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) ReleaseRigDrain(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.ReleaseRigDrain is not implemented"))
 }

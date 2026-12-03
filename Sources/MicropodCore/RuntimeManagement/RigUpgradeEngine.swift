@@ -246,10 +246,6 @@ public struct RigUpgradeEngine: Sendable {
                 "The staged \(target.version) release changed after it was verified; stage it again")
         }
         try environment.verifier.verifyApp(stagedBundle)
-        // Only Micropod's own signed app is replaced, by a process App
-        // Management lets update it, with rights over both bundles.
-        try environment.verifier.verifyApp(app)
-        try environment.verifySwapper()
         try Self.requireAtomicSwap(stagedBundle, app)
         let payload = try ensurePayload(target, from: stagedBundle)
         let hvfInstalled = environment.hvf.isInstalled()

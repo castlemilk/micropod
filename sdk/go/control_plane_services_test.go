@@ -164,6 +164,22 @@ func (c *controlPlane) ExplainMachineVolumes(_ context.Context, r *connect.Reque
 	return connect.NewResponse(&micropodv1.ExplainMachineVolumesResult{Trusted: r.Msg.GetTrusted(), Matches: []*micropodv1.MatchedMachineVolumeGrant{{Id: "sfh-datasets", EffectiveReadOnly: !r.Msg.GetTrusted()}}}), nil
 }
 
+func (c *controlPlane) GetRigDrain(_ context.Context, r *connect.Request[micropodv1.Empty]) (*connect.Response[micropodv1.RigDrainStatus], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.RigDrainStatus{Draining: false, Drained: true, Summary: "active"}), nil
+}
+
+func (c *controlPlane) DrainRig(_ context.Context, r *connect.Request[micropodv1.DrainRigRequest]) (*connect.Response[micropodv1.RigDrainStatus], error) {
+	c.saw(r.Spec().Procedure)
+	reason := r.Msg.GetReason()
+	return connect.NewResponse(&micropodv1.RigDrainStatus{Draining: true, Drained: true, Reason: &reason, Summary: "drained"}), nil
+}
+
+func (c *controlPlane) ReleaseRigDrain(_ context.Context, r *connect.Request[micropodv1.Empty]) (*connect.Response[micropodv1.RigDrainStatus], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.RigDrainStatus{Draining: false, Drained: true, Summary: "active"}), nil
+}
+
 func (c *controlPlane) ListEngineContainerStats(_ context.Context, r *connect.Request[micropodv1.EngineStatsQuery]) (*connect.Response[micropodv1.EngineContainerStatsList], error) {
 	c.saw(r.Spec().Procedure)
 	return connect.NewResponse(&micropodv1.EngineContainerStatsList{Containers: []*micropodv1.EngineContainerStats{{Id: "c1", Family: r.Msg.GetFamily()}}}), nil
@@ -359,6 +375,21 @@ func TestClientReachesEveryControlPlaneRPC(t *testing.T) {
 			must(err)
 			if rmShare.Msg.GetRemovedShare() != "gamma-1" {
 				t.Fatalf("RemoveMachineVolumeShare: %v", rmShare.Msg)
+			}
+			drSt, err := c.GetRigDrain(ctx, connect.NewRequest(&micropodv1.Empty{}))
+			must(err)
+			if drSt.Msg.GetDraining() {
+				t.Fatalf("GetRigDrain: %v", drSt.Msg)
+			}
+			drStart, err := c.DrainRig(ctx, connect.NewRequest(&micropodv1.DrainRigRequest{Reason: "maintenance", TimeoutSeconds: 10}))
+			must(err)
+			if !drStart.Msg.GetDraining() || drStart.Msg.GetReason() != "maintenance" {
+				t.Fatalf("DrainRig: %v", drStart.Msg)
+			}
+			drRel, err := c.ReleaseRigDrain(ctx, connect.NewRequest(&micropodv1.Empty{}))
+			must(err)
+			if drRel.Msg.GetDraining() {
+				t.Fatalf("ReleaseRigDrain: %v", drRel.Msg)
 			}
 
 			list, err := c.ListEngineContainerStats(ctx, connect.NewRequest(&micropodv1.EngineStatsQuery{Family: "job-1"}))

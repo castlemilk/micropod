@@ -132,6 +132,65 @@
         }
       }
     },
+    "/api/micropod.v1.RigService/DrainRig": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "DrainRig",
+        "description": "Mark this rig as draining, optionally waiting for active workloads to finish\n and optionally stopping remaining containers (POST /v1/rig/drain).",
+        "operationId": "micropod.v1.RigService.DrainRig",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.DrainRigRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.RigDrainStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/micropod.v1.RigService/ExplainMachineVolumes": {
       "post": {
         "tags": [
@@ -604,6 +663,65 @@
         }
       }
     },
+    "/api/micropod.v1.RigService/GetRigDrain": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetRigDrain",
+        "description": "Query whether this rig is currently draining and how many workloads remain\n active (GET /v1/rig/drain). Draining is a standalone opt-in API and is not\n required to perform upgrades or hard replacements.",
+        "operationId": "micropod.v1.RigService.GetRigDrain",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.RigDrainStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/micropod.v1.RigService/GetRigHealth": {
       "post": {
         "tags": [
@@ -833,6 +951,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.EngineFamilyStatsList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/ReleaseRigDrain": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "ReleaseRigDrain",
+        "description": "Clear the drain state so schedulers may resume admitting work\n (DELETE /v1/rig/drain).",
+        "operationId": "micropod.v1.RigService.ReleaseRigDrain",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.RigDrainStatus"
                 }
               }
             }
@@ -1482,6 +1659,38 @@
           }
         },
         "title": "ControlMachineRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.DrainRigRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "title": "reason",
+            "description": "Human-readable reason for the drain (e.g. \"host maintenance\")."
+          },
+          "operationId": {
+            "type": "string",
+            "title": "operation_id",
+            "description": "Optional caller-supplied correlation identifier."
+          },
+          "timeoutSeconds": {
+            "type": "integer",
+            "title": "timeout_seconds",
+            "description": "Wait up to this many seconds for running containers and sessions to finish\n before returning (0 marks draining and returns immediately)."
+          },
+          "stopContainers": {
+            "type": "boolean",
+            "title": "stop_containers",
+            "description": "When true, stop any containers still running once timeout_seconds elapses."
+          },
+          "ttlSeconds": {
+            "type": "integer",
+            "title": "ttl_seconds",
+            "description": "Optional auto-expiry for the drain state in seconds (0 = does not auto-expire)."
+          }
+        },
+        "title": "DrainRigRequest",
         "additionalProperties": false
       },
       "micropod.v1.Empty": {
@@ -4833,6 +5042,70 @@
         "title": "RigDepproxy",
         "additionalProperties": false
       },
+      "micropod.v1.RigDrainStatus": {
+        "type": "object",
+        "properties": {
+          "draining": {
+            "type": "boolean",
+            "title": "draining"
+          },
+          "drained": {
+            "type": "boolean",
+            "title": "drained",
+            "description": "True when the machine is stopped or has zero active containers and sessions."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "reason"
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "operation_id"
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "started_at",
+            "description": "RFC 3339 timestamp when drain began."
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "expires_at",
+            "description": "RFC 3339 timestamp when drain auto-expires, if ttl_seconds was set."
+          },
+          "activeContainers": {
+            "type": "integer",
+            "title": "active_containers",
+            "format": "int32"
+          },
+          "activeSessions": {
+            "type": "integer",
+            "title": "active_sessions",
+            "format": "int32"
+          },
+          "machineRunning": {
+            "type": "boolean",
+            "title": "machine_running"
+          },
+          "summary": {
+            "type": "string",
+            "title": "summary"
+          }
+        },
+        "title": "RigDrainStatus",
+        "additionalProperties": false
+      },
       "micropod.v1.RigHVFHealth": {
         "type": "object",
         "properties": {
@@ -4876,6 +5149,11 @@
           "payloadVersion": {
             "type": "string",
             "title": "payload_version"
+          },
+          "draining": {
+            "type": "boolean",
+            "title": "draining",
+            "description": "True when an operator or orchestrator has requested a rig drain via DrainRig."
           }
         },
         "title": "RigHVFHealth",

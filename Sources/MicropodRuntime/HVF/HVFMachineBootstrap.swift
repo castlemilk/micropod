@@ -23,9 +23,12 @@ public struct HVFMachineBootstrap: Sendable {
         /// An OCI image unpacked into a fresh disk: the one step that pulls
         /// from a registry, taken only when asked for.
         public var diskImage: String?
-        /// When true and no local `--disk-from`, `--disk-image`, or bundled base disk
+        /// When true and no local `--disk-from`, `--disk-image`, or usable bundled base disk
         /// is present, gracefully fall back to downloading `HVFMachineInstaller.defaultDiskImage`.
         public var allowDownload: Bool
+        /// When true, stop a running machine automatically before repairing missing assets
+        /// instead of refusing.
+        public var force: Bool
         public var diskBytes: UInt64
         /// The cache disk's size; nil gives a new machine 32 GiB, and an
         /// installed machine without one none.
@@ -41,6 +44,7 @@ public struct HVFMachineBootstrap: Sendable {
 
         public init(
             payload: URL? = nil, diskFrom: URL? = nil, diskImage: String? = nil, allowDownload: Bool = false,
+            force: Bool = false,
             diskBytes: UInt64 = 64 << 30, cacheDiskBytes: UInt64? = nil, noCacheDisk: Bool = false,
             cpus: Int? = nil, memoryMiB: Int? = nil, start: Bool = true, startTimeout: Duration = .seconds(180)
         ) {
@@ -48,6 +52,7 @@ public struct HVFMachineBootstrap: Sendable {
             self.diskFrom = diskFrom
             self.diskImage = diskImage
             self.allowDownload = allowDownload
+            self.force = force
             self.diskBytes = diskBytes
             self.cacheDiskBytes = cacheDiskBytes
             self.noCacheDisk = noCacheDisk
@@ -267,7 +272,14 @@ public struct HVFMachineBootstrap: Sendable {
         } else if let resources = directories?.resources,
             let base = HVFMachineInstaller.findBundledBaseDisk(in: resources)
         {
-            if HVFMachineInstaller.isValidBaseDisk(base) {
+            let needsZstd = base.pathExtension.lowercased() == "zst" && HVFMachineInstaller.isZstd(base)
+            if needsZstd, HVFMachineInstaller.findZstdExecutable() == nil, options.allowDownload {
+                // Bundled .zst base disk cannot be decompressed without zstd:
+                // gracefully fall back to unpacking the default OCI disk image.
+                let image = HVFMachineInstaller.defaultDiskImage
+                plan.diskImage = image
+                plan.disk = Step(.disk, .pending, "unpacked from \(image) (zstd unavailable; downloads it)")
+            } else if HVFMachineInstaller.isValidBaseDisk(base) {
                 plan.diskFrom = base
                 plan.disk = Step(.disk, .pending, "from \(base.path)")
             } else {
@@ -381,6 +393,10 @@ public struct HVFMachineBootstrap: Sendable {
         }
 
         if plan.installs {
+            if options.force, HVFFileLock.isHeld(layout.supervisorLock) {
+                progress(.detail(plan.firstPending, "stopping running machine (--force)…"))
+                _ = try? await client.stop()
+            }
             let request = HVFInstallRequest(
                 diskFrom: plan.disk.state == .pending ? plan.diskFrom : nil,
                 diskImage: plan.disk.state == .pending ? plan.diskImage : nil, diskBytes: options.diskBytes,

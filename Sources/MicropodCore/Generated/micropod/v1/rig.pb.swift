@@ -237,6 +237,12 @@ public nonisolated struct Micropod_V1_RigHVFHealth: @unchecked Sendable {
     set {_uniqueStorage()._payloadVersion = newValue}
   }
 
+  /// True when an operator or orchestrator has requested a rig drain via DrainRig.
+  public var draining: Bool {
+    get {_storage._draining}
+    set {_uniqueStorage()._draining = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2251,6 +2257,98 @@ public nonisolated struct Micropod_V1_ExplainMachineVolumesResult: Sendable {
   public init() {}
 }
 
+public nonisolated struct Micropod_V1_DrainRigRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Human-readable reason for the drain (e.g. "host maintenance").
+  public var reason: String = String()
+
+  /// Optional caller-supplied correlation identifier.
+  public var operationID: String = String()
+
+  /// Wait up to this many seconds for running containers and sessions to finish
+  /// before returning (0 marks draining and returns immediately).
+  public var timeoutSeconds: UInt32 = 0
+
+  /// When true, stop any containers still running once timeout_seconds elapses.
+  public var stopContainers: Bool = false
+
+  /// Optional auto-expiry for the drain state in seconds (0 = does not auto-expire).
+  public var ttlSeconds: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Micropod_V1_RigDrainStatus: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var draining: Bool = false
+
+  /// True when the machine is stopped or has zero active containers and sessions.
+  public var drained: Bool = false
+
+  public var reason: String {
+    get {_reason ?? String()}
+    set {_reason = newValue}
+  }
+  /// Returns true if `reason` has been explicitly set.
+  public var hasReason: Bool {self._reason != nil}
+  /// Clears the value of `reason`. Subsequent reads from it will return its default value.
+  public mutating func clearReason() {self._reason = nil}
+
+  public var operationID: String {
+    get {_operationID ?? String()}
+    set {_operationID = newValue}
+  }
+  /// Returns true if `operationID` has been explicitly set.
+  public var hasOperationID: Bool {self._operationID != nil}
+  /// Clears the value of `operationID`. Subsequent reads from it will return its default value.
+  public mutating func clearOperationID() {self._operationID = nil}
+
+  /// RFC 3339 timestamp when drain began.
+  public var startedAt: String {
+    get {_startedAt ?? String()}
+    set {_startedAt = newValue}
+  }
+  /// Returns true if `startedAt` has been explicitly set.
+  public var hasStartedAt: Bool {self._startedAt != nil}
+  /// Clears the value of `startedAt`. Subsequent reads from it will return its default value.
+  public mutating func clearStartedAt() {self._startedAt = nil}
+
+  /// RFC 3339 timestamp when drain auto-expires, if ttl_seconds was set.
+  public var expiresAt: String {
+    get {_expiresAt ?? String()}
+    set {_expiresAt = newValue}
+  }
+  /// Returns true if `expiresAt` has been explicitly set.
+  public var hasExpiresAt: Bool {self._expiresAt != nil}
+  /// Clears the value of `expiresAt`. Subsequent reads from it will return its default value.
+  public mutating func clearExpiresAt() {self._expiresAt = nil}
+
+  public var activeContainers: Int32 = 0
+
+  public var activeSessions: Int32 = 0
+
+  public var machineRunning: Bool = false
+
+  public var summary: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _reason: String? = nil
+  fileprivate var _operationID: String? = nil
+  fileprivate var _startedAt: String? = nil
+  fileprivate var _expiresAt: String? = nil
+}
+
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "micropod.v1"
@@ -2461,7 +2559,7 @@ nonisolated extension Micropod_V1_RigCacheDisk: SwiftProtobuf.Message, SwiftProt
 
 nonisolated extension Micropod_V1_RigHVFHealth: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RigHVFHealth"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}installed\0\u{1}phase\0\u{1}summary\0\u{1}root\0\u{3}docker_endpoint\0\u{3}cache_disk_present\0\u{3}cache_disk\0\u{3}shared_caches\0\u{3}update_pending\0\u{3}payload_version\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}installed\0\u{1}phase\0\u{1}summary\0\u{1}root\0\u{3}docker_endpoint\0\u{3}cache_disk_present\0\u{3}cache_disk\0\u{3}shared_caches\0\u{3}update_pending\0\u{3}payload_version\0\u{1}draining\0")
 
   fileprivate class _StorageClass {
     var _installed: Bool = false
@@ -2474,6 +2572,7 @@ nonisolated extension Micropod_V1_RigHVFHealth: SwiftProtobuf.Message, SwiftProt
     var _sharedCaches: String = String()
     var _updatePending: Bool = false
     var _payloadVersion: String = String()
+    var _draining: Bool = false
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -2494,6 +2593,7 @@ nonisolated extension Micropod_V1_RigHVFHealth: SwiftProtobuf.Message, SwiftProt
       _sharedCaches = source._sharedCaches
       _updatePending = source._updatePending
       _payloadVersion = source._payloadVersion
+      _draining = source._draining
     }
   }
 
@@ -2522,6 +2622,7 @@ nonisolated extension Micropod_V1_RigHVFHealth: SwiftProtobuf.Message, SwiftProt
         case 8: try { try decoder.decodeSingularStringField(value: &_storage._sharedCaches) }()
         case 9: try { try decoder.decodeSingularBoolField(value: &_storage._updatePending) }()
         case 10: try { try decoder.decodeSingularStringField(value: &_storage._payloadVersion) }()
+        case 11: try { try decoder.decodeSingularBoolField(value: &_storage._draining) }()
         default: break
         }
       }
@@ -2564,6 +2665,9 @@ nonisolated extension Micropod_V1_RigHVFHealth: SwiftProtobuf.Message, SwiftProt
       if !_storage._payloadVersion.isEmpty {
         try visitor.visitSingularStringField(value: _storage._payloadVersion, fieldNumber: 10)
       }
+      if _storage._draining != false {
+        try visitor.visitSingularBoolField(value: _storage._draining, fieldNumber: 11)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2583,6 +2687,7 @@ nonisolated extension Micropod_V1_RigHVFHealth: SwiftProtobuf.Message, SwiftProt
         if _storage._sharedCaches != rhs_storage._sharedCaches {return false}
         if _storage._updatePending != rhs_storage._updatePending {return false}
         if _storage._payloadVersion != rhs_storage._payloadVersion {return false}
+        if _storage._draining != rhs_storage._draining {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -5625,6 +5730,135 @@ nonisolated extension Micropod_V1_ExplainMachineVolumesResult: SwiftProtobuf.Mes
   public static func ==(lhs: Micropod_V1_ExplainMachineVolumesResult, rhs: Micropod_V1_ExplainMachineVolumesResult) -> Bool {
     if lhs.trusted != rhs.trusted {return false}
     if lhs.matches != rhs.matches {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_DrainRigRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DrainRigRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}reason\0\u{3}operation_id\0\u{3}timeout_seconds\0\u{3}stop_containers\0\u{3}ttl_seconds\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.reason) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.operationID) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.timeoutSeconds) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.stopContainers) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.ttlSeconds) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.reason.isEmpty {
+      try visitor.visitSingularStringField(value: self.reason, fieldNumber: 1)
+    }
+    if !self.operationID.isEmpty {
+      try visitor.visitSingularStringField(value: self.operationID, fieldNumber: 2)
+    }
+    if self.timeoutSeconds != 0 {
+      try visitor.visitSingularUInt32Field(value: self.timeoutSeconds, fieldNumber: 3)
+    }
+    if self.stopContainers != false {
+      try visitor.visitSingularBoolField(value: self.stopContainers, fieldNumber: 4)
+    }
+    if self.ttlSeconds != 0 {
+      try visitor.visitSingularUInt32Field(value: self.ttlSeconds, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_DrainRigRequest, rhs: Micropod_V1_DrainRigRequest) -> Bool {
+    if lhs.reason != rhs.reason {return false}
+    if lhs.operationID != rhs.operationID {return false}
+    if lhs.timeoutSeconds != rhs.timeoutSeconds {return false}
+    if lhs.stopContainers != rhs.stopContainers {return false}
+    if lhs.ttlSeconds != rhs.ttlSeconds {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_RigDrainStatus: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RigDrainStatus"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}draining\0\u{1}drained\0\u{1}reason\0\u{3}operation_id\0\u{3}started_at\0\u{3}expires_at\0\u{3}active_containers\0\u{3}active_sessions\0\u{3}machine_running\0\u{1}summary\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.draining) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.drained) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._reason) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._operationID) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self._startedAt) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self._expiresAt) }()
+      case 7: try { try decoder.decodeSingularInt32Field(value: &self.activeContainers) }()
+      case 8: try { try decoder.decodeSingularInt32Field(value: &self.activeSessions) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.machineRunning) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self.summary) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.draining != false {
+      try visitor.visitSingularBoolField(value: self.draining, fieldNumber: 1)
+    }
+    if self.drained != false {
+      try visitor.visitSingularBoolField(value: self.drained, fieldNumber: 2)
+    }
+    try { if let v = self._reason {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._operationID {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._startedAt {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._expiresAt {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 6)
+    } }()
+    if self.activeContainers != 0 {
+      try visitor.visitSingularInt32Field(value: self.activeContainers, fieldNumber: 7)
+    }
+    if self.activeSessions != 0 {
+      try visitor.visitSingularInt32Field(value: self.activeSessions, fieldNumber: 8)
+    }
+    if self.machineRunning != false {
+      try visitor.visitSingularBoolField(value: self.machineRunning, fieldNumber: 9)
+    }
+    if !self.summary.isEmpty {
+      try visitor.visitSingularStringField(value: self.summary, fieldNumber: 10)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_RigDrainStatus, rhs: Micropod_V1_RigDrainStatus) -> Bool {
+    if lhs.draining != rhs.draining {return false}
+    if lhs.drained != rhs.drained {return false}
+    if lhs._reason != rhs._reason {return false}
+    if lhs._operationID != rhs._operationID {return false}
+    if lhs._startedAt != rhs._startedAt {return false}
+    if lhs._expiresAt != rhs._expiresAt {return false}
+    if lhs.activeContainers != rhs.activeContainers {return false}
+    if lhs.activeSessions != rhs.activeSessions {return false}
+    if lhs.machineRunning != rhs.machineRunning {return false}
+    if lhs.summary != rhs.summary {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

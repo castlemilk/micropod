@@ -24,6 +24,7 @@ RELEASE_PUBLIC_KEY="nJEL+JijqhfC7zxPlqxifCqBM06A3DGki/JmBFTW/VM="
 UNINSTALL=0
 HEADLESS=0
 FORCE_REMOTE=0
+FORCE_REPLACE=0
 NO_SETUP=0
 NO_OPEN=0
 TARGET_VERSION=""
@@ -34,6 +35,7 @@ while [ $# -gt 0 ]; do
         --uninstall) UNINSTALL=1; shift ;;
         --headless) HEADLESS=1; shift ;;
         --remote) FORCE_REMOTE=1; shift ;;
+        --force) FORCE_REPLACE=1; shift ;;
         --no-setup) NO_SETUP=1; shift ;;
         --no-open) NO_OPEN=1; shift ;;
         --version) TARGET_VERSION="${2:?--version requires X.Y.Z}"; shift 2 ;;
@@ -244,8 +246,17 @@ install_bundle() {
 
     if [ "$HEADLESS" -eq 1 ]; then
         if [ "$NO_SETUP" -eq 0 ]; then
+            if [ -e "$HOME/.micropod/hvf/disk.ext4" ] || [ -e "$HOME/.micropod/hvf/micropod-vmm" ] || [ -d "$HOME/.micropod/hvf/versions" ]; then
+                echo "==> Updating existing HVF runtime payload"
+                "$CLI_BIN" update hvf stage --from "$target_root" --version "${version_id%%-*}" || true
+                "$CLI_BIN" update hvf apply --force || true
+            fi
             echo "==> Running headless setup (HVF machine, autostart, Docker shim, MicropodAPI LaunchAgent)"
-            "$CLI_BIN" setup --headless
+            if [ "$FORCE_REPLACE" -eq 1 ]; then
+                "$CLI_BIN" setup --headless --force
+            else
+                "$CLI_BIN" setup --headless
+            fi
         fi
         echo
         echo "Installed (headless):"
@@ -286,13 +297,11 @@ install_remote() {
 
     if [ -z "$MANIFEST_URL" ]; then
         if [ -z "$TARGET_VERSION" ]; then
-            echo "==> Resolving latest Micropod release from GitHub"
-            TARGET_VERSION="$(curl -fsSL -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/$REPO_SLUG/releases/latest" \
-                | /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')"
+            MANIFEST_URL="https://github.com/$REPO_SLUG/releases/latest/download/release-manifest.json"
+        else
+            TARGET_VERSION="${TARGET_VERSION#v}"
+            MANIFEST_URL="https://github.com/$REPO_SLUG/releases/download/v${TARGET_VERSION}/release-manifest.json"
         fi
-        TARGET_VERSION="${TARGET_VERSION#v}"
-        MANIFEST_URL="https://github.com/$REPO_SLUG/releases/download/v${TARGET_VERSION}/release-manifest.json"
     fi
 
     manifest_file="$work/release-manifest.json"
