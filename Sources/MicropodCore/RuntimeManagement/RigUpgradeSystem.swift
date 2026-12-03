@@ -258,11 +258,41 @@ public struct RigHealthProbe: RigHealthProbing {
 
     public func connectAnswers(port: UInt16) async -> Bool { (try? await ping(port)) != nil }
 
+    public func components(port: UInt16) async -> [RigObservedComponent]? {
+        guard let ping = try? await ping(port) else { return nil }
+        return Self.observed(ping)
+    }
+
+    static func observed(_ ping: Micropod_V1_PingResponse) -> [RigObservedComponent] {
+        ping.components.map { RigObservedComponent(name: $0.name, version: $0.version, state: $0.state) }
+    }
+
+    /// Each required component Ping does not report running at its release.
+    public static func componentFailures(
+        _ required: [RigComponentExpectation], reported: [RigObservedComponent]
+    ) -> [String] {
+        required.compactMap { want in
+            let seen = reported.first { $0.name == want.name }
+            guard seen?.version != want.version || seen?.state != "running" else { return nil }
+            return "\(want.name) is \(seen?.state ?? "unreported") at \(seen?.version ?? "no release"), "
+                + "not running \(want.version): \(want.remedy)"
+        }
+    }
+
+    /// A socket that accepted before the upgrade and does not now; a link
+    /// (`~/.micropod/docker.sock` to the engine's socket) names its target.
+    public static func socketFailure(_ path: String) -> String? {
+        guard ComponentProbe.observeSocket(path, followingLinks: true) != .accepting else { return nil }
+        guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: path) else {
+            return "\(path) does not accept connections, though it did before the upgrade"
+        }
+        return "\(path) links to \(target), which does not accept connections, though it did before the upgrade: "
+            + "whatever serves \(target) is down (for the hvf engine, `micropod machine status` says why)"
+    }
+
     public func check(_ expectation: RigHealthExpectation) async -> RigHealthReport {
         var report = RigHealthReport()
-        for socket in expectation.sockets where ComponentProbe.observeSocket(socket) != .accepting {
-            report.failures.append("\(socket) does not accept connections")
-        }
+        report.failures += expectation.sockets.compactMap(Self.socketFailure)
         if expectation.connectRequired {
             do {
                 let ping = try await ping(expectation.connectPort)
@@ -272,14 +302,7 @@ public struct RigHealthProbe: RigHealthProbing {
                         "The Connect API reports \(ping.micropodVersion.isEmpty ? "no release" : ping.micropodVersion), "
                             + "not \(expectation.version)")
                 }
-                for name in expectation.retainedComponents {
-                    let component = ping.components.first { $0.name == name }
-                    if component?.version != expectation.version || component?.state != "running" {
-                        report.failures.append(
-                            "\(name) is \(component?.state ?? "unreported") at \(component?.version ?? "no release"), "
-                                + "not running \(expectation.version)")
-                    }
-                }
+                report.failures += Self.componentFailures(expectation.components, reported: Self.observed(ping))
             } catch {
                 report.failures.append(
                     "The Connect API on :\(expectation.connectPort) did not answer Ping: \(error.localizedDescription)")

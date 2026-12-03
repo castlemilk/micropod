@@ -70,7 +70,7 @@ before every step) under a kernel lock that only a running engine holds.
 
 | Phase | What happens | Changed so far |
 | --- | --- | --- |
-| `prepared` | Refuses on any of the conditions below. Then copies the staged bundle to a service payload. Saves every file it will replace into `ops/<operation>/previous/` and the new versions into `ops/<operation>/new/`, using the staged release's own service definitions (`rig-helper --probe`). Records which launchd jobs are loaded, and runs a baseline smoke container on the current release. | nothing |
+| `prepared` | Refuses on any of the conditions below. Then copies the staged bundle to a service payload. Saves every file it will replace into `ops/<operation>/previous/` and the new versions into `ops/<operation>/new/`, using the staged release's own service definitions (`rig-helper --probe`). Records which launchd jobs are loaded and the components `Ping` reports, and runs a baseline smoke container on the current release. | nothing |
 | `draining` | Verifies the staged bundle, payload and replacements again, and that this process is signed by Micropod's team. Asks Cuttlefish to drain (see [The drain](#the-drain)). | nothing |
 | `stopping` | Freezes the app (SIGSTOP), so it neither respawns agents nor runs its quit path. Ends the agents it spawned from its bundle gracefully (SIGTERM, then SIGKILL after 10 s), so the API's in-process VMs, docker-shim and shared-fs tear down. Then SIGKILLs the app, and runs `launchctl bootout` for each retained service and for `dev.micropod.api`. The app never quits normally: its quit path is where Sparkle installs an update it staged for quit. | services stopped |
 | `swapping` | `renamex_np(RENAME_SWAP)` exchanges the staged bundle with `/Applications/Micropod.app`. Records, launch agents, `connect/bin/MicropodAPI`, `micropod-guest` and `connect/VERSION` are each replaced atomically. An app that is neither release (replaced by something else since prepare) is never swapped. | app and files |
@@ -90,13 +90,40 @@ before every step) under a kernel lock that only a running engine holds.
 
 ### Health gate
 
-The `verifying` phase passes only when all of these hold:
+The gate judges the rig on what it ran before the upgrade. `prepared`
+records which launchd jobs were loaded, which sockets accepted connections,
+and every component `Ping` reported, with its state and release
+(`baseline.observed` in the journal). The `verifying` phase passes only when
+all of these hold:
 
-- sockets that accepted connections before the upgrade accept them again;
+- the sockets that accepted connections before the upgrade accept them again. A socket that is a link is checked through it: when `~/.micropod/docker.sock` links to the hvf engine's Docker socket, the engine's endpoint must answer;
 - the Connect API answers `Ping` with `micropod_version` equal to the target, when it is one this upgrade replaced;
-- the `docker-shim` and `shared-fs` components report the target and `running`;
+- each retained service (`docker-shim`, `shared-fs`) whose launchd job was loaded and that `Ping` reported `running` reports the target and `running`;
+- `hvf-machine`, if `Ping` reported it `running`, reports `running` at the target when this upgrade installs the HVF payload, else at the release it ran before;
 - the app reports the target version and revision;
 - the smoke container runs and is removed, if it ran before the upgrade.
+
+A service the rig does not run never fails the gate. When its job was not
+loaded, it is not required. On an hvf rig the engine serves the Docker
+endpoint itself, and the docker-shim job stays disabled. A service that
+`Ping` did not report `running` before the upgrade is not required either.
+The journal notes each service the gate does not require, and why. The
+upgrade still moves such a service's record and launch agent to the new
+release, so the job starts that release if it is loaded later. A record it
+cannot move is left as it is, with a note. For a job that was loaded, that
+refuses the upgrade.
+
+A required service that does not come back fails the gate, and the upgrade
+rolls back. The failure names the service, its state and release, its
+launchd job and its log (`~/.micropod/services/<id>.log`), or for
+`hvf-machine`, `micropod machine status`.
+
+Only a rig upgrade moves a retained record. The desktop app writes a record
+once, and `micropod setup` does not touch records. So a host installed
+another way can run a retained service from an older payload than its app,
+for example shared-fs from 0.13.0 under a 0.14.2 app. The next rig upgrade
+moves the service to its target. The rollback gate expects each service at
+the release `Ping` reported before the upgrade, not at the app's release.
 
 ## Resuming
 
@@ -131,7 +158,9 @@ A failure in `stopping` through `verifying` records `failure` and moves to
 
 With nothing left over it health-gates the restored release (the result is
 noted, not required), releases the drain and ends `rolledBack` with the
-reason.
+reason. The restored release's gate requires the same components as the
+forward gate. Each must be back at the release it ran before the upgrade.
+`hvf-machine` must be back at its previous payload.
 
 Otherwise it records what it could not restore:
 

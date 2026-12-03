@@ -137,9 +137,11 @@ public enum ComponentProbe {
     }
 
     /// Connects to a unix socket without blocking and closes it at once.
-    public static func observeSocket(_ path: String) -> SocketObservation {
+    /// A symbolic link is `unreadable` unless `followingLinks`, when the
+    /// socket it names is observed: whatever serves that socket answers.
+    public static func observeSocket(_ path: String, followingLinks: Bool = false) -> SocketObservation {
         var info = stat()
-        guard lstat(path, &info) == 0 else {
+        guard (followingLinks ? stat(path, &info) : lstat(path, &info)) == 0 else {
             return errno == ENOENT ? .absent : .unreadable(String(cString: strerror(errno)))
         }
         guard info.st_mode & S_IFMT == S_IFSOCK else { return .unreadable("\(path) is not a socket") }
