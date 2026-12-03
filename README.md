@@ -331,7 +331,12 @@ UpdateRuntime`, REST `GET /v1/runtimes`, `PUT /v1/runtimes/default`,
 `runtime_set_default`, `runtime_update` (+ `run`'s `runtime` argument).
 Settings persist in `~/.micropod/runtimes.json`. `MICROPOD_DEFAULT_RUNTIME`
 overrides the default per process. `Ping.features` includes `runtime` on
-servers that honour the field.
+servers that honour the field. A running API reads the file again when it changes. A file that is there
+but does not parse (a stray comma, or `jq … > runtimes.json` truncating it first) is not used: the last
+configuration that parsed stays in effect, the problem is logged once, and every change is refused until
+the file is fixed or moved aside. `micropod setup --headless` makes `hvf` the default only as its last step,
+once the engine runs, and only when the file names no default (or one setup chose); it records the
+default it replaced as `previousDefault`, and `micropod runtime use <that>` puts it back.
 
 On the Docker, CI and HVF runtimes, `micropod exec` streams binary stdout and stderr as the process runs and returns its exit code.
 Use `micropod exec -i build-1 -- sha256sum < artifact.tar` to send a file on stdin.

@@ -27,15 +27,17 @@ enum SetupCommands {
           3 cache disk      a sparse ext4 for dependency caches (32 GiB for a new machine)
           4 start           boots the machine and waits for its Docker API (--no-start skips it)
           5 default runtime hvf on a fresh install; an existing install keeps its default
-                            (--headless makes it hvf; `micropod runtime use hvf` does it alone)
+                            (--headless makes it hvf last; `micropod runtime use hvf` does it alone)
         --autostart starts the machine at login (`micropod machine autostart on`; launchd then
         starts it now too, instead of step 4), --docker adds the docker context `micropod`
         (`micropod docker install`), --use also selects that docker context (only the docker
         CLI's: it does not change the default runtime). --headless implies --autostart,
-        --docker and --use, makes hvf the default runtime, installs the
-        `com.skunkworq.micropod.api` LaunchAgent, refreshes ~/.local/bin/{micropod,micropod-mcp}
-        symlinks, and refreshes the sandbox kernel if available. Nothing is selected or loaded
-        without them. Re-running keeps what is there.
+        --docker and --use, installs the `com.skunkworq.micropod.api` LaunchAgent, refreshes
+        ~/.local/bin/{micropod,micropod-mcp} symlinks, refreshes the sandbox kernel if
+        available, and, as its last step, once the engine runs, makes hvf the default runtime
+        (runtimes.json records the one it replaced as previousDefault). A default chosen on
+        this Mac (`micropod runtime use`, the app) is left as it is. Nothing is selected or
+        loaded without them. Re-running keeps what is there.
         --allow-download downloads the engine's disk image when the bundled one cannot be used
         here (it is zstd-compressed and this Mac has no zstd); --headless and --force imply it.
         --dry-run prints the steps without changing anything (exit 1 when one would fail).
@@ -181,7 +183,13 @@ enum SetupCommands {
         var state: HVFMachineBootstrap.StepState
         var detail: String
         var lines: [String]
+        /// `default` only: the default runtime setup replaced (`micropod
+        /// runtime use <it>` puts it back).
+        var previousDefault: String? = nil
     }
+
+    /// `--headless`'s last extra step: the engine becomes the default runtime.
+    static let defaultStepID = "default"
 
     static func main(_ args: [String], json: Bool) async -> Int32 {
         let environment = ProcessInfo.processInfo.environment
@@ -203,17 +211,24 @@ enum SetupCommands {
         return await run(bootstrap, parsed: parsed, environment: environment, json: json)
     }
 
+    /// `stub`: an extra step's result in place of running it (tests: the
+    /// real ones load LaunchAgents and link `~/.local/bin`); nil runs it.
     static func run(
         _ bootstrap: HVFMachineBootstrap, parsed: Parsed, environment: [String: String], json: Bool,
         out: @escaping @Sendable (String) -> Void = { print($0) },
-        err: @escaping @Sendable (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
+        err: @escaping @Sendable (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) },
+        stub: @Sendable (String) -> Extra? = { _ in nil }
     ) async -> Int32 {
         // Autostart first: launchd starts the machine, and the docker
-        // context's builder is chosen from the running engine.
+        // context's builder is chosen from the running engine. The default
+        // runtime last: only once the engine runs, and never in the way of
+        // the steps before it.
         var extras: [String] = []
         if parsed.autostart { extras.append("autostart") }
         if parsed.headless { extras.append(contentsOf: ["api", "links", "sandbox-kernel"]) }
         if parsed.docker { extras.append("docker") }
+        let selectsDefault = bootstrap.selectsDefaultLast
+        if selectsDefault { extras.append(defaultStepID) }
         let total = HVFMachineBootstrap.StepID.allCases.count + extras.count
         if parsed.dryRun {
             let steps = bootstrap.plan()
@@ -268,27 +283,48 @@ enum SetupCommands {
         func begin(_ id: String, _ text: String) {
             if parsed.events { out(HVFSetupEvent(kind: .started, step: id, detail: text).line()) }
         }
+        func perform(_ id: String, _ live: () async -> Extra) async -> Extra {
+            if let stubbed = stub(id) { return stubbed }
+            return await live()
+        }
         if failedStep == nil {
             if parsed.autostart {
                 begin("autostart", "starting the engine at login and now (LaunchAgent)")
                 announce(
-                    await autostartStep(
-                        bootstrap.layout, environment: environment, force: parsed.force,
-                        waitFor: parsed.options.startedBy != nil ? parsed.options.startTimeout : nil))
+                    await perform("autostart") {
+                        await autostartStep(
+                            bootstrap.layout, environment: environment, force: parsed.force,
+                            waitFor: parsed.options.startedBy != nil ? parsed.options.startTimeout : nil)
+                    })
             }
             if parsed.headless, extra.allSatisfy({ $0.state != .failed }) {
-                announce(await apiAutostartStep(environment: environment))
+                announce(await perform("api") { await apiAutostartStep(environment: environment) })
             }
             if parsed.headless, extra.allSatisfy({ $0.state != .failed }) {
-                announce(linksStep(payload: parsed.options.payload, environment: environment))
+                announce(
+                    await perform("links") { linksStep(payload: parsed.options.payload, environment: environment) })
             }
             if parsed.headless, extra.allSatisfy({ $0.state != .failed }) {
-                announce(sandboxKernelStep(layout: bootstrap.layout, environment: environment))
+                announce(
+                    await perform("sandbox-kernel") {
+                        sandboxKernelStep(layout: bootstrap.layout, environment: environment)
+                    })
             }
             if parsed.docker, extra.allSatisfy({ $0.state != .failed }) {
                 begin("docker", "creating the docker context")
                 announce(
-                    await dockerStep(bootstrap.layout, use: parsed.use, force: parsed.force, environment: environment))
+                    await perform("docker") {
+                        await dockerStep(
+                            bootstrap.layout, use: parsed.use, force: parsed.force, environment: environment)
+                    })
+            }
+            if selectsDefault, extra.allSatisfy({ $0.state != .failed }) {
+                begin(defaultStepID, "making the engine the default runtime")
+                let selection = await bootstrap.selectDefaultLast()
+                announce(
+                    Extra(
+                        id: defaultStepID, state: selection.state, detail: selection.detail, lines: [],
+                        previousDefault: selection.previous))
             }
         }
         let stopped = steps.contains { $0.id == .start && $0.state == .skipped } && parsed.options.startedBy == nil

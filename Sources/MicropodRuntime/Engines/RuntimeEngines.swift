@@ -139,12 +139,24 @@ public struct EngineConfig: Codable, Sendable, Equatable {
     public var engines: [String: Engine] = [:]
     /// `InstallOrigin` raw value: "fresh-install" makes hvf the default and
     /// the Apple runtime opt-in; "existing-install" (or none) keeps Apple.
+    /// It records how the install began, not who set `default`.
     public var defaultOrigin: String?
+    /// The default `micropod setup --headless` replaced when it made the
+    /// engine the default (`EngineRegistry.adoptDefault(fromSetup:)`):
+    /// `micropod runtime use <previousDefault>` puts it back. Present only
+    /// while `default` is the one setup chose; choosing a default any other
+    /// way removes it. 0.14.4 and earlier read past the key (and drop it
+    /// when they write the file).
+    public var previousDefault: String?
 
-    public init(default: String? = nil, engines: [String: Engine] = [:], defaultOrigin: String? = nil) {
+    public init(
+        default: String? = nil, engines: [String: Engine] = [:], defaultOrigin: String? = nil,
+        previousDefault: String? = nil
+    ) {
         self.default = `default`
         self.engines = engines
         self.defaultOrigin = defaultOrigin
+        self.previousDefault = previousDefault
     }
 
     /// Every key is optional: a hand-written `{"default": "hvf"}` is a
@@ -154,6 +166,7 @@ public struct EngineConfig: Codable, Sendable, Equatable {
         self.default = try container.decodeIfPresent(String.self, forKey: .default)
         engines = try container.decodeIfPresent([String: Engine].self, forKey: .engines) ?? [:]
         defaultOrigin = try container.decodeIfPresent(String.self, forKey: .defaultOrigin)
+        previousDefault = try container.decodeIfPresent(String.self, forKey: .previousDefault)
     }
 
     public var origin: InstallOrigin? { defaultOrigin.flatMap(InstallOrigin.init(rawValue:)) }
@@ -181,19 +194,78 @@ public struct EngineConfig: Codable, Sendable, Equatable {
         InstallOrigin.configURL(environment: environment)
     }
 
-    static func load(from url: URL) -> EngineConfig {
-        guard let data = try? Data(contentsOf: url),
-            let config = try? JSONDecoder().decode(EngineConfig.self, from: data)
-        else { return EngineConfig() }
-        return config
+    /// runtimes.json as one read found it.
+    enum Read: Equatable {
+        /// There is no file: every setting is its default.
+        case missing
+        case config(EngineConfig)
+        /// The file is there but cannot be read or does not decode (why):
+        /// half-written (`jq … > runtimes.json` truncates it first), or a
+        /// hand edit with a stray comma. Not an empty configuration.
+        case unreadable(String)
     }
 
-    func save(to url: URL) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    static func read(from url: URL) -> Read {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            var info = stat()
+            if lstat(url.path, &info) != 0, errno == ENOENT { return .missing }
+            return .unreadable("cannot be read: \(error.localizedDescription)")
+        }
+        guard !data.isEmpty else { return .unreadable("is empty") }
+        do {
+            return .config(try JSONDecoder().decode(EngineConfig.self, from: data))
+        } catch {
+            return .unreadable("does not parse: \(Self.reason(error))")
+        }
+    }
+
+    /// A decoding error as the place and what is wrong there, not
+    /// Foundation's "isn't in the correct format".
+    static func reason(_ error: any Error) -> String {
+        guard let decoding = error as? DecodingError else { return error.localizedDescription }
+        let context: DecodingError.Context
+        switch decoding {
+        case .dataCorrupted(let found), .keyNotFound(_, let found), .typeMismatch(_, let found),
+            .valueNotFound(_, let found):
+            context = found
+        @unknown default: return error.localizedDescription
+        }
+        let underlying = (context.underlyingError as NSError?)?.userInfo[NSDebugDescriptionErrorKey] as? String
+        let detail = underlying ?? context.debugDescription
+        let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+        return path.isEmpty ? detail : "\(path): \(detail)"
+    }
+
+    /// The file's configuration; every default when there is none or it
+    /// does not decode (one-shot readers: a registry keeps the last one
+    /// that did).
+    static func load(from url: URL) -> EngineConfig {
+        if case .config(let config) = read(from: url) { return config }
+        return EngineConfig()
+    }
+
+    /// Writes the file whole beside `url` and renames it into place, and
+    /// returns that file's stamp, taken before the rename (which keeps it):
+    /// the stamp is this write's even when another process replaces the
+    /// file right after it, never the other process's.
+    @discardableResult
+    func save(to url: URL) throws -> EngineRegistry.ConfigStamp? {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(self).write(to: url, options: .atomic)
+        let staged = directory.appendingPathComponent(".\(url.lastPathComponent).\(getpid()).\(UUID().uuidString)")
+        try encoder.encode(self).write(to: staged)
+        let stamp = EngineRegistry.ConfigStamp.of(staged)
+        guard rename(staged.path, url.path) == 0 else {
+            let code = errno
+            unlink(staged.path)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        return stamp
     }
 }
 
@@ -203,25 +275,31 @@ public struct EngineConfig: Codable, Sendable, Equatable {
 /// `RuntimeServices`) because they must survive the apple backend's
 /// CLI→native swaps: sandbox sessions are owned by this process.
 ///
-/// The configuration follows `engines.json` on disk: another process
+/// The configuration follows `runtimes.json` on disk: another process
 /// changing it (`micropod runtime use hvf`, `micropod setup --headless`, a
 /// rig cutover) is read on the next read after it, so a long-lived API (the
 /// app's, a LaunchAgent's) never answers for a default runtime the Mac no
 /// longer has: a client that runs `micropod runtime use hvf` and then pings
-/// sees hvf.
+/// sees hvf. A file that is there but does not decode (half-written, or a
+/// hand edit with a stray comma) is not adopted: the last configuration
+/// that decoded stays in use, it is said once, and nothing is written over
+/// it. Only a missing file resets every setting.
 public final class EngineRegistry: Sendable {
     public static let shared = EngineRegistry()
 
     private struct State {
+        /// The last configuration that decoded (every default when none has).
         var config: EngineConfig
         var docker: DockerEngine
         var hvf: HVFEngine
-        /// The file `config` was read from (nil: there was none).
+        /// The file as last examined (nil: there was none): `config`'s, or
+        /// one that did not decode, so it is not parsed again until it
+        /// changes.
         var stamp: ConfigStamp?
         var checkedAt: ContinuousClock.Instant
     }
 
-    /// Identity and change time of `engines.json`: a rename-into-place
+    /// Identity and change time of `runtimes.json`: a rename-into-place
     /// (`save` writes atomically) changes the inode, an edit the mtime.
     struct ConfigStamp: Equatable, Sendable {
         var device: Int32
@@ -240,10 +318,15 @@ public final class EngineRegistry: Sendable {
     }
 
     private let state: Mutex<State>
-    /// How often a read may look at `engines.json` again: every read by
+    /// Held across a change's read, edit and write of `runtimes.json`, so
+    /// two changes in this process never write over each other.
+    private let writing = Mutex(())
+    /// How often a read may look at `runtimes.json` again: every read by
     /// default (one `stat`); a longer interval only where reads are hot and
     /// staleness is harmless.
     private let refreshInterval: Duration
+    /// Says that `runtimes.json` did not decode, once per version of it.
+    private let log: @Sendable (String) -> Void
     private let configURL: URL
     private let dockerEnvironment: [String: String]
     /// `MICROPOD_DEFAULT_RUNTIME` overrides the persisted default (CI jobs).
@@ -257,15 +340,42 @@ public final class EngineRegistry: Sendable {
     public let sandbox: SandboxEngine
     private let ci: DockerEngine
 
-    public init(
+    /// Where a read or a change of `runtimes.json` stands; tests hold one
+    /// there to interleave another.
+    enum Checkpoint: Sendable {
+        /// A read has read the file and not yet adopted it.
+        case read
+        /// A change has written the file and not yet adopted it.
+        case written
+    }
+    private let checkpoint: @Sendable (Checkpoint) -> Void
+
+    public convenience init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        sandbox: SandboxEngine = SandboxEngine(), refreshInterval: Duration = .zero
+        sandbox: SandboxEngine = SandboxEngine(), refreshInterval: Duration = .zero,
+        log: @escaping @Sendable (String) -> Void = EngineRegistry.stderrLog
+    ) {
+        self.init(
+            environment: environment, sandbox: sandbox, refreshInterval: refreshInterval, log: log,
+            checkpoint: { _ in })
+    }
+
+    init(
+        environment: [String: String], sandbox: SandboxEngine, refreshInterval: Duration,
+        log: @escaping @Sendable (String) -> Void, checkpoint: @escaping @Sendable (Checkpoint) -> Void
     ) {
         configURL = EngineConfig.url(environment: environment)
         self.refreshInterval = refreshInterval
+        self.log = log
+        self.checkpoint = checkpoint
         dockerEnvironment = environment.filter { $0.key == "DOCKER_HOST" || $0.key == "DOCKER_API_VERSION" }
         let stamp = ConfigStamp.of(configURL)
-        let config = EngineConfig.load(from: configURL)
+        var config = EngineConfig()
+        switch EngineConfig.read(from: configURL) {
+        case .missing: break
+        case .config(let read): config = read
+        case .unreadable(let why): log(Self.notAdopted(configURL, why, keeping: nil))
+        }
         envDefault = environment["MICROPOD_DEFAULT_RUNTIME"]
         legacyApple = environment["MICROPOD_LEGACY_APPLE"] == "1"
         machineSockets = (
@@ -281,28 +391,66 @@ public final class EngineRegistry: Sendable {
                 hvf: HVFEngine(environment: environment), stamp: stamp, checkedAt: .now))
     }
 
-    /// Reads `engines.json` again when another process changed it: at most
-    /// once per `refreshInterval` unless `force`, and only when its stamp
-    /// (one `stat`) differs, so a read almost never parses the file.
-    private func refreshFromDisk(force: Bool = false) {
+    public static let stderrLog: @Sendable (String) -> Void = { message in
+        FileHandle.standardError.write(Data("micropod: \(message)\n".utf8))
+    }
+
+    /// The line said once for a `runtimes.json` that is there but does not
+    /// decode; `keeping` is the default still in effect from the last file
+    /// that did (nil: none has, in this process).
+    static func notAdopted(_ url: URL, _ why: String, keeping: String?) -> String {
+        let kept =
+            keeping.map { "the configuration read before it stays in use (default \($0))" }
+            ?? "every setting keeps its default until it does"
+        return "\(url.path) \(why): \(kept); nothing is written over it until it decodes (fix it, or move it aside "
+            + "to start over)"
+    }
+
+    /// Reads `runtimes.json` again when another process changed it: at most
+    /// once per `refreshInterval`, and only when its stamp (one `stat`)
+    /// differs, so a read almost never parses the file.
+    private func refreshFromDisk() {
         let now = ContinuousClock.now
         let due = state.withLock { state -> Bool in
-            guard force || now - state.checkedAt >= refreshInterval else { return false }
+            guard now - state.checkedAt >= refreshInterval else { return false }
             state.checkedAt = now
             return true
         }
         guard due else { return }
+        // Taken before the read: a change after it shows as a new stamp on
+        // the next read, never as one this read claims to have seen.
         let stamp = ConfigStamp.of(configURL)
         guard state.withLock({ $0.stamp != stamp }) else { return }
-        let config = EngineConfig.load(from: configURL)
-        state.withLock { state in
-            let endpoint = config.engines["docker"]?.endpoint
-            if state.config.engines["docker"]?.endpoint != endpoint {
-                state.docker = DockerEngine(endpoint: endpoint, environment: dockerEnvironment)
+        let read = EngineConfig.read(from: configURL)
+        checkpoint(.read)
+        let message = state.withLock { state -> String? in
+            switch read {
+            case .missing:
+                adopt(EngineConfig(), stamp: stamp, into: &state)
+            case .config(let config):
+                adopt(config, stamp: stamp, into: &state)
+            case .unreadable(let why):
+                // Kept: the last configuration that decoded. Remembered: this
+                // file, so it is parsed (and said) again only once it changes.
+                state.stamp = stamp
+                return Self.notAdopted(
+                    configURL, why, keeping: Self.defaultName(config: state.config, environmentDefault: nil))
             }
-            state.config = config
-            state.stamp = stamp
+            return nil
         }
+        if let message { log(message) }
+    }
+
+    /// `config`, read from (or just written to) the file at `stamp`, as the
+    /// one in use: the two always change together, under the one lock, so a
+    /// configuration is never paired with another file's stamp.
+    private func adopt(_ config: EngineConfig, stamp: ConfigStamp?, into state: inout State) {
+        let endpoint = config.engines["docker"]?.endpoint
+        if state.config.engines["docker"]?.endpoint != endpoint {
+            state.docker = DockerEngine(endpoint: endpoint, environment: dockerEnvironment)
+        }
+        state.config = config
+        state.stamp = stamp
     }
 
     public static let engineNames = ["apple", "docker", "sandbox", "ci", "hvf"]
@@ -401,15 +549,82 @@ public final class EngineRegistry: Sendable {
         try await select(name, target: name == "apple" ? apple : engine(name)!)
     }
 
-    /// `setDefault` for an engine this registry holds (every one but
-    /// Apple's, which lives with the backend): `micropod setup --headless`
-    /// makes the engine it just set up the default this way.
-    public func setDefault(_ rawName: String) async throws {
+    /// `runtimes.json`'s default, whatever `MICROPOD_DEFAULT_RUNTIME` says.
+    public struct PersistedDefault: Sendable, Equatable {
+        public var name: String
+        /// Someone chose it on this Mac (`micropod runtime use`, the app,
+        /// `SetRigMode`, a hand edit): `micropod setup --headless` leaves it.
+        /// False when the file names none (the implicit default), names the
+        /// first-run pin's (`fresh-install`'s hvf), or names the one setup
+        /// chose (it recorded `previousDefault`).
+        public var chosen: Bool
+
+        public init(name: String, chosen: Bool) {
+            self.name = name
+            self.chosen = chosen
+        }
+    }
+
+    public var persistedDefault: PersistedDefault { Self.persistedDefault(config) }
+
+    static func persistedDefault(_ config: EngineConfig) -> PersistedDefault {
+        guard let explicit = config.default.map(canonicalName) else {
+            return PersistedDefault(name: config.implicitDefault, chosen: false)
+        }
+        let pinned = config.origin == .fresh && explicit == InstallOrigin.freshDefaultRuntime
+        return PersistedDefault(name: explicit, chosen: config.previousDefault == nil && !pinned)
+    }
+
+    /// `MICROPOD_DEFAULT_RUNTIME`, when set: it wins over `runtimes.json` in
+    /// every process that has it.
+    public var environmentDefault: String? { envDefault.map(Self.canonicalName) }
+
+    /// What `adoptDefault(fromSetup:)` did.
+    public enum SetupDefault: Sendable, Equatable {
+        /// The engine was the default in `runtimes.json` already.
+        case already
+        /// Someone chose this default on this Mac: left as it is.
+        case chosen(String)
+        /// The engine is the default now; `previous` was, and is recorded as
+        /// `previousDefault` (`micropod runtime use <previous>` puts it back).
+        case selected(previous: String)
+    }
+
+    /// `micropod setup --headless`'s last step, once the engine it set up
+    /// runs: makes `rawName` the default in `runtimes.json` when the file
+    /// names no default, or names one setup chose before; a default someone
+    /// chose (`PersistedDefault.chosen`) is left. Decided on the file as it
+    /// is when written, under the write lock, so a `micropod runtime use`
+    /// just before it is never overwritten.
+    public func adoptDefault(fromSetup rawName: String) async throws -> SetupDefault {
         let name = Self.canonicalName(rawName)
         guard name != "apple", Self.engineNames.contains(name), let target = engine(name) else {
             throw MicropodError.message("failedPrecondition: unknown runtime '\(rawName)'")
         }
-        try await select(name, target: target)
+        let before = persistedDefault
+        if before.name == name { return .already }
+        if before.chosen { return .chosen(before.name) }
+        let probe = await target.probe()
+        guard probe.available else {
+            throw MicropodError.message("failedPrecondition: runtime '\(name)' unavailable: \(probe.reason)")
+        }
+        var outcome = SetupDefault.already
+        try mutate { config in
+            let current = Self.persistedDefault(config)
+            if current.name == name { return false }
+            if current.chosen {
+                outcome = .chosen(current.name)
+                return false
+            }
+            // A default setup chose before keeps the one it replaced first.
+            let previous = config.previousDefault ?? current.name
+            config.previousDefault = previous
+            config.default = name
+            config.engines[name, default: .init()].enabled = true
+            outcome = .selected(previous: previous)
+            return true
+        }
+        return outcome
     }
 
     private func select(_ name: String, target: any RuntimeEngine) async throws {
@@ -419,7 +634,10 @@ public final class EngineRegistry: Sendable {
         }
         try mutate { config in
             config.default = name
+            // Chosen now, not setup's: setup leaves it from here on.
+            config.previousDefault = nil
             config.engines[name, default: .init()].enabled = true
+            return true
         }
     }
 
@@ -447,17 +665,13 @@ public final class EngineRegistry: Sendable {
                 throw MicropodError.message("invalidArgument: \(refusal)")
             }
         }
+        // A new endpoint takes effect as the change is adopted (`adopt`).
         try mutate { config in
             if let enabled { config.engines[name, default: .init()].enabled = enabled }
             if let endpoint {
                 config.engines[name, default: .init()].endpoint = endpoint.isEmpty ? nil : endpoint
             }
-        }
-        if endpoint != nil {
-            state.withLock {
-                $0.docker = DockerEngine(
-                    endpoint: $0.config.engines["docker"]?.endpoint, environment: dockerEnvironment)
-            }
+            return true
         }
     }
 
@@ -489,17 +703,36 @@ public final class EngineRegistry: Sendable {
         return nil
     }
 
-    private func mutate(_ body: (inout EngineConfig) -> Void) throws {
-        // From the file as it is now: a change another process made since
-        // the last read is kept, not overwritten with this one's old copy.
-        refreshFromDisk(force: true)
-        let snapshot = state.withLock { state -> EngineConfig in
-            body(&state.config)
-            return state.config
+    /// Changes `runtimes.json` as it is on disk now, so a change another
+    /// process made since the last read is kept, not overwritten with this
+    /// one's old copy; `body` returns false when there is nothing to write.
+    /// A file that is there but does not decode is never written over: the
+    /// change is refused with the file's path and what is wrong with it,
+    /// and the last configuration that decoded stays in use.
+    private func mutate(_ body: (inout EngineConfig) -> Bool) throws {
+        try writing.withLock { _ in
+            let stamp = ConfigStamp.of(configURL)
+            var config: EngineConfig
+            switch EngineConfig.read(from: configURL) {
+            case .missing: config = EngineConfig()
+            case .config(let read): config = read
+            case .unreadable(let why):
+                throw MicropodError.message(
+                    "failedPrecondition: \(configURL.path) \(why); nothing was changed: fix the file (or move it "
+                        + "aside to start over) and try again")
+            }
+            guard body(&config) else {
+                state.withLock { adopt(config, stamp: stamp, into: &$0) }
+                return
+            }
+            let written = try config.save(to: configURL)
+            checkpoint(.written)
+            // The configuration and the stamp of the file it was written as,
+            // together: a read that raced this one may have stored an older
+            // file's configuration, but never with this file's stamp, so the
+            // next read reads this file again.
+            state.withLock { adopt(config, stamp: written, into: &$0) }
         }
-        try snapshot.save(to: configURL)
-        let stamp = ConfigStamp.of(configURL)
-        state.withLock { $0.stamp = stamp }
     }
 
     /// `ListRuntimes` payload; `apple` is the live apple engine.

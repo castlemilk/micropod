@@ -41,10 +41,12 @@ extension APIHandlers {
         do {
             switch method {
             case "GetSystem":
-                // The engine as the default runtime answers for itself, first:
-                // a dedicated Apple runtime beside it (used or not) is another
-                // engine, not what this API serves by default.
-                if defaultHVFMachine == nil, versionEnvironment.role == .connect,
+                // The engine as the default runtime answers for itself, first,
+                // once it is installed: a dedicated Apple runtime beside it
+                // (used or not) is another engine, not what this API serves by
+                // default. Not installed, the dedicated runtime answers as
+                // before the engine was the default.
+                if installedDefaultHVFMachine == nil, versionEnvironment.role == .connect,
                     versionEnvironment.usesDedicatedRuntime()
                 {
                     return reply(try await dedicatedSystem())
@@ -94,9 +96,10 @@ extension APIHandlers {
                 return reply(snapshot)
 
             case "Ping":
-                // As GetSystem: the default engine first, so a client (a
-                // Cuttlefish rig) reads `hvf` whatever else is installed.
-                if defaultHVFMachine == nil, versionEnvironment.role == .connect,
+                // As GetSystem: the installed default engine first, so a
+                // client (a Cuttlefish rig) reads `hvf` whatever else is
+                // installed.
+                if installedDefaultHVFMachine == nil, versionEnvironment.role == .connect,
                     versionEnvironment.usesDedicatedRuntime()
                 {
                     return reply(try await dedicatedPing(services))
@@ -745,6 +748,15 @@ extension APIHandlers {
         return (engineRegistry.engine("hvf") as? HVFEngine)?.machine
     }
 
+    /// `defaultHVFMachine` once its assets are on disk: only then does it
+    /// answer ahead of a dedicated runtime (and, on the desktop account's
+    /// API, ahead of Apple's admission gate). The name alone as the default,
+    /// with nothing installed, changes nothing a client of this Mac saw.
+    var installedDefaultHVFMachine: HVFMachineClient? {
+        guard let machine = defaultHVFMachine, machine.layout.missingAssets().isEmpty else { return nil }
+        return machine
+    }
+
     /// `hvf-machine` in Ping and GetSystem `components`: the readiness
     /// status and why (`machine status`'s summary).
     static func hvfMachineComponent(_ readiness: HVFMachineReadiness) -> Micropod_V1_ComponentVersion {
@@ -766,16 +778,21 @@ extension APIHandlers {
     private func ping(_ services: RuntimeServices) async -> Micropod_V1_PingResponse {
         var response = Micropod_V1_PingResponse()
         let maintenance = versionEnvironment.runtimeAdmission().isClosed
+        // The Apple runtime's admission gate holds Apple's workloads, not the
+        // engine's: on the desktop account's API an installed default engine
+        // answers ahead of it, and maintenance shows on the Apple component,
+        // never as the engine's status. Anywhere else (the dedicated
+        // runtime's own API, an engine that is only a name), maintenance
+        // answers first, as it always did.
+        let engineAhead = versionEnvironment.role == .connect && installedDefaultHVFMachine != nil
         // hvf as the default runtime answers for itself, without Apple's
         // `container` daemon, and from live machine state only: `running`,
         // `caches-v2` and `buildkit` mean a supervisor is up, the guest
         // answered `_ping` and the bundle ships them. Anything else is the
         // machine's own not-ready status (`stopped`, `starting`, `failed`,
         // `not-ready`, `not-installed`, …), with the why in the
-        // `hvf-machine` component. The Apple runtime's admission gate holds
-        // Apple's workloads, not the engine's: maintenance shows on the
-        // Apple component, never as the engine's status.
-        if let machine = defaultHVFMachine {
+        // `hvf-machine` component.
+        if !maintenance || engineAhead, let machine = defaultHVFMachine {
             response.features = Self.pingFeatures(services)
             response.defaultRuntime = engineRegistry.defaultName
             // The default machine, down without a stop being asked for, is

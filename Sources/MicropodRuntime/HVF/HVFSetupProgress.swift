@@ -18,7 +18,8 @@ public struct HVFSetupEvent: Codable, Sendable, Equatable {
 
     public var kind: Kind
     /// runtime-files, disk, cache-disk, start, default-runtime, or an extra
-    /// step: autostart, api, links, sandbox-kernel, docker.
+    /// step: autostart, api, links, sandbox-kernel, docker, and, last,
+    /// `--headless`'s default.
     public var step: String?
     public var state: String?
     public var detail: String
