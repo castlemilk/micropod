@@ -715,6 +715,237 @@
     "name": "machine_status"
   },
   {
+    "description": "Preview which per-project / per-GitHub-runner volume grants, resolved sources, effective ro/rw modes and injected env vars a container will receive.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "labels": {
+          "description": "KEY=VALUE container labels (e.g. cuttle.owner=...).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "name": {
+          "description": "Container name.",
+          "type": "string"
+        },
+        "project": {
+          "description": "Project name.",
+          "type": "string"
+        },
+        "runner": {
+          "description": "GitHub runner / repository name (e.g. dorja-labs/sfh-next).",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Cache scope (e.g. cf-sfh-next-02d5540b2b74).",
+          "type": "string"
+        },
+        "trust": {
+          "description": "Trust tier to simulate (default untrusted).",
+          "enum": [
+            "untrusted",
+            "trusted"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "machine_volume_explain"
+  },
+  {
+    "description": "Grant or update per-project or per-GitHub-runner volume access or automatic mounts on the shared HVF machine (host share subpath or named Docker volume). Hot-reloads live within ~2 s without restarting the VM.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "auto_mount": {
+          "description": "Automatically mount this volume into matching containers at create.",
+          "type": "boolean"
+        },
+        "env": {
+          "description": "KEY=VALUE environment variables injected when auto_mount attaches this grant.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "id": {
+          "description": "Unique grant identifier ([A-Za-z0-9][A-Za-z0-9_.-]{0,63}).",
+          "type": "string"
+        },
+        "labels": {
+          "description": "KEY=PATTERN container label selectors (all must match).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "names": {
+          "description": "Glob patterns matched against the container name.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "projects": {
+          "description": "Project patterns matching io.micropod.project or cf-<project>-* cache scopes.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "read_only": {
+          "description": "Force read-only for every matched container.",
+          "type": "boolean"
+        },
+        "runners": {
+          "description": "GitHub runner / repo patterns (e.g. dorja-labs/sfh-next); matches io.micropod.runner, github.repository, and Cuttlefish cuttle.owner.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "scopes": {
+          "description": "Glob patterns matched against io.micropod.cache.scope.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "string"
+          ]
+        },
+        "source": {
+          "description": "share:<name>[/sub], volume:<name>[/sub], or an absolute host path inside a configured share.",
+          "type": "string"
+        },
+        "target": {
+          "description": "Container mount path (required when auto_mount is true).",
+          "type": "string"
+        },
+        "trust": {
+          "description": "Minimum trust tier required (default any).",
+          "enum": [
+            "any",
+            "trusted"
+          ],
+          "type": "string"
+        },
+        "untrusted_read_only": {
+          "description": "Downgrade untrusted containers (e.g. untrusted PR runners) to read-only (default true).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "type": "object"
+    },
+    "name": "machine_volume_grant"
+  },
+  {
+    "description": "Revoke a per-project / per-GitHub-runner volume grant on the shared HVF machine. Hot-reloads live within ~2 s without restarting the VM.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Grant identifier to revoke.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "machine_volume_revoke"
+  },
+  {
+    "description": "Add, update, or remove an extra macOS host directory Virtio-FS share on the shared HVF machine (default-deny isolation). Adding a new share while the machine runs requires one restart so micropod-vmm attaches the device; removing revokes container access immediately.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "description": "Add/update or remove a host share.",
+          "enum": [
+            "add",
+            "remove"
+          ],
+          "type": "string"
+        },
+        "default_access": {
+          "description": "add: access when no grant matches (default deny).",
+          "enum": [
+            "deny",
+            "ro",
+            "rw"
+          ],
+          "type": "string"
+        },
+        "force": {
+          "description": "remove: also revoke any volume grants referencing this share.",
+          "type": "boolean"
+        },
+        "guest_path": {
+          "description": "add: mount path inside the Linux VM (defaults to host_path).",
+          "type": "string"
+        },
+        "host_path": {
+          "description": "add: canonical macOS host directory path (e.g. /Volumes/gamma-systems-1).",
+          "type": "string"
+        },
+        "name": {
+          "description": "Share name ([a-z0-9][a-z0-9_-]{0,31}).",
+          "type": "string"
+        },
+        "read_only": {
+          "description": "add: mount read-only inside the guest (MS_RDONLY).",
+          "type": "boolean"
+        },
+        "required": {
+          "description": "add: fail VM boot if host_path is missing (default false skips unplugged drives).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "machine_volume_share"
+  },
+  {
+    "description": "List extra macOS host Virtio-FS shares (with live mounted/pending-restart status and counters) and per-project / per-GitHub-runner volume grants configured on the shared HVF machine.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "machine_volumes"
+  },
+  {
     "description": "Resource usage over time, as recorded by the Micropod app (10 s points for 3 h, 1 min for 48 h, 15 min for 30 days): per metric the peak, average and latest value plus a sparkline.",
     "inputSchema": {
       "additionalProperties": false,

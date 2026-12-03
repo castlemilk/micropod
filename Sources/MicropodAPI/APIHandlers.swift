@@ -519,6 +519,44 @@ final class APIHandlers: Sendable {
                         status, ["code": error.code.rawValue, "message": error.message, "error": error.message])
                 }
 
+            case ("rig", .get) where segments == ["v1", "rig", "volumes"]:
+                return try await restVolumeCall { try await machineVolumes() }
+
+            case ("rig", .put) where segments == ["v1", "rig", "volumes", "shares"]:
+                return try await restVolumeCall {
+                    let req = try decode(Micropod_V1_UpsertMachineVolumeShareRequest.self, request.body, binary: false)
+                    return try upsertMachineVolumeShare(req)
+                }
+
+            case ("rig", .delete) where segments.count == 5 && segments[2] == "volumes" && segments[3] == "shares":
+                let shareName = segments[4].removingPercentEncoding ?? segments[4]
+                let force = request.query["force"] == "true" || request.query["force"] == "1"
+                return try await restVolumeCall {
+                    try removeMachineVolumeShare(
+                        .with {
+                            $0.name = shareName
+                            $0.force = force
+                        })
+                }
+
+            case ("rig", .put) where segments == ["v1", "rig", "volumes", "grants"]:
+                return try await restVolumeCall {
+                    let req = try decode(Micropod_V1_UpsertMachineVolumeGrantRequest.self, request.body, binary: false)
+                    return try upsertMachineVolumeGrant(req)
+                }
+
+            case ("rig", .delete) where segments.count == 5 && segments[2] == "volumes" && segments[3] == "grants":
+                let grantID = segments[4].removingPercentEncoding ?? segments[4]
+                return try await restVolumeCall {
+                    try revokeMachineVolumeGrant(.with { $0.id = grantID })
+                }
+
+            case ("rig", .post) where segments == ["v1", "rig", "volumes", "explain"]:
+                return try await restVolumeCall {
+                    let req = try decode(Micropod_V1_ExplainMachineVolumesRequest.self, request.body, binary: false)
+                    return try explainMachineVolumes(req)
+                }
+
             case ("rig", .get) where segments == ["v1", "rig", "capacity"]:
                 do {
                     return unary(try await machineCapacity())

@@ -146,6 +146,9 @@ public struct HVFMachineLayout: Sendable, Equatable {
     public var guestConfigDirectory: URL { runDirectory.appendingPathComponent("guest-config") }
     /// The rendered `HVFMachineCachePolicy` the guest engine re-reads.
     public var cachePolicyFile: URL { guestConfigDirectory.appendingPathComponent(HVFMachineCachePolicy.fileName) }
+    /// The rendered `HVFMachineVolumePolicy` (extra shares + per-project/runner grants)
+    /// that guest init mounts and the guest engine hot-reloads.
+    public var volumePolicyFile: URL { guestConfigDirectory.appendingPathComponent(HVFMachineVolumePolicy.fileName) }
     /// The tool bundle's build manifest (`ci/build-runner-tools.sh`).
     public var toolsManifest: URL { tools.appendingPathComponent(HVFToolsManifest.path) }
     public var logsDirectory: URL { root.appendingPathComponent("logs") }
@@ -345,6 +348,12 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     /// the behaviour before micropod-vmm refused them (`--host-reach
     /// allow`), for a development machine only. Applies at the next start.
     public var hostReach: String?
+    /// Additional macOS host directories exposed via Virtio-FS (`--share mp-vol-<name>:<hostPath>`)
+    /// beyond the primary `workspace` share. Access is governed per-project/per-runner by `volumes`.
+    public var shares: [HVFMachineShare]
+    /// Per-project and per-GitHub-runner volume access and auto-mount grants;
+    /// hot-reloaded by the guest engine without restarting the VM.
+    public var volumes: HVFMachineVolumePolicy?
 
     /// The values `amd64` takes.
     public static let amd64Settings = ["auto", "off"]
@@ -356,7 +365,7 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case schema, cpus, memoryMiB, workspace, publishedNet, console, shutdownTimeoutSeconds, kernelArguments
         case extraArguments, allowHostPorts, depproxyPort, cache
-        case cacheDiskBytes, osDiskFlush, amd64, watchdog, hostReach
+        case cacheDiskBytes, osDiskFlush, amd64, watchdog, hostReach, shares, volumes
     }
 
     public init(
@@ -365,7 +374,8 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         shutdownTimeoutSeconds: Int = 10, kernelArguments: [String] = [], extraArguments: [String] = [],
         allowHostPorts: [UInt16] = [], depproxyPort: UInt16 = HVFMachineConfig.defaultDepproxyPort,
         cache: HVFMachineCachePolicy? = nil, cacheDiskBytes: UInt64? = nil, osDiskFlush: String? = nil,
-        amd64: String? = nil, watchdog: HVFGuestWatchdogConfig? = nil, hostReach: String? = nil
+        amd64: String? = nil, watchdog: HVFGuestWatchdogConfig? = nil, hostReach: String? = nil,
+        shares: [HVFMachineShare] = [], volumes: HVFMachineVolumePolicy? = nil
     ) {
         self.schema = schema
         self.cpus = cpus
@@ -384,6 +394,8 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         self.amd64 = amd64
         self.watchdog = watchdog
         self.hostReach = hostReach
+        self.shares = shares
+        self.volumes = volumes
     }
 
     public init(from decoder: any Decoder) throws {
@@ -409,6 +421,8 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         amd64 = try c.decodeIfPresent(String.self, forKey: .amd64)
         watchdog = try c.decodeIfPresent(HVFGuestWatchdogConfig.self, forKey: .watchdog)
         hostReach = try c.decodeIfPresent(String.self, forKey: .hostReach)
+        shares = try c.decodeIfPresent([HVFMachineShare].self, forKey: .shares) ?? []
+        volumes = try c.decodeIfPresent(HVFMachineVolumePolicy.self, forKey: .volumes)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -430,6 +444,8 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         try c.encodeIfPresent(amd64, forKey: .amd64)
         try c.encodeIfPresent(watchdog, forKey: .watchdog)
         try c.encodeIfPresent(hostReach, forKey: .hostReach)
+        if !shares.isEmpty { try c.encode(shares, forKey: .shares) }
+        if let volumes, !volumes.grants.isEmpty { try c.encode(volumes, forKey: .volumes) }
     }
 
     /// `cache`, or the defaults when machine.json has none.
@@ -493,7 +509,7 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         try HVFFiles.writeAtomically(try encoder.encode(self), to: url)
     }
 
-    public func validate() throws {
+    public func validate(machineRoot: URL? = nil) throws {
         guard schema == Self.currentSchema else {
             throw MicropodError.message(
                 "failedPrecondition: hvf machine config schema \(schema) is not supported (want \(Self.currentSchema))")
@@ -576,6 +592,7 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
         }
         try cache?.validate()
         try watchdog?.validate()
+        try (volumes ?? HVFMachineVolumePolicy()).validate(shares: shares, machineRoot: machineRoot)
     }
 
     /// How long the supervisor waits after SIGTERM before SIGKILL: past the
@@ -662,6 +679,21 @@ public enum HVFVMMCommand {
             "--share", "oci-tools:\(payload.tools.path):ro",
             "--share", "\(configShareTag):\(layout.guestConfigDirectory.path)",
         ]
+        // Additional host volumes/shares configured in machine.json `shares`.
+        // Shared writable on the VMM side so host-side changes stay live;
+        // guest-init / guest runner enforce MS_RDONLY when share.readOnly is true.
+        for share in config.shares {
+            try share.validate(machineRoot: layout.root)
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: share.hostPath, isDirectory: &isDir)
+            if exists && isDir.boolValue {
+                args += ["--share", "\(share.virtiofsTag):\(share.hostPath)"]
+            } else if share.required {
+                throw MicropodError.message(
+                    "failedPrecondition: required share '\(share.name)' host directory does not exist: \(share.hostPath)"
+                )
+            }
+        }
         // The VMM adds the share and the guest boot argument itself.
         if let workspace = config.workspace { args += ["--workspace", workspace] }
         args += ["--vsock-expose", "\(layout.dockerSocket.path):\(dockerGuestPort)"]

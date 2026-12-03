@@ -134,6 +134,36 @@ func (c *controlPlane) SetMachineResources(_ context.Context, r *connect.Request
 	return connect.NewResponse(&micropodv1.SetMachineResourcesResult{Changes: []string{fmt.Sprintf("vCPUs 16 → %d at the next restart", r.Msg.GetCpus())}}), nil
 }
 
+func (c *controlPlane) GetMachineVolumes(_ context.Context, r *connect.Request[micropodv1.Empty]) (*connect.Response[micropodv1.MachineVolumes], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.MachineVolumes{Version: 1, Live: true, Shares: []*micropodv1.MachineVolumeShare{{Name: "gamma-1", Status: "mounted", Mounted: true}}}), nil
+}
+
+func (c *controlPlane) UpsertMachineVolumeShare(_ context.Context, r *connect.Request[micropodv1.UpsertMachineVolumeShareRequest]) (*connect.Response[micropodv1.UpsertMachineVolumeShareResult], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.UpsertMachineVolumeShareResult{Share: &micropodv1.MachineVolumeShare{Name: r.Msg.GetName(), HostPath: r.Msg.GetHostPath()}, RestartRequired: true}), nil
+}
+
+func (c *controlPlane) RemoveMachineVolumeShare(_ context.Context, r *connect.Request[micropodv1.RemoveMachineVolumeShareRequest]) (*connect.Response[micropodv1.RemoveMachineVolumeShareResult], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.RemoveMachineVolumeShareResult{RemovedShare: r.Msg.GetName()}), nil
+}
+
+func (c *controlPlane) UpsertMachineVolumeGrant(_ context.Context, r *connect.Request[micropodv1.UpsertMachineVolumeGrantRequest]) (*connect.Response[micropodv1.UpsertMachineVolumeGrantResult], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.UpsertMachineVolumeGrantResult{Grant: &micropodv1.MachineVolumeGrant{Id: r.Msg.GetId(), Source: r.Msg.GetSource()}, HotReloaded: true}), nil
+}
+
+func (c *controlPlane) RevokeMachineVolumeGrant(_ context.Context, r *connect.Request[micropodv1.RevokeMachineVolumeGrantRequest]) (*connect.Response[micropodv1.RevokeMachineVolumeGrantResult], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.RevokeMachineVolumeGrantResult{RevokedId: r.Msg.GetId(), HotReloaded: true}), nil
+}
+
+func (c *controlPlane) ExplainMachineVolumes(_ context.Context, r *connect.Request[micropodv1.ExplainMachineVolumesRequest]) (*connect.Response[micropodv1.ExplainMachineVolumesResult], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.ExplainMachineVolumesResult{Trusted: r.Msg.GetTrusted(), Matches: []*micropodv1.MatchedMachineVolumeGrant{{Id: "sfh-datasets", EffectiveReadOnly: !r.Msg.GetTrusted()}}}), nil
+}
+
 func (c *controlPlane) ListEngineContainerStats(_ context.Context, r *connect.Request[micropodv1.EngineStatsQuery]) (*connect.Response[micropodv1.EngineContainerStatsList], error) {
 	c.saw(r.Spec().Procedure)
 	return connect.NewResponse(&micropodv1.EngineContainerStatsList{Containers: []*micropodv1.EngineContainerStats{{Id: "c1", Family: r.Msg.GetFamily()}}}), nil
@@ -299,6 +329,36 @@ func TestClientReachesEveryControlPlaneRPC(t *testing.T) {
 			must(err)
 			if resized.Msg.GetChanges()[0] != "vCPUs 16 → 12 at the next restart" {
 				t.Fatalf("SetMachineResources: %v", resized.Msg)
+			}
+			vols, err := c.GetMachineVolumes(ctx, empty())
+			must(err)
+			if len(vols.Msg.GetShares()) != 1 || vols.Msg.GetShares()[0].GetName() != "gamma-1" {
+				t.Fatalf("GetMachineVolumes: %v", vols.Msg)
+			}
+			upShare, err := c.UpsertMachineVolumeShare(ctx, connect.NewRequest(&micropodv1.UpsertMachineVolumeShareRequest{Name: "gamma-1", HostPath: "/Volumes/gamma-systems-1"}))
+			must(err)
+			if !upShare.Msg.GetRestartRequired() {
+				t.Fatalf("UpsertMachineVolumeShare: %v", upShare.Msg)
+			}
+			upGrant, err := c.UpsertMachineVolumeGrant(ctx, connect.NewRequest(&micropodv1.UpsertMachineVolumeGrantRequest{Id: "sfh-datasets", Source: "share:gamma-1/sfh-next"}))
+			must(err)
+			if !upGrant.Msg.GetHotReloaded() {
+				t.Fatalf("UpsertMachineVolumeGrant: %v", upGrant.Msg)
+			}
+			expVols, err := c.ExplainMachineVolumes(ctx, connect.NewRequest(&micropodv1.ExplainMachineVolumesRequest{Runner: "dorja-labs/sfh-next"}))
+			must(err)
+			if len(expVols.Msg.GetMatches()) != 1 || !expVols.Msg.GetMatches()[0].GetEffectiveReadOnly() {
+				t.Fatalf("ExplainMachineVolumes: %v", expVols.Msg)
+			}
+			revGrant, err := c.RevokeMachineVolumeGrant(ctx, connect.NewRequest(&micropodv1.RevokeMachineVolumeGrantRequest{Id: "sfh-datasets"}))
+			must(err)
+			if revGrant.Msg.GetRevokedId() != "sfh-datasets" {
+				t.Fatalf("RevokeMachineVolumeGrant: %v", revGrant.Msg)
+			}
+			rmShare, err := c.RemoveMachineVolumeShare(ctx, connect.NewRequest(&micropodv1.RemoveMachineVolumeShareRequest{Name: "gamma-1", Force: true}))
+			must(err)
+			if rmShare.Msg.GetRemovedShare() != "gamma-1" {
+				t.Fatalf("RemoveMachineVolumeShare: %v", rmShare.Msg)
 			}
 
 			list, err := c.ListEngineContainerStats(ctx, connect.NewRequest(&micropodv1.EngineStatsQuery{Family: "job-1"}))

@@ -13,6 +13,8 @@ enum IsolatedRuntimeRequestPolicy {
             // twins are /v1/rig/mode, /v1/rig/hvf/* and /v1/rig/resources.
             "GetRigMode", "SetRigMode", "GetHVFUpdateStatus", "ApplyHVFUpdate", "RollbackHVFUpdate", "ControlMachine",
             "SetMachineAutostart", "SetupMachine", "GetMachineResources", "SetMachineResources",
+            "GetMachineVolumes", "UpsertMachineVolumeShare", "RemoveMachineVolumeShare", "UpsertMachineVolumeGrant",
+            "RevokeMachineVolumeGrant", "ExplainMachineVolumes",
         ]
         // Connect dispatch selects procedures by their last path component.
         // Refuse aliases through any service name as well as the canonical one.
@@ -23,7 +25,7 @@ enum IsolatedRuntimeRequestPolicy {
         }
         return ![
             "/v1/runtimes", "/v1/system/runtime", "/v1/system/update", "/v1/rig/mode", "/v1/rig/hvf",
-            "/v1/rig/resources",
+            "/v1/rig/resources", "/v1/rig/volumes",
         ].contains {
             path == $0 || path.hasPrefix($0 + "/")
         }

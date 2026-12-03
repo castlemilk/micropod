@@ -99,6 +99,36 @@ service RigService {
   // `force`. A new size whose first boot fails is undone and the machine
   // boots with the size before it.
   rpc SetMachineResources(SetMachineResourcesRequest) returns (SetMachineResourcesResult);
+  // Extra Virtio-FS host shares and per-project / per-GitHub-runner volume
+  // grants on the shared HVF machine (GET /v1/rig/volumes). Never boots
+  // anything; while the machine runs, queries GET /micropod/volumes/policy
+  // for live mounted vs pending-restart share status and counters.
+  rpc GetMachineVolumes(Empty) returns (MachineVolumes);
+  // Add or update an extra macOS host directory share in machine.json and
+  // render volumes-policy.json (PUT /v1/rig/volumes/shares). Accepted only
+  // on the owner's private API socket. Adding a new Virtio-FS share while
+  // the machine runs reports restart_required = true until the next restart.
+  rpc UpsertMachineVolumeShare(UpsertMachineVolumeShareRequest) returns (UpsertMachineVolumeShareResult);
+  // Remove a configured host share from machine.json and hot-render
+  // volumes-policy.json (DELETE /v1/rig/volumes/shares/{name}). Accepted only
+  // on the owner's private API socket. Refuses while grants still reference
+  // the share unless force is true (in which case dependent grants are also
+  // revoked).
+  rpc RemoveMachineVolumeShare(RemoveMachineVolumeShareRequest) returns (RemoveMachineVolumeShareResult);
+  // Grant or update per-project / per-GitHub-runner access or automatic mount
+  // for a host share subpath or named Docker volume (PUT /v1/rig/volumes/grants).
+  // Accepted only on the owner's private API socket; hot-reloads into a
+  // running machine within ~2 s without restarting the VM.
+  rpc UpsertMachineVolumeGrant(UpsertMachineVolumeGrantRequest) returns (UpsertMachineVolumeGrantResult);
+  // Revoke a per-project / per-GitHub-runner volume grant (DELETE
+  // /v1/rig/volumes/grants/{id}). Accepted only on the owner's private API
+  // socket; hot-reloads within ~2 s without restarting the VM.
+  rpc RevokeMachineVolumeGrant(RevokeMachineVolumeGrantRequest) returns (RevokeMachineVolumeGrantResult);
+  // Preview which volume grants, resolved sources, effective ro/rw modes and
+  // injected environment variables a container with the given runner,
+  // project, scope, labels, name and trust tier will receive
+  // (POST /v1/rig/volumes/explain).
+  rpc ExplainMachineVolumes(ExplainMachineVolumesRequest) returns (ExplainMachineVolumesResult);
 }
 
 message RigModeOption {
@@ -627,4 +657,187 @@ message MachineHost {
   // when it could not be read.
   string memory_pressure = 4;
   double load1 = 5;
+}
+
+// One additional macOS host directory exposed to the HVF Linux machine via
+// Virtio-FS (`--share mp-vol-<name>:<host_path>`).
+message MachineVolumeShare {
+  // Unique share identifier (`[a-z0-9][a-z0-9_-]{0,31}`).
+  string name = 1;
+  // Virtio-FS mount tag (`mp-vol-<name>`).
+  string tag = 2;
+  // Canonical absolute directory path on the macOS host (e.g. /Volumes/gamma-systems-1).
+  string host_path = 3;
+  // Mount point inside the Linux guest VM (defaults to host_path).
+  string guest_path = 4;
+  // When true, the guest mounts the Virtio-FS share read-only (MS_RDONLY).
+  bool read_only = 5;
+  // Default access when no grant matches: deny (default), ro, or rw.
+  string default_access = 6;
+  // When true, VM startup fails if host_path is missing; when false, missing
+  // optional drives (e.g. unplugged /Volumes/*) are skipped cleanly at boot.
+  bool required = 7;
+  // Live mount state: mounted, pending-restart, mounted-removed, stopped or unknown.
+  string status = 8;
+  // Whether this share is mounted in the running VM right now.
+  bool mounted = 9;
+  // Whether this share is currently configured in machine.json.
+  bool configured = 10;
+}
+
+// Container identity selectors governing a MachineVolumeGrant. Every non-empty
+// selector dimension must match; entries within a repeated field OR together.
+message MachineVolumeMatcher {
+  // GitHub runner / repository glob patterns (e.g. "dorja-labs/sfh-next").
+  // Matches io.micropod.runner, io.micropod.github.repository,
+  // github.repository, and Cuttlefish's cuttle.owner runner-pool directory
+  // (normalizing '/' <-> '_').
+  repeated string runners = 1;
+  // Project glob patterns matching io.micropod.project or
+  // io.micropod.cache.scope (`<project>` or `cf-<project>-*`).
+  repeated string projects = 2;
+  // Glob patterns matched against io.micropod.cache.scope.
+  repeated string scopes = 3;
+  // Label key -> glob value; every entry must match the container's labels.
+  map<string, string> labels = 4;
+  // Glob patterns matched against the container name.
+  repeated string names = 5;
+}
+
+// A per-project / per-GitHub-runner volume grant rendered into
+// volumes-policy.json and hot-reloaded by the guest engine without restarting
+// the HVF machine.
+message MachineVolumeGrant {
+  string id = 1;
+  // Either `share:<shareName>[/<subpath>]` or `volume:<dockerVolumeName>[/<subpath>]`.
+  string source = 2;
+  // Container mount path (required when auto_mount is true).
+  string target = 3;
+  // Automatically mount this volume into matching containers at create.
+  bool auto_mount = 4;
+  // Force read-only for every matched container.
+  bool read_only = 5;
+  // Automatically downgrade untrusted containers (e.g. untrusted PR runners)
+  // to read-only even when read_only is false. Defaults to true.
+  bool untrusted_read_only = 6;
+  // Minimum trust tier required: `any` (default) or `trusted`.
+  string trust = 7;
+  MachineVolumeMatcher match = 8;
+  // Environment variables injected when auto_mount attaches this grant
+  // (existing container env keys win).
+  map<string, string> env = 9;
+}
+
+// Live counters reported by the guest engine's GET /micropod/volumes/policy.
+message MachineVolumeCounters {
+  uint64 auto_mounts = 1;
+  uint64 explicit_allows = 2;
+  uint64 denies = 3;
+  uint64 skipped_unmounted = 4;
+}
+
+// Configured and live per-project / per-runner volume state (GetMachineVolumes).
+message MachineVolumes {
+  uint32 version = 1;
+  repeated MachineVolumeShare shares = 2;
+  repeated MachineVolumeGrant grants = 3;
+  // True when live mount status and counters were read from the running guest.
+  bool live = 4;
+  // True if the guest failed closed on volumes-policy.json.
+  bool failed_closed = 5;
+  MachineVolumeCounters counters = 6;
+}
+
+message UpsertMachineVolumeShareRequest {
+  string name = 1 [(buf.validate.field).string.min_len = 1];
+  string host_path = 2 [(buf.validate.field).string.min_len = 1];
+  optional string guest_path = 3;
+  bool read_only = 4;
+  // deny (default), ro, or rw.
+  string default_access = 5;
+  bool required = 6;
+}
+
+message UpsertMachineVolumeShareResult {
+  MachineVolumeShare share = 1;
+  bool updated = 2;
+  // True when a new Virtio-FS share was added while the VM is already running;
+  // restart the machine once so micropod-vmm attaches the device.
+  bool restart_required = 3;
+  repeated string warnings = 4;
+}
+
+message RemoveMachineVolumeShareRequest {
+  string name = 1 [(buf.validate.field).string.min_len = 1];
+  // Also revoke grants that still reference this share.
+  bool force = 2;
+}
+
+message RemoveMachineVolumeShareResult {
+  string removed_share = 1;
+  repeated string removed_grants = 2;
+  // True while the VM is running (access is revoked immediately; the
+  // Virtio-FS device detaches on the next machine restart).
+  bool restart_required = 3;
+}
+
+message UpsertMachineVolumeGrantRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+  // `share:<name>[/sub]`, `volume:<name>[/sub]`, or an absolute host path
+  // inside a configured share (automatically normalized to `share:<name>[/sub]`).
+  string source = 2 [(buf.validate.field).string.min_len = 1];
+  optional string target = 3;
+  bool auto_mount = 4;
+  bool read_only = 5;
+  // Defaults to true when omitted so untrusted runners stay read-only.
+  optional bool untrusted_read_only = 6;
+  // `any` (default) or `trusted`.
+  string trust = 7;
+  MachineVolumeMatcher match = 8;
+  map<string, string> env = 9;
+}
+
+message UpsertMachineVolumeGrantResult {
+  MachineVolumeGrant grant = 1;
+  bool updated = 2;
+  // True when volumes-policy.json was rewritten for a running machine (live within ~2 s).
+  bool hot_reloaded = 3;
+}
+
+message RevokeMachineVolumeGrantRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+message RevokeMachineVolumeGrantResult {
+  string revoked_id = 1;
+  bool hot_reloaded = 2;
+}
+
+message ExplainMachineVolumesRequest {
+  // Convenience runner identity (added as io.micropod.runner if non-empty).
+  string runner = 1;
+  // Convenience project identity (added as io.micropod.project if non-empty).
+  string project = 2;
+  // Cache scope (e.g. cf-sfh-next-02d5540b2b74).
+  string scope = 3;
+  // Additional container labels (e.g. cuttle.owner).
+  map<string, string> labels = 4;
+  string container_name = 5;
+  // Trust tier to simulate (false = untrusted, true = trusted).
+  bool trusted = 6;
+}
+
+message MatchedMachineVolumeGrant {
+  string id = 1;
+  string source = 2;
+  string resolved_source = 3;
+  string target = 4;
+  bool auto_mount = 5;
+  bool effective_read_only = 6;
+  map<string, string> env = 7;
+}
+
+message ExplainMachineVolumesResult {
+  bool trusted = 1;
+  repeated MatchedMachineVolumeGrant matches = 2;
 }

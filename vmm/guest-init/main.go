@@ -352,6 +352,7 @@ func gracefulStop(workspace string, total time.Duration, orderly bool) {
 	if workspace != "" {
 		_ = syscall.Unmount(workspace, syscall.MNT_DETACH)
 	}
+	unmountExtraShares()
 	_ = syscall.Unmount(hostConfigMount, syscall.MNT_DETACH)
 	_ = syscall.Unmount("/opt/micropod-oci", syscall.MNT_DETACH)
 	stopCacheDisk()
@@ -391,6 +392,7 @@ func fatalReset(err error) {
 	reportGuestFailure("init-failed", err.Error())
 	armStopDeadline(fatalResetDeadline, false)
 	syscall.Sync()
+	unmountExtraShares()
 	_ = syscall.Unmount(hostConfigMount, syscall.MNT_DETACH)
 	stopCacheDisk()
 	_ = syscall.Mount("", "/", "", syscall.MS_REMOUNT|syscall.MS_RDONLY, "")
@@ -601,6 +603,7 @@ func stage2Supervise() {
 		}
 	}
 	hostConfig := mountHostConfig(params)
+	mountExtraShares(hostConfig, workspace)
 	privateRoot, err := parsePrivateRoot(params, workspace)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[mp-hvf-init] %v; the machine directory is not protected from binds\n", err)

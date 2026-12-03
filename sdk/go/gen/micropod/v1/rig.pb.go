@@ -3474,6 +3474,1270 @@ func (x *MachineHost) GetLoad1() float64 {
 	return 0
 }
 
+// One additional macOS host directory exposed to the HVF Linux machine via
+// Virtio-FS (`--share mp-vol-<name>:<host_path>`).
+type MachineVolumeShare struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Unique share identifier (`[a-z0-9][a-z0-9_-]{0,31}`).
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// Virtio-FS mount tag (`mp-vol-<name>`).
+	Tag string `protobuf:"bytes,2,opt,name=tag,proto3" json:"tag,omitempty"`
+	// Canonical absolute directory path on the macOS host (e.g. /Volumes/gamma-systems-1).
+	HostPath string `protobuf:"bytes,3,opt,name=host_path,json=hostPath,proto3" json:"host_path,omitempty"`
+	// Mount point inside the Linux guest VM (defaults to host_path).
+	GuestPath string `protobuf:"bytes,4,opt,name=guest_path,json=guestPath,proto3" json:"guest_path,omitempty"`
+	// When true, the guest mounts the Virtio-FS share read-only (MS_RDONLY).
+	ReadOnly bool `protobuf:"varint,5,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	// Default access when no grant matches: deny (default), ro, or rw.
+	DefaultAccess string `protobuf:"bytes,6,opt,name=default_access,json=defaultAccess,proto3" json:"default_access,omitempty"`
+	// When true, VM startup fails if host_path is missing; when false, missing
+	// optional drives (e.g. unplugged /Volumes/*) are skipped cleanly at boot.
+	Required bool `protobuf:"varint,7,opt,name=required,proto3" json:"required,omitempty"`
+	// Live mount state: mounted, pending-restart, mounted-removed, stopped or unknown.
+	Status string `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"`
+	// Whether this share is mounted in the running VM right now.
+	Mounted bool `protobuf:"varint,9,opt,name=mounted,proto3" json:"mounted,omitempty"`
+	// Whether this share is currently configured in machine.json.
+	Configured    bool `protobuf:"varint,10,opt,name=configured,proto3" json:"configured,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MachineVolumeShare) Reset() {
+	*x = MachineVolumeShare{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MachineVolumeShare) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MachineVolumeShare) ProtoMessage() {}
+
+func (x *MachineVolumeShare) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MachineVolumeShare.ProtoReflect.Descriptor instead.
+func (*MachineVolumeShare) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *MachineVolumeShare) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *MachineVolumeShare) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+func (x *MachineVolumeShare) GetHostPath() string {
+	if x != nil {
+		return x.HostPath
+	}
+	return ""
+}
+
+func (x *MachineVolumeShare) GetGuestPath() string {
+	if x != nil {
+		return x.GuestPath
+	}
+	return ""
+}
+
+func (x *MachineVolumeShare) GetReadOnly() bool {
+	if x != nil {
+		return x.ReadOnly
+	}
+	return false
+}
+
+func (x *MachineVolumeShare) GetDefaultAccess() string {
+	if x != nil {
+		return x.DefaultAccess
+	}
+	return ""
+}
+
+func (x *MachineVolumeShare) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
+func (x *MachineVolumeShare) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *MachineVolumeShare) GetMounted() bool {
+	if x != nil {
+		return x.Mounted
+	}
+	return false
+}
+
+func (x *MachineVolumeShare) GetConfigured() bool {
+	if x != nil {
+		return x.Configured
+	}
+	return false
+}
+
+// Container identity selectors governing a MachineVolumeGrant. Every non-empty
+// selector dimension must match; entries within a repeated field OR together.
+type MachineVolumeMatcher struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// GitHub runner / repository glob patterns (e.g. "dorja-labs/sfh-next").
+	// Matches io.micropod.runner, io.micropod.github.repository,
+	// github.repository, and Cuttlefish's cuttle.owner runner-pool directory
+	// (normalizing '/' <-> '_').
+	Runners []string `protobuf:"bytes,1,rep,name=runners,proto3" json:"runners,omitempty"`
+	// Project glob patterns matching io.micropod.project or
+	// io.micropod.cache.scope (`<project>` or `cf-<project>-*`).
+	Projects []string `protobuf:"bytes,2,rep,name=projects,proto3" json:"projects,omitempty"`
+	// Glob patterns matched against io.micropod.cache.scope.
+	Scopes []string `protobuf:"bytes,3,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	// Label key -> glob value; every entry must match the container's labels.
+	Labels map[string]string `protobuf:"bytes,4,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Glob patterns matched against the container name.
+	Names         []string `protobuf:"bytes,5,rep,name=names,proto3" json:"names,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MachineVolumeMatcher) Reset() {
+	*x = MachineVolumeMatcher{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MachineVolumeMatcher) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MachineVolumeMatcher) ProtoMessage() {}
+
+func (x *MachineVolumeMatcher) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MachineVolumeMatcher.ProtoReflect.Descriptor instead.
+func (*MachineVolumeMatcher) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *MachineVolumeMatcher) GetRunners() []string {
+	if x != nil {
+		return x.Runners
+	}
+	return nil
+}
+
+func (x *MachineVolumeMatcher) GetProjects() []string {
+	if x != nil {
+		return x.Projects
+	}
+	return nil
+}
+
+func (x *MachineVolumeMatcher) GetScopes() []string {
+	if x != nil {
+		return x.Scopes
+	}
+	return nil
+}
+
+func (x *MachineVolumeMatcher) GetLabels() map[string]string {
+	if x != nil {
+		return x.Labels
+	}
+	return nil
+}
+
+func (x *MachineVolumeMatcher) GetNames() []string {
+	if x != nil {
+		return x.Names
+	}
+	return nil
+}
+
+// A per-project / per-GitHub-runner volume grant rendered into
+// volumes-policy.json and hot-reloaded by the guest engine without restarting
+// the HVF machine.
+type MachineVolumeGrant struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// Either `share:<shareName>[/<subpath>]` or `volume:<dockerVolumeName>[/<subpath>]`.
+	Source string `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	// Container mount path (required when auto_mount is true).
+	Target string `protobuf:"bytes,3,opt,name=target,proto3" json:"target,omitempty"`
+	// Automatically mount this volume into matching containers at create.
+	AutoMount bool `protobuf:"varint,4,opt,name=auto_mount,json=autoMount,proto3" json:"auto_mount,omitempty"`
+	// Force read-only for every matched container.
+	ReadOnly bool `protobuf:"varint,5,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	// Automatically downgrade untrusted containers (e.g. untrusted PR runners)
+	// to read-only even when read_only is false. Defaults to true.
+	UntrustedReadOnly bool `protobuf:"varint,6,opt,name=untrusted_read_only,json=untrustedReadOnly,proto3" json:"untrusted_read_only,omitempty"`
+	// Minimum trust tier required: `any` (default) or `trusted`.
+	Trust string                `protobuf:"bytes,7,opt,name=trust,proto3" json:"trust,omitempty"`
+	Match *MachineVolumeMatcher `protobuf:"bytes,8,opt,name=match,proto3" json:"match,omitempty"`
+	// Environment variables injected when auto_mount attaches this grant
+	// (existing container env keys win).
+	Env           map[string]string `protobuf:"bytes,9,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MachineVolumeGrant) Reset() {
+	*x = MachineVolumeGrant{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MachineVolumeGrant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MachineVolumeGrant) ProtoMessage() {}
+
+func (x *MachineVolumeGrant) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MachineVolumeGrant.ProtoReflect.Descriptor instead.
+func (*MachineVolumeGrant) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *MachineVolumeGrant) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *MachineVolumeGrant) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *MachineVolumeGrant) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
+}
+
+func (x *MachineVolumeGrant) GetAutoMount() bool {
+	if x != nil {
+		return x.AutoMount
+	}
+	return false
+}
+
+func (x *MachineVolumeGrant) GetReadOnly() bool {
+	if x != nil {
+		return x.ReadOnly
+	}
+	return false
+}
+
+func (x *MachineVolumeGrant) GetUntrustedReadOnly() bool {
+	if x != nil {
+		return x.UntrustedReadOnly
+	}
+	return false
+}
+
+func (x *MachineVolumeGrant) GetTrust() string {
+	if x != nil {
+		return x.Trust
+	}
+	return ""
+}
+
+func (x *MachineVolumeGrant) GetMatch() *MachineVolumeMatcher {
+	if x != nil {
+		return x.Match
+	}
+	return nil
+}
+
+func (x *MachineVolumeGrant) GetEnv() map[string]string {
+	if x != nil {
+		return x.Env
+	}
+	return nil
+}
+
+// Live counters reported by the guest engine's GET /micropod/volumes/policy.
+type MachineVolumeCounters struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	AutoMounts       uint64                 `protobuf:"varint,1,opt,name=auto_mounts,json=autoMounts,proto3" json:"auto_mounts,omitempty"`
+	ExplicitAllows   uint64                 `protobuf:"varint,2,opt,name=explicit_allows,json=explicitAllows,proto3" json:"explicit_allows,omitempty"`
+	Denies           uint64                 `protobuf:"varint,3,opt,name=denies,proto3" json:"denies,omitempty"`
+	SkippedUnmounted uint64                 `protobuf:"varint,4,opt,name=skipped_unmounted,json=skippedUnmounted,proto3" json:"skipped_unmounted,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MachineVolumeCounters) Reset() {
+	*x = MachineVolumeCounters{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MachineVolumeCounters) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MachineVolumeCounters) ProtoMessage() {}
+
+func (x *MachineVolumeCounters) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MachineVolumeCounters.ProtoReflect.Descriptor instead.
+func (*MachineVolumeCounters) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *MachineVolumeCounters) GetAutoMounts() uint64 {
+	if x != nil {
+		return x.AutoMounts
+	}
+	return 0
+}
+
+func (x *MachineVolumeCounters) GetExplicitAllows() uint64 {
+	if x != nil {
+		return x.ExplicitAllows
+	}
+	return 0
+}
+
+func (x *MachineVolumeCounters) GetDenies() uint64 {
+	if x != nil {
+		return x.Denies
+	}
+	return 0
+}
+
+func (x *MachineVolumeCounters) GetSkippedUnmounted() uint64 {
+	if x != nil {
+		return x.SkippedUnmounted
+	}
+	return 0
+}
+
+// Configured and live per-project / per-runner volume state (GetMachineVolumes).
+type MachineVolumes struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Version uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	Shares  []*MachineVolumeShare  `protobuf:"bytes,2,rep,name=shares,proto3" json:"shares,omitempty"`
+	Grants  []*MachineVolumeGrant  `protobuf:"bytes,3,rep,name=grants,proto3" json:"grants,omitempty"`
+	// True when live mount status and counters were read from the running guest.
+	Live bool `protobuf:"varint,4,opt,name=live,proto3" json:"live,omitempty"`
+	// True if the guest failed closed on volumes-policy.json.
+	FailedClosed  bool                   `protobuf:"varint,5,opt,name=failed_closed,json=failedClosed,proto3" json:"failed_closed,omitempty"`
+	Counters      *MachineVolumeCounters `protobuf:"bytes,6,opt,name=counters,proto3" json:"counters,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MachineVolumes) Reset() {
+	*x = MachineVolumes{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MachineVolumes) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MachineVolumes) ProtoMessage() {}
+
+func (x *MachineVolumes) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MachineVolumes.ProtoReflect.Descriptor instead.
+func (*MachineVolumes) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *MachineVolumes) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *MachineVolumes) GetShares() []*MachineVolumeShare {
+	if x != nil {
+		return x.Shares
+	}
+	return nil
+}
+
+func (x *MachineVolumes) GetGrants() []*MachineVolumeGrant {
+	if x != nil {
+		return x.Grants
+	}
+	return nil
+}
+
+func (x *MachineVolumes) GetLive() bool {
+	if x != nil {
+		return x.Live
+	}
+	return false
+}
+
+func (x *MachineVolumes) GetFailedClosed() bool {
+	if x != nil {
+		return x.FailedClosed
+	}
+	return false
+}
+
+func (x *MachineVolumes) GetCounters() *MachineVolumeCounters {
+	if x != nil {
+		return x.Counters
+	}
+	return nil
+}
+
+type UpsertMachineVolumeShareRequest struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Name      string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	HostPath  string                 `protobuf:"bytes,2,opt,name=host_path,json=hostPath,proto3" json:"host_path,omitempty"`
+	GuestPath *string                `protobuf:"bytes,3,opt,name=guest_path,json=guestPath,proto3,oneof" json:"guest_path,omitempty"`
+	ReadOnly  bool                   `protobuf:"varint,4,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	// deny (default), ro, or rw.
+	DefaultAccess string `protobuf:"bytes,5,opt,name=default_access,json=defaultAccess,proto3" json:"default_access,omitempty"`
+	Required      bool   `protobuf:"varint,6,opt,name=required,proto3" json:"required,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpsertMachineVolumeShareRequest) Reset() {
+	*x = UpsertMachineVolumeShareRequest{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpsertMachineVolumeShareRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpsertMachineVolumeShareRequest) ProtoMessage() {}
+
+func (x *UpsertMachineVolumeShareRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpsertMachineVolumeShareRequest.ProtoReflect.Descriptor instead.
+func (*UpsertMachineVolumeShareRequest) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *UpsertMachineVolumeShareRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *UpsertMachineVolumeShareRequest) GetHostPath() string {
+	if x != nil {
+		return x.HostPath
+	}
+	return ""
+}
+
+func (x *UpsertMachineVolumeShareRequest) GetGuestPath() string {
+	if x != nil && x.GuestPath != nil {
+		return *x.GuestPath
+	}
+	return ""
+}
+
+func (x *UpsertMachineVolumeShareRequest) GetReadOnly() bool {
+	if x != nil {
+		return x.ReadOnly
+	}
+	return false
+}
+
+func (x *UpsertMachineVolumeShareRequest) GetDefaultAccess() string {
+	if x != nil {
+		return x.DefaultAccess
+	}
+	return ""
+}
+
+func (x *UpsertMachineVolumeShareRequest) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
+type UpsertMachineVolumeShareResult struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Share   *MachineVolumeShare    `protobuf:"bytes,1,opt,name=share,proto3" json:"share,omitempty"`
+	Updated bool                   `protobuf:"varint,2,opt,name=updated,proto3" json:"updated,omitempty"`
+	// True when a new Virtio-FS share was added while the VM is already running;
+	// restart the machine once so micropod-vmm attaches the device.
+	RestartRequired bool     `protobuf:"varint,3,opt,name=restart_required,json=restartRequired,proto3" json:"restart_required,omitempty"`
+	Warnings        []string `protobuf:"bytes,4,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *UpsertMachineVolumeShareResult) Reset() {
+	*x = UpsertMachineVolumeShareResult{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpsertMachineVolumeShareResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpsertMachineVolumeShareResult) ProtoMessage() {}
+
+func (x *UpsertMachineVolumeShareResult) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpsertMachineVolumeShareResult.ProtoReflect.Descriptor instead.
+func (*UpsertMachineVolumeShareResult) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *UpsertMachineVolumeShareResult) GetShare() *MachineVolumeShare {
+	if x != nil {
+		return x.Share
+	}
+	return nil
+}
+
+func (x *UpsertMachineVolumeShareResult) GetUpdated() bool {
+	if x != nil {
+		return x.Updated
+	}
+	return false
+}
+
+func (x *UpsertMachineVolumeShareResult) GetRestartRequired() bool {
+	if x != nil {
+		return x.RestartRequired
+	}
+	return false
+}
+
+func (x *UpsertMachineVolumeShareResult) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
+}
+
+type RemoveMachineVolumeShareRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// Also revoke grants that still reference this share.
+	Force         bool `protobuf:"varint,2,opt,name=force,proto3" json:"force,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RemoveMachineVolumeShareRequest) Reset() {
+	*x = RemoveMachineVolumeShareRequest{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemoveMachineVolumeShareRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemoveMachineVolumeShareRequest) ProtoMessage() {}
+
+func (x *RemoveMachineVolumeShareRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemoveMachineVolumeShareRequest.ProtoReflect.Descriptor instead.
+func (*RemoveMachineVolumeShareRequest) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *RemoveMachineVolumeShareRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *RemoveMachineVolumeShareRequest) GetForce() bool {
+	if x != nil {
+		return x.Force
+	}
+	return false
+}
+
+type RemoveMachineVolumeShareResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RemovedShare  string                 `protobuf:"bytes,1,opt,name=removed_share,json=removedShare,proto3" json:"removed_share,omitempty"`
+	RemovedGrants []string               `protobuf:"bytes,2,rep,name=removed_grants,json=removedGrants,proto3" json:"removed_grants,omitempty"`
+	// True while the VM is running (access is revoked immediately; the
+	// Virtio-FS device detaches on the next machine restart).
+	RestartRequired bool `protobuf:"varint,3,opt,name=restart_required,json=restartRequired,proto3" json:"restart_required,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *RemoveMachineVolumeShareResult) Reset() {
+	*x = RemoveMachineVolumeShareResult{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemoveMachineVolumeShareResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemoveMachineVolumeShareResult) ProtoMessage() {}
+
+func (x *RemoveMachineVolumeShareResult) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemoveMachineVolumeShareResult.ProtoReflect.Descriptor instead.
+func (*RemoveMachineVolumeShareResult) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *RemoveMachineVolumeShareResult) GetRemovedShare() string {
+	if x != nil {
+		return x.RemovedShare
+	}
+	return ""
+}
+
+func (x *RemoveMachineVolumeShareResult) GetRemovedGrants() []string {
+	if x != nil {
+		return x.RemovedGrants
+	}
+	return nil
+}
+
+func (x *RemoveMachineVolumeShareResult) GetRestartRequired() bool {
+	if x != nil {
+		return x.RestartRequired
+	}
+	return false
+}
+
+type UpsertMachineVolumeGrantRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// `share:<name>[/sub]`, `volume:<name>[/sub]`, or an absolute host path
+	// inside a configured share (automatically normalized to `share:<name>[/sub]`).
+	Source    string  `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	Target    *string `protobuf:"bytes,3,opt,name=target,proto3,oneof" json:"target,omitempty"`
+	AutoMount bool    `protobuf:"varint,4,opt,name=auto_mount,json=autoMount,proto3" json:"auto_mount,omitempty"`
+	ReadOnly  bool    `protobuf:"varint,5,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	// Defaults to true when omitted so untrusted runners stay read-only.
+	UntrustedReadOnly *bool `protobuf:"varint,6,opt,name=untrusted_read_only,json=untrustedReadOnly,proto3,oneof" json:"untrusted_read_only,omitempty"`
+	// `any` (default) or `trusted`.
+	Trust         string                `protobuf:"bytes,7,opt,name=trust,proto3" json:"trust,omitempty"`
+	Match         *MachineVolumeMatcher `protobuf:"bytes,8,opt,name=match,proto3" json:"match,omitempty"`
+	Env           map[string]string     `protobuf:"bytes,9,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpsertMachineVolumeGrantRequest) Reset() {
+	*x = UpsertMachineVolumeGrantRequest{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpsertMachineVolumeGrantRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpsertMachineVolumeGrantRequest) ProtoMessage() {}
+
+func (x *UpsertMachineVolumeGrantRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpsertMachineVolumeGrantRequest.ProtoReflect.Descriptor instead.
+func (*UpsertMachineVolumeGrantRequest) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *UpsertMachineVolumeGrantRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *UpsertMachineVolumeGrantRequest) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *UpsertMachineVolumeGrantRequest) GetTarget() string {
+	if x != nil && x.Target != nil {
+		return *x.Target
+	}
+	return ""
+}
+
+func (x *UpsertMachineVolumeGrantRequest) GetAutoMount() bool {
+	if x != nil {
+		return x.AutoMount
+	}
+	return false
+}
+
+func (x *UpsertMachineVolumeGrantRequest) GetReadOnly() bool {
+	if x != nil {
+		return x.ReadOnly
+	}
+	return false
+}
+
+func (x *UpsertMachineVolumeGrantRequest) GetUntrustedReadOnly() bool {
+	if x != nil && x.UntrustedReadOnly != nil {
+		return *x.UntrustedReadOnly
+	}
+	return false
+}
+
+func (x *UpsertMachineVolumeGrantRequest) GetTrust() string {
+	if x != nil {
+		return x.Trust
+	}
+	return ""
+}
+
+func (x *UpsertMachineVolumeGrantRequest) GetMatch() *MachineVolumeMatcher {
+	if x != nil {
+		return x.Match
+	}
+	return nil
+}
+
+func (x *UpsertMachineVolumeGrantRequest) GetEnv() map[string]string {
+	if x != nil {
+		return x.Env
+	}
+	return nil
+}
+
+type UpsertMachineVolumeGrantResult struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Grant   *MachineVolumeGrant    `protobuf:"bytes,1,opt,name=grant,proto3" json:"grant,omitempty"`
+	Updated bool                   `protobuf:"varint,2,opt,name=updated,proto3" json:"updated,omitempty"`
+	// True when volumes-policy.json was rewritten for a running machine (live within ~2 s).
+	HotReloaded   bool `protobuf:"varint,3,opt,name=hot_reloaded,json=hotReloaded,proto3" json:"hot_reloaded,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpsertMachineVolumeGrantResult) Reset() {
+	*x = UpsertMachineVolumeGrantResult{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpsertMachineVolumeGrantResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpsertMachineVolumeGrantResult) ProtoMessage() {}
+
+func (x *UpsertMachineVolumeGrantResult) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpsertMachineVolumeGrantResult.ProtoReflect.Descriptor instead.
+func (*UpsertMachineVolumeGrantResult) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *UpsertMachineVolumeGrantResult) GetGrant() *MachineVolumeGrant {
+	if x != nil {
+		return x.Grant
+	}
+	return nil
+}
+
+func (x *UpsertMachineVolumeGrantResult) GetUpdated() bool {
+	if x != nil {
+		return x.Updated
+	}
+	return false
+}
+
+func (x *UpsertMachineVolumeGrantResult) GetHotReloaded() bool {
+	if x != nil {
+		return x.HotReloaded
+	}
+	return false
+}
+
+type RevokeMachineVolumeGrantRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeMachineVolumeGrantRequest) Reset() {
+	*x = RevokeMachineVolumeGrantRequest{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeMachineVolumeGrantRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeMachineVolumeGrantRequest) ProtoMessage() {}
+
+func (x *RevokeMachineVolumeGrantRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeMachineVolumeGrantRequest.ProtoReflect.Descriptor instead.
+func (*RevokeMachineVolumeGrantRequest) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *RevokeMachineVolumeGrantRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+type RevokeMachineVolumeGrantResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RevokedId     string                 `protobuf:"bytes,1,opt,name=revoked_id,json=revokedId,proto3" json:"revoked_id,omitempty"`
+	HotReloaded   bool                   `protobuf:"varint,2,opt,name=hot_reloaded,json=hotReloaded,proto3" json:"hot_reloaded,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeMachineVolumeGrantResult) Reset() {
+	*x = RevokeMachineVolumeGrantResult{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeMachineVolumeGrantResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeMachineVolumeGrantResult) ProtoMessage() {}
+
+func (x *RevokeMachineVolumeGrantResult) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeMachineVolumeGrantResult.ProtoReflect.Descriptor instead.
+func (*RevokeMachineVolumeGrantResult) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *RevokeMachineVolumeGrantResult) GetRevokedId() string {
+	if x != nil {
+		return x.RevokedId
+	}
+	return ""
+}
+
+func (x *RevokeMachineVolumeGrantResult) GetHotReloaded() bool {
+	if x != nil {
+		return x.HotReloaded
+	}
+	return false
+}
+
+type ExplainMachineVolumesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Convenience runner identity (added as io.micropod.runner if non-empty).
+	Runner string `protobuf:"bytes,1,opt,name=runner,proto3" json:"runner,omitempty"`
+	// Convenience project identity (added as io.micropod.project if non-empty).
+	Project string `protobuf:"bytes,2,opt,name=project,proto3" json:"project,omitempty"`
+	// Cache scope (e.g. cf-sfh-next-02d5540b2b74).
+	Scope string `protobuf:"bytes,3,opt,name=scope,proto3" json:"scope,omitempty"`
+	// Additional container labels (e.g. cuttle.owner).
+	Labels        map[string]string `protobuf:"bytes,4,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ContainerName string            `protobuf:"bytes,5,opt,name=container_name,json=containerName,proto3" json:"container_name,omitempty"`
+	// Trust tier to simulate (false = untrusted, true = trusted).
+	Trusted       bool `protobuf:"varint,6,opt,name=trusted,proto3" json:"trusted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExplainMachineVolumesRequest) Reset() {
+	*x = ExplainMachineVolumesRequest{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExplainMachineVolumesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExplainMachineVolumesRequest) ProtoMessage() {}
+
+func (x *ExplainMachineVolumesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExplainMachineVolumesRequest.ProtoReflect.Descriptor instead.
+func (*ExplainMachineVolumesRequest) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *ExplainMachineVolumesRequest) GetRunner() string {
+	if x != nil {
+		return x.Runner
+	}
+	return ""
+}
+
+func (x *ExplainMachineVolumesRequest) GetProject() string {
+	if x != nil {
+		return x.Project
+	}
+	return ""
+}
+
+func (x *ExplainMachineVolumesRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *ExplainMachineVolumesRequest) GetLabels() map[string]string {
+	if x != nil {
+		return x.Labels
+	}
+	return nil
+}
+
+func (x *ExplainMachineVolumesRequest) GetContainerName() string {
+	if x != nil {
+		return x.ContainerName
+	}
+	return ""
+}
+
+func (x *ExplainMachineVolumesRequest) GetTrusted() bool {
+	if x != nil {
+		return x.Trusted
+	}
+	return false
+}
+
+type MatchedMachineVolumeGrant struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Id                string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Source            string                 `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	ResolvedSource    string                 `protobuf:"bytes,3,opt,name=resolved_source,json=resolvedSource,proto3" json:"resolved_source,omitempty"`
+	Target            string                 `protobuf:"bytes,4,opt,name=target,proto3" json:"target,omitempty"`
+	AutoMount         bool                   `protobuf:"varint,5,opt,name=auto_mount,json=autoMount,proto3" json:"auto_mount,omitempty"`
+	EffectiveReadOnly bool                   `protobuf:"varint,6,opt,name=effective_read_only,json=effectiveReadOnly,proto3" json:"effective_read_only,omitempty"`
+	Env               map[string]string      `protobuf:"bytes,7,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *MatchedMachineVolumeGrant) Reset() {
+	*x = MatchedMachineVolumeGrant{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MatchedMachineVolumeGrant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MatchedMachineVolumeGrant) ProtoMessage() {}
+
+func (x *MatchedMachineVolumeGrant) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MatchedMachineVolumeGrant.ProtoReflect.Descriptor instead.
+func (*MatchedMachineVolumeGrant) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *MatchedMachineVolumeGrant) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *MatchedMachineVolumeGrant) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *MatchedMachineVolumeGrant) GetResolvedSource() string {
+	if x != nil {
+		return x.ResolvedSource
+	}
+	return ""
+}
+
+func (x *MatchedMachineVolumeGrant) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
+}
+
+func (x *MatchedMachineVolumeGrant) GetAutoMount() bool {
+	if x != nil {
+		return x.AutoMount
+	}
+	return false
+}
+
+func (x *MatchedMachineVolumeGrant) GetEffectiveReadOnly() bool {
+	if x != nil {
+		return x.EffectiveReadOnly
+	}
+	return false
+}
+
+func (x *MatchedMachineVolumeGrant) GetEnv() map[string]string {
+	if x != nil {
+		return x.Env
+	}
+	return nil
+}
+
+type ExplainMachineVolumesResult struct {
+	state         protoimpl.MessageState       `protogen:"open.v1"`
+	Trusted       bool                         `protobuf:"varint,1,opt,name=trusted,proto3" json:"trusted,omitempty"`
+	Matches       []*MatchedMachineVolumeGrant `protobuf:"bytes,2,rep,name=matches,proto3" json:"matches,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExplainMachineVolumesResult) Reset() {
+	*x = ExplainMachineVolumesResult{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExplainMachineVolumesResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExplainMachineVolumesResult) ProtoMessage() {}
+
+func (x *ExplainMachineVolumesResult) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExplainMachineVolumesResult.ProtoReflect.Descriptor instead.
+func (*ExplainMachineVolumesResult) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *ExplainMachineVolumesResult) GetTrusted() bool {
+	if x != nil {
+		return x.Trusted
+	}
+	return false
+}
+
+func (x *ExplainMachineVolumesResult) GetMatches() []*MatchedMachineVolumeGrant {
+	if x != nil {
+		return x.Matches
+	}
+	return nil
+}
+
 var File_micropod_v1_rig_proto protoreflect.FileDescriptor
 
 const file_micropod_v1_rig_proto_rawDesc = "" +
@@ -3869,7 +5133,130 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x124\n" +
 	"\x16memory_available_bytes\x18\x03 \x01(\x04R\x14memoryAvailableBytes\x12'\n" +
 	"\x0fmemory_pressure\x18\x04 \x01(\tR\x0ememoryPressure\x12\x14\n" +
-	"\x05load1\x18\x05 \x01(\x01R\x05load12\x81\v\n" +
+	"\x05load1\x18\x05 \x01(\x01R\x05load1\"\xa8\x02\n" +
+	"\x12MachineVolumeShare\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
+	"\x03tag\x18\x02 \x01(\tR\x03tag\x12\x1b\n" +
+	"\thost_path\x18\x03 \x01(\tR\bhostPath\x12\x1d\n" +
+	"\n" +
+	"guest_path\x18\x04 \x01(\tR\tguestPath\x12\x1b\n" +
+	"\tread_only\x18\x05 \x01(\bR\breadOnly\x12%\n" +
+	"\x0edefault_access\x18\x06 \x01(\tR\rdefaultAccess\x12\x1a\n" +
+	"\brequired\x18\a \x01(\bR\brequired\x12\x16\n" +
+	"\x06status\x18\b \x01(\tR\x06status\x12\x18\n" +
+	"\amounted\x18\t \x01(\bR\amounted\x12\x1e\n" +
+	"\n" +
+	"configured\x18\n" +
+	" \x01(\bR\n" +
+	"configured\"\xfc\x01\n" +
+	"\x14MachineVolumeMatcher\x12\x18\n" +
+	"\arunners\x18\x01 \x03(\tR\arunners\x12\x1a\n" +
+	"\bprojects\x18\x02 \x03(\tR\bprojects\x12\x16\n" +
+	"\x06scopes\x18\x03 \x03(\tR\x06scopes\x12E\n" +
+	"\x06labels\x18\x04 \x03(\v2-.micropod.v1.MachineVolumeMatcher.LabelsEntryR\x06labels\x12\x14\n" +
+	"\x05names\x18\x05 \x03(\tR\x05names\x1a9\n" +
+	"\vLabelsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x83\x03\n" +
+	"\x12MachineVolumeGrant\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\x12\x16\n" +
+	"\x06target\x18\x03 \x01(\tR\x06target\x12\x1d\n" +
+	"\n" +
+	"auto_mount\x18\x04 \x01(\bR\tautoMount\x12\x1b\n" +
+	"\tread_only\x18\x05 \x01(\bR\breadOnly\x12.\n" +
+	"\x13untrusted_read_only\x18\x06 \x01(\bR\x11untrustedReadOnly\x12\x14\n" +
+	"\x05trust\x18\a \x01(\tR\x05trust\x127\n" +
+	"\x05match\x18\b \x01(\v2!.micropod.v1.MachineVolumeMatcherR\x05match\x12:\n" +
+	"\x03env\x18\t \x03(\v2(.micropod.v1.MachineVolumeGrant.EnvEntryR\x03env\x1a6\n" +
+	"\bEnvEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa6\x01\n" +
+	"\x15MachineVolumeCounters\x12\x1f\n" +
+	"\vauto_mounts\x18\x01 \x01(\x04R\n" +
+	"autoMounts\x12'\n" +
+	"\x0fexplicit_allows\x18\x02 \x01(\x04R\x0eexplicitAllows\x12\x16\n" +
+	"\x06denies\x18\x03 \x01(\x04R\x06denies\x12+\n" +
+	"\x11skipped_unmounted\x18\x04 \x01(\x04R\x10skippedUnmounted\"\x95\x02\n" +
+	"\x0eMachineVolumes\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x127\n" +
+	"\x06shares\x18\x02 \x03(\v2\x1f.micropod.v1.MachineVolumeShareR\x06shares\x127\n" +
+	"\x06grants\x18\x03 \x03(\v2\x1f.micropod.v1.MachineVolumeGrantR\x06grants\x12\x12\n" +
+	"\x04live\x18\x04 \x01(\bR\x04live\x12#\n" +
+	"\rfailed_closed\x18\x05 \x01(\bR\ffailedClosed\x12>\n" +
+	"\bcounters\x18\x06 \x01(\v2\".micropod.v1.MachineVolumeCountersR\bcounters\"\xf7\x01\n" +
+	"\x1fUpsertMachineVolumeShareRequest\x12\x1b\n" +
+	"\x04name\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x04name\x12$\n" +
+	"\thost_path\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\bhostPath\x12\"\n" +
+	"\n" +
+	"guest_path\x18\x03 \x01(\tH\x00R\tguestPath\x88\x01\x01\x12\x1b\n" +
+	"\tread_only\x18\x04 \x01(\bR\breadOnly\x12%\n" +
+	"\x0edefault_access\x18\x05 \x01(\tR\rdefaultAccess\x12\x1a\n" +
+	"\brequired\x18\x06 \x01(\bR\brequiredB\r\n" +
+	"\v_guest_path\"\xb8\x01\n" +
+	"\x1eUpsertMachineVolumeShareResult\x125\n" +
+	"\x05share\x18\x01 \x01(\v2\x1f.micropod.v1.MachineVolumeShareR\x05share\x12\x18\n" +
+	"\aupdated\x18\x02 \x01(\bR\aupdated\x12)\n" +
+	"\x10restart_required\x18\x03 \x01(\bR\x0frestartRequired\x12\x1a\n" +
+	"\bwarnings\x18\x04 \x03(\tR\bwarnings\"T\n" +
+	"\x1fRemoveMachineVolumeShareRequest\x12\x1b\n" +
+	"\x04name\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x04name\x12\x14\n" +
+	"\x05force\x18\x02 \x01(\bR\x05force\"\x97\x01\n" +
+	"\x1eRemoveMachineVolumeShareResult\x12#\n" +
+	"\rremoved_share\x18\x01 \x01(\tR\fremovedShare\x12%\n" +
+	"\x0eremoved_grants\x18\x02 \x03(\tR\rremovedGrants\x12)\n" +
+	"\x10restart_required\x18\x03 \x01(\bR\x0frestartRequired\"\xdc\x03\n" +
+	"\x1fUpsertMachineVolumeGrantRequest\x12\x17\n" +
+	"\x02id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x02id\x12\x1f\n" +
+	"\x06source\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06source\x12\x1b\n" +
+	"\x06target\x18\x03 \x01(\tH\x00R\x06target\x88\x01\x01\x12\x1d\n" +
+	"\n" +
+	"auto_mount\x18\x04 \x01(\bR\tautoMount\x12\x1b\n" +
+	"\tread_only\x18\x05 \x01(\bR\breadOnly\x123\n" +
+	"\x13untrusted_read_only\x18\x06 \x01(\bH\x01R\x11untrustedReadOnly\x88\x01\x01\x12\x14\n" +
+	"\x05trust\x18\a \x01(\tR\x05trust\x127\n" +
+	"\x05match\x18\b \x01(\v2!.micropod.v1.MachineVolumeMatcherR\x05match\x12G\n" +
+	"\x03env\x18\t \x03(\v25.micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntryR\x03env\x1a6\n" +
+	"\bEnvEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +
+	"\a_targetB\x16\n" +
+	"\x14_untrusted_read_only\"\x94\x01\n" +
+	"\x1eUpsertMachineVolumeGrantResult\x125\n" +
+	"\x05grant\x18\x01 \x01(\v2\x1f.micropod.v1.MachineVolumeGrantR\x05grant\x12\x18\n" +
+	"\aupdated\x18\x02 \x01(\bR\aupdated\x12!\n" +
+	"\fhot_reloaded\x18\x03 \x01(\bR\vhotReloaded\":\n" +
+	"\x1fRevokeMachineVolumeGrantRequest\x12\x17\n" +
+	"\x02id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x02id\"b\n" +
+	"\x1eRevokeMachineVolumeGrantResult\x12\x1d\n" +
+	"\n" +
+	"revoked_id\x18\x01 \x01(\tR\trevokedId\x12!\n" +
+	"\fhot_reloaded\x18\x02 \x01(\bR\vhotReloaded\"\xb1\x02\n" +
+	"\x1cExplainMachineVolumesRequest\x12\x16\n" +
+	"\x06runner\x18\x01 \x01(\tR\x06runner\x12\x18\n" +
+	"\aproject\x18\x02 \x01(\tR\aproject\x12\x14\n" +
+	"\x05scope\x18\x03 \x01(\tR\x05scope\x12M\n" +
+	"\x06labels\x18\x04 \x03(\v25.micropod.v1.ExplainMachineVolumesRequest.LabelsEntryR\x06labels\x12%\n" +
+	"\x0econtainer_name\x18\x05 \x01(\tR\rcontainerName\x12\x18\n" +
+	"\atrusted\x18\x06 \x01(\bR\atrusted\x1a9\n" +
+	"\vLabelsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xce\x02\n" +
+	"\x19MatchedMachineVolumeGrant\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\x12'\n" +
+	"\x0fresolved_source\x18\x03 \x01(\tR\x0eresolvedSource\x12\x16\n" +
+	"\x06target\x18\x04 \x01(\tR\x06target\x12\x1d\n" +
+	"\n" +
+	"auto_mount\x18\x05 \x01(\bR\tautoMount\x12.\n" +
+	"\x13effective_read_only\x18\x06 \x01(\bR\x11effectiveReadOnly\x12A\n" +
+	"\x03env\x18\a \x03(\v2/.micropod.v1.MatchedMachineVolumeGrant.EnvEntryR\x03env\x1a6\n" +
+	"\bEnvEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"y\n" +
+	"\x1bExplainMachineVolumesResult\x12\x18\n" +
+	"\atrusted\x18\x01 \x01(\bR\atrusted\x12@\n" +
+	"\amatches\x18\x02 \x03(\v2&.micropod.v1.MatchedMachineVolumeGrantR\amatches2\x91\x10\n" +
 	"\n" +
 	"RigService\x12:\n" +
 	"\fGetRigHealth\x12\x12.micropod.v1.Empty\x1a\x16.micropod.v1.RigHealth\x126\n" +
@@ -3890,7 +5277,13 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\x13SetMachineAutostart\x12'.micropod.v1.SetMachineAutostartRequest\x1a\x1d.micropod.v1.HVFMachineStatus\x12Q\n" +
 	"\fSetupMachine\x12 .micropod.v1.SetupMachineRequest\x1a\x1f.micropod.v1.SetupMachineResult\x12H\n" +
 	"\x13GetMachineResources\x12\x12.micropod.v1.Empty\x1a\x1d.micropod.v1.MachineResources\x12f\n" +
-	"\x13SetMachineResources\x12'.micropod.v1.SetMachineResourcesRequest\x1a&.micropod.v1.SetMachineResourcesResultBBZ@github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1b\x06proto3"
+	"\x13SetMachineResources\x12'.micropod.v1.SetMachineResourcesRequest\x1a&.micropod.v1.SetMachineResourcesResult\x12D\n" +
+	"\x11GetMachineVolumes\x12\x12.micropod.v1.Empty\x1a\x1b.micropod.v1.MachineVolumes\x12u\n" +
+	"\x18UpsertMachineVolumeShare\x12,.micropod.v1.UpsertMachineVolumeShareRequest\x1a+.micropod.v1.UpsertMachineVolumeShareResult\x12u\n" +
+	"\x18RemoveMachineVolumeShare\x12,.micropod.v1.RemoveMachineVolumeShareRequest\x1a+.micropod.v1.RemoveMachineVolumeShareResult\x12u\n" +
+	"\x18UpsertMachineVolumeGrant\x12,.micropod.v1.UpsertMachineVolumeGrantRequest\x1a+.micropod.v1.UpsertMachineVolumeGrantResult\x12u\n" +
+	"\x18RevokeMachineVolumeGrant\x12,.micropod.v1.RevokeMachineVolumeGrantRequest\x1a+.micropod.v1.RevokeMachineVolumeGrantResult\x12l\n" +
+	"\x15ExplainMachineVolumes\x12).micropod.v1.ExplainMachineVolumesRequest\x1a(.micropod.v1.ExplainMachineVolumesResultBBZ@github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1b\x06proto3"
 
 var (
 	file_micropod_v1_rig_proto_rawDescOnce sync.Once
@@ -3904,52 +5297,73 @@ func file_micropod_v1_rig_proto_rawDescGZIP() []byte {
 	return file_micropod_v1_rig_proto_rawDescData
 }
 
-var file_micropod_v1_rig_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
+var file_micropod_v1_rig_proto_msgTypes = make([]protoimpl.MessageInfo, 58)
 var file_micropod_v1_rig_proto_goTypes = []any{
-	(*RigModeOption)(nil),                  // 0: micropod.v1.RigModeOption
-	(*RigMode)(nil),                        // 1: micropod.v1.RigMode
-	(*SetRigModeRequest)(nil),              // 2: micropod.v1.SetRigModeRequest
-	(*RigCacheDisk)(nil),                   // 3: micropod.v1.RigCacheDisk
-	(*RigHVFHealth)(nil),                   // 4: micropod.v1.RigHVFHealth
-	(*RigCachePolicySummary)(nil),          // 5: micropod.v1.RigCachePolicySummary
-	(*RigDepproxy)(nil),                    // 6: micropod.v1.RigDepproxy
-	(*RigHealth)(nil),                      // 7: micropod.v1.RigHealth
-	(*HVFPayloadManifest)(nil),             // 8: micropod.v1.HVFPayloadManifest
-	(*HVFUpdateStatus)(nil),                // 9: micropod.v1.HVFUpdateStatus
-	(*HVFUpdateRequest)(nil),               // 10: micropod.v1.HVFUpdateRequest
-	(*HVFUpdateResult)(nil),                // 11: micropod.v1.HVFUpdateResult
-	(*HVFMachineState)(nil),                // 12: micropod.v1.HVFMachineState
-	(*HVFMachineStatus)(nil),               // 13: micropod.v1.HVFMachineStatus
-	(*HVFMachineAutostart)(nil),            // 14: micropod.v1.HVFMachineAutostart
-	(*SetMachineAutostartRequest)(nil),     // 15: micropod.v1.SetMachineAutostartRequest
-	(*SetupMachineRequest)(nil),            // 16: micropod.v1.SetupMachineRequest
-	(*SetupMachineStep)(nil),               // 17: micropod.v1.SetupMachineStep
-	(*SetupMachineResult)(nil),             // 18: micropod.v1.SetupMachineResult
-	(*ControlMachineRequest)(nil),          // 19: micropod.v1.ControlMachineRequest
-	(*MachineCapacity)(nil),                // 20: micropod.v1.MachineCapacity
-	(*MachineUsage)(nil),                   // 21: micropod.v1.MachineUsage
-	(*MachineContainers)(nil),              // 22: micropod.v1.MachineContainers
-	(*MachineFamily)(nil),                  // 23: micropod.v1.MachineFamily
-	(*MachineEngineLoad)(nil),              // 24: micropod.v1.MachineEngineLoad
-	(*MachinePressure)(nil),                // 25: micropod.v1.MachinePressure
-	(*PressureResource)(nil),               // 26: micropod.v1.PressureResource
-	(*PressureAverages)(nil),               // 27: micropod.v1.PressureAverages
-	(*MachineDisk)(nil),                    // 28: micropod.v1.MachineDisk
-	(*MachineHeadroom)(nil),                // 29: micropod.v1.MachineHeadroom
-	(*MachineResource)(nil),                // 30: micropod.v1.MachineResource
-	(*MachineResourcesHost)(nil),           // 31: micropod.v1.MachineResourcesHost
-	(*MachineResources)(nil),               // 32: micropod.v1.MachineResources
-	(*SetMachineResourcesRequest)(nil),     // 33: micropod.v1.SetMachineResourcesRequest
-	(*SetMachineResourcesResult)(nil),      // 34: micropod.v1.SetMachineResourcesResult
-	(*MachineHost)(nil),                    // 35: micropod.v1.MachineHost
-	nil,                                    // 36: micropod.v1.HVFPayloadManifest.DigestsEntry
-	(*Empty)(nil),                          // 37: micropod.v1.Empty
-	(*EngineStatsQuery)(nil),               // 38: micropod.v1.EngineStatsQuery
-	(*GetEngineContainerStatsRequest)(nil), // 39: micropod.v1.GetEngineContainerStatsRequest
-	(*EngineContainerStatsList)(nil),       // 40: micropod.v1.EngineContainerStatsList
-	(*EngineContainerStatsReply)(nil),      // 41: micropod.v1.EngineContainerStatsReply
-	(*EngineFamilyStatsList)(nil),          // 42: micropod.v1.EngineFamilyStatsList
-	(*EngineMachineStatsReply)(nil),        // 43: micropod.v1.EngineMachineStatsReply
+	(*RigModeOption)(nil),                   // 0: micropod.v1.RigModeOption
+	(*RigMode)(nil),                         // 1: micropod.v1.RigMode
+	(*SetRigModeRequest)(nil),               // 2: micropod.v1.SetRigModeRequest
+	(*RigCacheDisk)(nil),                    // 3: micropod.v1.RigCacheDisk
+	(*RigHVFHealth)(nil),                    // 4: micropod.v1.RigHVFHealth
+	(*RigCachePolicySummary)(nil),           // 5: micropod.v1.RigCachePolicySummary
+	(*RigDepproxy)(nil),                     // 6: micropod.v1.RigDepproxy
+	(*RigHealth)(nil),                       // 7: micropod.v1.RigHealth
+	(*HVFPayloadManifest)(nil),              // 8: micropod.v1.HVFPayloadManifest
+	(*HVFUpdateStatus)(nil),                 // 9: micropod.v1.HVFUpdateStatus
+	(*HVFUpdateRequest)(nil),                // 10: micropod.v1.HVFUpdateRequest
+	(*HVFUpdateResult)(nil),                 // 11: micropod.v1.HVFUpdateResult
+	(*HVFMachineState)(nil),                 // 12: micropod.v1.HVFMachineState
+	(*HVFMachineStatus)(nil),                // 13: micropod.v1.HVFMachineStatus
+	(*HVFMachineAutostart)(nil),             // 14: micropod.v1.HVFMachineAutostart
+	(*SetMachineAutostartRequest)(nil),      // 15: micropod.v1.SetMachineAutostartRequest
+	(*SetupMachineRequest)(nil),             // 16: micropod.v1.SetupMachineRequest
+	(*SetupMachineStep)(nil),                // 17: micropod.v1.SetupMachineStep
+	(*SetupMachineResult)(nil),              // 18: micropod.v1.SetupMachineResult
+	(*ControlMachineRequest)(nil),           // 19: micropod.v1.ControlMachineRequest
+	(*MachineCapacity)(nil),                 // 20: micropod.v1.MachineCapacity
+	(*MachineUsage)(nil),                    // 21: micropod.v1.MachineUsage
+	(*MachineContainers)(nil),               // 22: micropod.v1.MachineContainers
+	(*MachineFamily)(nil),                   // 23: micropod.v1.MachineFamily
+	(*MachineEngineLoad)(nil),               // 24: micropod.v1.MachineEngineLoad
+	(*MachinePressure)(nil),                 // 25: micropod.v1.MachinePressure
+	(*PressureResource)(nil),                // 26: micropod.v1.PressureResource
+	(*PressureAverages)(nil),                // 27: micropod.v1.PressureAverages
+	(*MachineDisk)(nil),                     // 28: micropod.v1.MachineDisk
+	(*MachineHeadroom)(nil),                 // 29: micropod.v1.MachineHeadroom
+	(*MachineResource)(nil),                 // 30: micropod.v1.MachineResource
+	(*MachineResourcesHost)(nil),            // 31: micropod.v1.MachineResourcesHost
+	(*MachineResources)(nil),                // 32: micropod.v1.MachineResources
+	(*SetMachineResourcesRequest)(nil),      // 33: micropod.v1.SetMachineResourcesRequest
+	(*SetMachineResourcesResult)(nil),       // 34: micropod.v1.SetMachineResourcesResult
+	(*MachineHost)(nil),                     // 35: micropod.v1.MachineHost
+	(*MachineVolumeShare)(nil),              // 36: micropod.v1.MachineVolumeShare
+	(*MachineVolumeMatcher)(nil),            // 37: micropod.v1.MachineVolumeMatcher
+	(*MachineVolumeGrant)(nil),              // 38: micropod.v1.MachineVolumeGrant
+	(*MachineVolumeCounters)(nil),           // 39: micropod.v1.MachineVolumeCounters
+	(*MachineVolumes)(nil),                  // 40: micropod.v1.MachineVolumes
+	(*UpsertMachineVolumeShareRequest)(nil), // 41: micropod.v1.UpsertMachineVolumeShareRequest
+	(*UpsertMachineVolumeShareResult)(nil),  // 42: micropod.v1.UpsertMachineVolumeShareResult
+	(*RemoveMachineVolumeShareRequest)(nil), // 43: micropod.v1.RemoveMachineVolumeShareRequest
+	(*RemoveMachineVolumeShareResult)(nil),  // 44: micropod.v1.RemoveMachineVolumeShareResult
+	(*UpsertMachineVolumeGrantRequest)(nil), // 45: micropod.v1.UpsertMachineVolumeGrantRequest
+	(*UpsertMachineVolumeGrantResult)(nil),  // 46: micropod.v1.UpsertMachineVolumeGrantResult
+	(*RevokeMachineVolumeGrantRequest)(nil), // 47: micropod.v1.RevokeMachineVolumeGrantRequest
+	(*RevokeMachineVolumeGrantResult)(nil),  // 48: micropod.v1.RevokeMachineVolumeGrantResult
+	(*ExplainMachineVolumesRequest)(nil),    // 49: micropod.v1.ExplainMachineVolumesRequest
+	(*MatchedMachineVolumeGrant)(nil),       // 50: micropod.v1.MatchedMachineVolumeGrant
+	(*ExplainMachineVolumesResult)(nil),     // 51: micropod.v1.ExplainMachineVolumesResult
+	nil,                                     // 52: micropod.v1.HVFPayloadManifest.DigestsEntry
+	nil,                                     // 53: micropod.v1.MachineVolumeMatcher.LabelsEntry
+	nil,                                     // 54: micropod.v1.MachineVolumeGrant.EnvEntry
+	nil,                                     // 55: micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry
+	nil,                                     // 56: micropod.v1.ExplainMachineVolumesRequest.LabelsEntry
+	nil,                                     // 57: micropod.v1.MatchedMachineVolumeGrant.EnvEntry
+	(*Empty)(nil),                           // 58: micropod.v1.Empty
+	(*EngineStatsQuery)(nil),                // 59: micropod.v1.EngineStatsQuery
+	(*GetEngineContainerStatsRequest)(nil),  // 60: micropod.v1.GetEngineContainerStatsRequest
+	(*EngineContainerStatsList)(nil),        // 61: micropod.v1.EngineContainerStatsList
+	(*EngineContainerStatsReply)(nil),       // 62: micropod.v1.EngineContainerStatsReply
+	(*EngineFamilyStatsList)(nil),           // 63: micropod.v1.EngineFamilyStatsList
+	(*EngineMachineStatsReply)(nil),         // 64: micropod.v1.EngineMachineStatsReply
 }
 var file_micropod_v1_rig_proto_depIdxs = []int32{
 	0,  // 0: micropod.v1.RigMode.modes:type_name -> micropod.v1.RigModeOption
@@ -3957,7 +5371,7 @@ var file_micropod_v1_rig_proto_depIdxs = []int32{
 	4,  // 2: micropod.v1.RigHealth.hvf:type_name -> micropod.v1.RigHVFHealth
 	5,  // 3: micropod.v1.RigHealth.cache_policy:type_name -> micropod.v1.RigCachePolicySummary
 	6,  // 4: micropod.v1.RigHealth.depproxy:type_name -> micropod.v1.RigDepproxy
-	36, // 5: micropod.v1.HVFPayloadManifest.digests:type_name -> micropod.v1.HVFPayloadManifest.DigestsEntry
+	52, // 5: micropod.v1.HVFPayloadManifest.digests:type_name -> micropod.v1.HVFPayloadManifest.DigestsEntry
 	8,  // 6: micropod.v1.HVFUpdateStatus.current:type_name -> micropod.v1.HVFPayloadManifest
 	8,  // 7: micropod.v1.HVFUpdateStatus.previous:type_name -> micropod.v1.HVFPayloadManifest
 	8,  // 8: micropod.v1.HVFUpdateStatus.staged:type_name -> micropod.v1.HVFPayloadManifest
@@ -3984,45 +5398,70 @@ var file_micropod_v1_rig_proto_depIdxs = []int32{
 	30, // 29: micropod.v1.MachineResources.resources:type_name -> micropod.v1.MachineResource
 	31, // 30: micropod.v1.MachineResources.host:type_name -> micropod.v1.MachineResourcesHost
 	32, // 31: micropod.v1.SetMachineResourcesResult.resources:type_name -> micropod.v1.MachineResources
-	37, // 32: micropod.v1.RigService.GetRigHealth:input_type -> micropod.v1.Empty
-	37, // 33: micropod.v1.RigService.GetRigMode:input_type -> micropod.v1.Empty
-	2,  // 34: micropod.v1.RigService.SetRigMode:input_type -> micropod.v1.SetRigModeRequest
-	37, // 35: micropod.v1.RigService.GetHVFUpdateStatus:input_type -> micropod.v1.Empty
-	10, // 36: micropod.v1.RigService.ApplyHVFUpdate:input_type -> micropod.v1.HVFUpdateRequest
-	10, // 37: micropod.v1.RigService.RollbackHVFUpdate:input_type -> micropod.v1.HVFUpdateRequest
-	37, // 38: micropod.v1.RigService.GetMachineStatus:input_type -> micropod.v1.Empty
-	37, // 39: micropod.v1.RigService.GetMachineCapacity:input_type -> micropod.v1.Empty
-	38, // 40: micropod.v1.RigService.ListEngineContainerStats:input_type -> micropod.v1.EngineStatsQuery
-	39, // 41: micropod.v1.RigService.GetEngineContainerStats:input_type -> micropod.v1.GetEngineContainerStatsRequest
-	38, // 42: micropod.v1.RigService.ListEngineFamilyStats:input_type -> micropod.v1.EngineStatsQuery
-	38, // 43: micropod.v1.RigService.GetEngineMachineStats:input_type -> micropod.v1.EngineStatsQuery
-	19, // 44: micropod.v1.RigService.ControlMachine:input_type -> micropod.v1.ControlMachineRequest
-	15, // 45: micropod.v1.RigService.SetMachineAutostart:input_type -> micropod.v1.SetMachineAutostartRequest
-	16, // 46: micropod.v1.RigService.SetupMachine:input_type -> micropod.v1.SetupMachineRequest
-	37, // 47: micropod.v1.RigService.GetMachineResources:input_type -> micropod.v1.Empty
-	33, // 48: micropod.v1.RigService.SetMachineResources:input_type -> micropod.v1.SetMachineResourcesRequest
-	7,  // 49: micropod.v1.RigService.GetRigHealth:output_type -> micropod.v1.RigHealth
-	1,  // 50: micropod.v1.RigService.GetRigMode:output_type -> micropod.v1.RigMode
-	1,  // 51: micropod.v1.RigService.SetRigMode:output_type -> micropod.v1.RigMode
-	9,  // 52: micropod.v1.RigService.GetHVFUpdateStatus:output_type -> micropod.v1.HVFUpdateStatus
-	11, // 53: micropod.v1.RigService.ApplyHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
-	11, // 54: micropod.v1.RigService.RollbackHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
-	13, // 55: micropod.v1.RigService.GetMachineStatus:output_type -> micropod.v1.HVFMachineStatus
-	20, // 56: micropod.v1.RigService.GetMachineCapacity:output_type -> micropod.v1.MachineCapacity
-	40, // 57: micropod.v1.RigService.ListEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsList
-	41, // 58: micropod.v1.RigService.GetEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsReply
-	42, // 59: micropod.v1.RigService.ListEngineFamilyStats:output_type -> micropod.v1.EngineFamilyStatsList
-	43, // 60: micropod.v1.RigService.GetEngineMachineStats:output_type -> micropod.v1.EngineMachineStatsReply
-	13, // 61: micropod.v1.RigService.ControlMachine:output_type -> micropod.v1.HVFMachineStatus
-	13, // 62: micropod.v1.RigService.SetMachineAutostart:output_type -> micropod.v1.HVFMachineStatus
-	18, // 63: micropod.v1.RigService.SetupMachine:output_type -> micropod.v1.SetupMachineResult
-	32, // 64: micropod.v1.RigService.GetMachineResources:output_type -> micropod.v1.MachineResources
-	34, // 65: micropod.v1.RigService.SetMachineResources:output_type -> micropod.v1.SetMachineResourcesResult
-	49, // [49:66] is the sub-list for method output_type
-	32, // [32:49] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	53, // 32: micropod.v1.MachineVolumeMatcher.labels:type_name -> micropod.v1.MachineVolumeMatcher.LabelsEntry
+	37, // 33: micropod.v1.MachineVolumeGrant.match:type_name -> micropod.v1.MachineVolumeMatcher
+	54, // 34: micropod.v1.MachineVolumeGrant.env:type_name -> micropod.v1.MachineVolumeGrant.EnvEntry
+	36, // 35: micropod.v1.MachineVolumes.shares:type_name -> micropod.v1.MachineVolumeShare
+	38, // 36: micropod.v1.MachineVolumes.grants:type_name -> micropod.v1.MachineVolumeGrant
+	39, // 37: micropod.v1.MachineVolumes.counters:type_name -> micropod.v1.MachineVolumeCounters
+	36, // 38: micropod.v1.UpsertMachineVolumeShareResult.share:type_name -> micropod.v1.MachineVolumeShare
+	37, // 39: micropod.v1.UpsertMachineVolumeGrantRequest.match:type_name -> micropod.v1.MachineVolumeMatcher
+	55, // 40: micropod.v1.UpsertMachineVolumeGrantRequest.env:type_name -> micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry
+	38, // 41: micropod.v1.UpsertMachineVolumeGrantResult.grant:type_name -> micropod.v1.MachineVolumeGrant
+	56, // 42: micropod.v1.ExplainMachineVolumesRequest.labels:type_name -> micropod.v1.ExplainMachineVolumesRequest.LabelsEntry
+	57, // 43: micropod.v1.MatchedMachineVolumeGrant.env:type_name -> micropod.v1.MatchedMachineVolumeGrant.EnvEntry
+	50, // 44: micropod.v1.ExplainMachineVolumesResult.matches:type_name -> micropod.v1.MatchedMachineVolumeGrant
+	58, // 45: micropod.v1.RigService.GetRigHealth:input_type -> micropod.v1.Empty
+	58, // 46: micropod.v1.RigService.GetRigMode:input_type -> micropod.v1.Empty
+	2,  // 47: micropod.v1.RigService.SetRigMode:input_type -> micropod.v1.SetRigModeRequest
+	58, // 48: micropod.v1.RigService.GetHVFUpdateStatus:input_type -> micropod.v1.Empty
+	10, // 49: micropod.v1.RigService.ApplyHVFUpdate:input_type -> micropod.v1.HVFUpdateRequest
+	10, // 50: micropod.v1.RigService.RollbackHVFUpdate:input_type -> micropod.v1.HVFUpdateRequest
+	58, // 51: micropod.v1.RigService.GetMachineStatus:input_type -> micropod.v1.Empty
+	58, // 52: micropod.v1.RigService.GetMachineCapacity:input_type -> micropod.v1.Empty
+	59, // 53: micropod.v1.RigService.ListEngineContainerStats:input_type -> micropod.v1.EngineStatsQuery
+	60, // 54: micropod.v1.RigService.GetEngineContainerStats:input_type -> micropod.v1.GetEngineContainerStatsRequest
+	59, // 55: micropod.v1.RigService.ListEngineFamilyStats:input_type -> micropod.v1.EngineStatsQuery
+	59, // 56: micropod.v1.RigService.GetEngineMachineStats:input_type -> micropod.v1.EngineStatsQuery
+	19, // 57: micropod.v1.RigService.ControlMachine:input_type -> micropod.v1.ControlMachineRequest
+	15, // 58: micropod.v1.RigService.SetMachineAutostart:input_type -> micropod.v1.SetMachineAutostartRequest
+	16, // 59: micropod.v1.RigService.SetupMachine:input_type -> micropod.v1.SetupMachineRequest
+	58, // 60: micropod.v1.RigService.GetMachineResources:input_type -> micropod.v1.Empty
+	33, // 61: micropod.v1.RigService.SetMachineResources:input_type -> micropod.v1.SetMachineResourcesRequest
+	58, // 62: micropod.v1.RigService.GetMachineVolumes:input_type -> micropod.v1.Empty
+	41, // 63: micropod.v1.RigService.UpsertMachineVolumeShare:input_type -> micropod.v1.UpsertMachineVolumeShareRequest
+	43, // 64: micropod.v1.RigService.RemoveMachineVolumeShare:input_type -> micropod.v1.RemoveMachineVolumeShareRequest
+	45, // 65: micropod.v1.RigService.UpsertMachineVolumeGrant:input_type -> micropod.v1.UpsertMachineVolumeGrantRequest
+	47, // 66: micropod.v1.RigService.RevokeMachineVolumeGrant:input_type -> micropod.v1.RevokeMachineVolumeGrantRequest
+	49, // 67: micropod.v1.RigService.ExplainMachineVolumes:input_type -> micropod.v1.ExplainMachineVolumesRequest
+	7,  // 68: micropod.v1.RigService.GetRigHealth:output_type -> micropod.v1.RigHealth
+	1,  // 69: micropod.v1.RigService.GetRigMode:output_type -> micropod.v1.RigMode
+	1,  // 70: micropod.v1.RigService.SetRigMode:output_type -> micropod.v1.RigMode
+	9,  // 71: micropod.v1.RigService.GetHVFUpdateStatus:output_type -> micropod.v1.HVFUpdateStatus
+	11, // 72: micropod.v1.RigService.ApplyHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
+	11, // 73: micropod.v1.RigService.RollbackHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
+	13, // 74: micropod.v1.RigService.GetMachineStatus:output_type -> micropod.v1.HVFMachineStatus
+	20, // 75: micropod.v1.RigService.GetMachineCapacity:output_type -> micropod.v1.MachineCapacity
+	61, // 76: micropod.v1.RigService.ListEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsList
+	62, // 77: micropod.v1.RigService.GetEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsReply
+	63, // 78: micropod.v1.RigService.ListEngineFamilyStats:output_type -> micropod.v1.EngineFamilyStatsList
+	64, // 79: micropod.v1.RigService.GetEngineMachineStats:output_type -> micropod.v1.EngineMachineStatsReply
+	13, // 80: micropod.v1.RigService.ControlMachine:output_type -> micropod.v1.HVFMachineStatus
+	13, // 81: micropod.v1.RigService.SetMachineAutostart:output_type -> micropod.v1.HVFMachineStatus
+	18, // 82: micropod.v1.RigService.SetupMachine:output_type -> micropod.v1.SetupMachineResult
+	32, // 83: micropod.v1.RigService.GetMachineResources:output_type -> micropod.v1.MachineResources
+	34, // 84: micropod.v1.RigService.SetMachineResources:output_type -> micropod.v1.SetMachineResourcesResult
+	40, // 85: micropod.v1.RigService.GetMachineVolumes:output_type -> micropod.v1.MachineVolumes
+	42, // 86: micropod.v1.RigService.UpsertMachineVolumeShare:output_type -> micropod.v1.UpsertMachineVolumeShareResult
+	44, // 87: micropod.v1.RigService.RemoveMachineVolumeShare:output_type -> micropod.v1.RemoveMachineVolumeShareResult
+	46, // 88: micropod.v1.RigService.UpsertMachineVolumeGrant:output_type -> micropod.v1.UpsertMachineVolumeGrantResult
+	48, // 89: micropod.v1.RigService.RevokeMachineVolumeGrant:output_type -> micropod.v1.RevokeMachineVolumeGrantResult
+	51, // 90: micropod.v1.RigService.ExplainMachineVolumes:output_type -> micropod.v1.ExplainMachineVolumesResult
+	68, // [68:91] is the sub-list for method output_type
+	45, // [45:68] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_micropod_v1_rig_proto_init() }
@@ -4044,13 +5483,15 @@ func file_micropod_v1_rig_proto_init() {
 	file_micropod_v1_rig_proto_msgTypes[30].OneofWrappers = []any{}
 	file_micropod_v1_rig_proto_msgTypes[32].OneofWrappers = []any{}
 	file_micropod_v1_rig_proto_msgTypes[33].OneofWrappers = []any{}
+	file_micropod_v1_rig_proto_msgTypes[41].OneofWrappers = []any{}
+	file_micropod_v1_rig_proto_msgTypes[45].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_micropod_v1_rig_proto_rawDesc), len(file_micropod_v1_rig_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   37,
+			NumMessages:   58,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

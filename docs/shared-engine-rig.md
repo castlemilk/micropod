@@ -1249,3 +1249,46 @@ Start throughput tops out near 50 a second with the guest about 20 % busy: the r
 ### Sizing a rig
 
 On a 128 GB Mac that also runs macOS jobs and GitHub runner processes: 16 vCPUs and 48 GiB for the machine. Let the scheduler's concurrency follow `headroom.containers` rather than a fixed slot count. An idle machine of that size reports a headroom of 28 (by CPU, at the 0.5-CPU unit), and the figure moves with what the running containers really use. If the scheduler needs a fixed ceiling to advertise, 32 is a sound one for this size; the engine itself has run 1000 idle containers, so the ceiling is the scheduler's choice.
+
+## Per-project and per-GitHub-runner volumes
+
+Beyond the primary workspace share (`--workspace`, `$HOME` by default), the shared HVF machine can expose additional macOS host directories (for example external drives under `/Volumes/gamma-systems-1` or `/Volumes/gamma-systems-2`) via Virtio-FS and grant access or automatic mounts per GitHub Actions runner, Cuttlefish project, cache scope, or container label — manageable via CLI (`micropod machine volume …`), Connect/gRPC/REST (`RigService` / `/v1/rig/volumes`), and MCP (`machine_volumes`, `machine_volume_share`, `machine_volume_grant`, `machine_volume_revoke`, `machine_volume_explain`).
+
+See [docs/project-runner-volumes.md](project-runner-volumes.md) for the complete architecture, security model, API/MCP reference, and Cuttlefish runner playbook.
+
+### Architecture & isolation
+
+- **Host shares (`machine.json` `shares[]`)**: Each share is passed to `micropod-vmm` as `--share mp-vol-<name>:<hostPath>` and mounted inside the guest at `guestPath` (defaulting to `hostPath` so `-v /Volumes/…:/data` spellings match host paths) with `nosuid,nodev` (plus `ro` if configured read-only). Non-`required` missing host paths (such as an unplugged external volume) are skipped cleanly at boot instead of blocking startup.
+- **Default-deny isolation**: Unlike the primary workspace share, extra shares default to `defaultAccess: "deny"`. Containers on the host Docker socket only gain access to an extra share when a matching grant in `machine.json` `volumes.grants[]` authorizes their identity (`runners`, `projects`, `scopes`, `labels`, `names`, and `trust`).
+- **Hot-reloaded grants (`volumes-policy.json`)**: Grants are rendered to `<root>/run/guest-config/volumes-policy.json` and hot-reloaded by the guest engine within ~2 s without restarting the VM. Adding a new Virtio-FS host share requires one `micropod machine restart` so `micropod-vmm` attaches the device; adding, editing, or revoking grants (including named Docker volumes `volume:<name>[/<subpath>]`) takes effect live.
+- **Untrusted downgrade & symlink confinement**: Grants default to `untrustedReadOnly: true`, so untrusted containers (such as untrusted PR runners) are automatically downgraded to read-only even when a grant allows writes for trusted jobs. Every bind into an extra share is opened strictly beneath its authorized grant root (`RESOLVE_BENEATH`), blocking symlink escapes to sibling projects, and delegated child containers created through a runner's Docker socket inherit only the runner's authorized subpaths and read-only constraints.
+
+### CLI examples
+
+```sh
+# 1. Attach an external host volume (defaultAccess=deny; restart machine once to attach Virtio-FS device)
+micropod machine volume share add gamma-1 /Volumes/gamma-systems-1
+
+# 2. Auto-mount a project-specific subpath into one GitHub Actions runner pool
+#    (--runner matches io.micropod.runner, github.repository, and cuttle.owner's dorja-labs_sfh-next dir)
+micropod machine volume grant sfh-datasets \
+  --source share:gamma-1/sfh-next \
+  --target /datasets \
+  --auto-mount \
+  --runner dorja-labs/sfh-next \
+  --env SFH_DATASETS_DIR=/datasets
+
+# 3. Auto-mount a persistent guest Docker volume subpath for a specific project (no VM restart needed)
+micropod machine volume grant cf-artifacts \
+  --source volume:ci-artifacts/cuttlefish \
+  --target /artifacts \
+  --auto-mount \
+  --project cuttlefish
+
+# 4. Inspect live mount status + counters, or preview what a runner will receive
+micropod machine volume ls
+micropod machine volume explain --runner dorja-labs/sfh-next --trust untrusted
+micropod machine volume explain --runner dorja-labs/sfh-next --trust trusted
+```
+
+Containers can opt out of auto-mounted volume grants with `--label io.micropod.volumes=off`, and any container that explicitly binds the same target path overrides the auto-mount cleanly.

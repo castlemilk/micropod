@@ -1807,6 +1807,450 @@ public nonisolated struct Micropod_V1_MachineHost: Sendable {
   public init() {}
 }
 
+/// One additional macOS host directory exposed to the HVF Linux machine via
+/// Virtio-FS (`--share mp-vol-<name>:<host_path>`).
+public nonisolated struct Micropod_V1_MachineVolumeShare: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Unique share identifier (`[a-z0-9][a-z0-9_-]{0,31}`).
+  public var name: String = String()
+
+  /// Virtio-FS mount tag (`mp-vol-<name>`).
+  public var tag: String = String()
+
+  /// Canonical absolute directory path on the macOS host (e.g. /Volumes/gamma-systems-1).
+  public var hostPath: String = String()
+
+  /// Mount point inside the Linux guest VM (defaults to host_path).
+  public var guestPath: String = String()
+
+  /// When true, the guest mounts the Virtio-FS share read-only (MS_RDONLY).
+  public var readOnly: Bool = false
+
+  /// Default access when no grant matches: deny (default), ro, or rw.
+  public var defaultAccess: String = String()
+
+  /// When true, VM startup fails if host_path is missing; when false, missing
+  /// optional drives (e.g. unplugged /Volumes/*) are skipped cleanly at boot.
+  public var required: Bool = false
+
+  /// Live mount state: mounted, pending-restart, mounted-removed, stopped or unknown.
+  public var status: String = String()
+
+  /// Whether this share is mounted in the running VM right now.
+  public var mounted: Bool = false
+
+  /// Whether this share is currently configured in machine.json.
+  public var configured: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Container identity selectors governing a MachineVolumeGrant. Every non-empty
+/// selector dimension must match; entries within a repeated field OR together.
+public nonisolated struct Micropod_V1_MachineVolumeMatcher: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// GitHub runner / repository glob patterns (e.g. "dorja-labs/sfh-next").
+  /// Matches io.micropod.runner, io.micropod.github.repository,
+  /// github.repository, and Cuttlefish's cuttle.owner runner-pool directory
+  /// (normalizing '/' <-> '_').
+  public var runners: [String] = []
+
+  /// Project glob patterns matching io.micropod.project or
+  /// io.micropod.cache.scope (`<project>` or `cf-<project>-*`).
+  public var projects: [String] = []
+
+  /// Glob patterns matched against io.micropod.cache.scope.
+  public var scopes: [String] = []
+
+  /// Label key -> glob value; every entry must match the container's labels.
+  public var labels: Dictionary<String,String> = [:]
+
+  /// Glob patterns matched against the container name.
+  public var names: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// A per-project / per-GitHub-runner volume grant rendered into
+/// volumes-policy.json and hot-reloaded by the guest engine without restarting
+/// the HVF machine.
+public nonisolated struct Micropod_V1_MachineVolumeGrant: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  /// Either `share:<shareName>[/<subpath>]` or `volume:<dockerVolumeName>[/<subpath>]`.
+  public var source: String = String()
+
+  /// Container mount path (required when auto_mount is true).
+  public var target: String = String()
+
+  /// Automatically mount this volume into matching containers at create.
+  public var autoMount: Bool = false
+
+  /// Force read-only for every matched container.
+  public var readOnly: Bool = false
+
+  /// Automatically downgrade untrusted containers (e.g. untrusted PR runners)
+  /// to read-only even when read_only is false. Defaults to true.
+  public var untrustedReadOnly: Bool = false
+
+  /// Minimum trust tier required: `any` (default) or `trusted`.
+  public var trust: String = String()
+
+  public var match: Micropod_V1_MachineVolumeMatcher {
+    get {_match ?? Micropod_V1_MachineVolumeMatcher()}
+    set {_match = newValue}
+  }
+  /// Returns true if `match` has been explicitly set.
+  public var hasMatch: Bool {self._match != nil}
+  /// Clears the value of `match`. Subsequent reads from it will return its default value.
+  public mutating func clearMatch() {self._match = nil}
+
+  /// Environment variables injected when auto_mount attaches this grant
+  /// (existing container env keys win).
+  public var env: Dictionary<String,String> = [:]
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _match: Micropod_V1_MachineVolumeMatcher? = nil
+}
+
+/// Live counters reported by the guest engine's GET /micropod/volumes/policy.
+public nonisolated struct Micropod_V1_MachineVolumeCounters: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var autoMounts: UInt64 = 0
+
+  public var explicitAllows: UInt64 = 0
+
+  public var denies: UInt64 = 0
+
+  public var skippedUnmounted: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Configured and live per-project / per-runner volume state (GetMachineVolumes).
+public nonisolated struct Micropod_V1_MachineVolumes: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var version: UInt32 = 0
+
+  public var shares: [Micropod_V1_MachineVolumeShare] = []
+
+  public var grants: [Micropod_V1_MachineVolumeGrant] = []
+
+  /// True when live mount status and counters were read from the running guest.
+  public var live: Bool = false
+
+  /// True if the guest failed closed on volumes-policy.json.
+  public var failedClosed: Bool = false
+
+  public var counters: Micropod_V1_MachineVolumeCounters {
+    get {_counters ?? Micropod_V1_MachineVolumeCounters()}
+    set {_counters = newValue}
+  }
+  /// Returns true if `counters` has been explicitly set.
+  public var hasCounters: Bool {self._counters != nil}
+  /// Clears the value of `counters`. Subsequent reads from it will return its default value.
+  public mutating func clearCounters() {self._counters = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _counters: Micropod_V1_MachineVolumeCounters? = nil
+}
+
+public nonisolated struct Micropod_V1_UpsertMachineVolumeShareRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var name: String = String()
+
+  public var hostPath: String = String()
+
+  public var guestPath: String {
+    get {_guestPath ?? String()}
+    set {_guestPath = newValue}
+  }
+  /// Returns true if `guestPath` has been explicitly set.
+  public var hasGuestPath: Bool {self._guestPath != nil}
+  /// Clears the value of `guestPath`. Subsequent reads from it will return its default value.
+  public mutating func clearGuestPath() {self._guestPath = nil}
+
+  public var readOnly: Bool = false
+
+  /// deny (default), ro, or rw.
+  public var defaultAccess: String = String()
+
+  public var required: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _guestPath: String? = nil
+}
+
+public nonisolated struct Micropod_V1_UpsertMachineVolumeShareResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var share: Micropod_V1_MachineVolumeShare {
+    get {_share ?? Micropod_V1_MachineVolumeShare()}
+    set {_share = newValue}
+  }
+  /// Returns true if `share` has been explicitly set.
+  public var hasShare: Bool {self._share != nil}
+  /// Clears the value of `share`. Subsequent reads from it will return its default value.
+  public mutating func clearShare() {self._share = nil}
+
+  public var updated: Bool = false
+
+  /// True when a new Virtio-FS share was added while the VM is already running;
+  /// restart the machine once so micropod-vmm attaches the device.
+  public var restartRequired: Bool = false
+
+  public var warnings: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _share: Micropod_V1_MachineVolumeShare? = nil
+}
+
+public nonisolated struct Micropod_V1_RemoveMachineVolumeShareRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var name: String = String()
+
+  /// Also revoke grants that still reference this share.
+  public var force: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Micropod_V1_RemoveMachineVolumeShareResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var removedShare: String = String()
+
+  public var removedGrants: [String] = []
+
+  /// True while the VM is running (access is revoked immediately; the
+  /// Virtio-FS device detaches on the next machine restart).
+  public var restartRequired: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Micropod_V1_UpsertMachineVolumeGrantRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  /// `share:<name>[/sub]`, `volume:<name>[/sub]`, or an absolute host path
+  /// inside a configured share (automatically normalized to `share:<name>[/sub]`).
+  public var source: String = String()
+
+  public var target: String {
+    get {_target ?? String()}
+    set {_target = newValue}
+  }
+  /// Returns true if `target` has been explicitly set.
+  public var hasTarget: Bool {self._target != nil}
+  /// Clears the value of `target`. Subsequent reads from it will return its default value.
+  public mutating func clearTarget() {self._target = nil}
+
+  public var autoMount: Bool = false
+
+  public var readOnly: Bool = false
+
+  /// Defaults to true when omitted so untrusted runners stay read-only.
+  public var untrustedReadOnly: Bool {
+    get {_untrustedReadOnly ?? false}
+    set {_untrustedReadOnly = newValue}
+  }
+  /// Returns true if `untrustedReadOnly` has been explicitly set.
+  public var hasUntrustedReadOnly: Bool {self._untrustedReadOnly != nil}
+  /// Clears the value of `untrustedReadOnly`. Subsequent reads from it will return its default value.
+  public mutating func clearUntrustedReadOnly() {self._untrustedReadOnly = nil}
+
+  /// `any` (default) or `trusted`.
+  public var trust: String = String()
+
+  public var match: Micropod_V1_MachineVolumeMatcher {
+    get {_match ?? Micropod_V1_MachineVolumeMatcher()}
+    set {_match = newValue}
+  }
+  /// Returns true if `match` has been explicitly set.
+  public var hasMatch: Bool {self._match != nil}
+  /// Clears the value of `match`. Subsequent reads from it will return its default value.
+  public mutating func clearMatch() {self._match = nil}
+
+  public var env: Dictionary<String,String> = [:]
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _target: String? = nil
+  fileprivate var _untrustedReadOnly: Bool? = nil
+  fileprivate var _match: Micropod_V1_MachineVolumeMatcher? = nil
+}
+
+public nonisolated struct Micropod_V1_UpsertMachineVolumeGrantResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var grant: Micropod_V1_MachineVolumeGrant {
+    get {_grant ?? Micropod_V1_MachineVolumeGrant()}
+    set {_grant = newValue}
+  }
+  /// Returns true if `grant` has been explicitly set.
+  public var hasGrant: Bool {self._grant != nil}
+  /// Clears the value of `grant`. Subsequent reads from it will return its default value.
+  public mutating func clearGrant() {self._grant = nil}
+
+  public var updated: Bool = false
+
+  /// True when volumes-policy.json was rewritten for a running machine (live within ~2 s).
+  public var hotReloaded: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _grant: Micropod_V1_MachineVolumeGrant? = nil
+}
+
+public nonisolated struct Micropod_V1_RevokeMachineVolumeGrantRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Micropod_V1_RevokeMachineVolumeGrantResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var revokedID: String = String()
+
+  public var hotReloaded: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Micropod_V1_ExplainMachineVolumesRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Convenience runner identity (added as io.micropod.runner if non-empty).
+  public var runner: String = String()
+
+  /// Convenience project identity (added as io.micropod.project if non-empty).
+  public var project: String = String()
+
+  /// Cache scope (e.g. cf-sfh-next-02d5540b2b74).
+  public var scope: String = String()
+
+  /// Additional container labels (e.g. cuttle.owner).
+  public var labels: Dictionary<String,String> = [:]
+
+  public var containerName: String = String()
+
+  /// Trust tier to simulate (false = untrusted, true = trusted).
+  public var trusted: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Micropod_V1_MatchedMachineVolumeGrant: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  public var source: String = String()
+
+  public var resolvedSource: String = String()
+
+  public var target: String = String()
+
+  public var autoMount: Bool = false
+
+  public var effectiveReadOnly: Bool = false
+
+  public var env: Dictionary<String,String> = [:]
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Micropod_V1_ExplainMachineVolumesResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var trusted: Bool = false
+
+  public var matches: [Micropod_V1_MatchedMachineVolumeGrant] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "micropod.v1"
@@ -4362,6 +4806,825 @@ nonisolated extension Micropod_V1_MachineHost: SwiftProtobuf.Message, SwiftProto
     if lhs.memoryAvailableBytes != rhs.memoryAvailableBytes {return false}
     if lhs.memoryPressure != rhs.memoryPressure {return false}
     if lhs.load1 != rhs.load1 {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineVolumeShare: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineVolumeShare"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}tag\0\u{3}host_path\0\u{3}guest_path\0\u{3}read_only\0\u{3}default_access\0\u{1}required\0\u{1}status\0\u{1}mounted\0\u{1}configured\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.tag) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.hostPath) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.guestPath) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.readOnly) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.defaultAccess) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.required) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.status) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.mounted) }()
+      case 10: try { try decoder.decodeSingularBoolField(value: &self.configured) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
+    }
+    if !self.tag.isEmpty {
+      try visitor.visitSingularStringField(value: self.tag, fieldNumber: 2)
+    }
+    if !self.hostPath.isEmpty {
+      try visitor.visitSingularStringField(value: self.hostPath, fieldNumber: 3)
+    }
+    if !self.guestPath.isEmpty {
+      try visitor.visitSingularStringField(value: self.guestPath, fieldNumber: 4)
+    }
+    if self.readOnly != false {
+      try visitor.visitSingularBoolField(value: self.readOnly, fieldNumber: 5)
+    }
+    if !self.defaultAccess.isEmpty {
+      try visitor.visitSingularStringField(value: self.defaultAccess, fieldNumber: 6)
+    }
+    if self.required != false {
+      try visitor.visitSingularBoolField(value: self.required, fieldNumber: 7)
+    }
+    if !self.status.isEmpty {
+      try visitor.visitSingularStringField(value: self.status, fieldNumber: 8)
+    }
+    if self.mounted != false {
+      try visitor.visitSingularBoolField(value: self.mounted, fieldNumber: 9)
+    }
+    if self.configured != false {
+      try visitor.visitSingularBoolField(value: self.configured, fieldNumber: 10)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineVolumeShare, rhs: Micropod_V1_MachineVolumeShare) -> Bool {
+    if lhs.name != rhs.name {return false}
+    if lhs.tag != rhs.tag {return false}
+    if lhs.hostPath != rhs.hostPath {return false}
+    if lhs.guestPath != rhs.guestPath {return false}
+    if lhs.readOnly != rhs.readOnly {return false}
+    if lhs.defaultAccess != rhs.defaultAccess {return false}
+    if lhs.required != rhs.required {return false}
+    if lhs.status != rhs.status {return false}
+    if lhs.mounted != rhs.mounted {return false}
+    if lhs.configured != rhs.configured {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineVolumeMatcher: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineVolumeMatcher"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}runners\0\u{1}projects\0\u{1}scopes\0\u{1}labels\0\u{1}names\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedStringField(value: &self.runners) }()
+      case 2: try { try decoder.decodeRepeatedStringField(value: &self.projects) }()
+      case 3: try { try decoder.decodeRepeatedStringField(value: &self.scopes) }()
+      case 4: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.labels) }()
+      case 5: try { try decoder.decodeRepeatedStringField(value: &self.names) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.runners.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.runners, fieldNumber: 1)
+    }
+    if !self.projects.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.projects, fieldNumber: 2)
+    }
+    if !self.scopes.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.scopes, fieldNumber: 3)
+    }
+    if !self.labels.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.labels, fieldNumber: 4)
+    }
+    if !self.names.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.names, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineVolumeMatcher, rhs: Micropod_V1_MachineVolumeMatcher) -> Bool {
+    if lhs.runners != rhs.runners {return false}
+    if lhs.projects != rhs.projects {return false}
+    if lhs.scopes != rhs.scopes {return false}
+    if lhs.labels != rhs.labels {return false}
+    if lhs.names != rhs.names {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineVolumeGrant: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineVolumeGrant"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}source\0\u{1}target\0\u{3}auto_mount\0\u{3}read_only\0\u{3}untrusted_read_only\0\u{1}trust\0\u{1}match\0\u{1}env\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.source) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.target) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.autoMount) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.readOnly) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.untrustedReadOnly) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.trust) }()
+      case 8: try { try decoder.decodeSingularMessageField(value: &self._match) }()
+      case 9: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.env) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.source.isEmpty {
+      try visitor.visitSingularStringField(value: self.source, fieldNumber: 2)
+    }
+    if !self.target.isEmpty {
+      try visitor.visitSingularStringField(value: self.target, fieldNumber: 3)
+    }
+    if self.autoMount != false {
+      try visitor.visitSingularBoolField(value: self.autoMount, fieldNumber: 4)
+    }
+    if self.readOnly != false {
+      try visitor.visitSingularBoolField(value: self.readOnly, fieldNumber: 5)
+    }
+    if self.untrustedReadOnly != false {
+      try visitor.visitSingularBoolField(value: self.untrustedReadOnly, fieldNumber: 6)
+    }
+    if !self.trust.isEmpty {
+      try visitor.visitSingularStringField(value: self.trust, fieldNumber: 7)
+    }
+    try { if let v = self._match {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    } }()
+    if !self.env.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.env, fieldNumber: 9)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineVolumeGrant, rhs: Micropod_V1_MachineVolumeGrant) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.source != rhs.source {return false}
+    if lhs.target != rhs.target {return false}
+    if lhs.autoMount != rhs.autoMount {return false}
+    if lhs.readOnly != rhs.readOnly {return false}
+    if lhs.untrustedReadOnly != rhs.untrustedReadOnly {return false}
+    if lhs.trust != rhs.trust {return false}
+    if lhs._match != rhs._match {return false}
+    if lhs.env != rhs.env {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineVolumeCounters: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineVolumeCounters"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}auto_mounts\0\u{3}explicit_allows\0\u{1}denies\0\u{3}skipped_unmounted\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.autoMounts) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.explicitAllows) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.denies) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.skippedUnmounted) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.autoMounts != 0 {
+      try visitor.visitSingularUInt64Field(value: self.autoMounts, fieldNumber: 1)
+    }
+    if self.explicitAllows != 0 {
+      try visitor.visitSingularUInt64Field(value: self.explicitAllows, fieldNumber: 2)
+    }
+    if self.denies != 0 {
+      try visitor.visitSingularUInt64Field(value: self.denies, fieldNumber: 3)
+    }
+    if self.skippedUnmounted != 0 {
+      try visitor.visitSingularUInt64Field(value: self.skippedUnmounted, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineVolumeCounters, rhs: Micropod_V1_MachineVolumeCounters) -> Bool {
+    if lhs.autoMounts != rhs.autoMounts {return false}
+    if lhs.explicitAllows != rhs.explicitAllows {return false}
+    if lhs.denies != rhs.denies {return false}
+    if lhs.skippedUnmounted != rhs.skippedUnmounted {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineVolumes: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineVolumes"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{1}shares\0\u{1}grants\0\u{1}live\0\u{3}failed_closed\0\u{1}counters\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.version) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.shares) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.grants) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.live) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.failedClosed) }()
+      case 6: try { try decoder.decodeSingularMessageField(value: &self._counters) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.version != 0 {
+      try visitor.visitSingularUInt32Field(value: self.version, fieldNumber: 1)
+    }
+    if !self.shares.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.shares, fieldNumber: 2)
+    }
+    if !self.grants.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.grants, fieldNumber: 3)
+    }
+    if self.live != false {
+      try visitor.visitSingularBoolField(value: self.live, fieldNumber: 4)
+    }
+    if self.failedClosed != false {
+      try visitor.visitSingularBoolField(value: self.failedClosed, fieldNumber: 5)
+    }
+    try { if let v = self._counters {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineVolumes, rhs: Micropod_V1_MachineVolumes) -> Bool {
+    if lhs.version != rhs.version {return false}
+    if lhs.shares != rhs.shares {return false}
+    if lhs.grants != rhs.grants {return false}
+    if lhs.live != rhs.live {return false}
+    if lhs.failedClosed != rhs.failedClosed {return false}
+    if lhs._counters != rhs._counters {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_UpsertMachineVolumeShareRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UpsertMachineVolumeShareRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}host_path\0\u{3}guest_path\0\u{3}read_only\0\u{3}default_access\0\u{1}required\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.hostPath) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._guestPath) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.readOnly) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.defaultAccess) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.required) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
+    }
+    if !self.hostPath.isEmpty {
+      try visitor.visitSingularStringField(value: self.hostPath, fieldNumber: 2)
+    }
+    try { if let v = self._guestPath {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    if self.readOnly != false {
+      try visitor.visitSingularBoolField(value: self.readOnly, fieldNumber: 4)
+    }
+    if !self.defaultAccess.isEmpty {
+      try visitor.visitSingularStringField(value: self.defaultAccess, fieldNumber: 5)
+    }
+    if self.required != false {
+      try visitor.visitSingularBoolField(value: self.required, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_UpsertMachineVolumeShareRequest, rhs: Micropod_V1_UpsertMachineVolumeShareRequest) -> Bool {
+    if lhs.name != rhs.name {return false}
+    if lhs.hostPath != rhs.hostPath {return false}
+    if lhs._guestPath != rhs._guestPath {return false}
+    if lhs.readOnly != rhs.readOnly {return false}
+    if lhs.defaultAccess != rhs.defaultAccess {return false}
+    if lhs.required != rhs.required {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_UpsertMachineVolumeShareResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UpsertMachineVolumeShareResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}share\0\u{1}updated\0\u{3}restart_required\0\u{1}warnings\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._share) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.updated) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.restartRequired) }()
+      case 4: try { try decoder.decodeRepeatedStringField(value: &self.warnings) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._share {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if self.updated != false {
+      try visitor.visitSingularBoolField(value: self.updated, fieldNumber: 2)
+    }
+    if self.restartRequired != false {
+      try visitor.visitSingularBoolField(value: self.restartRequired, fieldNumber: 3)
+    }
+    if !self.warnings.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.warnings, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_UpsertMachineVolumeShareResult, rhs: Micropod_V1_UpsertMachineVolumeShareResult) -> Bool {
+    if lhs._share != rhs._share {return false}
+    if lhs.updated != rhs.updated {return false}
+    if lhs.restartRequired != rhs.restartRequired {return false}
+    if lhs.warnings != rhs.warnings {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_RemoveMachineVolumeShareRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RemoveMachineVolumeShareRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}force\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.force) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
+    }
+    if self.force != false {
+      try visitor.visitSingularBoolField(value: self.force, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_RemoveMachineVolumeShareRequest, rhs: Micropod_V1_RemoveMachineVolumeShareRequest) -> Bool {
+    if lhs.name != rhs.name {return false}
+    if lhs.force != rhs.force {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_RemoveMachineVolumeShareResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RemoveMachineVolumeShareResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}removed_share\0\u{3}removed_grants\0\u{3}restart_required\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.removedShare) }()
+      case 2: try { try decoder.decodeRepeatedStringField(value: &self.removedGrants) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.restartRequired) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.removedShare.isEmpty {
+      try visitor.visitSingularStringField(value: self.removedShare, fieldNumber: 1)
+    }
+    if !self.removedGrants.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.removedGrants, fieldNumber: 2)
+    }
+    if self.restartRequired != false {
+      try visitor.visitSingularBoolField(value: self.restartRequired, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_RemoveMachineVolumeShareResult, rhs: Micropod_V1_RemoveMachineVolumeShareResult) -> Bool {
+    if lhs.removedShare != rhs.removedShare {return false}
+    if lhs.removedGrants != rhs.removedGrants {return false}
+    if lhs.restartRequired != rhs.restartRequired {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_UpsertMachineVolumeGrantRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UpsertMachineVolumeGrantRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}source\0\u{1}target\0\u{3}auto_mount\0\u{3}read_only\0\u{3}untrusted_read_only\0\u{1}trust\0\u{1}match\0\u{1}env\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.source) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._target) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.autoMount) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.readOnly) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self._untrustedReadOnly) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.trust) }()
+      case 8: try { try decoder.decodeSingularMessageField(value: &self._match) }()
+      case 9: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.env) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.source.isEmpty {
+      try visitor.visitSingularStringField(value: self.source, fieldNumber: 2)
+    }
+    try { if let v = self._target {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    if self.autoMount != false {
+      try visitor.visitSingularBoolField(value: self.autoMount, fieldNumber: 4)
+    }
+    if self.readOnly != false {
+      try visitor.visitSingularBoolField(value: self.readOnly, fieldNumber: 5)
+    }
+    try { if let v = self._untrustedReadOnly {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 6)
+    } }()
+    if !self.trust.isEmpty {
+      try visitor.visitSingularStringField(value: self.trust, fieldNumber: 7)
+    }
+    try { if let v = self._match {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    } }()
+    if !self.env.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.env, fieldNumber: 9)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_UpsertMachineVolumeGrantRequest, rhs: Micropod_V1_UpsertMachineVolumeGrantRequest) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.source != rhs.source {return false}
+    if lhs._target != rhs._target {return false}
+    if lhs.autoMount != rhs.autoMount {return false}
+    if lhs.readOnly != rhs.readOnly {return false}
+    if lhs._untrustedReadOnly != rhs._untrustedReadOnly {return false}
+    if lhs.trust != rhs.trust {return false}
+    if lhs._match != rhs._match {return false}
+    if lhs.env != rhs.env {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_UpsertMachineVolumeGrantResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UpsertMachineVolumeGrantResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}grant\0\u{1}updated\0\u{3}hot_reloaded\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._grant) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.updated) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.hotReloaded) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._grant {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if self.updated != false {
+      try visitor.visitSingularBoolField(value: self.updated, fieldNumber: 2)
+    }
+    if self.hotReloaded != false {
+      try visitor.visitSingularBoolField(value: self.hotReloaded, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_UpsertMachineVolumeGrantResult, rhs: Micropod_V1_UpsertMachineVolumeGrantResult) -> Bool {
+    if lhs._grant != rhs._grant {return false}
+    if lhs.updated != rhs.updated {return false}
+    if lhs.hotReloaded != rhs.hotReloaded {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_RevokeMachineVolumeGrantRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RevokeMachineVolumeGrantRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_RevokeMachineVolumeGrantRequest, rhs: Micropod_V1_RevokeMachineVolumeGrantRequest) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_RevokeMachineVolumeGrantResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RevokeMachineVolumeGrantResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}revoked_id\0\u{3}hot_reloaded\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.revokedID) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.hotReloaded) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.revokedID.isEmpty {
+      try visitor.visitSingularStringField(value: self.revokedID, fieldNumber: 1)
+    }
+    if self.hotReloaded != false {
+      try visitor.visitSingularBoolField(value: self.hotReloaded, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_RevokeMachineVolumeGrantResult, rhs: Micropod_V1_RevokeMachineVolumeGrantResult) -> Bool {
+    if lhs.revokedID != rhs.revokedID {return false}
+    if lhs.hotReloaded != rhs.hotReloaded {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_ExplainMachineVolumesRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ExplainMachineVolumesRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}runner\0\u{1}project\0\u{1}scope\0\u{1}labels\0\u{3}container_name\0\u{1}trusted\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.runner) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.project) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.scope) }()
+      case 4: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.labels) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.containerName) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.trusted) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.runner.isEmpty {
+      try visitor.visitSingularStringField(value: self.runner, fieldNumber: 1)
+    }
+    if !self.project.isEmpty {
+      try visitor.visitSingularStringField(value: self.project, fieldNumber: 2)
+    }
+    if !self.scope.isEmpty {
+      try visitor.visitSingularStringField(value: self.scope, fieldNumber: 3)
+    }
+    if !self.labels.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.labels, fieldNumber: 4)
+    }
+    if !self.containerName.isEmpty {
+      try visitor.visitSingularStringField(value: self.containerName, fieldNumber: 5)
+    }
+    if self.trusted != false {
+      try visitor.visitSingularBoolField(value: self.trusted, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_ExplainMachineVolumesRequest, rhs: Micropod_V1_ExplainMachineVolumesRequest) -> Bool {
+    if lhs.runner != rhs.runner {return false}
+    if lhs.project != rhs.project {return false}
+    if lhs.scope != rhs.scope {return false}
+    if lhs.labels != rhs.labels {return false}
+    if lhs.containerName != rhs.containerName {return false}
+    if lhs.trusted != rhs.trusted {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MatchedMachineVolumeGrant: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MatchedMachineVolumeGrant"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}source\0\u{3}resolved_source\0\u{1}target\0\u{3}auto_mount\0\u{3}effective_read_only\0\u{1}env\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.source) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.resolvedSource) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.target) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.autoMount) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.effectiveReadOnly) }()
+      case 7: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.env) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.source.isEmpty {
+      try visitor.visitSingularStringField(value: self.source, fieldNumber: 2)
+    }
+    if !self.resolvedSource.isEmpty {
+      try visitor.visitSingularStringField(value: self.resolvedSource, fieldNumber: 3)
+    }
+    if !self.target.isEmpty {
+      try visitor.visitSingularStringField(value: self.target, fieldNumber: 4)
+    }
+    if self.autoMount != false {
+      try visitor.visitSingularBoolField(value: self.autoMount, fieldNumber: 5)
+    }
+    if self.effectiveReadOnly != false {
+      try visitor.visitSingularBoolField(value: self.effectiveReadOnly, fieldNumber: 6)
+    }
+    if !self.env.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.env, fieldNumber: 7)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MatchedMachineVolumeGrant, rhs: Micropod_V1_MatchedMachineVolumeGrant) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.source != rhs.source {return false}
+    if lhs.resolvedSource != rhs.resolvedSource {return false}
+    if lhs.target != rhs.target {return false}
+    if lhs.autoMount != rhs.autoMount {return false}
+    if lhs.effectiveReadOnly != rhs.effectiveReadOnly {return false}
+    if lhs.env != rhs.env {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_ExplainMachineVolumesResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ExplainMachineVolumesResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}trusted\0\u{1}matches\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.trusted) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.matches) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.trusted != false {
+      try visitor.visitSingularBoolField(value: self.trusted, fieldNumber: 1)
+    }
+    if !self.matches.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.matches, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_ExplainMachineVolumesResult, rhs: Micropod_V1_ExplainMachineVolumesResult) -> Bool {
+    if lhs.trusted != rhs.trusted {return false}
+    if lhs.matches != rhs.matches {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

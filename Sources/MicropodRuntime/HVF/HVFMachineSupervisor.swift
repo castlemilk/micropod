@@ -504,6 +504,12 @@ public actor HVFMachineSupervisor {
             // changed it since this supervisor started).
             let policy = try HVFMachineCachePolicy.writeGuestFile(layout: layout, fallback: config)
             log("cache policy: \(policy.summary) (\(layout.cachePolicyFile.path))")
+            let volPolicy = try HVFMachineVolumePolicy.writeGuestFile(layout: layout, fallback: config)
+            if !volPolicy.shares.isEmpty || !volPolicy.grants.isEmpty {
+                log(
+                    "volume policy: \(volPolicy.shares.count) share(s), \(volPolicy.grants.count) grant(s) (\(layout.volumePolicyFile.path))"
+                )
+            }
             // Asked before every launch (the answer is kept per binary): a
             // VMM that predates --disk-flush-os exits 2 on it, and a first
             // launch that fails on its command line is not relaunched.
@@ -880,6 +886,13 @@ extension HVFMachineSupervisor {
     @discardableResult
     public static func rewritePolicy(layout: HVFMachineLayout) throws -> HVFMachineCachePolicy {
         try HVFMachineCachePolicy.writeGuestFile(layout: layout)
+    }
+
+    @discardableResult
+    public static func rewriteVolumePolicy(layout: HVFMachineLayout) throws
+        -> HVFMachineVolumePolicy.RenderedGuestPolicy
+    {
+        try HVFMachineVolumePolicy.writeGuestFile(layout: layout)
     }
 }
 

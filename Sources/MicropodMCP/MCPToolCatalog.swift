@@ -409,6 +409,79 @@ enum MCPToolCatalog {
                 .boolean("force", "Stop or restart even while containers run (interrupts them)."),
             ]),
         MCPTool(
+            name: "machine_volumes",
+            description:
+                "List extra macOS host Virtio-FS shares (with live mounted/pending-restart status and counters) "
+                + "and per-project / per-GitHub-runner volume grants configured on the shared HVF machine."
+        ),
+        MCPTool(
+            name: "machine_volume_share",
+            description:
+                "Add, update, or remove an extra macOS host directory Virtio-FS share on the shared HVF machine "
+                + "(default-deny isolation). Adding a new share while the machine runs requires one restart so "
+                + "micropod-vmm attaches the device; removing revokes container access immediately.",
+            parameters: [
+                .choice(
+                    "action", ["add", "remove"], "Add/update or remove a host share.", required: true,
+                    noun: "share action"),
+                .string("name", "Share name ([a-z0-9][a-z0-9_-]{0,31}).", required: true),
+                .string("host_path", "add: canonical macOS host directory path (e.g. /Volumes/gamma-systems-1)."),
+                .string("guest_path", "add: mount path inside the Linux VM (defaults to host_path)."),
+                .boolean("read_only", "add: mount read-only inside the guest (MS_RDONLY)."),
+                .choice("default_access", ["deny", "ro", "rw"], "add: access when no grant matches (default deny)."),
+                .boolean(
+                    "required", "add: fail VM boot if host_path is missing (default false skips unplugged drives)."),
+                .boolean("force", "remove: also revoke any volume grants referencing this share."),
+            ]),
+        MCPTool(
+            name: "machine_volume_grant",
+            description:
+                "Grant or update per-project or per-GitHub-runner volume access or automatic mounts on the shared "
+                + "HVF machine (host share subpath or named Docker volume). Hot-reloads live within ~2 s without "
+                + "restarting the VM.",
+            parameters: [
+                .string("id", "Unique grant identifier ([A-Za-z0-9][A-Za-z0-9_.-]{0,63}).", required: true),
+                .string(
+                    "source",
+                    "share:<name>[/sub], volume:<name>[/sub], or an absolute host path inside a configured share.",
+                    required: true),
+                .string("target", "Container mount path (required when auto_mount is true)."),
+                .boolean("auto_mount", "Automatically mount this volume into matching containers at create."),
+                .boolean("read_only", "Force read-only for every matched container."),
+                .boolean(
+                    "untrusted_read_only",
+                    "Downgrade untrusted containers (e.g. untrusted PR runners) to read-only (default true)."),
+                .choice("trust", ["any", "trusted"], "Minimum trust tier required (default any)."),
+                .list(
+                    "runners",
+                    "GitHub runner / repo patterns (e.g. dorja-labs/sfh-next); matches io.micropod.runner, "
+                        + "github.repository, and Cuttlefish cuttle.owner."),
+                .list("projects", "Project patterns matching io.micropod.project or cf-<project>-* cache scopes."),
+                .list("scopes", "Glob patterns matched against io.micropod.cache.scope."),
+                .list("labels", "KEY=PATTERN container label selectors (all must match)."),
+                .list("names", "Glob patterns matched against the container name."),
+                .list("env", "KEY=VALUE environment variables injected when auto_mount attaches this grant."),
+            ]),
+        MCPTool(
+            name: "machine_volume_revoke",
+            description:
+                "Revoke a per-project / per-GitHub-runner volume grant on the shared HVF machine. Hot-reloads "
+                + "live within ~2 s without restarting the VM.",
+            parameters: [.string("id", "Grant identifier to revoke.", required: true)]),
+        MCPTool(
+            name: "machine_volume_explain",
+            description:
+                "Preview which per-project / per-GitHub-runner volume grants, resolved sources, effective ro/rw "
+                + "modes and injected env vars a container will receive.",
+            parameters: [
+                .string("runner", "GitHub runner / repository name (e.g. dorja-labs/sfh-next)."),
+                .string("project", "Project name."),
+                .string("scope", "Cache scope (e.g. cf-sfh-next-02d5540b2b74)."),
+                .list("labels", "KEY=VALUE container labels (e.g. cuttle.owner=...)."),
+                .string("name", "Container name."),
+                .choice("trust", ["untrusted", "trusted"], "Trust tier to simulate (default untrusted)."),
+            ]),
+        MCPTool(
             name: "update_hvf_apply",
             description:
                 "Activate the staged HVF payload: restart the machine onto it, probe it, and return to known-good if "

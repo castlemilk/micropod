@@ -89,6 +89,13 @@ type dockerRecord struct {
 	// delegated socket to its creator's bind source it lies in; every open
 	// of the bind resolves below that root (openMountWithin).
 	BindRoots map[string]string `json:",omitempty"`
+	// ExtraBindRoots maps each bind target backed by an extra Virtio-FS share
+	// to the authorized confinement root (share root or grant subpath) decided
+	// at create (volumes_policy_linux.go).
+	ExtraBindRoots map[string]string `json:",omitempty"`
+	// GrantedVolumes lists the volume grant IDs (or share defaults) applied to
+	// this container at create.
+	GrantedVolumes []string `json:",omitempty"`
 	// ImagePlatform is the image's platform ("linux/amd64" for an emulated
 	// container); "" for a record an older engine wrote, which is linux/arm64.
 	ImagePlatform string `json:",omitempty"`
@@ -203,14 +210,15 @@ type dockerEngine struct {
 	machineDir *privateRoot
 	// relayed are the gateway relays' connections, rechecked when a
 	// network change can withdraw their admission (recheckRelaysLocked).
-	relayed     relayedConns
-	events      dockerEventLog
-	mu          sync.Mutex
-	containers  map[string]*dockerContainer
-	execs       map[string]*dockerExec
-	execPipeDir string
-	cachePolicy policyLoader
-	imageFacts  factsLoader
+	relayed       relayedConns
+	events        dockerEventLog
+	mu            sync.Mutex
+	containers    map[string]*dockerContainer
+	execs         map[string]*dockerExec
+	execPipeDir   string
+	cachePolicy   policyLoader
+	volumesPolicy volumesPolicyLoader
+	imageFacts    factsLoader
 	// capacity: the kernel's figures and the start latencies GET
 	// /micropod/capacity answers from (docker_capacity_linux.go).
 	capacity capacityState
@@ -589,6 +597,7 @@ func serveEngine(ctx context.Context, n node) error {
 	s.metrics.started.Store(time.Now().Unix())
 	if !privateRootless() {
 		s.machineDir = engineMachineDir()
+		s.volumesPolicy.initExtraShares(s.workspace)
 	}
 	if !privateRootless() && os.Getenv("MICROPOD_CI_PUBLISHED_PATH") == "macvlan" {
 		s.direct, err = newDirectNetwork(ctx)
@@ -918,6 +927,14 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		return nil, err
 	}
 	var bindRoots map[string]string
+	var extraBindRoots map[string]string
+	var grantedVolumes []string
+	if createdBy == "" && !privateRootless() {
+		extraBindRoots, grantedVolumes, err = s.applyProjectVolumes(&spec, name, plan, s.cachePolicy.get())
+		if err != nil {
+			return nil, err
+		}
+	}
 	anonymous, err := s.makeAnonymousVolumesLocked(ctx, spec)
 	created := false
 	defer func() {
@@ -954,7 +971,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err != nil {
 		return nil, err
 	}
-	files, _, _, err := s.openMountsWith(spec, containerVolumeRules(s.cachePolicy.get(), spec, plan, createdBy), true, mountSockets{bindRoots: bindRoots, creator: creator}, "")
+	files, _, _, err := s.openMountsWith(spec, containerVolumeRules(s.cachePolicy.get(), spec, plan, createdBy), true, mountSockets{bindRoots: bindRoots, extraBindRoots: extraBindRoots, creator: creator}, "")
 	if err != nil {
 		var api apiError
 		if !errors.As(err, &api) {
@@ -963,7 +980,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		return nil, err
 	}
 	closeMounts(files)
-	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imageEnv(img.GetInfo()["info"]), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, StandIn: spec.standIn}, changed: make(chan struct{})}
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imageEnv(img.GetInfo()["info"]), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, ExtraBindRoots: extraBindRoots, GrantedVolumes: grantedVolumes, StandIn: spec.standIn}, changed: make(chan struct{})}
 	if err := os.Mkdir(c.dir(), 0700); err != nil {
 		return nil, err
 	}
@@ -1182,7 +1199,7 @@ func (s *dockerEngine) openConfigFile(m dockerMount, p string, roots *childProbe
 		if root == "" {
 			return nil, errors.New("bind source is outside the creating container's binds")
 		}
-		return openMountWithin(s.workspace, root, p, roots.held[root])
+		return openMountWithin(s.bindBaseRoot(root), root, p, roots.held[root])
 	case m.Type == "bind":
 		return openMount(s.workspace, p)
 	case m.Type == "volume" && dockerName.MatchString(m.Source) && m.subpath() != "":
@@ -1796,7 +1813,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 		return nil, err
 	}
 	files, mounts, aliasPins, err := s.openMountsWith(c.Config, containerVolumeRules(pol, c.Config, c.Cache, c.CreatedBy), false,
-		mountSockets{cleanup: socket, engine: engineSocket, bindRoots: c.delegatedBindRoots(), creator: creator}, filepath.Join(c.dir(), "shim"))
+		mountSockets{cleanup: socket, engine: engineSocket, bindRoots: c.delegatedBindRoots(), extraBindRoots: c.ExtraBindRoots, creator: creator}, filepath.Join(c.dir(), "shim"))
 	if err != nil {
 		s.mu.Unlock()
 		closeSocket()
@@ -2404,6 +2421,9 @@ func (c *dockerContainer) inspect() map[string]any {
 			mc["proxy"] = proxy
 		}
 		v["MicropodCache"] = mc
+	}
+	if len(c.GrantedVolumes) > 0 {
+		v["MicropodVolumes"] = c.GrantedVolumes
 	}
 	return v
 }

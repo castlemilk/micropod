@@ -138,13 +138,36 @@ func (s *dockerEngine) seesVolumeLocked(viewer string, v volumeInfo) bool {
 		return false
 	}
 	mounts, _ := owner.Config.mounts()
-	return slices.ContainsFunc(mounts, func(m dockerMount) bool { return m.Type == "volume" && m.Source == v.Name })
+	return slices.ContainsFunc(mounts, func(m dockerMount) bool { return m.Type == "volume" && m.Source == v.Name && m.subpath() == "" })
 }
 
-// mountsVolumeWritable reports whether c mounts the named volume writable.
-func (c *dockerContainer) mountsVolumeWritable(name string) bool {
+// volumeSubpathCovered reports whether sub lies at or beneath ownSub
+// (an empty ownSub covers the entire volume).
+func volumeSubpathCovered(ownSub, sub string) bool {
+	if ownSub == "" {
+		return true
+	}
+	return sub == ownSub || strings.HasPrefix(sub, ownSub+"/")
+}
+
+// mountsVolumeSubpath reports whether c mounts the named volume at or above sub.
+func (c *dockerContainer) mountsVolumeSubpath(name, sub string) bool {
 	mounts, _ := c.Config.mounts()
-	return slices.ContainsFunc(mounts, func(m dockerMount) bool { return m.Type == "volume" && m.Source == name && !m.ReadOnly })
+	return slices.ContainsFunc(mounts, func(m dockerMount) bool {
+		return m.Type == "volume" && m.Source == name && volumeSubpathCovered(m.subpath(), sub)
+	})
+}
+
+// mountsVolumeWritable reports whether c mounts the named volume writable at or above sub.
+func (c *dockerContainer) mountsVolumeWritable(name string) bool {
+	return c.mountsVolumeSubpathWritable(name, "")
+}
+
+func (c *dockerContainer) mountsVolumeSubpathWritable(name, sub string) bool {
+	mounts, _ := c.Config.mounts()
+	return slices.ContainsFunc(mounts, func(m dockerMount) bool {
+		return m.Type == "volume" && m.Source == name && !m.ReadOnly && volumeSubpathCovered(m.subpath(), sub)
+	})
 }
 
 // lookupFor is lookup among the containers the request's viewer may see, so
@@ -309,9 +332,9 @@ func (s *dockerEngine) delegatedCreateLocked(viewer string, spec *dockerConfig) 
 		}
 		v, err := inspectVolume(m.Source)
 		switch {
-		case err == nil && !s.seesVolumeLocked(viewer, v):
+		case err == nil && v.createdBy != viewer && !owner.mountsVolumeSubpath(v.Name, m.subpath()):
 			return nil, fail(http.StatusForbidden, "the volume "+m.Source+" was not created on this Docker socket")
-		case err == nil && !m.ReadOnly && v.createdBy != viewer && !owner.mountsVolumeWritable(v.Name):
+		case err == nil && !m.ReadOnly && v.createdBy != viewer && !owner.mountsVolumeSubpathWritable(v.Name, m.subpath()):
 			// The host gave the owner this volume read-only: so is its child's.
 			spec.makeReadOnly(m.Target)
 		case errors.Is(err, os.ErrNotExist):
