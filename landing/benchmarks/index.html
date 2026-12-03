@@ -355,6 +355,72 @@
               </tbody>
             </table>
           </div>
+          <div class="band-head" style="margin-top: var(--space-xl)">
+            <h3>Post-optimization stock kind &amp; <code>micropod kind</code> (c50af6850)</h3>
+            <p>Medians of 5 interleaved rounds on the same Apple M5 Max (8 vCPU / 16 GiB, median host load1 11.06, commit c50af6850). PRs #266 and #276 added in-process detached snapshot copy-up, direct local containerd blob export, targeted sysctl restore, zero-vsock guest-native image import (<code>POST /micropod/containers/{id}/import-image</code>), and <code>micropod kind</code> (tuned k3s + static CNI + tmpfs datastore). Stock 3-node kind delete dropped from 1.8 s to 0.51 s, and <code>micropod kind load</code> works on both <code>micropod kind</code> and stock <code>kind</code> clusters.</p>
+          </div>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Benchmark (c50af6850, 5 interleaved rounds)</th>
+                  <th class="num">micropod kind (k3s)</th>
+                  <th class="num">Stock kind v0.32 (Micropod)</th>
+                  <th class="num">Delta</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>1 node: create to Node Ready (+ default SA)</td>
+                  <td class="num win">12.72 s</td>
+                  <td class="num">25.90 s</td>
+                  <td class="num win">2.04× faster (5/5)</td>
+                </tr>
+                <tr>
+                  <td>1 node: load 150 MiB image (zero-vsock vs stock kind load)</td>
+                  <td class="num win">0.83 s (kind) / 1.14 s (k3s)</td>
+                  <td class="num">3.00 s</td>
+                  <td class="num win">3.6× / 2.6× faster</td>
+                </tr>
+                <tr>
+                  <td>1 node: delete cluster</td>
+                  <td class="num win">0.16 s</td>
+                  <td class="num">0.64 s</td>
+                  <td class="num win">4.0× faster (5/5)</td>
+                </tr>
+                <tr>
+                  <td>3 nodes: create to all 3 Ready</td>
+                  <td class="num win">20.49 s</td>
+                  <td class="num">30.87 s</td>
+                  <td class="num win">1.51× faster (5/5)</td>
+                </tr>
+                <tr>
+                  <td>3 nodes: load 150 MiB image (all 3 nodes)</td>
+                  <td class="num win">1.49 s (kind) / 2.12 s (k3s)</td>
+                  <td class="num">3.80 s</td>
+                  <td class="num win">2.55× / 1.79× faster</td>
+                </tr>
+                <tr>
+                  <td>3 nodes: delete cluster</td>
+                  <td class="num">0.70 s</td>
+                  <td class="num win">0.51 s</td>
+                  <td class="num win">3.5× vs ded6407fa (1.8 s)</td>
+                </tr>
+                <tr>
+                  <td>1 node idle host CPU (20 s window, % of 1 core)</td>
+                  <td class="num win">8.8 % (7.7 % --no-coredns)</td>
+                  <td class="num">15.0 %</td>
+                  <td class="num win">41–49 % lower</td>
+                </tr>
+                <tr>
+                  <td>1 node idle container RAM / VMM RSS</td>
+                  <td class="num win">375 MiB / 409 MiB</td>
+                  <td class="num">463 MiB / 856 MiB</td>
+                  <td class="num win">2.1× lower RSS</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <div class="bench-section" data-cat="boot" style="margin-top: var(--space-2xl)">
