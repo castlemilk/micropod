@@ -350,10 +350,10 @@
         <a class="post-card post-card--no-thumb" href="./kind-and-docker-in-docker-on-a-shared-engine/">
           
           <div>
-            <p class="post-date">2026-12-02</p>
+            <p class="post-date">2026-12-03</p>
             <h2>kind and docker-in-docker on a shared engine</h2>
-            <p>Micropod’s shared engine now runs kind clusters and docker:dind, from the Mac and from inside a CI job, once the machine’s owner allows privileged containers. It ships in v0.14.3. On one Apple M5 Max that was also running live CI, a one-node cluster was Ready in a median 25.2 s on Micropod, 25.8 s on Docker Desktop, 26.7 s on Colima and 29.9 s on OrbStack. The larger difference was isolation: on the other three engines, a second, ordinary job on the same engine listed the first job’s cluster and deleted its node. On Micropod it could do neither.</p>
-            <div class="post-tags"><span class="tag">benchmarks</span><span class="tag">kind</span><span class="tag">docker-in-docker</span><span class="tag">ci</span><span class="tag">isolation</span></div>
+            <p>Micropod’s shared engine now runs stock kind clusters, docker:dind, and a new kind-compatible driver (micropod kind) backed by tuned k3s, from the Mac and from inside a CI job, once the machine’s owner allows privileged containers. It ships in v0.14.3. Across 11 interleaved rounds on an Apple M5 Max running live CI, stock kind hit Ready in 25.2 s on Micropod against 25.8 s on Docker Desktop, 26.7 s on Colima and 29.9 s on OrbStack, while Micropod was the only engine where a neighbouring job could neither list nor delete the first job’s cluster. Subsequent engine optimizations (PR #266, #276) cut 3-node kind delete from 1.8 s to 0.51 s and added micropod kind: 1-node Ready in 12.7 s (2.0x faster than stock kind), 0.16 s delete, 8.8% idle host CPU, and 0.83 s zero-vsock image loads even into stock kind clusters.</p>
+            <div class="post-tags"><span class="tag">benchmarks</span><span class="tag">kind</span><span class="tag">k3s</span><span class="tag">docker-in-docker</span><span class="tag">ci</span><span class="tag">isolation</span></div>
           </div>
         </a>
         <a class="post-card post-card--no-thumb" href="./hvf-engine-1000-containers/">
