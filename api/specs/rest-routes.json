@@ -97,12 +97,42 @@
   {
     "method": "GET",
     "path": "/v1/rig/resources",
-    "description": ""
+    "description": "Inspect HVF machine sizing (vCPUs, memory, OS/cache disks, cache budget) and host bounds."
   },
   {
     "method": "PUT",
     "path": "/v1/rig/resources",
-    "description": ""
+    "description": "Resize the HVF machine within host bounds (dry_run, revert_pending, restart)."
+  },
+  {
+    "method": "GET",
+    "path": "/v1/rig/volumes",
+    "description": "List extra HVF host Virtio-FS shares (with live mount status and counters) and per-project / per-runner volume grants."
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/rig/volumes/shares",
+    "description": "Add or update an extra macOS host directory Virtio-FS share (owner API socket only)."
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/rig/volumes/shares/{arg}",
+    "description": "Remove an extra host Virtio-FS share (?force=true to revoke dependent grants; owner API socket only)."
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/rig/volumes/grants",
+    "description": "Grant or update a per-project / per-GitHub-runner volume mount (hot-reloads live; owner API socket only)."
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/rig/volumes/grants/{arg}",
+    "description": "Revoke a per-project / per-GitHub-runner volume grant live (owner API socket only)."
+  },
+  {
+    "method": "POST",
+    "path": "/v1/rig/volumes/explain",
+    "description": "Preview matching volume grants, resolved sources, effective ro/rw modes, and injected env for a container."
   },
   {
     "method": "GET",

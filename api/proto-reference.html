@@ -1299,6 +1299,18 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.ExplainMachineVolumesRequest"><span class="badge">M</span>ExplainMachineVolumesRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.ExplainMachineVolumesRequest.LabelsEntry"><span class="badge">M</span>ExplainMachineVolumesRequest.LabelsEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.ExplainMachineVolumesResult"><span class="badge">M</span>ExplainMachineVolumesResult</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.HVFMachineAutostart"><span class="badge">M</span>HVFMachineAutostart</a>
                 </li>
               
@@ -1379,11 +1391,63 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.MachineVolumeCounters"><span class="badge">M</span>MachineVolumeCounters</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineVolumeGrant"><span class="badge">M</span>MachineVolumeGrant</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineVolumeGrant.EnvEntry"><span class="badge">M</span>MachineVolumeGrant.EnvEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineVolumeMatcher"><span class="badge">M</span>MachineVolumeMatcher</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineVolumeMatcher.LabelsEntry"><span class="badge">M</span>MachineVolumeMatcher.LabelsEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineVolumeShare"><span class="badge">M</span>MachineVolumeShare</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineVolumes"><span class="badge">M</span>MachineVolumes</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MatchedMachineVolumeGrant"><span class="badge">M</span>MatchedMachineVolumeGrant</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MatchedMachineVolumeGrant.EnvEntry"><span class="badge">M</span>MatchedMachineVolumeGrant.EnvEntry</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.PressureAverages"><span class="badge">M</span>PressureAverages</a>
                 </li>
               
                 <li>
                   <a href="#micropod.v1.PressureResource"><span class="badge">M</span>PressureResource</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.RemoveMachineVolumeShareRequest"><span class="badge">M</span>RemoveMachineVolumeShareRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.RemoveMachineVolumeShareResult"><span class="badge">M</span>RemoveMachineVolumeShareResult</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.RevokeMachineVolumeGrantRequest"><span class="badge">M</span>RevokeMachineVolumeGrantRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.RevokeMachineVolumeGrantResult"><span class="badge">M</span>RevokeMachineVolumeGrantResult</a>
                 </li>
               
                 <li>
@@ -1440,6 +1504,26 @@
               
                 <li>
                   <a href="#micropod.v1.SetupMachineStep"><span class="badge">M</span>SetupMachineStep</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.UpsertMachineVolumeGrantRequest"><span class="badge">M</span>UpsertMachineVolumeGrantRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry"><span class="badge">M</span>UpsertMachineVolumeGrantRequest.EnvEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.UpsertMachineVolumeGrantResult"><span class="badge">M</span>UpsertMachineVolumeGrantResult</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.UpsertMachineVolumeShareRequest"><span class="badge">M</span>UpsertMachineVolumeShareRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.UpsertMachineVolumeShareResult"><span class="badge">M</span>UpsertMachineVolumeShareResult</a>
                 </li>
               
               
@@ -14317,6 +14401,127 @@ to stop), or a unique ID prefix of at least 4 characters. </p></td>
 
         
       
+        <h3 id="micropod.v1.ExplainMachineVolumesRequest">ExplainMachineVolumesRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>runner</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Convenience runner identity (added as io.micropod.runner if non-empty). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>project</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Convenience project identity (added as io.micropod.project if non-empty). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>scope</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Cache scope (e.g. cf-sfh-next-02d5540b2b74). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>labels</td>
+                  <td><a href="#micropod.v1.ExplainMachineVolumesRequest.LabelsEntry">ExplainMachineVolumesRequest.LabelsEntry</a></td>
+                  <td>repeated</td>
+                  <td><p>Additional container labels (e.g. cuttle.owner). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>container_name</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>trusted</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Trust tier to simulate (false = untrusted, true = trusted). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.ExplainMachineVolumesRequest.LabelsEntry">ExplainMachineVolumesRequest.LabelsEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.ExplainMachineVolumesResult">ExplainMachineVolumesResult</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>trusted</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>matches</td>
+                  <td><a href="#micropod.v1.MatchedMachineVolumeGrant">MatchedMachineVolumeGrant</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.HVFMachineAutostart">HVFMachineAutostart</h3>
         <p>The machine's autostart LaunchAgent (`micropod machine autostart`).</p>
 
@@ -15875,6 +16080,495 @@ and the same as a number of CPUs. </p></td>
 
         
       
+        <h3 id="micropod.v1.MachineVolumeCounters">MachineVolumeCounters</h3>
+        <p>Live counters reported by the guest engine's GET /micropod/volumes/policy.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>auto_mounts</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>explicit_allows</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>denies</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>skipped_unmounted</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineVolumeGrant">MachineVolumeGrant</h3>
+        <p>A per-project / per-GitHub-runner volume grant rendered into</p><p>volumes-policy.json and hot-reloaded by the guest engine without restarting</p><p>the HVF machine.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>source</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Either `share:&lt;shareName&gt;[/&lt;subpath&gt;]` or `volume:&lt;dockerVolumeName&gt;[/&lt;subpath&gt;]`. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>target</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Container mount path (required when auto_mount is true). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>auto_mount</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Automatically mount this volume into matching containers at create. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>read_only</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Force read-only for every matched container. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>untrusted_read_only</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Automatically downgrade untrusted containers (e.g. untrusted PR runners)
+to read-only even when read_only is false. Defaults to true. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>trust</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Minimum trust tier required: `any` (default) or `trusted`. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>match</td>
+                  <td><a href="#micropod.v1.MachineVolumeMatcher">MachineVolumeMatcher</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>env</td>
+                  <td><a href="#micropod.v1.MachineVolumeGrant.EnvEntry">MachineVolumeGrant.EnvEntry</a></td>
+                  <td>repeated</td>
+                  <td><p>Environment variables injected when auto_mount attaches this grant
+(existing container env keys win). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineVolumeGrant.EnvEntry">MachineVolumeGrant.EnvEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineVolumeMatcher">MachineVolumeMatcher</h3>
+        <p>Container identity selectors governing a MachineVolumeGrant. Every non-empty</p><p>selector dimension must match; entries within a repeated field OR together.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>runners</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>GitHub runner / repository glob patterns (e.g. &#34;dorja-labs/sfh-next&#34;).
+Matches io.micropod.runner, io.micropod.github.repository,
+github.repository, and Cuttlefish&#39;s cuttle.owner runner-pool directory
+(normalizing &#39;/&#39; &lt;-&gt; &#39;_&#39;). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>projects</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>Project glob patterns matching io.micropod.project or
+io.micropod.cache.scope (`&lt;project&gt;` or `cf-&lt;project&gt;-*`). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>scopes</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>Glob patterns matched against io.micropod.cache.scope. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>labels</td>
+                  <td><a href="#micropod.v1.MachineVolumeMatcher.LabelsEntry">MachineVolumeMatcher.LabelsEntry</a></td>
+                  <td>repeated</td>
+                  <td><p>Label key -&gt; glob value; every entry must match the container&#39;s labels. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>names</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>Glob patterns matched against the container name. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineVolumeMatcher.LabelsEntry">MachineVolumeMatcher.LabelsEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineVolumeShare">MachineVolumeShare</h3>
+        <p>One additional macOS host directory exposed to the HVF Linux machine via</p><p>Virtio-FS (`--share mp-vol-<name>:<host_path>`).</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>name</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Unique share identifier (`[a-z0-9][a-z0-9_-]{0,31}`). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>tag</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Virtio-FS mount tag (`mp-vol-&lt;name&gt;`). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>host_path</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Canonical absolute directory path on the macOS host (e.g. /Volumes/gamma-systems-1). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>guest_path</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Mount point inside the Linux guest VM (defaults to host_path). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>read_only</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>When true, the guest mounts the Virtio-FS share read-only (MS_RDONLY). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>default_access</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Default access when no grant matches: deny (default), ro, or rw. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>required</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>When true, VM startup fails if host_path is missing; when false, missing
+optional drives (e.g. unplugged /Volumes/*) are skipped cleanly at boot. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>status</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Live mount state: mounted, pending-restart, mounted-removed, stopped or unknown. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>mounted</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Whether this share is mounted in the running VM right now. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>configured</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Whether this share is currently configured in machine.json. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineVolumes">MachineVolumes</h3>
+        <p>Configured and live per-project / per-runner volume state (GetMachineVolumes).</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>version</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>shares</td>
+                  <td><a href="#micropod.v1.MachineVolumeShare">MachineVolumeShare</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>grants</td>
+                  <td><a href="#micropod.v1.MachineVolumeGrant">MachineVolumeGrant</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>True when live mount status and counters were read from the running guest. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>failed_closed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>True if the guest failed closed on volumes-policy.json. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>counters</td>
+                  <td><a href="#micropod.v1.MachineVolumeCounters">MachineVolumeCounters</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MatchedMachineVolumeGrant">MatchedMachineVolumeGrant</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>source</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>resolved_source</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>target</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>auto_mount</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>effective_read_only</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>env</td>
+                  <td><a href="#micropod.v1.MatchedMachineVolumeGrant.EnvEntry">MatchedMachineVolumeGrant.EnvEntry</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MatchedMachineVolumeGrant.EnvEntry">MatchedMachineVolumeGrant.EnvEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.PressureAverages">PressureAverages</h3>
         <p></p>
 
@@ -15933,6 +16627,131 @@ and the same as a number of CPUs. </p></td>
                 <tr>
                   <td>full</td>
                   <td><a href="#micropod.v1.PressureAverages">PressureAverages</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.RemoveMachineVolumeShareRequest">RemoveMachineVolumeShareRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>name</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>force</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Also revoke grants that still reference this share. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.RemoveMachineVolumeShareResult">RemoveMachineVolumeShareResult</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>removed_share</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>removed_grants</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>restart_required</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>True while the VM is running (access is revoked immediately; the
+Virtio-FS device detaches on the next machine restart). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.RevokeMachineVolumeGrantRequest">RevokeMachineVolumeGrantRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.RevokeMachineVolumeGrantResult">RevokeMachineVolumeGrantResult</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>revoked_id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>hot_reloaded</td>
+                  <td><a href="#bool">bool</a></td>
                   <td></td>
                   <td><p> </p></td>
                 </tr>
@@ -16702,6 +17521,261 @@ package&#39;s base disk. </p></td>
 
         
       
+        <h3 id="micropod.v1.UpsertMachineVolumeGrantRequest">UpsertMachineVolumeGrantRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>source</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>`share:&lt;name&gt;[/sub]`, `volume:&lt;name&gt;[/sub]`, or an absolute host path
+inside a configured share (automatically normalized to `share:&lt;name&gt;[/sub]`). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>target</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>auto_mount</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>read_only</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>untrusted_read_only</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td>optional</td>
+                  <td><p>Defaults to true when omitted so untrusted runners stay read-only. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>trust</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>`any` (default) or `trusted`. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>match</td>
+                  <td><a href="#micropod.v1.MachineVolumeMatcher">MachineVolumeMatcher</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>env</td>
+                  <td><a href="#micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry">UpsertMachineVolumeGrantRequest.EnvEntry</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry">UpsertMachineVolumeGrantRequest.EnvEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.UpsertMachineVolumeGrantResult">UpsertMachineVolumeGrantResult</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>grant</td>
+                  <td><a href="#micropod.v1.MachineVolumeGrant">MachineVolumeGrant</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>updated</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>hot_reloaded</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>True when volumes-policy.json was rewritten for a running machine (live within ~2 s). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.UpsertMachineVolumeShareRequest">UpsertMachineVolumeShareRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>name</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>host_path</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>guest_path</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>read_only</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>default_access</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>deny (default), ro, or rw. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>required</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.UpsertMachineVolumeShareResult">UpsertMachineVolumeShareResult</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>share</td>
+                  <td><a href="#micropod.v1.MachineVolumeShare">MachineVolumeShare</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>updated</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>restart_required</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>True when a new Virtio-FS share was added while the VM is already running;
+restart the machine once so micropod-vmm attaches the device. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>warnings</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
 
       
 
@@ -16885,6 +17959,66 @@ restarts as ControlMachine restart does, deferred
 (`failed_precondition`, the change kept) while containers run unless
 `force`. A new size whose first boot fails is undone and the machine
 boots with the size before it.</p></td>
+              </tr>
+            
+              <tr>
+                <td>GetMachineVolumes</td>
+                <td><a href="#micropod.v1.Empty">Empty</a></td>
+                <td><a href="#micropod.v1.MachineVolumes">MachineVolumes</a></td>
+                <td><p>Extra Virtio-FS host shares and per-project / per-GitHub-runner volume
+grants on the shared HVF machine (GET /v1/rig/volumes). Never boots
+anything; while the machine runs, queries GET /micropod/volumes/policy
+for live mounted vs pending-restart share status and counters.</p></td>
+              </tr>
+            
+              <tr>
+                <td>UpsertMachineVolumeShare</td>
+                <td><a href="#micropod.v1.UpsertMachineVolumeShareRequest">UpsertMachineVolumeShareRequest</a></td>
+                <td><a href="#micropod.v1.UpsertMachineVolumeShareResult">UpsertMachineVolumeShareResult</a></td>
+                <td><p>Add or update an extra macOS host directory share in machine.json and
+render volumes-policy.json (PUT /v1/rig/volumes/shares). Accepted only
+on the owner&#39;s private API socket. Adding a new Virtio-FS share while
+the machine runs reports restart_required = true until the next restart.</p></td>
+              </tr>
+            
+              <tr>
+                <td>RemoveMachineVolumeShare</td>
+                <td><a href="#micropod.v1.RemoveMachineVolumeShareRequest">RemoveMachineVolumeShareRequest</a></td>
+                <td><a href="#micropod.v1.RemoveMachineVolumeShareResult">RemoveMachineVolumeShareResult</a></td>
+                <td><p>Remove a configured host share from machine.json and hot-render
+volumes-policy.json (DELETE /v1/rig/volumes/shares/{name}). Accepted only
+on the owner&#39;s private API socket. Refuses while grants still reference
+the share unless force is true (in which case dependent grants are also
+revoked).</p></td>
+              </tr>
+            
+              <tr>
+                <td>UpsertMachineVolumeGrant</td>
+                <td><a href="#micropod.v1.UpsertMachineVolumeGrantRequest">UpsertMachineVolumeGrantRequest</a></td>
+                <td><a href="#micropod.v1.UpsertMachineVolumeGrantResult">UpsertMachineVolumeGrantResult</a></td>
+                <td><p>Grant or update per-project / per-GitHub-runner access or automatic mount
+for a host share subpath or named Docker volume (PUT /v1/rig/volumes/grants).
+Accepted only on the owner&#39;s private API socket; hot-reloads into a
+running machine within ~2 s without restarting the VM.</p></td>
+              </tr>
+            
+              <tr>
+                <td>RevokeMachineVolumeGrant</td>
+                <td><a href="#micropod.v1.RevokeMachineVolumeGrantRequest">RevokeMachineVolumeGrantRequest</a></td>
+                <td><a href="#micropod.v1.RevokeMachineVolumeGrantResult">RevokeMachineVolumeGrantResult</a></td>
+                <td><p>Revoke a per-project / per-GitHub-runner volume grant (DELETE
+/v1/rig/volumes/grants/{id}). Accepted only on the owner&#39;s private API
+socket; hot-reloads within ~2 s without restarting the VM.</p></td>
+              </tr>
+            
+              <tr>
+                <td>ExplainMachineVolumes</td>
+                <td><a href="#micropod.v1.ExplainMachineVolumesRequest">ExplainMachineVolumesRequest</a></td>
+                <td><a href="#micropod.v1.ExplainMachineVolumesResult">ExplainMachineVolumesResult</a></td>
+                <td><p>Preview which volume grants, resolved sources, effective ro/rw modes and
+injected environment variables a container with the given runner,
+project, scope, labels, name and trust tier will receive
+(POST /v1/rig/volumes/explain).</p></td>
               </tr>
             
           </tbody>
