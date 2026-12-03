@@ -1299,6 +1299,10 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.DrainRigRequest"><span class="badge">M</span>DrainRigRequest</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.ExplainMachineVolumesRequest"><span class="badge">M</span>ExplainMachineVolumesRequest</a>
                 </li>
               
@@ -1460,6 +1464,10 @@
               
                 <li>
                   <a href="#micropod.v1.RigDepproxy"><span class="badge">M</span>RigDepproxy</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.RigDrainStatus"><span class="badge">M</span>RigDrainStatus</a>
                 </li>
               
                 <li>
@@ -14401,6 +14409,59 @@ to stop), or a unique ID prefix of at least 4 characters. </p></td>
 
         
       
+        <h3 id="micropod.v1.DrainRigRequest">DrainRigRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>reason</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Human-readable reason for the drain (e.g. &#34;host maintenance&#34;). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>operation_id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Optional caller-supplied correlation identifier. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>timeout_seconds</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p>Wait up to this many seconds for running containers and sessions to finish
+before returning (0 marks draining and returns immediately). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>stop_containers</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>When true, stop any containers still running once timeout_seconds elapses. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>ttl_seconds</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p>Optional auto-expiry for the drain state in seconds (0 = does not auto-expire). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.ExplainMachineVolumesRequest">ExplainMachineVolumesRequest</h3>
         <p></p>
 
@@ -16970,6 +17031,93 @@ Virtio-FS device detaches on the next machine restart). </p></td>
 
         
       
+        <h3 id="micropod.v1.RigDrainStatus">RigDrainStatus</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>draining</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>drained</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>True when the machine is stopped or has zero active containers and sessions. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reason</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>operation_id</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>started_at</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>RFC 3339 timestamp when drain began. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>expires_at</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>RFC 3339 timestamp when drain auto-expires, if ttl_seconds was set. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>active_containers</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>active_sessions</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>machine_running</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>summary</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.RigHVFHealth">RigHVFHealth</h3>
         <p></p>
 
@@ -17048,6 +17196,13 @@ Virtio-FS device detaches on the next machine restart). </p></td>
                   <td><a href="#string">string</a></td>
                   <td></td>
                   <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>draining</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>True when an operator or orchestrator has requested a rig drain via DrainRig. </p></td>
                 </tr>
               
             </tbody>
@@ -18019,6 +18174,31 @@ socket; hot-reloads within ~2 s without restarting the VM.</p></td>
 injected environment variables a container with the given runner,
 project, scope, labels, name and trust tier will receive
 (POST /v1/rig/volumes/explain).</p></td>
+              </tr>
+            
+              <tr>
+                <td>GetRigDrain</td>
+                <td><a href="#micropod.v1.Empty">Empty</a></td>
+                <td><a href="#micropod.v1.RigDrainStatus">RigDrainStatus</a></td>
+                <td><p>Query whether this rig is currently draining and how many workloads remain
+active (GET /v1/rig/drain). Draining is a standalone opt-in API and is not
+required to perform upgrades or hard replacements.</p></td>
+              </tr>
+            
+              <tr>
+                <td>DrainRig</td>
+                <td><a href="#micropod.v1.DrainRigRequest">DrainRigRequest</a></td>
+                <td><a href="#micropod.v1.RigDrainStatus">RigDrainStatus</a></td>
+                <td><p>Mark this rig as draining, optionally waiting for active workloads to finish
+and optionally stopping remaining containers (POST /v1/rig/drain).</p></td>
+              </tr>
+            
+              <tr>
+                <td>ReleaseRigDrain</td>
+                <td><a href="#micropod.v1.Empty">Empty</a></td>
+                <td><a href="#micropod.v1.RigDrainStatus">RigDrainStatus</a></td>
+                <td><p>Clear the drain state so schedulers may resume admitting work
+(DELETE /v1/rig/drain).</p></td>
               </tr>
             
           </tbody>

@@ -3,7 +3,7 @@
   "info": {
     "title": "Micropod API \u00b7 TelemetryService",
     "description": "## micropod.v1.TelemetryService\n\nThe Linux CI worker's telemetry (the worker MICROPOD_CI_HOME names for the\n API process): one health verdict over its engine, hypervisor, kernel,\n caches and workloads, the guest's recent request issues, and its traces.\n Read live over the worker's sockets; the REST twins are GET /v1/ci/health\n and GET /v1/ci/traces. `unavailable` when no worker runs.",
-    "version": "0.14.3",
+    "version": "0.14.4",
     "contact": {
       "name": "Micropod",
       "url": "https://github.com/castlemilk/micropod"

@@ -1028,6 +1028,49 @@
     "name": "restart"
   },
   {
+    "description": "Query, request, or release a standalone drain on the shared HVF rig (/v1/rig/drain). Draining is opt-in and decoupled from upgrades so callers can drain gracefully when desired or hard-replace directly without blocking.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "description": "Drain action (default status).",
+          "enum": [
+            "status",
+            "drain",
+            "release"
+          ],
+          "type": "string"
+        },
+        "operation_id": {
+          "description": "drain: optional caller correlation identifier.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "drain: human-readable reason recorded on the drain state.",
+          "type": "string"
+        },
+        "stop_containers": {
+          "description": "drain: stop remaining running containers once timeout_seconds elapses.",
+          "type": "boolean"
+        },
+        "timeout_seconds": {
+          "description": "drain: wait up to N seconds for running workloads to finish.",
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ttl_seconds": {
+          "description": "drain: optional auto-expiry in seconds.",
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "rig_drain"
+  },
+  {
     "description": "Combined rootless rig health: active mode, HVF machine status, cache disk & policy, staged payload updates, and local depproxy health.",
     "inputSchema": {
       "additionalProperties": false,
