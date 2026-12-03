@@ -246,6 +246,27 @@ sudo codesign --verify --strict -R='anchor apple generic and certificate leaf[su
 sudo /var/root/micropod-install/<version>/micropod runtime install-authority --app ./Micropod.app
 ```
 
+No one has to type these with placeholders: run without sudo (or refused
+for its launch path), `micropod runtime install-authority` prints steps 2–4
+as one command filled in for this Mac and release, copying the CLI inside
+the installed Micropod.app:
+
+```sh
+sudo /bin/sh -c 'set -eu; d="/var/root/micropod-install/<version>"; …; /usr/bin/codesign --verify --strict -R="<Developer ID requirement> and identifier \"com.skunkworq.micropod.cli\"" "$d/micropod"; exec "$d/micropod" runtime install-authority --app "/Applications/Micropod.app"'
+```
+
+Root runs only Apple's system tools (sh, install, ditto, chown, chmod,
+codesign) until codesign has verified the root-only copy, and then only that
+copy, which makes every check below. The command does not re-execute itself
+from a copy it makes: code started by sudo from a path another account can
+write (`/Applications` is writable by the admin group, a home directory by
+every process of its owner) cannot vouch for itself, because a replaced
+binary would skip the checks its copy was meant to make. Where no dedicated
+runtime is set up, the output says first that the step is not needed (the
+Micropod engine needs no administrator step); where one is set up but the
+engine is the default runtime and the Apple runtime is off, that it is
+optional and why.
+
 `ditto` keeps the source's owner when root runs it, hence the `chown`. A
 notarized Developer ID installer package would make steps 1–3 one
 Gatekeeper-checked double-click; it needs a Developer ID *Installer*

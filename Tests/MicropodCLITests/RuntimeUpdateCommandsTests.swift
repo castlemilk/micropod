@@ -22,11 +22,15 @@ final class RuntimeUpdateCommandsTests: XCTestCase {
     func testInstallAuthorityNeedsRootAndAProtectedLaunchPath() async throws {
         guard geteuid() != 0 else { throw XCTSkip("run as a user") }
         do {
-            try await RuntimeAuthorityCommands.run([])
+            try await RuntimeAuthorityCommands.run([], need: { .inUse })
             XCTFail("install-authority ran without root")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("root"), error.localizedDescription)
         }
+        // Without a dedicated runtime in use, it prints that, and the
+        // optional command, and succeeds: nothing is wrong.
+        try await RuntimeAuthorityCommands.run([], need: { .absent })
+        try await RuntimeAuthorityCommands.run([], need: { .unused })
         let root = try RuntimeAuthorityCommands.realPath(FileManager.default.temporaryDirectory.path)
             .appendingPathComponent("iap-" + UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -53,7 +57,156 @@ final class RuntimeUpdateCommandsTests: XCTestCase {
         XCTAssertEqual(acl.terminationStatus, 0)
         XCTAssertEqual(
             RuntimeAuthorityCommands.launchPathProblem(cli, owners: owners), "\(bin.path) carries an ACL")
-        XCTAssertTrue(RuntimeAuthorityCommands.instructions.contains("/var/root/micropod-install"))
+        XCTAssertEqual(RuntimeAuthorityCommands.installRoot, "/var/root/micropod-install")
+    }
+
+    /// `sh -c <script>`'s standard output.
+    private func shell(_ script: String) throws -> (status: Int32, out: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", script]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    /// The refusal names one command, filled in for this Mac: root copies
+    /// the CLI into a root-only directory, Apple's codesign checks the copy
+    /// against Micropod's Developer ID, and only that copy runs.
+    func testInstallAuthorityNamesOneSafeCommandFilledInForThisMac() throws {
+        let command = RuntimeAuthorityCommands.safeCommand(
+            version: "0.14.4", cli: URL(fileURLWithPath: "/Applications/Micropod.app/Contents/MacOS/micropod-cli"),
+            app: URL(fileURLWithPath: "/Applications/Micropod.app"))
+        let prefix = "sudo /bin/sh -c "
+        XCTAssertTrue(command.hasPrefix(prefix + "'"), command)
+        // What root's sh is handed, as the administrator's shell reads it.
+        let script = try shell("printf %s " + command.dropFirst(prefix.count)).out
+        XCTAssertEqual(try shell("/bin/sh -n -c " + command.dropFirst(prefix.count)).status, 0, "valid sh")
+        let steps = script.components(separatedBy: "; ")
+        XCTAssertEqual(steps.first, "set -eu")
+        XCTAssertEqual(steps[1], "d=\"/var/root/micropod-install/0.14.4\"")
+        XCTAssertTrue(
+            steps.contains(
+                "/usr/bin/ditto --noextattr --noacl \"/Applications/Micropod.app/Contents/MacOS/micropod-cli\" "
+                    + "\"$d/micropod\""), script)
+        let verify = try XCTUnwrap(steps.first { $0.hasPrefix("/usr/bin/codesign --verify --strict -R=") })
+        XCTAssertTrue(verify.contains("certificate leaf[subject.OU] = \\\"WFTX6CN23F\\\""), verify)
+        XCTAssertTrue(verify.contains("identifier \\\"com.skunkworq.micropod.cli\\\""), verify)
+        XCTAssertEqual(
+            steps.last, "exec \"$d/micropod\" runtime install-authority --app \"/Applications/Micropod.app\"")
+        // Every program root runs before the verified copy is Apple's.
+        for step in steps.dropFirst(2).dropLast() {
+            XCTAssertTrue(step.hasPrefix("/usr/bin/") || step.hasPrefix("/bin/") || step.hasPrefix("/usr/sbin/"), step)
+        }
+        let codesignAt = try XCTUnwrap(steps.firstIndex(of: verify))
+        XCTAssertEqual(codesignAt, steps.count - 2, "the copy is verified last, right before it runs")
+    }
+
+    func testTheDirectoryRootRecreatesIsAlwaysOnePlainName() {
+        for version in ["../..", "", ".hidden", "1.0/../../etc", "a b"] {
+            let command = RuntimeAuthorityCommands.safeCommand(
+                version: version, cli: URL(fileURLWithPath: "/x/micropod"), app: URL(fileURLWithPath: "/x/M.app"))
+            XCTAssertTrue(command.contains("d=\"/var/root/micropod-install/current\""), "\(version): \(command)")
+        }
+    }
+
+    func testPathsAreQuotedSoTheShellReadsThemBackUnchanged() throws {
+        for text in ["/Applications/Micropod.app", "/Users/a b/It's \"here\" $HOME `id` \\x"] {
+            XCTAssertEqual(try shell("printf %s " + RuntimeAuthorityCommands.doubleQuoted(text)).out, text)
+            XCTAssertEqual(try shell("printf %s " + RuntimeAuthorityCommands.singleQuoted(text)).out, text)
+        }
+        let odd = RuntimeAuthorityCommands.safeCommand(
+            version: "0.14.4", cli: URL(fileURLWithPath: "/Users/a b/It's/micropod"),
+            app: URL(fileURLWithPath: "/Users/a b/It's/Micropod.app"))
+        let script = try shell("printf %s " + odd.dropFirst("sudo /bin/sh -c ".count)).out
+        XCTAssertTrue(script.contains("\"/Users/a b/It's/micropod\" \"$d/micropod\""), script)
+    }
+
+    /// A Mac that runs its containers on the Micropod engine is told it does
+    /// not need install-authority at all, before the command.
+    func testInstallAuthorityTellsAnEngineOnlyMacItDoesNotNeedIt() {
+        let cli = URL(fileURLWithPath: "/Applications/Micropod.app/Contents/MacOS/micropod-cli")
+        let engineOnly = RuntimeAuthorityCommands.guidance(
+            app: nil, executable: cli, version: "0.14.4", environment: ["SUDO_UID": "501"], need: { _ in .absent })
+        XCTAssertTrue(engineOnly.hasPrefix(DedicatedRuntimeUse.notNeeded), engineOnly)
+        XCTAssertTrue(engineOnly.contains("Only if you want the dedicated Apple runtime"), engineOnly)
+        XCTAssertTrue(engineOnly.contains("--app \"/Applications/Micropod.app\""), "the CLI's own app: \(engineOnly)")
+        XCTAssertTrue(engineOnly.contains("/var/root/micropod-install/0.14.4"), engineOnly)
+
+        var asked: [uid_t] = []
+        let dedicated = RuntimeAuthorityCommands.guidance(
+            app: URL(fileURLWithPath: "/Volumes/Micropod/Micropod.app"), executable: cli, version: "0.14.4",
+            environment: ["SUDO_UID": "501"],
+            need: {
+                asked.append($0)
+                return .inUse
+            })
+        XCTAssertEqual(asked, [501], "under sudo, the account sudo ran for")
+        XCTAssertFalse(dedicated.contains(DedicatedRuntimeUse.notNeeded))
+        XCTAssertTrue(dedicated.hasPrefix("To install the runtime authority"), dedicated)
+        XCTAssertTrue(dedicated.contains("--app \"/Volumes/Micropod/Micropod.app\""), dedicated)
+
+        let setup = RuntimeAuthorityCommands.guidance(
+            app: nil, executable: cli, version: "0.14.4", needed: true, environment: [:], need: { _ in .absent })
+        XCTAssertFalse(setup.contains(DedicatedRuntimeUse.notNeeded), "the dedicated runtime's own setup asks for it")
+
+        let unused = RuntimeAuthorityCommands.guidance(
+            app: nil, executable: cli, version: "0.14.4", environment: ["SUDO_UID": "501"], need: { _ in .unused })
+        XCTAssertTrue(
+            unused.hasPrefix("This is optional on this Mac: the Micropod engine is the default runtime"), unused)
+        XCTAssertTrue(unused.contains("Only if you want the dedicated Apple runtime"), unused)
+    }
+
+    func testRuntimeUpdateOnAMacWithoutTheDedicatedRuntimeHasNothingToDo() async throws {
+        try await RuntimeUpdateCommands.run([], need: { .absent })
+        try await RuntimeUpdateCommands.run(["--bootstrap"], need: { .absent })
+        XCTAssertTrue(RuntimeUpdateCommands.nothingToUpdate.contains("install-authority is not needed here"))
+    }
+
+    func testTheDedicatedRuntimeIsPresentOnlyWhenItIsSetUpForThisAccountOrItsHelperIsThere() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dru-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identity = root.appendingPathComponent("identity.json")
+        let plist = root.appendingPathComponent("authority.plist")
+        XCTAssertFalse(
+            DedicatedRuntimeUse.present(owner: 501, identity: identity, authorityPlist: plist, helperRunning: { false })
+        )
+        XCTAssertTrue(
+            DedicatedRuntimeUse.present(owner: 501, identity: identity, authorityPlist: plist, helperRunning: { true }))
+        try Data("<plist/>".utf8).write(to: plist)
+        XCTAssertTrue(
+            DedicatedRuntimeUse.present(owner: 501, identity: identity, authorityPlist: plist, helperRunning: { false })
+        )
+        XCTAssertEqual(DedicatedRuntimeUse.invokingUser(environment: ["SUDO_UID": "501"]), 501)
+        XCTAssertEqual(DedicatedRuntimeUse.invokingUser(environment: [:]), getuid() == 0 ? nil : getuid())
+    }
+
+    func testTheDedicatedRuntimeIsUnusedWhenTheEngineIsTheDefaultAndAppleIsOff() {
+        var read: [String: String] = [:]
+        XCTAssertEqual(DedicatedRuntimeNeed.current(owner: 501, present: { _ in false }), .absent)
+        XCTAssertEqual(
+            DedicatedRuntimeNeed.current(
+                owner: getuid(), environment: ["MICROPOD_RUNTIMES_CONFIG": "/x/runtimes.json"], present: { _ in true },
+                appleEnabled: {
+                    read = $0
+                    return false
+                }), .unused)
+        XCTAssertEqual(read["MICROPOD_RUNTIMES_CONFIG"], "/x/runtimes.json")
+        XCTAssertEqual(
+            DedicatedRuntimeNeed.current(owner: getuid(), present: { _ in true }, appleEnabled: { _ in true }), .inUse)
+    }
+
+    func testAnUnreachableHelperIsOptionalOnAMacWithoutTheDedicatedRuntime() {
+        let absent = RuntimeHelperUnreachable.description(dedicatedPresent: false)
+        XCTAssertTrue(absent.contains("It is optional here and the Micropod engine does not need it"), absent)
+        XCTAssertFalse(absent.contains("sudo"), absent)
+        XCTAssertTrue(
+            RuntimeHelperUnreachable.description(dedicatedPresent: true).contains(
+                "`sudo micropod runtime install-authority` installs it"))
     }
 
     // No one types a hash: --confirm is an optional pin, a prefix of at least

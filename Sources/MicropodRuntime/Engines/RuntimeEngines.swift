@@ -202,6 +202,12 @@ public struct EngineConfig: Codable, Sendable, Equatable {
 /// Process-wide engine set + config. The non-apple engines live here (not in
 /// `RuntimeServices`) because they must survive the apple backend's
 /// CLI→native swaps: sandbox sessions are owned by this process.
+///
+/// The configuration follows `engines.json` on disk: another process
+/// changing it (`micropod runtime use hvf`, `micropod setup --headless`, a
+/// rig cutover) is read again within `refreshInterval`, so a long-lived API
+/// (the app's, a LaunchAgent's) never keeps answering for a default runtime
+/// the Mac no longer has.
 public final class EngineRegistry: Sendable {
     public static let shared = EngineRegistry()
 
@@ -209,9 +215,32 @@ public final class EngineRegistry: Sendable {
         var config: EngineConfig
         var docker: DockerEngine
         var hvf: HVFEngine
+        /// The file `config` was read from (nil: there was none).
+        var stamp: ConfigStamp?
+        var checkedAt: ContinuousClock.Instant
+    }
+
+    /// Identity and change time of `engines.json`: a rename-into-place
+    /// (`save` writes atomically) changes the inode, an edit the mtime.
+    struct ConfigStamp: Equatable, Sendable {
+        var device: Int32
+        var inode: UInt64
+        var size: Int64
+        var seconds: Int
+        var nanoseconds: Int
+
+        static func of(_ url: URL) -> ConfigStamp? {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { return nil }
+            return ConfigStamp(
+                device: info.st_dev, inode: info.st_ino, size: info.st_size, seconds: info.st_mtimespec.tv_sec,
+                nanoseconds: info.st_mtimespec.tv_nsec)
+        }
     }
 
     private let state: Mutex<State>
+    /// How often a read may look at `engines.json` again.
+    private let refreshInterval: Duration
     private let configURL: URL
     private let dockerEnvironment: [String: String]
     /// `MICROPOD_DEFAULT_RUNTIME` overrides the persisted default (CI jobs).
@@ -227,10 +256,12 @@ public final class EngineRegistry: Sendable {
 
     public init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        sandbox: SandboxEngine = SandboxEngine()
+        sandbox: SandboxEngine = SandboxEngine(), refreshInterval: Duration = .seconds(1)
     ) {
         configURL = EngineConfig.url(environment: environment)
+        self.refreshInterval = refreshInterval
         dockerEnvironment = environment.filter { $0.key == "DOCKER_HOST" || $0.key == "DOCKER_API_VERSION" }
+        let stamp = ConfigStamp.of(configURL)
         let config = EngineConfig.load(from: configURL)
         envDefault = environment["MICROPOD_DEFAULT_RUNTIME"]
         legacyApple = environment["MICROPOD_LEGACY_APPLE"] == "1"
@@ -244,7 +275,31 @@ public final class EngineRegistry: Sendable {
             State(
                 config: config,
                 docker: DockerEngine(endpoint: config.engines["docker"]?.endpoint, environment: environment),
-                hvf: HVFEngine(environment: environment)))
+                hvf: HVFEngine(environment: environment), stamp: stamp, checkedAt: .now))
+    }
+
+    /// Reads `engines.json` again when another process changed it: at most
+    /// once per `refreshInterval` unless `force`, and only when its stamp
+    /// differs, so a read costs one clock comparison almost always.
+    private func refreshFromDisk(force: Bool = false) {
+        let now = ContinuousClock.now
+        let due = state.withLock { state -> Bool in
+            guard force || now - state.checkedAt >= refreshInterval else { return false }
+            state.checkedAt = now
+            return true
+        }
+        guard due else { return }
+        let stamp = ConfigStamp.of(configURL)
+        guard state.withLock({ $0.stamp != stamp }) else { return }
+        let config = EngineConfig.load(from: configURL)
+        state.withLock { state in
+            let endpoint = config.engines["docker"]?.endpoint
+            if state.config.engines["docker"]?.endpoint != endpoint {
+                state.docker = DockerEngine(endpoint: endpoint, environment: dockerEnvironment)
+            }
+            state.config = config
+            state.stamp = stamp
+        }
     }
 
     public static let engineNames = ["apple", "docker", "sandbox", "ci", "hvf"]
@@ -259,10 +314,13 @@ public final class EngineRegistry: Sendable {
         }
     }
 
-    public var config: EngineConfig { state.withLock { $0.config } }
+    public var config: EngineConfig {
+        refreshFromDisk()
+        return state.withLock { $0.config }
+    }
 
     public var defaultName: String {
-        Self.defaultName(config: state.withLock { $0.config }, environmentDefault: envDefault)
+        Self.defaultName(config: config, environmentDefault: envDefault)
     }
 
     static func defaultName(config: EngineConfig, environmentDefault: String?) -> String {
@@ -287,7 +345,7 @@ public final class EngineRegistry: Sendable {
     }
 
     /// The configuration's install origin (`InstallOrigin`), if pinned.
-    public var origin: InstallOrigin? { state.withLock { $0.config.origin } }
+    public var origin: InstallOrigin? { config.origin }
 
     public var activeMode: RuntimeMode? { RuntimeMode(engineName: defaultName) }
 
@@ -304,6 +362,7 @@ public final class EngineRegistry: Sendable {
         let name = Self.canonicalName(rawName)
         if name == defaultName { return true }
         if name == "apple", legacyApple { return true }
+        refreshFromDisk()
         return state.withLock { state in
             if let explicit = state.config.engines[name]?.enabled { return explicit }
             // Auto-enable HVF once installed on disk so users don't need a separate `runtime enable hvf`.
@@ -315,7 +374,9 @@ public final class EngineRegistry: Sendable {
     /// Non-apple engine by name (enabled or not).
     public func engine(_ rawName: String) -> (any RuntimeEngine)? {
         switch Self.canonicalName(rawName) {
-        case "docker": return state.withLock { $0.docker }
+        case "docker":
+            refreshFromDisk()
+            return state.withLock { $0.docker }
         case "ci": return ci
         case "sandbox": return sandbox
         case "hvf": return state.withLock { $0.hvf }
@@ -334,7 +395,21 @@ public final class EngineRegistry: Sendable {
         guard Self.engineNames.contains(name) else {
             throw MicropodError.message("failedPrecondition: unknown runtime '\(rawName)'")
         }
-        let target = name == "apple" ? apple : engine(name)!
+        try await select(name, target: name == "apple" ? apple : engine(name)!)
+    }
+
+    /// `setDefault` for an engine this registry holds (every one but
+    /// Apple's, which lives with the backend): `micropod setup --headless`
+    /// makes the engine it just set up the default this way.
+    public func setDefault(_ rawName: String) async throws {
+        let name = Self.canonicalName(rawName)
+        guard name != "apple", Self.engineNames.contains(name), let target = engine(name) else {
+            throw MicropodError.message("failedPrecondition: unknown runtime '\(rawName)'")
+        }
+        try await select(name, target: target)
+    }
+
+    private func select(_ name: String, target: any RuntimeEngine) async throws {
         let probe = await target.probe()
         guard probe.available else {
             throw MicropodError.message("failedPrecondition: runtime '\(name)' unavailable: \(probe.reason)")
@@ -412,11 +487,16 @@ public final class EngineRegistry: Sendable {
     }
 
     private func mutate(_ body: (inout EngineConfig) -> Void) throws {
+        // From the file as it is now: a change another process made since
+        // the last read is kept, not overwritten with this one's old copy.
+        refreshFromDisk(force: true)
         let snapshot = state.withLock { state -> EngineConfig in
             body(&state.config)
             return state.config
         }
         try snapshot.save(to: configURL)
+        let stamp = ConfigStamp.of(configURL)
+        state.withLock { $0.stamp = stamp }
     }
 
     /// `ListRuntimes` payload; `apple` is the live apple engine.

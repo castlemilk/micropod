@@ -47,6 +47,9 @@ struct VersionEnvironment: Sendable {
     /// True while Apple's runtime is known to be down (the API client's
     /// liveness gate); nothing is then read from it.
     var appleRuntimeKnownDown: @Sendable () -> Bool = { false }
+    /// Whether the Apple runtime is on (the default, or enabled): off, a
+    /// dedicated runtime set up here is unused, and its root steps optional.
+    var appleRuntimeEnabled: @Sendable () -> Bool = { true }
 
     static func live(client: ContainerCLIClient) -> VersionEnvironment {
         let environment = ProcessInfo.processInfo.environment
@@ -90,7 +93,8 @@ struct VersionEnvironment: Sendable {
             vminitImage: {
                 RuntimeDefaultInitImage.vminitImage(in: try await MachineService(client: client).properties())
             },
-            appleRuntimeKnownDown: { client.runtimeKnownDown })
+            appleRuntimeKnownDown: { client.runtimeKnownDown },
+            appleRuntimeEnabled: { EngineRegistry.appleEnabled(environment: environment) })
     }
 }
 
@@ -400,7 +404,9 @@ extension APIHandlers {
         found[.setupHelper] = ComponentProbe.setupHelper(
             at: environment.setupApp, running: helperRunning, digest: digests)
         found[.runtimeAuthority] = ComponentProbe.runtimeAuthority(
-            helpers: environment.helperPrograms(), dedicated: environment.role == .dedicated || dedicatedRuntime)
+            helpers: environment.helperPrograms(), dedicated: environment.role == .dedicated || dedicatedRuntime,
+            unusedBecause: environment.role == .connect && !environment.appleRuntimeEnabled()
+                ? DedicatedRuntimeUse.unusedReason : nil)
         if environment.role == .connect, dedicatedRuntime {
             for name in [MicropodComponent.guest, .kernel] {
                 found[name] = ComponentProbe.component(

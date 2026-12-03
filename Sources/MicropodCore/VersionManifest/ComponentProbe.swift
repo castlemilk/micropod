@@ -323,8 +323,12 @@ public enum ComponentProbe {
     /// serves but the legacy job is not retired; `unprotected` for any other
     /// failed check; `running`; `stopped`. Fleet views list the rigs that
     /// need `install-authority` before the legacy identifier's sunset.
+    /// `unusedBecause`: why nothing on this Mac uses the dedicated runtime
+    /// (the engine is the default, the Apple runtime off), which makes that
+    /// step optional, and the detail says so.
     public static func runtimeAuthority(
-        helpers: [String], dedicated: Bool, plist: URL = IsolatedRuntimePolicy.authorityPlist,
+        helpers: [String], dedicated: Bool, unusedBecause: String? = nil,
+        plist: URL = IsolatedRuntimePolicy.authorityPlist,
         bundle: URL = IsolatedRuntimePolicy.authorityBundle,
         legacyBundle: URL = RuntimeSetupInstallation.installedURL,
         protection: URL = IsolatedRuntimePolicy.root.appendingPathComponent("protection.json"),
@@ -340,6 +344,12 @@ public enum ComponentProbe {
             guard dedicated || legacyRuns else {
                 return component(.runtimeAuthority, state: .notConfigured, detail: "No runtime authority is installed")
             }
+            if let unusedBecause {
+                return component(
+                    .runtimeAuthority, state: .missing,
+                    detail: "The dedicated runtime's root helper runs from the legacy SMAppService job. "
+                        + "`sudo micropod runtime install-authority` is optional on this Mac: \(unusedBecause)")
+            }
             return component(
                 .runtimeAuthority, state: .missing,
                 detail: "The dedicated runtime's root helper runs from the legacy SMAppService job; an "
@@ -348,6 +358,7 @@ public enum ComponentProbe {
         }
         let stamp = try? bundleStamp(bundle)
         var notes = [plist.path]
+        if let unusedBecause { notes.append("optional on this Mac: \(unusedBecause)") }
         if legacyRuns {
             notes.append("the legacy SMAppService helper still runs: run install-authority again to retire it")
         }

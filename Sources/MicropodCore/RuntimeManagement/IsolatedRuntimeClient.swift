@@ -82,10 +82,21 @@ private final class RuntimeReplyOnce: @unchecked Sendable {
 }
 
 /// No root helper answered on a service: it is not installed, not loaded, or
-/// exited before replying.
+/// exited before replying. Where nothing uses the dedicated runtime, that is
+/// all it says: install-authority is offered as optional, never as the fix
+/// (the CLI decides with the engine configuration, `DedicatedRuntimeNeed`).
 public struct RuntimeHelperUnreachable: LocalizedError, Sendable {
     public init() {}
     public var errorDescription: String? {
-        "Micropod's runtime helper is not installed or not running; `sudo micropod runtime install-authority` installs it"
+        let owner = DedicatedRuntimeUse.invokingUser() ?? getuid()
+        return Self.description(dedicatedPresent: DedicatedRuntimeUse.present(owner: owner))
+    }
+
+    public static func description(dedicatedPresent: Bool) -> String {
+        dedicatedPresent
+            ? "Micropod's runtime helper is not installed or not running; "
+                + "`sudo micropod runtime install-authority` installs it"
+            : "Micropod's dedicated Apple runtime has no root helper running on this Mac. It is optional here and "
+                + "the Micropod engine does not need it; `micropod runtime install-authority` prints how to add it"
     }
 }

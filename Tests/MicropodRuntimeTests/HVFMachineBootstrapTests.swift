@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MicropodCore
+import Synchronization
 import XCTest
 
 @testable import MicropodRuntime
@@ -266,7 +267,51 @@ final class HVFMachineBootstrapTests: XCTestCase {
             .run()
         XCTAssertEqual(steps[4].state, .kept)
         XCTAssertEqual(
-            steps[4].detail, "apple (kept: an existing install keeps its default; `micropod runtime use hvf` switches)")
+            steps[4].detail,
+            "apple (kept: an existing install keeps its default; --docker and --use select only the docker "
+                + "context: `micropod runtime use hvf` makes the engine the default runtime)")
+    }
+
+    /// `setup --headless` (a rig's setup) makes the engine it set up the
+    /// default runtime, and says how to put the old one back.
+    func testSelectDefaultMakesTheEngineTheDefaultAndSaysHowToUndo() async throws {
+        let dist = try package()
+        let selected = Mutex<[String]>([])
+        let existing = HVFMachineBootstrap.Runtimes(
+            defaultName: { selected.withLock { $0.last } ?? "apple" }, origin: { .existing },
+            select: { name in selected.withLock { $0.append(name) } })
+        var options = HVFMachineBootstrap.Options(payload: dist, cacheDiskBytes: 256 << 20, start: false)
+        options.selectDefault = true
+        let steps = await bootstrap(options, runtimes: existing).run()
+        XCTAssertEqual(selected.withLock { $0 }, ["hvf"])
+        XCTAssertEqual(steps[4].state, .done)
+        XCTAssertEqual(steps[4].detail, "hvf (was apple; `micropod runtime use apple` puts it back)")
+    }
+
+    func testSelectDefaultThatCannotSelectFailsWithTheCommand() async throws {
+        let dist = try package()
+        let refusing = HVFMachineBootstrap.Runtimes(
+            defaultName: { "apple" }, origin: { .existing },
+            select: { _ in throw MicropodError.message("runtime 'hvf' unavailable") })
+        var options = HVFMachineBootstrap.Options(payload: dist, cacheDiskBytes: 256 << 20, start: false)
+        options.selectDefault = true
+        let steps = await bootstrap(options, runtimes: refusing).run()
+        XCTAssertEqual(steps[4].state, .failed)
+        XCTAssertTrue(steps[4].detail.contains("`micropod runtime use hvf`"), steps[4].detail)
+        XCTAssertTrue(steps[4].detail.hasPrefix("apple is still the default"), steps[4].detail)
+    }
+
+    func testAnEngineAlreadyTheDefaultIsLeftAsItIs() async throws {
+        let dist = try package()
+        var options = HVFMachineBootstrap.Options(payload: dist, cacheDiskBytes: 256 << 20, start: false)
+        options.selectDefault = true
+        let steps = await bootstrap(
+            options,
+            runtimes: .init(
+                defaultName: { "hvf" }, origin: { .existing }, select: { _ in XCTFail("nothing to select") })
+        ).run()
+        XCTAssertEqual(steps[4].state, .done)
+        XCTAssertEqual(steps[4].detail, "hvf")
     }
 
     func testSizesReadAsWholeUnits() {

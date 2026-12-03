@@ -66,9 +66,13 @@ final class HVFReadinessAPITests: XCTestCase {
         )
     }
 
-    private func handlers(_ registry: EngineRegistry, helperScans: Tally? = nil, cli: URL? = nil) -> APIHandlers {
+    private func handlers(
+        _ registry: EngineRegistry, helperScans: Tally? = nil, cli: URL? = nil,
+        configure: (inout VersionEnvironment) -> Void = { _ in }
+    ) -> APIHandlers {
         let client = ContainerCLIClient(executableURL: cli ?? URL(fileURLWithPath: "/usr/bin/false"))
         var versionEnvironment = VersionEnvironment.live(client: client)
+        configure(&versionEnvironment)
         if let helperScans {
             versionEnvironment.helperPrograms = {
                 helperScans.add()
@@ -135,6 +139,34 @@ final class HVFReadinessAPITests: XCTestCase {
         let component = try XCTUnwrap(gone.components.first { $0.name == "hvf-machine" })
         XCTAssertEqual(component.state, "stopped")
         XCTAssertTrue(component.detail.hasPrefix("not-ready: "), component.detail)
+    }
+
+    /// A Mac whose default runtime is the engine, with a dedicated Apple
+    /// runtime installed beside it that nothing uses (and whose maintenance
+    /// may hold Apple's admission gate after a failed authority step): Ping
+    /// and GetSystem answer for the engine, never `managed` or `maintenance`,
+    /// so a client deciding from the API (a Cuttlefish rig) sees the engine.
+    func testAnHVFDefaultAnswersForItselfBesideAnUnusedDedicatedRuntime() async throws {
+        try install()
+        _ = try serve { _ in (404, Data()) }
+        let admission = root.appendingPathComponent("admission")
+        let api = handlers(registry(defaultRuntime: "hvf")) { environment in
+            environment.role = .connect
+            environment.usesDedicatedRuntime = { true }
+            environment.runtimeAdmission = { RuntimeAdmission(root: admission) }
+            environment.dedicatedRequest = { _, _, _ in throw MicropodError.message("the dedicated API is down") }
+        }
+        for maintenance in [false, true] {
+            let fence = maintenance ? try RuntimeAdmission(root: admission).begin(operation: UUID()) : nil
+            defer { withExtendedLifetime(fence) {} }
+            let ping = try await ping(api)
+            XCTAssertEqual(ping.runtimeBackend, "hvf", "maintenance: \(maintenance)")
+            XCTAssertEqual(ping.status, "running", "maintenance: \(maintenance)")
+            XCTAssertEqual(ping.defaultRuntime, "hvf")
+            XCTAssertEqual(ping.components.first { $0.name == "hvf-machine" }?.state, "running")
+            let system = try await call(api, "GetSystem", Micropod_V1_Empty(), as: Micropod_V1_SystemSnapshot.self)
+            XCTAssertEqual(system.status.status, "running", "maintenance: \(maintenance)")
+        }
     }
 
     /// The host components Ping keeps for 2 s never include readiness: with

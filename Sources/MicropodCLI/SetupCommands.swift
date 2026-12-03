@@ -14,7 +14,8 @@ enum SetupCommands {
           micropod setup [--payload <Micropod.app|dir>] [--disk-from <ext4|ext4.zst> | --disk-image <ref>|default]
                          [--disk-size 64g] [--cache-disk-size 32g | --no-cache-disk]
                          [--cpus N] [--memory-mib N] [--no-start] [--timeout S]
-                         [--docker] [--use] [--autostart] [--headless] [--force] [--dry-run] [--json]
+                         [--docker] [--use] [--autostart] [--headless] [--allow-download] [--force]
+                         [--dry-run] [--json | --events]
 
         Steps, each reported done, kept, skipped or failed:
           1 runtime files   micropod-vmm, Image, mp-hvf-init.cpio and tools/ from the app bundle
@@ -26,13 +27,19 @@ enum SetupCommands {
           3 cache disk      a sparse ext4 for dependency caches (32 GiB for a new machine)
           4 start           boots the machine and waits for its Docker API (--no-start skips it)
           5 default runtime hvf on a fresh install; an existing install keeps its default
+                            (--headless makes it hvf; `micropod runtime use hvf` does it alone)
         --autostart starts the machine at login (`micropod machine autostart on`; launchd then
         starts it now too, instead of step 4), --docker adds the docker context `micropod`
-        (`micropod docker install`), --use also selects it. --headless implies --autostart,
-        --docker and --use, installs the `com.skunkworq.micropod.api` LaunchAgent, refreshes
-        ~/.local/bin/{micropod,micropod-mcp} symlinks, and refreshes the sandbox kernel if
-        available. Nothing is selected or loaded without them. Re-running keeps what is there.
+        (`micropod docker install`), --use also selects that docker context (only the docker
+        CLI's: it does not change the default runtime). --headless implies --autostart,
+        --docker and --use, makes hvf the default runtime, installs the
+        `com.skunkworq.micropod.api` LaunchAgent, refreshes ~/.local/bin/{micropod,micropod-mcp}
+        symlinks, and refreshes the sandbox kernel if available. Nothing is selected or loaded
+        without them. Re-running keeps what is there.
+        --allow-download downloads the engine's disk image when the bundled one cannot be used
+        here (it is zstd-compressed and this Mac has no zstd); --headless and --force imply it.
         --dry-run prints the steps without changing anything (exit 1 when one would fail).
+        --events prints each step as a line of JSON as it happens (what the app reads).
         --cpus and --memory-mib size a new machine (`micropod machine install` resizes one).
         """
 
@@ -57,6 +64,11 @@ enum SetupCommands {
         var headless: Bool = false
         var force: Bool = false
         var dryRun: Bool
+        /// One JSON line per event (`HVFSetupEvent`) instead of the steps
+        /// a person reads.
+        var events: Bool = false
+        /// The arguments as given, for the retry command a failure names.
+        var arguments: [String] = []
     }
 
     static func parse(_ args: [String]) throws -> Parsed {
@@ -64,7 +76,7 @@ enum SetupCommands {
             args,
             boolFlags: [
                 "--no-cache-disk", "--no-start", "--docker", "--use", "--autostart", "--headless", "--force",
-                "--dry-run", "--help",
+                "--dry-run", "--help", HVFMachineBootstrap.allowDownloadFlag, "--events",
             ],
             valueFlags: [
                 "--payload", "--disk-from", "--disk-image", "--disk-size", "--cache-disk-size", "--cpus",
@@ -93,9 +105,10 @@ enum SetupCommands {
         let headless = parsed.has("--headless")
         let force = parsed.has("--force")
         let autostart = parsed.has("--autostart") || headless
+        let allowDownload = headless || force || parsed.has(HVFMachineBootstrap.allowDownloadFlag)
         var options = HVFMachineBootstrap.Options(
             payload: url("--payload"), diskFrom: url("--disk-from"), diskImage: image,
-            allowDownload: (headless || force) && parsed.value("--disk-from") == nil,
+            allowDownload: allowDownload && parsed.value("--disk-from") == nil,
             force: force,
             diskBytes: try MachineCommands.diskBytes(parsed.value("--disk-size") ?? MachineCommands.defaultDiskSize),
             cacheDiskBytes: try parsed.value("--cache-disk-size").map { try MachineCommands.diskBytes($0) },
@@ -107,6 +120,8 @@ enum SetupCommands {
             options.start = false
             options.startedBy = "launchd starts it (--autostart, below)"
         }
+        // A rig's setup: its API (and Cuttlefish) must answer for the engine.
+        options.selectDefault = headless
         return Parsed(
             options: options,
             docker: parsed.has("--docker") || parsed.has("--use") || headless,
@@ -114,7 +129,40 @@ enum SetupCommands {
             autostart: autostart,
             headless: headless,
             force: force,
-            dryRun: parsed.has("--dry-run"))
+            dryRun: parsed.has("--dry-run"),
+            events: parsed.has("--events"),
+            arguments: args)
+    }
+
+    /// The one command that gets past `failed`, when it is more than running
+    /// setup again: the same command with --allow-download when the bundled
+    /// disk needs a zstd this Mac does not have.
+    static func retryCommand(_ arguments: [String], failed: HVFMachineBootstrap.Step?) -> String? {
+        let flag = HVFMachineBootstrap.allowDownloadFlag
+        guard let failed, failed.id == .disk, failed.detail.contains(flag), !arguments.contains(flag) else {
+            return nil
+        }
+        let kept = arguments.filter { $0 != "--events" && $0 != "--json" && $0 != "--dry-run" }
+        return (["micropod", "setup"] + kept + [flag]).map(shellWord).joined(separator: " ")
+    }
+
+    /// `word` as a shell reads it back: bare when it is plain, else quoted.
+    static func shellWord(_ word: String) -> String {
+        let plain = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_./=:@%+,"))
+        if !word.isEmpty, word.unicodeScalars.allSatisfy(plain.contains) { return word }
+        return "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// `event` as the line `--events` prints.
+    static func record(_ event: HVFMachineBootstrap.Event, total: Int) -> HVFSetupEvent {
+        switch event {
+        case .started(let id, let text): HVFSetupEvent(kind: .started, step: id.rawValue, detail: text)
+        case .detail(let id, let text): HVFSetupEvent(kind: .detail, step: id.rawValue, detail: text)
+        case .finished(let step):
+            HVFSetupEvent(
+                kind: .finished, step: step.id.rawValue, state: step.state.rawValue, detail: step.detail,
+                index: (HVFMachineBootstrap.StepID.allCases.firstIndex(of: step.id) ?? 0) + 1, total: total)
+        }
     }
 
     struct Help: Error {}
@@ -180,8 +228,13 @@ enum SetupCommands {
             }
             return steps.contains { $0.state == .failed } ? ExitCode.failure : ExitCode.ok
         }
-        if !json { out("setting up the hvf machine under \(bootstrap.layout.root.path)") }
+        let quiet = json || parsed.events
+        if !quiet { out("setting up the hvf machine under \(bootstrap.layout.root.path)") }
         let steps = await bootstrap.run { event in
+            if parsed.events {
+                out(record(event, total: total).line())
+                return
+            }
             guard !json else { return }
             switch event {
             case .started(_, let text): out("      \(text)…")
@@ -196,34 +249,46 @@ enum SetupCommands {
         }
         let failedStep = steps.first { $0.state == .failed }
         var extra: [Extra] = []
+        func announce(_ item: Extra) {
+            extra.append(item)
+            let index = steps.count + extra.count
+            if parsed.events {
+                for line in item.lines { out(HVFSetupEvent(kind: .detail, step: item.id, detail: line).line()) }
+                out(
+                    HVFSetupEvent(
+                        kind: .finished, step: item.id, state: item.state.rawValue, detail: item.detail,
+                        index: index, total: total
+                    ).line())
+            } else if !json {
+                report(item, index: index, total: total, out: out, err: err)
+            }
+        }
+        // A caller reading --events learns that a long extra step began (the
+        // autostart's wait for launchd to boot the engine takes a while).
+        func begin(_ id: String, _ text: String) {
+            if parsed.events { out(HVFSetupEvent(kind: .started, step: id, detail: text).line()) }
+        }
         if failedStep == nil {
             if parsed.autostart {
-                let item = await autostartStep(
-                    bootstrap.layout, environment: environment, force: parsed.force,
-                    waitFor: parsed.options.startedBy != nil ? parsed.options.startTimeout : nil)
-                extra.append(item)
-                if !json { report(item, index: steps.count + extra.count, total: total, out: out, err: err) }
+                begin("autostart", "starting the engine at login and now (LaunchAgent)")
+                announce(
+                    await autostartStep(
+                        bootstrap.layout, environment: environment, force: parsed.force,
+                        waitFor: parsed.options.startedBy != nil ? parsed.options.startTimeout : nil))
             }
             if parsed.headless, extra.allSatisfy({ $0.state != .failed }) {
-                let apiItem = await apiAutostartStep(environment: environment)
-                extra.append(apiItem)
-                if !json { report(apiItem, index: steps.count + extra.count, total: total, out: out, err: err) }
+                announce(await apiAutostartStep(environment: environment))
             }
             if parsed.headless, extra.allSatisfy({ $0.state != .failed }) {
-                let linksItem = linksStep(payload: parsed.options.payload, environment: environment)
-                extra.append(linksItem)
-                if !json { report(linksItem, index: steps.count + extra.count, total: total, out: out, err: err) }
+                announce(linksStep(payload: parsed.options.payload, environment: environment))
             }
             if parsed.headless, extra.allSatisfy({ $0.state != .failed }) {
-                let kernelItem = sandboxKernelStep(layout: bootstrap.layout, environment: environment)
-                extra.append(kernelItem)
-                if !json { report(kernelItem, index: steps.count + extra.count, total: total, out: out, err: err) }
+                announce(sandboxKernelStep(layout: bootstrap.layout, environment: environment))
             }
             if parsed.docker, extra.allSatisfy({ $0.state != .failed }) {
-                let item = await dockerStep(
-                    bootstrap.layout, use: parsed.use, force: parsed.force, environment: environment)
-                extra.append(item)
-                if !json { report(item, index: steps.count + extra.count, total: total, out: out, err: err) }
+                begin("docker", "creating the docker context")
+                announce(
+                    await dockerStep(bootstrap.layout, use: parsed.use, force: parsed.force, environment: environment))
             }
         }
         let stopped = steps.contains { $0.id == .start && $0.state == .skipped } && parsed.options.startedBy == nil
@@ -234,12 +299,20 @@ enum SetupCommands {
         let next =
             failure == nil
             ? nextSteps(bootstrap.layout, parsed: parsed, environment: environment, stopped: stopped) : []
-        if json {
+        let retry = retryCommand(parsed.arguments, failed: failedStep)
+        if parsed.events {
+            out(
+                HVFSetupEvent(
+                    kind: .result, detail: next.joined(separator: "    "), ok: failure == nil, failure: failure,
+                    retry: retry
+                ).line())
+        } else if json {
             emit(
                 Report(ok: failure == nil, root: bootstrap.layout.root.path, steps: steps, extra: extra, next: next),
                 out: out)
         } else if let failure {
             err("error: setup stopped at \(failure)")
+            if let retry { err("next: \(retry)") }
         } else if !next.isEmpty {
             out("next: " + next.joined(separator: "    "))
         }

@@ -110,6 +110,55 @@ final class SetupCommandsTests: XCTestCase {
         return (code, out.lines, err.lines)
     }
 
+    /// The app's setup (`--allow-download --events`) may download the disk
+    /// image; a plain setup never does. `--use` selects only the docker
+    /// context; `--headless` (a rig) also makes the engine the default.
+    func testTheAppsFlagsAllowTheDownloadAndHeadlessSelectsTheEngine() throws {
+        let app = try SetupCommands.parse(["--autostart", "--docker", "--use", "--allow-download", "--events"])
+        XCTAssertTrue(app.options.allowDownload)
+        XCTAssertTrue(app.events)
+        XCTAssertFalse(app.options.selectDefault, "--use selects only the docker context")
+        XCTAssertFalse(try SetupCommands.parse(["--use"]).options.allowDownload, "nothing is downloaded unasked")
+        XCTAssertFalse(
+            try SetupCommands.parse(["--allow-download", "--disk-from", "/a.ext4"]).options.allowDownload,
+            "a disk of one's own is never replaced by a download")
+        let headless = try SetupCommands.parse(["--headless"])
+        XCTAssertTrue(headless.options.selectDefault, "a rig's setup leaves the engine the default runtime")
+        XCTAssertTrue(headless.options.allowDownload)
+        XCTAssertTrue(SetupCommands.helpText.contains("--use"))
+        XCTAssertTrue(SetupCommands.helpText.contains("micropod runtime use hvf"), SetupCommands.helpText)
+    }
+
+    func testANoZstdFailureNamesTheOneCommandThatGetsPastIt() {
+        let failed = HVFMachineBootstrap.Step(
+            .disk, .failed, HVFMachineBootstrap.noZstd(URL(fileURLWithPath: "/A/hvf-base-disk.ext4.zst")))
+        XCTAssertTrue(failed.detail.contains("brew install zstd"), failed.detail)
+        XCTAssertTrue(failed.detail.contains("docker:29.9.3-dind"), failed.detail)
+        XCTAssertEqual(
+            SetupCommands.retryCommand(["--autostart", "--docker", "--use", "--events"], failed: failed),
+            "micropod setup --autostart --docker --use --allow-download")
+        XCTAssertNil(SetupCommands.retryCommand(["--allow-download"], failed: failed), "already allowed")
+        XCTAssertNil(SetupCommands.retryCommand([], failed: .init(.runtimeFiles, .failed, "x")))
+        XCTAssertNil(SetupCommands.retryCommand([], failed: nil))
+        XCTAssertEqual(SetupCommands.shellWord("/Volumes/My Disk/a.ext4"), "'/Volumes/My Disk/a.ext4'")
+        XCTAssertEqual(SetupCommands.shellWord("--payload=/x"), "--payload=/x")
+    }
+
+    func testEventsAreOneJSONLinePerStepEndingWithTheResult() async throws {
+        let layout = try installedRoot()
+        let result = try await run(["--no-start", "--events"], layout: layout)
+        XCTAssertEqual(result.code, ExitCode.ok, "\(result)")
+        let events = result.out.compactMap { HVFSetupEvent.parse(Substring($0)) }
+        XCTAssertEqual(events.count, result.out.count, "every line is an event: \(result.out)")
+        let finished = events.filter { $0.kind == .finished }
+        XCTAssertEqual(finished.map(\.step), ["runtime-files", "disk", "cache-disk", "start", "default-runtime"])
+        XCTAssertEqual(finished.map(\.index), [1, 2, 3, 4, 5])
+        XCTAssertEqual(finished.map(\.total), [5, 5, 5, 5, 5])
+        XCTAssertEqual(events.last?.kind, .result)
+        XCTAssertEqual(events.last?.ok, true)
+        XCTAssertNil(events.last?.failure)
+    }
+
     func testAnInstalledMachineKeepsEveryStepAndSuggestsTheNextCommands() async throws {
         let layout = try installedRoot()
         let result = try await run(["--no-start"], layout: layout)

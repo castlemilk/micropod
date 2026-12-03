@@ -3,7 +3,8 @@ import SwiftUI
 
 /// The hvf machine at the top of the menu-bar panel (and Overview): its state
 /// and why, engine, containers, live capacity/headroom strip, cache disk, disk
-/// flush, interactive staged payload update, and Start, Stop and Restart.
+/// flush, interactive staged payload update, and Start, Stop and Restart;
+/// an engine that is not set up yet offers "Set up Micropod engine" instead.
 /// Everything goes through `MachineModel` over the API. With `controls`,
 /// each action asks first and names the running containers a stop or
 /// restart interrupts (`RigControls`); without, a stop or restart the API
@@ -14,6 +15,8 @@ struct MachineStatusCard: View {
     @Bindable var model: MachineModel
     var controls: RigControls? = nil
     var appliesUpdate = true
+    /// Offer setup here; off where the page shows `MachineSetupView` itself.
+    var showsSetup = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
@@ -29,7 +32,10 @@ struct MachineStatusCard: View {
             }
             .accessibilityElement(children: .contain)
 
-            if let reason = model.reason {
+            if model.needsSetup && showsSetup {
+                // Not set up yet: the one action, not a list of what is missing.
+                MachineSetupView(machine: model, compact: true)
+            } else if let reason = model.reason, !model.needsSetup {
                 Text(reason)
                     .font(Tokens.Typography.micro)
                     .foregroundStyle(Tokens.Palette.danger)

@@ -32,6 +32,37 @@ final class RuntimeEngineTests: XCTestCase {
         )
     }
 
+    /// A long-lived registry (the app's API) follows `engines.json` when
+    /// another process changes it (`micropod runtime use hvf`, `setup
+    /// --headless`, a rig cutover), instead of answering for the default it
+    /// read at launch; and its own writes keep the other's change.
+    func testARegistryFollowsTheConfigAnotherProcessChanges() throws {
+        let environment = [
+            "MICROPOD_RUNTIMES_CONFIG": configURL.path, "DOCKER_HOST": "unix:///nonexistent.sock",
+            "MICROPOD_HVF_ROOT": "/nonexistent/micropod-hvf", "MICROPOD_CI_HOME": "/nonexistent/micropod-ci",
+        ]
+        let sandbox = SandboxEngine(
+            root: FileManager.default.temporaryDirectory.appendingPathComponent("sbx-\(UUID())"))
+        let api = EngineRegistry(environment: environment, sandbox: sandbox, refreshInterval: .zero)
+        XCTAssertEqual(api.defaultName, "apple", "no file: an existing install's default")
+
+        try Data(#"{"default": "hvf", "engines": {"apple": {"enabled": false}}}"#.utf8).write(to: configURL)
+        XCTAssertEqual(api.defaultName, "hvf", "the other process's choice, on the next read")
+        XCTAssertFalse(api.isEnabled("apple"))
+
+        try api.update("docker", enabled: true, endpoint: nil)
+        let written = EngineConfig.load(from: configURL)
+        XCTAssertEqual(written.default, "hvf", "a write keeps what another process wrote first")
+        XCTAssertEqual(written.engines["apple"]?.enabled, false)
+        XCTAssertEqual(written.engines["docker"]?.enabled, true)
+
+        let throttled = EngineRegistry(environment: environment, sandbox: sandbox, refreshInterval: .seconds(3600))
+        XCTAssertEqual(throttled.defaultName, "hvf")
+        try Data(#"{"default": "apple"}"#.utf8).write(to: configURL)
+        XCTAssertEqual(throttled.defaultName, "hvf", "read again at most once per refreshInterval")
+        XCTAssertEqual(api.defaultName, "apple")
+    }
+
     /// `bundles` are the ids the runtime keeps on disk (never the real app
     /// root's).
     private func apple(

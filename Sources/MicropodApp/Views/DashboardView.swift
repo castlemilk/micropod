@@ -45,10 +45,13 @@ struct DashboardView: View {
                     if store.role.isRigMonitor {
                         // A rig monitor's machine actions ask first, as its
                         // panel's do, and it applies no update (AppRole).
-                        MachineStatusCard(model: store.hvfMachine, controls: store.rigControls, appliesUpdate: false)
-                            .rigMachineConfirmation(store.rigControls)
+                        MachineStatusCard(
+                            model: store.hvfMachine, controls: store.rigControls, appliesUpdate: false,
+                            showsSetup: false
+                        )
+                        .rigMachineConfirmation(store.rigControls)
                     } else {
-                        MachineStatusCard(model: store.hvfMachine)
+                        MachineStatusCard(model: store.hvfMachine, showsSetup: false)
                     }
                     if let capacity = store.hvfMachine.capacity {
                         hvfCapacityCard(capacity)
@@ -376,20 +379,9 @@ struct DashboardView: View {
             .controlSize(.regular)
             .padding(.top, Tokens.Spacing.sm)
 
-            if !store.onboardingComplete && store.hvfMachine.needsSetup {
-                Divider().padding(.vertical, Tokens.Spacing.sm)
-                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                    HStack(spacing: Tokens.Spacing.sm) {
-                        Text(String(localized: "First run"))
-                            .font(Tokens.Typography.metadata.weight(.semibold))
-                            .foregroundStyle(Tokens.Palette.secondary)
-                        Spacer()
-                        Button(String(localized: "Open tour")) { showOnboarding = true }
-                            .controlSize(.small)
-                    }
-                    MachineSetupView(machine: store.hvfMachine)
-                }
-            } else if !store.onboardingComplete && store.isRuntimeRunning {
+            // An engine that needs setup has its own "First run" card above
+            // (one "Set up Micropod engine" on the page, not two).
+            if !store.onboardingComplete && store.isRuntimeRunning && !store.hvfMachine.needsSetup {
                 Divider().padding(.vertical, Tokens.Spacing.sm)
                 VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                     HStack(spacing: Tokens.Spacing.sm) {
