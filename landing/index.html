@@ -135,12 +135,13 @@
         <div class="switcher-panel" id="panel-engine" role="tabpanel" aria-labelledby="tab-engine">
           <div class="pillar-facts">
             <h3>Rust Hypervisor.framework VMM</h3>
-            <p>One shared Linux VM backs Docker CLI, Compose, BuildKit, and containerd with APFS snapshots, Virtio-FS notifications, and QEMU linux/amd64. From v0.14.3 it also runs kind and docker:dind where the machine’s owner allows privileged containers, and another job’s Docker socket can neither list nor remove a job’s cluster.</p>
+            <p>One shared Linux VM backs Docker CLI, Compose, BuildKit, and containerd with APFS snapshots, Virtio-FS notifications, and QEMU linux/amd64. From v0.14.3 it also runs stock kind, docker:dind, and <code>micropod kind</code> (tuned k3s with static CNI and zero-vsock image loading) where the machine’s owner allows privileged containers — and another job’s Docker socket can neither list nor remove a job’s cluster.</p>
             <ul class="fact-list">
               <li><span class="fact-k">Cold boot</span><span class="fact-v">271 ms</span></li>
               <li><span class="fact-k">1,000 live containers</span><span class="fact-v">7 MiB idle</span></li>
               <li><span class="fact-k">Capacity RPC</span><span class="fact-v">0.2 ms</span></li>
-              <li><span class="fact-k">kind node Ready, median of 11</span><span class="fact-v">25.2 s (OrbStack 29.9 s)</span></li>
+              <li><span class="fact-k">micropod kind Ready (1 node)</span><span class="fact-v">12.7 s (8.8% idle CPU, 0.16 s delete)</span></li>
+              <li><span class="fact-k">Stock kind Ready, median of 11</span><span class="fact-v">25.2 s (OrbStack 29.9 s)</span></li>
             </ul>
             <a class="ledger-link" href="docs/#engine">Engine docs</a>
           </div>
@@ -301,7 +302,7 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
           <div class="bar-row">
             <div>
               <span class="bar-name">kind cluster to Ready</span>
-              <span class="bar-sub">1 node, median of 11, lower wins; ahead in 11 of 11 rounds</span>
+              <span class="bar-sub">1 node, stock kind median of 11 vs OrbStack; ahead 11/11</span>
             </div>
             <div class="bar-tracks">
               <div class="bar-line">
@@ -314,6 +315,24 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
               </div>
             </div>
             <span class="bar-delta">11/11</span>
+          </div>
+
+          <div class="bar-row">
+            <div>
+              <span class="bar-name">micropod kind to Ready</span>
+              <span class="bar-sub">1 node + default SA vs stock kind on c50af6850 (n=5); 0.83 s zero-vsock 150 MiB load</span>
+            </div>
+            <div class="bar-tracks">
+              <div class="bar-line">
+                <div class="bar-track"><div class="bar-fill" style="width: 49%"></div></div>
+                <span class="bar-val">12.7 s</span>
+              </div>
+              <div class="bar-line">
+                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 100%"></div></div>
+                <span class="bar-val bar-val--ref">25.9 s</span>
+              </div>
+            </div>
+            <span class="bar-delta">2.0×</span>
           </div>
         </div>
 
@@ -376,8 +395,8 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
         <div class="ledger">
           <div class="ledger-row">
             <h3><a class="ledger-link" href="blog/kind-and-docker-in-docker-on-a-shared-engine/">kind and docker-in-docker on a shared engine</a></h3>
-            <p>kind v0.32 and docker:dind against OrbStack, Docker Desktop and Colima, what a neighbouring job can see, and where Micropod was slower.</p>
-            <div class="ledger-meta">2026-12-02</div>
+            <p>Stock kind v0.32 and docker:dind against OrbStack, Docker Desktop and Colima, job isolation, plus micropod kind (12.7 s Ready, 8.8% idle CPU, 0.83 s zero-vsock image loads).</p>
+            <div class="ledger-meta">2026-12-03</div>
           </div>
           <div class="ledger-row">
             <h3><a class="ledger-link" href="blog/hvf-engine-1000-containers/">1,000 live containers and 10.7 ms CoW forks</a></h3>
