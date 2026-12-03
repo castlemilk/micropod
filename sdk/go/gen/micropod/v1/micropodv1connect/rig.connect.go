@@ -80,6 +80,24 @@ const (
 	// RigServiceSetMachineResourcesProcedure is the fully-qualified name of the RigService's
 	// SetMachineResources RPC.
 	RigServiceSetMachineResourcesProcedure = "/micropod.v1.RigService/SetMachineResources"
+	// RigServiceGetMachineVolumesProcedure is the fully-qualified name of the RigService's
+	// GetMachineVolumes RPC.
+	RigServiceGetMachineVolumesProcedure = "/micropod.v1.RigService/GetMachineVolumes"
+	// RigServiceUpsertMachineVolumeShareProcedure is the fully-qualified name of the RigService's
+	// UpsertMachineVolumeShare RPC.
+	RigServiceUpsertMachineVolumeShareProcedure = "/micropod.v1.RigService/UpsertMachineVolumeShare"
+	// RigServiceRemoveMachineVolumeShareProcedure is the fully-qualified name of the RigService's
+	// RemoveMachineVolumeShare RPC.
+	RigServiceRemoveMachineVolumeShareProcedure = "/micropod.v1.RigService/RemoveMachineVolumeShare"
+	// RigServiceUpsertMachineVolumeGrantProcedure is the fully-qualified name of the RigService's
+	// UpsertMachineVolumeGrant RPC.
+	RigServiceUpsertMachineVolumeGrantProcedure = "/micropod.v1.RigService/UpsertMachineVolumeGrant"
+	// RigServiceRevokeMachineVolumeGrantProcedure is the fully-qualified name of the RigService's
+	// RevokeMachineVolumeGrant RPC.
+	RigServiceRevokeMachineVolumeGrantProcedure = "/micropod.v1.RigService/RevokeMachineVolumeGrant"
+	// RigServiceExplainMachineVolumesProcedure is the fully-qualified name of the RigService's
+	// ExplainMachineVolumes RPC.
+	RigServiceExplainMachineVolumesProcedure = "/micropod.v1.RigService/ExplainMachineVolumes"
 )
 
 // RigServiceClient is a client for the micropod.v1.RigService service.
@@ -170,6 +188,36 @@ type RigServiceClient interface {
 	// `force`. A new size whose first boot fails is undone and the machine
 	// boots with the size before it.
 	SetMachineResources(context.Context, *connect.Request[v1.SetMachineResourcesRequest]) (*connect.Response[v1.SetMachineResourcesResult], error)
+	// Extra Virtio-FS host shares and per-project / per-GitHub-runner volume
+	// grants on the shared HVF machine (GET /v1/rig/volumes). Never boots
+	// anything; while the machine runs, queries GET /micropod/volumes/policy
+	// for live mounted vs pending-restart share status and counters.
+	GetMachineVolumes(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineVolumes], error)
+	// Add or update an extra macOS host directory share in machine.json and
+	// render volumes-policy.json (PUT /v1/rig/volumes/shares). Accepted only
+	// on the owner's private API socket. Adding a new Virtio-FS share while
+	// the machine runs reports restart_required = true until the next restart.
+	UpsertMachineVolumeShare(context.Context, *connect.Request[v1.UpsertMachineVolumeShareRequest]) (*connect.Response[v1.UpsertMachineVolumeShareResult], error)
+	// Remove a configured host share from machine.json and hot-render
+	// volumes-policy.json (DELETE /v1/rig/volumes/shares/{name}). Accepted only
+	// on the owner's private API socket. Refuses while grants still reference
+	// the share unless force is true (in which case dependent grants are also
+	// revoked).
+	RemoveMachineVolumeShare(context.Context, *connect.Request[v1.RemoveMachineVolumeShareRequest]) (*connect.Response[v1.RemoveMachineVolumeShareResult], error)
+	// Grant or update per-project / per-GitHub-runner access or automatic mount
+	// for a host share subpath or named Docker volume (PUT /v1/rig/volumes/grants).
+	// Accepted only on the owner's private API socket; hot-reloads into a
+	// running machine within ~2 s without restarting the VM.
+	UpsertMachineVolumeGrant(context.Context, *connect.Request[v1.UpsertMachineVolumeGrantRequest]) (*connect.Response[v1.UpsertMachineVolumeGrantResult], error)
+	// Revoke a per-project / per-GitHub-runner volume grant (DELETE
+	// /v1/rig/volumes/grants/{id}). Accepted only on the owner's private API
+	// socket; hot-reloads within ~2 s without restarting the VM.
+	RevokeMachineVolumeGrant(context.Context, *connect.Request[v1.RevokeMachineVolumeGrantRequest]) (*connect.Response[v1.RevokeMachineVolumeGrantResult], error)
+	// Preview which volume grants, resolved sources, effective ro/rw modes and
+	// injected environment variables a container with the given runner,
+	// project, scope, labels, name and trust tier will receive
+	// (POST /v1/rig/volumes/explain).
+	ExplainMachineVolumes(context.Context, *connect.Request[v1.ExplainMachineVolumesRequest]) (*connect.Response[v1.ExplainMachineVolumesResult], error)
 }
 
 // NewRigServiceClient constructs a client for the micropod.v1.RigService service. By default, it
@@ -285,6 +333,42 @@ func NewRigServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...
 			connect.WithSchema(rigServiceMethods.ByName("SetMachineResources")),
 			connect.WithClientOptions(opts...),
 		),
+		getMachineVolumes: connect.NewClient[v1.Empty, v1.MachineVolumes](
+			httpClient,
+			baseURL+RigServiceGetMachineVolumesProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("GetMachineVolumes")),
+			connect.WithClientOptions(opts...),
+		),
+		upsertMachineVolumeShare: connect.NewClient[v1.UpsertMachineVolumeShareRequest, v1.UpsertMachineVolumeShareResult](
+			httpClient,
+			baseURL+RigServiceUpsertMachineVolumeShareProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("UpsertMachineVolumeShare")),
+			connect.WithClientOptions(opts...),
+		),
+		removeMachineVolumeShare: connect.NewClient[v1.RemoveMachineVolumeShareRequest, v1.RemoveMachineVolumeShareResult](
+			httpClient,
+			baseURL+RigServiceRemoveMachineVolumeShareProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("RemoveMachineVolumeShare")),
+			connect.WithClientOptions(opts...),
+		),
+		upsertMachineVolumeGrant: connect.NewClient[v1.UpsertMachineVolumeGrantRequest, v1.UpsertMachineVolumeGrantResult](
+			httpClient,
+			baseURL+RigServiceUpsertMachineVolumeGrantProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("UpsertMachineVolumeGrant")),
+			connect.WithClientOptions(opts...),
+		),
+		revokeMachineVolumeGrant: connect.NewClient[v1.RevokeMachineVolumeGrantRequest, v1.RevokeMachineVolumeGrantResult](
+			httpClient,
+			baseURL+RigServiceRevokeMachineVolumeGrantProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("RevokeMachineVolumeGrant")),
+			connect.WithClientOptions(opts...),
+		),
+		explainMachineVolumes: connect.NewClient[v1.ExplainMachineVolumesRequest, v1.ExplainMachineVolumesResult](
+			httpClient,
+			baseURL+RigServiceExplainMachineVolumesProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("ExplainMachineVolumes")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -307,6 +391,12 @@ type rigServiceClient struct {
 	setupMachine             *connect.Client[v1.SetupMachineRequest, v1.SetupMachineResult]
 	getMachineResources      *connect.Client[v1.Empty, v1.MachineResources]
 	setMachineResources      *connect.Client[v1.SetMachineResourcesRequest, v1.SetMachineResourcesResult]
+	getMachineVolumes        *connect.Client[v1.Empty, v1.MachineVolumes]
+	upsertMachineVolumeShare *connect.Client[v1.UpsertMachineVolumeShareRequest, v1.UpsertMachineVolumeShareResult]
+	removeMachineVolumeShare *connect.Client[v1.RemoveMachineVolumeShareRequest, v1.RemoveMachineVolumeShareResult]
+	upsertMachineVolumeGrant *connect.Client[v1.UpsertMachineVolumeGrantRequest, v1.UpsertMachineVolumeGrantResult]
+	revokeMachineVolumeGrant *connect.Client[v1.RevokeMachineVolumeGrantRequest, v1.RevokeMachineVolumeGrantResult]
+	explainMachineVolumes    *connect.Client[v1.ExplainMachineVolumesRequest, v1.ExplainMachineVolumesResult]
 }
 
 // GetRigHealth calls micropod.v1.RigService.GetRigHealth.
@@ -392,6 +482,36 @@ func (c *rigServiceClient) GetMachineResources(ctx context.Context, req *connect
 // SetMachineResources calls micropod.v1.RigService.SetMachineResources.
 func (c *rigServiceClient) SetMachineResources(ctx context.Context, req *connect.Request[v1.SetMachineResourcesRequest]) (*connect.Response[v1.SetMachineResourcesResult], error) {
 	return c.setMachineResources.CallUnary(ctx, req)
+}
+
+// GetMachineVolumes calls micropod.v1.RigService.GetMachineVolumes.
+func (c *rigServiceClient) GetMachineVolumes(ctx context.Context, req *connect.Request[v1.Empty]) (*connect.Response[v1.MachineVolumes], error) {
+	return c.getMachineVolumes.CallUnary(ctx, req)
+}
+
+// UpsertMachineVolumeShare calls micropod.v1.RigService.UpsertMachineVolumeShare.
+func (c *rigServiceClient) UpsertMachineVolumeShare(ctx context.Context, req *connect.Request[v1.UpsertMachineVolumeShareRequest]) (*connect.Response[v1.UpsertMachineVolumeShareResult], error) {
+	return c.upsertMachineVolumeShare.CallUnary(ctx, req)
+}
+
+// RemoveMachineVolumeShare calls micropod.v1.RigService.RemoveMachineVolumeShare.
+func (c *rigServiceClient) RemoveMachineVolumeShare(ctx context.Context, req *connect.Request[v1.RemoveMachineVolumeShareRequest]) (*connect.Response[v1.RemoveMachineVolumeShareResult], error) {
+	return c.removeMachineVolumeShare.CallUnary(ctx, req)
+}
+
+// UpsertMachineVolumeGrant calls micropod.v1.RigService.UpsertMachineVolumeGrant.
+func (c *rigServiceClient) UpsertMachineVolumeGrant(ctx context.Context, req *connect.Request[v1.UpsertMachineVolumeGrantRequest]) (*connect.Response[v1.UpsertMachineVolumeGrantResult], error) {
+	return c.upsertMachineVolumeGrant.CallUnary(ctx, req)
+}
+
+// RevokeMachineVolumeGrant calls micropod.v1.RigService.RevokeMachineVolumeGrant.
+func (c *rigServiceClient) RevokeMachineVolumeGrant(ctx context.Context, req *connect.Request[v1.RevokeMachineVolumeGrantRequest]) (*connect.Response[v1.RevokeMachineVolumeGrantResult], error) {
+	return c.revokeMachineVolumeGrant.CallUnary(ctx, req)
+}
+
+// ExplainMachineVolumes calls micropod.v1.RigService.ExplainMachineVolumes.
+func (c *rigServiceClient) ExplainMachineVolumes(ctx context.Context, req *connect.Request[v1.ExplainMachineVolumesRequest]) (*connect.Response[v1.ExplainMachineVolumesResult], error) {
+	return c.explainMachineVolumes.CallUnary(ctx, req)
 }
 
 // RigServiceHandler is an implementation of the micropod.v1.RigService service.
@@ -482,6 +602,36 @@ type RigServiceHandler interface {
 	// `force`. A new size whose first boot fails is undone and the machine
 	// boots with the size before it.
 	SetMachineResources(context.Context, *connect.Request[v1.SetMachineResourcesRequest]) (*connect.Response[v1.SetMachineResourcesResult], error)
+	// Extra Virtio-FS host shares and per-project / per-GitHub-runner volume
+	// grants on the shared HVF machine (GET /v1/rig/volumes). Never boots
+	// anything; while the machine runs, queries GET /micropod/volumes/policy
+	// for live mounted vs pending-restart share status and counters.
+	GetMachineVolumes(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineVolumes], error)
+	// Add or update an extra macOS host directory share in machine.json and
+	// render volumes-policy.json (PUT /v1/rig/volumes/shares). Accepted only
+	// on the owner's private API socket. Adding a new Virtio-FS share while
+	// the machine runs reports restart_required = true until the next restart.
+	UpsertMachineVolumeShare(context.Context, *connect.Request[v1.UpsertMachineVolumeShareRequest]) (*connect.Response[v1.UpsertMachineVolumeShareResult], error)
+	// Remove a configured host share from machine.json and hot-render
+	// volumes-policy.json (DELETE /v1/rig/volumes/shares/{name}). Accepted only
+	// on the owner's private API socket. Refuses while grants still reference
+	// the share unless force is true (in which case dependent grants are also
+	// revoked).
+	RemoveMachineVolumeShare(context.Context, *connect.Request[v1.RemoveMachineVolumeShareRequest]) (*connect.Response[v1.RemoveMachineVolumeShareResult], error)
+	// Grant or update per-project / per-GitHub-runner access or automatic mount
+	// for a host share subpath or named Docker volume (PUT /v1/rig/volumes/grants).
+	// Accepted only on the owner's private API socket; hot-reloads into a
+	// running machine within ~2 s without restarting the VM.
+	UpsertMachineVolumeGrant(context.Context, *connect.Request[v1.UpsertMachineVolumeGrantRequest]) (*connect.Response[v1.UpsertMachineVolumeGrantResult], error)
+	// Revoke a per-project / per-GitHub-runner volume grant (DELETE
+	// /v1/rig/volumes/grants/{id}). Accepted only on the owner's private API
+	// socket; hot-reloads within ~2 s without restarting the VM.
+	RevokeMachineVolumeGrant(context.Context, *connect.Request[v1.RevokeMachineVolumeGrantRequest]) (*connect.Response[v1.RevokeMachineVolumeGrantResult], error)
+	// Preview which volume grants, resolved sources, effective ro/rw modes and
+	// injected environment variables a container with the given runner,
+	// project, scope, labels, name and trust tier will receive
+	// (POST /v1/rig/volumes/explain).
+	ExplainMachineVolumes(context.Context, *connect.Request[v1.ExplainMachineVolumesRequest]) (*connect.Response[v1.ExplainMachineVolumesResult], error)
 }
 
 // NewRigServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -593,6 +743,42 @@ func NewRigServiceHandler(svc RigServiceHandler, opts ...connect.HandlerOption) 
 		connect.WithSchema(rigServiceMethods.ByName("SetMachineResources")),
 		connect.WithHandlerOptions(opts...),
 	)
+	rigServiceGetMachineVolumesHandler := connect.NewUnaryHandler(
+		RigServiceGetMachineVolumesProcedure,
+		svc.GetMachineVolumes,
+		connect.WithSchema(rigServiceMethods.ByName("GetMachineVolumes")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceUpsertMachineVolumeShareHandler := connect.NewUnaryHandler(
+		RigServiceUpsertMachineVolumeShareProcedure,
+		svc.UpsertMachineVolumeShare,
+		connect.WithSchema(rigServiceMethods.ByName("UpsertMachineVolumeShare")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceRemoveMachineVolumeShareHandler := connect.NewUnaryHandler(
+		RigServiceRemoveMachineVolumeShareProcedure,
+		svc.RemoveMachineVolumeShare,
+		connect.WithSchema(rigServiceMethods.ByName("RemoveMachineVolumeShare")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceUpsertMachineVolumeGrantHandler := connect.NewUnaryHandler(
+		RigServiceUpsertMachineVolumeGrantProcedure,
+		svc.UpsertMachineVolumeGrant,
+		connect.WithSchema(rigServiceMethods.ByName("UpsertMachineVolumeGrant")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceRevokeMachineVolumeGrantHandler := connect.NewUnaryHandler(
+		RigServiceRevokeMachineVolumeGrantProcedure,
+		svc.RevokeMachineVolumeGrant,
+		connect.WithSchema(rigServiceMethods.ByName("RevokeMachineVolumeGrant")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceExplainMachineVolumesHandler := connect.NewUnaryHandler(
+		RigServiceExplainMachineVolumesProcedure,
+		svc.ExplainMachineVolumes,
+		connect.WithSchema(rigServiceMethods.ByName("ExplainMachineVolumes")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/micropod.v1.RigService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case RigServiceGetRigHealthProcedure:
@@ -629,6 +815,18 @@ func NewRigServiceHandler(svc RigServiceHandler, opts ...connect.HandlerOption) 
 			rigServiceGetMachineResourcesHandler.ServeHTTP(w, r)
 		case RigServiceSetMachineResourcesProcedure:
 			rigServiceSetMachineResourcesHandler.ServeHTTP(w, r)
+		case RigServiceGetMachineVolumesProcedure:
+			rigServiceGetMachineVolumesHandler.ServeHTTP(w, r)
+		case RigServiceUpsertMachineVolumeShareProcedure:
+			rigServiceUpsertMachineVolumeShareHandler.ServeHTTP(w, r)
+		case RigServiceRemoveMachineVolumeShareProcedure:
+			rigServiceRemoveMachineVolumeShareHandler.ServeHTTP(w, r)
+		case RigServiceUpsertMachineVolumeGrantProcedure:
+			rigServiceUpsertMachineVolumeGrantHandler.ServeHTTP(w, r)
+		case RigServiceRevokeMachineVolumeGrantProcedure:
+			rigServiceRevokeMachineVolumeGrantHandler.ServeHTTP(w, r)
+		case RigServiceExplainMachineVolumesProcedure:
+			rigServiceExplainMachineVolumesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -704,4 +902,28 @@ func (UnimplementedRigServiceHandler) GetMachineResources(context.Context, *conn
 
 func (UnimplementedRigServiceHandler) SetMachineResources(context.Context, *connect.Request[v1.SetMachineResourcesRequest]) (*connect.Response[v1.SetMachineResourcesResult], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.SetMachineResources is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) GetMachineVolumes(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineVolumes], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.GetMachineVolumes is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) UpsertMachineVolumeShare(context.Context, *connect.Request[v1.UpsertMachineVolumeShareRequest]) (*connect.Response[v1.UpsertMachineVolumeShareResult], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.UpsertMachineVolumeShare is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) RemoveMachineVolumeShare(context.Context, *connect.Request[v1.RemoveMachineVolumeShareRequest]) (*connect.Response[v1.RemoveMachineVolumeShareResult], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.RemoveMachineVolumeShare is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) UpsertMachineVolumeGrant(context.Context, *connect.Request[v1.UpsertMachineVolumeGrantRequest]) (*connect.Response[v1.UpsertMachineVolumeGrantResult], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.UpsertMachineVolumeGrant is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) RevokeMachineVolumeGrant(context.Context, *connect.Request[v1.RevokeMachineVolumeGrantRequest]) (*connect.Response[v1.RevokeMachineVolumeGrantResult], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.RevokeMachineVolumeGrant is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) ExplainMachineVolumes(context.Context, *connect.Request[v1.ExplainMachineVolumesRequest]) (*connect.Response[v1.ExplainMachineVolumesResult], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.ExplainMachineVolumes is not implemented"))
 }

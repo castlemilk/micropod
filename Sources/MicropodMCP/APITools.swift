@@ -279,6 +279,9 @@ struct APITools {
         case _ where CacheTools.names.contains(name):
             return Reply(text: try await CacheTools.call(name, args, api: api))
 
+        case _ where MachineVolumeTools.names.contains(name):
+            return Reply(text: try await MachineVolumeTools.call(name, args, api: api))
+
         case _ where SandboxTools.names.contains(name):
             return try await SandboxTools(api: api, environment: environment).call(name, args)
 

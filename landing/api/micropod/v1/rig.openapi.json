@@ -3,7 +3,7 @@
   "info": {
     "title": "Micropod API \u00b7 RigService",
     "description": "## micropod.v1.RigService\n\nThe rootless rig: which execution mode new workloads use, the shared hvf\n machine's state and lifecycle, and its versioned payload (VMM, kernel,\n initrd, guest tools). The machine is the one MICROPOD_HVF_ROOT names for\n the API process. The REST routes under /v1/rig answer the same data.",
-    "version": "0.14.0",
+    "version": "0.14.3",
     "contact": {
       "name": "Micropod",
       "url": "https://github.com/castlemilk/micropod"
@@ -125,6 +125,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.HVFMachineStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/ExplainMachineVolumes": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "ExplainMachineVolumes",
+        "description": "Preview which volume grants, resolved sources, effective ro/rw modes and\n injected environment variables a container with the given runner,\n project, scope, labels, name and trust tier will receive\n (POST /v1/rig/volumes/explain).",
+        "operationId": "micropod.v1.RigService.ExplainMachineVolumes",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.ExplainMachineVolumesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.ExplainMachineVolumesResult"
                 }
               }
             }
@@ -368,6 +427,65 @@
         }
       }
     },
+    "/api/micropod.v1.RigService/GetMachineResources": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetMachineResources",
+        "description": "The machine's size (GET /v1/rig/resources): its vCPUs, memory, OS and\n cache disks and the engine cache's budget. For each: what the running\n machine has, what the next start gets, a change waiting for a restart,\n what is in use, the bounds this Mac allows and what a change needs.\n Never boots anything; while the machine serves, one guest request (the\n one GetMachineCapacity makes) for what is in use.",
+        "operationId": "micropod.v1.RigService.GetMachineResources",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.MachineResources"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/micropod.v1.RigService/GetMachineStatus": {
       "post": {
         "tags": [
@@ -420,6 +538,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.HVFMachineStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/GetMachineVolumes": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetMachineVolumes",
+        "description": "Extra Virtio-FS host shares and per-project / per-GitHub-runner volume\n grants on the shared HVF machine (GET /v1/rig/volumes). Never boots\n anything; while the machine runs, queries GET /micropod/volumes/policy\n for live mounted vs pending-restart share status and counters.",
+        "operationId": "micropod.v1.RigService.GetMachineVolumes",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.MachineVolumes"
                 }
               }
             }
@@ -663,6 +840,124 @@
         }
       }
     },
+    "/api/micropod.v1.RigService/RemoveMachineVolumeShare": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "RemoveMachineVolumeShare",
+        "description": "Remove a configured host share from machine.json and hot-render\n volumes-policy.json (DELETE /v1/rig/volumes/shares/{name}). Accepted only\n on the owner's private API socket. Refuses while grants still reference\n the share unless force is true (in which case dependent grants are also\n revoked).",
+        "operationId": "micropod.v1.RigService.RemoveMachineVolumeShare",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.RemoveMachineVolumeShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.RemoveMachineVolumeShareResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/RevokeMachineVolumeGrant": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "RevokeMachineVolumeGrant",
+        "description": "Revoke a per-project / per-GitHub-runner volume grant (DELETE\n /v1/rig/volumes/grants/{id}). Accepted only on the owner's private API\n socket; hot-reloads within ~2 s without restarting the VM.",
+        "operationId": "micropod.v1.RigService.RevokeMachineVolumeGrant",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.RevokeMachineVolumeGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.RevokeMachineVolumeGrantResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/micropod.v1.RigService/RollbackHVFUpdate": {
       "post": {
         "tags": [
@@ -781,6 +1076,65 @@
         }
       }
     },
+    "/api/micropod.v1.RigService/SetMachineResources": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "SetMachineResources",
+        "description": "Change the machine's size (PUT /v1/rig/resources). Every field is\n checked against the bounds GetMachineResources reports before anything\n is written (a disk is never shrunk). The cache budget applies at once;\n vCPUs and memory are written to machine.json and apply at the next\n restart; a larger disk is recorded and grown offline before the next\n start's boot. `restart` applies what waits now: a running machine\n restarts as ControlMachine restart does, deferred\n (`failed_precondition`, the change kept) while containers run unless\n `force`. A new size whose first boot fails is undone and the machine\n boots with the size before it.",
+        "operationId": "micropod.v1.RigService.SetMachineResources",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.SetMachineResourcesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.SetMachineResourcesResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/micropod.v1.RigService/SetRigMode": {
       "post": {
         "tags": [
@@ -892,6 +1246,124 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.SetupMachineResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/UpsertMachineVolumeGrant": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "UpsertMachineVolumeGrant",
+        "description": "Grant or update per-project / per-GitHub-runner access or automatic mount\n for a host share subpath or named Docker volume (PUT /v1/rig/volumes/grants).\n Accepted only on the owner's private API socket; hot-reloads into a\n running machine within ~2 s without restarting the VM.",
+        "operationId": "micropod.v1.RigService.UpsertMachineVolumeGrant",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.UpsertMachineVolumeGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.UpsertMachineVolumeGrantResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/UpsertMachineVolumeShare": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "UpsertMachineVolumeShare",
+        "description": "Add or update an extra macOS host directory share in machine.json and\n render volumes-policy.json (PUT /v1/rig/volumes/shares). Accepted only\n on the owner's private API socket. Adding a new Virtio-FS share while\n the machine runs reports restart_required = true until the next restart.",
+        "operationId": "micropod.v1.RigService.UpsertMachineVolumeShare",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.UpsertMachineVolumeShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.UpsertMachineVolumeShareResult"
                 }
               }
             }
@@ -2519,6 +2991,79 @@
         "additionalProperties": false,
         "description": "The sampler's account of itself: its policy (machine.json cache.stats),\n what it holds, and what it has cost."
       },
+      "micropod.v1.ExplainMachineVolumesRequest": {
+        "type": "object",
+        "properties": {
+          "runner": {
+            "type": "string",
+            "title": "runner",
+            "description": "Convenience runner identity (added as io.micropod.runner if non-empty)."
+          },
+          "project": {
+            "type": "string",
+            "title": "project",
+            "description": "Convenience project identity (added as io.micropod.project if non-empty)."
+          },
+          "scope": {
+            "type": "string",
+            "title": "scope",
+            "description": "Cache scope (e.g. cf-sfh-next-02d5540b2b74)."
+          },
+          "labels": {
+            "type": "object",
+            "title": "labels",
+            "additionalProperties": {
+              "type": "string",
+              "title": "value"
+            },
+            "description": "Additional container labels (e.g. cuttle.owner)."
+          },
+          "containerName": {
+            "type": "string",
+            "title": "container_name"
+          },
+          "trusted": {
+            "type": "boolean",
+            "title": "trusted",
+            "description": "Trust tier to simulate (false = untrusted, true = trusted)."
+          }
+        },
+        "title": "ExplainMachineVolumesRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.ExplainMachineVolumesRequest.LabelsEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": "string",
+            "title": "value"
+          }
+        },
+        "title": "LabelsEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.ExplainMachineVolumesResult": {
+        "type": "object",
+        "properties": {
+          "trusted": {
+            "type": "boolean",
+            "title": "trusted"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.MatchedMachineVolumeGrant"
+            },
+            "title": "matches"
+          }
+        },
+        "title": "ExplainMachineVolumesResult",
+        "additionalProperties": false
+      },
       "micropod.v1.GetEngineContainerStatsRequest": {
         "type": "object",
         "properties": {
@@ -3398,6 +3943,233 @@
         "additionalProperties": false,
         "description": "The guest kernel's pressure stall information: the percentage of the last\n 10, 60 and 300 seconds in which some, or all, tasks were stalled on a\n resource. available is false on a kernel without it."
       },
+      "micropod.v1.MachineResource": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "name",
+            "description": "cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age or\n cache_min_free."
+          },
+          "unit": {
+            "type": "string",
+            "title": "unit",
+            "description": "vcpus, bytes or days."
+          },
+          "current": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "current",
+            "format": "int64",
+            "description": "What the running machine has; unset while it does not run or when it\n cannot be read. A cache setting is in force as configured."
+          },
+          "configured": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "configured",
+            "format": "int64",
+            "description": "What the next start gets: machine.json, or the disk image's size. 0 is\n a cache setting that is off."
+          },
+          "pending": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "pending",
+            "format": "int64",
+            "description": "A change that waits for the next restart; unset when none waits."
+          },
+          "used": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "title": "used",
+            "format": "double",
+            "description": "In use now: busy vCPUs, memory the guest uses, bytes on the disk's\n filesystem (the cache budget: on the cache disk); unset while the\n machine does not serve."
+          },
+          "min": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "min",
+            "format": "int64",
+            "description": "The values a change may take: min to max in steps of step. A disk's min\n is its size now; a cache setting may also be 0 (off)."
+          },
+          "max": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "max",
+            "format": "int64"
+          },
+          "step": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "step",
+            "format": "int64"
+          },
+          "applies": {
+            "type": "string",
+            "title": "applies",
+            "description": "live (applies at once), restart (at the next restart) or unavailable."
+          },
+          "bounds": {
+            "type": "string",
+            "title": "bounds",
+            "description": "Where min and max come from, one line."
+          },
+          "unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "unavailable",
+            "description": "Why it cannot be changed (applies = unavailable)."
+          },
+          "hostAllocatedBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "host_allocated_bytes",
+            "format": "int64",
+            "description": "What a disk image takes on the Mac now (it is sparse)."
+          }
+        },
+        "title": "MachineResource",
+        "additionalProperties": false,
+        "description": "One resource of the machine's size (GetMachineResources). Every value is\n in `unit`."
+      },
+      "micropod.v1.MachineResources": {
+        "type": "object",
+        "properties": {
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.MachineResource"
+            },
+            "title": "resources",
+            "description": "cpus, memory, os_disk, cache_disk, cache_budget, cache_max_age,\n cache_min_free, in that order."
+          },
+          "phase": {
+            "type": "string",
+            "title": "phase",
+            "description": "running, starting, stopping, stopped or failed."
+          },
+          "restartPending": {
+            "type": "boolean",
+            "title": "restart_pending",
+            "description": "A change waits and the machine runs: a restart applies it."
+          },
+          "host": {
+            "title": "host",
+            "$ref": "#/components/schemas/micropod.v1.MachineResourcesHost"
+          },
+          "containersRunning": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "containers_running",
+            "description": "The containers running now, which a restart stops; unset when the\n guest did not say."
+          },
+          "lastOutcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "last_outcome",
+            "description": "What the last start made of a change: applied, undone after a failed\n first boot, or a disk grow that failed; and when (RFC 3339)."
+          },
+          "lastOutcomeAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "last_outcome_at"
+          },
+          "lastOutcomeFailed": {
+            "type": "boolean",
+            "title": "last_outcome_failed"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "notes",
+            "description": "Why a figure is missing, and how to recover."
+          }
+        },
+        "title": "MachineResources",
+        "additionalProperties": false
+      },
+      "micropod.v1.MachineResourcesHost": {
+        "type": "object",
+        "properties": {
+          "cpus": {
+            "type": "integer",
+            "title": "cpus"
+          },
+          "memoryBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_bytes",
+            "format": "int64"
+          },
+          "memoryReserveBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "memory_reserve_bytes",
+            "format": "int64",
+            "description": "Kept for macOS and its apps: the machine gets at most memory_bytes less\n this."
+          },
+          "volumeFreeBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "volume_free_bytes",
+            "format": "int64",
+            "description": "The volume that holds the disks: free space, the part kept free, and\n what the sparse disks may still write before they are full."
+          },
+          "volumeReserveBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "volume_reserve_bytes",
+            "format": "int64"
+          },
+          "disksUnwrittenBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "disks_unwritten_bytes",
+            "format": "int64"
+          }
+        },
+        "title": "MachineResourcesHost",
+        "additionalProperties": false,
+        "description": "The Mac's share of the bounds."
+      },
       "micropod.v1.MachineUsage": {
         "type": "object",
         "properties": {
@@ -3484,6 +4256,332 @@
         "title": "MachineUsage",
         "additionalProperties": false
       },
+      "micropod.v1.MachineVolumeCounters": {
+        "type": "object",
+        "properties": {
+          "autoMounts": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "auto_mounts",
+            "format": "int64"
+          },
+          "explicitAllows": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "explicit_allows",
+            "format": "int64"
+          },
+          "denies": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "denies",
+            "format": "int64"
+          },
+          "skippedUnmounted": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "skipped_unmounted",
+            "format": "int64"
+          }
+        },
+        "title": "MachineVolumeCounters",
+        "additionalProperties": false,
+        "description": "Live counters reported by the guest engine's GET /micropod/volumes/policy."
+      },
+      "micropod.v1.MachineVolumeGrant": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id"
+          },
+          "source": {
+            "type": "string",
+            "title": "source",
+            "description": "Either `share:<shareName>[/<subpath>]` or `volume:<dockerVolumeName>[/<subpath>]`."
+          },
+          "target": {
+            "type": "string",
+            "title": "target",
+            "description": "Container mount path (required when auto_mount is true)."
+          },
+          "autoMount": {
+            "type": "boolean",
+            "title": "auto_mount",
+            "description": "Automatically mount this volume into matching containers at create."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "title": "read_only",
+            "description": "Force read-only for every matched container."
+          },
+          "untrustedReadOnly": {
+            "type": "boolean",
+            "title": "untrusted_read_only",
+            "description": "Automatically downgrade untrusted containers (e.g. untrusted PR runners)\n to read-only even when read_only is false. Defaults to true."
+          },
+          "trust": {
+            "type": "string",
+            "title": "trust",
+            "description": "Minimum trust tier required: `any` (default) or `trusted`."
+          },
+          "match": {
+            "title": "match",
+            "$ref": "#/components/schemas/micropod.v1.MachineVolumeMatcher"
+          },
+          "env": {
+            "type": "object",
+            "title": "env",
+            "additionalProperties": {
+              "type": "string",
+              "title": "value"
+            },
+            "description": "Environment variables injected when auto_mount attaches this grant\n (existing container env keys win)."
+          }
+        },
+        "title": "MachineVolumeGrant",
+        "additionalProperties": false,
+        "description": "A per-project / per-GitHub-runner volume grant rendered into\n volumes-policy.json and hot-reloaded by the guest engine without restarting\n the HVF machine."
+      },
+      "micropod.v1.MachineVolumeGrant.EnvEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": "string",
+            "title": "value"
+          }
+        },
+        "title": "EnvEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.MachineVolumeMatcher": {
+        "type": "object",
+        "properties": {
+          "runners": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "runners",
+            "description": "GitHub runner / repository glob patterns (e.g. \"dorja-labs/sfh-next\").\n Matches io.micropod.runner, io.micropod.github.repository,\n github.repository, and Cuttlefish's cuttle.owner runner-pool directory\n (normalizing '/' <-> '_')."
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "projects",
+            "description": "Project glob patterns matching io.micropod.project or\n io.micropod.cache.scope (`<project>` or `cf-<project>-*`)."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "scopes",
+            "description": "Glob patterns matched against io.micropod.cache.scope."
+          },
+          "labels": {
+            "type": "object",
+            "title": "labels",
+            "additionalProperties": {
+              "type": "string",
+              "title": "value"
+            },
+            "description": "Label key -> glob value; every entry must match the container's labels."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "names",
+            "description": "Glob patterns matched against the container name."
+          }
+        },
+        "title": "MachineVolumeMatcher",
+        "additionalProperties": false,
+        "description": "Container identity selectors governing a MachineVolumeGrant. Every non-empty\n selector dimension must match; entries within a repeated field OR together."
+      },
+      "micropod.v1.MachineVolumeMatcher.LabelsEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": "string",
+            "title": "value"
+          }
+        },
+        "title": "LabelsEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.MachineVolumeShare": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "name",
+            "description": "Unique share identifier (`[a-z0-9][a-z0-9_-]{0,31}`)."
+          },
+          "tag": {
+            "type": "string",
+            "title": "tag",
+            "description": "Virtio-FS mount tag (`mp-vol-<name>`)."
+          },
+          "hostPath": {
+            "type": "string",
+            "title": "host_path",
+            "description": "Canonical absolute directory path on the macOS host (e.g. /Volumes/gamma-systems-1)."
+          },
+          "guestPath": {
+            "type": "string",
+            "title": "guest_path",
+            "description": "Mount point inside the Linux guest VM (defaults to host_path)."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "title": "read_only",
+            "description": "When true, the guest mounts the Virtio-FS share read-only (MS_RDONLY)."
+          },
+          "defaultAccess": {
+            "type": "string",
+            "title": "default_access",
+            "description": "Default access when no grant matches: deny (default), ro, or rw."
+          },
+          "required": {
+            "type": "boolean",
+            "title": "required",
+            "description": "When true, VM startup fails if host_path is missing; when false, missing\n optional drives (e.g. unplugged /Volumes/*) are skipped cleanly at boot."
+          },
+          "status": {
+            "type": "string",
+            "title": "status",
+            "description": "Live mount state: mounted, pending-restart, mounted-removed, stopped or unknown."
+          },
+          "mounted": {
+            "type": "boolean",
+            "title": "mounted",
+            "description": "Whether this share is mounted in the running VM right now."
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "configured",
+            "description": "Whether this share is currently configured in machine.json."
+          }
+        },
+        "title": "MachineVolumeShare",
+        "additionalProperties": false,
+        "description": "One additional macOS host directory exposed to the HVF Linux machine via\n Virtio-FS (`--share mp-vol-<name>:<host_path>`)."
+      },
+      "micropod.v1.MachineVolumes": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "version"
+          },
+          "shares": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.MachineVolumeShare"
+            },
+            "title": "shares"
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.MachineVolumeGrant"
+            },
+            "title": "grants"
+          },
+          "live": {
+            "type": "boolean",
+            "title": "live",
+            "description": "True when live mount status and counters were read from the running guest."
+          },
+          "failedClosed": {
+            "type": "boolean",
+            "title": "failed_closed",
+            "description": "True if the guest failed closed on volumes-policy.json."
+          },
+          "counters": {
+            "title": "counters",
+            "$ref": "#/components/schemas/micropod.v1.MachineVolumeCounters"
+          }
+        },
+        "title": "MachineVolumes",
+        "additionalProperties": false,
+        "description": "Configured and live per-project / per-runner volume state (GetMachineVolumes)."
+      },
+      "micropod.v1.MatchedMachineVolumeGrant": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id"
+          },
+          "source": {
+            "type": "string",
+            "title": "source"
+          },
+          "resolvedSource": {
+            "type": "string",
+            "title": "resolved_source"
+          },
+          "target": {
+            "type": "string",
+            "title": "target"
+          },
+          "autoMount": {
+            "type": "boolean",
+            "title": "auto_mount"
+          },
+          "effectiveReadOnly": {
+            "type": "boolean",
+            "title": "effective_read_only"
+          },
+          "env": {
+            "type": "object",
+            "title": "env",
+            "additionalProperties": {
+              "type": "string",
+              "title": "value"
+            }
+          }
+        },
+        "title": "MatchedMachineVolumeGrant",
+        "additionalProperties": false
+      },
+      "micropod.v1.MatchedMachineVolumeGrant.EnvEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": "string",
+            "title": "value"
+          }
+        },
+        "title": "EnvEntry",
+        "additionalProperties": false
+      },
       "micropod.v1.PressureAverages": {
         "type": "object",
         "properties": {
@@ -3519,6 +4617,73 @@
           }
         },
         "title": "PressureResource",
+        "additionalProperties": false
+      },
+      "micropod.v1.RemoveMachineVolumeShareRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "name",
+            "minLength": 1
+          },
+          "force": {
+            "type": "boolean",
+            "title": "force",
+            "description": "Also revoke grants that still reference this share."
+          }
+        },
+        "title": "RemoveMachineVolumeShareRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.RemoveMachineVolumeShareResult": {
+        "type": "object",
+        "properties": {
+          "removedShare": {
+            "type": "string",
+            "title": "removed_share"
+          },
+          "removedGrants": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "removed_grants"
+          },
+          "restartRequired": {
+            "type": "boolean",
+            "title": "restart_required",
+            "description": "True while the VM is running (access is revoked immediately; the\n Virtio-FS device detaches on the next machine restart)."
+          }
+        },
+        "title": "RemoveMachineVolumeShareResult",
+        "additionalProperties": false
+      },
+      "micropod.v1.RevokeMachineVolumeGrantRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id",
+            "minLength": 1
+          }
+        },
+        "title": "RevokeMachineVolumeGrantRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.RevokeMachineVolumeGrantResult": {
+        "type": "object",
+        "properties": {
+          "revokedId": {
+            "type": "string",
+            "title": "revoked_id"
+          },
+          "hotReloaded": {
+            "type": "boolean",
+            "title": "hot_reloaded"
+          }
+        },
+        "title": "RevokeMachineVolumeGrantResult",
         "additionalProperties": false
       },
       "micropod.v1.RigCacheDisk": {
@@ -3811,6 +4976,128 @@
         "title": "SetMachineAutostartRequest",
         "additionalProperties": false
       },
+      "micropod.v1.SetMachineResourcesRequest": {
+        "type": "object",
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "cpus"
+          },
+          "memoryBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "memory_bytes",
+            "format": "int64",
+            "description": "A whole number of MiB."
+          },
+          "osDiskBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "os_disk_bytes",
+            "format": "int64"
+          },
+          "cacheDiskBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cache_disk_bytes",
+            "format": "int64"
+          },
+          "cacheBudgetBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cache_budget_bytes",
+            "format": "int64",
+            "description": "The engine cache's total ceiling (machine.json cache.maxBytes)."
+          },
+          "cacheMaxAgeDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "cache_max_age_days",
+            "maximum": 36500
+          },
+          "cacheMinFreeBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cache_min_free_bytes",
+            "format": "int64"
+          },
+          "revertPending": {
+            "type": "boolean",
+            "title": "revert_pending",
+            "description": "Drop every change that waits for a restart: vCPUs and memory back to\n what runs (stopped: to the size before a change that never booted), no\n disk grow. Not with a change."
+          },
+          "dryRun": {
+            "type": "boolean",
+            "title": "dry_run",
+            "description": "Check only: the reply says what would change; nothing is written."
+          },
+          "restart": {
+            "type": "boolean",
+            "title": "restart",
+            "description": "Apply what waits now: restart a running machine (as ControlMachine\n restart), or grow a stopped machine's disks without booting it."
+          },
+          "force": {
+            "type": "boolean",
+            "title": "force",
+            "description": "With restart: restart even while containers run (interrupts them)."
+          }
+        },
+        "title": "SetMachineResourcesRequest",
+        "additionalProperties": false,
+        "description": "Every field that is set is a change; one left out keeps its value. 0 turns\n a cache setting off."
+      },
+      "micropod.v1.SetMachineResourcesResult": {
+        "type": "object",
+        "properties": {
+          "resources": {
+            "title": "resources",
+            "description": "The machine's size afterwards.",
+            "$ref": "#/components/schemas/micropod.v1.MachineResources"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "changes",
+            "description": "One line per change made (dry_run: that would be made)."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "warnings"
+          },
+          "appliedNow": {
+            "type": "boolean",
+            "title": "applied_now",
+            "description": "restart: the machine restarted, or its disks grew, to apply them."
+          }
+        },
+        "title": "SetMachineResourcesResult",
+        "additionalProperties": false
+      },
       "micropod.v1.SetRigModeRequest": {
         "type": "object",
         "properties": {
@@ -3906,6 +5193,163 @@
         "title": "SetupMachineStep",
         "additionalProperties": false,
         "description": "One setup step."
+      },
+      "micropod.v1.UpsertMachineVolumeGrantRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string",
+            "title": "source",
+            "minLength": 1,
+            "description": "`share:<name>[/sub]`, `volume:<name>[/sub]`, or an absolute host path\n inside a configured share (automatically normalized to `share:<name>[/sub]`)."
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "target"
+          },
+          "autoMount": {
+            "type": "boolean",
+            "title": "auto_mount"
+          },
+          "readOnly": {
+            "type": "boolean",
+            "title": "read_only"
+          },
+          "untrustedReadOnly": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "untrusted_read_only",
+            "description": "Defaults to true when omitted so untrusted runners stay read-only."
+          },
+          "trust": {
+            "type": "string",
+            "title": "trust",
+            "description": "`any` (default) or `trusted`."
+          },
+          "match": {
+            "title": "match",
+            "$ref": "#/components/schemas/micropod.v1.MachineVolumeMatcher"
+          },
+          "env": {
+            "type": "object",
+            "title": "env",
+            "additionalProperties": {
+              "type": "string",
+              "title": "value"
+            }
+          }
+        },
+        "title": "UpsertMachineVolumeGrantRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": "string",
+            "title": "value"
+          }
+        },
+        "title": "EnvEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.UpsertMachineVolumeGrantResult": {
+        "type": "object",
+        "properties": {
+          "grant": {
+            "title": "grant",
+            "$ref": "#/components/schemas/micropod.v1.MachineVolumeGrant"
+          },
+          "updated": {
+            "type": "boolean",
+            "title": "updated"
+          },
+          "hotReloaded": {
+            "type": "boolean",
+            "title": "hot_reloaded",
+            "description": "True when volumes-policy.json was rewritten for a running machine (live within ~2 s)."
+          }
+        },
+        "title": "UpsertMachineVolumeGrantResult",
+        "additionalProperties": false
+      },
+      "micropod.v1.UpsertMachineVolumeShareRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "name",
+            "minLength": 1
+          },
+          "hostPath": {
+            "type": "string",
+            "title": "host_path",
+            "minLength": 1
+          },
+          "guestPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "guest_path"
+          },
+          "readOnly": {
+            "type": "boolean",
+            "title": "read_only"
+          },
+          "defaultAccess": {
+            "type": "string",
+            "title": "default_access",
+            "description": "deny (default), ro, or rw."
+          },
+          "required": {
+            "type": "boolean",
+            "title": "required"
+          }
+        },
+        "title": "UpsertMachineVolumeShareRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.UpsertMachineVolumeShareResult": {
+        "type": "object",
+        "properties": {
+          "share": {
+            "title": "share",
+            "$ref": "#/components/schemas/micropod.v1.MachineVolumeShare"
+          },
+          "updated": {
+            "type": "boolean",
+            "title": "updated"
+          },
+          "restartRequired": {
+            "type": "boolean",
+            "title": "restart_required",
+            "description": "True when a new Virtio-FS share was added while the VM is already running;\n restart the machine once so micropod-vmm attaches the device."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "warnings"
+          }
+        },
+        "title": "UpsertMachineVolumeShareResult",
+        "additionalProperties": false
       }
     }
   },

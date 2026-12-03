@@ -307,9 +307,11 @@ final class MCPWireTests: XCTestCase {
         let names = tools.compactMap { $0["name"] as? String }
         let plan = [
             "cache_status", "cache_ls", "cache_explain", "cache_dedupe", "cache_prune", "cache_policy_set",
-            "runtime_mode", "machine_status", "machine_control", "update_hvf_status", "update_hvf_apply",
-            "update_hvf_rollback", "sandbox_run", "sandbox_exec", "sandbox_files", "sandbox_checkpoint",
-            "sandbox_status", "telemetry_health", "telemetry_issues", "telemetry_traces", "engine_stats",
+            "runtime_mode", "machine_status", "machine_control", "machine_volumes", "machine_volume_share",
+            "machine_volume_grant", "machine_volume_revoke", "machine_volume_explain", "update_hvf_status",
+            "update_hvf_apply", "update_hvf_rollback", "sandbox_run", "sandbox_exec", "sandbox_files",
+            "sandbox_checkpoint", "sandbox_status", "telemetry_health", "telemetry_issues", "telemetry_traces",
+            "engine_stats",
         ]
         XCTAssertEqual(plan.filter { !names.contains($0) }, [])
         XCTAssertEqual(Set(names).count, names.count, "names are unique")

@@ -1252,7 +1252,9 @@ On a 128 GB Mac that also runs macOS jobs and GitHub runner processes: 16 vCPUs 
 
 ## Per-project and per-GitHub-runner volumes
 
-Beyond the primary workspace share (`--workspace`, `$HOME` by default), the shared HVF machine can expose additional macOS host directories (for example external drives under `/Volumes/gamma-systems-1` or `/Volumes/gamma-systems-2`) via Virtio-FS and grant access or automatic mounts per GitHub Actions runner, Cuttlefish project, cache scope, or container label.
+Beyond the primary workspace share (`--workspace`, `$HOME` by default), the shared HVF machine can expose additional macOS host directories (for example external drives under `/Volumes/gamma-systems-1` or `/Volumes/gamma-systems-2`) via Virtio-FS and grant access or automatic mounts per GitHub Actions runner, Cuttlefish project, cache scope, or container label — manageable via CLI (`micropod machine volume …`), Connect/gRPC/REST (`RigService` / `/v1/rig/volumes`), and MCP (`machine_volumes`, `machine_volume_share`, `machine_volume_grant`, `machine_volume_revoke`, `machine_volume_explain`).
+
+See [docs/project-runner-volumes.md](project-runner-volumes.md) for the complete architecture, security model, API/MCP reference, and Cuttlefish runner playbook.
 
 ### Architecture & isolation
 

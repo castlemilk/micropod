@@ -36,6 +36,12 @@ const (
 	RigService_SetupMachine_FullMethodName             = "/micropod.v1.RigService/SetupMachine"
 	RigService_GetMachineResources_FullMethodName      = "/micropod.v1.RigService/GetMachineResources"
 	RigService_SetMachineResources_FullMethodName      = "/micropod.v1.RigService/SetMachineResources"
+	RigService_GetMachineVolumes_FullMethodName        = "/micropod.v1.RigService/GetMachineVolumes"
+	RigService_UpsertMachineVolumeShare_FullMethodName = "/micropod.v1.RigService/UpsertMachineVolumeShare"
+	RigService_RemoveMachineVolumeShare_FullMethodName = "/micropod.v1.RigService/RemoveMachineVolumeShare"
+	RigService_UpsertMachineVolumeGrant_FullMethodName = "/micropod.v1.RigService/UpsertMachineVolumeGrant"
+	RigService_RevokeMachineVolumeGrant_FullMethodName = "/micropod.v1.RigService/RevokeMachineVolumeGrant"
+	RigService_ExplainMachineVolumes_FullMethodName    = "/micropod.v1.RigService/ExplainMachineVolumes"
 )
 
 // RigServiceClient is the client API for RigService service.
@@ -133,6 +139,36 @@ type RigServiceClient interface {
 	// `force`. A new size whose first boot fails is undone and the machine
 	// boots with the size before it.
 	SetMachineResources(ctx context.Context, in *SetMachineResourcesRequest, opts ...grpc.CallOption) (*SetMachineResourcesResult, error)
+	// Extra Virtio-FS host shares and per-project / per-GitHub-runner volume
+	// grants on the shared HVF machine (GET /v1/rig/volumes). Never boots
+	// anything; while the machine runs, queries GET /micropod/volumes/policy
+	// for live mounted vs pending-restart share status and counters.
+	GetMachineVolumes(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*MachineVolumes, error)
+	// Add or update an extra macOS host directory share in machine.json and
+	// render volumes-policy.json (PUT /v1/rig/volumes/shares). Accepted only
+	// on the owner's private API socket. Adding a new Virtio-FS share while
+	// the machine runs reports restart_required = true until the next restart.
+	UpsertMachineVolumeShare(ctx context.Context, in *UpsertMachineVolumeShareRequest, opts ...grpc.CallOption) (*UpsertMachineVolumeShareResult, error)
+	// Remove a configured host share from machine.json and hot-render
+	// volumes-policy.json (DELETE /v1/rig/volumes/shares/{name}). Accepted only
+	// on the owner's private API socket. Refuses while grants still reference
+	// the share unless force is true (in which case dependent grants are also
+	// revoked).
+	RemoveMachineVolumeShare(ctx context.Context, in *RemoveMachineVolumeShareRequest, opts ...grpc.CallOption) (*RemoveMachineVolumeShareResult, error)
+	// Grant or update per-project / per-GitHub-runner access or automatic mount
+	// for a host share subpath or named Docker volume (PUT /v1/rig/volumes/grants).
+	// Accepted only on the owner's private API socket; hot-reloads into a
+	// running machine within ~2 s without restarting the VM.
+	UpsertMachineVolumeGrant(ctx context.Context, in *UpsertMachineVolumeGrantRequest, opts ...grpc.CallOption) (*UpsertMachineVolumeGrantResult, error)
+	// Revoke a per-project / per-GitHub-runner volume grant (DELETE
+	// /v1/rig/volumes/grants/{id}). Accepted only on the owner's private API
+	// socket; hot-reloads within ~2 s without restarting the VM.
+	RevokeMachineVolumeGrant(ctx context.Context, in *RevokeMachineVolumeGrantRequest, opts ...grpc.CallOption) (*RevokeMachineVolumeGrantResult, error)
+	// Preview which volume grants, resolved sources, effective ro/rw modes and
+	// injected environment variables a container with the given runner,
+	// project, scope, labels, name and trust tier will receive
+	// (POST /v1/rig/volumes/explain).
+	ExplainMachineVolumes(ctx context.Context, in *ExplainMachineVolumesRequest, opts ...grpc.CallOption) (*ExplainMachineVolumesResult, error)
 }
 
 type rigServiceClient struct {
@@ -313,6 +349,66 @@ func (c *rigServiceClient) SetMachineResources(ctx context.Context, in *SetMachi
 	return out, nil
 }
 
+func (c *rigServiceClient) GetMachineVolumes(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*MachineVolumes, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MachineVolumes)
+	err := c.cc.Invoke(ctx, RigService_GetMachineVolumes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) UpsertMachineVolumeShare(ctx context.Context, in *UpsertMachineVolumeShareRequest, opts ...grpc.CallOption) (*UpsertMachineVolumeShareResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpsertMachineVolumeShareResult)
+	err := c.cc.Invoke(ctx, RigService_UpsertMachineVolumeShare_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) RemoveMachineVolumeShare(ctx context.Context, in *RemoveMachineVolumeShareRequest, opts ...grpc.CallOption) (*RemoveMachineVolumeShareResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveMachineVolumeShareResult)
+	err := c.cc.Invoke(ctx, RigService_RemoveMachineVolumeShare_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) UpsertMachineVolumeGrant(ctx context.Context, in *UpsertMachineVolumeGrantRequest, opts ...grpc.CallOption) (*UpsertMachineVolumeGrantResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpsertMachineVolumeGrantResult)
+	err := c.cc.Invoke(ctx, RigService_UpsertMachineVolumeGrant_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) RevokeMachineVolumeGrant(ctx context.Context, in *RevokeMachineVolumeGrantRequest, opts ...grpc.CallOption) (*RevokeMachineVolumeGrantResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeMachineVolumeGrantResult)
+	err := c.cc.Invoke(ctx, RigService_RevokeMachineVolumeGrant_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) ExplainMachineVolumes(ctx context.Context, in *ExplainMachineVolumesRequest, opts ...grpc.CallOption) (*ExplainMachineVolumesResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExplainMachineVolumesResult)
+	err := c.cc.Invoke(ctx, RigService_ExplainMachineVolumes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // RigServiceServer is the server API for RigService service.
 // All implementations must embed UnimplementedRigServiceServer
 // for forward compatibility.
@@ -408,6 +504,36 @@ type RigServiceServer interface {
 	// `force`. A new size whose first boot fails is undone and the machine
 	// boots with the size before it.
 	SetMachineResources(context.Context, *SetMachineResourcesRequest) (*SetMachineResourcesResult, error)
+	// Extra Virtio-FS host shares and per-project / per-GitHub-runner volume
+	// grants on the shared HVF machine (GET /v1/rig/volumes). Never boots
+	// anything; while the machine runs, queries GET /micropod/volumes/policy
+	// for live mounted vs pending-restart share status and counters.
+	GetMachineVolumes(context.Context, *Empty) (*MachineVolumes, error)
+	// Add or update an extra macOS host directory share in machine.json and
+	// render volumes-policy.json (PUT /v1/rig/volumes/shares). Accepted only
+	// on the owner's private API socket. Adding a new Virtio-FS share while
+	// the machine runs reports restart_required = true until the next restart.
+	UpsertMachineVolumeShare(context.Context, *UpsertMachineVolumeShareRequest) (*UpsertMachineVolumeShareResult, error)
+	// Remove a configured host share from machine.json and hot-render
+	// volumes-policy.json (DELETE /v1/rig/volumes/shares/{name}). Accepted only
+	// on the owner's private API socket. Refuses while grants still reference
+	// the share unless force is true (in which case dependent grants are also
+	// revoked).
+	RemoveMachineVolumeShare(context.Context, *RemoveMachineVolumeShareRequest) (*RemoveMachineVolumeShareResult, error)
+	// Grant or update per-project / per-GitHub-runner access or automatic mount
+	// for a host share subpath or named Docker volume (PUT /v1/rig/volumes/grants).
+	// Accepted only on the owner's private API socket; hot-reloads into a
+	// running machine within ~2 s without restarting the VM.
+	UpsertMachineVolumeGrant(context.Context, *UpsertMachineVolumeGrantRequest) (*UpsertMachineVolumeGrantResult, error)
+	// Revoke a per-project / per-GitHub-runner volume grant (DELETE
+	// /v1/rig/volumes/grants/{id}). Accepted only on the owner's private API
+	// socket; hot-reloads within ~2 s without restarting the VM.
+	RevokeMachineVolumeGrant(context.Context, *RevokeMachineVolumeGrantRequest) (*RevokeMachineVolumeGrantResult, error)
+	// Preview which volume grants, resolved sources, effective ro/rw modes and
+	// injected environment variables a container with the given runner,
+	// project, scope, labels, name and trust tier will receive
+	// (POST /v1/rig/volumes/explain).
+	ExplainMachineVolumes(context.Context, *ExplainMachineVolumesRequest) (*ExplainMachineVolumesResult, error)
 	mustEmbedUnimplementedRigServiceServer()
 }
 
@@ -468,6 +594,24 @@ func (UnimplementedRigServiceServer) GetMachineResources(context.Context, *Empty
 }
 func (UnimplementedRigServiceServer) SetMachineResources(context.Context, *SetMachineResourcesRequest) (*SetMachineResourcesResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetMachineResources not implemented")
+}
+func (UnimplementedRigServiceServer) GetMachineVolumes(context.Context, *Empty) (*MachineVolumes, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetMachineVolumes not implemented")
+}
+func (UnimplementedRigServiceServer) UpsertMachineVolumeShare(context.Context, *UpsertMachineVolumeShareRequest) (*UpsertMachineVolumeShareResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpsertMachineVolumeShare not implemented")
+}
+func (UnimplementedRigServiceServer) RemoveMachineVolumeShare(context.Context, *RemoveMachineVolumeShareRequest) (*RemoveMachineVolumeShareResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveMachineVolumeShare not implemented")
+}
+func (UnimplementedRigServiceServer) UpsertMachineVolumeGrant(context.Context, *UpsertMachineVolumeGrantRequest) (*UpsertMachineVolumeGrantResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpsertMachineVolumeGrant not implemented")
+}
+func (UnimplementedRigServiceServer) RevokeMachineVolumeGrant(context.Context, *RevokeMachineVolumeGrantRequest) (*RevokeMachineVolumeGrantResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeMachineVolumeGrant not implemented")
+}
+func (UnimplementedRigServiceServer) ExplainMachineVolumes(context.Context, *ExplainMachineVolumesRequest) (*ExplainMachineVolumesResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method ExplainMachineVolumes not implemented")
 }
 func (UnimplementedRigServiceServer) mustEmbedUnimplementedRigServiceServer() {}
 func (UnimplementedRigServiceServer) testEmbeddedByValue()                    {}
@@ -796,6 +940,114 @@ func _RigService_SetMachineResources_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RigService_GetMachineVolumes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).GetMachineVolumes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_GetMachineVolumes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).GetMachineVolumes(ctx, req.(*Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_UpsertMachineVolumeShare_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpsertMachineVolumeShareRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).UpsertMachineVolumeShare(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_UpsertMachineVolumeShare_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).UpsertMachineVolumeShare(ctx, req.(*UpsertMachineVolumeShareRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_RemoveMachineVolumeShare_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveMachineVolumeShareRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).RemoveMachineVolumeShare(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_RemoveMachineVolumeShare_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).RemoveMachineVolumeShare(ctx, req.(*RemoveMachineVolumeShareRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_UpsertMachineVolumeGrant_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpsertMachineVolumeGrantRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).UpsertMachineVolumeGrant(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_UpsertMachineVolumeGrant_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).UpsertMachineVolumeGrant(ctx, req.(*UpsertMachineVolumeGrantRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_RevokeMachineVolumeGrant_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeMachineVolumeGrantRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).RevokeMachineVolumeGrant(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_RevokeMachineVolumeGrant_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).RevokeMachineVolumeGrant(ctx, req.(*RevokeMachineVolumeGrantRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_ExplainMachineVolumes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExplainMachineVolumesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).ExplainMachineVolumes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_ExplainMachineVolumes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).ExplainMachineVolumes(ctx, req.(*ExplainMachineVolumesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // RigService_ServiceDesc is the grpc.ServiceDesc for RigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -870,6 +1122,30 @@ var RigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetMachineResources",
 			Handler:    _RigService_SetMachineResources_Handler,
+		},
+		{
+			MethodName: "GetMachineVolumes",
+			Handler:    _RigService_GetMachineVolumes_Handler,
+		},
+		{
+			MethodName: "UpsertMachineVolumeShare",
+			Handler:    _RigService_UpsertMachineVolumeShare_Handler,
+		},
+		{
+			MethodName: "RemoveMachineVolumeShare",
+			Handler:    _RigService_RemoveMachineVolumeShare_Handler,
+		},
+		{
+			MethodName: "UpsertMachineVolumeGrant",
+			Handler:    _RigService_UpsertMachineVolumeGrant_Handler,
+		},
+		{
+			MethodName: "RevokeMachineVolumeGrant",
+			Handler:    _RigService_RevokeMachineVolumeGrant_Handler,
+		},
+		{
+			MethodName: "ExplainMachineVolumes",
+			Handler:    _RigService_ExplainMachineVolumes_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

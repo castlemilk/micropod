@@ -121,6 +121,29 @@ extension APIHandlers {
                 let req = try decode(Micropod_V1_SetMachineResourcesRequest.self, body, binary: binary)
                 return unary(try await setMachineResources(req), binary: binary)
 
+            case "GetMachineVolumes":
+                return unary(try await machineVolumes(), binary: binary)
+
+            case "UpsertMachineVolumeShare":
+                let req = try decode(Micropod_V1_UpsertMachineVolumeShareRequest.self, body, binary: binary)
+                return unary(try upsertMachineVolumeShare(req), binary: binary)
+
+            case "RemoveMachineVolumeShare":
+                let req = try decode(Micropod_V1_RemoveMachineVolumeShareRequest.self, body, binary: binary)
+                return unary(try removeMachineVolumeShare(req), binary: binary)
+
+            case "UpsertMachineVolumeGrant":
+                let req = try decode(Micropod_V1_UpsertMachineVolumeGrantRequest.self, body, binary: binary)
+                return unary(try upsertMachineVolumeGrant(req), binary: binary)
+
+            case "RevokeMachineVolumeGrant":
+                let req = try decode(Micropod_V1_RevokeMachineVolumeGrantRequest.self, body, binary: binary)
+                return unary(try revokeMachineVolumeGrant(req), binary: binary)
+
+            case "ExplainMachineVolumes":
+                let req = try decode(Micropod_V1_ExplainMachineVolumesRequest.self, body, binary: binary)
+                return unary(try explainMachineVolumes(req), binary: binary)
+
             case "GetTelemetryHealth":
                 return unary(RigProto.telemetryHealth(try await ciHealth()), binary: binary)
 
@@ -172,6 +195,8 @@ extension APIHandlers {
             }
         } catch let error as BadRequest {
             throw ConnectDecodeError(code: .invalidArgument, message: error.message)
+        } catch let error as OwnerSocketOnly {
+            throw ConnectDecodeError(code: .permissionDenied, message: error.message)
         }
     }
 

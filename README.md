@@ -469,6 +469,14 @@ resize --cpus 12 --memory 64g --disk 128g --cache-budget 32g` (RigService `GetMa
 the app's Engine resources sliders) size the running machine within this Mac's bounds: the cache budget at once, the
 rest at the next restart, a disk grown this way before that boot ([Sizing the machine](docs/shared-engine-rig.md#sizing-the-machine)).
 
+Additional macOS host directories (e.g. external volumes under `/Volumes/…`) and persistent guest Docker volume subpaths
+can be exposed on a per-project or per-GitHub-Actions-runner basis with default-deny isolation, automatic read-only
+downgrade for untrusted runners, `RESOLVE_BENEATH` symlink confinement, and zero-restart grant hot-reloading via
+`micropod machine volume …`, `RigService` (`GetMachineVolumes`, `UpsertMachineVolumeShare`, `RemoveMachineVolumeShare`,
+`UpsertMachineVolumeGrant`, `RevokeMachineVolumeGrant`, `ExplainMachineVolumes` / `/v1/rig/volumes/*`), and MCP
+(`machine_volumes`, `machine_volume_share`, `machine_volume_grant`, `machine_volume_revoke`, `machine_volume_explain`)
+— see [docs/project-runner-volumes.md](docs/project-runner-volumes.md).
+
 An image the machine has answered for is on its OS disk: a `docker pull`, `docker load` or `docker build` (a
 build's Solve, and a scheduler job's pull) answers only after the engine has synced the filesystem that holds
 containerd's store, so a crash of the VMM afterwards leaves the image whole (and a host power loss, under the default

@@ -425,6 +425,41 @@ public struct HVFMachineVolumePolicy: Codable, Sendable, Equatable {
         return rendered
     }
 
+    /// Accepts `share:<name>[/sub]`, `volume:<name>[/sub]`, or an absolute host
+    /// path inside a configured share (automatically normalizing it to
+    /// `share:<name>[/sub]`).
+    public static func normalizeGrantSource(_ raw: String, shares: [HVFMachineShare]) throws -> String {
+        if raw.hasPrefix("share:") || raw.hasPrefix("volume:") {
+            return raw
+        }
+        if raw.hasPrefix("/") || raw.hasPrefix("~") {
+            let expanded = HVFMachineLayout.canonicalPath(NSString(string: raw).expandingTildeInPath)
+            var best: (share: HVFMachineShare, base: String)?
+            for sh in shares {
+                for base in [sh.hostPath, sh.effectiveGuestPath] {
+                    if expanded == base || expanded.hasPrefix(base + "/") {
+                        if best == nil || base.count > best!.base.count {
+                            best = (sh, base)
+                        }
+                    }
+                }
+            }
+            guard let match = best else {
+                throw MicropodError.message(
+                    "invalidArgument: host path '\(expanded)' is not inside any configured share — add one first with `micropod machine volume share add <name> <host-path>`"
+                )
+            }
+            if expanded == match.base {
+                return "share:\(match.share.name)"
+            }
+            let sub = String(expanded.dropFirst(match.base.count + 1))
+            return "share:\(match.share.name)/\(sub)"
+        }
+        throw MicropodError.message(
+            "invalidArgument: volume grant source must be share:<name>[/sub], volume:<name>[/sub], or a path inside a configured share (got '\(raw)')"
+        )
+    }
+
     // MARK: - Local Policy Evaluation (mirrors guest/runner/volumes_policy_linux.go for `explain`)
 
     public struct EvaluationInput: Sendable, Equatable {
