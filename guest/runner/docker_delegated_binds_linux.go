@@ -191,14 +191,22 @@ func ownerView(owner *dockerContainer, spec *dockerConfig, makeMissing bool) err
 		out := m
 		out.ReadOnly = m.ReadOnly || own.ReadOnly
 		if own.Type == "volume" {
-			if makeMissing && fromBinds && rel != "" && !own.ReadOnly {
-				if err := makeVolumeSubdirs(volumes, own.Source, rel); err != nil {
+			fullSub := rel
+			if ownSub := own.subpath(); ownSub != "" {
+				if rel != "" {
+					fullSub = path.Join(ownSub, rel)
+				} else {
+					fullSub = ownSub
+				}
+			}
+			if makeMissing && fromBinds && fullSub != "" && !own.ReadOnly {
+				if err := makeVolumeSubdirs(volumes, own.Source, fullSub); err != nil {
 					return m, false, fail(400, err.Error())
 				}
 			}
 			out.Type, out.Source, out.VolumeOptions = "volume", own.Source, nil
-			if rel != "" {
-				out.VolumeOptions = &dockerVolumeOptions{Subpath: rel}
+			if fullSub != "" {
+				out.VolumeOptions = &dockerVolumeOptions{Subpath: fullSub}
 			}
 		} else {
 			out.Source = path.Join(own.Source, rel)
@@ -221,7 +229,7 @@ func ownerView(owner *dockerContainer, spec *dockerConfig, makeMissing bool) err
 				continue
 			}
 			taken[at] = true
-			nested = append(nested, dockerMount{Type: below.Type, Source: below.Source, Target: at, ReadOnly: below.ReadOnly || out.ReadOnly})
+			nested = append(nested, dockerMount{Type: below.Type, Source: below.Source, Target: at, ReadOnly: below.ReadOnly || out.ReadOnly, VolumeOptions: below.VolumeOptions})
 		}
 		return out, true, nil
 	}

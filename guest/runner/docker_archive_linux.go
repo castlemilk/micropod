@@ -352,6 +352,9 @@ func (s *dockerEngine) pinArchive(ctx context.Context, c *dockerContainer, absol
 				// creator holds.
 				view.root, err = s.openChildBind(ctx, c, mount, write, mounts)
 			} else {
+				if mount.Type == "bind" && c.ExtraBindRoots != nil {
+					mount.extraRoot = c.ExtraBindRoots[mount.Target]
+				}
 				view.root, pins, err = s.openDockerMount(mount, false, access, filepath.Join(c.dir(), "shim"), nil)
 			}
 		} else if c.retainsRootFS() {

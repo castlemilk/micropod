@@ -87,6 +87,12 @@ enum MachineCommands {
                                                   the dependency-cache policy every container on the
                                                   machine's Docker socket gets (machine.json `cache`);
                                                   applied at once while running
+          micropod machine volume ls|share|grant|revoke|explain
+                                                  attach extra macOS host directories (Virtio-FS shares,
+                                                  e.g. /Volumes/…) and grant per-project or per-GitHub-
+                                                  runner access or auto-mounts (host shares or named
+                                                  Docker volumes); grants hot-reload without restarting
+                                                  the machine (`micropod machine volume help` for flags)
           micropod machine builder install|status|rm
                                                   the lower-level form of `micropod docker install
                                                   --builder remote`: the fallback `docker build` path
@@ -131,7 +137,7 @@ enum MachineCommands {
     static let hvfOnly: Set<String> = [
         "install", "start", "restart", "status", "capacity", "top", "serve", "docker-endpoint", "buildkit-endpoint",
         "link-socket",
-        "help", "cache", "builder", "autostart", "disk", "resources", "resize",
+        "help", "cache", "volume", "volumes", "builder", "autostart", "disk", "resources", "resize",
     ]
 
     /// The hvf machine command in a whole `micropod` argv, if it is one: the
@@ -229,6 +235,7 @@ enum MachineCommands {
                     rest, agent: HVFMachineAutostartAgent(layout: client.layout, environment: environment),
                     client: client, environment: environment, json: json)
             case "cache": try cache(rest, client: client, json: json)
+            case "volume", "volumes": try await MachineVolumeCommands.run(rest, client: client, json: json)
             case "disk": try await disk(rest, layout: client.layout, json: json)
             case "resources":
                 _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "machine resources")

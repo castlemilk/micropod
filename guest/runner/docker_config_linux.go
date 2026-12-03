@@ -42,6 +42,10 @@ type dockerMount struct {
 	// this child's bind lies in (dockerRecord.BindRoots): the bind resolves
 	// below it (openMountWithin), never from the workspace.
 	root string
+	// extraRoot, when set, is the authorized confinement root inside an extra
+	// Virtio-FS share (dockerRecord.ExtraBindRoots): the bind resolves strictly
+	// below it via openMount.
+	extraRoot string
 	// copied: --volumes-from copied the mount from another container's
 	// record (resolveVolumesFrom), so a bind's source is already the host's
 	// spelling, which ownerView leaves as it is. Only a create sets it.
@@ -2111,6 +2115,7 @@ func (s *dockerEngine) openMounts(spec dockerConfig, rules cacheVolumeRules, cre
 type mountSockets struct {
 	cleanup, engine string
 	bindRoots       map[string]string
+	extraBindRoots  map[string]string
 	creator         *creatorHold
 }
 
@@ -2197,6 +2202,8 @@ func (s *dockerEngine) openMountsWith(spec dockerConfig, rules cacheVolumeRules,
 				err = errors.New("bind source " + m.Source + " was not inside the creating container's binds at create")
 				break
 			}
+		} else if m.Type == "bind" && sockets.extraBindRoots != nil {
+			m.extraRoot = sockets.extraBindRoots[m.Target]
 		}
 		// Only a start uses these descriptors; a create opens them to
 		// validate the request and closes them at once.
@@ -2282,7 +2289,11 @@ func (s *dockerEngine) openDockerMount(m dockerMount, createVolume bool, access 
 		root = "/runner/externals"
 	}
 	if m.Type == "bind" && m.root != "" {
-		f, err := openMountWithin(s.workspace, m.root, m.Source, creator.rootOf(m.root))
+		f, err := openMountWithin(s.bindBaseRoot(m.root), m.root, m.Source, creator.rootOf(m.root))
+		return f, nil, err
+	}
+	if m.Type == "bind" && m.extraRoot != "" {
+		f, err := openMount(m.extraRoot, m.Source)
 		return f, nil, err
 	}
 	if m.Type == "volume" {

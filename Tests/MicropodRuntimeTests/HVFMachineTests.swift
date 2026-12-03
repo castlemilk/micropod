@@ -1757,8 +1757,10 @@ extension HVFMachineTests {
         let rewritten = try HVFMachineSupervisor.rewritePolicy(layout: layout)
         XCTAssertEqual(rewritten.mode, .off)
         XCTAssertEqual(try Data(contentsOf: file), try HVFMachineCachePolicy(mode: .off).render())
-        let leftovers = try FileManager.default.contentsOfDirectory(atPath: layout.guestConfigDirectory.path)
-        XCTAssertEqual(leftovers, ["cache-policy.json"], "temp+rename leaves nothing else in the share")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: layout.guestConfigDirectory.path).sorted()
+        XCTAssertEqual(
+            leftovers, ["cache-policy.json", "volumes-policy.json"],
+            "temp+rename leaves nothing else in the share")
         try await waitForPhase(.running, launches: 2, launcher)
         XCTAssertEqual(seen.lines.last, String(decoding: try HVFMachineCachePolicy(mode: .off).render(), as: UTF8.self))
 
