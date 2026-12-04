@@ -240,7 +240,7 @@ tasks:
       - actionlint .github/workflows/*.yml
       - bash scripts/gen-sdk.sh --check
       - cd vmm && cargo check --locked
-      - node --test scripts/release_publication.test.mjs scripts/stage_hvf_base_disk.test.mjs scripts/verify_release_payload.test.mjs scripts/write_qualified_record.test.mjs
+      - node --test scripts/release_publication.test.mjs scripts/stage_hvf_base_disk.test.mjs scripts/verify_release_payload.test.mjs scripts/write_qualified_record.test.mjs scripts/release_lib.test.mjs scripts/ci_changes.test.mjs scripts/ci_record_check.test.mjs
       - python3 -m unittest discover -s scripts -p 'test_appcast_policy.py'
 
   release:kernel:publish:
@@ -272,8 +272,11 @@ tasks:
     summary: |
       Dispatches .github/workflows/hvf-runtime.yml on current origin/master, waits
       for both runtime (micropod-vmm, vmlinux-hvf, mp-hvf-init.cpio, micropod-oci-tools)
-      and base-disk (hvf-base-disk.ext4.zst) jobs to pass, verifies the archive SHA-256,
-      and pins the repository variables MICROPOD_HVF_RUN_ID and MICROPOD_HVF_PAYLOAD_SHA256.
+      and base-disk (hvf-base-disk.ext4.zst) jobs to pass, verifies the archive SHA-256
+      and its kernel, and pins the repository variables MICROPOD_HVF_RUN_ID and
+      MICROPOD_HVF_PAYLOAD_SHA256. Rerunnable: a run of this commit with the requested
+      kernel (pinned, finished or still going) is reused instead of dispatching
+      another; `-- --fresh` always dispatches.
 
         task release:hvf
         KERNEL_URL=https://... KERNEL_SHA256=... task release:hvf
@@ -300,8 +303,11 @@ tasks:
     desc: Build signed vX.Y.Z as a qualified draft on master's head (VERSION=X.Y.Z)
     summary: |
       Dispatches release.yml with qualification_version=vX.Y.Z on master (CI
-      must have passed there), which reserves the tag and leaves a draft with
-      qualification-source.txt and qualification-appcast.xml. Nothing is public.
+      must have passed there; a CI run still going is waited for), which reserves
+      the tag and leaves a draft with qualification-source.txt and
+      qualification-appcast.xml. Nothing is public. Rerunnable: an existing draft
+      of this commit, or its qualification run still going, is picked up instead
+      of dispatching again; the run ID is handed on to release:record.
 
         task release:qualify VERSION=0.14.2
     requires:
@@ -367,9 +373,12 @@ tasks:
         2. task release:hvf
         3. task release:qualify VERSION=X.Y.Z
         4. task release:record VERSION=X.Y.Z [POLICY=...] [EVIDENCE=...]
-      Then merge docs/qualified-releases/vX.Y.Z.json to master through a pull
-      request and, once ci.yml has passed on it:
-        5. task release:publish VERSION=X.Y.Z   (publishes, then release:verify)
+      If it stops (a GitHub API outage outlasting a wait, a failed run), run it
+      again: each step finds the work already done for this commit and version
+      and continues from there. Then merge docs/qualified-releases/vX.Y.Z.json
+      to master through a pull request (a record-only change: ci.yml checks the
+      record in about a minute instead of rerunning the suites) and:
+        5. task release:publish VERSION=X.Y.Z   (waits for ci.yml, publishes, then release:verify)
 
         task release:all VERSION=0.14.2
     requires:

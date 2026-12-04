@@ -1,7 +1,11 @@
 # Publishing frozen qualified assets
 
 Dispatch `release.yml` with `publication_version=vX.Y.Z` after exact-source CI
-passes. The reviewed `docs/qualified-releases/vX.Y.Z.json` pins the qualification
+passes. For the commit that adds the record that takes about a minute:
+`ci.yml` checks the record (`scripts/ci_record_check.mjs`: its source passed
+`ci.yml` and is an ancestor, its qualification run and tag name that source,
+its feed item renders) and skips the suites, which passed on the nearest
+ancestor and see no other change (`scripts/ci_changes.mjs`). The reviewed `docs/qualified-releases/vX.Y.Z.json` pins the qualification
 run, source, release ID, complete asset IDs/sizes/SHA-256 hashes and the DMG's
 Sparkle signature. Publication verifies those bytes before and after promoting
 the existing release. It does not rebuild, replace assets, or create or move
