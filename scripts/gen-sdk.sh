@@ -11,6 +11,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Every remote plugin in every buf template must name an exact version
+# (buf.build/<owner>/<plugin>:vX.Y.Z). An unpinned one follows the BSR's
+# latest release, so an upstream release changes the generated code and
+# fails --check on every branch at once (swift-protobuf 1.42 did).
+if unpinned=$(grep -nE '^[[:space:]]*(-[[:space:]]*)?remote:' buf.gen*.yaml |
+    grep -vE 'remote:[[:space:]]*[^[:space:]#]+:v[0-9][^[:space:]#]*[[:space:]]*(#.*)?$'); then
+    echo "error: unpinned remote buf plugin(s); pin each to an exact version:" >&2
+    echo "$unpinned" >&2
+    exit 1
+fi
+
 # Local regeneration and CI must use the same versions. A stale release-only
 # pin changed every Go header and blocked signed qualification even though
 # the checked-in SDK matched the newer generator. Keep tools private to this
