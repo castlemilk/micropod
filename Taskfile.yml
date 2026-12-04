@@ -242,6 +242,7 @@ tasks:
       - cd vmm && cargo check --locked
       - node --test scripts/release_publication.test.mjs scripts/stage_hvf_base_disk.test.mjs scripts/verify_release_payload.test.mjs scripts/write_qualified_record.test.mjs scripts/release_lib.test.mjs scripts/ci_changes.test.mjs scripts/ci_record_check.test.mjs
       - python3 -m unittest discover -s scripts -p 'test_appcast_policy.py'
+      - python3 -m unittest discover -s scripts -p 'test_ci_source_mtimes.py'
 
   release:kernel:publish:
     desc: Upload a local ARM64 HVF kernel Image to immutable GCS storage (IMAGE=~/.micropod/hvf/Image LABEL=7.3.5-...)

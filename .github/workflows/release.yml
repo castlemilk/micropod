@@ -204,18 +204,12 @@ jobs:
         with:
           go-version-file: .go-version
 
-      # The release build was 11 of this job's 13 minutes, mostly
-      # dependencies (BoringSSL, NIO, gRPC, Containerization) that rarely
-      # change. CI keeps a warm release build on master (a tag run can only
-      # restore master's caches); restore it so only changed modules compile.
-      - name: Toolchain fingerprint
-        run: echo "SWIFT_FINGERPRINT=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_ENV"
-      - uses: actions/cache/restore@v4
-        with:
-          path: .build
-          key: swiftpm-release-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: |
-            swiftpm-release-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-
+      # The release builds from a clean .build. A restored build cache could
+      # leave an older commit's product in .build/release, which
+      # package_app.sh copies when present, and nothing proves an incremental
+      # release build is byte-for-byte a clean one. The cache this restored
+      # never helped anyway: checkout gives every source a new mtime, so all
+      # of it compiled again (v0.14.5: 604 steps, 725 s).
 
       # The release payload verifier is the release's HVF gate: prove it
       # refuses each missing or unsigned asset before trusting its pass.

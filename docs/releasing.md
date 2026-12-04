@@ -107,7 +107,7 @@ the frozen draft and commits its feed entry. On `v*` tag push (`macos-26`
 runner):
 
 1. Imports the Developer ID certificate into a throwaway keychain and configures `micropod-notary`.
-2. Restores the warm release `.build` cache maintained by `ci.yml`'s `release-build-cache` job.
+2. Builds from a clean `.build`: no cache is restored, so nothing from an older commit can reach the signed app.
 3. Runs `node --test scripts/verify_release_payload.test.mjs` to qualify the payload verifier itself.
 4. Fetches the pinned `micropod-hvf-runtime` and optional `micropod-hvf-base-disk` (`hvf-base-disk.ext4.zst`) from `MICROPOD_HVF_RUN_ID`, verifying both SHA-256 digests and exact commit match (`scripts/fetch_hvf_distribution.sh`).
 5. Runs `scripts/package_app.sh` and `scripts/verify_release_payload.sh --source "$GITHUB_SHA"`.

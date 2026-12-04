@@ -27,6 +27,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Read the Swift toolchain fingerprint
         run: echo "SWIFT_FINGERPRINT=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_ENV"
+      # ci.yml's build-test key: same toolchain fingerprint and mtimes, so
+      # its restored debug build is incremental here too.
+      - name: Content-derived source mtimes
+        run: python3 scripts/ci_source_mtimes.py
+      - name: Toolchain fingerprint
+        run: |
+          set -euo pipefail
+          versions="$(swift --version 2>&1; xcodebuild -version; xcrun --sdk macosx --show-sdk-build-version)"
+          echo "TOOLCHAIN=$(printf '%s' "$versions" | shasum | cut -c1-12)" >> "$GITHUB_ENV"
       - name: Identify SDK build
         id: sdk
         run: echo "build=$(xcrun --sdk macosx --show-sdk-build-version)" >> "$GITHUB_OUTPUT"
@@ -40,9 +49,9 @@ jobs:
         if: steps.cli.outputs.cache-hit != 'true'
         with:
           path: .build
-          key: swiftpm-debug-${{ runner.os }}-${{ runner.arch }}-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.sha }}
           restore-keys: |
-            swiftpm-debug-${{ runner.os }}-${{ runner.arch }}-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-
+            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-
       - name: Build Micropod CLI
         if: steps.cli.outputs.cache-hit != 'true'
         run: |

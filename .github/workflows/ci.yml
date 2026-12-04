@@ -121,6 +121,8 @@ jobs:
         run: node --test scripts/ci_changes.test.mjs scripts/ci_record_check.test.mjs scripts/release_lib.test.mjs
       - name: Appcast policy and feed offer tests
         run: python3 -m unittest discover -s scripts -p 'test_appcast_policy.py' -v
+      - name: Content-derived source mtime tests
+        run: python3 -m unittest discover -s scripts -p 'test_ci_source_mtimes.py' -v
       - name: Rig cutover script tests
         run: node --test scripts/rig_cutover_hvf.test.mjs
       - name: Qualify shell syntax gate
@@ -148,12 +150,19 @@ jobs:
           cd guest && GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
 
   # The Swift suite in three parts on three runners. Each part builds
-  # everything once (swift build --build-tests) and runs its test targets in
-  # one serial process, as the single job did. The parts cover the suite
-  # exactly by construction: parts 1 and 2 select their targets and part 3
-  # runs every test neither selects, so a new target runs in part 3. Serial
-  # XCTest time per target on master (Dec 2026): App 130s, Runtime 92s,
-  # Integration 80s, API 78s, DockerShim 62s, Core 57s, the rest 40s.
+  # everything once (swift build --build-tests) and runs its test targets
+  # (swift test --skip-build). The parts cover the suite exactly by
+  # construction: parts 1 and 2 select their targets and part 3 runs every
+  # test neither selects, so a new target runs in part 3. Serial XCTest time
+  # per target on master (Dec 2026): App 130s, Runtime 92s, Integration 80s,
+  # API 78s, DockerShim 62s, Core 57s, the rest 40s.
+  #
+  # The .build cache is incremental because scripts/ci_source_mtimes.py
+  # gives each tracked file an mtime derived from its content: with
+  # checkout-time mtimes every source looked changed and all 1219 steps ran.
+  # A pull request restores its base commit's build; a master push restores
+  # the newest earlier master build and saves its own before testing, so a
+  # test failure still leaves the build for the next run.
   build-test-part:
     name: build-test (part ${{ matrix.part }})
     needs: changes
@@ -170,34 +179,56 @@ jobs:
       PART_2: MicropodRuntimeTests|MicropodAPITests
     steps:
       - uses: actions/checkout@v7
+      - name: Content-derived source mtimes
+        run: python3 scripts/ci_source_mtimes.py
       - name: Toolchain fingerprint
-        run: echo "SWIFT_FINGERPRINT=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_ENV"
+        run: |
+          set -euo pipefail
+          versions="$(swift --version 2>&1; xcodebuild -version; xcrun --sdk macosx --show-sdk-build-version)"
+          echo "$versions"
+          echo "TOOLCHAIN=$(printf '%s' "$versions" | shasum | cut -c1-12)" >> "$GITHUB_ENV"
+      # Re-running with debug logging builds from scratch.
       - name: Restore Swift debug build
         id: restore
+        if: runner.debug != '1'
         uses: actions/cache/restore@v4
         with:
           path: .build
-          key: swiftpm-debug-${{ runner.os }}-${{ runner.arch }}-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
-            swiftpm-debug-${{ runner.os }}-${{ runner.arch }}-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-
+            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-
       - name: Build
-        run: swift build --build-tests
+        env:
+          MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
+          compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
+          echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"
+      # One part saves the build, before testing, when the restore was not
+      # an exact hit.
+      - name: Save Swift debug build
+        if: matrix.part == 2 && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.event.pull_request.base.sha || github.sha }}
       - name: Test
         run: |
           set -euo pipefail
           case "$PART" in
-            1) swift test --skip-build --filter "^(${PART_1})\." ;;
-            2) swift test --skip-build --filter "^(${PART_2})\." ;;
-            3) swift test --skip-build --skip "^(${PART_1}|${PART_2})\." ;;
+            1) swift test --skip-build --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --filter "^(${PART_1})\." ;;
+            2) swift test --skip-build --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --filter "^(${PART_2})\." ;;
+            3) swift test --skip-build --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --skip "^(${PART_1}|${PART_2})\." ;;
             *) echo "::error::unknown part $PART"; exit 1 ;;
           esac
-      # One part saves the build, as the single job did.
-      - name: Save Swift debug build
-        if: success() && matrix.part == 1 && steps.restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+      - name: Test results
+        if: always()
+        uses: actions/upload-artifact@v7
         with:
-          path: .build
-          key: ${{ steps.restore.outputs.cache-primary-key }}
+          name: xunit-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/xunit*.xml
+          if-no-files-found: ignore
 
   # The check named build-test: passes when every part passed, or when no
   # Swift input changed since an ancestor on which ci.yml passed.
@@ -286,25 +317,3 @@ jobs:
             ${{ runner.temp }}/cache-eval.json
             ${{ runner.temp }}/cache-eval.md
           if-no-files-found: ignore
-
-  # Keeps a warm release build for the Release workflow: a tag run can
-  # only restore caches from its own tag or master, so master pushes save
-  # the release .build (SwiftPM restores it; only changed modules compile).
-  release-build-cache:
-    needs: changes
-    if: github.event_name == 'push' && needs.changes.outputs.swift != 'false'
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v7
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
-      - name: Toolchain fingerprint
-        run: echo "SWIFT_FINGERPRINT=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_ENV"
-      - uses: actions/cache@v4
-        with:
-          path: .build
-          key: swiftpm-release-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: |
-            swiftpm-release-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-
-      - name: Release build
-        run: swift build -c release
