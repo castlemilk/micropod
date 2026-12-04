@@ -2,9 +2,10 @@
 # Install, remove or inspect this repository's self-hosted GitHub Actions
 # runner on a Cuttlefish rig (a Mac that runs the Cuttlefish agent). ci.yml
 # sends its macOS jobs to runners labelled micropod-ci (the changes job says
-# when); run this on each rig that should take them, as the rig's user.
+# when), and build-test's parts to those also labelled micropod-ci-swift; run
+# this on each rig that should take them, as the rig's user.
 #
-#   scripts/ci_rig_runner.sh install     [--cuttle PATH]
+#   scripts/ci_rig_runner.sh install     [--cuttle PATH] [--swift | --no-swift]
 #   scripts/ci_rig_runner.sh uninstall   [--force]
 #   scripts/ci_rig_runner.sh status
 #
@@ -21,14 +22,21 @@
 #   keepalive    ~/.cuttlefish/runners/keepalive-castlemilk_micropod.sh: mints a
 #                registration token with gh on every start and execs
 #                `cuttle agent github-runner register` (name cuttlefish-<host>,
-#                labels self-hosted,cuttlefish,micropod-ci plus the runner's own
-#                macOS and ARM64, --watchdog-min-offline 35m as the rig's other
+#                labels self-hosted,cuttlefish,micropod-ci[,micropod-ci-swift]
+#                plus the runner's own macOS and ARM64, and
+#                --watchdog-min-offline 35m as the rig's other
 #                keepalives), which downloads actions/runner and supervises it
 #   runner       ~/.cuttlefish/github-runners/castlemilk_micropod/ (its _work
 #                keeps the checkout and its .build between jobs)
 #   hook         ~/.cuttlefish/runner-hooks/castlemilk_micropod/: the job-started
 #                hook and scripts/ci_rig_guard.py, copied out of the checkout so
 #                no job can change them
+#
+# micropod-ci-swift: install adds it when a copy of /bin/sleep runs on this
+# Mac. Some Swift tests run copies of /bin/sleep, /bin/cat or /usr/bin/nc,
+# and macOS 26.5.2 (Gamma-64GB) kills such a copy at launch where 26.5.1
+# runs it; --swift or --no-swift decides instead (a rig too loaded for the
+# tests' timing, say).
 #
 # The runner's .env (read when it starts) gives every job the lines below.
 # A first install registers once under the label micropod-ci-setup, which no
@@ -63,6 +71,7 @@ set -euo pipefail
 REPO="castlemilk/micropod"
 SLUG="${REPO//\//_}"
 LABELS="self-hosted,cuttlefish,micropod-ci"
+SWIFT_LABEL="micropod-ci-swift"
 RIG_HOME="${HOME}/.cuttlefish"
 RUNNER_DIR="${RIG_HOME}/github-runners/${SLUG}"
 HOOK_DIR="${RIG_HOME}/runner-hooks/${SLUG}"
@@ -109,10 +118,12 @@ set_env() {
 }
 
 cmd_install() {
-    local cuttle="" gh
+    local cuttle="" gh swift="" labels="$LABELS"
     while [ $# -gt 0 ]; do
         case "$1" in
             --cuttle) cuttle="$2"; shift 2 ;;
+            --swift) swift=yes; shift ;;
+            --no-swift) swift=no; shift ;;
             *) die "unknown install option $1" ;;
         esac
     done
@@ -128,6 +139,14 @@ cmd_install() {
     /usr/bin/python3 -I -c 'import json' || die "/usr/bin/python3 does not run (the hook needs it)"
     xcodebuild -version >/dev/null || die "xcodebuild does not run: ci.yml's macOS jobs need Xcode"
     ok "$(xcodebuild -version | tr '\n' ' ')"
+    if [ -z "$swift" ]; then
+        if runs_a_copied_system_tool; then swift=yes; else
+            swift=no
+            echo "  ..  a copy of /bin/sleep is killed at launch on this Mac (macOS $(sw_vers -productVersion)), as some Swift tests' copies would be: no ${SWIFT_LABEL}"
+        fi
+    fi
+    if [ "$swift" = yes ]; then labels="${labels},${SWIFT_LABEL}"; fi
+    ok "labels ${labels}"
 
     mkdir -p "$HOOK_DIR" "$RUNNER_DIR" "$(dirname "$WRAPPER")" "$(dirname "$PLIST")"
     cp "${HERE}/ci_rig_guard.py" "${HOOK_DIR}/ci_rig_guard.py"
@@ -174,8 +193,18 @@ cmd_install() {
     set_env SSH_AUTH_SOCK /dev/null
     set_env RIG_SKIP_DOCKER_PREFLIGHT 1
     ok "runner environment ${RUNNER_DIR}/.env"
-    write_keepalive "$gh" "$cuttle" "$LABELS"
-    start_and_wait micropod-ci
+    write_keepalive "$gh" "$cuttle" "$labels"
+    start_and_wait "${labels##*,}"
+}
+
+# runs_a_copied_system_tool: a copy of /bin/sleep runs here.
+runs_a_copied_system_tool() {
+    local dir status=0
+    dir="$(mktemp -d)"
+    cp /bin/sleep "${dir}/sleep"
+    "${dir}/sleep" 0 2>/dev/null || status=$?
+    rm -rf "$dir"
+    return "$status"
 }
 
 # write_keepalive <gh> <cuttle> <labels>: onboard-repo.sh's keepalive, with

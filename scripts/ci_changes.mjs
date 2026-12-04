@@ -12,7 +12,7 @@
 // label reported (each job posts a ci-environment notice; this job's own
 // for ubuntu-latest), so a skip waits until no newer image has been seen.
 // The macOS jobs' label is the one ci.yml sent them to in this run
-// (runsOn). On a Cuttlefish rig the "image" is the rig's macOS and Xcode
+// (runsOn: micropod-ci, or micropod-ci-swift for build-test's parts). On a Cuttlefish rig the "image" is the rig's macOS and Xcode
 // builds: rigs on different builds take turns as the newest, and evidence
 // skips a job only while the newest matches it.
 // Everything runs, failing closed, when there is no base, when a lookup or
@@ -151,7 +151,7 @@ export function evidenceFor(name, runs, io, memo) {
             io.git(["diff", "--name-status", "-z", "--no-renames", run.sha, "HEAD"]))));
         if (since[name]) return { skip: false, why: `its inputs changed since run ${run.id} (${run.sha.slice(0, 9)})` };
         const images = [...new Set(jobs.map((job) => memo(`image ${job.id}`, () => io.environment(job.id)) || ""))];
-        const label = io.runsOn ? io.runsOn(group.label) : group.label;
+        const label = io.runsOn ? io.runsOn(group.label, name) : group.label;
         const now = memo(`now ${label}`, () => io.currentEnvironment(label));
         if (images.length !== 1 || !images[0] || !now || images[0] !== now) {
             const ran = images.map((image) => image || "an unknown image").join(" and ");
@@ -164,7 +164,7 @@ export function evidenceFor(name, runs, io, memo) {
 
 // io: { event, full, now, git(args) -> stdout, greenRuns() -> [{id, sha, startedAt}] newest first,
 //       jobs(runId) -> [{id, name, conclusion}], environment(jobId) -> string, currentEnvironment(label) -> string,
-//       runsOn(label) -> label (optional: the label a GROUPS label's jobs run on in this run) }
+//       runsOn(label, group) -> label (optional: the label a group's jobs run on in this run) }
 export function decide(io) {
     if (io.full) return everything("a full run was requested");
     if (io.event !== "push" && io.event !== "pull_request") return everything(`event ${io.event} always runs everything`);
@@ -231,7 +231,7 @@ export function githubIO() {
             "--jq", "[.workflow_runs[] | select(.conclusion == \"success\") | {id, sha: .head_sha, startedAt: (.run_started_at // .created_at)}]"])),
         jobs,
         environment,
-        runsOn: (label) => runsOn(label),
+        runsOn: (label, group) => runsOn(label, group),
         // This job runs on ubuntu-latest; for another label, the newest image
         // a ci.yml job there reported, from the latest runs on any branch.
         currentEnvironment: (label) => {
@@ -250,12 +250,14 @@ export function githubIO() {
     };
 }
 
-// The label the jobs of a GROUPS label run on in this run: the macOS jobs go
-// where ci.yml's changes job sent them (CI_MACOS_LABEL: macos-26, or
-// micropod-ci for the Cuttlefish rigs), so a skip needs evidence from the
-// environment they get there.
-export function runsOn(label, env = process.env) {
-    return label === "macos-26" && env.CI_MACOS_LABEL ? env.CI_MACOS_LABEL : label;
+// The label a group's jobs run on in this run: the macOS jobs go where
+// ci.yml's changes job sent them (CI_MACOS_LABEL, CI_SWIFT_LABEL for
+// build-test's parts: macos-26, or micropod-ci and micropod-ci-swift on the
+// Cuttlefish rigs), so a skip needs evidence from the environment they get
+// there.
+export function runsOn(label, group, env = process.env) {
+    if (label !== "macos-26") return label;
+    return (group === "swift" && env.CI_SWIFT_LABEL) || env.CI_MACOS_LABEL || label;
 }
 
 // What ci.yml's jobs post as their ci-environment notice.

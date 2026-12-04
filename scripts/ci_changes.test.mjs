@@ -184,13 +184,16 @@ test("a skip needs the image the job would get now", () => {
 });
 
 test("on the Cuttlefish rigs a skip needs the environment the rig jobs report now", () => {
-    assert.equal(runsOn("macos-26", { CI_MACOS_LABEL: "micropod-ci" }), "micropod-ci");
-    assert.equal(runsOn("macos-26", {}), "macos-26");
-    assert.equal(runsOn("ubuntu-latest", { CI_MACOS_LABEL: "micropod-ci" }), "ubuntu-latest", "only the macOS jobs move");
+    const rigEnv = { CI_MACOS_LABEL: "micropod-ci", CI_SWIFT_LABEL: "micropod-ci-swift" };
+    assert.equal(runsOn("macos-26", "vmm", rigEnv), "micropod-ci");
+    assert.equal(runsOn("macos-26", "swift", rigEnv), "micropod-ci-swift");
+    assert.equal(runsOn("macos-26", "swift", { CI_MACOS_LABEL: "micropod-ci" }), "micropod-ci");
+    assert.equal(runsOn("macos-26", "swift", {}), "macos-26");
+    assert.equal(runsOn("ubuntu-latest", "lint", rigEnv), "ubuntu-latest", "only the macOS jobs move");
     const rig = "rig-macos25F80-xcode17F42";
     const rigJobs = Object.fromEntries(["build-test (part 1)", "build-test (part 2)", "vmm-rust", "macos-scripts"]
         .map((name) => [`10/${name}`, rig]));
-    const toRig = (label) => runsOn(label, { CI_MACOS_LABEL: "micropod-ci" });
+    const toRig = (label, group) => runsOn(label, group, { CI_MACOS_LABEL: "micropod-ci" });
     const asked = [];
     const same = decide({ ...io({ images: rigJobs, current: (label) => {
         asked.push(label);

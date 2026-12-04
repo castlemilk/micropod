@@ -51,9 +51,11 @@ jobs:
       records: ${{ steps.decide.outputs.records }}
       base: ${{ steps.decide.outputs.base }}
       macos_runner: ${{ steps.runner.outputs.runs_on }}
+      swift_runner: ${{ steps.runner.outputs.swift_runs_on }}
     steps:
       # Where the macOS jobs run: on the owner's Cuttlefish rigs (self-hosted
-      # runners labelled micropod-ci, installed by scripts/ci_rig_runner.sh)
+      # runners labelled micropod-ci, installed by scripts/ci_rig_runner.sh;
+      # build-test's parts only on those also labelled micropod-ci-swift)
       # for a push, a dispatch, or a pull request from a branch of this
       # repository; on GitHub's macos-26 for anything else, so a fork's
       # pull request never reaches a rig. That routing is only a default: a
@@ -70,14 +72,23 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RIG" = true ]; then
-            echo 'runs_on=["self-hosted","macOS","ARM64","micropod-ci"]' >> "$GITHUB_OUTPUT"
-            echo 'label=micropod-ci' >> "$GITHUB_OUTPUT"
-            echo "macOS jobs: the Cuttlefish rigs (micropod-ci)"
+            label=micropod-ci swift=micropod-ci-swift
+            echo "macOS jobs: the Cuttlefish rigs ($label; build-test on $swift)"
           else
-            echo 'runs_on="macos-26"' >> "$GITHUB_OUTPUT"
-            echo 'label=macos-26' >> "$GITHUB_OUTPUT"
+            label=macos-26 swift=macos-26
             echo "macOS jobs: GitHub's macos-26"
           fi
+          {
+            echo "label=$label"
+            echo "swift_label=$swift"
+            if [ "$label" = macos-26 ]; then
+              echo 'runs_on="macos-26"'
+              echo 'swift_runs_on="macos-26"'
+            else
+              echo "runs_on=[\"self-hosted\",\"macOS\",\"ARM64\",\"$label\"]"
+              echo "swift_runs_on=[\"self-hosted\",\"macOS\",\"ARM64\",\"$swift\"]"
+            fi
+          } >> "$GITHUB_OUTPUT"
       # History and trees for the diffs; of the files, only the decision script.
       - uses: actions/checkout@v7
         with:
@@ -95,6 +106,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FULL: ${{ inputs.full }}
           CI_MACOS_LABEL: ${{ steps.runner.outputs.label }}
+          CI_SWIFT_LABEL: ${{ steps.runner.outputs.swift_label }}
         run: node scripts/ci_changes.mjs
 
   # Reviewed release records (docs/qualified-releases/vX.Y.Z.json): what a
@@ -277,8 +289,9 @@ jobs:
   # save one too: see the end of the job). Re-running with debug logging
   # builds from scratch.
   #
-  # On a Cuttlefish rig (self-hosted, see the changes job) none of that
-  # cache work runs. Each rig runner has one work directory, so its
+  # On a Cuttlefish rig (self-hosted, see the changes job; only runners also
+  # labelled micropod-ci-swift, which scripts/ci_rig_runner.sh gives a Mac
+  # that runs the tests' copies of system tools) none of that cache work runs. Each rig runner has one work directory, so its
   # checkout and .build persist from job to job and no two jobs ever share
   # one: checkout runs without clean (git clean -ffdx would delete .build)
   # and scripts/ci_rig_workspace.sh removes what earlier jobs left instead.
@@ -294,7 +307,7 @@ jobs:
     name: build-test (part ${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.swift != 'false'
-    runs-on: ${{ fromJSON(needs.changes.outputs.macos_runner) }}
+    runs-on: ${{ fromJSON(needs.changes.outputs.swift_runner) }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
