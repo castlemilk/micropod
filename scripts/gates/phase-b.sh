@@ -158,7 +158,7 @@ KINDS="gomod gobuild npm pnpm yarn yarnberry pip uv cargo corepack maven gradle 
 S="$(date +%s)"
 SB="gb-$S" # B1/B2 scope
 SX="gx-$S" # crash scope
-GO_REQ="GOFLAGS=-mod=mod"
+GO_REQ="GOFLAGS=-mod=mod" # guard:guest (passed to guest workloads with -e)
 GO_LOCAL="GOTOOLCHAIN=local"
 GO_OFF="GOPROXY=off"
 

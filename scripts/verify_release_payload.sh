@@ -77,13 +77,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# mounted_at POINT: a volume is mounted at the directory POINT.
-mounted_at() { [ -d "$1" ] && [ "$(stat -f %d "$1")" != "$(stat -f %d "$1/..")" ]; }
+# image_device POINT: the device of the disk image whose volume is mounted
+# at POINT: the image's own /dev/diskN, not its volume's (an APFS image's
+# volume sits on a second, synthesized disk).
+image_device() {
+    local real
+    real=$(cd "$1" 2>/dev/null && pwd -P) || return 0
+    hdiutil info | awk -F '\t' -v point="$1" -v real="$real" '
+        /^image-path/ { device = "" }
+        device == "" && $1 ~ /^\/dev\/disk[0-9]+$/ { device = $1 }
+        ($3 == point || $3 == real) && device != "" { print device; exit }'
+}
 
-# detach POINT: detach the volume at POINT, if there is one.
+# detach POINT: detach the disk image mounted at POINT, if there is one, by
+# its device. Detaching by mount point left the image attached whenever
+# hdiutil unmounted the volume but was refused the eject: the forced retry
+# then named a directory that was no longer a mount point.
 detach() {
-    mounted_at "$1" || return 0
-    hdiutil detach -quiet "$1" >/dev/null 2>&1 || hdiutil detach -force -quiet "$1" >/dev/null 2>&1
+    local device
+    device=$(image_device "$1")
+    [ -n "$device" ] || return 0
+    hdiutil detach -quiet "$device" >/dev/null 2>&1 || hdiutil detach -force -quiet "$device" >/dev/null 2>&1
 }
 
 # attach LABEL IMAGE POINT: attach the disk image IMAGE read-only at POINT.

@@ -35,30 +35,49 @@ export const CONTROL = [".github/", "scripts/ci_changes.mjs", "scripts/ci_record
 export const SWIFT_UNREAD = ["docs/", "landing/", "blog/", "web/", "vmm/", "guest/", "README.md"];
 export const SWIFT_READS = ["docs/contracts/", "guest/runner/testdata/"];
 
+// The tests macos-scripts runs under macOS's /bin/bash 3.2: each runs a
+// shell script the Macs run. scripts/ci_changes.test.mjs fails if ci.yml
+// runs others, or if another test runs bash on a script the Macs run.
+export const MACOS_TESTS = ["scripts/check_shell_syntax.test.mjs", "scripts/e2e_hvf_caches_lib.test.mjs",
+    "scripts/pre_push_git_context.test.mjs", "scripts/release_lib.test.mjs", "scripts/rig_cutover_hvf.test.mjs",
+    "scripts/stage_hvf_base_disk.test.mjs", "scripts/verify_release_payload.test.mjs"];
+
+// The scripts scripts/check_shell_syntax.sh checks, macos-scripts' other input.
+export const SHELL_CHECKED = /^(?:scripts|ci)\/[^/]+\.sh$/;
+
 // Inputs of the jobs that run only when theirs change. Anything not listed
-// for a job is not read by it (checked for guest-go's Go tests in
-// scripts/ci_changes.test.mjs).
+// for a job is not read by it: scripts/ci_changes.test.mjs checks what
+// guest-go's Go code, vmm-rust's crates, macos-scripts' tests and the
+// scripts they run, and cache-eval-fast's benchmark read.
 export const JOB_INPUTS = {
     vmm: ["vmm/"],
     guest: ["guest/", "vmm/guest-init/", "ci/runner/", ".go-version"],
     sdk: ["proto/", "sdk/", "api/", "Sources/MicropodCore/Generated/", "buf.yaml", "buf.lock", "buf.gen.yaml",
         "buf.gen.sdk.yaml", "scripts/gen-sdk.sh", ".go-version"],
+    // MACOS_TESTS and every repository file they read or run.
+    macos: [...MACOS_TESTS, ".githooks/pre-push", ".nvmrc", "scripts/check_shell_syntax.sh", "scripts/e2e_hvf_caches.sh",
+        "scripts/fixtures/caches/", "scripts/make_dmg.sh", "scripts/package_app.sh", "scripts/release_lib.sh",
+        "scripts/rig_cutover_hvf.sh", "scripts/stage_hvf_base_disk.sh", "scripts/verify_release_payload.sh", "signing/"],
+    // cache-eval-fast's host layer runs bench_package_caches.py with go and npm.
+    other: ["scripts/bench_ci_cache_eval.py", "scripts/bench_package_caches.py", "scripts/ci_benchmark_store.py",
+        ".go-version", ".nvmrc"],
 };
 
 // The jobs behind each output and the runner label they run on.
 export const GROUPS = {
     swift: { label: "macos-26", job: (name) => /^build-test \(part [0-9]+\)$/.test(name) },
-    lint: { label: "macos-26", job: (name) => name === "lint" },
-    sdk: { label: "macos-26", job: (name) => name === "generated-sdk" },
+    lint: { label: "ubuntu-latest", job: (name) => name === "lint" },
+    sdk: { label: "ubuntu-latest", job: (name) => name === "generated-sdk" },
     vmm: { label: "macos-26", job: (name) => name === "vmm-rust" },
     guest: { label: "ubuntu-24.04-arm", job: (name) => name === "guest-go" },
+    macos: { label: "macos-26", job: (name) => name === "macos-scripts" },
     other: { label: "ubuntu-latest", job: (name) => name === "cache-eval-fast" },
 };
 export const MAX_EVIDENCE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_EVIDENCE_RUNS = 30;
 
 export const RECORD = /^docs\/qualified-releases\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.json$/;
-export const OUTPUTS = ["swift", "vmm", "guest", "sdk", "lint", "other"];
+export const OUTPUTS = ["swift", "vmm", "guest", "sdk", "lint", "macos", "other"];
 
 export const within = (path, prefixes) => prefixes.some((p) => (p.endsWith("/") ? path.startsWith(p) : path === p));
 
@@ -93,7 +112,8 @@ export function classify(changes) {
         guest: paths.some((p) => within(p, JOB_INPUTS.guest)),
         sdk: paths.some((p) => within(p, JOB_INPUTS.sdk)),
         lint: changes.length > 0,
-        other: changes.length > 0,
+        macos: paths.some((p) => within(p, JOB_INPUTS.macos) || SHELL_CHECKED.test(p)),
+        other: paths.some((p) => within(p, JOB_INPUTS.other)),
     };
     return { ...decision, records, recordOnly: false, recordCheck: records.length > 0,
         reason: changes.length ? `${changes.length} changed file(s)` : "no file changed" };

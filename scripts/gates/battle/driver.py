@@ -1048,7 +1048,7 @@ def s_memory():
     t0 = time.time()
     code, out, state = run_container(IM.golang, ["sh", "-c", "s=$(date +%s); go build -a -o /dev/null std cmd; rc=$?; echo \"build-exit $rc in $(( $(date +%s)-s )) s\"; "
                                                              "echo \"peak $(( $(cat /sys/fs/cgroup/memory.peak) / 1048576 )) MiB\"; grep -E '^(max|oom|oom_kill) ' /sys/fs/cgroup/memory.events | tr '\\n' ' '; exit $rc"],
-                                     memory=2560 << 20, labels={"bt.scn": sec}, env=["GOFLAGS=-buildvcs=false", "GOCACHE=/tmp/gocache"], timeout=900)
+                                     memory=2560 << 20, labels={"bt.scn": sec}, env=["GOFLAGS=-buildvcs=false", "GOCACHE=/tmp/gocache"], timeout=900)  # guard:guest (the golang container's env)
     took = time.time() - t0
     m1 = G.metrics()
     kills = m1.get("memory_pressure_kills_total", 0) - m0.get("memory_pressure_kills_total", 0)
