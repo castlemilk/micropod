@@ -12,7 +12,7 @@ import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:pa
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
     CONTROL, JOB_INPUTS, MACOS_TESTS, OUTPUTS, SHELL_CHECKED, SWIFT_READS, SWIFT_UNREAD, chooseBase, classify, decide,
-    environmentOfThisRunner, parseNameStatus, within,
+    environmentOfThisRunner, parseNameStatus, runsOn, within,
 } from "./ci_changes.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -181,6 +181,31 @@ test("a skip needs the image the job would get now", () => {
     assert.equal(decide(io({ images: { "10/build-test (part 2)": "" } })).swift, true);
     // Parts that ran on different images prove neither.
     assert.equal(decide(io({ images: { "10/build-test (part 2)": "macos26-20261123.0526.1" } })).swift, true);
+});
+
+test("on the Cuttlefish rigs a skip needs the environment the rig jobs report now", () => {
+    assert.equal(runsOn("macos-26", { CI_MACOS_LABEL: "micropod-ci" }), "micropod-ci");
+    assert.equal(runsOn("macos-26", {}), "macos-26");
+    assert.equal(runsOn("ubuntu-latest", { CI_MACOS_LABEL: "micropod-ci" }), "ubuntu-latest", "only the macOS jobs move");
+    const rig = "rig-macos25F80-xcode17F42";
+    const rigJobs = Object.fromEntries(["build-test (part 1)", "build-test (part 2)", "vmm-rust", "macos-scripts"]
+        .map((name) => [`10/${name}`, rig]));
+    const toRig = (label) => runsOn(label, { CI_MACOS_LABEL: "micropod-ci" });
+    const asked = [];
+    const same = decide({ ...io({ images: rigJobs, current: (label) => {
+        asked.push(label);
+        return label === "micropod-ci" ? rig : imageOf(label);
+    } }), runsOn: toRig });
+    assert.deepEqual(runs(same), []);
+    assert.ok(asked.includes("micropod-ci") && !asked.includes("macos-26"), asked.join(" "));
+    // The newest rig job reported another rig's builds.
+    const other = decide({ ...io({ images: rigJobs,
+        current: (label) => (label === "micropod-ci" ? "rig-macos25F80-xcode17F51" : imageOf(label)) }), runsOn: toRig });
+    assert.deepEqual(runs(other).sort(), ["macos", "swift", "vmm"]);
+    assert.match(other.evidence.swift.why, /ran it on rig-macos25F80-xcode17F42, and micropod-ci now gives rig-macos25F80-xcode17F51/);
+    // Evidence from a hosted image does not skip a rig job.
+    const hosted = decide({ ...io({ current: (label) => (label === "micropod-ci" ? rig : imageOf(label)) }), runsOn: toRig });
+    assert.deepEqual(runs(hosted).sort(), ["macos", "swift", "vmm"]);
 });
 
 test("a job the base skipped needs the older run that ran it, with its inputs unchanged since", () => {
