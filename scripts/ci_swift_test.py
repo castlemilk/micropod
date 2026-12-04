@@ -6,7 +6,8 @@ test (about 17 s on CI) and runs every class in one serial process, and
 `swift test --parallel` starts one xctest process per test case (2700 of
 them). This runs what swift test runs on macOS, from the built .build: one
 xctest process per XCTest class, JOBS at a time, largest first, and Swift
-Testing's tests in one swiftpm-testing-helper process.
+Testing's tests in one swiftpm-testing-helper process. A class that passes
+prints one line; one that fails prints all its output.
 
     python3 scripts/ci_swift_test.py [--jobs N] [--only 'A|B' | --skip 'A|B']
 
@@ -29,6 +30,7 @@ import time
 
 EXECUTED = re.compile(r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?")
 SWIFT_TESTING = "Swift Testing"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 NO_TESTS = 69  # EX_UNAVAILABLE: swiftpm-testing-helper's filter matched no test, which swift test accepts
 
 
@@ -54,6 +56,12 @@ def executed(output: str) -> tuple:
     for match in EXECUTED.finditer(output):
         counts = (int(match.group(1)), int(match.group(2) or 0), int(match.group(3)))
     return counts
+
+
+def swift_testing_summary(output: str) -> str:
+    """Swift Testing's closing line ("Test run with 38 tests ... passed"), without colour."""
+    lines = [ANSI.sub("", line).strip(" \u2714\u2718\u25c7") for line in output.splitlines() if "Test run with" in line]
+    return lines[-1] if lines else "no tests"
 
 
 def xcrun(*args: str) -> str:
@@ -130,11 +138,14 @@ def main(argv) -> int:
             code = 0
         with lock:
             took[item] = time.monotonic() - started
-            if item != SWIFT_TESTING:
-                for i, count in enumerate(executed(output)):
-                    totals[i] += count
+            if item == SWIFT_TESTING:
+                what = swift_testing_summary(output)
+            else:
+                counts = executed(output)
+                totals[:] = [total + count for total, count in zip(totals, counts)]
+                what = f"{counts[0]} tests, {counts[1]} skipped"
             if code == 0:
-                print(f"::group::{item} passed ({took[item]:.1f} s)\n{output.rstrip()}\n::endgroup::")
+                print(f"{item} passed in {took[item]:.1f} s ({what})")
             else:
                 failed.append(item)
                 print(f"{output.rstrip()}\n::error::{item} failed (exit {code}) after {took[item]:.1f} s")

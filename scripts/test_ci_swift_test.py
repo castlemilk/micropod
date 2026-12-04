@@ -26,6 +26,11 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(runner.executed(output), (7, 3, 1))
         self.assertEqual(runner.executed("crashed"), (0, 0, 0))
 
+    def test_swift_testing_summary_is_its_closing_line(self):
+        output = "\x1b[90m\u25c7\x1b[0m Test run started.\n\x1b[92m\u2714\x1b[0m Test run with 38 tests in 3 suites passed after 0.2 seconds.\n"
+        self.assertEqual(runner.swift_testing_summary(output), "Test run with 38 tests in 3 suites passed after 0.2 seconds.")
+        self.assertEqual(runner.swift_testing_summary(""), "no tests")
+
 
 if __name__ == "__main__":
     unittest.main()

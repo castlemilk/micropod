@@ -169,13 +169,15 @@ jobs:
   # The Swift build and tests in two parts on two runners. Each part restores
   # the build cache, builds incrementally (swift build --build-tests) and runs
   # its tests with scripts/ci_swift_test.py: one xctest process per test
-  # class, four at a time (most tests wait on processes, sockets and timers,
-  # so four beat the runner's three cores), without swift test's second
-  # manifest load. Part 1 runs its test targets and part 2 every other one,
-  # so the parts cover the suite exactly and a new test target runs in part
-  # 2. Serial XCTest time per target (Dec 2026): App 130s, Runtime 92s,
-  # Integration 80s, API 78s, DockerShim 62s, Core 57s, the rest 40s; each
-  # part's tests took 4.5 min serially and 1.5 min this way.
+  # class, several at a time, without swift test's second manifest load.
+  # Part 1's snapshot tests keep a core busy, so it runs three at once (four
+  # took 115 s, three 89 s); part 2's tests mostly wait on processes,
+  # sockets and timers, so it runs four on the runner's three cores. Part 1
+  # runs its test targets and part 2 every other one, so the parts cover
+  # the suite exactly and a new test target runs in part 2. Serial XCTest
+  # time per target (Dec 2026): App 130s, Runtime 92s, Integration 80s, API
+  # 78s, DockerShim 62s, Core 57s, the rest 40s; each part's tests took 4.5
+  # min serially and 1.5 min this way.
   #
   # The .build cache is incremental because scripts/ci_source_mtimes.py,
   # run after the restore, gives each unchanged file the mtime the saving
@@ -248,7 +250,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$PART" in
-            1) python3 scripts/ci_swift_test.py --jobs 4 --only "$PART_1" ;;
+            1) python3 scripts/ci_swift_test.py --jobs 3 --only "$PART_1" ;;
             2) python3 scripts/ci_swift_test.py --jobs 4 --skip "$PART_1" ;;
             *) echo "::error::unknown part $PART"; exit 1 ;;
           esac
