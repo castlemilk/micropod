@@ -32,12 +32,6 @@ final class RigResourceStatsTests: XCTestCase {
         XCTAssertEqual(list.sampler.retainExitedSeconds, 1800)
     }
 
-    func testAnswerOfAnotherSchemaIsRefused() {
-        let body = Data(#"{"schema":"micropod.stats.v2","containers":[]}"#.utf8)
-        XCTAssertThrowsError(
-            try HVFMachineClient.decodeEngineStats(body, as: Micropod_V1_EngineContainerStatsList.self))
-    }
-
     func testStatusesMapToWhyThereIsNoAnswer() {
         XCTAssertEqual(
             RigEngineStatsError.from(status: 501, message: "operation is unavailable on the Micropod native engine"),

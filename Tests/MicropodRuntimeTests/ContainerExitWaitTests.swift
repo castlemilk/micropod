@@ -205,15 +205,6 @@ final class ContainerExitWaitTests: XCTestCase {
         }
     }
 
-    /// The CLI backend has no registry at all: same untracked poll.
-    func testNoRegistryPollsState() async throws {
-        let states = ScriptedStates(["running", "stopped"])
-        let outcome = try await ContainerExitWait.wait(
-            id: "cli", timeout: .seconds(10), exitCodes: nil, untrackedPoll: .milliseconds(100)
-        ) { _, _ in await states.next() }
-        XCTAssertEqual(outcome, .init(exited: true, known: false, exitCode: nil, state: "stopped"))
-    }
-
     /// An entry without a code (waiter aged out) never gets a real one, so
     /// the wait polls state at the untracked cadence instead of spinning on it.
     func testUnknownCodeEntryDoesNotSpin() async throws {

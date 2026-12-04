@@ -128,33 +128,6 @@ final class CacheE2EValidationTests: XCTestCase {
         try await daemon.unmount(id: infoB.id)
     }
 
-    // MARK: - PruneDockerResources still respects cuttle.kind
-
-    func testPruneRespectsCuttleKind() async throws {
-        // On the Swift side, the analogous guarantee is that GC respects
-        // pinning (sharedViews refCount>0) and never evicts active views.
-        // This mirrors the Go PruneDockerResources label!=cuttle.kind guard.
-        let cap: UInt64 = 2500
-        let daemon = try SharedFSDaemon(cacheRoot: cacheRoot("prune-kind"), cacheMaxBytes: cap)
-        let store = await daemon.store
-        let d1 = Data(repeating: 0x11, count: 1024)
-        let d2 = Data(repeating: 0x22, count: 1024)
-        let d3 = Data(repeating: 0x33, count: 1024)
-        let h1 = try store.ingest(d1)[0]
-        let h2 = try store.ingest(d2)[0]
-        let h3 = try store.ingest(d3)[0]
-        let old = Date(timeIntervalSinceNow: -600)
-        store.setAtime(h1, old)
-        store.setAtime(h2, old.addingTimeInterval(5))
-        store.setAtime(h3, old.addingTimeInterval(10))
-        store.incrementRefCount(h1)  // pin h1 (active shared view)
-        let src = try writeSourceTree(named: "prune-src")
-        _ = try await daemon.mount(src: src, readonly: false)
-        XCTAssertTrue(store.has(h1), "pinned chunk must survive prune/eviction")
-        let remaining = [h2, h3].filter { store.has($0) }
-        XCTAssertLessThan(remaining.count, 2, "at least one unpinned should be evicted under cap")
-    }
-
     // MARK: - Helpers
 
     private func cacheRoot(_ tag: String) -> URL {

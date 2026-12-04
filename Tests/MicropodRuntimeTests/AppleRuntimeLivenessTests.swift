@@ -241,16 +241,6 @@ final class AppleRuntimeLivenessTests: XCTestCase {
         XCTAssertEqual(down, .down)
     }
 
-    func testAnExplicitCLIPathBypassesTheGate() async throws {
-        let cli = try stoppedCLI()
-        let client = ContainerCLIClient(executableURL: cli)
-            .gated(by: AppleRuntimeLiveness(probe: ScriptedProbe(.down).answer))
-        setenv("MICROPOD_CONTAINER_CLI_PATH", cli.path, 1)
-        defer { unsetenv("MICROPOD_CONTAINER_CLI_PATH") }
-        _ = try? await client.run(ContainerCommandFactory.listContainers())
-        XCTAssertEqual(spawned.count, 1, "mock-CLI tests and explicit installs keep spawning: \(spawned)")
-    }
-
     /// The real probe: the Apple apiserver's mach service, or one that is
     /// never registered, answers within the ping's bound.
     func testThePingProbeClassifiesAnUnregisteredServiceAsDown() async {

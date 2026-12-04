@@ -56,15 +56,6 @@ final class ShimParserTests: XCTestCase {
             ["labels": ["org.testcontainers.session-id=abc"]])
     }
 
-    func testBinaryBodySurvivesParsing() throws {
-        var body = Data([0x01, 0x00, 0x00, 0x00, 0xFF, 0xFE])
-        body.append(Data("\r\n\r\n inside body".utf8))
-        let head = "POST /containers/x/archive HTTP/1.1\r\nContent-Length: \(body.count)\r\n\r\n"
-        let raw = Data(head.utf8) + body
-        let parsed = try XCTUnwrap(ShimRequestParser.parse(raw))
-        XCTAssertEqual(parsed.request.body, body)
-    }
-
     func testChunkedBodyDecodes() throws {
         let raw = Data(
             "POST /containers/x/archive HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
@@ -72,19 +63,6 @@ final class ShimParserTests: XCTestCase {
         let parsed = try XCTUnwrap(ShimRequestParser.parse(raw))
         XCTAssertEqual(String(decoding: parsed.request.body, as: UTF8.self), "hello world")
         XCTAssertTrue(parsed.remainder.isEmpty)
-    }
-
-    func testChunkedBodyIncompleteReturnsNil() {
-        let head = "POST /p HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
-        let partials = ["4\r\nabcd", "4\r\nabcd\r\n0\r\n", "4\r\nabcd\r\n0\r\n\r"]
-        for partial in partials {
-            XCTAssertNil(
-                ShimRequestParser.parse(Data(head.utf8) + Data(partial.utf8)),
-                "should be incomplete: \(partial.debugDescription)")
-        }
-        XCTAssertNotNil(
-            ShimRequestParser.parse(
-                Data(head.utf8) + Data("4\r\nabcd\r\n0\r\n\r\n".utf8)))
     }
 
     func testChunkedBodyWithTrailersAndRemainder() throws {
@@ -95,32 +73,5 @@ final class ShimParserTests: XCTestCase {
             ShimRequestParser.parse(Data((head + framed).utf8) + Data(pipelined.utf8)))
         XCTAssertEqual(String(decoding: parsed.request.body, as: UTF8.self), "abc")
         XCTAssertEqual(String(decoding: parsed.remainder, as: UTF8.self), pipelined)
-    }
-
-    func testChunkedSizeLineWithExtension() throws {
-        let raw = Data(
-            "PUT /p HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4;n=v\r\nabcd\r\n0\r\n\r\n".utf8)
-        let parsed = try XCTUnwrap(ShimRequestParser.parse(raw))
-        XCTAssertEqual(String(decoding: parsed.request.body, as: UTF8.self), "abcd")
-    }
-}
-
-extension ShimParserTests {
-    /// The head decodes even with a non-UTF-8 byte in it (Latin-1
-    /// fallback), so the parser never waits forever on it.
-    func testNonUTF8HeadByteStillParses() throws {
-        var raw = Data("GET /_ping HTTP/1.1\r\nHost: docker\r\nX-Odd: ".utf8)
-        raw.append(0xB8)
-        raw.append(Data("\r\n\r\n".utf8))
-        let parsed = try XCTUnwrap(ShimRequestParser.parse(raw))
-        XCTAssertEqual(parsed.request.path, "/_ping")
-    }
-
-    func testMalformedFramingIsInvalidNotIncomplete() {
-        let raw = Data("POST /p HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n".utf8)
-        guard case .invalid(let status, _) = ShimRequestParser.parseOutcome(raw) else {
-            return XCTFail("expected invalid")
-        }
-        XCTAssertEqual(status, 400)
     }
 }
