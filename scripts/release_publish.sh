@@ -35,6 +35,8 @@ fi
 TAG="v${VERSION}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RECORD="docs/qualified-releases/$TAG.json"
+# shellcheck source=scripts/release_lib.sh
+source "$ROOT/scripts/release_lib.sh"
 for tool in git gh jq; do
     command -v "$tool" >/dev/null 2>&1 || { echo "!! missing required tool: $tool" >&2; exit 1; }
 done
@@ -48,28 +50,31 @@ git cat-file -e "origin/master:$RECORD" 2>/dev/null || {
 POLICY="$(git show "origin/master:$RECORD" | jq -r .policy)"
 CHANNEL=stable
 [ "$POLICY" = workload-preserving-candidate ] && CHANNEL=qualification
-gh run list -R "$REPO" --workflow ci.yml --commit "$HEAD_SHA" --event push --json headSha,status,conclusion --limit 20 |
-    jq -e --arg sha "$HEAD_SHA" 'any(.[]; .headSha == $sha and .status == "completed" and .conclusion == "success")' >/dev/null || {
+# A record-only commit passes ci.yml in about a minute (its record check;
+# the code it does not change was tested on an ancestor). Wait for a run
+# still going rather than failing.
+release_ci_passed "$REPO" "$HEAD_SHA" || {
     echo "!! ci.yml has not passed on origin/master ($HEAD_SHA); publication requires it" >&2
     exit 1
 }
 
 echo "==> Dispatching publication of $TAG ($POLICY -> $CHANNEL feed) from master $HEAD_SHA"
-PREV_ID="$(gh run list -R "$REPO" --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
-gh workflow run release.yml -R "$REPO" --ref master -f publication_version="$TAG"
+PREV_ID="$(release_latest_run_id "$REPO" release.yml)"
+DISPATCHED=1
+gh workflow run release.yml -R "$REPO" --ref master -f publication_version="$TAG" || {
+    DISPATCHED=0
+    echo "!! the dispatch call failed; looking for a run it may have started anyway" >&2
+}
 if [ "$WATCH" -eq 0 ]; then
+    [ "$DISPATCHED" -eq 1 ] || exit 1
     echo "==> Dispatched (not watching). Then: scripts/release_verify.sh --channel $CHANNEL $VERSION"
     exit 0
 fi
-RUN_ID=""
-for _ in $(seq 1 30); do
-    RUN_ID="$(gh run list -R "$REPO" --workflow release.yml --event workflow_dispatch --limit 5 \
-        --json databaseId,headSha --jq "[.[] | select(.headSha == \"$HEAD_SHA\" and .databaseId > $PREV_ID)][0].databaseId // empty")"
-    [ -n "$RUN_ID" ] && break
-    sleep 2
-done
+RUN_ID="$(release_find_new_run "$REPO" release.yml "$HEAD_SHA" workflow_dispatch "$PREV_ID")"
 [ -n "$RUN_ID" ] || { echo "!! could not locate the publication run for $TAG" >&2; exit 1; }
-echo "==> Watching release.yml run $RUN_ID (approve the release-publication deployment if it waits)"
-gh run watch "$RUN_ID" -R "$REPO" --exit-status
+echo "==> Publication run $RUN_ID (approve the release-publication deployment if it waits)"
+# Publication is idempotent: if this wait gives up, rerunning dispatches a
+# run that finds the assets already public and only re-verifies.
+release_wait_run "$REPO" "$RUN_ID"
 # Pages deploys after the feed commit; give it time.
 bash "$ROOT/scripts/release_verify.sh" --repo "$REPO" --channel "$CHANNEL" --wait 900 "$VERSION"

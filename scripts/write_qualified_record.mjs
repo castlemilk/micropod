@@ -37,6 +37,40 @@ export function appcastSignature(xml, version) {
     return signatures[0];
 }
 
+const VERSION_TAG = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+
+/// What a release.yml dispatch was for, as { mode: "qualification" |
+/// "publication", version }: its run-name ("Qualify vX.Y.Z", "Publish
+/// vX.Y.Z"), or for a run from before release.yml had one, what
+/// release_record.sh read from its publication-inputs job's log
+/// (run.dispatch). null when neither says.
+export function dispatchOf(run) {
+    const title = /^(Qualify|Publish) (\S+)$/.exec(run.display_title ?? "");
+    if (title && VERSION_TAG.test(title[2])) {
+        return { mode: title[1] === "Qualify" ? "qualification" : "publication", version: title[2] };
+    }
+    const given = run.dispatch;
+    if (given && (given.mode === "qualification" || given.mode === "publication") && VERSION_TAG.test(given.version ?? "")) {
+        return { mode: given.mode, version: given.version };
+    }
+    return null;
+}
+
+/// The dispatch inputs a release.yml run's publication-inputs job log shows
+/// (its step env: "  QUALIFICATION: vX.Y.Z", "  PUBLICATION: "), as
+/// dispatchOf's { mode, version }, for runs from before release.yml's
+/// run-name. null unless exactly one of the two names a version.
+export function dispatchFromLog(text) {
+    const value = (name) => [...new Set([...text.replace(/\x1b\[[0-9;]*m/g, "")
+        .matchAll(new RegExp(`^\\S+ +${name}: *(\\S*) *$`, "gm"))].map((match) => match[1]))];
+    const [qualification, publication] = [value("QUALIFICATION"), value("PUBLICATION")];
+    const named = (values) => values.length === 1 && VERSION_TAG.test(values[0]);
+    const empty = (values) => values.length === 1 && values[0] === "";
+    if (named(qualification) && empty(publication)) return { mode: "qualification", version: qualification[0] };
+    if (named(publication) && empty(qualification)) return { mode: "publication", version: publication[0] };
+    return null;
+}
+
 function sha256(path) {
     return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
@@ -60,6 +94,11 @@ export function buildRecord({ release, run, directory, policy, evidencePath, roo
     if (run.head_sha !== source || run.event !== "workflow_dispatch" || run.path !== ".github/workflows/release.yml" ||
         run.status !== "completed" || run.conclusion !== "success") {
         throw new Error(`run ${run.id} is not the successful release.yml qualification of ${source}`);
+    }
+    const dispatch = dispatchOf(run);
+    if (dispatch?.mode !== "qualification" || dispatch.version !== tag) {
+        throw new Error(`run ${run.id} is not the qualification of ${tag}: it was dispatched for ${
+            dispatch ? `${dispatch.mode} of ${dispatch.version}` : "nothing it names"}`);
     }
     const assets = {};
     for (const asset of [...release.assets].sort((a, b) => a.name.localeCompare(b.name))) {

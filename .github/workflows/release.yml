@@ -27,6 +27,16 @@ name: Release
 #                                when a frozen source's workflows differ from
 #                                master (docs/qualified-release-publication.md)
 
+# What a run is for, readable from the API (display_title): the release
+# scripts tell a qualification of vX.Y.Z from a publication of the same
+# commit by this, never by timing or by which jobs are pending.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && inputs.qualification_version != '' && inputs.publication_version == ''
+  && format('Qualify {0}', inputs.qualification_version)
+  || github.event_name == 'workflow_dispatch' && inputs.publication_version != '' && inputs.qualification_version == ''
+  && format('Publish {0}', inputs.publication_version)
+  || format('Release {0}', github.ref_name) }}
+
 on:
   push:
     tags: ["v*"]
@@ -120,10 +130,12 @@ jobs:
           [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
           [ "$GITHUB_REF" = "refs/heads/master" ] || exit 1
           [ -n "$APPLE_SIGNING_IDENTITY" ] && [ -n "$MACOS_CERTIFICATE" ] && [ -n "$SPARKLE_ED25519_KEY" ] || exit 1
-          gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push \
-            --json headSha,status,conclusion --limit 20 > "$RUNNER_TEMP/source-checks.json"
-          jq -e --arg sha "$GITHUB_SHA" 'any(.[]; .headSha == $sha and .status == "completed" and .conclusion == "success")' \
-            "$RUNNER_TEMP/source-checks.json" >/dev/null
+          # ci.yml passed on this commit with every job run, none skipped on
+          # evidence from an ancestor (scripts/release_qualify.sh dispatches
+          # a full run when no push run ran them all).
+          # shellcheck source=scripts/release_lib.sh
+          source scripts/release_lib.sh
+          [ -n "$(release_ci_full_run "$GITHUB_REPOSITORY" "$GITHUB_SHA")" ]
           # Qualify once under a fresh version; never clobber an existing release.
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/release-tags.txt"
           if awk -v version="$VERSION" '$0 == version { found=1 } END { exit found ? 0 : 1 }' "$RUNNER_TEMP/release-tags.txt"; then exit 1; fi
@@ -204,18 +216,12 @@ jobs:
         with:
           go-version-file: .go-version
 
-      # The release build was 11 of this job's 13 minutes, mostly
-      # dependencies (BoringSSL, NIO, gRPC, Containerization) that rarely
-      # change. CI keeps a warm release build on master (a tag run can only
-      # restore master's caches); restore it so only changed modules compile.
-      - name: Toolchain fingerprint
-        run: echo "SWIFT_FINGERPRINT=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_ENV"
-      - uses: actions/cache/restore@v4
-        with:
-          path: .build
-          key: swiftpm-release-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: |
-            swiftpm-release-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-
+      # The release builds from a clean .build. A restored build cache could
+      # leave an older commit's product in .build/release, which
+      # package_app.sh copies when present, and nothing proves an incremental
+      # release build is byte-for-byte a clean one. The cache this restored
+      # never helped anyway: checkout gives every source a new mtime, so all
+      # of it compiled again (v0.14.5: 604 steps, 725 s).
 
       # The release payload verifier is the release's HVF gate: prove it
       # refuses each missing or unsigned asset before trusting its pass.

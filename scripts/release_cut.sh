@@ -104,5 +104,7 @@ done
 [ -n "$RUN_ID" ] || { echo "!! could not locate release.yml run for $TAG" >&2; exit 1; }
 
 echo "==> Watching release.yml run $RUN_ID for $TAG"
-gh run watch "$RUN_ID" -R "$REPO" --exit-status
+# shellcheck source=scripts/release_lib.sh
+source "$(dirname "$0")/release_lib.sh"
+release_wait_run "$REPO" "$RUN_ID"
 echo "==> Release $TAG completed successfully"
