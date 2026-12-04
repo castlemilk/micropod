@@ -1,214 +1,30 @@
 name: CI
 
+# EXPERIMENT (do not merge): measures where a warm Swift build-test spends
+# its time, and a build without debug info or the index store.
 on:
-  push:
-    branches: [master]
   pull_request:
-  # scripts/release_qualify.sh dispatches a full run on master's head when
-  # no run of the release source ran every job.
-  workflow_dispatch:
-    inputs:
-      full:
-        description: Run every job, skipping none on evidence from an ancestor
-        type: boolean
-        default: true
 
 concurrency:
   group: micropod-ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  # Which jobs this commit needs (scripts/ci_changes.mjs). A job is skipped
-  # only on evidence: a green master push run, at most 7 days old, in which
-  # that job ran and passed on the runner image it would get now, with
-  # nothing it reads changed since. Each job posts its image as a
-  # ci-environment notice for that. A workflow change, missing evidence, a
-  # dispatch or any error runs everything. A commit of reviewed release
-  # records alone runs only release-record (and any job without evidence).
-  # Skipped jobs report as skipped, so this run's conclusion is success only
-  # when every job that had to run passed; a release source needs a run in
-  # which every job ran (release_qualify.sh, release.yml). Jobs run unless
-  # their output is exactly 'false', so a missing output runs them.
-  changes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-      checks: read # the ci-environment notices of earlier runs' jobs
-    outputs:
-      swift: ${{ steps.decide.outputs.swift }}
-      vmm: ${{ steps.decide.outputs.vmm }}
-      guest: ${{ steps.decide.outputs.guest }}
-      sdk: ${{ steps.decide.outputs.sdk }}
-      lint: ${{ steps.decide.outputs.lint }}
-      other: ${{ steps.decide.outputs.other }}
-      record_check: ${{ steps.decide.outputs.record_check }}
-      records: ${{ steps.decide.outputs.records }}
-      base: ${{ steps.decide.outputs.base }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          filter: blob:none
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-      - id: decide
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CI_FULL: ${{ inputs.full }}
-        run: node scripts/ci_changes.mjs
-
-  # Reviewed release records (docs/qualified-releases/vX.Y.Z.json): what a
-  # record-only commit runs instead of the suites. Each record's source must
-  # be an ancestor that passed ci.yml, qualified by the run it names, with a
-  # feed item its policy admits (scripts/ci_record_check.mjs). When the
-  # checker itself changes, it checks the newest record.
-  release-record:
-    needs: changes
-    if: needs.changes.outputs.record_check == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          filter: blob:none
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-      - name: Release record and publication policy tests
-        run: node --test scripts/release_publication.test.mjs scripts/write_qualified_record.test.mjs scripts/ci_record_check.test.mjs scripts/ci_changes.test.mjs
-      - name: Check the records
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RECORDS: ${{ needs.changes.outputs.records }}
-        run: |
-          set -euo pipefail
-          if [ -n "$RECORDS" ]; then
-            # Space-separated docs/qualified-releases/vX.Y.Z.json paths.
-            # shellcheck disable=SC2086
-            node scripts/ci_record_check.mjs $RECORDS
-          else
-            node scripts/ci_record_check.mjs --newest
-          fi
-
-  generated-sdk:
-    needs: changes
-    if: needs.changes.outputs.sdk != 'false'
+  probe:
+    name: probe (${{ matrix.mode }})
     runs-on: macos-26
-    steps:
-      - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
-      - uses: actions/checkout@v7
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: .go-version
-          cache-dependency-path: sdk/go/go.sum
-      - name: Verify generated SDKs
-        run: scripts/gen-sdk.sh --check
-
-  lint:
-    needs: changes
-    if: needs.changes.outputs.lint != 'false'
-    runs-on: macos-26
-    steps:
-      - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
-      - uses: actions/checkout@v7
-      - name: Lint workflows
-        run: |
-          brew install actionlint
-          actionlint .github/workflows/*.yml
-      - name: Release publication policy tests
-        run: node --test scripts/release_publication.test.mjs
-      - name: Qualified release record tests
-        run: node --test scripts/write_qualified_record.test.mjs
-      - name: CI change set, record check and release helper tests
-        run: node --test scripts/ci_changes.test.mjs scripts/ci_record_check.test.mjs scripts/release_lib.test.mjs
-      - name: Appcast policy and feed offer tests
-        run: python3 -m unittest discover -s scripts -p 'test_appcast_policy.py' -v
-      - name: Content-derived source mtime tests
-        run: python3 -m unittest discover -s scripts -p 'test_ci_source_mtimes.py' -v
-      - name: Rig cutover script tests
-        run: node --test scripts/rig_cutover_hvf.test.mjs
-      - name: Qualify shell syntax gate
-        run: node --test scripts/check_shell_syntax.test.mjs
-      - name: Release payload verifier tests
-        run: node --test scripts/verify_release_payload.test.mjs
-      - name: HVF base disk staging tests
-        run: node --test scripts/stage_hvf_base_disk.test.mjs
-      - name: Lint shell scripts
-        run: bash scripts/check_shell_syntax.sh
-      - name: Lint protos
-        run: |
-          brew install buf
-          buf lint
-      - name: Swift format check
-        run: swift format lint --strict --recursive Sources Tests Package.swift
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: .go-version
-      # The sandbox guest helper is linux-only: vet and cross-build it here
-      # (its tests need a Linux kernel — they run in a sandbox locally).
-      - name: Guest helper (linux/arm64)
-        run: |
-          test -z "$(gofmt -l guest)" || { gofmt -l guest; exit 1; }
-          cd guest && GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
-
-  # The Swift build and tests in two parts on two runners. Each part restores
-  # the build cache, builds incrementally (swift build --build-tests) and runs
-  # its tests serially in one process (swift test --skip-build), as a single
-  # job did. Part 1 selects its test targets and part 2 runs every test part 1
-  # does not select, so the parts cover the suite exactly and a new test
-  # target runs in part 2. Serial XCTest time per target (Dec 2026): App
-  # 130s, Runtime 92s, Integration 80s, API 78s, DockerShim 62s, Core 57s,
-  # the rest 40s. swift test --parallel cut each part's tests by a quarter
-  # to a third, but runs three test processes on the runner's three cores,
-  # and under that load ContainerCLIClientTests'
-  # testStreamFinishesPromptlyAfterExit missed its 1.5 s budget.
-  #
-  # The .build cache is incremental because scripts/ci_source_mtimes.py,
-  # run after the restore, gives each unchanged file the mtime the saving
-  # build saw and each changed, new or deleted-beside file the time now
-  # (with checkout's mtimes all 1219 steps ran on every restore; with mtimes
-  # in the past a changed C header left stale Swift objects, because the
-  # Swift driver judges headers by age). The key carries the toolchain; the
-  # C headers and the inputs the build graph does not track
-  # (scripts/ci_swift_env.sh), because SwiftPM never recompiles a module
-  # that sees a C module through another one; and the runner image, because
-  # each image's Xcode and SDK headers have their own mtimes and every C
-  # file compiles again on another image.
-  #
-  # A pull request restores the build of its base commit, or the newest one
-  # for the same toolchain, and saves nothing: its cache would serve it alone
-  # and each is 1.5 GB of the repository's 10 GB. A master push restores the
-  # newest earlier master build and part 1 saves the new one before testing,
-  # so a failing test still leaves the build for the next push. Re-running
-  # with debug logging builds from scratch.
-  build-test-part:
-    name: build-test (part ${{ matrix.part }})
-    needs: changes
-    if: needs.changes.outputs.swift != 'false'
-    runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        mode: [warm-p1, warm-p2, nodebug]
     env:
-      PART: ${{ matrix.part }}
-      PART_1: MicropodAppTests|MicropodIntegrationTests|MicropodCoreTests
+      MODE: ${{ matrix.mode }}
+      PART_1: MicropodAppTests,MicropodIntegrationTests,MicropodCoreTests
+      PART_2: MicropodAPITests,MicropodCLITests,MicropodDockerShimTests,MicropodMCPTests,MicropodRuntimeHostKitTests,MicropodRuntimeTests,MicropodSharedFSTests
     steps:
       - name: Runner image
         run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
@@ -217,129 +33,84 @@ jobs:
         run: bash scripts/ci_swift_env.sh >> "$GITHUB_ENV"
       - name: Restore Swift debug build
         id: restore
-        if: runner.debug != '1'
+        if: matrix.mode != 'nodebug'
         uses: actions/cache/restore@v4
         with:
           path: .build
-          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.event.pull_request.base.sha || github.sha }}
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.event.pull_request.base.sha }}
           restore-keys: |
             swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-
             swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-
+      - name: Restore experimental build
+        id: restore-exp
+        if: matrix.mode == 'nodebug'
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: exp-nodebug-${{ runner.os }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
+          restore-keys: |
+            exp-nodebug-${{ runner.os }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-
       - name: Source mtimes against the restored build
         run: python3 scripts/ci_source_mtimes.py
+      - name: Probe
+        run: |
+          set -x
+          du -sh .build/* 2>/dev/null | sort -h || true
+          du -sh .build/arm64-apple-macosx/debug/* 2>/dev/null | sort -h | tail -30 || true
+          ls -la ~/Library/Caches/org.swift.swiftpm/ || true
+          sysctl -n hw.ncpu hw.memsize
+          time swift package describe --type json > /dev/null
+          if [ "$MODE" = warm-p1 ]; then
+            time swift package show-dependencies > /dev/null
+            time swift package show-dependencies > /dev/null
+          fi
+          if [ "$MODE" = nodebug ]; then
+            time swift package --manifest-cache local show-dependencies > /dev/null
+            time swift package --manifest-cache local show-dependencies > /dev/null
+          fi
       - name: Build
-        env:
-          MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
-          swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
-          compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
-          echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Save Swift debug build
-        if: matrix.part == 1 && github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
+          stamp() { perl -MTime::HiRes=time -pe 'BEGIN { $| = 1 } printf "%.3f ", time'; }
+          case "$MODE" in
+            warm-p1)
+              time swift build --build-tests --very-verbose 2>&1 | stamp > "$RUNNER_TEMP/vv.log"
+              grep -E '\] (Compiling|Linking|Planning|Emitting|Generating|Write|Copying)|Build complete|Fetching|Updating|Cloning' "$RUNNER_TEMP/vv.log" | head -200
+              echo "== second, no-op build"
+              time swift build --build-tests 2>&1 | tail -20
+              ;;
+            warm-p2)
+              mv .build/repositories "$RUNNER_TEMP/repositories"
+              time swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -vE '\] Compiling ' | tail -60
+              grep -c -E '\] Compiling ' "$RUNNER_TEMP/build.log" || true
+              ls .build
+              ;;
+            nodebug)
+              time swift build --build-tests -debug-info-format none --disable-index-store --manifest-cache local 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -vE '\] Compiling ' | tail -60
+              grep -c -E '\] Compiling ' "$RUNNER_TEMP/build.log" || true
+              echo "== second, no-op build"
+              time swift build --build-tests -debug-info-format none --disable-index-store --manifest-cache local 2>&1 | tail -20
+              du -sh .build/* | sort -h
+              du -sh .build/arm64-apple-macosx/debug/* | sort -h | tail -30
+              ;;
+          esac
+      - name: Save experimental build
+        if: matrix.mode == 'nodebug' && steps.restore-exp.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .build
-          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
+          key: exp-nodebug-${{ runner.os }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
       - name: Test
         run: |
           set -euo pipefail
-          case "$PART" in
-            1) swift test --skip-build --filter "^(${PART_1})\." ;;
-            2) swift test --skip-build --skip "^(${PART_1})\." ;;
-            *) echo "::error::unknown part $PART"; exit 1 ;;
+          case "$MODE" in
+            warm-p1) time python3 scripts/ci_swift_test.py --jobs 3 --targets "$PART_1" ;;
+            warm-p2) time python3 scripts/ci_swift_test.py --jobs 4 --targets "$PART_2" ;;
+            nodebug) time python3 scripts/ci_swift_test.py --jobs 3 ;;
           esac
-
-  # The check named build-test: passes when every part passed, or when no
-  # Swift input changed since an ancestor on which ci.yml passed.
-  build-test:
-    needs: [changes, build-test-part]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Every part passed, or nothing Swift reads changed
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          SWIFT: ${{ needs.changes.outputs.swift }}
-          PARTS: ${{ needs.build-test-part.result }}
-          BASE: ${{ needs.changes.outputs.base }}
-        run: |
-          set -euo pipefail
-          [ "$CHANGES" = success ] || { echo "::error::the changes job ended '$CHANGES'"; exit 1; }
-          if [ "$SWIFT" = false ] && [ "$PARTS" = skipped ]; then
-            echo "Nothing the Swift build or tests read changed since $BASE, where ci.yml passed."
-            exit 0
-          fi
-          [ "$PARTS" = success ] || { echo "::error::build-test parts ended '$PARTS'"; exit 1; }
-
-  vmm-rust:
-    needs: changes
-    if: needs.changes.outputs.vmm != 'false'
-    runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
-      - uses: actions/checkout@v7
-      - name: Check and test Rust VMM
-        run: |
-          set -euo pipefail
-          cd vmm
-          cargo check --locked
-          cargo test --locked
-
-  guest-go:
-    needs: changes
-    if: needs.changes.outputs.guest != 'false'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    steps:
-      - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: .go-version
-          cache-dependency-path: guest/runner/go.sum
-      - name: Test vmm/guest-init
-        run: |
-          set -euo pipefail
-          cd vmm/guest-init
-          go vet ./...
-          go test ./...
-      - name: Test guest/runner
-        run: |
-          set -euo pipefail
-          cd guest/runner
-          go vet ./...
-          sudo env "PATH=$PATH" go test ./...
-
-  cache-eval-fast:
-    needs: changes
-    if: needs.changes.outputs.other != 'false'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: .go-version
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-      - name: Test cache receipt normalization
-        run: python3 -m unittest discover -s scripts -p 'test_bench_ci_cache_eval.py' -v
-      - name: Measure deterministic offline Go/npm cache reuse
-        run: |
-          python3 scripts/bench_ci_cache_eval.py --layers host --clients 1 4 --rounds 2 --output "$RUNNER_TEMP/cache-eval.json" --markdown "$RUNNER_TEMP/cache-eval.md"
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && matrix.mode == 'warm-p1'
         with:
-          name: cache-eval-fast
-          path: |
-            ${{ runner.temp }}/cache-eval.json
-            ${{ runner.temp }}/cache-eval.md
+          name: very-verbose-build
+          path: ${{ runner.temp }}/vv.log
           if-no-files-found: ignore
