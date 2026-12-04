@@ -13,7 +13,83 @@ permissions:
   contents: read
 
 jobs:
+  # Which jobs this commit needs (scripts/ci_changes.mjs). A job is skipped
+  # only when nothing it reads changed since the nearest ancestor on which
+  # ci.yml passed on master; a workflow change, missing evidence or any error
+  # runs everything. A commit of reviewed release records alone runs only
+  # release-record. Skipped jobs report as skipped, so this run's conclusion,
+  # which release_qualify.sh, release_publish.sh and release.yml require, is
+  # success only when every job that had to run passed. Jobs run unless their
+  # output is exactly 'false', so a missing output runs them.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      swift: ${{ steps.decide.outputs.swift }}
+      vmm: ${{ steps.decide.outputs.vmm }}
+      guest: ${{ steps.decide.outputs.guest }}
+      sdk: ${{ steps.decide.outputs.sdk }}
+      lint: ${{ steps.decide.outputs.lint }}
+      other: ${{ steps.decide.outputs.other }}
+      record_check: ${{ steps.decide.outputs.record_check }}
+      records: ${{ steps.decide.outputs.records }}
+      base: ${{ steps.decide.outputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci_changes.mjs
+
+  # Reviewed release records (docs/qualified-releases/vX.Y.Z.json): what a
+  # record-only commit runs instead of the suites. Each record's source must
+  # be an ancestor that passed ci.yml, qualified by the run it names, with a
+  # feed item its policy admits (scripts/ci_record_check.mjs). When the
+  # checker itself changes, it checks the newest record.
+  release-record:
+    needs: changes
+    if: needs.changes.outputs.record_check == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Release record and publication policy tests
+        run: node --test scripts/release_publication.test.mjs scripts/write_qualified_record.test.mjs scripts/ci_record_check.test.mjs scripts/ci_changes.test.mjs
+      - name: Check the records
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORDS: ${{ needs.changes.outputs.records }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RECORDS" ]; then
+            # Space-separated docs/qualified-releases/vX.Y.Z.json paths.
+            # shellcheck disable=SC2086
+            node scripts/ci_record_check.mjs $RECORDS
+          else
+            node scripts/ci_record_check.mjs --newest
+          fi
+
   generated-sdk:
+    needs: changes
+    if: needs.changes.outputs.sdk != 'false'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
@@ -28,6 +104,8 @@ jobs:
         run: scripts/gen-sdk.sh --check
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.lint != 'false'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
@@ -39,6 +117,8 @@ jobs:
         run: node --test scripts/release_publication.test.mjs
       - name: Qualified release record tests
         run: node --test scripts/write_qualified_record.test.mjs
+      - name: CI change set, record check and release helper tests
+        run: node --test scripts/ci_changes.test.mjs scripts/ci_record_check.test.mjs scripts/release_lib.test.mjs
       - name: Appcast policy and feed offer tests
         run: python3 -m unittest discover -s scripts -p 'test_appcast_policy.py' -v
       - name: Rig cutover script tests
@@ -67,25 +147,84 @@ jobs:
           test -z "$(gofmt -l guest)" || { gofmt -l guest; exit 1; }
           cd guest && GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
 
-  build-test:
+  # The Swift suite in three parts on three runners. Each part builds
+  # everything once (swift build --build-tests) and runs its test targets in
+  # one serial process, as the single job did. The parts cover the suite
+  # exactly by construction: parts 1 and 2 select their targets and part 3
+  # runs every test neither selects, so a new target runs in part 3. Serial
+  # XCTest time per target on master (Dec 2026): App 130s, Runtime 92s,
+  # Integration 80s, API 78s, DockerShim 62s, Core 57s, the rest 40s.
+  build-test-part:
+    name: build-test (part ${{ matrix.part }})
+    needs: changes
+    if: needs.changes.outputs.swift != 'false'
     runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    env:
+      PART: ${{ matrix.part }}
+      PART_1: MicropodAppTests|MicropodIntegrationTests
+      PART_2: MicropodRuntimeTests|MicropodAPITests
     steps:
       - uses: actions/checkout@v7
       - name: Toolchain fingerprint
         run: echo "SWIFT_FINGERPRINT=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_ENV"
       - name: Restore Swift debug build
-        uses: actions/cache@v4
+        id: restore
+        uses: actions/cache/restore@v4
         with:
           path: .build
           key: swiftpm-debug-${{ runner.os }}-${{ runner.arch }}-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
           restore-keys: |
             swiftpm-debug-${{ runner.os }}-${{ runner.arch }}-${{ env.SWIFT_FINGERPRINT }}-${{ hashFiles('Package.resolved') }}-
       - name: Build
-        run: swift build
+        run: swift build --build-tests
       - name: Test
-        run: swift test
+        run: |
+          set -euo pipefail
+          case "$PART" in
+            1) swift test --skip-build --filter "^(${PART_1})\." ;;
+            2) swift test --skip-build --filter "^(${PART_2})\." ;;
+            3) swift test --skip-build --skip "^(${PART_1}|${PART_2})\." ;;
+            *) echo "::error::unknown part $PART"; exit 1 ;;
+          esac
+      # One part saves the build, as the single job did.
+      - name: Save Swift debug build
+        if: success() && matrix.part == 1 && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+
+  # The check named build-test: passes when every part passed, or when no
+  # Swift input changed since an ancestor on which ci.yml passed.
+  build-test:
+    needs: [changes, build-test-part]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed, or nothing Swift reads changed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SWIFT: ${{ needs.changes.outputs.swift }}
+          PARTS: ${{ needs.build-test-part.result }}
+          BASE: ${{ needs.changes.outputs.base }}
+        run: |
+          set -euo pipefail
+          [ "$CHANGES" = success ] || { echo "::error::the changes job ended '$CHANGES'"; exit 1; }
+          if [ "$SWIFT" = false ] && [ "$PARTS" = skipped ]; then
+            echo "Nothing the Swift build or tests read changed since $BASE, where ci.yml passed."
+            exit 0
+          fi
+          [ "$PARTS" = success ] || { echo "::error::build-test parts ended '$PARTS'"; exit 1; }
 
   vmm-rust:
+    needs: changes
+    if: needs.changes.outputs.vmm != 'false'
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -98,6 +237,8 @@ jobs:
           cargo test --locked
 
   guest-go:
+    needs: changes
+    if: needs.changes.outputs.guest != 'false'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
@@ -120,6 +261,8 @@ jobs:
           sudo env "PATH=$PATH" go test ./...
 
   cache-eval-fast:
+    needs: changes
+    if: needs.changes.outputs.other != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -148,7 +291,8 @@ jobs:
   # only restore caches from its own tag or master, so master pushes save
   # the release .build (SwiftPM restores it; only changed modules compile).
   release-build-cache:
-    if: github.event_name == 'push'
+    needs: changes
+    if: github.event_name == 'push' && needs.changes.outputs.swift != 'false'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
