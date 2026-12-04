@@ -60,8 +60,12 @@ jobs:
       # repository; on GitHub's macos-26 for anything else, so a fork's
       # pull request never reaches a rig. That routing is only a default: a
       # fork's pull request runs ci.yml as the fork wrote it, so each rig
-      # runner's job-started hook (scripts/ci_rig_guard.py, installed outside
-      # any checkout) fails every job but these before its first step.
+      # runner's job-started hook (scripts/ci_rig_hook.sh with
+      # ci_rig_guard.py, installed outside any checkout) stops every job but
+      # these before its first step: it kills the job's Runner.Worker, since
+      # a failed hook alone still lets the runner run the job's always()
+      # steps. Such a job fails with no log on GitHub; the rig's
+      # stopped-jobs.log (scripts/ci_rig_runner.sh status) says why.
       #
       # The repository variable CI_RUNNER=hosted sends every job to GitHub's
       # runners: a rig job waits in GitHub's queue while every rig runner is
@@ -464,9 +468,11 @@ jobs:
     steps:
       - name: Runner image
         run: |
-          # A rig has no image: its macOS and Xcode builds are what a job there runs with.
+          # A rig has no image: its macOS and Xcode builds, and the rig user's
+          # rustup toolchain (~/.cargo/bin, which differs from rig to rig),
+          # are what a job there runs with.
           if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-            echo "::notice title=ci-environment::rig-macos$(sw_vers -buildVersion)-xcode$(xcodebuild -version | awk '/^Build version/ {print $3}')"
+            echo "::notice title=ci-environment::rig-macos$(sw_vers -buildVersion)-xcode$(xcodebuild -version | awk '/^Build version/ {print $3}')-rustc$(rustc -V | awk '{print $2}')-cargo$(cargo -V | awk '{print $2}')"
           else
             echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
           fi

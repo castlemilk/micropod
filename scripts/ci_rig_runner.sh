@@ -28,9 +28,13 @@
 #                keepalives), which downloads actions/runner and supervises it
 #   runner       ~/.cuttlefish/github-runners/castlemilk_micropod/ (its _work
 #                keeps the checkout and its .build between jobs)
-#   hook         ~/.cuttlefish/runner-hooks/castlemilk_micropod/: the job-started
-#                hook and scripts/ci_rig_guard.py, copied out of the checkout so
-#                no job can change them
+#   hook         ~/.cuttlefish/runner-hooks/castlemilk_micropod/: job-started.sh
+#                (scripts/ci_rig_hook.sh with this rig's paths),
+#                scripts/ci_rig_guard.py, and checksums.sha256: the SHA-256
+#                of those two, the runner's .env and .path, the keepalive and
+#                the LaunchAgent, which the hook checks before every job;
+#                stopped-jobs.log, the jobs the hook stopped and why (GitHub
+#                keeps no log of a job whose Runner.Worker was killed)
 #
 # micropod-ci-swift: install adds it when a copy of /bin/sleep runs on this
 # Mac. Some Swift tests run copies of /bin/sleep, /bin/cat or /usr/bin/nc,
@@ -43,20 +47,62 @@
 # workflow asks for, then writes .env and registers again with micropod-ci:
 # register replaces a directory without a complete runner, .env included, so
 # the runner never takes a micropod-ci job without them.
-#   ACTIONS_RUNNER_HOOK_JOB_STARTED  the hook: ci_rig_guard.py fails any job a
-#       fork could have written (a fork's pull request, any event but push,
-#       workflow_dispatch and a same-repository pull_request), empties the
-#       runner's gh configuration, then runs the rig's own pre-job hook
+#   ACTIONS_RUNNER_HOOK_JOB_STARTED  the hook (scripts/ci_rig_hook.sh says
+#       what it does): it stops every job a fork could have written (a
+#       fork's pull request, any event but push, workflow_dispatch and a
+#       same-repository pull_request) by killing the job's Runner.Worker,
+#       and every job while a file it checks differs from the record; it
+#       readies the persistent workspace for checkout (ci_rig_guard.py),
+#       then runs the rig's own pre-job hook
 #       (~/.cuttlefish/bin/runner-pre-job-hook.sh: it empties the runner's
-#       gcloud configuration, CLOUDSDK_CONFIG, and checks the disk)
+#       gcloud configuration, CLOUDSDK_CONFIG, and checks the disk; it is
+#       Cuttlefish's, which updates it, so not in the record)
 #   GH_CONFIG_DIR=<runner>/_gh       gh, and git's gh credential helper, find no
 #                                    login: a job uses the GITHUB_TOKEN it is given
 #   DOCKER_CONFIG=<runner>/_docker-empty   no registry logins (ci.yml uses no Docker)
 #   SSH_AUTH_SOCK=/dev/null          not the rig user's ssh-agent
 #   RIG_SKIP_DOCKER_PREFLIGHT=1      the rig hook does not probe a container runtime
 # These keep the rig user's credentials out of a job's ordinary tools. They are
-# no boundary: a job runs as the rig's user and can read that user's files.
-# Only trusted code may run here; that is what the hook enforces.
+# no boundary, and nor is the hook against a job it lets through: every job
+# runs as the rig's user, as the runner, the hook and their records do. A
+# job can read that user's files and keychain (the gh login the keepalive
+# mints tokens with included), rewrite the hook and its record together,
+# change .env, the toolchains and caches later jobs use, or start the runner
+# without the hook. The record only detects a change made without updating
+# it. So the hook keeps a fork's code off the rig, and keeps the checkout
+# from running what an earlier job left in its .git; only code trusted with
+# the rig user's account may run here (a push, a dispatch, a pull request
+# from a branch of this repository).
+#
+# Isolation needs the owner, with sudo, and is not done here. Root-owned
+# hook files alone change nothing while the runner runs as the rig's user,
+# which owns the runner's .env, binaries and credentials and its
+# LaunchAgents. A user of its own keeps a job, and whatever it changes (the
+# hook's .env line included), away from the owner's account (keychain, gh
+# and ssh logins, the other runners), though not from later jobs of that
+# user (that takes a fresh machine per job). Untested here; on each rig:
+#   sudo sysadminctl -addUser micropodci -fullName 'Micropod CI' -password "$(openssl rand -base64 24)"
+#   sudo -iu micropodci /bin/bash -c 'mkdir runner && cd runner && curl -fsSL https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz | tar xz'
+#   gh api -X POST repos/castlemilk/micropod/actions/runners/registration-token --jq .token |
+#     sudo -iu micropodci /bin/bash -c 'cd runner && ./config.sh --unattended --disableupdate --url https://github.com/castlemilk/micropod --name "micropodci-$(hostname -s)" --labels cuttlefish,micropod-ci --token "$(cat)"'
+#   sudo install -d -o root -g wheel -m 755 /Library/MicropodCI
+#   sudo install -o root -g wheel -m 644 scripts/ci_rig_guard.py /Library/MicropodCI/
+#   sed -e 's|@REPO@|castlemilk/micropod|' -e 's|@RUNNER_DIR@|/Users/micropodci/runner|' \
+#       -e 's|@HOOK_DIR@|/Library/MicropodCI|' -e 's|@RIG_HOOK@|/usr/bin/true|' scripts/ci_rig_hook.sh |
+#     sudo tee /Library/MicropodCI/job-started.sh >/dev/null && sudo chmod 755 /Library/MicropodCI/job-started.sh
+#   sudo shasum -a 256 /Library/MicropodCI/job-started.sh /Library/MicropodCI/ci_rig_guard.py |
+#     sudo tee /Library/MicropodCI/checksums.sha256 >/dev/null
+#   echo ACTIONS_RUNNER_HOOK_JOB_STARTED=/Library/MicropodCI/job-started.sh | sudo -u micropodci tee -a /Users/micropodci/runner/.env
+#   P=/Library/LaunchDaemons/sh.micropodci.runner.plist
+#   sudo /usr/libexec/PlistBuddy -c 'Add :Label string sh.micropodci.runner' -c 'Add :UserName string micropodci' \
+#       -c 'Add :ProgramArguments array' -c 'Add :ProgramArguments:0 string /Users/micropodci/runner/run.sh' \
+#       -c 'Add :EnvironmentVariables dict' -c 'Add :EnvironmentVariables:HOME string /Users/micropodci' \
+#       -c 'Add :RunAtLoad bool true' -c 'Add :KeepAlive bool true' "$P"
+#   sudo launchctl bootstrap system "$P"
+#   scripts/ci_rig_runner.sh uninstall    # as the rig's user: this runner goes
+# This install cannot do it: Cuttlefish's register mints a registration
+# token with an admin gh login at every start, and that login must not live
+# in micropodci's account.
 #
 # GitHub queues a job for a runner that is busy or offline, for up to 24
 # hours. With every rig down, set the repository variable CI_RUNNER=hosted
@@ -80,6 +126,9 @@ LABEL="sh.cuttlefish.github-runner.${SLUG}"
 PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
 LOG="/tmp/cuttlefish-runner-${SLUG}.log"
 RIG_HOOK="${RIG_HOME}/bin/runner-pre-job-hook.sh"
+RECORD="${HOOK_DIR}/checksums.sha256"
+# The PATH of the keepalive, so of the runner and its jobs (write_keepalive).
+RUNNER_PATH="/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.cargo/bin:/usr/local/bin:/opt/homebrew/bin"
 NAME="cuttlefish-$(hostname -s)"
 DOMAIN="gui/$(id -u)"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -149,25 +198,7 @@ cmd_install() {
     ok "labels ${labels}"
 
     mkdir -p "$HOOK_DIR" "$RUNNER_DIR" "$(dirname "$WRAPPER")" "$(dirname "$PLIST")"
-    cp "${HERE}/ci_rig_guard.py" "${HOOK_DIR}/ci_rig_guard.py"
-    chmod 644 "${HOOK_DIR}/ci_rig_guard.py"
-    # printf, not heredocs, as Cuttlefish's scripts/onboard-repo.sh writes its
-    # files: bash 5.1 and later can deadlock on a heredoc bigger than a pipe.
-    printf '%s\n' \
-        '#!/bin/bash' \
-        "# ${REPO}'s rig runner: its job-started hook (ACTIONS_RUNNER_HOOK_JOB_STARTED)," \
-        "# written by scripts/ci_rig_runner.sh of ${REPO}. It runs before each job's first" \
-        '# step; a non-zero exit fails the job at "Set up runner".' \
-        'set -euo pipefail' \
-        '# 1. Only jobs a fork cannot have written.' \
-        "/usr/bin/python3 -I '${HOOK_DIR}/ci_rig_guard.py' --repository '${REPO}'" \
-        "# 2. gh's configuration (GH_CONFIG_DIR) starts empty: no login an earlier job made." \
-        "rm -rf '${RUNNER_DIR}/_gh'" \
-        "mkdir -m 700 '${RUNNER_DIR}/_gh'" \
-        '# 3. The pre-job hook every runner of this rig runs (gcloud configuration, disk).' \
-        "exec '${RIG_HOOK}'" \
-        >"${HOOK_DIR}/job-started.sh"
-    chmod 755 "${HOOK_DIR}/job-started.sh"
+    write_hook
     ok "hook ${HOOK_DIR}/job-started.sh"
 
     write_plist
@@ -192,10 +223,45 @@ cmd_install() {
     set_env DOCKER_CONFIG "${RUNNER_DIR}/_docker-empty"
     set_env SSH_AUTH_SOCK /dev/null
     set_env RIG_SKIP_DOCKER_PREFLIGHT 1
-    ok "runner environment ${RUNNER_DIR}/.env"
+    # What register's config.sh writes there (env.sh: echo $PATH>.path).
+    printf '%s\n' "$RUNNER_PATH" >"${RUNNER_DIR}/.path"
+    ok "runner environment ${RUNNER_DIR}/.env and .path"
     write_keepalive "$gh" "$cuttle" "$labels"
+    write_record
     start_and_wait "${labels##*,}"
+    check_record || die "registering changed a file after install recorded it (above); every job will be refused until that is fixed"
+    ok "record ${RECORD} matches"
 }
+
+# write_hook: the job-started hook, from scripts/ci_rig_hook.sh with this
+# rig's paths, and the guard it runs, outside any checkout.
+write_hook() {
+    local value
+    for value in "$REPO" "$RUNNER_DIR" "$HOOK_DIR" "$RIG_HOOK"; do
+        case "$value" in *"'"* | *"|"* | *"&"* | *"\\"*) die "the hook cannot hold the path ${value}" ;; esac
+    done
+    cp "${HERE}/ci_rig_guard.py" "${HOOK_DIR}/ci_rig_guard.py"
+    chmod 644 "${HOOK_DIR}/ci_rig_guard.py"
+    sed -e "s|@REPO@|${REPO}|g" -e "s|@RUNNER_DIR@|${RUNNER_DIR}|g" \
+        -e "s|@HOOK_DIR@|${HOOK_DIR}|g" -e "s|@RIG_HOOK@|${RIG_HOOK}|g" \
+        "${HERE}/ci_rig_hook.sh" >"${HOOK_DIR}/job-started.sh"
+    chmod 755 "${HOOK_DIR}/job-started.sh"
+    ! grep -q '@[A-Z_]*@' "${HOOK_DIR}/job-started.sh" || die "${HOOK_DIR}/job-started.sh kept a placeholder"
+    /bin/bash -n "${HOOK_DIR}/job-started.sh"
+}
+
+# write_record: the checksums the hook checks before every job. The rig
+# hook is Cuttlefish's, which updates it, so it is not among them.
+write_record() {
+    shasum -a 256 "${HOOK_DIR}/job-started.sh" "${HOOK_DIR}/ci_rig_guard.py" \
+        "${RUNNER_DIR}/.env" "${RUNNER_DIR}/.path" "$WRAPPER" "$PLIST" >"${RECORD}.tmp"
+    chmod 644 "${RECORD}.tmp"
+    mv "${RECORD}.tmp" "$RECORD"
+    ok "record ${RECORD}"
+}
+
+# check_record: the files are as recorded (as the hook checks).
+check_record() { shasum -a 256 -c -q "$RECORD"; }
 
 # runs_a_copied_system_tool: a copy of /bin/sleep runs here.
 runs_a_copied_system_tool() {
@@ -209,18 +275,27 @@ runs_a_copied_system_tool() {
 
 # write_keepalive <gh> <cuttle> <labels>: onboard-repo.sh's keepalive, with
 # what the rig's other keepalives add (a fixed name, the watchdog window),
-# the labels, and the PATH its jobs get (register's config.sh writes it to
-# the runner's .path). macOS's own bash, git and python3 come first: on a Mac
-# with provenance tracking, Homebrew's tag every file they and their children
-# create with com.apple.provenance (Gamma-64GB's do), which a hosted runner
-# never does, and the Swift tests that check a copy's extended attributes or
-# run a copied executable then fail. rustup's cargo for vmm-rust; Homebrew
-# last, for anything else.
+# the labels, and the PATH its jobs get (RUNNER_PATH: register's config.sh
+# writes it to the runner's .path). macOS's own bash, git and python3 come
+# first: on a Mac with provenance tracking, Homebrew's tag every file they
+# and their children create with com.apple.provenance (Gamma-64GB's do),
+# which a hosted runner never does, and the Swift tests that check a copy's
+# extended attributes or run a copied executable then fail. rustup's cargo
+# for vmm-rust; Homebrew last, for anything else.
+#
+# The registration token goes to register as --token, the only way it takes
+# one besides a GitHub App key, so it sits in the supervisor's arguments
+# (ps shows them to the rig's user, and so to every job) until it expires,
+# an hour after the keepalive minted it: long enough for a job to register
+# a runner of its own. Cuttlefish should take it from a file or the
+# environment instead.
+# printf, not heredocs, as Cuttlefish's scripts/onboard-repo.sh writes its
+# files: bash 5.1 and later can deadlock on a heredoc bigger than a pipe.
 write_keepalive() {
     printf '%s\n' \
         '#!/usr/bin/env bash' \
         'set -euo pipefail' \
-        "export PATH=\"/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.cargo/bin:/usr/local/bin:/opt/homebrew/bin\"" \
+        "export PATH=\"${RUNNER_PATH}\"" \
         "TOKEN=\"\$('$1' api -X POST 'repos/${REPO}/actions/runners/registration-token' --jq .token)\"" \
         "exec '$2' agent github-runner register --watchdog-min-offline 35m --repo '${REPO}' --name \"cuttlefish-\$(hostname -s)\" --labels '$3' --token \"\$TOKEN\"" \
         >"$WRAPPER"
@@ -298,6 +373,11 @@ cmd_uninstall() {
 
 cmd_status() {
     launchctl print "${DOMAIN}/${LABEL}" 2>/dev/null | grep -E '^\s+(state|pid|last exit code) =' || echo "  ${LABEL} is not loaded"
+    if check_record >/dev/null 2>&1; then echo "  record ${RECORD} matches"; else
+        echo "  record ${RECORD} does not match: the hook refuses every job"
+        check_record 2>&1 | sed 's/^/    /' || true
+    fi
+    [ ! -f "${HOOK_DIR}/stopped-jobs.log" ] || tail -3 "${HOOK_DIR}/stopped-jobs.log" | sed 's/^/  stopped: /'
     gh api "repos/${REPO}/actions/runners?per_page=100" \
         --jq '.runners[] | "  \(.name)  \(.status)  busy=\(.busy)  \([.labels[].name] | join(","))"'
     [ -f "$LOG" ] && tail -5 "$LOG" | sed 's/^/  log: /'

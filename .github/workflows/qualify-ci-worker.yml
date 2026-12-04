@@ -8,7 +8,7 @@ on:
         options: [ubuntu-guest, apple-pair]
         default: ubuntu-guest
       apple_runner:
-        description: Label for the physical Apple Silicon benchmark rig
+        description: Another label the benchmark rig must have (it always needs micropod-benchmark)
         type: string
         default: macOS
 permissions:
@@ -41,7 +41,11 @@ jobs:
   apple:
     needs: guest
     if: inputs.suite == 'apple-pair'
-    runs-on: [self-hosted, ARM64, "${{ inputs.apple_runner || 'macOS' }}"]
+    # micropod-benchmark, as qualify-development-volume.yml's apple-rig: a
+    # dedicated label, so this never lands on ci.yml's Cuttlefish rig runners
+    # (micropod-ci), where its clean checkout would delete the builds ci.yml
+    # keeps there.
+    runs-on: [self-hosted, ARM64, micropod-benchmark, "${{ inputs.apple_runner || 'macOS' }}"]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

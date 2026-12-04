@@ -1,32 +1,65 @@
 #!/usr/bin/env python3
-"""Fail, on a Cuttlefish rig runner, every job that a fork could have written.
+"""Decide, on a Cuttlefish rig runner, whether a job runs, and prepare its workspace.
 
 ci.yml sends its macOS jobs to the owner's rigs (self-hosted runners
 labelled micropod-ci) only for a push, a workflow_dispatch, or a pull
 request from a branch of this repository, and to GitHub's hosted runners
 otherwise. That routing lives in the workflow, and a fork's pull request
 runs the workflow as the fork wrote it: it can name the rig's labels
-itself. So this runs on the rig, as the runner's job-started hook
-(ACTIONS_RUNNER_HOOK_JOB_STARTED, installed by scripts/ci_rig_runner.sh
-outside any checkout, before the job's first step) and lets a job through
-only when the event GitHub sent the runner is
+itself. So the rig runner's job-started hook (scripts/ci_rig_hook.sh,
+which scripts/ci_rig_runner.sh installs with this outside any checkout)
+runs this before the job's first step. It lets a job through only when the
+event GitHub sent the runner is
 
 - a push or a workflow_dispatch of this repository, or
 - a pull_request whose head is a branch of this repository.
 
-Everything else fails: a fork's pull request, every other event, a job of
-another repository, and an event it cannot read. A hook that exits non-zero
-fails the job at "Set up runner", before checkout.
+Everything else is refused: a fork's pull request, every other event, a job
+of another repository, and an event it cannot read. A refusal exits 1, and
+the hook then kills the job's Runner.Worker. The exit alone would not stop
+the job: the runner fails a job whose hook fails, but still runs its
+`if: always()` steps and its actions' pre steps.
 
-    python3 -I scripts/ci_rig_guard.py --repository castlemilk/micropod
+    python3 -I scripts/ci_rig_guard.py --repository castlemilk/micropod [--runner-dir DIR]
+
+With --runner-dir (the hook passes it), a job let through gets the runner's
+persistent workspace prepared before its checkout runs git there. The
+runner keeps one work directory, and checkout (clean: false) runs git in
+the .git an earlier job left, which would run that .git's hooks and its
+config's core.fsmonitor, filters and aliases before
+scripts/ci_rig_workspace.sh cleans anything. So:
+
+- this job's workspace must be <runner>/_work/<name>/<name>;
+- its .git keeps only HEAD, refs, objects (not objects/info, where
+  alternates point at other object stores), the index, logs and shallow;
+  hooks and info start empty and config is rewritten to what checkout
+  writes. A .git that is a file or a link, or holds a link, goes with the
+  whole checkout;
+- _work/_tool (the tool cache, which nothing of ci.yml uses) and the gh
+  configuration (GH_CONFIG_DIR, <runner>/_gh) start empty;
+- a full run (a workflow_dispatch with full, the release gate) or a re-run
+  with debug logging gets an empty workspace: a fresh clone, no builds.
+  Once per run attempt: build-test's second part on the same runner keeps
+  what its first part checked out and built.
+
+That keeps the checkout from running anything an earlier job left; it does
+not make what the checkout holds trustworthy. A job's objects, index and
+builds (.build, vmm/target) still reach later jobs, by design, except
+through a full run.
 """
 import argparse
 import json
 import os
+import shutil
 import sys
 
 TRUSTED_EVENTS = ("push", "workflow_dispatch")
 MAX_PAYLOAD = 16 << 20
+# What of a .git survives from one job to the next. Everything else goes:
+# config, hooks, info, config.worktree, commondir, modules, worktrees, ...
+GIT_KEEP = ("HEAD", "objects", "refs", "packed-refs", "index", "logs", "shallow",
+            "FETCH_HEAD", "ORIG_HEAD", "description")
+FRESH_STAMP = ".ci-rig-fresh-clone"
 
 
 def same(a, b) -> bool:
@@ -58,6 +91,103 @@ def decide(repository: str, env: dict, payload) -> tuple:
     return False, f"a {event or 'unnamed'} event never runs on a rig"
 
 
+def full_run(env: dict, payload) -> bool:
+    """ci.yml's CLEAN_BUILD: a workflow_dispatch with full, or a re-run with debug logging."""
+    if env.get("RUNNER_DEBUG") == "1":
+        return True
+    inputs = payload.get("inputs") if isinstance(payload, dict) else None
+    return (env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and isinstance(inputs, dict)
+            and inputs.get("full") in (True, "true"))
+
+
+def git_config(repository: str) -> str:
+    """The .git/config actions/checkout writes (persist-credentials: false)."""
+    return ("[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n"
+            "\tlogallrefupdates = true\n\tignorecase = true\n\tprecomposeunicode = true\n"
+            f"[remote \"origin\"]\n\turl = https://github.com/{repository}\n"
+            "\tfetch = +refs/heads/*:refs/remotes/origin/*\n[gc]\n\tauto = 0\n")
+
+
+def remove(path: str) -> None:
+    """Delete a file, link or directory tree, following no link."""
+    if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+        os.unlink(path)
+    elif os.path.isdir(path):
+        shutil.rmtree(path)
+
+
+def fresh_dir(path: str, mode: int = 0o755) -> None:
+    remove(path)
+    os.makedirs(path, mode=mode)
+    os.chmod(path, mode)
+
+
+def scrub_git(workspace: str, repository: str) -> str:
+    """Leave the workspace's .git nothing that runs code or points git elsewhere; say what was done."""
+    git = os.path.join(workspace, ".git")
+    if not os.path.lexists(git):
+        return "no checkout yet"
+    linked = [name for name in GIT_KEEP if os.path.islink(os.path.join(git, name))]
+    if os.path.islink(git) or not os.path.isdir(git) or linked:
+        fresh_dir(workspace)
+        why = f"holds links ({', '.join(linked)})" if linked else "is not a directory"
+        return f"deleted the checkout, whose .git {why}"
+    dropped = sorted(name for name in os.listdir(git) if name not in GIT_KEEP)
+    for name in dropped:
+        remove(os.path.join(git, name))
+    remove(os.path.join(git, "objects", "info"))
+    os.mkdir(os.path.join(git, "hooks"))
+    os.mkdir(os.path.join(git, "info"))
+    with open(os.path.join(git, "config"), "w", encoding="utf-8") as handle:
+        handle.write(git_config(repository))
+    unknown = [name for name in dropped if name not in ("config", "hooks", "info")]
+    return "reset .git's config, hooks and info" + (f", dropped {', '.join(unknown)}" if unknown else "")
+
+
+def read(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def prepare(runner_dir: str, repository: str, env: dict, payload) -> tuple:
+    """(ok, lines): the runner's workspace made ready for this job's checkout."""
+    name = repository.split("/")[-1]
+    work = os.path.join(runner_dir, "_work")
+    root = os.path.join(work, name)
+    workspace = os.path.join(root, name)
+    given = env.get("GITHUB_WORKSPACE", "")
+    if os.path.normpath(given or "/") != os.path.normpath(workspace):
+        return False, [f"this job's workspace is {given or 'unset'}, not {workspace} "
+                       f"(the runner's _work/_PipelineMapping decides it; delete {work} to reset it)"]
+    fresh_dir(os.path.join(runner_dir, "_gh"), 0o700)
+    fresh_dir(os.path.join(work, "_tool"))
+    for path in (root, workspace):
+        if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+            remove(path)
+    lines = []
+    stamp = os.path.join(root, FRESH_STAMP)
+    attempt = (f"run {env['GITHUB_RUN_ID']} attempt {env.get('GITHUB_RUN_ATTEMPT') or '1'}"
+               if env.get("GITHUB_RUN_ID") else "")
+    if full_run(env, payload):
+        if attempt and read(stamp) == attempt:
+            lines.append(f"workspace: the fresh clone an earlier job of this {attempt} made")
+        else:
+            remove(root)
+            os.makedirs(workspace)
+            if attempt:
+                with open(stamp, "w", encoding="utf-8") as handle:
+                    handle.write(attempt + "\n")
+            lines.append("workspace: emptied for a full run (a fresh clone, no builds)")
+    else:
+        remove(stamp)
+    os.makedirs(workspace, exist_ok=True)
+    lines.append(f"workspace: {scrub_git(workspace, repository)}; _work/_tool and gh's configuration emptied")
+    return True, lines
+
+
 def load(path: str):
     if not path:
         return None
@@ -73,16 +203,27 @@ def load(path: str):
 def main(argv) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repository", required=True, help="owner/name this runner serves")
+    parser.add_argument("--runner-dir", help="the runner's directory: prepare its workspace for a job let through")
     args = parser.parse_args(argv)
-    allowed, reason = decide(args.repository, os.environ, load(os.environ.get("GITHUB_EVENT_PATH", "")))
+    payload = load(os.environ.get("GITHUB_EVENT_PATH", ""))
+    allowed, reason = decide(args.repository, os.environ, payload)
     runner = os.environ.get("RUNNER_NAME", "this rig runner")
-    if allowed:
-        print(f"cuttlefish rig {runner}: runs this job ({reason})")
-        return 0
-    print(f"::error title=Not run on a Cuttlefish rig::{runner} refused this job: {reason}. "
-          "Only pushes, dispatches and pull requests from branches of this repository run on the rigs; "
-          "anything else runs on GitHub's hosted runners (ci.yml's changes job).")
-    return 1
+    if not allowed:
+        print(f"::error title=Not run on a Cuttlefish rig::{runner} refused this job: {reason}. "
+              "Only pushes, dispatches and pull requests from branches of this repository run on the rigs; "
+              "anything else runs on GitHub's hosted runners (ci.yml's changes job).")
+        return 1
+    print(f"cuttlefish rig {runner}: runs this job ({reason})")
+    if args.runner_dir:
+        try:
+            ok, lines = prepare(args.runner_dir, args.repository, os.environ, payload)
+        except OSError as error:
+            ok, lines = False, [f"its workspace could not be prepared: {error}"]
+        if not ok:
+            print(f"::error title=Not run on a Cuttlefish rig::{runner} refused this job: {'; '.join(lines)}")
+            return 1
+        print("\n".join(lines))
+    return 0
 
 
 if __name__ == "__main__":

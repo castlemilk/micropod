@@ -1,0 +1,5 @@
+# actionlint (ci.yml's lint job): the labels of the owner's self-hosted runners.
+# micropod-ci and micropod-ci-swift: the Cuttlefish rig runners of
+# scripts/ci_rig_runner.sh; micropod-benchmark: the physical benchmark rig.
+self-hosted-runner:
+  labels: [cuttlefish, micropod-ci, micropod-ci-swift, micropod-benchmark]

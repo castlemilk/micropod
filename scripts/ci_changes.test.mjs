@@ -133,7 +133,7 @@ function io({ event = "push", full = false, parents = "head p1", ancestors = "p1
             const name = jobId.split("/")[1];
             return imageOf(LABEL[name] ?? "macos-26");
         },
-        currentEnvironment: (label) => current(label),
+        currentEnvironment: (label, ofGroup) => current(label, ofGroup),
         git: (args) => {
             if (fail === args[0]) throw new Error(`git ${args[0]} failed`);
             if (args[0] === "rev-list" && args[1] === "--parents") return parents;
@@ -209,6 +209,20 @@ test("on the Cuttlefish rigs a skip needs the environment the rig jobs report no
     // Evidence from a hosted image does not skip a rig job.
     const hosted = decide({ ...io({ current: (label) => (label === "micropod-ci" ? rig : imageOf(label)) }), runsOn: toRig });
     assert.deepEqual(runs(hosted).sort(), ["macos", "swift", "vmm"]);
+    // vmm-rust reports the rig's Rust toolchain too: each group's evidence
+    // compares with what that group's jobs report now, not the label's other jobs.
+    const rust = `${rig}-rustc1.99.1-cargo1.99.1`;
+    const withRust = { ...rigJobs, "10/vmm-rust": rust };
+    const byGroup = decide({ ...io({ images: withRust, current: (label, ofGroup) => {
+        if (label !== "micropod-ci") return imageOf(label);
+        return ofGroup("vmm-rust") ? rust : rig;
+    } }), runsOn: toRig });
+    assert.deepEqual(runs(byGroup), []);
+    const newRust = decide({ ...io({ images: withRust, current: (label, ofGroup) => {
+        if (label !== "micropod-ci") return imageOf(label);
+        return ofGroup("vmm-rust") ? `${rig}-rustc1.97.1-cargo1.97.1` : rig;
+    } }), runsOn: toRig });
+    assert.deepEqual(runs(newRust), ["vmm"]);
 });
 
 test("a job the base skipped needs the older run that ran it, with its inputs unchanged since", () => {

@@ -17,8 +17,10 @@
 # restores no cache on a hosted runner. CLEAN_BUILD=true (a full dispatch,
 # the release gate, or a re-run with debug logging) deletes the build in
 # either mode, once per run attempt: build-test's second part on the same
-# runner keeps the build its first part made from scratch. What was decided
-# goes to $GITHUB_ENV as RIG_BUILD.
+# runner keeps the build its first part made from scratch. (On a rig the
+# runner's job-started hook, scripts/ci_rig_hook.sh with ci_rig_guard.py,
+# has emptied the whole workspace for such a run already, once per run
+# attempt too.) What was decided goes to $GITHUB_ENV as RIG_BUILD.
 #
 # It fails first when this job's processes tag the files they create with
 # com.apple.provenance (macOS provenance tracking, which a hosted runner
@@ -52,6 +54,8 @@ case "$mode" in
 '') ;;
 swift)
     : "${TOOLCHAIN:?run scripts/ci_swift_env.sh first}" "${INPUTS:?run scripts/ci_swift_env.sh first}"
+    # Only a CLEAN_BUILD job keeps its attempt's record for the next.
+    [ "${CLEAN_BUILD:-false}" = true ] || rm -f .build/ci-rig-clean
     key="toolchain $TOOLCHAIN inputs $INPUTS"
     stamp=.build/ci-rig-build
     reason=""
@@ -80,6 +84,7 @@ swift)
     fi
     ;;
 vmm)
+    [ "${CLEAN_BUILD:-false}" = true ] || rm -f vmm/target/ci-rig-clean
     if [ "${CLEAN_BUILD:-false}" = true ] && ! cleaned_in_this_attempt vmm/target; then
         rm -rf vmm/target
         mkdir -p vmm/target

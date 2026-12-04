@@ -152,7 +152,7 @@ export function evidenceFor(name, runs, io, memo) {
         if (since[name]) return { skip: false, why: `its inputs changed since run ${run.id} (${run.sha.slice(0, 9)})` };
         const images = [...new Set(jobs.map((job) => memo(`image ${job.id}`, () => io.environment(job.id)) || ""))];
         const label = io.runsOn ? io.runsOn(group.label, name) : group.label;
-        const now = memo(`now ${label}`, () => io.currentEnvironment(label));
+        const now = memo(`now ${label} ${name}`, () => io.currentEnvironment(label, group.job));
         if (images.length !== 1 || !images[0] || !now || images[0] !== now) {
             const ran = images.map((image) => image || "an unknown image").join(" and ");
             return { skip: false, why: `run ${run.id} ran it on ${ran}, and ${label} now gives ${now || "an unknown image"}` };
@@ -163,7 +163,8 @@ export function evidenceFor(name, runs, io, memo) {
 }
 
 // io: { event, full, now, git(args) -> stdout, greenRuns() -> [{id, sha, startedAt}] newest first,
-//       jobs(runId) -> [{id, name, conclusion}], environment(jobId) -> string, currentEnvironment(label) -> string,
+//       jobs(runId) -> [{id, name, conclusion}], environment(jobId) -> string,
+//       currentEnvironment(label, ofGroup(jobName) -> bool) -> string (of the group's jobs on label),
 //       runsOn(label, group) -> label (optional: the label a group's jobs run on in this run) }
 export function decide(io) {
     if (io.full) return everything("a full run was requested");
@@ -233,13 +234,16 @@ export function githubIO() {
         environment,
         runsOn: (label, group) => runsOn(label, group),
         // This job runs on ubuntu-latest; for another label, the newest image
-        // a ci.yml job there reported, from the latest runs on any branch.
-        currentEnvironment: (label) => {
+        // a ci.yml job of the group (ofGroup(name)) reported there, from the
+        // latest runs on any branch: the jobs on one label can report
+        // different environments (on a rig, vmm-rust adds its Rust toolchain).
+        currentEnvironment: (label, ofGroup = () => true) => {
             if (label === "ubuntu-latest") return environmentOfThisRunner();
             const recent = JSON.parse(gh(["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`, "-f", "per_page=6",
                 "--jq", "[.workflow_runs[] | .id]"])).filter((id) => String(id) !== process.env.GITHUB_RUN_ID);
             const candidates = recent.flatMap(jobs)
-                .filter((job) => job.labels?.includes(label) && job.status === "completed" && job.conclusion !== "skipped" && job.startedAt)
+                .filter((job) => job.labels?.includes(label) && ofGroup(job.name) && job.status === "completed"
+                    && job.conclusion !== "skipped" && job.startedAt)
                 .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
             for (const job of candidates.slice(0, 6)) {
                 const image = environment(job.id);
