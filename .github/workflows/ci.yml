@@ -149,114 +149,67 @@ jobs:
           test -z "$(gofmt -l guest)" || { gofmt -l guest; exit 1; }
           cd guest && GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
 
-  # The Swift suite in three parts on three runners. Each part builds
-  # everything once (swift build --build-tests) and runs its test targets
-  # (swift test --skip-build). The parts cover the suite exactly by
-  # construction: parts 1 and 2 select their targets and part 3 runs every
-  # test neither selects, so a new target runs in part 3. Serial XCTest time
-  # per target on master (Dec 2026): App 130s, Runtime 92s, Integration 80s,
-  # API 78s, DockerShim 62s, Core 57s, the rest 40s.
+  # The Swift build and tests on one runner. The .build cache is
+  # incremental: scripts/ci_source_mtimes.py gives each tracked file an
+  # mtime derived from its content, where checkout's own mtimes made every
+  # source look changed (all 1219 steps ran on every restore). The key
+  # carries the runner image, because an image's Xcode and SDK headers have
+  # their own mtimes and every C file compiles again under another image.
   #
-  # The .build cache is incremental because scripts/ci_source_mtimes.py
-  # gives each tracked file an mtime derived from its content: with
-  # checkout-time mtimes every source looked changed and all 1219 steps ran.
-  # A pull request restores its base commit's build; a master push restores
-  # the newest earlier master build and saves its own before testing, so a
-  # test failure still leaves the build for the next run.
-  build-test-part:
-    name: build-test (part ${{ matrix.part }})
+  # A pull request restores the build of its base commit, or the newest one
+  # with the same toolchain; it saves nothing, since its cache would serve it
+  # alone and each is 1.5 GB of the repository's 10 GB. A master push
+  # restores the newest earlier master build and saves its own before
+  # testing, so a failing test still leaves the build for the next push.
+  # Re-running with debug logging builds from scratch.
+  #
+  # scripts/ci_swift_test.sh runs the tests as three concurrent serial
+  # groups that cover the suite exactly.
+  build-test:
     needs: changes
     if: needs.changes.outputs.swift != 'false'
     runs-on: macos-26
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
-    env:
-      PART: ${{ matrix.part }}
-      PART_1: MicropodAppTests|MicropodIntegrationTests
-      PART_2: MicropodRuntimeTests|MicropodAPITests
     steps:
       - uses: actions/checkout@v7
       - name: Content-derived source mtimes
         run: python3 scripts/ci_source_mtimes.py
-      - name: Toolchain fingerprint
+      - name: Toolchain and image
         run: |
           set -euo pipefail
           versions="$(swift --version 2>&1; xcodebuild -version; xcrun --sdk macosx --show-sdk-build-version)"
           echo "$versions"
-          echo "TOOLCHAIN=$(printf '%s' "$versions" | shasum | cut -c1-12)" >> "$GITHUB_ENV"
-      # Re-running with debug logging builds from scratch.
+          echo "Runner image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          {
+            echo "TOOLCHAIN=$(printf '%s' "$versions" | shasum | cut -c1-12)"
+            echo "IMAGE=${ImageVersion:-unknown}"
+          } >> "$GITHUB_ENV"
       - name: Restore Swift debug build
         id: restore
         if: runner.debug != '1'
         uses: actions/cache/restore@v4
         with:
           path: .build
-          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.event.pull_request.base.sha || github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.IMAGE }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
-            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.event.pull_request.base.sha || github.sha }}
+            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.IMAGE }}-
             swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-
       - name: Build
         env:
           MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
-          probe=.build/checkouts/swift-protobuf/Sources/SwiftProtobuf/Enum.swift
-          [ ! -f "$probe" ] || stat -f 'before: %Fm %N' "$probe"
-          [ ! -d .build/checkouts/swift-protobuf ] || git -C .build/checkouts/swift-protobuf status --porcelain | head -5
           swift build --build-tests --manifest-cache local 2>&1 | tee "$RUNNER_TEMP/build.log"
-          [ ! -f "$probe" ] || stat -f 'after: %Fm %N' "$probe"
           compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
           echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"
-      # One part saves the build, before testing, when the restore was not
-      # an exact hit.
       - name: Save Swift debug build
-        if: matrix.part == 2 && steps.restore.outputs.cache-hit != 'true'
+        if: steps.restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .build
-          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.event.pull_request.base.sha || github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.IMAGE }}-${{ github.event.pull_request.base.sha || github.sha }}
       - name: Test
-        run: |
-          set -euo pipefail
-          case "$PART" in
-            1) swift test --skip-build --manifest-cache local --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --filter "^(${PART_1})\." ;;
-            2) swift test --skip-build --manifest-cache local --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --filter "^(${PART_2})\." ;;
-            3) swift test --skip-build --manifest-cache local --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --skip "^(${PART_1}|${PART_2})\." ;;
-            *) echo "::error::unknown part $PART"; exit 1 ;;
-          esac
-      - name: Test results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: xunit-part-${{ matrix.part }}
-          path: ${{ runner.temp }}/xunit*.xml
-          if-no-files-found: ignore
-
-  # The check named build-test: passes when every part passed, or when no
-  # Swift input changed since an ancestor on which ci.yml passed.
-  build-test:
-    needs: [changes, build-test-part]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Every part passed, or nothing Swift reads changed
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          SWIFT: ${{ needs.changes.outputs.swift }}
-          PARTS: ${{ needs.build-test-part.result }}
-          BASE: ${{ needs.changes.outputs.base }}
-        run: |
-          set -euo pipefail
-          [ "$CHANGES" = success ] || { echo "::error::the changes job ended '$CHANGES'"; exit 1; }
-          if [ "$SWIFT" = false ] && [ "$PARTS" = skipped ]; then
-            echo "Nothing the Swift build or tests read changed since $BASE, where ci.yml passed."
-            exit 0
-          fi
-          [ "$PARTS" = success ] || { echo "::error::build-test parts ended '$PARTS'"; exit 1; }
+        run: bash scripts/ci_swift_test.sh --manifest-cache local
 
   vmm-rust:
     needs: changes
