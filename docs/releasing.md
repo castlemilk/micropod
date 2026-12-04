@@ -37,30 +37,42 @@ task release:publish VERSION=0.14.2      # waits for ci.yml, publishes + feed en
 
 `task release:all` can be run again after any failure: `release:hvf` reuses a
 run of this commit with the requested kernel (pinned, finished or still
-going), `release:qualify` picks up this commit's draft or its qualification
-run still going, and hands the run ID to `release:record`. The scripts wait on
-runs by polling (`scripts/release_lib.sh`), so a GitHub API error costs a poll,
-not the step; a wait that outlasts `RELEASE_WAIT_TIMEOUT` (2 hours) names the
-run and stops, and rerunning resumes it.
+going), `release:qualify` waits for this version's qualification run still
+going (draft made or not) or picks up the finished draft, and hands the run ID
+to `release:record`. A run counts as this version's qualification only by its
+dispatch inputs (`release.yml`'s run-name, "Qualify vX.Y.Z"; for older runs,
+the inputs its `publication-inputs` job logged), so a publication run of the
+same commit is never taken for it. The scripts wait on runs by polling
+(`scripts/release_lib.sh`), so a GitHub API error costs a poll, not the step;
+a run GitHub answers not found for 2 minutes ends the wait; a wait that
+outlasts `RELEASE_WAIT_TIMEOUT` (2 hours) names the run and stops, and
+rerunning resumes it.
+
+**CI for the release source.** `release:qualify` and `release.yml` require a
+successful `ci.yml` run of the source commit in which every job ran. A push
+run skips jobs whose inputs did not change since a recent run of them, so when
+no run of the source ran them all, `release:qualify` dispatches `ci.yml` with
+`full: true` on master and waits for it.
 
 **CI for the record.** A commit that changes only reviewed records
 (`docs/qualified-releases/vX.Y.Z.json`) does not rerun the suites: `ci.yml`
 runs its `release-record` job instead (`scripts/ci_record_check.mjs`, about a
 minute). That job requires each record's source to be an ancestor that passed
-`ci.yml`, its qualification run to be the successful `release.yml` dispatch of
-that source, its tag to name the source and its feed item to render under the
-policy. The suites are skipped only because the nearest ancestor on which
-`ci.yml` passed differs from the record commit in nothing but records
-(`scripts/ci_changes.mjs`); the same evidence lets other commits skip the jobs
-whose inputs they do not touch. Any workflow change, missing evidence or error
-runs everything.
+a `ci.yml` run in which every job ran, its qualification run to be the
+successful `release.yml` dispatch of that source for this version, its tag to
+name the source and its feed item to render under the policy. A suite is
+skipped only on evidence (`scripts/ci_changes.mjs`): a green master run, at
+most 7 days old, in which that job ran and passed on the runner image it
+would get now, with none of its inputs changed since; the same evidence lets
+other commits skip the jobs whose inputs they do not touch. Any workflow
+change, missing evidence or error runs everything.
 
 | Task | Script | What it does |
 | --- | --- | --- |
 | `task release:preflight` | inline checks | Verifies `master == origin/master`, clean tree, `swift format lint --strict`, `check_shell_syntax.sh`, `actionlint`, `gen-sdk.sh --check`, `vmm` `cargo check --locked`, and the Node and Python release tests. |
 | `task release:hvf` | [scripts/release_hvf_runtime.sh](../scripts/release_hvf_runtime.sh) | Dispatches & watches `.github/workflows/hvf-runtime.yml` on `master` (or reuses a run of this commit whose artifact carries the requested kernel), verifies `micropod-hvf-runtime.tgz` SHA-256, and pins `MICROPOD_HVF_RUN_ID` + `MICROPOD_HVF_PAYLOAD_SHA256` repo variables. |
-| `task release:qualify VERSION=X.Y.Z` | [scripts/release_qualify.sh](../scripts/release_qualify.sh) | Dispatches `release.yml` with `qualification_version` on master's head (CI passed, HVF pin for `HEAD`, no release of that version yet). It reserves the tag and leaves a draft carrying `qualification-source.txt` and `qualification-appcast.xml`. Nothing is public. |
-| `task release:record VERSION=X.Y.Z [POLICY=…] [EVIDENCE=…]` | [scripts/release_record.sh](../scripts/release_record.sh), [write_qualified_record.mjs](../scripts/write_qualified_record.mjs) | Downloads the draft and finds its qualification run (`--run`, else the one `release:qualify` handed on, else the successful dispatch of the source that was running when `qualification-source.txt` was uploaded; a release's `created_at` is its commit's date, not the draft's). Writes the record, pinning every asset ID, size and SHA-256, the DMG's Sparkle signature, the updater policy and the runtime security floor, and checks it as publication will. `POLICY` picks the feed: `workload-preserving-candidate` (default) the qualification feed; `informational` the stable feed, link only; `hvf-v1` or `workload-preserving-v1` the stable feed, installable, given `EVIDENCE`. |
+| `task release:qualify VERSION=X.Y.Z` | [scripts/release_qualify.sh](../scripts/release_qualify.sh) | Dispatches `release.yml` with `qualification_version` on master's head (a `ci.yml` run of it with every job run, dispatched with `full: true` if needed; HVF pin for `HEAD`; no release of that version yet). It reserves the tag and leaves a draft carrying `qualification-source.txt` and `qualification-appcast.xml`. Nothing is public. |
+| `task release:record VERSION=X.Y.Z [POLICY=…] [EVIDENCE=…]` | [scripts/release_record.sh](../scripts/release_record.sh), [write_qualified_record.mjs](../scripts/write_qualified_record.mjs) | Downloads the draft and finds its qualification run (`--run`, else the one `release:qualify` handed on, else the successful dispatch of the source for this version), which must be a successful dispatch whose `qualification_version` is this version. Writes the record, pinning every asset ID, size and SHA-256, the DMG's Sparkle signature, the updater policy and the runtime security floor, and checks it as publication will. `POLICY` picks the feed: `workload-preserving-candidate` (default) the qualification feed; `informational` the stable feed, link only; `hvf-v1` or `workload-preserving-v1` the stable feed, installable, given `EVIDENCE`. |
 | `task release:publish VERSION=X.Y.Z` | [scripts/release_publish.sh](../scripts/release_publish.sh) | Requires the record on `origin/master`, with CI passed there (a run still going is waited for). Dispatches `release.yml` with `publication_version` (the `release-publication` environment may ask for approval). Then runs `release:verify` for the record's channel, waiting up to 15 minutes for Pages. |
 | `task release:verify VERSION=X.Y.Z [CHANNEL=auto\|stable\|qualification]` | [scripts/release_verify.sh](../scripts/release_verify.sh) | Read-only checks: the GitHub Release assets (qualified or tag-build set), live Ed25519 verification of `release-manifest.json` + `.sig`, the bundled `hvf-base-disk.ext4.zst`, the `sdk/go/vX.Y.Z` tag and the live Pages routes. **It fails unless a feed offers the version**, and an installable item must carry the signed manifest's DMG URL, signature, length and source. `-- --check-dmg` also downloads the DMG and runs `spctl`. |
 | `task release:cut VERSION=X.Y.Z -- --no-feed` | [scripts/release_cut.sh](../scripts/release_cut.sh) | The tag build: tags `vX.Y.Z` and watches `release.yml`. It reaches no feed, so it requires `--no-feed`. |

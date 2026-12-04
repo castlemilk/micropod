@@ -28,10 +28,13 @@ the cache's history is unknown, so .build is deleted and the build is
 clean. A clean build takes content-derived mtimes (from blob IDs, in
 2000-2008), which keeps checkouts of equal trees equal.
 
-Inputs the build graph does not track at all (Package.swift,
-Package.resolved, the linked signing/micropod-cli-info.plist) and the C
-headers are in the cache key as well (ci.yml), so a change to them never
-restores a cache.
+Mtimes cannot cover everything. SwiftPM does not rerun the compile of a
+module that sees a C module only through another module (a test target
+importing CPublishedTCP via MicropodRuntime) when a header changes, even in
+a local build. So the C headers and module maps, with the inputs the build
+graph does not track at all (Package.swift, Package.resolved, the linked
+signing/micropod-cli-info.plist), are in the cache key
+(scripts/ci_swift_env.sh): a change to any of them never restores a cache.
 
     python3 scripts/ci_source_mtimes.py [--build-dir .build] [repo]
 """

@@ -1,14 +1,20 @@
 #!/usr/bin/env node
 // Which of ci.yml's jobs a push or pull request needs (ci.yml's `changes` job).
 //
-// A job is skipped only on evidence: the nearest first-parent ancestor whose
-// ci.yml push run on master succeeded (the base) differs from this commit in
-// none of the job's inputs, so the job's inputs are exactly those of a tree
-// on which it already passed. (Each green run was itself either run or
-// skipped on the same evidence, so by induction every skip rests on a pass.)
-// Everything runs, failing closed, when there is no such base, when the diff
-// or the run lookup fails, for any other event, or when a file that decides
-// what runs (.github/, this script, the record check) changed.
+// A job is skipped only on evidence: a successful ci.yml push run on master,
+// at a first-parent ancestor, in which that job itself ran and passed, at
+// most 7 days old, on the runner image the job would get now, and none of
+// the job's inputs changed since. Then the job's inputs are exactly those
+// of a tree on which it passed, on the same image. The nearest green
+// ancestor (the base) first decides what this change set touches; each
+// skip then needs its own evidence run, which may be further back. The
+// image a job would get now is the newest one a ci.yml job on that runner
+// label reported (each job posts a ci-environment notice; this job's own
+// for ubuntu-latest), so a skip waits until no newer image has been seen.
+// Everything runs, failing closed, when there is no base, when a lookup or
+// diff fails, for any event but push and pull_request (a dispatch, whose
+// `full` input says so), or when a file that decides what runs (.github/,
+// this script, the record check) changed. A job without evidence runs.
 //
 // A commit that changes only reviewed release records
 // (docs/qualified-releases/vX.Y.Z.json, added or modified) runs no test job:
@@ -38,6 +44,18 @@ export const JOB_INPUTS = {
     sdk: ["proto/", "sdk/", "api/", "Sources/MicropodCore/Generated/", "buf.yaml", "buf.lock", "buf.gen.yaml",
         "buf.gen.sdk.yaml", "scripts/gen-sdk.sh", ".go-version"],
 };
+
+// The jobs behind each output and the runner label they run on.
+export const GROUPS = {
+    swift: { label: "macos-26", job: (name) => /^build-test \(part [0-9]+\)$/.test(name) },
+    lint: { label: "macos-26", job: (name) => name === "lint" },
+    sdk: { label: "macos-26", job: (name) => name === "generated-sdk" },
+    vmm: { label: "macos-26", job: (name) => name === "vmm-rust" },
+    guest: { label: "ubuntu-24.04-arm", job: (name) => name === "guest-go" },
+    other: { label: "ubuntu-latest", job: (name) => name === "cache-eval-fast" },
+};
+export const MAX_EVIDENCE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_EVIDENCE_RUNS = 30;
 
 export const RECORD = /^docs\/qualified-releases\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.json$/;
 export const OUTPUTS = ["swift", "vmm", "guest", "sdk", "lint", "other"];
@@ -90,8 +108,38 @@ export function chooseBase(ancestors, green) {
     return ancestors.find((sha) => green.has(sha)) ?? null;
 }
 
-// io: { git(args) -> stdout, greenShas() -> Set, event }
+// The evidence for skipping output `name`: the nearest green run, in
+// `runs` (nearest first), in which its jobs ran and passed, at most
+// MAX_EVIDENCE_AGE_MS old, with none of its inputs changed since and on the
+// image the job would get now. Returns { skip: true, run, sha, ageDays,
+// image } or { skip: false, why }.
+export function evidenceFor(name, runs, io, memo) {
+    const group = GROUPS[name];
+    for (const run of runs.slice(0, MAX_EVIDENCE_RUNS)) {
+        const age = io.now - Date.parse(run.startedAt);
+        if (!(age <= MAX_EVIDENCE_AGE_MS)) {
+            return { skip: false, why: `no green run in the last 7 days ran it (run ${run.id} is ${(age / 864e5).toFixed(1)} days old)` };
+        }
+        const jobs = memo(`jobs ${run.id}`, () => io.jobs(run.id)).filter((job) => group.job(job.name));
+        if (!jobs.length || !jobs.every((job) => job.conclusion === "success")) continue;
+        const since = memo(`diff ${run.sha}`, () => classify(parseNameStatus(
+            io.git(["diff", "--name-status", "-z", "--no-renames", run.sha, "HEAD"]))));
+        if (since[name]) return { skip: false, why: `its inputs changed since run ${run.id} (${run.sha.slice(0, 9)})` };
+        const images = [...new Set(jobs.map((job) => memo(`image ${job.id}`, () => io.environment(job.id)) || ""))];
+        const now = memo(`now ${group.label}`, () => io.currentEnvironment(group.label));
+        if (images.length !== 1 || !images[0] || !now || images[0] !== now) {
+            const ran = images.map((image) => image || "an unknown image").join(" and ");
+            return { skip: false, why: `run ${run.id} ran it on ${ran}, and ${group.label} now gives ${now || "an unknown image"}` };
+        }
+        return { skip: true, run: run.id, sha: run.sha, ageDays: Number((age / 864e5).toFixed(2)), image: now };
+    }
+    return { skip: false, why: `none of the nearest ${Math.min(runs.length, MAX_EVIDENCE_RUNS)} green runs ran it` };
+}
+
+// io: { event, full, now, git(args) -> stdout, greenRuns() -> [{id, sha, startedAt}] newest first,
+//       jobs(runId) -> [{id, name, conclusion}], environment(jobId) -> string, currentEnvironment(label) -> string }
 export function decide(io) {
+    if (io.full) return everything("a full run was requested");
     if (io.event !== "push" && io.event !== "pull_request") return everything(`event ${io.event} always runs everything`);
     let ancestors;
     try {
@@ -104,11 +152,12 @@ export function decide(io) {
     }
     let green;
     try {
-        green = io.greenShas();
+        green = new Map();
+        for (const run of io.greenRuns()) if (!green.has(run.sha)) green.set(run.sha, run);
     } catch (error) {
         return everything(`could not list successful ci.yml runs: ${error.message.split("\n")[0]}`);
     }
-    const base = chooseBase(ancestors, green);
+    const base = chooseBase(ancestors, new Set(green.keys()));
     if (!base) return everything(`no ancestor within ${ancestors.length} commits has a successful ci.yml push run`);
     let changes;
     try {
@@ -116,29 +165,79 @@ export function decide(io) {
     } catch (error) {
         return everything(`could not diff against ${base}: ${error.message.split("\n")[0]}`);
     }
-    return { ...classify(changes), full: false, base, changed: changes.length };
+    const decision = { ...classify(changes), full: false, base, changed: changes.length, evidence: {} };
+    const runs = ancestors.filter((sha) => green.has(sha)).map((sha) => green.get(sha));
+    const cache = new Map();
+    const memo = (key, compute) => {
+        if (!cache.has(key)) cache.set(key, compute());
+        return cache.get(key);
+    };
+    for (const name of OUTPUTS) {
+        if (decision[name]) continue;
+        let evidence;
+        try {
+            evidence = evidenceFor(name, runs, io, memo);
+        } catch (error) {
+            evidence = { skip: false, why: `evidence lookup failed: ${error.message.split("\n")[0]}` };
+        }
+        decision.evidence[name] = evidence;
+        if (!evidence.skip) decision[name] = true;
+    }
+    return decision;
 }
 
-function githubIO() {
+const gh = (args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] });
+
+export function githubIO() {
     const repo = process.env.GITHUB_REPOSITORY || "castlemilk/micropod";
+    const jobs = (run) => JSON.parse(gh(["api", `repos/${repo}/actions/runs/${run}/jobs?per_page=100`,
+        "--jq", "[.jobs[] | {id, name, conclusion, status, labels, startedAt: .started_at}]"]));
+    const environment = (job) => gh(["api", `repos/${repo}/check-runs/${job}/annotations`,
+        "--jq", "[.[] | select(.title == \"ci-environment\") | .message][0] // \"\""]).trim();
     return {
         event: process.env.GITHUB_EVENT_NAME,
+        full: process.env.CI_FULL === "true",
+        now: Date.now(),
         git: (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] }),
-        greenShas: () => {
-            const out = execFileSync("gh", ["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`,
-                "-f", "branch=master", "-f", "event=push", "-f", "status=success", "-f", "per_page=100",
-                "--jq", ".workflow_runs[] | select(.conclusion == \"success\") | .head_sha"],
-            { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-            return new Set(out.split("\n").filter(Boolean));
+        greenRuns: () => JSON.parse(gh(["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`,
+            "-f", "branch=master", "-f", "event=push", "-f", "status=success", "-f", "per_page=100",
+            "--jq", "[.workflow_runs[] | select(.conclusion == \"success\") | {id, sha: .head_sha, startedAt: (.run_started_at // .created_at)}]"])),
+        jobs,
+        environment,
+        // This job runs on ubuntu-latest; for another label, the newest image
+        // a ci.yml job there reported, from the latest runs on any branch.
+        currentEnvironment: (label) => {
+            if (label === "ubuntu-latest") return environmentOfThisRunner();
+            const recent = JSON.parse(gh(["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`, "-f", "per_page=6",
+                "--jq", "[.workflow_runs[] | .id]"])).filter((id) => String(id) !== process.env.GITHUB_RUN_ID);
+            const candidates = recent.flatMap(jobs)
+                .filter((job) => job.labels?.includes(label) && job.status === "completed" && job.conclusion !== "skipped" && job.startedAt)
+                .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+            for (const job of candidates.slice(0, 6)) {
+                const image = environment(job.id);
+                if (image) return image;
+            }
+            return "";
         },
     };
+}
+
+// What ci.yml's jobs post as their ci-environment notice.
+export function environmentOfThisRunner(env = process.env) {
+    return env.ImageOS && env.ImageVersion ? `${env.ImageOS}-${env.ImageVersion}` : "";
 }
 
 function report(decision) {
     const lines = [
         `ci.yml change set: ${decision.reason}`,
         decision.base ? `  base (ci.yml passed there): ${decision.base}` : "  base: none, so everything runs",
-        ...OUTPUTS.map((name) => `  ${name}: ${decision[name] ? "run" : "skip"}`),
+        ...OUTPUTS.map((name) => {
+            const evidence = decision.evidence?.[name];
+            if (!decision[name]) {
+                return `  ${name}: skip (passed in run ${evidence.run} at ${evidence.sha.slice(0, 9)}, ${evidence.ageDays} days ago, on ${evidence.image})`;
+            }
+            return `  ${name}: run${evidence ? ` (${evidence.why})` : ""}`;
+        }),
         `  record check: ${decision.recordCheck ? (decision.records.length ? decision.records.join(" ") : "newest record") : "none"}`,
     ];
     return lines.join("\n");
@@ -156,6 +255,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(report(decision));
     if (process.env.GITHUB_OUTPUT) {
         const out = OUTPUTS.map((name) => `${name}=${decision[name]}`);
+        out.push(`evidence=${JSON.stringify(decision.evidence ?? {})}`);
         out.push(`record_only=${decision.recordOnly}`, `record_check=${decision.recordCheck}`,
             `records=${decision.records.join(" ")}`, `base=${decision.base ?? ""}`, `reason=${decision.reason.replace(/\n/g, " ")}`);
         appendFileSync(process.env.GITHUB_OUTPUT, out.join("\n") + "\n");

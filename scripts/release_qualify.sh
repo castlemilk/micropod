@@ -6,10 +6,16 @@
 # becomes public and no feed changes until the draft's reviewed record is
 # published (scripts/release_record.sh, then scripts/release_publish.sh).
 #
-# Resumable: if this commit's draft already exists it only finds the run that
-# built it; if a qualification run of this commit is still going it waits for
-# that run instead of dispatching another. The run ID is handed on to
-# scripts/release_record.sh.
+# The source must have passed a ci.yml run in which every job ran: a push run
+# skips jobs whose inputs did not change, so if no run of this commit ran
+# them all, this dispatches a full ci.yml run on master and waits for it.
+#
+# Resumable: if a qualification run of this version and commit is still
+# going (whether or not its draft exists yet) it waits for that run instead
+# of dispatching another; if the draft is done it only finds the run that
+# built it. A run is a qualification of this version by its dispatch inputs
+# (release_run_dispatch), never a publication run. The run ID is handed on
+# to scripts/release_record.sh.
 #
 # Usage:
 #   scripts/release_qualify.sh [--repo <owner/repo>] [--no-watch] <X.Y.Z>
@@ -70,30 +76,57 @@ hand_on() {
     echo "==> $TAG is qualified as a draft (run $1). Next: scripts/release_record.sh $VERSION"
 }
 
+# await_qualification <runs.txt>: sets RUN_ID from release_qualification_runs'
+# lines: a run still going is waited for, else the one that succeeded. Exits
+# when there is neither.
+await_qualification() {
+    local active succeeded
+    active="$(awk '$2 != "completed" { print $1; exit }' "$1")"
+    if [ -n "$active" ]; then
+        echo "==> Qualification run $active of $TAG at $LOCAL_SHA is still going; waiting for it instead of dispatching"
+        [ "$WATCH" -eq 1 ] || { echo "==> Not watching. Rerun this command to wait for $(release_run_url "$REPO" "$active")"; exit 0; }
+        release_wait_run "$REPO" "$active" || exit 1
+        RUN_ID="$active"
+        return 0
+    fi
+    succeeded="$(awk '$2 == "completed" && $3 == "success" { print $1 }' "$1")"
+    if [ -n "$succeeded" ] && [ "$(wc -l <<<"$succeeded" | tr -d ' ')" = 1 ]; then
+        RUN_ID="$succeeded"
+        return 0
+    fi
+    echo "!! $TAG's draft of $LOCAL_SHA has no single successful qualification run and none still going:" >&2
+    sed 's/^/!!   run /' "$1" >&2
+    exit 1
+}
+
 # release.yml refuses all of these too, but only after a macOS runner starts.
 gh_retry api --paginate "repos/$REPO/releases?per_page=100" >"$WORK/releases.json"
 if jq -es --arg tag "$TAG" 'add | any(.[]; .tag_name == $tag)' "$WORK/releases.json" >/dev/null; then
-    if is_qualified_draft "$WORK/releases.json"; then
-        # Resume: the qualification already finished; find the run that built it.
-        jq -s --arg tag "$TAG" 'add | map(select(.tag_name == $tag))[0]' "$WORK/releases.json" >"$WORK/release.json"
-        gh_retry api "repos/$REPO/actions/workflows/release.yml/runs?event=workflow_dispatch&head_sha=$LOCAL_SHA&per_page=50" >"$WORK/runs.json"
-        RUN_ID="$(release_pick_qualification_run "$WORK/runs.json" "$LOCAL_SHA" "$(release_drafted_at "$WORK/release.json")")"
-        [ -n "$RUN_ID" ] || { echo "!! $TAG is qualified, but its run could not be told apart; pass --run <id> to release_record.sh" >&2; exit 1; }
-        echo "==> $TAG is already a qualified draft of $LOCAL_SHA; nothing to dispatch"
+    if jq -es --arg tag "$TAG" --arg sha "$LOCAL_SHA" '
+        add | map(select(.tag_name == $tag)) | length == 1 and .[0].draft == true and .[0].target_commitish == $sha' \
+        "$WORK/releases.json" >/dev/null; then
+        # Resume: this version's draft of this commit exists, finished or
+        # still being made by its qualification run.
+        release_qualification_runs "$REPO" "$LOCAL_SHA" "$TAG" >"$WORK/runs.txt"
+        await_qualification "$WORK/runs.txt"
+        gh_retry api --paginate "repos/$REPO/releases?per_page=100" >"$WORK/releases.json"
+        is_qualified_draft "$WORK/releases.json" || {
+            echo "!! run $RUN_ID passed but left no qualified draft $TAG at $LOCAL_SHA" >&2
+            exit 1
+        }
+        echo "==> $TAG is a qualified draft of $LOCAL_SHA; nothing to dispatch"
         hand_on "$RUN_ID"
         exit 0
     fi
     echo "!! $TAG already has a release; a version is qualified once. Choose the next version." >&2
     exit 1
 fi
-TAG_RESERVED=0
 if TAG_LINE="$(git ls-remote --exit-code origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"; then
     TAG_SHA="$(printf '%s\n' "$TAG_LINE" | awk 'NR==1 { direct=$1 } /\^\{\}$/ { peeled=$1 } END { print peeled ? peeled : direct }')"
     [ "$TAG_SHA" = "$LOCAL_SHA" ] || { echo "!! $TAG is already tagged at $TAG_SHA" >&2; exit 1; }
-    TAG_RESERVED=1
 fi
-release_ci_passed "$REPO" "$LOCAL_SHA" || {
-    echo "!! ci.yml has not passed on $LOCAL_SHA; qualification requires it" >&2
+release_ci_require_full "$REPO" "$LOCAL_SHA" || {
+    echo "!! ci.yml has not run every job on $LOCAL_SHA and passed; qualification requires it" >&2
     exit 1
 }
 
@@ -109,23 +142,25 @@ gh_retry api "repos/$REPO/actions/runs/$HVF_RUN_ID" | jq -e --arg sha "$LOCAL_SH
     exit 1
 }
 
-# Resume: a release.yml dispatch of this commit that is still going and runs
-# the build job (a publication run skips it) is this qualification, once the
-# tag it reserves names this commit. Wait for it rather than dispatching again.
+# Resume: a qualification of this version and commit that is still going
+# (its draft not made yet) is waited for rather than dispatched again. A
+# dispatch of this commit whose purpose cannot be told yet stops us: its
+# publication-inputs job has not finished.
 RUN_ID=""
 gh_retry api "repos/$REPO/actions/workflows/release.yml/runs?event=workflow_dispatch&head_sha=$LOCAL_SHA&per_page=20" \
-    --jq '.workflow_runs[] | select(.status != "completed") | .id' >"$WORK/active.txt"
-while read -r run; do
+    --jq '.workflow_runs[] | select(.status != "completed") | [.id, (.display_title // "")] | @tsv' >"$WORK/active.txt"
+while IFS=$'\t' read -r run title; do
     [ -n "$run" ] || continue
-    build="$(gh_retry run view "$run" -R "$REPO" --json jobs --jq '[.jobs[] | select(.name == "release")][0] | .conclusion // .status // "pending"')"
-    [ "$build" != skipped ] || continue
-    if [ "$TAG_RESERVED" -ne 1 ]; then
-        echo "!! release.yml run $(release_run_url "$REPO" "$run") is building $LOCAL_SHA, but $TAG is not reserved there (yet): it may qualify another version. Rerun in a minute, or once it finishes." >&2
+    purpose="$(release_run_dispatch "$REPO" "$run" "$title")"
+    if [ "$purpose" = "qualification $TAG" ]; then
+        RUN_ID="$run"
+        echo "==> Qualification run $RUN_ID of $TAG at $LOCAL_SHA is already going; waiting for it instead of dispatching"
+        break
+    fi
+    if [ -z "$purpose" ]; then
+        echo "!! release.yml run $(release_run_url "$REPO" "$run") of $LOCAL_SHA has not shown its inputs yet; rerun in a minute" >&2
         exit 1
     fi
-    RUN_ID="$run"
-    echo "==> Qualification run $RUN_ID of $LOCAL_SHA is already going; waiting for it instead of dispatching"
-    break
 done <"$WORK/active.txt"
 
 if [ -z "$RUN_ID" ]; then
@@ -144,6 +179,11 @@ if [ -z "$RUN_ID" ]; then
     fi
     RUN_ID="$(release_find_new_run "$REPO" release.yml "$LOCAL_SHA" workflow_dispatch "$PREV_ID")"
     [ -n "$RUN_ID" ] || { echo "!! could not locate the qualification run for $TAG; rerun this command" >&2; exit 1; }
+    purpose="$(release_run_dispatch "$REPO" "$RUN_ID")"
+    [ "$purpose" = "qualification $TAG" ] || {
+        echo "!! the new release.yml run $(release_run_url "$REPO" "$RUN_ID") is '${purpose:-of unknown purpose}', not qualification $TAG; rerun this command" >&2
+        exit 1
+    }
 elif [ "$WATCH" -eq 0 ]; then
     echo "==> Not watching. Rerun this command to wait for $(release_run_url "$REPO" "$RUN_ID")"
     exit 0

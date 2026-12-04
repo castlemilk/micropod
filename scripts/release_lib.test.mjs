@@ -1,9 +1,9 @@
 // Tests for scripts/release_lib.sh, the release scripts' GitHub helpers,
 // against a fake `gh` that answers each call from a script of responses:
-// waits that survive API errors, retries that stop on permanent errors,
-// byte-exact downloads, and the qualification run lookup that missed
-// v0.14.5's run (it compared against the release's created_at, which is the
-// commit's date, not the draft's).
+// waits that survive API errors but not a run GitHub does not know,
+// retries that stop on permanent errors, byte-exact downloads, telling a
+// qualification run from a publication run of the same commit by its
+// dispatch inputs, and the full ci.yml run a release source needs.
 //
 //   node --test scripts/release_lib.test.mjs
 import { test } from "node:test";
@@ -133,53 +133,75 @@ test("a dispatched run is found once it appears", () => {
     assert.match(r.calls[0], /select\(\.databaseId > 47236244191\)/);
 });
 
-// v0.14.5, as GitHub reported it.
-const source = "673c9bca0cca903c90ab795a2f52b5bf68d720b6";
-const release = {
-    tag_name: "v0.14.5", draft: true, target_commitish: source,
-    created_at: "2026-12-04T00:26:11Z", // the commit's date
-    assets: [
-        { name: "Micropod.dmg", created_at: "2026-12-04T01:16:32Z" },
-        { name: "qualification-source.txt", created_at: "2026-12-04T01:16:33Z" },
-    ],
-};
-const run = (id, over) => ({
-    id, head_sha: source, event: "workflow_dispatch", status: "completed", conclusion: "success", ...over,
-});
-const runs = {
-    workflow_runs: [
-        run(47239381670, { created_at: "2026-12-04T00:54:16Z", run_started_at: "2026-12-04T00:54:16Z", updated_at: "2026-12-04T01:23:22Z" }),
-        // A publication run queued behind it (release.yml's concurrency group):
-        // created before the draft, started after it.
-        run(47240000000, { created_at: "2026-12-04T01:00:00Z", run_started_at: "2026-12-04T01:23:30Z", updated_at: "2026-12-04T01:30:00Z" }),
-        run(47230000000, { conclusion: "failure", created_at: "2026-12-04T00:40:00Z", run_started_at: "2026-12-04T00:40:00Z", updated_at: "2026-12-04T01:20:00Z" }),
-        run(47220000000, { created_at: "2026-12-03T00:40:00Z", run_started_at: "2026-12-03T00:40:00Z", updated_at: "2026-12-03T01:20:00Z" }),
-    ],
-};
-
-function lookup(snippet) {
-    const dir = mkdtempSync(join(tmpdir(), "release-lookup-"));
-    try {
-        writeFileSync(join(dir, "release.json"), JSON.stringify(release));
-        writeFileSync(join(dir, "runs.json"), JSON.stringify(runs));
-        return withGh([], `cd "${dir}"\n${snippet}`).out.trim();
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-}
-
-test("the draft was made when qualification-source.txt was uploaded", () => {
-    assert.equal(lookup("release_drafted_at release.json"), "2026-12-04T01:16:33Z");
+test("a run GitHub does not know ends the wait after the grace period, not after hours", () => {
+    const missing = { err: "HTTP 404: Not Found (https://api.github.com/repos/castlemilk/micropod/actions/runs/9)", code: 1 };
+    const gone = withGh([missing, missing, missing], 'rc=0; release_wait_run castlemilk/micropod 9 || rc=$?; echo "rc=$rc"',
+        { RELEASE_NOT_FOUND_GRACE: "0" });
+    assert.match(gone.out, /rc=1/);
+    assert.match(gone.err, /GitHub has no run 9 in castlemilk\/micropod/);
+    assert.equal(gone.calls.length, 1);
+    // Inside the grace a 404 is one more missed poll (a new run can 404 at first).
+    const late = withGh([missing, view("queued"), view("completed", "success")], "release_wait_run castlemilk/micropod 9");
+    assert.equal(late.status, 0, late.err);
+    assert.match(late.out, /Run 9 succeeded/);
 });
 
-test("the qualification run is the one running when the draft was made", () => {
-    assert.equal(lookup(`release_pick_qualification_run runs.json ${source} "$(release_drafted_at release.json)"`), "47239381670");
+// A publication-inputs job log, as GitHub serves it.
+const inputsLog = (qualification, publication) => [
+    "2026-12-04T03:59:35.0896972Z ##[group]Run set -euo pipefail",
+    '2026-12-04T03:59:35.1313805Z if [ -n "$QUALIFICATION" ] && [ -z "$PUBLICATION" ]; then version="$QUALIFICATION"',
+    "2026-12-04T03:59:35.1349709Z env:",
+    `2026-12-04T03:59:35.1350127Z   QUALIFICATION: ${qualification}`,
+    `2026-12-04T03:59:35.1350614Z   PUBLICATION: ${publication}`,
+    "2026-12-04T03:59:35.1351000Z ##[endgroup]",
+].join("\n") + "\n";
+
+test("a dispatch's purpose comes from its run-name, without another call", () => {
+    for (const [title, purpose] of [["Qualify v0.14.7", "qualification v0.14.7"], ["Publish v0.14.7", "publication v0.14.7"]]) {
+        const r = withGh([], `release_run_dispatch castlemilk/micropod 5 "${title}"`);
+        assert.equal(r.out.trim(), purpose);
+        assert.equal(r.calls.length, 0);
+    }
+    assert.equal(withGh([], 'release_run_dispatch castlemilk/micropod 5 "Qualify v01.2.3"; echo "[$?]"').out.trim(),
+        "[0]", "a run-name that names no canonical version tells nothing, and a legacy lookup finds no job");
 });
 
-test("the release's created_at (the commit date) matches no run, as v0.14.5 found", () => {
-    assert.equal(lookup(`release_pick_qualification_run runs.json ${source} "$(jq -r .created_at release.json)"`), "");
+test("a run from before the run-name is told by its publication-inputs log", () => {
+    const qualification = withGh([{ out: "144807447953\n" }, { out: inputsLog("v0.14.6", "") }],
+        "release_run_dispatch castlemilk/micropod 47263060115 Release");
+    assert.equal(qualification.out.trim(), "qualification v0.14.6");
+    assert.match(qualification.calls[0], /actions\/runs\/47263060115\/jobs/);
+    assert.match(qualification.calls[1], /actions\/jobs\/144807447953\/logs/);
+    const publication = withGh([{ out: "144829632449\n" }, { out: inputsLog("", "v0.14.6") }],
+        "release_run_dispatch castlemilk/micropod 47269887657 Release");
+    assert.equal(publication.out.trim(), "publication v0.14.6");
+    // Its publication-inputs job has not finished: nothing can be told yet.
+    assert.equal(withGh([{ out: "" }], "release_run_dispatch castlemilk/micropod 1 Release").out, "");
+    assert.equal(withGh([{ out: "1\n" }, { out: inputsLog("v0.14.6", "v0.14.6") }], "release_run_dispatch castlemilk/micropod 1 Release").out, "");
 });
 
-test("an ambiguous or foreign lookup names no run", () => {
-    assert.equal(lookup(`release_pick_qualification_run runs.json ${"b".repeat(40)} 2026-12-04T01:16:33Z`), "");
-    // At 01:25 only the queued publication run was running: a window, not a guess.
-    assert.equal(lookup(`release_pick_qualification_run runs.json ${source} 2026-12-04T01:25:00Z`), "47240000000");
+test("a qualification is never a publication run of the same commit", () => {
+    const runs = [
+        ["47300000003", "in_progress", "none", "Publish v0.14.7"],
+        ["47300000002", "completed", "success", "Qualify v0.14.7"],
+        ["47300000001", "completed", "success", "Qualify v0.14.6"],
+        ["47263060115", "completed", "success", "Release"],
+    ].map((fields) => fields.join("\t")).join("\n") + "\n";
+    const r = withGh([{ out: runs }, { out: "144807447953\n" }, { out: inputsLog("v0.14.7", "") }],
+        "release_qualification_runs castlemilk/micropod 2baaf607 v0.14.7");
+    assert.equal(r.status, 0, r.err);
+    assert.deepEqual(r.out.trim().split("\n"), ["47300000002 completed success", "47263060115 completed success"]);
+    assert.match(r.calls[0], /release\.yml\/runs\?event=workflow_dispatch&head_sha=2baaf607/);
+});
+
+test("a release source needs a ci.yml run in which every job ran", () => {
+    const jobs = (over) => JSON.stringify({ jobs: [
+        { name: "changes", conclusion: "success" }, { name: "release-record", conclusion: "skipped" },
+        { name: "build-test (part 1)", conclusion: "success" }, { name: "vmm-rust", conclusion: "success" }, ...over] });
+    const skippedSwift = jobs([{ name: "build-test (part 2)", conclusion: "skipped" }]);
+    const full = withGh([{ out: "11\n12\n" }, { out: skippedSwift }, { out: jobs([]) }], "release_ci_full_run castlemilk/micropod abc");
+    assert.equal(full.out.trim(), "12");
+    assert.match(full.calls[0], /ci\.yml\/runs\?head_sha=abc&status=success/);
+    const none = withGh([{ out: "11\n" }, { out: skippedSwift }], "release_ci_full_run castlemilk/micropod abc");
+    assert.equal(none.out, "");
 });

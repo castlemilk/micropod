@@ -10,7 +10,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { channelFor, checkFeed, checkShape, feedFor, newestRecord } from "./ci_record_check.mjs";
+import { channelFor, checkFeed, checkShape, everyJobRan, feedFor, newestRecord } from "./ci_record_check.mjs";
+import { dispatchFromLog } from "./write_qualified_record.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const sha = (c) => c.repeat(64);
@@ -65,4 +66,22 @@ test("the feed item renders for its channel and is refused for the wrong one", (
     assert.match(checkFeed(record(), "qualification", ROOT), /0\.14\.5/);
     assert.throws(() => checkFeed(record(), "stable", ROOT), /candidate cannot enter the stable feed/);
     assert.throws(() => checkFeed(record({ policy: "hvf-v1" }), "stable", ROOT), /missing HVF qualification evidence/);
+});
+
+test("a release source's ci.yml run counts only if every job ran", () => {
+    const job = (name, conclusion = "success") => ({ name, conclusion });
+    // v0.14.6's source: before the change set, every job ran.
+    assert.equal(everyJobRan([job("build-test"), job("lint"), job("vmm-rust"), job("guest-go")]), true);
+    assert.equal(everyJobRan([job("changes"), job("release-record", "skipped"), job("build-test (part 1)"), job("build-test (part 2)")]), true);
+    assert.equal(everyJobRan([job("changes"), job("build-test (part 1)", "skipped"), job("build-test")]), false);
+    assert.equal(everyJobRan([]), false);
+});
+
+test("a run from before release.yml's run-name is told by the inputs its log shows", () => {
+    const log = (q, p) => `2026-12-04T03:59:35.1349709Z env:\n2026-12-04T03:59:35.1350127Z   QUALIFICATION: ${q}\n2026-12-04T03:59:35.1350614Z   PUBLICATION: ${p}\n`;
+    assert.deepEqual(dispatchFromLog(log("v0.14.6", "")), { mode: "qualification", version: "v0.14.6" });
+    assert.deepEqual(dispatchFromLog(log("", "v0.14.6")), { mode: "publication", version: "v0.14.6" });
+    assert.equal(dispatchFromLog(log("v0.14.6", "v0.14.6")), null);
+    assert.equal(dispatchFromLog(log("", "")), null);
+    assert.equal(dispatchFromLog("no inputs here\n"), null);
 });

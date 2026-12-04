@@ -9,7 +9,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-    CONTROL, JOB_INPUTS, OUTPUTS, SWIFT_READS, SWIFT_UNREAD, chooseBase, classify, decide, parseNameStatus, within,
+    CONTROL, JOB_INPUTS, OUTPUTS, SWIFT_READS, SWIFT_UNREAD, chooseBase, classify, decide, environmentOfThisRunner,
+    parseNameStatus, within,
 } from "./ci_changes.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -95,41 +96,112 @@ test("the base is the nearest ancestor with a green ci.yml push run", () => {
     assert.equal(chooseBase([], new Set(["a"])), null);
 });
 
-function io({ event = "push", parents = "head p1", ancestors = "p1\np0\n", green = ["p0"], diff = "A\0docs/qualified-releases/v0.14.5.json\0", fail } = {}) {
+const NOW = Date.parse("2026-12-04T06:00:00Z");
+const daysAgo = (days) => new Date(NOW - days * 864e5).toISOString();
+const RECORD_DIFF = "A\0docs/qualified-releases/v0.14.5.json\0";
+const JOB_NAMES = ["build-test (part 1)", "build-test (part 2)", "lint", "generated-sdk", "vmm-rust", "guest-go", "cache-eval-fast"];
+const LABEL = { "guest-go": "ubuntu-24.04-arm", "cache-eval-fast": "ubuntu-latest" };
+const imageOf = (label) => ({ "macos-26": "macos26-20261130.0538.1", "ubuntu-24.04-arm": "ubuntu24-20261201.1",
+    "ubuntu-latest": "ubuntu24-20261201.2" })[label];
+// Every job of run `id` passed, each reporting its label's current image.
+const ran = (id, over = {}) => JOB_NAMES.map((name) => ({ id: `${id}/${name}`, name, conclusion: "success", ...over[name] }));
+
+function io({ event = "push", full = false, parents = "head p1", ancestors = "p1\np0\n",
+    green = [{ id: 10, sha: "p0", startedAt: daysAgo(1) }], diffs = { p0: RECORD_DIFF }, jobs = { 10: ran(10) },
+    images = {}, current = imageOf, fail } = {}) {
+    const calls = { jobs: 0, environment: 0 };
     return {
-        event,
-        greenShas: () => { if (fail === "gh") throw new Error("HTTP 502"); return new Set(green); },
+        event, full, now: NOW, calls,
+        greenRuns: () => { if (fail === "gh") throw new Error("HTTP 502"); return green; },
+        jobs: (id) => { calls.jobs++; if (fail === "jobs") throw new Error("HTTP 502"); return jobs[id] ?? []; },
+        environment: (jobId) => {
+            calls.environment++;
+            if (jobId in images) return images[jobId];
+            const name = jobId.split("/")[1];
+            return imageOf(LABEL[name] ?? "macos-26");
+        },
+        currentEnvironment: (label) => current(label),
         git: (args) => {
             if (fail === args[0]) throw new Error(`git ${args[0]} failed`);
             if (args[0] === "rev-list" && args[1] === "--parents") return parents;
             if (args[0] === "rev-list") return ancestors;
-            if (args[0] === "diff") { assert.equal(args.at(-2), green[0]); return diff; }
+            if (args[0] === "diff") {
+                const from = args.at(-2);
+                if (!(from in diffs)) throw new Error(`unexpected diff from ${from}`);
+                return diffs[from];
+            }
             throw new Error(`unexpected git ${args.join(" ")}`);
         },
     };
 }
 
-test("a record commit on a green base skips the suites", () => {
-    const d = decide(io());
+test("a record commit skips each suite on a recent run of it on today's image", () => {
+    const fake = io();
+    const d = decide(fake);
     assert.equal(d.full, false);
     assert.equal(d.base, "p0");
     assert.equal(d.recordOnly, true);
     assert.deepEqual(runs(d), []);
+    assert.deepEqual(d.evidence.swift, { skip: true, run: 10, sha: "p0", ageDays: 1, image: "macos26-20261130.0538.1" });
+    assert.equal(fake.calls.jobs, 1, "one run's jobs serve every output");
 });
 
 test("pull requests are decided the same way, from the base branch's history", () => {
     assert.equal(decide(io({ event: "pull_request", parents: "merge base pr" })).recordOnly, true);
 });
 
+test("a skip needs a run of that job no older than 7 days", () => {
+    const d = decide(io({ green: [{ id: 10, sha: "p0", startedAt: daysAgo(7.5) }] }));
+    assert.deepEqual(runs(d), OUTPUTS);
+    assert.match(d.evidence.swift.why, /no green run in the last 7 days ran it/);
+});
+
+test("a skip needs the image the job would get now", () => {
+    const newer = (label) => (label === "macos-26" ? "macos26-20261207.0100.1" : imageOf(label));
+    const d = decide(io({ current: newer }));
+    assert.deepEqual(runs(d).sort(), ["lint", "sdk", "swift", "vmm"], "every macos-26 job runs");
+    assert.match(d.evidence.swift.why, /ran it on macos26-20261130\.0538\.1, and macos-26 now gives macos26-20261207\.0100\.1/);
+    assert.equal(d.guest, false);
+    // An image nobody can tell, on either side, runs the job.
+    assert.equal(decide(io({ current: () => "" })).swift, true);
+    assert.equal(decide(io({ images: { "10/build-test (part 2)": "" } })).swift, true);
+    // Parts that ran on different images prove neither.
+    assert.equal(decide(io({ images: { "10/build-test (part 2)": "macos26-20261123.0526.1" } })).swift, true);
+});
+
+test("a job the base skipped needs the older run that ran it, with its inputs unchanged since", () => {
+    const green = [{ id: 11, sha: "p1", startedAt: daysAgo(1) }, { id: 10, sha: "p0", startedAt: daysAgo(2) }];
+    const skippedSwift = ran(11, { "build-test (part 1)": { conclusion: "skipped" }, "build-test (part 2)": { conclusion: "skipped" } });
+    const base = { event: "push", parents: "head p1", ancestors: "p1\np0\n", green, jobs: { 11: skippedSwift, 10: ran(10) } };
+    const docsOnly = decide(io({ ...base, diffs: { p1: RECORD_DIFF, p0: "M\0docs/guide.md\0" } }));
+    assert.equal(docsOnly.swift, false);
+    assert.equal(docsOnly.evidence.swift.run, 10);
+    // Swift changed between the run that ran it and the base that skipped it.
+    const swiftBetween = decide(io({ ...base, diffs: { p1: RECORD_DIFF, p0: "M\0Sources/MicropodCore/X.swift\0" } }));
+    assert.equal(swiftBetween.swift, true);
+    assert.match(swiftBetween.evidence.swift.why, /inputs changed since run 10/);
+    assert.equal(swiftBetween.vmm, false, "the base ran vmm-rust itself");
+});
+
+test("a failed or missing job is no evidence", () => {
+    const failed = ran(10, { "vmm-rust": { conclusion: "failure" } });
+    assert.equal(decide(io({ jobs: { 10: failed } })).vmm, true);
+    assert.equal(decide(io({ jobs: { 10: ran(10).filter((j) => j.name !== "guest-go") } })).guest, true);
+    const lookup = decide(io({ fail: "jobs" }));
+    assert.deepEqual(runs(lookup), OUTPUTS);
+    assert.match(lookup.evidence.swift.why, /evidence lookup failed/);
+});
+
 test("without evidence everything runs", () => {
     const cases = {
+        "a full dispatch": io({ event: "workflow_dispatch", full: true }),
         "another event": io({ event: "workflow_dispatch" }),
         "a root commit": io({ parents: "head" }),
-        "no green ancestor": io({ green: ["elsewhere"] }),
+        "no green ancestor": io({ green: [{ id: 9, sha: "elsewhere", startedAt: daysAgo(1) }] }),
         "an unreadable history": io({ fail: "rev-list" }),
         "a failed run lookup": io({ fail: "gh" }),
         "a failed diff": io({ fail: "diff" }),
-        "an unparsable diff": io({ diff: "M\0" }),
+        "an unparsable diff": io({ diffs: { p0: "M\0" } }),
     };
     for (const [name, fake] of Object.entries(cases)) {
         const d = decide(fake);
@@ -137,6 +209,11 @@ test("without evidence everything runs", () => {
         assert.deepEqual(runs(d), OUTPUTS, name);
         assert.equal(d.recordOnly, false, name);
     }
+});
+
+test("a runner's environment is its image OS and version", () => {
+    assert.equal(environmentOfThisRunner({ ImageOS: "ubuntu24", ImageVersion: "20261201.2" }), "ubuntu24-20261201.2");
+    assert.equal(environmentOfThisRunner({}), "");
 });
 
 // --- guards: the lists above must match what the code reads -------------

@@ -6,9 +6,10 @@
 //     channel (verify_qualified_release.mjs publicationOptions, which also
 //     checks updater-policy admission and any evidence file's bytes);
 //   - its source is an ancestor of this commit and of origin/master, and
-//     ci.yml passed on a push of that source;
+//     passed a ci.yml run (a push or a full dispatch) in which every job ran;
 //   - its qualificationRun is the successful release.yml dispatch of that
-//     source, and the tag (if reserved) names the source.
+//     source whose qualification_version is the record's tag, and the tag
+//     (if reserved) names the source.
 // Publication (release.yml publish-qualified) re-verifies all of it and the
 // frozen asset bytes before anything becomes public.
 //
@@ -20,6 +21,7 @@ import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 import { publicationOptions, validateTag } from "./verify_qualified_release.mjs";
 import { updateAppcast } from "./update_appcast.mjs";
+import { dispatchFromLog, dispatchOf } from "./write_qualified_record.mjs";
 
 const RECORD = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.json$/;
 const POLICIES = ["informational", "workload-preserving-candidate", "workload-preserving-v1", "hvf-v1"];
@@ -68,6 +70,12 @@ export function newestRecord(directory = "docs/qualified-releases") {
     return `${directory}/${versions.at(-1).name}`;
 }
 
+/// Whether a ci.yml run's jobs all ran and passed: none skipped on evidence,
+/// except release-record, which only checks records.
+export function everyJobRan(jobs) {
+    return jobs.length > 0 && jobs.every((job) => job.name === "release-record" || job.conclusion === "success");
+}
+
 const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 << 20 });
 const isAncestor = (source, ref) => {
     try { run("git", ["merge-base", "--is-ancestor", source, ref]); return true; } catch { return false; }
@@ -79,15 +87,27 @@ function checkRemote(path, record, repo) {
     if (!isAncestor(source, "HEAD")) throw new Error(`${path}: source ${source} is not an ancestor of this commit`);
     if (!isAncestor(source, "origin/master")) throw new Error(`${path}: source ${source} is not on origin/master`);
     const ci = JSON.parse(run("gh", ["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`,
-        "-f", `head_sha=${source}`, "-f", "event=push", "-f", "status=success", "-f", "per_page=20"]));
-    if (!ci.workflow_runs?.some((r) => r.head_sha === source && r.conclusion === "success")) {
-        throw new Error(`${path}: ci.yml has not passed on a push of the source ${source}`);
+        "-f", `head_sha=${source}`, "-f", "status=success", "-f", "per_page=20"]));
+    const passed = (ci.workflow_runs ?? []).filter((r) => r.head_sha === source && r.conclusion === "success" &&
+        (r.event === "push" || r.event === "workflow_dispatch"));
+    const jobsOf = (id) => JSON.parse(run("gh", ["api", `repos/${repo}/actions/runs/${id}/jobs?per_page=100`])).jobs ?? [];
+    if (!passed.some((r) => everyJobRan(jobsOf(r.id)))) {
+        throw new Error(`${path}: no ci.yml run of the source ${source} ran every job and passed`);
     }
     const qualification = JSON.parse(run("gh", ["api", `repos/${repo}/actions/runs/${qualificationRun}`]));
     if (qualification.head_sha !== source || qualification.event !== "workflow_dispatch" ||
         qualification.path !== ".github/workflows/release.yml" || qualification.status !== "completed" ||
         qualification.conclusion !== "success") {
         throw new Error(`${path}: run ${qualificationRun} is not the successful release.yml qualification of ${source}`);
+    }
+    let dispatch = dispatchOf(qualification);
+    if (!dispatch) {
+        // A run from before release.yml's run-name: its publication-inputs log shows the inputs.
+        const inputs = jobsOf(qualificationRun).find((job) => job.name === "publication-inputs" && job.status === "completed");
+        if (inputs) dispatch = dispatchFromLog(run("gh", ["api", "--allow-escape-sequences", `repos/${repo}/actions/jobs/${inputs.id}/logs`]));
+    }
+    if (dispatch?.mode !== "qualification" || dispatch.version !== tag) {
+        throw new Error(`${path}: run ${qualificationRun} was dispatched for ${dispatch ? `${dispatch.mode} of ${dispatch.version}` : "nothing it shows"}, not the qualification of ${tag}`);
     }
     validateTag(run("git", ["ls-remote", "origin", `refs/tags/${tag}`, `refs/tags/${tag}^{}`]), record);
 }
@@ -107,7 +127,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
             const channel = checkShape(path, record);
             checkFeed(record, channel);
             checkRemote(path, record, repo);
-            console.log(`${path}: ${record.tag} (${record.policy}, ${channel} feed) from ${record.source}: source passed ci.yml, run ${record.qualificationRun} qualified it`);
+            console.log(`${path}: ${record.tag} (${record.policy}, ${channel} feed) from ${record.source}: source passed a full ci.yml run, run ${record.qualificationRun} qualified it`);
         } catch (error) {
             failed = true;
             console.error(`::error file=${path}::${error.message.split("\n")[0]}`);

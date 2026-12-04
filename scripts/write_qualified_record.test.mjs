@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appcastSignature, buildRecord, channelOf } from "./write_qualified_record.mjs";
+import { appcastSignature, buildRecord, channelOf, dispatchOf } from "./write_qualified_record.mjs";
 import { updateAppcast } from "./update_appcast.mjs";
 import { publicationOptions, verifyAssets } from "./verify_qualified_release.mjs";
 
@@ -43,7 +43,10 @@ function draft(directory, version = "0.14.2", { floor = null, gate = false } = {
         id: 42, tag_name: `v${version}`, target_commitish: source, draft: true, prerelease: false,
         assets: Object.entries(files).map(([name, bytes]) => ({ name, id: id++, size: bytes.length, digest: `sha256:${sha(bytes)}`, state: "uploaded" })),
     };
-    const run = { id: 7, head_sha: source, event: "workflow_dispatch", path: ".github/workflows/release.yml", status: "completed", conclusion: "success" };
+    const run = {
+        id: 7, head_sha: source, event: "workflow_dispatch", path: ".github/workflows/release.yml", status: "completed",
+        conclusion: "success", display_title: `Qualify v${version}`,
+    };
     return { release, run };
 }
 
@@ -90,6 +93,21 @@ test("a tag build, a gate draft, a foreign run or changed bytes yield no record"
     writeFileSync(join(directory, "Micropod.dmg"), "tampered");
     assert.throws(() => buildRecord({ release, run, directory, policy: "informational" }), /not the release's asset/);
     assert.throws(() => buildRecord({ release, run, directory, policy: "stable" }), /unknown policy/);
+}));
+
+test("only the qualification dispatch of this version is the record's run", () => inTemp((directory) => {
+    const { release, run } = draft(directory, "0.14.2");
+    const build = (over) => buildRecord({ release, run: { ...run, ...over }, directory, policy: "informational" });
+    // A publication run of the same commit, as v0.14.5's lookup could adopt.
+    assert.throws(() => build({ display_title: "Publish v0.14.2" }), /dispatched for publication of v0.14.2/);
+    assert.throws(() => build({ display_title: "Qualify v0.14.1" }), /dispatched for qualification of v0.14.1/);
+    // Before release.yml had a run-name: what release_record.sh read from the log.
+    assert.throws(() => build({ display_title: "Release" }), /dispatched for nothing it names/);
+    assert.throws(() => build({ display_title: "Release", dispatch: { mode: "publication", version: "v0.14.2" } }), /publication of v0.14.2/);
+    assert.equal(build({ display_title: "Release", dispatch: { mode: "qualification", version: "v0.14.2" } }).qualificationRun, 7);
+    // The run-name, when there is one, wins over anything else.
+    assert.throws(() => build({ display_title: "Publish v0.14.2", dispatch: { mode: "qualification", version: "v0.14.2" } }), /publication/);
+    assert.deepEqual(dispatchOf({ display_title: "Qualify v01.2.3" }), null);
 }));
 
 test("a draft built for the VM gate is refused", () => inTemp((directory) => {

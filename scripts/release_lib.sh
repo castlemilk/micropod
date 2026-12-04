@@ -9,12 +9,14 @@
 # retried blindly: the callers look for the run a dispatch may have started.
 #
 # Tunables: RELEASE_POLL_INTERVAL (20s) between status polls,
-# RELEASE_WAIT_TIMEOUT (7200s) total wait for one run, RELEASE_API_ATTEMPTS (6)
-# tries of one read, RELEASE_RETRY_DELAY (2s, doubling to 30s) between them.
+# RELEASE_WAIT_TIMEOUT (7200s) total wait for one run, RELEASE_NOT_FOUND_GRACE
+# (120s) before a run GitHub does not know ends the wait, RELEASE_API_ATTEMPTS
+# (6) tries of one read, RELEASE_RETRY_DELAY (2s, doubling to 30s) between them.
 # scripts/release_lib.test.mjs exercises these functions against a fake gh.
 
 : "${RELEASE_POLL_INTERVAL:=20}"
 : "${RELEASE_WAIT_TIMEOUT:=7200}"
+: "${RELEASE_NOT_FOUND_GRACE:=120}"
 : "${RELEASE_API_ATTEMPTS:=6}"
 : "${RELEASE_RETRY_DELAY:=2}"
 
@@ -51,10 +53,12 @@ release_run_url() { printf 'https://github.com/%s/actions/runs/%s\n' "$1" "$2"; 
 
 # release_wait_run <repo> <run-id>: waits for the run to complete.
 # Returns 0 when it succeeded, 1 when it concluded otherwise (naming its
-# failing jobs), 2 when RELEASE_WAIT_TIMEOUT passed first (the run goes on;
-# rerunning the calling script resumes). API errors only cost poll rounds.
+# failing jobs) or GitHub kept answering that no such run exists for
+# RELEASE_NOT_FOUND_GRACE, 2 when RELEASE_WAIT_TIMEOUT passed first (the run
+# goes on; rerunning the calling script resumes). Other API errors only cost
+# poll rounds.
 release_wait_run() {
-    local repo="$1" run="$2" url start now view status="" conclusion="" last="" errors=0 errfile
+    local repo="$1" run="$2" url start now view status="" conclusion="" last="" errors=0 errfile missing=""
     url="$(release_run_url "$repo" "$run")"
     start="$(date +%s)"
     errfile="$(mktemp "${TMPDIR:-/tmp}/micropod-gh.XXXXXX")"
@@ -63,6 +67,7 @@ release_wait_run() {
         if view="$(gh run view "$run" -R "$repo" --json status,conclusion 2>"$errfile")" &&
             status="$(jq -er .status <<<"$view" 2>/dev/null)"; then
             errors=0
+            missing=""
             if [ "$status" = completed ]; then
                 conclusion="$(jq -r '.conclusion // ""' <<<"$view")"
                 break
@@ -75,6 +80,17 @@ release_wait_run() {
             fi
         else
             errors=$((errors + 1))
+            now="$(date +%s)"
+            if grep -qE 'HTTP 404|Not Found|could not find any workflow run' "$errfile" 2>/dev/null; then
+                missing="${missing:-$now}"
+                if [ $((now - missing)) -ge "$RELEASE_NOT_FOUND_GRACE" ]; then
+                    echo "!! GitHub has no run $run in $repo ($(tail -n 1 "$errfile")); it was answered not found for $((now - missing))s: $url" >&2
+                    rm -f "$errfile"
+                    return 1
+                fi
+            else
+                missing=""
+            fi
             echo "    (GitHub API error $errors while polling run $run, will retry: $(tail -n 1 "$errfile" 2>/dev/null))" >&2
         fi
         now="$(date +%s)"
@@ -119,7 +135,8 @@ release_latest_run_id() {
 }
 
 # release_ci_passed <repo> <sha>: whether ci.yml passed on a push of <sha>,
-# waiting for a run of it that is still going.
+# waiting for a run of it that is still going. Enough for a record-only
+# commit, whose run checks the records and skips the suites on evidence.
 release_ci_passed() {
     local repo="$1" sha="$2" active
     active="$(gh_retry run list -R "$repo" --workflow ci.yml --commit "$sha" --event push --limit 20 \
@@ -133,24 +150,89 @@ release_ci_passed() {
         jq -e --arg sha "$sha" 'any(.[]; .headSha == $sha and .status == "completed" and .conclusion == "success")' >/dev/null
 }
 
-# release_drafted_at <release.json>: when the qualification run created the
-# draft. GitHub's release created_at is the date of the target commit, not of
-# the draft (v0.14.5: 00:26, its run started 00:54), so use the upload time
-# of qualification-source.txt, which only that run uploads.
-release_drafted_at() {
-    jq -r '[.assets[] | select(.name == "qualification-source.txt") | .created_at][0] // empty' "$1"
+# release_ci_full_run <repo> <sha>: the ID of a successful ci.yml run of
+# <sha>, a push or a full dispatch, in which every job ran (none skipped on
+# evidence, except release-record, which only checks release records).
+# Prints nothing if there is none. A skip means the job passed on an
+# ancestor with the same inputs, which is enough for a commit but not for a
+# release source: the whole suite must have run on the commit that ships.
+release_ci_full_run() {
+    local repo="$1" sha="$2" id
+    for id in $(gh_retry api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=50" \
+        --jq '.workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch") and .conclusion == "success") | .id'); do
+        if gh_retry api "repos/$repo/actions/runs/$id/jobs?per_page=100" |
+            jq -e '.jobs | length > 0 and all(.[]; .name == "release-record" or .conclusion == "success")' >/dev/null; then
+            printf '%s\n' "$id"
+            return 0
+        fi
+    done
 }
 
-# release_pick_qualification_run <runs.json> <source> <drafted-at>: the one
-# successful release.yml workflow_dispatch run of <source> that was running
-# when the draft was created; prints nothing unless exactly one matches.
-# <runs.json> is a page of GET /actions/workflows/release.yml/runs.
-release_pick_qualification_run() {
-    jq -r --arg source "$2" --arg drafted "$3" '[.workflow_runs[]
-        | select(.head_sha == $source and .event == "workflow_dispatch"
-            and .status == "completed" and .conclusion == "success"
-            and (.run_started_at // .created_at) <= $drafted and .updated_at >= $drafted)]
-        | if length == 1 then .[0].id else empty end' "$1"
+# release_ci_require_full <repo> <sha>: waits for ci.yml runs of <sha> still
+# going; if none of its successful runs ran every job, dispatches a full run
+# on master (whose head <sha> must be) and waits for it. Returns 0 once a
+# full run passed.
+release_ci_require_full() {
+    local repo="$1" sha="$2" active prev run
+    active="$(gh_retry api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=50" \
+        --jq '[.workflow_runs[] | select(.status != "completed") | .id] | max // empty')"
+    if [ -n "$active" ]; then
+        echo "==> ci.yml is still running on $sha"
+        release_wait_run "$repo" "$active" || true
+    fi
+    run="$(release_ci_full_run "$repo" "$sha")"
+    if [ -n "$run" ]; then
+        echo "==> ci.yml ran every job on $sha and passed: $(release_run_url "$repo" "$run")"
+        return 0
+    fi
+    echo "==> No ci.yml run of $sha ran every job (a push skips jobs whose inputs did not change); dispatching a full run"
+    prev="$(release_latest_run_id "$repo" ci.yml)"
+    gh workflow run ci.yml -R "$repo" --ref master -f full=true ||
+        echo "!! the dispatch call failed; looking for a run it may have started anyway" >&2
+    run="$(release_find_new_run "$repo" ci.yml "$sha" workflow_dispatch "$prev")"
+    [ -n "$run" ] || { echo "!! no full ci.yml run of $sha appeared; if master moved, qualify its new head" >&2; return 1; }
+    release_wait_run "$repo" "$run" || return 1
+    [ -n "$(release_ci_full_run "$repo" "$sha")" ]
+}
+
+# release_run_dispatch <repo> <run-id> [<display-title>]: what a release.yml
+# dispatch was for, as "qualification vX.Y.Z" or "publication vX.Y.Z";
+# nothing for a tag build or when it cannot be told (yet). release.yml's
+# run-name says it ("Qualify vX.Y.Z", "Publish vX.Y.Z"). A run from before
+# the run-name is read from its publication-inputs job's log, which shows
+# both inputs once that job has finished. Never from timing or from which
+# jobs are pending: a publication run's skipped jobs look pending at first.
+release_run_dispatch() {
+    local repo="$1" run="$2" title="${3-}" job log qualification publication version
+    if [ $# -lt 3 ]; then
+        title="$(gh_retry api "repos/$repo/actions/runs/$run" --jq '.display_title // ""')" || return 0
+    fi
+    version='v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+    if [[ "$title" =~ ^Qualify\ ($version)$ ]]; then echo "qualification ${BASH_REMATCH[1]}"; return 0; fi
+    if [[ "$title" =~ ^Publish\ ($version)$ ]]; then echo "publication ${BASH_REMATCH[1]}"; return 0; fi
+    job="$(gh_retry api "repos/$repo/actions/runs/$run/jobs?per_page=100" \
+        --jq '[.jobs[] | select(.name == "publication-inputs" and .status == "completed")][0].id // empty')" || return 0
+    [ -n "$job" ] || return 0
+    log="$(gh_retry api --allow-escape-sequences "repos/$repo/actions/jobs/$job/logs" | sed $'s/\x1b\\[[0-9;]*m//g')" || return 0
+    qualification="$(sed -n -E 's/^[^ ]+ +QUALIFICATION: *([^ ]*) *$/\1/p' <<<"$log" | sort -u)"
+    publication="$(sed -n -E 's/^[^ ]+ +PUBLICATION: *([^ ]*) *$/\1/p' <<<"$log" | sort -u)"
+    if [[ "$qualification" =~ ^$version$ ]] && [ -z "$publication" ]; then echo "qualification $qualification"; return 0; fi
+    if [[ "$publication" =~ ^$version$ ]] && [ -z "$qualification" ]; then echo "publication $publication"; return 0; fi
+    return 0
+}
+
+# release_qualification_runs <repo> <sha> <tag>: the release.yml dispatches
+# of <sha> that qualify <tag>, newest first, one "<id> <status> <conclusion>"
+# line each. A publication run, or a run whose purpose cannot be told yet,
+# is never one.
+release_qualification_runs() {
+    local repo="$1" sha="$2" tag="$3" id status conclusion title
+    gh_retry api "repos/$repo/actions/workflows/release.yml/runs?event=workflow_dispatch&head_sha=$sha&per_page=50" \
+        --jq '.workflow_runs[] | [.id, .status, (.conclusion // "none"), (.display_title // "")] | @tsv' |
+        while IFS=$'\t' read -r id status conclusion title; do
+            [ "$(release_run_dispatch "$repo" "$id" "$title")" = "qualification $tag" ] || continue
+            printf '%s %s %s\n' "$id" "$status" "$conclusion"
+        done
 }
 
 # release_state_file <tag> <name>: where one release step leaves its result

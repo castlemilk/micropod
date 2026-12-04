@@ -4,6 +4,14 @@ on:
   push:
     branches: [master]
   pull_request:
+  # scripts/release_qualify.sh dispatches a full run on master's head when
+  # no run of the release source ran every job.
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run every job, skipping none on evidence from an ancestor
+        type: boolean
+        default: true
 
 concurrency:
   group: micropod-ci-${{ github.event.pull_request.number || github.run_id }}
@@ -14,19 +22,23 @@ permissions:
 
 jobs:
   # Which jobs this commit needs (scripts/ci_changes.mjs). A job is skipped
-  # only when nothing it reads changed since the nearest ancestor on which
-  # ci.yml passed on master; a workflow change, missing evidence or any error
-  # runs everything. A commit of reviewed release records alone runs only
-  # release-record. Skipped jobs report as skipped, so this run's conclusion,
-  # which release_qualify.sh, release_publish.sh and release.yml require, is
-  # success only when every job that had to run passed. Jobs run unless their
-  # output is exactly 'false', so a missing output runs them.
+  # only on evidence: a green master push run, at most 7 days old, in which
+  # that job ran and passed on the runner image it would get now, with
+  # nothing it reads changed since. Each job posts its image as a
+  # ci-environment notice for that. A workflow change, missing evidence, a
+  # dispatch or any error runs everything. A commit of reviewed release
+  # records alone runs only release-record (and any job without evidence).
+  # Skipped jobs report as skipped, so this run's conclusion is success only
+  # when every job that had to run passed; a release source needs a run in
+  # which every job ran (release_qualify.sh, release.yml). Jobs run unless
+  # their output is exactly 'false', so a missing output runs them.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
+      checks: read # the ci-environment notices of earlier runs' jobs
     outputs:
       swift: ${{ steps.decide.outputs.swift }}
       vmm: ${{ steps.decide.outputs.vmm }}
@@ -48,6 +60,7 @@ jobs:
       - id: decide
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_FULL: ${{ inputs.full }}
         run: node scripts/ci_changes.mjs
 
   # Reviewed release records (docs/qualified-releases/vX.Y.Z.json): what a
@@ -92,6 +105,8 @@ jobs:
     if: needs.changes.outputs.sdk != 'false'
     runs-on: macos-26
     steps:
+      - name: Runner image
+        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
       - uses: actions/checkout@v7
       - uses: bufbuild/buf-setup-action@v1
         with:
@@ -108,6 +123,8 @@ jobs:
     if: needs.changes.outputs.lint != 'false'
     runs-on: macos-26
     steps:
+      - name: Runner image
+        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
       - uses: actions/checkout@v7
       - name: Lint workflows
         run: |
@@ -166,11 +183,12 @@ jobs:
   # build saw and each changed, new or deleted-beside file the time now
   # (with checkout's mtimes all 1219 steps ran on every restore; with mtimes
   # in the past a changed C header left stale Swift objects, because the
-  # Swift driver judges headers by age). The key carries the toolchain, the
-  # inputs the build graph does not track or checks by age only
-  # (scripts/ci_swift_env.sh), and the runner image, because each image's
-  # Xcode and SDK headers have their own mtimes and every C file compiles
-  # again on another image.
+  # Swift driver judges headers by age). The key carries the toolchain; the
+  # C headers and the inputs the build graph does not track
+  # (scripts/ci_swift_env.sh), because SwiftPM never recompiles a module
+  # that sees a C module through another one; and the runner image, because
+  # each image's Xcode and SDK headers have their own mtimes and every C
+  # file compiles again on another image.
   #
   # A pull request restores the build of its base commit, or the newest one
   # for the same toolchain, and saves nothing: its cache would serve it alone
@@ -192,6 +210,8 @@ jobs:
       PART: ${{ matrix.part }}
       PART_1: MicropodAppTests|MicropodIntegrationTests|MicropodCoreTests
     steps:
+      - name: Runner image
+        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
       - uses: actions/checkout@v7
       - name: Toolchain, untracked build inputs and image
         run: bash scripts/ci_swift_env.sh >> "$GITHUB_ENV"
@@ -216,7 +236,7 @@ jobs:
           compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
           echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Save Swift debug build
-        if: matrix.part == 1 && steps.restore.outputs.cache-hit != 'true'  # EXPERIMENT: PR saves too
+        if: matrix.part == 1 && github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .build
@@ -229,62 +249,6 @@ jobs:
             2) swift test --skip-build --skip "^(${PART_1})\." ;;
             *) echo "::error::unknown part $PART"; exit 1 ;;
           esac
-
-  # EXPERIMENT (removed before merge): a header-only change to a C struct
-  # that Swift reads, built from part 1's cache under the current mtime
-  # scheme and under the old one (content-derived mtimes, no manifest).
-  header-experiment:
-    needs: build-test-part
-    if: ${{ !cancelled() }}
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - run: bash scripts/ci_swift_env.sh >> "$GITHUB_ENV"
-      - uses: actions/cache/restore@v4
-        with:
-          path: .build
-          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
-          restore-keys: |
-            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-
-            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-
-      - name: Header-only change under both schemes
-        run: |
-          set -euo pipefail
-          count() { grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$1" || true; }
-          importers() { grep -o -E 'Compiling [A-Za-z]+ (NativeLoopbackRelay|NativePublishedPortsTests)\.swift' "$1" | sort -u | tr '\n' ' '; }
-          python3 scripts/ci_source_mtimes.py
-          swift build --build-tests > "$RUNNER_TEMP/nochange.log" 2>&1
-          echo "no change, restored into a fresh checkout: $(count "$RUNNER_TEMP/nochange.log") compiled"
-          cp -cR .build "$RUNNER_TEMP/build-before"
-          perl -0pi -e 's/^    uint64_t accepted, connected,/    uint64_t experiment_first;\n    uint64_t accepted, connected,/m' Sources/CPublishedTCP/include/PublishedTCP.h
-          printf '\n// experiment: header-only layout change\n' >> Sources/CPublishedTCP/PublishedTCP.c
-          git diff --stat
-          git -c user.name=ci -c user.email=ci@invalid commit -qam "experiment: change mp_tcp_stats"
-          python3 scripts/ci_source_mtimes.py
-          swift build --build-tests > "$RUNNER_TEMP/current.log" 2>&1
-          echo "current scheme: $(count "$RUNNER_TEMP/current.log") compiled; importers compiled: $(importers "$RUNNER_TEMP/current.log")"
-          grep -E '\] Compiling ' "$RUNNER_TEMP/current.log" | sed 's/^/  current: /' | head -60
-          rm -rf .build && mv "$RUNNER_TEMP/build-before" .build
-          rm .build/ci-source-mtimes.json
-          python3 - <<'EOF'
-          import os, subprocess
-          out = subprocess.run(["git", "ls-files", "-s", "-z"], check=True, capture_output=True).stdout
-          for entry in filter(None, out.split(b"\0")):
-              meta, path = entry.split(b"\t", 1)
-              mode, blob, _ = meta.split(b" ")
-              if mode == b"160000":
-                  continue
-              b = blob.decode()
-              ns = (946684800 + int(b[0:7], 16)) * 10**9 + int(b[7:15], 16) % 10**9
-              try:
-                  os.utime(path, ns=(ns, ns), follow_symlinks=False)
-              except FileNotFoundError:
-                  pass
-          EOF
-          swift build --build-tests > "$RUNNER_TEMP/old.log" 2>&1
-          echo "old scheme: $(count "$RUNNER_TEMP/old.log") compiled; importers compiled: $(importers "$RUNNER_TEMP/old.log")"
-          grep -E '\] Compiling ' "$RUNNER_TEMP/old.log" | sed 's/^/  old: /' | head -60
 
   # The check named build-test: passes when every part passed, or when no
   # Swift input changed since an ancestor on which ci.yml passed.
@@ -315,6 +279,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
+      - name: Runner image
+        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
       - uses: actions/checkout@v7
       - name: Check and test Rust VMM
         run: |
@@ -329,6 +295,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
+      - name: Runner image
+        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
@@ -353,6 +321,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Runner image
+        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:

@@ -13,8 +13,10 @@
 #   hvf-v1 | workload-preserving-v1  stable feed, installable; needs --evidence
 #
 # The qualification run is --run, else the one scripts/release_qualify.sh
-# handed on (if it built this draft), else the successful release.yml
-# dispatch of the draft's source that was running when the draft was made.
+# handed on, else the successful release.yml dispatch of the draft's source
+# that qualified this version. Whichever it is, it must be a successful
+# dispatch whose qualification_version is this version (release_run_dispatch):
+# a publication run of the same commit is never taken for it.
 #
 # Usage:
 #   scripts/release_record.sh [--repo <owner/repo>] [--policy P] [--evidence PATH] [--run ID] <X.Y.Z>
@@ -65,38 +67,43 @@ jq -e 'any(.assets[]; .name == "qualification-source.txt")' "$WORK/release.json"
     exit 1
 }
 SOURCE="$(jq -r .target_commitish "$WORK/release.json")"
-DRAFTED="$(release_drafted_at "$WORK/release.json")"
 
-gh_retry api "repos/$REPO/actions/workflows/release.yml/runs?event=workflow_dispatch&head_sha=$SOURCE&per_page=50" >"$WORK/runs.json"
-if [ -z "$RUN_ID" ]; then
-    # Handed on by scripts/release_qualify.sh; used only if it qualified this source.
+# qualifies <run-id>: whether the run is a successful release.yml dispatch of
+# SOURCE whose qualification_version is TAG; leaves it in $WORK/api-run.json.
+qualifies() {
+    gh_retry api "repos/$REPO/actions/runs/$1" >"$WORK/api-run.json" 2>/dev/null || return 1
+    jq -e --arg source "$SOURCE" '.head_sha == $source and .event == "workflow_dispatch"
+        and .path == ".github/workflows/release.yml" and .status == "completed" and .conclusion == "success"' \
+        "$WORK/api-run.json" >/dev/null || return 1
+    [ "$(release_run_dispatch "$REPO" "$1" "$(jq -r '.display_title // ""' "$WORK/api-run.json")")" = "qualification $TAG" ]
+}
+
+if [ -n "$RUN_ID" ]; then
+    qualifies "$RUN_ID" || { echo "!! run $RUN_ID is not the successful qualification of $TAG at $SOURCE" >&2; exit 1; }
+else
     STATE="$(release_state_file "$TAG" qualification-run)"
     if [ -s "$STATE" ]; then
         handed="$(tr -d '[:space:]' <"$STATE")"
-        if jq -e --arg id "$handed" 'any(.workflow_runs[]; (.id | tostring) == $id and .status == "completed" and .conclusion == "success")' \
-            "$WORK/runs.json" >/dev/null; then
+        if qualifies "$handed"; then
             RUN_ID="$handed"
             echo "==> Using qualification run $RUN_ID handed on by release_qualify.sh"
         else
-            echo "    (ignoring stale hand-off $STATE: run $handed is not a successful qualification of $SOURCE)" >&2
+            echo "    (ignoring stale hand-off $STATE: run $handed is not the successful qualification of $TAG at $SOURCE)" >&2
         fi
     fi
 fi
 if [ -z "$RUN_ID" ]; then
-    # The successful qualification run of the source that was running when
-    # the draft was made (release_drafted_at: not the release's created_at,
-    # which is the commit's date).
-    [ -n "$DRAFTED" ] || { echo "!! $TAG has no qualification-source.txt upload time; pass --run <id>" >&2; exit 1; }
-    RUN_ID="$(release_pick_qualification_run "$WORK/runs.json" "$SOURCE" "$DRAFTED")"
-    [ -n "$RUN_ID" ] || {
-        echo "!! could not tell which run qualified $TAG (drafted $DRAFTED); successful release.yml dispatches of $SOURCE:" >&2
-        jq -r '.workflow_runs[] | select(.status == "completed" and .conclusion == "success")
-            | "!!   \(.id) started \(.run_started_at // .created_at), finished \(.updated_at)"' "$WORK/runs.json" >&2
+    release_qualification_runs "$REPO" "$SOURCE" "$TAG" | awk '$2 == "completed" && $3 == "success" { print $1 }' >"$WORK/runs.txt"
+    [ "$(grep -c . "$WORK/runs.txt")" = 1 ] || {
+        echo "!! expected one successful qualification of $TAG at $SOURCE, found $(grep -c . "$WORK/runs.txt"): $(tr '\n' ' ' <"$WORK/runs.txt")" >&2
         echo "!! pass --run <id>" >&2
         exit 1
     }
+    RUN_ID="$(cat "$WORK/runs.txt")"
+    qualifies "$RUN_ID" || { echo "!! run $RUN_ID is not the successful qualification of $TAG at $SOURCE" >&2; exit 1; }
 fi
-gh_retry api "repos/$REPO/actions/runs/$RUN_ID" >"$WORK/run.json"
+# write_qualified_record.mjs checks the run again, with what it was dispatched for.
+jq --arg tag "$TAG" '. + {dispatch: {mode: "qualification", version: $tag}}' "$WORK/api-run.json" >"$WORK/run.json"
 
 mkdir -p "$WORK/assets"
 echo "==> Downloading $TAG's assets"
