@@ -199,6 +199,16 @@ jobs:
           MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
+          # Restored dependency checkouts have new inodes and ctimes; let git
+          # judge them by mtime and size, as the build does.
+          SECONDS=0
+          for checkout in .build/checkouts/*/; do
+            [ -d "$checkout/.git" ] || [ -f "$checkout/.git" ] || continue
+            git -C "$checkout" config core.checkStat minimal
+            git -C "$checkout" config core.trustctime false
+          done
+          for checkout in .build/checkouts/*/; do git -C "$checkout" status --porcelain >/dev/null 2>&1 || true; done
+          echo "git status over the checkouts: ${SECONDS}s"
           swift build --build-tests --manifest-cache local 2>&1 | tee "$RUNNER_TEMP/build.log"
           compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
           echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"

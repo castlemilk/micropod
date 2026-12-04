@@ -35,7 +35,10 @@ jobs:
         run: |
           set -euo pipefail
           versions="$(swift --version 2>&1; xcodebuild -version; xcrun --sdk macosx --show-sdk-build-version)"
-          echo "TOOLCHAIN=$(printf '%s' "$versions" | shasum | cut -c1-12)" >> "$GITHUB_ENV"
+          {
+            echo "TOOLCHAIN=$(printf '%s' "$versions" | shasum | cut -c1-12)"
+            echo "IMAGE=${ImageVersion:-unknown}"
+          } >> "$GITHUB_ENV"
       - name: Identify SDK build
         id: sdk
         run: echo "build=$(xcrun --sdk macosx --show-sdk-build-version)" >> "$GITHUB_OUTPUT"
@@ -49,13 +52,14 @@ jobs:
         if: steps.cli.outputs.cache-hit != 'true'
         with:
           path: .build
-          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.sha }}
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.IMAGE }}-${{ github.sha }}
           restore-keys: |
+            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.IMAGE }}-
             swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-
       - name: Build Micropod CLI
         if: steps.cli.outputs.cache-hit != 'true'
         run: |
-          swift build --product micropod
+          swift build --product micropod --manifest-cache local
           mkdir -p .qualification-bin
           cp .build/debug/micropod .qualification-bin/micropod
       - name: Cache the built CLI
