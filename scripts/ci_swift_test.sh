@@ -26,17 +26,17 @@ group() {
     swift test --skip-build --ignore-lock "$@" >"$logs/group-$n.log" 2>&1
 }
 
+pids=()
 group 1 --filter "^(${GROUP_1})\\." "$@" &
-pid1=$!
+pids+=("$!")
 group 2 --filter "^(${GROUP_2})\\." "$@" &
-pid2=$!
+pids+=("$!")
 group 3 --skip "^(${GROUP_1}|${GROUP_2})\\." "$@" &
-pid3=$!
+pids+=("$!")
 
 status=0
 for n in 1 2 3; do
-    pid="pid$n"
-    if wait "${!pid}"; then result=passed; else result=failed; status=1; fi
+    if wait "${pids[$((n - 1))]}"; then result=passed; else result=failed; status=1; fi
     echo "::group::Swift test group $n ($result)"
     cat "$logs/group-$n.log"
     echo "::endgroup::"
