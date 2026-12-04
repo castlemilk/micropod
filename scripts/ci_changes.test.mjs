@@ -12,7 +12,7 @@ import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:pa
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
     CONTROL, JOB_INPUTS, MACOS_TESTS, OUTPUTS, SHELL_CHECKED, SWIFT_READS, SWIFT_UNREAD, chooseBase, classify, decide,
-    environmentOfThisRunner, parseNameStatus, within,
+    environmentOfThisRunner, parseNameStatus, runsOn, within,
 } from "./ci_changes.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -133,7 +133,7 @@ function io({ event = "push", full = false, parents = "head p1", ancestors = "p1
             const name = jobId.split("/")[1];
             return imageOf(LABEL[name] ?? "macos-26");
         },
-        currentEnvironment: (label) => current(label),
+        currentEnvironment: (label, ofGroup) => current(label, ofGroup),
         git: (args) => {
             if (fail === args[0]) throw new Error(`git ${args[0]} failed`);
             if (args[0] === "rev-list" && args[1] === "--parents") return parents;
@@ -181,6 +181,48 @@ test("a skip needs the image the job would get now", () => {
     assert.equal(decide(io({ images: { "10/build-test (part 2)": "" } })).swift, true);
     // Parts that ran on different images prove neither.
     assert.equal(decide(io({ images: { "10/build-test (part 2)": "macos26-20261123.0526.1" } })).swift, true);
+});
+
+test("on the Cuttlefish rigs a skip needs the environment the rig jobs report now", () => {
+    const rigEnv = { CI_MACOS_LABEL: "micropod-ci", CI_SWIFT_LABEL: "micropod-ci-swift" };
+    assert.equal(runsOn("macos-26", "vmm", rigEnv), "micropod-ci");
+    assert.equal(runsOn("macos-26", "swift", rigEnv), "micropod-ci-swift");
+    assert.equal(runsOn("macos-26", "swift", { CI_MACOS_LABEL: "micropod-ci" }), "micropod-ci");
+    assert.equal(runsOn("macos-26", "swift", {}), "macos-26");
+    assert.equal(runsOn("ubuntu-latest", "lint", rigEnv), "ubuntu-latest", "only the macOS jobs move");
+    const rig = "rig-macos25F80-xcode17F42";
+    const rigJobs = Object.fromEntries(["build-test (part 1)", "build-test (part 2)", "vmm-rust", "macos-scripts"]
+        .map((name) => [`10/${name}`, rig]));
+    const toRig = (label, group) => runsOn(label, group, { CI_MACOS_LABEL: "micropod-ci" });
+    const asked = [];
+    const same = decide({ ...io({ images: rigJobs, current: (label) => {
+        asked.push(label);
+        return label === "micropod-ci" ? rig : imageOf(label);
+    } }), runsOn: toRig });
+    assert.deepEqual(runs(same), []);
+    assert.ok(asked.includes("micropod-ci") && !asked.includes("macos-26"), asked.join(" "));
+    // The newest rig job reported another rig's builds.
+    const other = decide({ ...io({ images: rigJobs,
+        current: (label) => (label === "micropod-ci" ? "rig-macos25F80-xcode17F51" : imageOf(label)) }), runsOn: toRig });
+    assert.deepEqual(runs(other).sort(), ["macos", "swift", "vmm"]);
+    assert.match(other.evidence.swift.why, /ran it on rig-macos25F80-xcode17F42, and micropod-ci now gives rig-macos25F80-xcode17F51/);
+    // Evidence from a hosted image does not skip a rig job.
+    const hosted = decide({ ...io({ current: (label) => (label === "micropod-ci" ? rig : imageOf(label)) }), runsOn: toRig });
+    assert.deepEqual(runs(hosted).sort(), ["macos", "swift", "vmm"]);
+    // vmm-rust reports the rig's Rust toolchain too: each group's evidence
+    // compares with what that group's jobs report now, not the label's other jobs.
+    const rust = `${rig}-rustc1.99.1-cargo1.99.1`;
+    const withRust = { ...rigJobs, "10/vmm-rust": rust };
+    const byGroup = decide({ ...io({ images: withRust, current: (label, ofGroup) => {
+        if (label !== "micropod-ci") return imageOf(label);
+        return ofGroup("vmm-rust") ? rust : rig;
+    } }), runsOn: toRig });
+    assert.deepEqual(runs(byGroup), []);
+    const newRust = decide({ ...io({ images: withRust, current: (label, ofGroup) => {
+        if (label !== "micropod-ci") return imageOf(label);
+        return ofGroup("vmm-rust") ? `${rig}-rustc1.97.1-cargo1.97.1` : rig;
+    } }), runsOn: toRig });
+    assert.deepEqual(runs(newRust), ["vmm"]);
 });
 
 test("a job the base skipped needs the older run that ran it, with its inputs unchanged since", () => {

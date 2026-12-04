@@ -836,9 +836,19 @@ final class HVFMachineTests: XCTestCase {
     /// Real processes and the real inspector: a stand-in "VMM" (a copy of
     /// /bin/cat at the root's micropod-vmm path, blocked on an open pipe)
     /// on the root's disk is reaped; the same binary on another disk is not.
+    /// The copy is signed ad hoc: macOS 26.5.2 kills a plain copy of /bin/cat
+    /// at launch (SIGKILL), which 26.5.1 runs.
     func testRealOrphanOnThisDiskIsReapedAndADecoyIsNot() async throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/cat"), to: layout.vmm)
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--sign", "-", "--force", layout.vmm.path]
+        sign.standardOutput = FileHandle.nullDevice
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0, "codesign --sign - \(layout.vmm.path)")
         var stdins: [Pipe] = []
         func spawn(disk: String) throws -> Process {
             let process = Process()

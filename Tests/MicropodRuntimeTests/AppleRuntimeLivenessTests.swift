@@ -99,7 +99,10 @@ final class AppleRuntimeLivenessTests: XCTestCase {
     func testADownRuntimeSpawnsNothingAndTheDefaultEngineStillLists() async throws {
         let cli = try stoppedCLI()
         let probe = ScriptedProbe(.down)
-        let liveness = AppleRuntimeLiveness(probe: probe.answer)
+        // Its answer outlasts the test, however slowly a loaded Mac runs it:
+        // with the default 2 s (refreshed after 1 s) a second probe started
+        // on a rig at load 100.
+        let liveness = AppleRuntimeLiveness(maxAge: .seconds(300), probe: probe.answer)
         let client = ContainerCLIClient(executableURL: cli).gated(by: liveness)
 
         func refused(_ name: String, _ call: () async throws -> Void) async {
@@ -128,7 +131,7 @@ final class AppleRuntimeLivenessTests: XCTestCase {
         XCTAssertEqual(stats.containers, [])
 
         XCTAssertEqual(spawned, [], "no child while Apple's runtime is known to be down")
-        XCTAssertEqual(probe.calls, 1, "one probe answers every call within its 2 s")
+        XCTAssertEqual(probe.calls, 1, "one probe answers every call within its maxAge")
     }
 
     func testTheStateFlipsAfterItsTTLAndASystemStartForgetsItAtOnce() async throws {

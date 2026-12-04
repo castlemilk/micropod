@@ -50,7 +50,49 @@ jobs:
       record_check: ${{ steps.decide.outputs.record_check }}
       records: ${{ steps.decide.outputs.records }}
       base: ${{ steps.decide.outputs.base }}
+      macos_runner: ${{ steps.runner.outputs.runs_on }}
+      swift_runner: ${{ steps.runner.outputs.swift_runs_on }}
     steps:
+      # Where the macOS jobs run: on the owner's Cuttlefish rigs (self-hosted
+      # runners labelled micropod-ci, installed by scripts/ci_rig_runner.sh;
+      # build-test's parts only on those also labelled micropod-ci-swift)
+      # for a push, a dispatch, or a pull request from a branch of this
+      # repository; on GitHub's macos-26 for anything else, so a fork's
+      # pull request never reaches a rig. That routing is only a default: a
+      # fork's pull request runs ci.yml as the fork wrote it, so each rig
+      # runner's job-started hook (scripts/ci_rig_hook.sh with
+      # ci_rig_guard.py, installed outside any checkout) stops every job but
+      # these before its first step: it kills the job's Runner.Worker, since
+      # a failed hook alone still lets the runner run the job's always()
+      # steps. Such a job fails with no log on GitHub; the rig's
+      # stopped-jobs.log (scripts/ci_rig_runner.sh status) says why.
+      #
+      # The repository variable CI_RUNNER=hosted sends every job to GitHub's
+      # runners: a rig job waits in GitHub's queue while every rig runner is
+      # busy or offline, up to 24 hours, so flip it when the rigs are down.
+      - id: runner
+        env:
+          RIG: ${{ vars.CI_RUNNER != 'hosted' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+        run: |
+          set -euo pipefail
+          if [ "$RIG" = true ]; then
+            label=micropod-ci swift=micropod-ci-swift
+            echo "macOS jobs: the Cuttlefish rigs ($label; build-test on $swift)"
+          else
+            label=macos-26 swift=macos-26
+            echo "macOS jobs: GitHub's macos-26"
+          fi
+          {
+            echo "label=$label"
+            echo "swift_label=$swift"
+            if [ "$label" = macos-26 ]; then
+              echo 'runs_on="macos-26"'
+              echo 'swift_runs_on="macos-26"'
+            else
+              echo "runs_on=[\"self-hosted\",\"macOS\",\"ARM64\",\"$label\"]"
+              echo "swift_runs_on=[\"self-hosted\",\"macOS\",\"ARM64\",\"$swift\"]"
+            fi
+          } >> "$GITHUB_OUTPUT"
       # History and trees for the diffs; of the files, only the decision script.
       - uses: actions/checkout@v7
         with:
@@ -67,6 +109,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CI_FULL: ${{ inputs.full }}
+          CI_MACOS_LABEL: ${{ steps.runner.outputs.label }}
+          CI_SWIFT_LABEL: ${{ steps.runner.outputs.swift_label }}
         run: node scripts/ci_changes.mjs
 
   # Reviewed release records (docs/qualified-releases/vX.Y.Z.json): what a
@@ -179,12 +223,25 @@ jobs:
   macos-scripts:
     needs: changes
     if: needs.changes.outputs.macos != 'false'
-    runs-on: macos-26
+    runs-on: ${{ fromJSON(needs.changes.outputs.macos_runner) }}
     timeout-minutes: 10
     steps:
       - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+        run: |
+          # A rig has no image: its macOS and Xcode builds are what a job there runs with.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "::notice title=ci-environment::rig-macos$(sw_vers -buildVersion)-xcode$(xcodebuild -version | awk '/^Build version/ {print $3}')"
+          else
+            echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+          fi
       - uses: actions/checkout@v7
+        with:
+          # A rig's checkout persists with the builds other jobs keep in it.
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+      - name: Rig checkout
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci_rig_workspace.sh
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -235,11 +292,26 @@ jobs:
   # so a failing test still leaves the build for the next push (part 2 may
   # save one too: see the end of the job). Re-running with debug logging
   # builds from scratch.
+  #
+  # On a Cuttlefish rig (self-hosted, see the changes job; only runners also
+  # labelled micropod-ci-swift, which scripts/ci_rig_runner.sh gives a Mac
+  # that runs the tests' copies of system tools) none of that cache work runs. Each rig runner has one work directory, so its
+  # checkout and .build persist from job to job and no two jobs ever share
+  # one: checkout runs without clean (git clean -ffdx would delete .build)
+  # and scripts/ci_rig_workspace.sh removes what earlier jobs left instead.
+  # git checkout rewrites only the files that differ from the previous
+  # job's commit, giving them the time now and every other file the mtime
+  # the last build saw, which is the incremental build ci_source_mtimes.py
+  # recreates on a restored cache, so it does not run. The script deletes
+  # .build when its toolchain or untracked inputs (TOOLCHAIN, INPUTS) differ
+  # from this job's, for a full dispatch (the release gate builds from
+  # scratch) and for a re-run with debug logging. A rig's cores run more
+  # test classes at once.
   build-test-part:
     name: build-test (part ${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.swift != 'false'
-    runs-on: macos-26
+    runs-on: ${{ fromJSON(needs.changes.outputs.swift_runner) }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -250,17 +322,32 @@ jobs:
       PART_1: MicropodAppTests|MicropodIntegrationTests
     steps:
       - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+        run: |
+          # A rig has no image: its macOS and Xcode builds are what a job there runs with.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "::notice title=ci-environment::rig-macos$(sw_vers -buildVersion)-xcode$(xcodebuild -version | awk '/^Build version/ {print $3}')"
+          else
+            echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+          fi
       - uses: actions/checkout@v7
+        with:
+          # A rig's checkout persists with the builds other jobs keep in it.
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+      - name: Toolchain, untracked build inputs and image
+        run: bash scripts/ci_swift_env.sh >> "$GITHUB_ENV"
+      - name: Rig checkout and build directory
+        if: runner.environment == 'self-hosted'
+        env:
+          CLEAN_BUILD: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || runner.debug == '1' }}
+        run: bash scripts/ci_rig_workspace.sh swift
       # In the shorter part, so it costs no wall time.
       - name: Swift format check
         if: matrix.part == 2
         run: swift format lint --strict --recursive --parallel Sources Tests Package.swift
-      - name: Toolchain, untracked build inputs and image
-        run: bash scripts/ci_swift_env.sh >> "$GITHUB_ENV"
       - name: Restore Swift debug build
         id: restore
-        if: runner.debug != '1'
+        if: runner.debug != '1' && runner.environment != 'self-hosted'
         uses: actions/cache/restore@v4
         with:
           path: .build
@@ -269,21 +356,39 @@ jobs:
             swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-
             swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-
       - name: Source mtimes against the restored build
+        if: runner.environment != 'self-hosted'
         run: python3 scripts/ci_source_mtimes.py
       - name: Build
         env:
           MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
-          swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            # SwiftPM recompiles its plugins, and with them SwiftProtobuf
+            # (100 files), whenever the environment it builds in changes,
+            # and every job's does (GITHUB_RUN_ID and more): on a rig the
+            # build gets the same few variables each time, among them the
+            # runner's git configuration (scripts/ci_rig_runner.sh: not the
+            # rig user's ~/.gitconfig) for SwiftPM's git.
+            user="${USER:-$(id -un)}"
+            env -i HOME="$HOME" PATH="$PATH" USER="$user" LOGNAME="${LOGNAME:-$user}" TMPDIR="${TMPDIR:-/tmp}" \
+              GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:?the rig runner sets it}" GIT_CONFIG_NOSYSTEM=1 \
+              swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
+          else
+            swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
+          fi
           compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
-          echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"
-          # SwiftPM's clones of the dependencies (0.4 GB): a restored build
-          # reads only their checkouts, since a change to Package.resolved
-          # never restores a cache, so the cache leaves them out.
-          rm -rf .build/repositories
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "Compiled $compiled files on $RUNNER_NAME; ${RIG_BUILD:-rig build}." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"
+            # SwiftPM's clones of the dependencies (0.4 GB): a restored build
+            # reads only their checkouts, since a change to Package.resolved
+            # never restores a cache, so the cache leaves them out.
+            rm -rf .build/repositories
+          fi
       - name: Save Swift debug build
-        if: matrix.part == 1 && github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
+        if: matrix.part == 1 && github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true' && runner.environment != 'self-hosted'
         uses: actions/cache/save@v4
         with:
           path: .build
@@ -291,9 +396,25 @@ jobs:
       - name: Test
         run: |
           set -euo pipefail
+          # Classes at a time: a hosted runner has three cores, a rig 12 to 18.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            jobs1=6 jobs2=8
+            # The tests get an empty home, as on a hosted runner. The rig
+            # user's holds the rig's own Micropod (~/.micropod) and other
+            # runners' state: there, ControlPlaneServiceTests compared the
+            # rig's real sandbox record, and a test could change the rig's
+            # engine. CFFIXED_USER_HOME moves Foundation's home directory. A
+            # short path: Unix sockets under it must fit in 104 bytes, and
+            # one under $RUNNER_TEMP did not (Network trapped the tests).
+            home="$(mktemp -d /private/tmp/mphome.XXXXXX)"
+            trap 'rm -rf "$home"' EXIT
+            export HOME="$home" CFFIXED_USER_HOME="$home"
+          else
+            jobs1=3 jobs2=4
+          fi
           case "$PART" in
-            1) python3 scripts/ci_swift_test.py --jobs 3 --only "$PART_1" ;;
-            2) python3 scripts/ci_swift_test.py --jobs 4 --skip "$PART_1" ;;
+            1) python3 scripts/ci_swift_test.py --jobs "$jobs1" --only "$PART_1" ;;
+            2) python3 scripts/ci_swift_test.py --jobs "$jobs2" --skip "$PART_1" ;;
             *) echo "::error::unknown part $PART"; exit 1 ;;
           esac
       # GitHub's macos-26 runners are mid-way through a move between two
@@ -304,7 +425,7 @@ jobs:
       # reports one image.
       - name: Look up this commit's build for this image
         id: lookup
-        if: matrix.part == 2 && github.event_name == 'push'
+        if: matrix.part == 2 && github.event_name == 'push' && runner.environment != 'self-hosted'
         uses: actions/cache/restore@v4
         with:
           path: .build
@@ -340,15 +461,34 @@ jobs:
           fi
           [ "$PARTS" = success ] || { echo "::error::build-test parts ended '$PARTS'"; exit 1; }
 
+  # On a rig, vmm/target persists like build-test's .build (cargo rebuilds on
+  # its own when the toolchain changes); a full dispatch deletes it.
   vmm-rust:
     needs: changes
     if: needs.changes.outputs.vmm != 'false'
-    runs-on: macos-26
+    runs-on: ${{ fromJSON(needs.changes.outputs.macos_runner) }}
     timeout-minutes: 20
     steps:
       - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+        run: |
+          # A rig has no image: its macOS and Xcode builds, and the rig user's
+          # rustup toolchain (~/.cargo/bin, which differs from rig to rig),
+          # are what a job there runs with.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "::notice title=ci-environment::rig-macos$(sw_vers -buildVersion)-xcode$(xcodebuild -version | awk '/^Build version/ {print $3}')-rustc$(rustc -V | awk '{print $2}')-cargo$(cargo -V | awk '{print $2}')"
+          else
+            echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+          fi
       - uses: actions/checkout@v7
+        with:
+          # A rig's checkout persists with the builds other jobs keep in it.
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+      - name: Rig checkout and build directory
+        if: runner.environment == 'self-hosted'
+        env:
+          CLEAN_BUILD: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || runner.debug == '1' }}
+        run: bash scripts/ci_rig_workspace.sh vmm
       - name: Check and test Rust VMM
         run: |
           set -euo pipefail
