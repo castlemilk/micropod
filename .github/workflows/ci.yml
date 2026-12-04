@@ -194,15 +194,20 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .build
-          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.event.pull_request.base.sha || github.sha }}
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.event.pull_request.base.sha || github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.event.pull_request.base.sha || github.sha }}
             swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-
       - name: Build
         env:
           MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
-          swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
+          probe=.build/checkouts/swift-protobuf/Sources/SwiftProtobuf/Enum.swift
+          [ ! -f "$probe" ] || stat -f 'before: %Fm %N' "$probe"
+          [ ! -d .build/checkouts/swift-protobuf ] || git -C .build/checkouts/swift-protobuf status --porcelain | head -5
+          swift build --build-tests --manifest-cache local 2>&1 | tee "$RUNNER_TEMP/build.log"
+          [ ! -f "$probe" ] || stat -f 'after: %Fm %N' "$probe"
           compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
           echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"
       # One part saves the build, before testing, when the restore was not
@@ -212,14 +217,14 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .build
-          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.event.pull_request.base.sha || github.sha }}
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ github.event.pull_request.base.sha || github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Test
         run: |
           set -euo pipefail
           case "$PART" in
-            1) swift test --skip-build --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --filter "^(${PART_1})\." ;;
-            2) swift test --skip-build --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --filter "^(${PART_2})\." ;;
-            3) swift test --skip-build --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --skip "^(${PART_1}|${PART_2})\." ;;
+            1) swift test --skip-build --manifest-cache local --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --filter "^(${PART_1})\." ;;
+            2) swift test --skip-build --manifest-cache local --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --filter "^(${PART_2})\." ;;
+            3) swift test --skip-build --manifest-cache local --parallel --xunit-output "$RUNNER_TEMP/xunit.xml" --skip "^(${PART_1}|${PART_2})\." ;;
             *) echo "::error::unknown part $PART"; exit 1 ;;
           esac
       - name: Test results
