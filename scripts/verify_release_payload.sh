@@ -62,15 +62,59 @@ fail() {
     if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::error::$*" >&2; else echo "!! $*" >&2; fi
 }
 
+note() {
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::warning::$*" >&2; else echo "-- $*" >&2; fi
+}
+
+# Each run attaches a DMG target at a mount point of its own, under its own
+# scratch directory, and detaches it once checked; the EXIT trap detaches
+# whatever is still there on any way out.
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/verify-release-payload.XXXXXX")
 mounted=()
 cleanup() {
-    for point in ${mounted[@]+"${mounted[@]}"}; do
-        hdiutil detach -quiet "$point" >/dev/null 2>&1 || hdiutil detach -force -quiet "$point" >/dev/null 2>&1 || true
-    done
+    for point in ${mounted[@]+"${mounted[@]}"}; do detach "$point" || true; done
     rm -rf "$scratch"
 }
 trap cleanup EXIT
+
+# mounted_at POINT: a volume is mounted at the directory POINT.
+mounted_at() { [ -d "$1" ] && [ "$(stat -f %d "$1")" != "$(stat -f %d "$1/..")" ]; }
+
+# detach POINT: detach the volume at POINT, if there is one.
+detach() {
+    mounted_at "$1" || return 0
+    hdiutil detach -quiet "$1" >/dev/null 2>&1 || hdiutil detach -force -quiet "$1" >/dev/null 2>&1
+}
+
+# attach LABEL IMAGE POINT: attach the disk image IMAGE read-only at POINT.
+# hdiutil refuses an attach now and then for no fault of the image (another
+# process still holding an image just written or detached: "Resource busy",
+# "Resource temporarily unavailable"), so a refused attach is tried again,
+# attach_attempts times in all, rather than failing a release on it; only
+# an image hdiutil does not recognise is refused at once. An attach that
+# never succeeds leaves hdiutil's reason in attach_error.
+attach_attempts=5
+attach_error=""
+attach() {
+    local label=$1 image=$2 point=$3 attempt=1
+    while :; do
+        # Not -quiet: it closes hdiutil's stderr too, and the reason with it.
+        if attach_error=$(hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$point" "$image" 2>&1 >/dev/null); then
+            return 0
+        fi
+        attach_error=$(printf '%s\n' "$attach_error" | sed '/^[[:space:]]*$/d' | tail -n 3 | paste -sd ' ' -)
+        attach_error=${attach_error:-hdiutil gave no reason}
+        detach "$point" || true # whatever the failed attach left there
+        case "$attach_error" in *"not recogni"* | *"corrupt image"*) return 1 ;; esac
+        if [ "$attempt" -ge "$attach_attempts" ]; then
+            attach_error="$attach_error (attempt $attempt of $attach_attempts)"
+            return 1
+        fi
+        note "$label: attach attempt $attempt of $attach_attempts failed ($attach_error); trying again in ${attempt}s"
+        sleep "$attempt"
+        attempt=$((attempt + 1))
+    done
+}
 
 # Hex of COUNT bytes at OFFSET.
 bytes_at() { od -An -tx1 -j "$1" -N "$2" "$3" 2>/dev/null | tr -d ' \n'; }
@@ -356,12 +400,13 @@ for target in "${targets[@]}"; do
             fi
             point="$scratch/volume-$index"
             mkdir -p "$point"
-            if ! hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$point" "$target" >/dev/null; then
-                fail "$label: could not attach $target"
+            mounted+=("$point")
+            if ! attach "$label" "$target" "$point"; then
+                fail "$label: could not attach $target: $attach_error"
                 continue
             fi
-            mounted+=("$point")
             check_app "$label" "$point/Micropod.app"
+            detach "$point" || note "$label: could not detach $point yet; it is detached on exit"
             ;;
         *.tgz | *.tar.gz)
             if [ ! -f "$target" ]; then

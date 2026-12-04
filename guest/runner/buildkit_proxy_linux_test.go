@@ -22,7 +22,9 @@ import (
 	control "github.com/moby/buildkit/api/services/control"
 	types "github.com/moby/buildkit/api/types"
 	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
+	"github.com/moby/buildkit/solver/errdefs"
 	"github.com/moby/buildkit/solver/pb"
+	"golang.org/x/net/http2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -288,7 +290,14 @@ func (f *fakeBuildkit) handle(_ any, ss grpc.ServerStream) error {
 		}
 		return ss.SendMsg(&out)
 	case "/test.Echo/Fail":
-		return status.Error(codes.NotFound, "nope")
+		// As buildkitd fails a call before it answers anything: its status,
+		// error details and trailer in one Trailers-Only response.
+		ss.SetTrailer(metadata.Pairs("x-up-trailer", "t-fail"))
+		st, err := status.New(codes.NotFound, "nope").WithDetails(&errdefs.Vertex{Digest: "sha256:f00d"})
+		if err != nil {
+			return err
+		}
+		return st.Err()
 	case control.Control_Session_FullMethodName:
 		if onSession != nil {
 			return onSession(ss)
@@ -492,10 +501,91 @@ func TestGRPCProxyForwardsAndRewritesSolve(t *testing.T) {
 	}
 
 	// An upstream status reaches the client unchanged.
+	assertUpstreamFailure(t, ctx, cc)
+}
+
+// assertUpstreamFailure calls the fake buildkitd's failing method through cc
+// and requires its status, error details and trailer as buildkitd sent them.
+func assertUpstreamFailure(t *testing.T, ctx context.Context, cc *grpc.ClientConn) {
+	t.Helper()
 	var reqBytes, resp []byte
-	err = cc.Invoke(ctx, "/test.Echo/Fail", &reqBytes, &resp, grpc.ForceCodec(buildkitTestCodec{}))
-	if st, _ := status.FromError(err); st.Code() != codes.NotFound || st.Message() != "nope" {
-		t.Fatalf("upstream error became %v", err)
+	var trailer metadata.MD
+	err := cc.Invoke(ctx, "/test.Echo/Fail", &reqBytes, &resp, grpc.ForceCodec(buildkitTestCodec{}), grpc.Trailer(&trailer))
+	st, _ := status.FromError(err)
+	if st.Code() != codes.NotFound || st.Message() != "nope" {
+		t.Errorf("upstream error became %v", err)
+		return
+	}
+	if details := st.Details(); len(details) != 1 {
+		t.Errorf("upstream error details became %v", details)
+	} else if v, ok := details[0].(*errdefs.Vertex); !ok || v.GetDigest() != "sha256:f00d" {
+		t.Errorf("upstream error detail became %v", details[0])
+	}
+	if !slices.Equal(trailer.Get("x-up-trailer"), []string{"t-fail"}) {
+		t.Errorf("upstream error trailer became %v", trailer)
+	}
+}
+
+// headersFirst sends a response's headers as soon as they are written, as
+// ReverseProxy's immediate flush (a timer's, FlushInterval -1) can before the
+// handler has read to the end of buildkitd's response.
+type headersFirst struct{ http.ResponseWriter }
+
+func (w headersFirst) WriteHeader(code int) {
+	w.ResponseWriter.WriteHeader(code)
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w headersFirst) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// A call buildkitd ends before it answers anything (an error, or a stream of
+// no messages) comes back as one Trailers-Only HEADERS frame. Through the
+// passthrough its status reaches the client as buildkitd sent it, details and
+// trailer too, even when the response's headers have gone out first: not as
+// "server closed the stream without sending trailers".
+func TestGRPCPassthroughKeepsAStatusWhenTheHeadersGoFirst(t *testing.T) {
+	h := newProxyHarness(t)
+	proxy, closeProxy := buildkitPassthrough(h.engine.buildkitSocket)
+	t.Cleanup(closeProxy)
+	sock := filepath.Join(h.dir, "passthrough.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { proxy.ServeHTTP(headersFirst{w}, r) })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				(&http2.Server{}).ServeConn(conn, &http2.ServeConnOpts{Handler: handler})
+			}()
+		}
+	}()
+	cc, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cc.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	assertUpstreamFailure(t, ctx, cc)
+
+	// A stream that ends with no messages (no build in the history) ends OK.
+	history, err := control.NewControlClient(cc).ListenBuildHistory(ctx, &control.BuildHistoryRequest{EarlyExit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event, err := history.Recv(); !errors.Is(err, io.EOF) {
+		t.Fatalf("an empty history ended with %v, %v", event, err)
+	}
+	if n := h.up.count(control.Control_ListenBuildHistory_FullMethodName); n != 1 {
+		t.Fatalf("ListenBuildHistory reached buildkitd %d times", n)
 	}
 }
 
