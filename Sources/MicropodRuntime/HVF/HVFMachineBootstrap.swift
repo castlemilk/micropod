@@ -41,6 +41,14 @@ public struct HVFMachineBootstrap: Sendable {
         /// With `start` off: who starts the machine instead (`micropod setup
         /// --autostart`: launchd, once the LaunchAgent loads), for the step.
         public var startedBy: String?
+        /// `micropod setup --make-default`: hvf becomes the default runtime
+        /// as setup's last step (`makeDefaultLast`), once the engine answers,
+        /// whatever `runtimes.json` named (the operator asked for it), and
+        /// the default it replaces is recorded as `previousDefault`. Off,
+        /// setup never changes the default runtime (Cuttlefish switches a
+        /// rig itself, after draining it): step 5 says what it is, and
+        /// `engineDefault` says when the engine runs but is not it.
+        public var makeDefault = false
 
         public init(
             payload: URL? = nil, diskFrom: URL? = nil, diskImage: String? = nil, allowDownload: Bool = false,
@@ -119,16 +127,37 @@ public struct HVFMachineBootstrap: Sendable {
 
     /// The default runtime, read and set; the registry, or a stand-in.
     public struct Runtimes: Sendable {
+        /// The default in effect: `MICROPOD_DEFAULT_RUNTIME` when set, else
+        /// `runtimes.json`'s.
         public var defaultName: @Sendable () -> String
         public var origin: @Sendable () -> InstallOrigin?
+        /// `runtimes.json`'s default, whatever the environment says
+        /// (`EngineRegistry.persistedDefault`).
+        public var persisted: @Sendable () -> String
+        /// `MICROPOD_DEFAULT_RUNTIME`, when set.
+        public var environmentDefault: String?
+        /// Makes the engine `runtimes.json`'s default
+        /// (`EngineRegistry.makeDefault(fromSetup:)`).
+        public var makeDefault: (@Sendable (String) async throws -> EngineRegistry.SetupDefault)?
 
-        public init(defaultName: @escaping @Sendable () -> String, origin: @escaping @Sendable () -> InstallOrigin?) {
+        /// Without `persisted`, the default in effect is the file's.
+        public init(
+            defaultName: @escaping @Sendable () -> String, origin: @escaping @Sendable () -> InstallOrigin?,
+            persisted: (@Sendable () -> String)? = nil, environmentDefault: String? = nil,
+            makeDefault: (@Sendable (String) async throws -> EngineRegistry.SetupDefault)? = nil
+        ) {
             self.defaultName = defaultName
             self.origin = origin
+            self.persisted = persisted ?? defaultName
+            self.environmentDefault = environmentDefault.map(EngineRegistry.canonicalName)
+            self.makeDefault = makeDefault
         }
 
         public static func registry(_ registry: EngineRegistry) -> Runtimes {
-            Runtimes(defaultName: { registry.defaultName }, origin: { registry.origin })
+            Runtimes(
+                defaultName: { registry.defaultName }, origin: { registry.origin },
+                persisted: { registry.persistedDefault }, environmentDefault: registry.environmentDefault,
+                makeDefault: { try await registry.makeDefault(fromSetup: $0) })
         }
     }
 
@@ -137,6 +166,15 @@ public struct HVFMachineBootstrap: Sendable {
     let client: HVFMachineClient
     let packagedExecutable: URL?
     let runtimes: Runtimes
+    /// Whether the engine runs: a supervisor published `running` and the
+    /// guest's Docker API answers `_ping` (what `ensureRunning` waits for).
+    /// Never starts anything; replaceable for tests.
+    public var engineRunning: @Sendable () async -> Bool
+    /// How long `makeDefaultLast` waits for the engine to answer, asking
+    /// every `engineRetry` (it never starts it): a moment's drop between
+    /// autostart and the last step is waited out, not reported.
+    public var engineWait: Duration = .seconds(30)
+    public var engineRetry: Duration = .seconds(1)
 
     public init(
         layout: HVFMachineLayout, options: Options, environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -144,9 +182,14 @@ public struct HVFMachineBootstrap: Sendable {
     ) {
         self.layout = layout
         self.options = options
-        client = HVFMachineClient(layout: layout, environment: environment)
+        let client = HVFMachineClient(layout: layout, environment: environment)
+        self.client = client
         self.packagedExecutable = packagedExecutable
         self.runtimes = runtimes
+        engineRunning = {
+            guard client.isServing else { return false }
+            return await HVFMachineClient.ping(client.layout.dockerSocket)
+        }
     }
 
     // MARK: Plan
@@ -183,6 +226,18 @@ public struct HVFMachineBootstrap: Sendable {
         let short = image.replacingOccurrences(of: "docker.io/library/", with: "")
         return "no base disk: this package ships none. Pass --disk-from <ext4> (a local image), or "
             + "--disk-image default to download \(short) from Docker Hub."
+    }
+
+    /// The flag that lets setup download the engine's disk image when the
+    /// bundled one cannot be used here.
+    public static let allowDownloadFlag = "--allow-download"
+
+    /// A bundled zstd-compressed disk on a Mac with no `zstd`: the one flag
+    /// that gets past it (the app's setup passes it), or zstd itself.
+    public static func noZstd(_ base: URL) -> String {
+        "\(base.lastPathComponent) needs zstd to unpack and this Mac has none: \(allowDownloadFlag) downloads "
+            + "the engine's disk image (\(HVFDownloadProgress.shortName(HVFMachineInstaller.defaultDiskImage)) "
+            + "from Docker Hub) instead, or install zstd (brew install zstd) and run setup again"
     }
 
     /// The package runtime files and a base disk come from.
@@ -273,12 +328,18 @@ public struct HVFMachineBootstrap: Sendable {
             let base = HVFMachineInstaller.findBundledBaseDisk(in: resources)
         {
             let needsZstd = base.pathExtension.lowercased() == "zst" && HVFMachineInstaller.isZstd(base)
-            if needsZstd, HVFMachineInstaller.findZstdExecutable() == nil, options.allowDownload {
-                // Bundled .zst base disk cannot be decompressed without zstd:
-                // gracefully fall back to unpacking the default OCI disk image.
-                let image = HVFMachineInstaller.defaultDiskImage
-                plan.diskImage = image
-                plan.disk = Step(.disk, .pending, "unpacked from \(image) (zstd unavailable; downloads it)")
+            if needsZstd, HVFMachineInstaller.findZstdExecutable() == nil {
+                if options.allowDownload {
+                    // Bundled .zst base disk cannot be decompressed without zstd:
+                    // gracefully fall back to unpacking the default OCI disk image.
+                    let image = HVFMachineInstaller.defaultDiskImage
+                    plan.diskImage = image
+                    plan.disk = Step(.disk, .pending, "unpacked from \(image) (zstd unavailable; downloads it)")
+                } else {
+                    // Said before anything is written, not after the runtime
+                    // files were installed.
+                    plan.disk = Step(.disk, .failed, Self.noZstd(base))
+                }
             } else if HVFMachineInstaller.isValidBaseDisk(base) {
                 plan.diskFrom = base
                 plan.disk = Step(.disk, .pending, "from \(base.path)")
@@ -349,7 +410,7 @@ public struct HVFMachineBootstrap: Sendable {
     /// the run would stop there).
     public func plan() -> [Step] {
         let plan = makePlan()
-        return plan.steps + [startPlan(), Step(.defaultRuntime, .pending, defaultRuntimeDetail())]
+        return plan.steps + [startPlan(), Step(.defaultRuntime, .pending, defaultRuntimeStep().detail)]
     }
 
     func startPlan() -> Step {
@@ -361,11 +422,142 @@ public struct HVFMachineBootstrap: Sendable {
         return Step(.start, .pending, "")
     }
 
+    /// The default runtime as setup leaves it without `makeDefault`. Said
+    /// plainly when it is not the engine: `--docker`/`--use` point only the
+    /// docker CLI at the engine, while `micropod run` and the API (and
+    /// what Cuttlefish sees) keep the other default.
     func defaultRuntimeDetail() -> String {
-        let name = runtimes.defaultName()
-        if name == "hvf" { return "hvf" }
+        let name = runtimes.persisted()
+        if name == "hvf" { return "hvf" + environmentNote(name) }
         let why = runtimes.origin() == .fresh ? "kept" : "kept: an existing install keeps its default"
-        return "\(name) (\(why); `micropod runtime use hvf` switches)"
+        return "\(name) (\(why); --docker and --use select only the docker context: "
+            + "`micropod runtime use hvf` makes the engine the default runtime)" + environmentNote(name)
+    }
+
+    /// `MICROPOD_DEFAULT_RUNTIME`, when it names another default than
+    /// `runtimes.json`'s `persisted`: it is the default in effect wherever it
+    /// is set, so the step says which one that is.
+    func environmentNote(_ persisted: String) -> String {
+        guard let named = runtimes.environmentDefault, named != persisted else { return "" }
+        return "; MICROPOD_DEFAULT_RUNTIME=\(named) overrides runtimes.json, so \(named) is the effective default "
+            + "wherever it is set (here too)"
+    }
+
+    /// `runtimes.json`'s default, whatever `MICROPOD_DEFAULT_RUNTIME` says.
+    public var persistedDefault: String { runtimes.persisted() }
+
+    /// `runtimes.json`'s default is the engine: what `micropod runtime use
+    /// hvf` (or `--make-default`) sets.
+    public var engineIsDefault: Bool { runtimes.persisted() == "hvf" }
+
+    /// `setup --make-default` has a default to change as its last step.
+    public var makesDefaultLast: Bool { options.makeDefault && !engineIsDefault }
+
+    /// Step 5: the default as it stands. It is never changed here, before
+    /// the engine has booted: with `makeDefault`, `makeDefaultLast` does
+    /// that once it runs.
+    func defaultRuntimeStep() -> Step {
+        let persisted = runtimes.persisted()
+        guard options.makeDefault, persisted != "hvf" else {
+            return Step(.defaultRuntime, persisted == "hvf" ? .done : .kept, defaultRuntimeDetail())
+        }
+        return Step(
+            .defaultRuntime, .pending,
+            "\(persisted) until the engine runs: --make-default makes hvf the default as setup's last step"
+                + environmentNote(persisted))
+    }
+
+    /// What `makeDefaultLast` did.
+    public struct DefaultSelection: Sendable, Equatable {
+        public var state: StepState
+        public var detail: String
+        /// The default setup replaced, recorded in `runtimes.json` as
+        /// `previousDefault`.
+        public var previous: String?
+
+        /// Step 5 as the run leaves it: `done` when the default was
+        /// switched, else `kept` (unchanged), and why.
+        public var step: Step { Step(.defaultRuntime, state == .done ? .done : .kept, detail) }
+    }
+
+    /// `setup --make-default`'s last step, after autostart, the API, the
+    /// links and the docker context: hvf becomes the default runtime, only
+    /// once the engine answers (waiting up to `engineWait` for it), and the
+    /// default it replaces is recorded so it can be put back.
+    public func makeDefaultLast() async -> DefaultSelection {
+        let before = runtimes.persisted()
+        // --no-start, and nothing else starts it: there is nothing to wait for.
+        let unstarted = !options.start && options.startedBy == nil
+        guard unstarted ? await engineRunning() : await engineAnswers() else {
+            let why =
+                unstarted
+                ? "the engine is not running (--no-start)"
+                : "the engine did not answer within \(EngineRegistry.spoken(engineWait))"
+            return DefaultSelection(
+                state: unstarted ? .skipped : .failed,
+                detail: "\(before) is still the default: \(why), and setup makes hvf the default only once it runs; "
+                    + "`micropod runtime use hvf` does it then" + environmentNote(before))
+        }
+        guard let makeDefault = runtimes.makeDefault else {
+            return DefaultSelection(
+                state: .failed,
+                detail: "\(before) is still the default: `micropod runtime use hvf` makes the engine it"
+                    + environmentNote(before))
+        }
+        do {
+            switch try await makeDefault("hvf") {
+            case .already:
+                return DefaultSelection(state: .kept, detail: "hvf" + environmentNote("hvf"))
+            case .selected(let previous):
+                return DefaultSelection(
+                    state: .done,
+                    detail: "hvf (was \(previous); `micropod runtime use \(previous)` puts it back)"
+                        + environmentNote("hvf"),
+                    previous: previous)
+            }
+        } catch {
+            return DefaultSelection(
+                state: .failed,
+                detail: "\(before) is still the default: \(Self.errorText(error)); `micropod runtime use hvf` makes "
+                    + "the engine it" + environmentNote(before))
+        }
+    }
+
+    /// Whether the engine answers within `engineWait`, asking every
+    /// `engineRetry`; never starts it.
+    func engineAnswers() async -> Bool {
+        let deadline = ContinuousClock.now + engineWait
+        while !(await engineRunning()) {
+            let left = deadline - ContinuousClock.now
+            guard left > .zero else { return false }
+            do {
+                try await Task.sleep(for: min(engineRetry, left))
+            } catch {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// The one line setup prints without `--make-default` when the engine
+    /// runs but `runtimes.json` names another default.
+    public static let notDefaultNotice =
+        "the engine is set up but not the default runtime: micropod runtime use hvf makes it the default"
+
+    /// Whether `runtimes.json`'s default is the engine and, when it is not
+    /// but the engine runs, the line that says so.
+    public struct EngineDefault: Sendable, Equatable {
+        public var isDefault: Bool
+        public var notice: String?
+    }
+
+    /// Without `makeDefault` setup never changes the default runtime; this
+    /// says where that leaves the engine (one check, never a start).
+    public func engineDefault() async -> EngineDefault {
+        let persisted = runtimes.persisted()
+        if persisted == "hvf" { return EngineDefault(isDefault: true, notice: nil) }
+        guard await engineRunning() else { return EngineDefault(isDefault: false, notice: nil) }
+        return EngineDefault(isDefault: false, notice: Self.notDefaultNotice + environmentNote(persisted))
     }
 
     // MARK: Run
@@ -459,7 +651,7 @@ public struct HVFMachineBootstrap: Sendable {
         }
         finish(start)
 
-        finish(Step(.defaultRuntime, runtimes.defaultName() == "hvf" ? .done : .kept, defaultRuntimeDetail()))
+        finish(defaultRuntimeStep())
         return steps
     }
 

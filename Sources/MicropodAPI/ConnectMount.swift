@@ -41,7 +41,14 @@ extension APIHandlers {
         do {
             switch method {
             case "GetSystem":
-                if versionEnvironment.role == .connect, versionEnvironment.usesDedicatedRuntime() {
+                // The engine as the default runtime answers for itself, first,
+                // once it is installed: a dedicated Apple runtime beside it
+                // (used or not) is another engine, not what this API serves by
+                // default. Not installed, the dedicated runtime answers as
+                // before the engine was the default.
+                if installedDefaultHVFMachine == nil, versionEnvironment.role == .connect,
+                    versionEnvironment.usesDedicatedRuntime()
+                {
                     return reply(try await dedicatedSystem())
                 }
                 if let machine = defaultHVFMachine {
@@ -89,7 +96,12 @@ extension APIHandlers {
                 return reply(snapshot)
 
             case "Ping":
-                if versionEnvironment.role == .connect, versionEnvironment.usesDedicatedRuntime() {
+                // As GetSystem: the installed default engine first, so a
+                // client (a Cuttlefish rig) reads `hvf` whatever else is
+                // installed.
+                if installedDefaultHVFMachine == nil, versionEnvironment.role == .connect,
+                    versionEnvironment.usesDedicatedRuntime()
+                {
                     return reply(try await dedicatedPing(services))
                 }
                 return reply(await ping(services))
@@ -736,6 +748,15 @@ extension APIHandlers {
         return (engineRegistry.engine("hvf") as? HVFEngine)?.machine
     }
 
+    /// `defaultHVFMachine` once its assets are on disk: only then does it
+    /// answer ahead of a dedicated runtime (and, on the desktop account's
+    /// API, ahead of Apple's admission gate). The name alone as the default,
+    /// with nothing installed, changes nothing a client of this Mac saw.
+    var installedDefaultHVFMachine: HVFMachineClient? {
+        guard let machine = defaultHVFMachine, machine.layout.missingAssets().isEmpty else { return nil }
+        return machine
+    }
+
     /// `hvf-machine` in Ping and GetSystem `components`: the readiness
     /// status and why (`machine status`'s summary).
     static func hvfMachineComponent(_ readiness: HVFMachineReadiness) -> Micropod_V1_ComponentVersion {
@@ -756,7 +777,41 @@ extension APIHandlers {
     /// `SystemService` already reports as a status when the daemon is down.
     private func ping(_ services: RuntimeServices) async -> Micropod_V1_PingResponse {
         var response = Micropod_V1_PingResponse()
-        if versionEnvironment.runtimeAdmission().isClosed {
+        let maintenance = versionEnvironment.runtimeAdmission().isClosed
+        // The Apple runtime's admission gate holds Apple's workloads, not the
+        // engine's: on the desktop account's API an installed default engine
+        // answers ahead of it, and maintenance shows on the Apple component,
+        // never as the engine's status. Anywhere else (the dedicated
+        // runtime's own API, an engine that is only a name), maintenance
+        // answers first, as it always did.
+        let engineAhead = versionEnvironment.role == .connect && installedDefaultHVFMachine != nil
+        // hvf as the default runtime answers for itself, without Apple's
+        // `container` daemon, and from live machine state only: `running`,
+        // `caches-v2` and `buildkit` mean a supervisor is up, the guest
+        // answered `_ping` and the bundle ships them. Anything else is the
+        // machine's own not-ready status (`stopped`, `starting`, `failed`,
+        // `not-ready`, `not-installed`, …), with the why in the
+        // `hvf-machine` component.
+        if !maintenance || engineAhead, let machine = defaultHVFMachine {
+            response.features = Self.pingFeatures(services)
+            response.defaultRuntime = engineRegistry.defaultName
+            // The default machine, down without a stop being asked for, is
+            // started (and reported `starting`), as its first job would have.
+            let readiness = await machine.readinessStartingWhenDown()
+            response.runtimeBackend = "hvf"
+            response.status = readiness.status.rawValue
+            response.apiServerVersion = readiness.version
+            response.features += readiness.features
+            let apple =
+                maintenance
+                ? AppleObservation(
+                    reported: "", state: .unknown, detail: "Runtime maintenance has closed workload admission")
+                : AppleObservation(reported: "", state: .stopped)
+            await versionManifest(apple: apple, digests: false).apply(to: &response)
+            response.components.append(Self.hvfMachineComponent(readiness))
+            return response
+        }
+        if maintenance {
             response.status = "maintenance"
             response.runtimeBackend = services.kind.rawValue
             let manifest = await versionManifest(
@@ -770,36 +825,8 @@ extension APIHandlers {
         }
 
         response.runtimeBackend = services.kind.rawValue
-        response.features = APIFeatures.supported
-        // Only the native backend can read an init image's labels, which
-        // the init image guard needs (the CLI backend drops an override).
-        if services.kind == .native {
-            response.features.append(InitImageSelection.feature)
-        }
-        if LiveEnvironment.isIsolatedRuntime {
-            response.features.append(RuntimeCoordinationEnrollment.dataCapability)
-        }
+        response.features = Self.pingFeatures(services)
         response.defaultRuntime = engineRegistry.defaultName
-        // hvf as the default runtime answers for itself, without Apple's
-        // `container` daemon, and from live machine state only: `running`,
-        // `caches-v2` and `buildkit` mean a supervisor is up, the guest
-        // answered `_ping` and the bundle ships them. Anything else is the
-        // machine's own not-ready status (`stopped`, `starting`, `failed`,
-        // `not-ready`, `not-installed`, …), with the why in the
-        // `hvf-machine` component.
-        if let machine = defaultHVFMachine {
-            // The default machine, down without a stop being asked for, is
-            // started (and reported `starting`), as its first job would have.
-            let readiness = await machine.readinessStartingWhenDown()
-            response.runtimeBackend = "hvf"
-            response.status = readiness.status.rawValue
-            response.apiServerVersion = readiness.version
-            response.features += readiness.features
-            await versionManifest(apple: AppleObservation(reported: "", state: .stopped), digests: false)
-                .apply(to: &response)
-            response.components.append(Self.hvfMachineComponent(readiness))
-            return response
-        }
         // Only the native backend sends the apiserver requests it counts;
         // the CLI backend's `container` children are invisible to it.
         if services.kind == .native {
@@ -842,6 +869,20 @@ extension APIHandlers {
         }
         await versionManifest(apple: apple, digests: false).apply(to: &response)
         return response
+    }
+
+    /// What every Ping advertises, before the engine's own features.
+    static func pingFeatures(_ services: RuntimeServices) -> [String] {
+        var features = APIFeatures.supported
+        // Only the native backend can read an init image's labels, which
+        // the init image guard needs (the CLI backend drops an override).
+        if services.kind == .native {
+            features.append(InitImageSelection.feature)
+        }
+        if LiveEnvironment.isIsolatedRuntime {
+            features.append(RuntimeCoordinationEnrollment.dataCapability)
+        }
+        return features
     }
 
     static func containerOperations(_ snapshot: ContainerOperationQueue.Snapshot)

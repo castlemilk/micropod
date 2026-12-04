@@ -12,7 +12,16 @@ enum RuntimeUpdateCommands {
                micropod runtime update --bootstrap      how to install the root-owned runtime authority (once)
         """
 
-    static func run(_ args: [String]) async throws {
+    /// What `runtime update` says on a Mac without the dedicated runtime:
+    /// there is nothing to update, and nothing to install first.
+    static let nothingToUpdate =
+        "Nothing to update: Micropod's dedicated Apple runtime is not set up on this Mac, and the Micropod engine "
+        + "updates with the app (`micropod update`). install-authority is not needed here."
+
+    static func run(
+        _ args: [String],
+        need: @Sendable () -> DedicatedRuntimeNeed = { DedicatedRuntimeNeed.current(owner: getuid()) }
+    ) async throws {
         let parsed = try parseArgs(
             args, boolFlags: ["--rollback", "--detach", "--bootstrap"], valueFlags: [], commandName: "runtime update")
         guard !parsed.has("--help") else {
@@ -20,6 +29,17 @@ enum RuntimeUpdateCommands {
             return
         }
         guard parsed.positionals.isEmpty else { throw UsageError(message: usage) }
+        // Nothing is asked of the root helper of a runtime this Mac never
+        // set up: an engine-only Mac is done, not failed. One set up but
+        // unused is still updated when asked, and told it is optional.
+        let need = need()
+        guard need != .absent else {
+            print(parsed.has("--bootstrap") ? DedicatedRuntimeUse.notNeeded : nothingToUpdate)
+            return
+        }
+        if need == .unused, !MicropodCLI.jsonOutput {
+            FileHandle.standardError.write(Data(("note: " + DedicatedRuntimeUse.optionalHere + "\n").utf8))
+        }
         if parsed.has("--bootstrap") {
             try await bootstrap()
             return
@@ -85,7 +105,7 @@ enum RuntimeUpdateCommands {
         if let protection = status?.componentProtection {
             print("The runtime helper reports: \(protection).")
         }
-        print(RuntimeAuthorityCommands.instructions)
+        print(RuntimeAuthorityCommands.guidance(app: nil))
         print(
             """
 

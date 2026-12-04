@@ -189,10 +189,9 @@ enum RuntimeCommands {
         guard case .appManaged(let app) = CLIInstall.kind(of: CLIInstall.currentExecutable()) else {
             throw MicropodError.message("Initial administrator setup needs the signed Micropod app installation")
         }
-        _ = app
         // The privileged helper is installed once by an administrator as a
         // root-owned LaunchDaemon; then this command continues on its own.
-        if !MicropodCLI.jsonOutput { print(RuntimeAuthorityCommands.instructions) }
+        if !MicropodCLI.jsonOutput { print(RuntimeAuthorityCommands.guidance(app: app, needed: true)) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(300))
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()

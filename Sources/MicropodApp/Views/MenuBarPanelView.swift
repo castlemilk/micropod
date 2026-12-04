@@ -100,7 +100,7 @@ struct MenuBarPanelView: View {
         Menu {
             if store.hvfMachine.drivesHeader {
                 if store.hvfMachine.needsSetup {
-                    Button("Set up HVF machine…", systemImage: "wrench.and.screwdriver") {
+                    Button("Set up Micropod engine…", systemImage: "wrench.and.screwdriver") {
                         openAndSet { store.activeTab = .machines }
                     }
                 } else {

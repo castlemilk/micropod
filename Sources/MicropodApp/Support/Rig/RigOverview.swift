@@ -71,7 +71,7 @@ struct RigHealth: Equatable, Sendable {
         case .notReady: return RigHealth(indicator: .unhealthy, reasons: ["machine not answering"])
         case .unavailable: return RigHealth(indicator: .unhealthy, reasons: ["machine status unavailable"])
         case .stopped: return RigHealth(indicator: .stopped, reasons: ["machine stopped"])
-        case .notInstalled: return RigHealth(indicator: .stopped, reasons: ["machine not set up"])
+        case .notInstalled: return RigHealth(indicator: .stopped, reasons: ["engine not set up yet"])
         case .starting: return RigHealth(indicator: .busy, reasons: ["machine starting"])
         case .stopping: return RigHealth(indicator: .busy, reasons: ["machine stopping"])
         case .running: break

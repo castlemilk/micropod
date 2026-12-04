@@ -1,4 +1,5 @@
 import Foundation
+import MicropodCore
 import SwiftProtobuf
 
 #if canImport(Darwin)
@@ -102,6 +103,13 @@ func emitJSON<T: SwiftProtobuf.Message>(_ messages: [T]) {
 }
 
 func errorMessage(_ error: Error) -> String {
+    // The helper of a dedicated runtime nothing here uses is optional: said
+    // with the engine configuration, which the core error cannot read.
+    if error is RuntimeHelperUnreachable {
+        let owner = DedicatedRuntimeUse.invokingUser() ?? getuid()
+        return RuntimeHelperUnreachable.description(
+            dedicatedPresent: DedicatedRuntimeNeed.current(owner: owner) == .inUse)
+    }
     if let localized = error as? LocalizedError, let description = localized.errorDescription {
         return description
     }

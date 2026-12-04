@@ -371,7 +371,9 @@ struct RigMachineCard: View {
                 Spacer(minLength: Tokens.Spacing.xs)
                 actions
             }
-            if let reason = machine.reason {
+            if machine.needsSetup {
+                MachineSetupView(machine: machine, compact: true)
+            } else if let reason = machine.reason {
                 Text(reason).font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.danger)
                     .lineLimit(2).truncationMode(.tail).help(reason)
             }

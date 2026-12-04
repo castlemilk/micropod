@@ -1,5 +1,6 @@
 import Foundation
 import MicropodCore
+import MicropodRuntime
 import Observation
 import SwiftProtobuf
 import SwiftUI
@@ -7,15 +8,14 @@ import SwiftUI
 /// The hvf machine as the app drives it: RigService over the local API
 /// (`GetMachineStatus`, `GetMachineCapacity`, `GetHVFUpdateStatus`,
 /// `ApplyHVFUpdate`, `RollbackHVFUpdate`, `ControlMachine`,
-/// `SetMachineAutostart`, `GetRigMode`, `SetupMachine`), never a subprocess.
+/// `SetMachineAutostart`, `GetRigMode`). Setting the engine up is the CLI's
+/// `micropod setup`, run by ``MachineSetupRunning``.
 protocol MachineControlling: Sendable {
     func status() async throws -> Micropod_V1_HVFMachineStatus
     func control(_ action: String, force: Bool) async throws -> Micropod_V1_HVFMachineStatus
     func setAutostart(_ enabled: Bool, force: Bool) async throws -> Micropod_V1_HVFMachineStatus
     /// The default runtime's name (`GetRigMode`).
     func defaultRuntime() async throws -> String
-    /// `SetupMachine`: the machine's first run (local sources only).
-    func setup(_ request: Micropod_V1_SetupMachineRequest) async throws -> Micropod_V1_SetupMachineResult
     /// `GetMachineCapacity`: live vCPU, memory, PSI pressure, disk and container headroom.
     func capacity() async throws -> Micropod_V1_MachineCapacity
     /// `GetHVFUpdateStatus`: active, staged and known-good HVF payloads.
@@ -27,10 +27,6 @@ protocol MachineControlling: Sendable {
 }
 
 extension MachineControlling {
-    func setup(_ request: Micropod_V1_SetupMachineRequest) async throws -> Micropod_V1_SetupMachineResult {
-        throw LocalAPI.RemoteError(code: "unimplemented", message: "machine setup is not available")
-    }
-
     func capacity() async throws -> Micropod_V1_MachineCapacity {
         throw LocalAPI.RemoteError(code: "unimplemented", message: "machine capacity is not available")
     }
@@ -83,12 +79,6 @@ struct LocalAPIMachineClient: MachineControlling {
     func defaultRuntime() async throws -> String {
         try await api.unary("RigService", "GetRigMode", Micropod_V1_Empty(), as: Micropod_V1_RigMode.self, timeout: 10)
             .defaultRuntime
-    }
-
-    /// A copy of the base disk and a boot: minutes at most.
-    func setup(_ request: Micropod_V1_SetupMachineRequest) async throws -> Micropod_V1_SetupMachineResult {
-        try await api.unary(
-            "RigService", "SetupMachine", request, as: Micropod_V1_SetupMachineResult.self, timeout: 600)
     }
 
     func capacity() async throws -> Micropod_V1_MachineCapacity {
@@ -166,24 +156,44 @@ final class MachineModel {
     private(set) var autostartPending = false
     /// The last request's failure, shown until the next one.
     private(set) var actionError: String?
-    /// The last setup's steps (`SetupMachine`), and whether one runs now.
-    private(set) var setupSteps: [Micropod_V1_SetupMachineStep] = []
+    /// One step of "Set up Micropod engine" as setup reported it.
+    struct SetupStep: Equatable, Sendable {
+        var id: String
+        /// running, done, kept, skipped, failed or pending.
+        var state: String
+        var detail: String
+    }
+
+    /// The last setup's steps so far, and whether one runs now.
+    private(set) var setupSteps: [SetupStep] = []
     private(set) var settingUp = false
-    /// Why the last setup could not be asked for at all.
+    /// What the running setup is doing now ("downloading docker:29.9.3-dind: 45 MiB of 128 MiB (35%)").
+    private(set) var setupActivity: String?
+    /// The disk image download's progress, 0…1, while one runs.
+    private(set) var setupDownload: Double?
+    /// The last finished step's position, of all of setup's steps.
+    private(set) var setupStepIndex = 0
+    private(set) var setupStepTotal = 0
+    /// Where the last setup stopped and why, or why it could not run.
     private(set) var setupError: String?
+    /// The one command that finishes it from Terminal, when setup named one.
+    private(set) var setupRetry: String?
     var deferral: Deferral?
     @ObservationIgnored var onUpdateStatusChange: (@MainActor (UpdateController.HVFPayloadUpdateInfo?) -> Void)?
 
     @ObservationIgnored let client: any MachineControlling
+    @ObservationIgnored let setupRunner: any MachineSetupRunning
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private(set) var visible = false
     @ObservationIgnored let visibleInterval: Duration
     @ObservationIgnored let hiddenInterval: Duration
 
     init(
-        client: any MachineControlling, visibleInterval: Duration = .seconds(5), hiddenInterval: Duration = .seconds(30)
+        client: any MachineControlling, setupRunner: any MachineSetupRunning = CLIMachineSetup.live(),
+        visibleInterval: Duration = .seconds(5), hiddenInterval: Duration = .seconds(30)
     ) {
         self.client = client
+        self.setupRunner = setupRunner
         self.visibleInterval = visibleInterval
         self.hiddenInterval = hiddenInterval
     }
@@ -340,42 +350,95 @@ final class MachineModel {
         }
     }
 
-    /// Sets the machine up over the API: the runtime files and base disk
-    /// from the app's own bundle, or the disk from `diskFrom`, then a start.
-    func setUp(diskFrom: URL? = nil) async {
+    /// "Set up Micropod engine": `micropod setup --autostart --docker --use`
+    /// (``CLIMachineSetup``), its steps and download shown as they come,
+    /// then a fresh status. A failure keeps where it stopped and the one
+    /// command that finishes it; pressing the button again retries.
+    func setUp() async {
         guard !settingUp else { return }
         settingUp = true
         setupError = nil
-        defer { settingUp = false }
+        setupRetry = nil
+        setupSteps = []
+        setupActivity = nil
+        setupDownload = nil
+        setupStepIndex = 0
+        setupStepTotal = 0
         do {
-            let result = try await client.setup(
-                .with {
-                    if let diskFrom { $0.diskFrom = diskFrom.path }
-                    $0.start = true
-                })
-            setupSteps = result.steps
-            if result.hasMachine { status = result.machine }
-            unavailableReason = nil
+            var reported = false
+            for try await event in setupRunner.events() {
+                apply(event)
+                reported = reported || event.kind == .result
+            }
+            if !reported { setupError = "Setup ended before it reported a result." }
         } catch {
             setupError = Self.describe(error)
+        }
+        settingUp = false
+        setupActivity = nil
+        setupDownload = nil
+        await refresh()
+    }
+
+    /// One `--events` line into the steps, the activity and the download.
+    func apply(_ event: HVFSetupEvent) {
+        switch event.kind {
+        case .started:
+            setupActivity = event.detail
+            setupDownload = nil
+            if let id = event.step { record(SetupStep(id: id, state: "running", detail: event.detail)) }
+        case .detail:
+            setupActivity = event.detail
+            if let bytes = HVFDownloadProgress.parse(event.detail), bytes.total > 0 {
+                setupDownload = min(1, Double(bytes.done) / Double(bytes.total))
+            }
+        case .finished:
+            setupDownload = nil
+            if let id = event.step { record(SetupStep(id: id, state: event.state ?? "done", detail: event.detail)) }
+            if let index = event.index, let total = event.total {
+                setupStepIndex = index
+                setupStepTotal = total
+            }
+        case .result:
+            if event.ok != true {
+                setupError = event.failure ?? "Setup did not finish."
+                setupRetry = event.retry
+            }
+        }
+    }
+
+    private func record(_ step: SetupStep) {
+        if let at = setupSteps.firstIndex(where: { $0.id == step.id }) {
+            setupSteps[at] = step
+        } else {
+            setupSteps.append(step)
         }
     }
 
     /// The app should offer setup: hvf is the default and its machine is
-    /// not installed.
-    var needsSetup: Bool { phase == .notInstalled && defaultRuntime == "hvf" }
+    /// not installed (a fresh install, or an app updated on a Mac that never
+    /// set the engine up); or a setup runs, or stopped short of a running
+    /// engine, so its progress or its failure and retry stay in view while
+    /// status catches up.
+    var needsSetup: Bool {
+        if settingUp { return true }
+        guard defaultRuntime == "hvf" else { return false }
+        return phase == .notInstalled || (setupError != nil && phase != .running)
+    }
 
     /// The last setup stopped at a step.
-    var setupFailure: Micropod_V1_SetupMachineStep? { setupSteps.first { $0.state == "failed" } }
+    var setupFailure: SetupStep? { setupSteps.first { $0.state == "failed" } }
 
-    /// The command that finishes setup from a terminal when the app cannot:
-    /// a package with no base disk needs a local disk image (or a download
-    /// the app never starts on its own).
-    var setupCommand: String {
-        if setupFailure?.id == "disk" {
-            return "micropod setup --disk-from <ext4>    (or: micropod setup --disk-image default)"
-        }
-        return "micropod setup"
+    /// The command that does the same setup from Terminal: the one setup
+    /// named when it stopped, else the button's own.
+    var setupCommand: String { setupRetry ?? CLIMachineSetup.command }
+
+    /// The running setup's progress for a bar: the download while one runs,
+    /// else the finished steps of all.
+    var setupFraction: Double? {
+        if let setupDownload { return setupDownload }
+        guard setupStepTotal > 0 else { return nil }
+        return Double(setupStepIndex) / Double(setupStepTotal)
     }
 
     /// The confirmed deferral, retried with `force`.
@@ -442,17 +505,21 @@ final class MachineModel {
         case .stopping: "Stopping…"
         case .stopped: "Machine stopped"
         case .failed: "Machine failed"
-        case .notInstalled: "Machine not set up"
+        case .notInstalled: "The engine is not set up yet"
         case .notReady: "Machine not answering"
         case .unavailable: "Machine status unavailable"
         }
     }
 
-    /// Why it is failed, not set up or unreachable.
+    /// Why it is failed or unreachable. An engine that is not set up yet
+    /// has no reason to show: what is missing is setup's to fill in, and
+    /// the card offers it instead (``needsSetup``).
     var reason: String? {
         if let actionError { return actionError }
         switch phase {
-        case .failed, .notReady, .notInstalled:
+        case .notInstalled:
+            return nil
+        case .failed, .notReady:
             guard let status else { return nil }
             return status.hasFailureReason ? status.failureReason : status.summary
         case .unavailable: return unavailableReason

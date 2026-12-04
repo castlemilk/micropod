@@ -1,5 +1,6 @@
 import Foundation
 import MicropodCore
+import Synchronization
 import XCTest
 
 @testable import MicropodRuntime
@@ -16,6 +17,7 @@ final class RuntimeEngineTests: XCTestCase {
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: configURL)
+        try? FileManager.default.removeItem(at: EngineRegistry.lockURL(for: configURL))
     }
 
     private func registry(_ extra: [String: String] = [:]) -> EngineRegistry {
@@ -30,6 +32,260 @@ final class RuntimeEngineTests: XCTestCase {
             .merging(extra) { _, new in new },
             sandbox: SandboxEngine(root: FileManager.default.temporaryDirectory.appendingPathComponent("sbx-\(UUID())"))
         )
+    }
+
+    /// A long-lived registry (the app's API) follows `engines.json` when
+    /// another process changes it (`micropod runtime use hvf`, `setup
+    /// --headless`, a rig cutover), instead of answering for the default it
+    /// read at launch; and its own writes keep the other's change.
+    func testARegistryFollowsTheConfigAnotherProcessChanges() throws {
+        let environment = [
+            "MICROPOD_RUNTIMES_CONFIG": configURL.path, "DOCKER_HOST": "unix:///nonexistent.sock",
+            "MICROPOD_HVF_ROOT": "/nonexistent/micropod-hvf", "MICROPOD_CI_HOME": "/nonexistent/micropod-ci",
+        ]
+        let sandbox = SandboxEngine(
+            root: FileManager.default.temporaryDirectory.appendingPathComponent("sbx-\(UUID())"))
+        let api = EngineRegistry(environment: environment, sandbox: sandbox)
+        XCTAssertEqual(api.defaultName, "apple", "no file: an existing install's default")
+
+        try Data(#"{"default": "hvf", "engines": {"apple": {"enabled": false}}}"#.utf8).write(to: configURL)
+        XCTAssertEqual(api.defaultName, "hvf", "the other process's choice, on the very next read")
+        XCTAssertFalse(api.isEnabled("apple"))
+
+        try api.update("docker", enabled: true, endpoint: nil)
+        let written = EngineConfig.load(from: configURL)
+        XCTAssertEqual(written.default, "hvf", "a write keeps what another process wrote first")
+        XCTAssertEqual(written.engines["apple"]?.enabled, false)
+        XCTAssertEqual(written.engines["docker"]?.enabled, true)
+
+        let throttled = EngineRegistry(environment: environment, sandbox: sandbox, refreshInterval: .seconds(3600))
+        XCTAssertEqual(throttled.defaultName, "hvf")
+        try Data(#"{"default": "apple"}"#.utf8).write(to: configURL)
+        XCTAssertEqual(throttled.defaultName, "hvf", "read again at most once per refreshInterval")
+        XCTAssertEqual(api.defaultName, "apple")
+    }
+
+    /// A runtimes.json that is there but does not decode (a hand edit's
+    /// stray comma, `jq … > runtimes.json` truncating it first) is not
+    /// adopted: the running API keeps the last configuration that decoded,
+    /// says so once per version of the file, and no change is written over
+    /// it. Only a file that is gone resets the configuration.
+    func testAConfigThatDoesNotDecodeIsNeitherAdoptedNorWrittenOver() throws {
+        try Data(
+            #"{"default": "hvf", "defaultOrigin": "existing-install", "engines": {"apple": {"enabled": false}}}"#.utf8
+        ).write(to: configURL)
+        let said = Mutex<[String]>([])
+        let api = EngineRegistry(
+            environment: registryEnvironment,
+            sandbox: SandboxEngine(
+                root: FileManager.default.temporaryDirectory.appendingPathComponent("sbx-\(UUID())")),
+            log: { line in said.withLock { $0.append(line) } })
+        XCTAssertEqual(api.defaultName, "hvf")
+
+        for (bad, why) in [
+            (#"{"default": "apple",, "engines": {}}"#, "does not parse"), (#"{"default": "app"#, "does not parse"),
+            ("", "is empty"), (#"{"default": 7}"#, "does not parse: default"),
+        ] {
+            try Data(bad.utf8).write(to: configURL)
+            let before = said.withLock { $0.count }
+            for _ in 0..<5 {
+                XCTAssertEqual(api.defaultName, "hvf", "kept through \(bad.debugDescription)")
+                XCTAssertFalse(api.isEnabled("apple"))
+                XCTAssertEqual(api.origin, .existing)
+            }
+            let lines = said.withLock { Array($0.dropFirst(before)) }
+            XCTAssertEqual(lines.count, 1, "said once, not parsed on every read: \(lines)")
+            XCTAssertTrue(lines.first?.contains(configURL.path) == true, "\(lines)")
+            XCTAssertTrue(lines.first?.contains(why) == true, "\(why): \(lines)")
+            XCTAssertTrue(lines.first?.contains("stays in use (default hvf)") == true, "\(lines)")
+
+            // A change refuses to write over it, and says why.
+            XCTAssertThrowsError(try api.update("docker", enabled: true, endpoint: nil)) { error in
+                XCTAssertEqual(ConnectCodeMapping.code(for: error), "failed_precondition")
+                XCTAssertTrue(error.localizedDescription.contains(configURL.path), "\(error)")
+                XCTAssertTrue(error.localizedDescription.contains(why), "\(error)")
+            }
+            XCTAssertEqual(try Data(contentsOf: configURL), Data(bad.utf8), "nothing was written over it")
+            XCTAssertEqual(api.defaultName, "hvf")
+        }
+
+        // A process that starts while it is bad has nothing to keep: the
+        // defaults, said once, and still no write over the file.
+        let fresh = EngineRegistry(
+            environment: registryEnvironment,
+            sandbox: SandboxEngine(
+                root: FileManager.default.temporaryDirectory.appendingPathComponent("sbx-\(UUID())")),
+            log: { line in said.withLock { $0.append(line) } })
+        XCTAssertEqual(fresh.defaultName, "apple")
+        XCTAssertTrue(said.withLock { $0.last }?.contains("every setting keeps its default") == true)
+        XCTAssertThrowsError(try fresh.update("docker", enabled: true, endpoint: nil))
+
+        // Fixed, it is read on the next read; gone, every setting resets.
+        try Data(#"{"default": "sandbox"}"#.utf8).write(to: configURL)
+        XCTAssertEqual(api.defaultName, "sandbox")
+        XCTAssertEqual(fresh.defaultName, "sandbox")
+        try api.update("docker", enabled: true, endpoint: nil)
+        XCTAssertEqual(EngineConfig.load(from: configURL).default, "sandbox", "the change kept the file's default")
+        try FileManager.default.removeItem(at: configURL)
+        XCTAssertEqual(api.defaultName, "apple", "no file: an existing install's default")
+        XCTAssertNil(api.origin)
+    }
+
+    /// A read that re-reads the file races a change, in every order: the
+    /// configuration in use is never one file's paired with another file's
+    /// stamp, so the change is never hidden. (It once could be: a read
+    /// stored the file as it was before the change after the change had
+    /// edited the configuration in use, and the change then stored only
+    /// the new file's stamp, so the file was never read again.)
+    func testAReadRacingAChangeNeverHidesIt() throws {
+        enum Order: CaseIterable { case changeLandsLast, readLandsLast, anotherProcessWritesAfter }
+        for order in Order.allCases {
+            try Data(#"{"engines": {"sandbox": {"enabled": true}}}"#.utf8).write(to: configURL, options: .atomic)
+            let gate = Gate()
+            let api = EngineRegistry(
+                environment: registryEnvironment,
+                sandbox: SandboxEngine(
+                    root: FileManager.default.temporaryDirectory.appendingPathComponent("sbx-\(UUID())")),
+                refreshInterval: .zero, log: { _ in }, checkpoint: { gate.hit($0) })
+            XCTAssertEqual(api.config.engines["sandbox"]?.enabled, true)
+
+            // Another process turns sandbox off; a read here reads that and
+            // is held before it adopts it, while a change here writes.
+            try Data(#"{"engines": {"sandbox": {"enabled": false}}}"#.utf8).write(to: configURL, options: .atomic)
+            gate.arm(.read)
+            gate.arm(.written)
+            let reading = DispatchGroup()
+            let changing = DispatchGroup()
+            DispatchQueue.global().async(group: reading) { _ = api.config }
+            gate.reached(.read)
+            DispatchQueue.global().async(group: changing) {
+                do {
+                    try api.update("docker", enabled: true, endpoint: nil)
+                } catch {
+                    XCTFail("\(order): \(error)")
+                }
+            }
+            gate.reached(.written)
+            func land(_ point: EngineRegistry.Checkpoint, _ group: DispatchGroup) {
+                gate.release(point)
+                XCTAssertEqual(group.wait(timeout: .now() + 10), .success, "\(order): \(point)")
+            }
+            switch order {
+            case .changeLandsLast:
+                land(.read, reading)
+                land(.written, changing)
+            case .readLandsLast:
+                land(.written, changing)
+                land(.read, reading)
+            case .anotherProcessWritesAfter:
+                try Data(#"{"default": "sandbox"}"#.utf8).write(to: configURL, options: .atomic)
+                land(.read, reading)
+                land(.written, changing)
+            }
+
+            let disk = EngineConfig.load(from: configURL)
+            XCTAssertEqual(api.config, disk, "\(order): the configuration in use is the file's")
+            if order == .anotherProcessWritesAfter {
+                XCTAssertEqual(api.defaultName, "sandbox", "a file written right after the change is read")
+            } else {
+                XCTAssertEqual(disk.engines["docker"]?.enabled, true, "\(order)")
+                XCTAssertEqual(disk.engines["sandbox"]?.enabled, false, "\(order): the other process's change is kept")
+            }
+        }
+    }
+
+    /// Holds the first read or change to reach an armed checkpoint until
+    /// the test releases it.
+    private final class Gate: Sendable {
+        private let armed = Mutex<Set<EngineRegistry.Checkpoint>>([])
+        private let arrived: [EngineRegistry.Checkpoint: DispatchSemaphore] = [
+            .read: DispatchSemaphore(value: 0), .written: DispatchSemaphore(value: 0),
+        ]
+        private let proceed: [EngineRegistry.Checkpoint: DispatchSemaphore] = [
+            .read: DispatchSemaphore(value: 0), .written: DispatchSemaphore(value: 0),
+        ]
+
+        func arm(_ point: EngineRegistry.Checkpoint) { _ = armed.withLock { $0.insert(point) } }
+
+        func hit(_ point: EngineRegistry.Checkpoint) {
+            guard armed.withLock({ $0.remove(point) != nil }) else { return }
+            arrived[point]?.signal()
+            proceed[point]?.wait()
+        }
+
+        func reached(_ point: EngineRegistry.Checkpoint) {
+            XCTAssertEqual(arrived[point]?.wait(timeout: .now() + 10), .success, "\(point) never reached")
+        }
+
+        func release(_ point: EngineRegistry.Checkpoint) { proceed[point]?.signal() }
+    }
+
+    /// A change in another process (the CLI's beside the API's) holds
+    /// `.runtimes.json.lock` across its read, edit and write: a change here
+    /// waits for it, so neither change is lost, and gives up with nothing
+    /// changed when it is held too long. Another process's hold is its own
+    /// open file description, which `flock` treats as another holder.
+    func testAChangeWaitsForAnotherProcessesLockAndGivesUpClearly() throws {
+        let url: URL = configURL
+        let lock = EngineRegistry.lockURL(for: url)
+        XCTAssertEqual(lock.lastPathComponent, ".\(url.lastPathComponent).lock")
+        func registry(wait: Duration) -> EngineRegistry {
+            EngineRegistry(
+                environment: registryEnvironment,
+                sandbox: SandboxEngine(
+                    root: FileManager.default.temporaryDirectory.appendingPathComponent("sbx-\(UUID())")),
+                refreshInterval: .zero, log: { _ in }, checkpoint: { _ in }, lockWait: wait)
+        }
+        try Data(#"{"default": "sandbox"}"#.utf8).write(to: url)
+        let api = registry(wait: .milliseconds(200))
+        try api.update("docker", enabled: true, endpoint: nil)
+        var info = stat()
+        XCTAssertEqual(stat(lock.path, &info), 0, "the lock file stays")
+        XCTAssertEqual(info.st_mode & 0o777, 0o600)
+
+        let other = open(lock.path, O_RDWR)
+        XCTAssertGreaterThanOrEqual(other, 0)
+        defer { close(other) }
+        XCTAssertEqual(flock(other, LOCK_EX | LOCK_NB), 0)
+        let before = try Data(contentsOf: url)
+        let started = ContinuousClock.now
+        XCTAssertThrowsError(try api.update("ci", enabled: true, endpoint: nil)) { error in
+            XCTAssertEqual(ConnectCodeMapping.code(for: error), "unavailable")
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("another process is changing \(url.path)"), message)
+            XCTAssertTrue(message.contains("stayed locked for 200 ms"), message)
+            XCTAssertTrue(message.contains("nothing was changed"), message)
+        }
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(200))
+        XCTAssertEqual(try Data(contentsOf: url), before, "nothing was written")
+
+        // Released while a change waits: the change goes ahead only then,
+        // on the file as the other process left it.
+        let patient = registry(wait: .seconds(30))
+        let released = DispatchSemaphore(value: 0)
+        let heldOff = Mutex(false)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(150)) {
+            let seen = EngineConfig.load(from: url)
+            heldOff.withLock { $0 = seen.engines["ci"]?.enabled == nil }
+            try? Data(#"{"default": "hvf", "engines": {"docker": {"enabled": true}}}"#.utf8)
+                .write(to: url, options: .atomic)
+            flock(other, LOCK_UN)
+            released.signal()
+        }
+        try patient.update("ci", enabled: true, endpoint: nil)
+        released.wait()
+        XCTAssertTrue(heldOff.withLock { $0 }, "nothing was written while the other process held the lock")
+        let written = EngineConfig.load(from: url)
+        XCTAssertEqual(written.default, "hvf", "the other process's change is kept")
+        XCTAssertEqual(written.engines["docker"]?.enabled, true)
+        XCTAssertEqual(written.engines["ci"]?.enabled, true)
+    }
+
+    private var registryEnvironment: [String: String] {
+        [
+            "MICROPOD_RUNTIMES_CONFIG": configURL.path, "DOCKER_HOST": "unix:///nonexistent.sock",
+            "MICROPOD_HVF_ROOT": "/nonexistent/micropod-hvf", "MICROPOD_CI_HOME": "/nonexistent/micropod-ci",
+        ]
     }
 
     /// `bundles` are the ids the runtime keeps on disk (never the real app

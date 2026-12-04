@@ -1,5 +1,6 @@
 import Containerization
 import ContainerizationEXT4
+import ContainerizationExtras
 import ContainerizationOCI
 import Darwin
 import Foundation
@@ -533,12 +534,37 @@ public enum HVFMachineInstaller {
         let reference = try SandboxVM.normalize(image)
         let store = try ImageStore(path: storePath)
         progress("pulling \(reference)")
-        let pulled = try await store.pull(reference: reference, platform: .current)
+        // Bytes as they arrive: a first setup on a slow link shows motion.
+        // The pull reports from its own tasks; its lines reach `progress`
+        // here, through a stream that keeps only the newest.
+        let (lines, reported) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let meter = HVFDownloadProgress.Meter(reference: reference, report: { reported.yield($0) })
+        async let pulling = pull(reference, from: store, meter: meter, finishing: reported)
+        for await line in lines { progress(line) }
+        let pulled = try await pulling
         progress("unpacking \(reference) into a \(bytes >> 30) GiB ext4 disk")
         // A journal: the disk outlives every VMM, including killed ones.
         _ = try await EXT4Unpacker(capacityInBytes: bytes, journal: .init(defaultMode: .ordered))
             .unpack(pulled, for: .current, at: disk)
         guard chmod(disk.path, 0o600) == 0 else { throw HVFFiles.posixError("chmod \(disk.path)") }
+    }
+
+    /// `store.pull` with its size events counted by `meter`; `finishing`
+    /// ends when the pull does, either way.
+    private static func pull(
+        _ reference: String, from store: ImageStore, meter: HVFDownloadProgress.Meter,
+        finishing: AsyncStream<String>.Continuation
+    ) async throws -> Containerization.Image {
+        defer { finishing.finish() }
+        return try await store.pull(reference: reference, platform: .current) { events in
+            for event in events {
+                switch event {
+                case .addSize(let bytes): meter.add(done: bytes)
+                case .addTotalSize(let bytes): meter.add(total: bytes)
+                default: break
+                }
+            }
+        }
     }
 
     /// Formats a fresh sparse journaled ext4 disk for persistent dependency
