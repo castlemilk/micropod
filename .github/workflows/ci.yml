@@ -45,15 +45,21 @@ jobs:
       guest: ${{ steps.decide.outputs.guest }}
       sdk: ${{ steps.decide.outputs.sdk }}
       lint: ${{ steps.decide.outputs.lint }}
+      payload: ${{ steps.decide.outputs.payload }}
       other: ${{ steps.decide.outputs.other }}
       record_check: ${{ steps.decide.outputs.record_check }}
       records: ${{ steps.decide.outputs.records }}
       base: ${{ steps.decide.outputs.base }}
     steps:
+      # History and trees for the diffs; of the files, only the decision script.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: |
+            /scripts/ci_changes.mjs
+            /.nvmrc
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -100,10 +106,12 @@ jobs:
             node scripts/ci_record_check.mjs --newest
           fi
 
+  # Remote buf plugins and Go generators: nothing here needs macOS.
   generated-sdk:
     needs: changes
     if: needs.changes.outputs.sdk != 'false'
-    runs-on: macos-26
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Runner image
         run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
@@ -118,53 +126,58 @@ jobs:
       - name: Verify generated SDKs
         run: scripts/gen-sdk.sh --check
 
+  # Workflows, shell, protos and the script tests, on Linux: none of it
+  # needs macOS. The Swift format check runs in build-test (part 2), the
+  # macOS-only release payload verifier tests in release-payload, and the
+  # guest Go checks in guest-go, each when its inputs change.
   lint:
     needs: changes
     if: needs.changes.outputs.lint != 'false'
-    runs-on: macos-26
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Runner image
         run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
       - uses: actions/checkout@v7
-      - name: Lint workflows
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: bufbuild/buf-setup-action@v1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Lint workflows, shell scripts and protos
         run: |
-          brew install actionlint
-          actionlint .github/workflows/*.yml
-      - name: Release publication policy tests
-        run: node --test scripts/release_publication.test.mjs
-      - name: Qualified release record tests
-        run: node --test scripts/write_qualified_record.test.mjs
-      - name: CI change set, record check and release helper tests
-        run: node --test scripts/ci_changes.test.mjs scripts/ci_record_check.test.mjs scripts/release_lib.test.mjs
-      - name: Appcast policy and feed offer tests
-        run: python3 -m unittest discover -s scripts -p 'test_appcast_policy.py' -v
-      - name: Content-derived source mtime tests
-        run: python3 -m unittest discover -s scripts -p 'test_ci_source_mtimes.py' -v
-      - name: Rig cutover script tests
-        run: node --test scripts/rig_cutover_hvf.test.mjs
-      - name: Qualify shell syntax gate
-        run: node --test scripts/check_shell_syntax.test.mjs
+          set -euo pipefail
+          curl -sSfL -o "$RUNNER_TEMP/actionlint.tgz" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/*.yml
+          bash scripts/check_shell_syntax.sh
+          buf lint
+      # Every script test but the macOS-only payload verifier's; node runs
+      # the files concurrently.
+      - name: Script tests
+        run: |
+          set -euo pipefail
+          tests=()
+          for t in scripts/*.test.mjs; do [ "$t" = scripts/verify_release_payload.test.mjs ] || tests+=("$t"); done
+          node --test "${tests[@]}"
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+
+  # The release payload verifier's tests need codesign, lipo and hdiutil.
+  # release.yml runs them again before it signs anything.
+  release-payload:
+    needs: changes
+    if: needs.changes.outputs.payload != 'false'
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Runner image
+        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+      - uses: actions/checkout@v7
       - name: Release payload verifier tests
         run: node --test scripts/verify_release_payload.test.mjs
-      - name: HVF base disk staging tests
-        run: node --test scripts/stage_hvf_base_disk.test.mjs
-      - name: Lint shell scripts
-        run: bash scripts/check_shell_syntax.sh
-      - name: Lint protos
-        run: |
-          brew install buf
-          buf lint
-      - name: Swift format check
-        run: swift format lint --strict --recursive Sources Tests Package.swift
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: .go-version
-      # The sandbox guest helper is linux-only: vet and cross-build it here
-      # (its tests need a Linux kernel — they run in a sandbox locally).
-      - name: Guest helper (linux/arm64)
-        run: |
-          test -z "$(gofmt -l guest)" || { gofmt -l guest; exit 1; }
-          cd guest && GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
 
   # The Swift build and tests in two parts on two runners. Each part restores
   # the build cache, builds incrementally (swift build --build-tests) and runs
@@ -213,6 +226,10 @@ jobs:
       - name: Runner image
         run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
       - uses: actions/checkout@v7
+      # In the shorter part, so it costs no wall time.
+      - name: Swift format check
+        if: matrix.part == 2
+        run: swift format lint --strict --recursive Sources Tests Package.swift
       - name: Toolchain, untracked build inputs and image
         run: bash scripts/ci_swift_env.sh >> "$GITHUB_ENV"
       - name: Restore Swift debug build
@@ -301,20 +318,27 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: .go-version
-          cache-dependency-path: guest/runner/go.sum
-      - name: Test vmm/guest-init
+          cache-dependency-path: |
+            guest/go.sum
+            guest/runner/go.sum
+      - name: Format
+        run: test -z "$(gofmt -l guest vmm/guest-init)" || { gofmt -l guest vmm/guest-init; exit 1; }
+      - name: Test vmm/guest-init and the sandbox guest helper (guest/)
         run: |
           set -euo pipefail
-          cd vmm/guest-init
-          go vet ./...
-          go test ./...
+          (cd vmm/guest-init && go vet ./... && go test ./...)
+          (cd guest && go vet ./... && CGO_ENABLED=0 go build -o /dev/null . && go test ./...)
       - name: Test guest/runner
         run: |
           set -euo pipefail
           cd guest/runner
           go vet ./...
-          sudo env "PATH=$PATH" go test ./...
+          # As root, with the module and build caches setup-go restored
+          # (root's own are empty: every module downloaded, everything compiled).
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" go test ./...
 
+  # The cache scorecard's host layer, when it or its benchmark changes
+  # (its receipt normalisation tests run in lint).
   cache-eval-fast:
     needs: changes
     if: needs.changes.outputs.other != 'false'
@@ -330,8 +354,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      - name: Test cache receipt normalization
-        run: python3 -m unittest discover -s scripts -p 'test_bench_ci_cache_eval.py' -v
       - name: Measure deterministic offline Go/npm cache reuse
         run: |
           python3 scripts/bench_ci_cache_eval.py --layers host --clients 1 4 --rounds 2 --output "$RUNNER_TEMP/cache-eval.json" --markdown "$RUNNER_TEMP/cache-eval.md"

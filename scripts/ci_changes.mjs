@@ -43,22 +43,28 @@ export const JOB_INPUTS = {
     guest: ["guest/", "vmm/guest-init/", "ci/runner/", ".go-version"],
     sdk: ["proto/", "sdk/", "api/", "Sources/MicropodCore/Generated/", "buf.yaml", "buf.lock", "buf.gen.yaml",
         "buf.gen.sdk.yaml", "scripts/gen-sdk.sh", ".go-version"],
+    // The release payload verifier's tests and the files they read.
+    payload: ["scripts/verify_release_payload.sh", "scripts/verify_release_payload.test.mjs", "scripts/package_app.sh",
+        "scripts/make_dmg.sh", "signing/"],
+    // cache-eval-fast's host layer runs bench_package_caches.py with go and npm.
+    other: ["scripts/bench_ci_cache_eval.py", "scripts/bench_package_caches.py", ".go-version", ".nvmrc"],
 };
 
 // The jobs behind each output and the runner label they run on.
 export const GROUPS = {
     swift: { label: "macos-26", job: (name) => /^build-test \(part [0-9]+\)$/.test(name) },
-    lint: { label: "macos-26", job: (name) => name === "lint" },
-    sdk: { label: "macos-26", job: (name) => name === "generated-sdk" },
+    lint: { label: "ubuntu-latest", job: (name) => name === "lint" },
+    sdk: { label: "ubuntu-latest", job: (name) => name === "generated-sdk" },
     vmm: { label: "macos-26", job: (name) => name === "vmm-rust" },
     guest: { label: "ubuntu-24.04-arm", job: (name) => name === "guest-go" },
+    payload: { label: "macos-26", job: (name) => name === "release-payload" },
     other: { label: "ubuntu-latest", job: (name) => name === "cache-eval-fast" },
 };
 export const MAX_EVIDENCE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_EVIDENCE_RUNS = 30;
 
 export const RECORD = /^docs\/qualified-releases\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.json$/;
-export const OUTPUTS = ["swift", "vmm", "guest", "sdk", "lint", "other"];
+export const OUTPUTS = ["swift", "vmm", "guest", "sdk", "lint", "payload", "other"];
 
 export const within = (path, prefixes) => prefixes.some((p) => (p.endsWith("/") ? path.startsWith(p) : path === p));
 
@@ -93,7 +99,8 @@ export function classify(changes) {
         guest: paths.some((p) => within(p, JOB_INPUTS.guest)),
         sdk: paths.some((p) => within(p, JOB_INPUTS.sdk)),
         lint: changes.length > 0,
-        other: changes.length > 0,
+        payload: paths.some((p) => within(p, JOB_INPUTS.payload)),
+        other: paths.some((p) => within(p, JOB_INPUTS.other)),
     };
     return { ...decision, records, recordOnly: false, recordCheck: records.length > 0,
         reason: changes.length ? `${changes.length} changed file(s)` : "no file changed" };

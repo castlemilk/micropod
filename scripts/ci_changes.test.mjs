@@ -29,7 +29,7 @@ test("anything beside a record runs what it touches, and the record is still che
     const d = classify([change("docs/qualified-releases/v0.14.5.json"), change("Sources/MicropodCore/X.swift")]);
     assert.equal(d.recordOnly, false);
     assert.equal(d.recordCheck, true);
-    assert.deepEqual(runs(d), ["swift", "lint", "other"]);
+    assert.deepEqual(runs(d), ["swift", "lint"]);
 });
 
 test("only added or modified vX.Y.Z.json files count as records", () => {
@@ -57,23 +57,27 @@ test("workflow and decision changes run everything", () => {
 
 test("each job runs when its inputs change and only then", () => {
     const cases = {
-        "guest/runner/main_linux.go": ["guest", "lint", "other"],
-        "guest/runner/testdata/sealed_toolchain_refs.json": ["swift", "guest", "lint", "other"],
-        "vmm/crates/vmm-virtio/src/virtiofs.rs": ["vmm", "lint", "other"],
-        "vmm/guest-init/main.go": ["vmm", "guest", "lint", "other"],
-        "ci/runner/start.sh": ["swift", "guest", "lint", "other"],
-        "docs/releasing.md": ["lint", "other"],
-        "docs/contracts/rig-upgrade-drain.json": ["swift", "lint", "other"],
-        "landing/appcast.xml": ["lint", "other"],
-        "web/app/page.tsx": ["lint", "other"],
-        "README.md": ["lint", "other"],
-        "proto/micropod/v1/api.proto": ["swift", "sdk", "lint", "other"],
-        "Sources/MicropodCore/Generated/api.pb.swift": ["swift", "sdk", "lint", "other"],
-        "sdk/go/client.go": ["swift", "sdk", "lint", "other"],
-        "Package.resolved": ["swift", "lint", "other"],
-        "scripts/package_app.sh": ["swift", "lint", "other"],
+        "guest/runner/main_linux.go": ["guest", "lint"],
+        "guest/runner/testdata/sealed_toolchain_refs.json": ["swift", "guest", "lint"],
+        "vmm/crates/vmm-virtio/src/virtiofs.rs": ["vmm", "lint"],
+        "vmm/guest-init/main.go": ["vmm", "guest", "lint"],
+        "ci/runner/start.sh": ["swift", "guest", "lint"],
+        "docs/releasing.md": ["lint"],
+        "docs/contracts/rig-upgrade-drain.json": ["swift", "lint"],
+        "landing/appcast.xml": ["lint"],
+        "web/app/page.tsx": ["lint"],
+        "README.md": ["lint"],
+        "proto/micropod/v1/api.proto": ["swift", "sdk", "lint"],
+        "Sources/MicropodCore/Generated/api.pb.swift": ["swift", "sdk", "lint"],
+        "sdk/go/client.go": ["swift", "sdk", "lint"],
+        "Package.resolved": ["swift", "lint"],
+        "scripts/package_app.sh": ["swift", "lint", "payload"],
+        "scripts/verify_release_payload.sh": ["swift", "lint", "payload"],
+        "signing/micropod-vmm.entitlements": ["swift", "lint", "payload"],
+        "scripts/bench_package_caches.py": ["swift", "lint", "other"],
+        ".nvmrc": ["swift", "lint", "other"],
         ".go-version": ["swift", "guest", "sdk", "lint", "other"],
-        "Taskfile.yml": ["swift", "lint", "other"],
+        "Taskfile.yml": ["swift", "lint"],
     };
     for (const [path, expected] of Object.entries(cases)) assert.deepEqual(runs(classify([change(path)])), expected, path);
 });
@@ -99,8 +103,9 @@ test("the base is the nearest ancestor with a green ci.yml push run", () => {
 const NOW = Date.parse("2026-12-04T06:00:00Z");
 const daysAgo = (days) => new Date(NOW - days * 864e5).toISOString();
 const RECORD_DIFF = "A\0docs/qualified-releases/v0.14.5.json\0";
-const JOB_NAMES = ["build-test (part 1)", "build-test (part 2)", "lint", "generated-sdk", "vmm-rust", "guest-go", "cache-eval-fast"];
-const LABEL = { "guest-go": "ubuntu-24.04-arm", "cache-eval-fast": "ubuntu-latest" };
+const JOB_NAMES = ["build-test (part 1)", "build-test (part 2)", "lint", "generated-sdk", "vmm-rust", "guest-go", "release-payload",
+    "cache-eval-fast"];
+const LABEL = { "guest-go": "ubuntu-24.04-arm", "lint": "ubuntu-latest", "generated-sdk": "ubuntu-latest", "cache-eval-fast": "ubuntu-latest" };
 const imageOf = (label) => ({ "macos-26": "macos26-20261130.0538.1", "ubuntu-24.04-arm": "ubuntu24-20261201.1",
     "ubuntu-latest": "ubuntu24-20261201.2" })[label];
 // Every job of run `id` passed, each reporting its label's current image.
@@ -159,9 +164,10 @@ test("a skip needs a run of that job no older than 7 days", () => {
 test("a skip needs the image the job would get now", () => {
     const newer = (label) => (label === "macos-26" ? "macos26-20261207.0100.1" : imageOf(label));
     const d = decide(io({ current: newer }));
-    assert.deepEqual(runs(d).sort(), ["lint", "sdk", "swift", "vmm"], "every macos-26 job runs");
+    assert.deepEqual(runs(d).sort(), ["payload", "swift", "vmm"], "every macos-26 job runs");
     assert.match(d.evidence.swift.why, /ran it on macos26-20261130\.0538\.1, and macos-26 now gives macos26-20261207\.0100\.1/);
     assert.equal(d.guest, false);
+    assert.equal(d.lint, false, "lint runs on ubuntu-latest");
     // An image nobody can tell, on either side, runs the job.
     assert.equal(decide(io({ current: () => "" })).swift, true);
     assert.equal(decide(io({ images: { "10/build-test (part 2)": "" } })).swift, true);
@@ -272,6 +278,22 @@ test("generated-sdk's inputs cover every buf output directory", () => {
             assert.ok(within(`${out}/x`, JOB_INPUTS.sdk), `${template} writes ${out}`);
         }
     }
+});
+
+test("release-payload's tests read no repository file outside its inputs", () => {
+    const named = /(?:join\(repo, |read\()"([^"]+)"\)/g;
+    const text = readFileSync(join(ROOT, "scripts/verify_release_payload.test.mjs"), "utf8");
+    const paths = [...text.matchAll(named)].map(([, path]) => path);
+    assert.ok(paths.includes("scripts/verify_release_payload.sh") && paths.includes("scripts/make_dmg.sh"), "the scan finds the reads");
+    const outside = paths.filter((path) => !within(path, JOB_INPUTS.payload) && !within(path, CONTROL));
+    assert.deepEqual(outside, [], "add these to JOB_INPUTS.payload in scripts/ci_changes.mjs");
+    assert.ok(!/\b(?:source|\.) ["$]/.test(readFileSync(join(ROOT, "scripts/verify_release_payload.sh"), "utf8")),
+        "verify_release_payload.sh sources another script: add it to JOB_INPUTS.payload");
+});
+
+test("cache-eval-fast's benchmark reads no repository file", () => {
+    const text = readFileSync(join(ROOT, "scripts/bench_package_caches.py"), "utf8");
+    assert.ok(!/__file__|ROOT\b/.test(text), "bench_package_caches.py reads the repository: add what it reads to JOB_INPUTS.other");
 });
 
 test("the decision files are themselves control files", () => {

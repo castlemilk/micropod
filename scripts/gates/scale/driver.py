@@ -312,7 +312,7 @@ class Gate:
         self.go_module(root)
         try:
             return self.together(n, lambda i: docker(["run", "--rm"] + self.labels() + ["-l", "io.micropod.cache=off", "-v", root + ":/w:ro", "-w", "/w",
-                                                       "-e", "GOFLAGS=-trimpath", "-e", "GOCACHE=/tmp/gocache", GO_IMAGE, "go", "build", "-o", "/tmp/out", "."], timeout=1800))
+                                                       "-e", "GOFLAGS=-trimpath", "-e", "GOCACHE=/tmp/gocache", GO_IMAGE, "go", "build", "-o", "/tmp/out", "."], timeout=1800))  # guard:guest (the container's env)
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

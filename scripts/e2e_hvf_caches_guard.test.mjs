@@ -35,6 +35,12 @@ const GOFLAGS_SET = new RegExp(`\\bGOFLAGS\\b(?:["'\`]\\])?["'\`]?\\s*(=(?!=)|:(
 const GO_CLEAN = /\bgo\s+clean\b[^;&|\n]*\s-(?:cache|modcache)\b/;
 const RM_CACHE = /\brm\s+[^;&|\n]*(Library\/Caches\/go-build|(~|\$HOME|\$\{HOME\})\/go\/pkg\/mod)/;
 const EXPLICIT_TRIMPATH = /\bgo\s+(?:build|test|install|run|vet|list|generate)\b[^\n]*\s-trimpath(?!=)/;
+// A line whose only go command compiles nothing, so the build cache never
+// sees its GOFLAGS (not an export, which outlives the line).
+const NO_COMPILE = (l) => /\bgo\s+mod\s+(?:download|tidy|verify|graph|why|edit)\b/.test(l) &&
+  !/\bexport\b|\bgo\s+(?:build|test|install|run|vet|list|generate)\b/.test(l);
+// A value that is GOFLAGS itself (GOFLAGS="$GOFLAGS") keeps what it had.
+const ITSELF = /^\$\{?GOFLAGS\}?$/;
 
 // The first value token after the operator: a quoted string, or up to a space.
 function valueToken(rest) {
@@ -80,8 +86,9 @@ export function findViolations(text) {
       const before = l[f.index - 1];
       const inString = ['"', "'", '`'].includes(before) && l[f.index + 'GOFLAGS'.length] === '=';
       const v = inString ? f[2].split(before)[0] : valueToken(f[2]);
-      const keeps = /(^|[\s"'`])-trimpath(=true)?(?![\w=-])/.test(v);
-      if (!keeps && !EXPLICIT_TRIMPATH.test(l)) add('GOFLAGS without -trimpath');
+      // "${GOFLAGS:+$GOFLAGS }-trimpath" appends it to whatever was set.
+      const keeps = /(^|[\s"'`}])-trimpath(=true)?(?![\w=-])/.test(v) || ITSELF.test(v);
+      if (!keeps && !EXPLICIT_TRIMPATH.test(l) && !NO_COMPILE(l)) add('GOFLAGS without -trimpath');
     }
   }
   return found;
@@ -181,6 +188,14 @@ test('GOFLAGS that keeps -trimpath passes', () => {
   assert.deepEqual(rules('env["GOFLAGS"] = "-trimpath -p=2"\n'), []);
   assert.deepEqual(rules('env["GOFLAGS"] = "-p=2"\n'), ['GOFLAGS without -trimpath']);
   assert.deepEqual(rules(`docker run -e "GOFLAGS=-mod=mod" -e X=-trimpath img\n`), ['GOFLAGS without -trimpath']);
+  // Appending -trimpath to whatever is set, and passing that on, keep it.
+  assert.deepEqual(rules('case " ${GOFLAGS:-} " in *" -trimpath "*) ;; *) GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath" ;; esac\n'), []);
+  assert.deepEqual(rules('(cd x && GOFLAGS="$GOFLAGS" go build -o out .)\n'), []);
+  assert.deepEqual(rules('GOFLAGS="$GOFLAGS -mod=mod" go build\n'), ['GOFLAGS without -trimpath']);
+  // go mod download compiles nothing.
+  assert.deepEqual(rules('info=$(cd / && env -u GOROOT GOFLAGS=-mod=mod go mod download -json "$m@$v")\n'), []);
+  assert.deepEqual(rules('GOFLAGS=-mod=mod go mod download && go build ./...\n'), ['GOFLAGS without -trimpath']);
+  assert.deepEqual(rules('export GOFLAGS=-mod=mod; go mod download\n'), ['GOFLAGS without -trimpath']);
 });
 test('guest-only lines say so', () => {
   assert.deepEqual(rules('docker run -e GOFLAGS=-mod=mod -e GOCACHE=/tmp/x img # guard:guest\n'), []);
