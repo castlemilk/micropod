@@ -375,7 +375,6 @@ final class HTTPKeepAliveTests: XCTestCase {
     func testAnsweredRequestsLeaveNoTimerScheduled() async throws {
         let server = server()
         let path = try await ownerSocket(server)
-        let before = HTTPServer.liveReads.value
         let client = try await blocking { () -> RawConnection in
             let client = try RawConnection.unix(path)
             for _ in 0..<20 {
@@ -386,10 +385,12 @@ final class HTTPKeepAliveTests: XCTestCase {
             XCTAssertEqual(try client.reply().status, 200)
             return client
         }
-        var live = HTTPServer.liveReads.value - before
+        // This server's own count: another test's connection ending meanwhile
+        // cannot move it.
+        var live = server.liveReads.value
         for _ in 0..<100 where live > 1 {
             try await Task.sleep(for: .milliseconds(20))
-            live = HTTPServer.liveReads.value - before
+            live = server.liveReads.value
         }
         XCTAssertEqual(live, 1, "only the kept connection's wait for its next request is scheduled")
         XCTAssertEqual(server.keptConnections, 1)

@@ -567,13 +567,16 @@ final class HTTPServer: @unchecked Sendable {
         /// When the timer is next due.
         private var due = DispatchTime.distantFuture
         private var onExpire: (@Sendable (Expiry) -> Void)?
+        private let live: LiveCount
 
         init(
-            policy: ConnectionPolicy, idle: Bool, first: Bool = false, onExpire: @escaping @Sendable (Expiry) -> Void
+            policy: ConnectionPolicy, idle: Bool, first: Bool = false, live: LiveCount,
+            onExpire: @escaping @Sendable (Expiry) -> Void
         ) {
             self.policy = policy
             self.idle = idle
             self.first = first
+            self.live = live
             self.onExpire = onExpire
             timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
             let now = DispatchTime.now()
@@ -583,7 +586,7 @@ final class HTTPServer: @unchecked Sendable {
                 deadlineAt = now + policy.requestDeadline
                 silenceAt = now + policy.requestIdle
             }
-            HTTPServer.liveReads.add(1)
+            live.add(1)
             // Holds the read until it finishes; `finish` and expiry cancel
             // the timer, which releases this handler.
             timer.setEventHandler { [self] in fire() }
@@ -591,7 +594,7 @@ final class HTTPServer: @unchecked Sendable {
             timer.activate()
         }
 
-        deinit { HTTPServer.liveReads.add(-1) }
+        deinit { live.add(-1) }
 
         /// The earliest clock that applies now. Call with the lock held.
         private func scheduleLocked() {
@@ -659,13 +662,13 @@ final class HTTPServer: @unchecked Sendable {
         }
     }
 
-    /// Reads whose timer may still fire (tests: nothing is left scheduled
-    /// behind requests that were answered).
-    static let liveReads = LiveCount()
+    /// This server's reads whose timer may still fire (tests: nothing is
+    /// left scheduled behind requests that were answered).
+    let liveReads = LiveCount()
 
     /// A read whose expiry closes `peer` (keep-alive) or answers 408.
     private func pendingRead(_ peer: Peer, idle: Bool, first: Bool = false) -> PendingRead {
-        PendingRead(policy: policy, idle: idle, first: first) { [weak self] expiry in
+        PendingRead(policy: policy, idle: idle, first: first, live: liveReads) { [weak self] expiry in
             switch expiry {
             case .keepAlive:
                 // No byte of another request came: close without a reply.
