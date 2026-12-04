@@ -38,12 +38,22 @@ function withGh(responses, snippet, env = {}) {
             if (r.err !== undefined) writeFileSync(join(dir, "responses", `${i + 1}.err`), r.err);
             writeFileSync(join(dir, "responses", `${i + 1}.code`), String(r.code ?? 0));
         });
-        const result = spawnSync("/bin/bash", ["-c", `set -euo pipefail\nsource "${LIB}"\n${snippet}`], {
+        // bash reads ~/.bashrc when its stdin is a socket, as node's pipes
+        // are, and the GitHub macOS image's ~/.bashrc resets PATH: the real
+        // gh then answered every call. This HOME's ~/.bashrc does the same,
+        // so every test proves the script restores the PATH it was given.
+        mkdirSync(join(dir, "home"));
+        writeFileSync(join(dir, "home", ".bashrc"), "export PATH=/usr/bin:/bin\n");
+        const path = `${join(dir, "bin")}:${process.env.PATH}`;
+        const script = `export PATH="$TEST_PATH"\nset -euo pipefail\nsource "${LIB}"\n${snippet}`;
+        const result = spawnSync("/bin/bash", ["-c", script], {
             env: {
-                PATH: `${join(dir, "bin")}:${process.env.PATH}`, HOME: process.env.HOME, TMPDIR: dir, FAKE_GH: dir,
+                PATH: path, TEST_PATH: path, HOME: join(dir, "home"), TMPDIR: dir, FAKE_GH: dir,
                 RELEASE_POLL_INTERVAL: "0", RELEASE_RETRY_DELAY: "0", ...env,
             },
+            timeout: 60_000,
         });
+        assert.equal(result.error, undefined, `bash did not finish: ${result.error}`);
         let calls = [];
         try { calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n"); } catch { /* no calls */ }
         return { status: result.status, stdout: result.stdout, out: result.stdout.toString(), err: result.stderr.toString(), calls };
