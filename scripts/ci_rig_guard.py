@@ -35,12 +35,15 @@ scripts/ci_rig_workspace.sh cleans anything. So:
   hooks and info start empty and config is rewritten to what checkout
   writes. A .git that is a file or a link, or holds a link, goes with the
   whole checkout;
-- _work/_tool (the tool cache, which nothing of ci.yml uses) and the gh
-  configuration (GH_CONFIG_DIR, <runner>/_gh) start empty;
+- _work/_tool (the tool cache: macos-scripts' setup-node downloads node
+  into it again each time) and the gh configuration (GH_CONFIG_DIR,
+  <runner>/_gh) start empty;
 - a full run (a workflow_dispatch with full, the release gate) or a re-run
   with debug logging gets an empty workspace: a fresh clone, no builds.
   Once per run attempt: build-test's second part on the same runner keeps
   what its first part checked out and built.
+
+What goes is moved aside at once and deleted in the background (sweep).
 
 That keeps the checkout from running anything an earlier job left; it does
 not make what the checkout holds trustworthy. A job's objects, index and
@@ -51,7 +54,9 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
+import time
 
 TRUSTED_EVENTS = ("push", "workflow_dispatch")
 MAX_PAYLOAD = 16 << 20
@@ -60,6 +65,8 @@ MAX_PAYLOAD = 16 << 20
 GIT_KEEP = ("HEAD", "objects", "refs", "packed-refs", "index", "logs", "shallow",
             "FETCH_HEAD", "ORIG_HEAD", "description")
 FRESH_STAMP = ".ci-rig-fresh-clone"
+# What discard moves aside in _work, for sweep to delete.
+DISCARDED = ".ci-rig-discarded-"
 
 
 def same(a, b) -> bool:
@@ -122,6 +129,32 @@ def fresh_dir(path: str, mode: int = 0o755) -> None:
     os.chmod(path, mode)
 
 
+def discard(path: str) -> None:
+    """Empty a directory at once: move it aside (sweep deletes it) and leave an empty one."""
+    if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+        os.unlink(path)
+    elif os.path.isdir(path) and os.listdir(path):
+        os.rename(path, f"{path}{DISCARDED}{os.getpid()}-{time.time_ns()}")
+    os.makedirs(path, exist_ok=True)
+
+
+def sweep(work: str, wait: bool = False):
+    """Delete what discard moved aside, in a process of its own: a tool cache or a
+    checkout with its builds takes a loaded rig tens of seconds to delete, and
+    the job need not wait. Without the runner's RUNNER_TRACKING_ID, the runner
+    leaves it running when the job ends; what it leaves, the next job's sweep
+    deletes."""
+    old = sorted(os.path.join(work, name) for name in os.listdir(work) if DISCARDED in name)
+    if not old:
+        return None
+    rm = subprocess.Popen(["/bin/rm", "-rf", "--", *old], cwd="/", env={"PATH": "/usr/bin:/bin"},
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          start_new_session=True)
+    if wait:
+        rm.wait()
+    return rm
+
+
 def scrub_git(workspace: str, repository: str) -> str:
     """Leave the workspace's .git nothing that runs code or points git elsewhere; say what was done."""
     git = os.path.join(workspace, ".git")
@@ -152,7 +185,7 @@ def read(path: str) -> str:
         return ""
 
 
-def prepare(runner_dir: str, repository: str, env: dict, payload) -> tuple:
+def prepare(runner_dir: str, repository: str, env: dict, payload, wait: bool = False) -> tuple:
     """(ok, lines): the runner's workspace made ready for this job's checkout."""
     name = repository.split("/")[-1]
     work = os.path.join(runner_dir, "_work")
@@ -163,7 +196,7 @@ def prepare(runner_dir: str, repository: str, env: dict, payload) -> tuple:
         return False, [f"this job's workspace is {given or 'unset'}, not {workspace} "
                        f"(the runner's _work/_PipelineMapping decides it; delete {work} to reset it)"]
     fresh_dir(os.path.join(runner_dir, "_gh"), 0o700)
-    fresh_dir(os.path.join(work, "_tool"))
+    discard(os.path.join(work, "_tool"))
     for path in (root, workspace):
         if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
             remove(path)
@@ -175,8 +208,8 @@ def prepare(runner_dir: str, repository: str, env: dict, payload) -> tuple:
         if attempt and read(stamp) == attempt:
             lines.append(f"workspace: the fresh clone an earlier job of this {attempt} made")
         else:
-            remove(root)
-            os.makedirs(workspace)
+            discard(root)
+            os.makedirs(workspace, exist_ok=True)
             if attempt:
                 with open(stamp, "w", encoding="utf-8") as handle:
                     handle.write(attempt + "\n")
@@ -185,6 +218,7 @@ def prepare(runner_dir: str, repository: str, env: dict, payload) -> tuple:
         remove(stamp)
     os.makedirs(workspace, exist_ok=True)
     lines.append(f"workspace: {scrub_git(workspace, repository)}; _work/_tool and gh's configuration emptied")
+    sweep(work, wait)
     return True, lines
 
 

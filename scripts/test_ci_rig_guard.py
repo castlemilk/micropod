@@ -136,7 +136,13 @@ class PrepareTest(unittest.TestCase):
                      "GITHUB_RUN_ID": "5", "GITHUB_RUN_ATTEMPT": "1"}, **over)
 
     def prepare(self, payload=None, **over):
-        return guard.prepare(self.runner, REPO, self.env(**over), payload or {"repository": {"full_name": REPO}})
+        result = guard.prepare(self.runner, REPO, self.env(**over), payload or {"repository": {"full_name": REPO}},
+                               wait=True)
+        work = os.path.join(self.runner, "_work")
+        if os.path.isdir(work):
+            self.assertEqual([name for name in os.listdir(work) if guard.DISCARDED in name], [],
+                             "what was moved aside is deleted")
+        return result
 
     def test_a_full_run_or_debug_logging_is_a_full_run(self):
         dispatch = {"GITHUB_EVENT_NAME": "workflow_dispatch"}
