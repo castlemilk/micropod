@@ -5,7 +5,7 @@ import { test, before, after } from "node:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -124,7 +124,11 @@ function app(dir, options) {
 }
 
 function verify(...args) {
-    const result = spawnSync("bash", [script, ...args], { encoding: "utf8", env: { ...process.env, GITHUB_ACTIONS: "" } });
+    return verifyWith({}, ...args);
+}
+
+function verifyWith(env, ...args) {
+    const result = spawnSync("bash", [script, ...args], { encoding: "utf8", env: { ...process.env, GITHUB_ACTIONS: "", ...env } });
     return { status: result.status, stderr: result.stderr, stdout: result.stdout };
 }
 
@@ -292,18 +296,82 @@ test("the legacy flat tarball carries the runtime too, identical to the app's co
         "the standalone mp-hvf-init.cpio differs from the app's copy");
 });
 
-test("a DMG is checked through a read-only attach", (t) => {
-    if (spawnSync("hdiutil", ["help"]).status === null) return t.skip("hdiutil is unavailable");
-    const make = (name, mutate = () => {}) => {
-        const dir = fresh(name);
-        const staging = join(dir, "staging");
-        mutate(app(staging));
-        const dmg = join(dir, "Micropod.dmg");
-        run("hdiutil", ["create", "-quiet", "-volname", "Micropod", "-srcfolder", staging, "-ov", "-format", "UDZO", dmg]);
-        return dmg;
+const noHdiutil = () => spawnSync("hdiutil", ["help"]).status === null;
+
+function makeDMG(name, mutate = () => {}) {
+    const dir = fresh(name);
+    const staging = join(dir, "staging");
+    mutate(app(staging));
+    const dmg = join(dir, "Micropod.dmg");
+    run("hdiutil", ["create", "-quiet", "-volname", "Micropod", "-srcfolder", staging, "-ov", "-format", "UDZO", dmg]);
+    return dmg;
+}
+let completeDMG;
+const aCompleteDMG = () => (completeDMG ??= makeDMG("dmg"));
+
+// The disk images of these tests that are still attached: none once the
+// verifier has exited, however it went.
+function stillAttached() {
+    return run("hdiutil", ["info"]).stdout.split("\n").filter((line) => line.startsWith("image-path") && line.includes(basename(scratch)));
+}
+
+// A PATH whose hdiutil refuses the first `refusals` attaches as a busy one
+// does, after mounting the volume anyway for the first `mounting` of them,
+// and whose sleep returns at once. calls() lists the attaches and sleeps.
+function flakyHdiutil(name, refusals, mounting = 0) {
+    const dir = fresh(name);
+    file(join(dir, "hdiutil"), `#!/bin/bash
+if [ "$1" = attach ]; then
+    calls="$(dirname "$0")/calls"
+    echo attach >>"$calls"
+    n=$(grep -c '^attach$' "$calls")
+    if [ "$n" -le ${refusals} ]; then
+        if [ "$n" -le ${mounting} ]; then /usr/bin/hdiutil "$@" >/dev/null 2>&1; fi
+        echo "hdiutil: attach failed - Resource busy" >&2
+        exit 1
+    fi
+fi
+exec /usr/bin/hdiutil "$@"
+`, 0o755);
+    file(join(dir, "sleep"), `#!/bin/sh\necho "sleep $1" >>"$(dirname "$0")/calls"\n`, 0o755);
+    return {
+        env: { PATH: `${dir}:${process.env.PATH}` },
+        calls: () => readFileSync(join(dir, "calls"), "utf8").trim().split("\n"),
     };
-    assert.equal(verify(make("dmg")).status, 0);
-    assertRefused(verify(make("dmg-missing", (bundle) => rmSync(join(bundle, "Contents/MacOS/micropod-vmm")))), "Micropod.dmg: HVF asset micropod-vmm is missing");
+}
+
+test("a DMG is checked through a read-only attach, and detached", (t) => {
+    if (noHdiutil()) return t.skip("hdiutil is unavailable");
+    assert.equal(verify(aCompleteDMG()).status, 0);
+    assert.deepEqual(stillAttached(), []);
+    assertRefused(verify(makeDMG("dmg-missing", (bundle) => rmSync(join(bundle, "Contents/MacOS/micropod-vmm")))), "Micropod.dmg: HVF asset micropod-vmm is missing");
+    assert.deepEqual(stillAttached(), []);
+});
+
+test("a DMG attach that hdiutil refuses for a while is tried again", (t) => {
+    if (noHdiutil()) return t.skip("hdiutil is unavailable");
+    const hdiutil = flakyHdiutil("busy", 2, 1);
+    const result = verifyWith(hdiutil.env, aCompleteDMG());
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stderr.includes("Micropod.dmg: attach attempt 1 of 5 failed (hdiutil: attach failed - Resource busy); trying again in 1s"), result.stderr);
+    assert.deepEqual(hdiutil.calls(), ["attach", "sleep 1", "attach", "sleep 2", "attach"]);
+    assert.deepEqual(stillAttached(), []);
+});
+
+test("a DMG that never attaches fails closed with hdiutil's reason, and nothing stays attached", (t) => {
+    if (noHdiutil()) return t.skip("hdiutil is unavailable");
+    const busy = flakyHdiutil("never", 99, 1);
+    assertRefused(verifyWith(busy.env, aCompleteDMG()),
+        "Micropod.dmg: could not attach", "hdiutil: attach failed - Resource busy (attempt 5 of 5)");
+    assert.deepEqual(busy.calls(), ["attach", "sleep 1", "attach", "sleep 2", "attach", "sleep 3", "attach", "sleep 4", "attach"]);
+    assert.deepEqual(stillAttached(), []);
+
+    // A file that is no disk image is refused at once.
+    const bogus = join(fresh("not-a-dmg"), "Micropod.dmg");
+    writeFileSync(bogus, "not a disk image");
+    const once = flakyHdiutil("not-a-dmg-hdiutil", 0);
+    assertRefused(verifyWith(once.env, bogus), "Micropod.dmg: could not attach", "hdiutil: attach failed");
+    assert.deepEqual(once.calls(), ["attach"]);
 });
 
 test("usage errors and unknown targets never pass", () => {
