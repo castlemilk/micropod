@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -14,16 +15,16 @@ import (
 )
 
 // enginePlatform is the platform this engine runs natively, and the one a
-// pull or create that names no platform gets: the guest is an arm64 Linux VM.
-// emulatedPlatform runs too when an x86-64 interpreter is registered
+// pull or create that names no platform gets. On ARM64 guests, emulatedPlatform
+// runs too when an x86-64 interpreter is registered
 // (emulation_linux.go).
 const (
-	enginePlatform   = "linux/arm64"
+	enginePlatform   = "linux/" + runtime.GOARCH
 	emulatedPlatform = "linux/amd64"
 )
 
 var (
-	nativePlatform   = ocispec.Platform{OS: "linux", Architecture: "arm64"}
+	nativePlatform   = ocispec.Platform{OS: "linux", Architecture: runtime.GOARCH}
 	amd64Platform    = ocispec.Platform{OS: "linux", Architecture: "amd64"}
 	attestationEntry = ocispec.Platform{OS: "unknown", Architecture: "unknown"}
 )
@@ -50,11 +51,11 @@ func requestedPlatform(raw string) (*ocispec.Platform, error) {
 	p = platforms.Normalize(p)
 	if p.OS == "linux" && p.OSVersion == "" && len(p.OSFeatures) == 0 {
 		switch {
-		case p.Architecture == "arm64" && p.Variant == "":
+		case platforms.OnlyStrict(nativePlatform).Match(p):
 			native := nativePlatform
 			return &native, nil
 		case p.Architecture == "amd64" && (p.Variant == "" || p.Variant == "v2" || p.Variant == "v3"):
-			if e := currentEmulation(); !e.available() {
+			if e := currentEmulation(); nativePlatform.Architecture != "arm64" || !e.available() {
 				return nil, fail(http.StatusBadRequest, "unsupported platform "+platforms.Format(p)+
 					": this engine runs "+enginePlatform+" images only ("+e.unavailableReason()+
 					"); ask for no platform, or "+enginePlatform+", to use a multi-platform image's "+enginePlatform+" variant")
@@ -82,7 +83,7 @@ func checkEnginePlatform(raw string) error {
 // isNativePlatform reports whether a request's platform (nil: none) is the
 // engine's own.
 func isNativePlatform(p *ocispec.Platform) bool {
-	return p == nil || p.Architecture == "arm64"
+	return p == nil || p.Architecture == nativePlatform.Architecture
 }
 
 // enginePlatforms are the platforms containers run on here, native first.
@@ -147,7 +148,7 @@ func runsHere(p ocispec.Platform) (bool, string) {
 	case platforms.OnlyStrict(nativePlatform).Match(p):
 		// Strict: the guest kernel runs no 32-bit arm programs (no COMPAT).
 		return true, ""
-	case p.OS == "linux" && p.Architecture == "amd64":
+	case nativePlatform.Architecture == "arm64" && p.OS == "linux" && p.Architecture == "amd64":
 		if e := currentEmulation(); !e.available() {
 			return false, "the image is " + platforms.Format(p) + " and " + e.unavailableReason()
 		}

@@ -494,7 +494,7 @@ func probeImage(ctx context.Context, images cri.ImageServiceClient, imageID stri
 		}
 		os.Remove(dir)
 	}()
-	if _, err := runCtr(ctx, "images", "mount", "--platform", "linux/arm64", imageID, dir); err != nil {
+	if _, err := runCtr(ctx, "images", "mount", "--platform", enginePlatform, imageID, dir); err != nil {
 		f.Error = err.Error()
 		return f
 	}

@@ -202,10 +202,10 @@ func archivePlatforms(f *os.File) (names []string, native, emulated bool, err er
 		files[name] = append(first[:], rest...)
 	}
 	note := func(platform string) {
-		switch platform {
-		case enginePlatform:
+		switch {
+		case platform == enginePlatform:
 			native = true
-		case emulatedPlatform:
+		case platform == emulatedPlatform:
 			emulated = true
 		}
 	}

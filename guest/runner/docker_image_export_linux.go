@@ -98,7 +98,7 @@ func (s *dockerEngine) exportDigestImages(w http.ResponseWriter, r *http.Request
 		return err
 	}
 	response := &dockerImageExportWriter{ResponseWriter: w}
-	options = append(options, archive.WithPlatform(platforms.Ordered(ocispec.Platform{OS: "linux", Architecture: "arm64"})),
+	options = append(options, archive.WithPlatform(platforms.Ordered(nativePlatform)),
 		archive.WithSkipNonDistributableBlobs())
 	// The archive library skips roots on Info errors when copying source
 	// labels. Pass only the read interface so missing content fails the save.

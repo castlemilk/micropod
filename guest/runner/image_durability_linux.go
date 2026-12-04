@@ -765,7 +765,7 @@ func (c imageStoreClients) imageUndurable(ctx context.Context, img *images.Image
 		if err := json.Unmarshal(raw, &index); err != nil {
 			return "", nil
 		}
-		match := platforms.Only(platforms.MustParse("linux/arm64"))
+		match := platforms.Only(nativePlatform)
 		var pick *ocispec.Descriptor
 		for i := range index.Manifests {
 			m := &index.Manifests[i]
@@ -778,7 +778,7 @@ func (c imageStoreClients) imageUndurable(ctx context.Context, img *images.Image
 		}
 		manifestDesc = &types.Descriptor{MediaType: pick.MediaType, Digest: pick.Digest.String(), Size: pick.Size}
 		if gone[manifestDesc.Digest] {
-			return "its linux/arm64 manifest's blob was lost", nil
+			return "its " + enginePlatform + " manifest's blob was lost", nil
 		}
 	}
 	raw, err := c.readBlob(ctx, manifestDesc)

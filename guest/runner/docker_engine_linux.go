@@ -629,7 +629,7 @@ func serveEngine(ctx context.Context, n node) error {
 			return fmt.Errorf("prepare the native bridge resolver: %w", err)
 		}
 	}
-	if !privateRootless() {
+	if !privateRootless() && runtime.GOARCH == "arm64" {
 		// Before the socket opens and before buildkitd can start: BuildKit
 		// lists the platforms it builds by running a test binary of each,
 		// once (emulation_linux.go). Needs no containerd.
@@ -681,12 +681,12 @@ func serveEngine(ctx context.Context, n node) error {
 	// Before any volume is removed, so the sweep deletes only what an
 	// earlier engine left.
 	sweepVolumeTrash()
-	if !privateRootless() {
+	if !privateRootless() && runtime.GOARCH == "arm64" {
 		// Before the socket opens, so a job of the same project finds the
 		// names free; for orphanReapWait at most, within startupBudget.
 		s.reapOrphanFamilies(ctx)
 	}
-	if !privateRootless() {
+	if !privateRootless() && runtime.GOARCH == "arm64" {
 		// Before the socket opens, so no probe of this engine can be swept
 		// and no container of this engine holds a cache unit yet (a unit a
 		// scheduler job still holds is left alone).
@@ -2547,7 +2547,14 @@ func (s *dockerEngine) info() map[string]any {
 	} else {
 		labels = append(labels, "io.micropod.amd64=unavailable")
 	}
-	info := map[string]any{"ID": os.Getenv("MICROPOD_CI_WORKER_ID"), "Name": "micropod", "OSType": "linux", "Architecture": "aarch64", "Driver": "overlayfs", "CgroupDriver": "cgroupfs", "CgroupVersion": "2", "DefaultRuntime": "crun", "ServerVersion": "micropod", "NCPU": runtime.NumCPU(), "Labels": labels}
+	architecture := runtime.GOARCH
+	switch architecture {
+	case "arm64":
+		architecture = "aarch64"
+	case "amd64":
+		architecture = "x86_64"
+	}
+	info := map[string]any{"ID": os.Getenv("MICROPOD_CI_WORKER_ID"), "Name": "micropod", "OSType": "linux", "Architecture": architecture, "Driver": "overlayfs", "CgroupDriver": "cgroupfs", "CgroupVersion": "2", "DefaultRuntime": "crun", "ServerVersion": "micropod", "NCPU": runtime.NumCPU(), "Labels": labels}
 	info["LoggingDriver"] = dockerDefaultLogDriver
 	if emulation != nil {
 		info["MicropodEmulation"] = emulation

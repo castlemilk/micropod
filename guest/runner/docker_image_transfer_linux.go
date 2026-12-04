@@ -266,7 +266,7 @@ func (s *dockerEngine) exportImages(w http.ResponseWriter, r *http.Request, refs
 	}) {
 		return s.exportDigestImages(w, r, refs, sc)
 	}
-	args := []string{"export", "--local", "--platform", "linux/arm64", "-"}
+	args := []string{"export", "--local", "--platform", enginePlatform, "-"}
 	for _, ref := range refs {
 		name, err := imageName(ref)
 		if err != nil {

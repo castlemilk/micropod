@@ -84,7 +84,7 @@ func (n node) verifyImageIDIndex(ctx context.Context, id string, target *types.D
 	var index ocispec.Index
 	if json.Unmarshal(data, &index) == nil {
 		for _, m := range index.Manifests {
-			if m.Platform != nil && !buildxIndexPlatform(m.Platform, "linux", "arm64") &&
+			if m.Platform != nil && !buildxIndexPlatform(m.Platform, nativePlatform.OS, nativePlatform.Architecture) &&
 				!buildxIndexPlatform(m.Platform, "unknown", "unknown") {
 				return n.verifyImageIDPlatformIndex(ctx, id, target, index)
 			}
@@ -119,7 +119,7 @@ func (n node) verifyImageIDPlatformIndex(ctx context.Context, id string, target 
 			return "", fail(http.StatusConflict, "image index repeats a manifest descriptor")
 		}
 		seen[descriptor.Digest.String()] = true
-		if buildxIndexPlatform(descriptor.Platform, "linux", "arm64") &&
+		if buildxIndexPlatform(descriptor.Platform, nativePlatform.OS, nativePlatform.Architecture) &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceType] == "" &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceDigest] == "" {
 			if native != nil {
@@ -129,7 +129,7 @@ func (n node) verifyImageIDPlatformIndex(ctx context.Context, id string, target 
 		}
 	}
 	if native == nil {
-		return "", fail(http.StatusConflict, "image index has no linux/arm64 manifest")
+		return "", fail(http.StatusConflict, "image index has no "+enginePlatform+" manifest")
 	}
 	configID, err := n.manifestConfigID(ctx, imageBlobDescriptor(*native))
 	if err != nil {
@@ -178,7 +178,7 @@ func (n node) verifyImageIDAttestationIndex(ctx context.Context, id string, targ
 		}
 		seen[digest] = struct{}{}
 		switch {
-		case buildxIndexPlatform(descriptor.Platform, "linux", "arm64") &&
+		case buildxIndexPlatform(descriptor.Platform, nativePlatform.OS, nativePlatform.Architecture) &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceType] == "" &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceDigest] == "":
 			if native != nil {
@@ -193,7 +193,7 @@ func (n node) verifyImageIDAttestationIndex(ctx context.Context, id string, targ
 		}
 	}
 	if native == nil || len(attestations) == 0 {
-		return "", fail(http.StatusConflict, "image index lacks its runnable ARM64 manifest or attestations")
+		return "", fail(http.StatusConflict, "image index lacks its runnable "+enginePlatform+" manifest or attestations")
 	}
 	for _, descriptor := range attestations {
 		if descriptor.Annotations[attestation.DockerAnnotationReferenceDigest] != native.Digest.String() {
@@ -242,7 +242,7 @@ func (n node) nativeIndexConfigID(ctx context.Context, target *types.Descriptor)
 	var native *ocispec.Descriptor
 	for i := range index.Manifests {
 		m := &index.Manifests[i]
-		if !localImageDescriptor(*m) || !isManifestDescriptor(m.MediaType) || !buildxIndexPlatform(m.Platform, "linux", "arm64") ||
+		if !localImageDescriptor(*m) || !isManifestDescriptor(m.MediaType) || !buildxIndexPlatform(m.Platform, nativePlatform.OS, nativePlatform.Architecture) ||
 			m.Annotations[attestation.DockerAnnotationReferenceType] != "" || m.Annotations[attestation.DockerAnnotationReferenceDigest] != "" {
 			continue
 		}

@@ -101,7 +101,7 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		}
 		return nil
 	case path == "version" && method == "GET":
-		writeJSON(w, 200, map[string]any{"Version": "micropod", "ApiVersion": dockerAPI, "MinAPIVersion": "1.44", "Os": "linux", "Arch": "arm64", "Platform": map[string]string{"Name": "Micropod"}, "GitCommit": engineCommit, "MicropodCapabilities": s.socketCapabilities(r.Context(), engineCapabilities(s.buildkitSocket != ""))})
+		writeJSON(w, 200, map[string]any{"Version": "micropod", "ApiVersion": dockerAPI, "MinAPIVersion": "1.44", "Os": "linux", "Arch": nativePlatform.Architecture, "Platform": map[string]string{"Name": "Micropod"}, "GitCommit": engineCommit, "MicropodCapabilities": s.socketCapabilities(r.Context(), engineCapabilities(s.buildkitSocket != ""))})
 		return nil
 	case path == "events" && method == "GET":
 		return s.serveEvents(w, r)
@@ -652,7 +652,7 @@ func pollReportsDisconnection(events int16, err error) bool {
 func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path string) error {
 	q := r.URL.Query()
 	imgMap := func(i *cri.Image) map[string]any {
-		return map[string]any{"Id": i.Id, "RepoTags": i.RepoTags, "RepoDigests": i.RepoDigests, "Size": i.Size, "Os": "linux", "Architecture": "arm64"}
+		return map[string]any{"Id": i.Id, "RepoTags": i.RepoTags, "RepoDigests": i.RepoDigests, "Size": i.Size, "Os": "linux", "Architecture": nativePlatform.Architecture}
 	}
 	switch {
 	case path == "prune" && r.Method == "POST":
