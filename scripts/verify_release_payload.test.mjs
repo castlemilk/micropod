@@ -385,14 +385,14 @@ test("usage errors and unknown targets never pass", () => {
 // The release path runs the verifier with no skip: packaging, the DMG and
 // the published tarball all go through it.
 test("release packaging, the DMG build and the release workflow require the HVF payload", () => {
-    const read = (path) => readFileSync(join(repo, path), "utf8");
+    // Each file by its literal path: scripts/ci_changes.test.mjs checks that macos-scripts' inputs list them.
     const has = (text, fragment, where) => assert.ok(text.includes(fragment), `${where} lacks ${fragment}`);
     const lacks = (text, pattern, where) => assert.ok(!pattern.test(text), `${where} still matches ${pattern}`);
-    has(read("scripts/package_app.sh"), "bash scripts/verify_release_payload.sh", "package_app.sh");
-    const makeDMG = read("scripts/make_dmg.sh");
+    has(readFileSync(join(repo, "scripts/package_app.sh"), "utf8"), "bash scripts/verify_release_payload.sh", "package_app.sh");
+    const makeDMG = readFileSync(join(repo, "scripts/make_dmg.sh"), "utf8");
     has(makeDMG, 'verify_release_payload.sh" "$APP"', "make_dmg.sh");
     has(makeDMG, 'verify_release_payload.sh" --developer-id "$APP"', "make_dmg.sh");
-    const workflow = read(".github/workflows/release.yml");
+    const workflow = readFileSync(join(repo, ".github/workflows/release.yml"), "utf8");
     const step = (name, next) => {
         const start = workflow.indexOf(`- name: ${name}`);
         const end = workflow.indexOf(`- name: ${next}`, start);

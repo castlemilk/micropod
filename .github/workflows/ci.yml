@@ -45,7 +45,7 @@ jobs:
       guest: ${{ steps.decide.outputs.guest }}
       sdk: ${{ steps.decide.outputs.sdk }}
       lint: ${{ steps.decide.outputs.lint }}
-      payload: ${{ steps.decide.outputs.payload }}
+      macos: ${{ steps.decide.outputs.macos }}
       other: ${{ steps.decide.outputs.other }}
       record_check: ${{ steps.decide.outputs.record_check }}
       records: ${{ steps.decide.outputs.records }}
@@ -116,8 +116,9 @@ jobs:
       - name: Runner image
         run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
       - uses: actions/checkout@v7
-      - uses: bufbuild/buf-setup-action@v1
+      - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1.50.0
         with:
+          version: v1.50.0
           github_token: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/setup-go@v6
         with:
@@ -126,10 +127,11 @@ jobs:
       - name: Verify generated SDKs
         run: scripts/gen-sdk.sh --check
 
-  # Workflows, shell, protos and the script tests, on Linux: none of it
-  # needs macOS. The Swift format check runs in build-test (part 2), the
-  # macOS-only release payload verifier tests in release-payload, and the
-  # guest Go checks in guest-go, each when its inputs change.
+  # Workflows, shell, protos and the script tests, on Linux and its bash 5:
+  # none of it needs macOS. The Swift format check runs in build-test (part
+  # 2), the scripts the Macs run again under macOS's bash 3.2 in
+  # macos-scripts, and the guest Go checks in guest-go, each when its inputs
+  # change.
   lint:
     needs: changes
     if: needs.changes.outputs.lint != 'false'
@@ -142,8 +144,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      - uses: bufbuild/buf-setup-action@v1
+      - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1.50.0
         with:
+          version: v1.50.0
           github_token: ${{ secrets.GITHUB_TOKEN }}
       - name: Lint workflows, shell scripts and protos
         run: |
@@ -165,19 +168,40 @@ jobs:
           node --test "${tests[@]}"
           python3 -m unittest discover -s scripts -p 'test_*.py'
 
-  # The release payload verifier's tests need codesign, lipo and hdiutil.
-  # release.yml runs them again before it signs anything.
-  release-payload:
+  # The shell scripts the Macs run (the release scripts, the rig cutover,
+  # the pre-push hook, the HVF qualification), under macOS's /bin/bash 3.2,
+  # which Linux cannot give: check_shell_syntax.sh's bash -n over every
+  # script, and the tests that run them (MACOS_TESTS in
+  # scripts/ci_changes.mjs, which also lists what they read). With /bin first
+  # on PATH, a test that runs plain "bash" gets 3.2 too. The release payload
+  # verifier's tests also need codesign, lipo and hdiutil; release.yml runs
+  # them again before it signs anything.
+  macos-scripts:
     needs: changes
-    if: needs.changes.outputs.payload != 'false'
+    if: needs.changes.outputs.macos != 'false'
     runs-on: macos-26
     timeout-minutes: 10
     steps:
       - name: Runner image
         run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
       - uses: actions/checkout@v7
-      - name: Release payload verifier tests
-        run: node --test scripts/verify_release_payload.test.mjs
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Shell syntax and script tests under /bin/bash 3.2
+        run: |
+          set -euo pipefail
+          export PATH="/bin:$PATH"
+          /bin/bash --version | head -n 1
+          version=$(bash -c 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')
+          if [ "$(command -v bash)" != /bin/bash ] || [ "$version" != 3.2 ]; then
+            echo "::error::bash here is $(command -v bash) $version, not macOS's /bin/bash 3.2: the runner image changed"
+            exit 1
+          fi
+          bash scripts/check_shell_syntax.sh
+          node --test scripts/check_shell_syntax.test.mjs scripts/e2e_hvf_caches_lib.test.mjs \
+            scripts/pre_push_git_context.test.mjs scripts/release_lib.test.mjs scripts/rig_cutover_hvf.test.mjs \
+            scripts/stage_hvf_base_disk.test.mjs scripts/verify_release_payload.test.mjs
 
   # The Swift build and tests in two parts on two runners. Each part restores
   # the build cache, builds incrementally (swift build --build-tests) and runs
