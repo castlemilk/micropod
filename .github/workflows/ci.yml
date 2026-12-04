@@ -359,7 +359,17 @@ jobs:
           MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
-          swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            # SwiftPM recompiles its plugins, and with them SwiftProtobuf
+            # (100 files), whenever the environment it builds in changes,
+            # and every job's does (GITHUB_RUN_ID and more): on a rig the
+            # build gets the same few variables each time.
+            user="${USER:-$(id -un)}"
+            env -i HOME="$HOME" PATH="$PATH" USER="$user" LOGNAME="${LOGNAME:-$user}" TMPDIR="${TMPDIR:-/tmp}" \
+              swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
+          else
+            swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
+          fi
           compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
           if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
             echo "Compiled $compiled files on $RUNNER_NAME; ${RIG_BUILD:-rig build}." | tee -a "$GITHUB_STEP_SUMMARY"
