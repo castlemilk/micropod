@@ -16,10 +16,13 @@
 # with no log and no annotation (the error shows only while it runs, in the
 # live log); stopped-jobs.log, next to this, says which job and why.
 #
-# 1. Every file install recorded is as it was. That detects a change made
-#    since, by a job or anyone else; it cannot prevent one. The hook, its
-#    records and the runner belong to the rig's user, as every job does, so
-#    a job can rewrite them all, records included (see ci_rig_runner.sh).
+# 1. Every file install recorded is as it was. That catches accidental
+#    drift and nothing more: the hook, its record and the runner belong to
+#    the rig's user, as every job does, so a job can rewrite them all, the
+#    record included, and what the record does not cover runs at every job
+#    start too (the rig's pre-job hook below, the runner's run.sh and
+#    bin/*.dll). Code from this repository stays fully trusted (see
+#    ci_rig_runner.sh).
 # 2. ci_rig_guard.py: only a job a fork cannot have written runs, and its
 #    workspace is prepared before its checkout runs git there.
 # 3. The pre-job hook every runner of this rig runs (Cuttlefish's: gcloud
@@ -31,6 +34,12 @@
 # The runner runs this as bash -e -o pipefail <file>. Not -e: whatever fails
 # must end in stop_job, not in a plain exit the runner goes on from.
 set +e
+# The runner cancels a step (a cancelled run, or the job's timeout-minutes,
+# which the workflow sets) with SIGINT, SIGTERM 7.5 s later and SIGKILL of
+# this shell 2.5 s after that, and then runs the job's always() steps.
+# Ignoring the first two leaves the hook those 10 s to stop a refused job,
+# which takes it well under one.
+trap '' INT TERM HUP
 set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
@@ -38,21 +47,36 @@ REPO='@REPO@'
 RUNNER_DIR='@RUNNER_DIR@'
 HOOK_DIR='@HOOK_DIR@'
 RIG_HOOK='@RIG_HOOK@'
-WORKER="${RUNNER_DIR}/bin/Runner.Worker"
 case "$RUNNER_DIR" in
 @*) echo "$0 is a template: scripts/ci_rig_runner.sh install writes the hook from it" >&2; exit 2 ;;
 esac
+RUNNER_REAL="$(cd "$RUNNER_DIR" 2>/dev/null && pwd -P)" || RUNNER_REAL="$RUNNER_DIR"
+
+# is_worker <command line>: this runner's Runner.Worker. It runs from bin/,
+# which a runner that has updated itself links to bin.<version>/, and the
+# command line may name either.
+is_worker() {
+    local root
+    for root in "$RUNNER_DIR" "$RUNNER_REAL"; do
+        case "$1" in
+        "$root"/bin/Runner.Worker | "$root"/bin/Runner.Worker\ * | "$root"/bin.*/Runner.Worker | "$root"/bin.*/Runner.Worker\ *)
+            return 0
+            ;;
+        esac
+    done
+    return 1
+}
 
 # workers: the processes running this runner's Runner.Worker.
 workers() {
     ps -A -o pid=,args= | while read -r pid args; do
-        case "$args" in "$WORKER" | "$WORKER "*) echo "$pid" ;; esac
+        if is_worker "$args"; then echo "$pid"; fi
     done
 }
 
 # stop_job <reason> [logged]: fail the job and run nothing more of it, by
 # killing its Runner.Worker: the nearest ancestor of this hook that runs
-# <runner>/bin/Runner.Worker. Failing closed when there is none: any
+# it (is_worker). Failing closed when there is none: any
 # Runner.Worker of this runner (it runs one job at a time), and with none
 # of those either, this hook's process group, which is the runner's own
 # (run.sh, its Runner.Listener and their children; Cuttlefish's supervisor
@@ -64,23 +88,21 @@ stop_job() {
     printf '%s %s run %s attempt %s job %s (%s): %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${GITHUB_REPOSITORY:-?}" \
         "${GITHUB_RUN_ID:-?}" "${GITHUB_RUN_ATTEMPT:-?}" "${GITHUB_JOB:-?}" "${GITHUB_EVENT_NAME:-?}" "$1" \
         >>"${HOOK_DIR}/stopped-jobs.log" 2>/dev/null
-    # Nothing of the job runs while its hook does: this gives the worker
-    # time to send GitHub the job's log so far, the error above included.
-    sleep 2
+    # No pause for the log above to reach GitHub: the runner keeps no log of
+    # a job whose worker dies anyway, and every second spent here is one
+    # less of the 10 a cancel leaves.
     while [ "${pid:-0}" -gt 1 ]; do
         args="$(ps -o args= -p "$pid" 2>/dev/null)"
-        case "$args" in
-        "$WORKER" | "$WORKER "*)
+        if is_worker "$args"; then
             echo "stopping the job: killing its Runner.Worker ($pid)"
             kill -KILL "$pid"
             exit 1
-            ;;
-        esac
+        fi
         pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
     done
     for pid in $(workers); do
         found=1
-        echo "stopping the job: this hook has no Runner.Worker above it; killing ${WORKER} ($pid)"
+        echo "stopping the job: this hook has no Runner.Worker above it; killing that of ${RUNNER_DIR} ($pid)"
         kill -KILL "$pid"
     done
     [ -z "$found" ] || exit 1
@@ -101,4 +123,5 @@ case "$status" in
 1) stop_job "$(printf '%s\n' "$guard" | sed -n 's/^::error title=[^:]*::.* refused this job: //p' | head -n 1)" logged ;;
 *) stop_job "ci_rig_guard.py failed (exit status ${status})" ;;
 esac
+trap - INT TERM HUP # the rig's hook is cancelled as any step is
 exec "$RIG_HOOK"

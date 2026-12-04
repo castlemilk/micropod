@@ -25,19 +25,31 @@ the job: the runner fails a job whose hook fails, but still runs its
 With --runner-dir (the hook passes it), a job let through gets the runner's
 persistent workspace prepared before its checkout runs git there. The
 runner keeps one work directory, and checkout (clean: false) runs git in
-the .git an earlier job left, which would run that .git's hooks and its
-config's core.fsmonitor, filters and aliases before
-scripts/ci_rig_workspace.sh cleans anything. So:
+the .git an earlier job left, with git's global configuration, which
+would run that .git's hooks and any core.fsmonitor, filter or include an
+earlier job configured, and apply the attributes of a .gitattributes it
+left untracked, before scripts/ci_rig_workspace.sh cleans anything. So:
 
-- this job's workspace must be <runner>/_work/<name>/<name>;
-- its .git keeps only HEAD, refs, objects (not objects/info, where
-  alternates point at other object stores), the index, logs and shallow;
-  hooks and info start empty and config is rewritten to what checkout
-  writes. A .git that is a file or a link, or holds a link, goes with the
-  whole checkout;
+- <runner>/_work must be the runner's own directory, not a link or under
+  one, and this job's workspace must be <runner>/_work/<name>/<name>:
+  nothing here deletes outside the runner;
+- the workspace's .git keeps only HEAD, refs, objects (not objects/info,
+  where alternates point at other object stores), the index, logs and
+  shallow; hooks and info start empty and config is rewritten to what
+  checkout writes. A .git that is a file or a link, or holds a link, goes
+  with the whole checkout;
+- git's global configuration is <runner>/_gitconfig, which starts empty
+  (the runner's .env sets GIT_CONFIG_GLOBAL to it, and GIT_CONFIG_NOSYSTEM),
+  so no job's git reads the rig user's ~/.gitconfig, which any job can
+  write, or the system's;
+- then git clean -ffdx (keeping .build and vmm/target), with that
+  configuration, removes what the commit does not track: an untracked
+  .gitattributes among it;
 - _work/_tool (the tool cache: macos-scripts' setup-node downloads node
   into it again each time) and the gh configuration (GH_CONFIG_DIR,
-  <runner>/_gh) start empty;
+  <runner>/_gh) start empty. Keeping the tool cache would need a check that
+  nothing in it changed, and setup-node keeps no record of what it
+  unpacked to check against: only downloading it again would tell;
 - a full run (a workflow_dispatch with full, the release gate) or a re-run
   with debug logging gets an empty workspace: a fresh clone, no builds.
   Once per run attempt: build-test's second part on the same runner keeps
@@ -45,10 +57,12 @@ scripts/ci_rig_workspace.sh cleans anything. So:
 
 What goes is moved aside at once and deleted in the background (sweep).
 
-That keeps the checkout from running anything an earlier job left; it does
-not make what the checkout holds trustworthy. A job's objects, index and
-builds (.build, vmm/target) still reach later jobs, by design, except
-through a full run.
+That keeps checkout's git from running what an earlier job left in the
+workspace or in git's configuration. It keeps nothing else: an earlier
+job could have changed what runs from the rig user's home, the tools on
+the runner's PATH included, and what the checkout holds (its objects and
+index, .build and vmm/target, which reach later jobs by design, except
+through a full run) is no more trustworthy than that job was.
 """
 import argparse
 import json
@@ -65,6 +79,8 @@ MAX_PAYLOAD = 16 << 20
 GIT_KEEP = ("HEAD", "objects", "refs", "packed-refs", "index", "logs", "shallow",
             "FETCH_HEAD", "ORIG_HEAD", "description")
 FRESH_STAMP = ".ci-rig-fresh-clone"
+# git's global configuration for the runner's jobs (GIT_CONFIG_GLOBAL).
+GITCONFIG = "_gitconfig"
 # What discard moves aside in _work, for sweep to delete.
 DISCARDED = ".ci-rig-discarded-"
 
@@ -177,6 +193,29 @@ def scrub_git(workspace: str, repository: str) -> str:
     return "reset .git's config, hooks and info" + (f", dropped {', '.join(unknown)}" if unknown else "")
 
 
+def git_env(runner_dir: str) -> dict:
+    """The git configuration the runner's jobs get (its .env): an empty global one, no system one."""
+    return {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": runner_dir,
+            "GIT_CONFIG_GLOBAL": os.path.join(runner_dir, GITCONFIG), "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+
+
+def clean_untracked(workspace: str, runner_dir: str) -> str:
+    """git clean -ffdx but the builds, in the scrubbed .git; say what was done."""
+    if not os.path.isdir(os.path.join(workspace, ".git")):
+        return ""
+    try:
+        subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+                        "clean", "-ffdxq", "-e", "/.build", "-e", "/vmm/target"],
+                       cwd=workspace, env=git_env(runner_dir), check=True, timeout=600,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", b"") or b""
+        fresh_dir(workspace)
+        return f"; deleted the checkout: git clean failed ({detail.decode(errors='replace').strip() or error})"
+    return "; removed what git does not track but .build and vmm/target"
+
+
 def read(path: str) -> str:
     try:
         with open(path, encoding="utf-8") as handle:
@@ -191,11 +230,18 @@ def prepare(runner_dir: str, repository: str, env: dict, payload, wait: bool = F
     work = os.path.join(runner_dir, "_work")
     root = os.path.join(work, name)
     workspace = os.path.join(root, name)
+    real = os.path.realpath(work)
+    if os.path.islink(work) or real != os.path.normpath(work):
+        return False, [f"{work} leads to {real}: the runner's work directory must be its own, not a link "
+                       f"or under one (delete it to reset it)"]
     given = env.get("GITHUB_WORKSPACE", "")
     if os.path.normpath(given or "/") != os.path.normpath(workspace):
         return False, [f"this job's workspace is {given or 'unset'}, not {workspace} "
                        f"(the runner's _work/_PipelineMapping decides it; delete {work} to reset it)"]
     fresh_dir(os.path.join(runner_dir, "_gh"), 0o700)
+    gitconfig = os.path.join(runner_dir, GITCONFIG)
+    remove(gitconfig)
+    os.close(os.open(gitconfig, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     discard(os.path.join(work, "_tool"))
     for path in (root, workspace):
         if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
@@ -217,7 +263,9 @@ def prepare(runner_dir: str, repository: str, env: dict, payload, wait: bool = F
     else:
         remove(stamp)
     os.makedirs(workspace, exist_ok=True)
-    lines.append(f"workspace: {scrub_git(workspace, repository)}; _work/_tool and gh's configuration emptied")
+    scrubbed = scrub_git(workspace, repository)
+    cleaned = clean_untracked(workspace, runner_dir)
+    lines.append(f"workspace: {scrubbed}{cleaned}; _work/_tool and gh's and git's configuration emptied")
     sweep(work, wait)
     return True, lines
 

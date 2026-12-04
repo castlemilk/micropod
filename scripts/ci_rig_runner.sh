@@ -5,7 +5,7 @@
 # when), and build-test's parts to those also labelled micropod-ci-swift; run
 # this on each rig that should take them, as the rig's user.
 #
-#   scripts/ci_rig_runner.sh install     [--cuttle PATH] [--swift | --no-swift]
+#   scripts/ci_rig_runner.sh install     [--cuttle PATH] [--swift | --no-swift] [--force]
 #   scripts/ci_rig_runner.sh uninstall   [--force]
 #   scripts/ci_rig_runner.sh status
 #
@@ -59,6 +59,10 @@
 #       Cuttlefish's, which updates it, so not in the record)
 #   GH_CONFIG_DIR=<runner>/_gh       gh, and git's gh credential helper, find no
 #                                    login: a job uses the GITHUB_TOKEN it is given
+#   GIT_CONFIG_GLOBAL=<runner>/_gitconfig, GIT_CONFIG_NOSYSTEM=1
+#                                    git reads neither ~/.gitconfig, which any job
+#                                    can write, nor the system's (its osxkeychain
+#                                    helper); the hook empties _gitconfig each job
 #   DOCKER_CONFIG=<runner>/_docker-empty   no registry logins (ci.yml uses no Docker)
 #   SSH_AUTH_SOCK=/dev/null          not the rig user's ssh-agent
 #   RIG_SKIP_DOCKER_PREFLIGHT=1      the rig hook does not probe a container runtime
@@ -68,11 +72,14 @@
 # job can read that user's files and keychain (the gh login the keepalive
 # mints tokens with included), rewrite the hook and its record together,
 # change .env, the toolchains and caches later jobs use, or start the runner
-# without the hook. The record only detects a change made without updating
-# it. So the hook keeps a fork's code off the rig, and keeps the checkout
-# from running what an earlier job left in its .git; only code trusted with
-# the rig user's account may run here (a push, a dispatch, a pull request
-# from a branch of this repository).
+# without the hook. The record only detects accidental drift: a job can
+# rewrite it, and what it does not cover runs at every job start too
+# (~/.cuttlefish/bin/runner-pre-job-hook.sh and the cuttle it runs, the
+# runner's run.sh and bin/*.dll). So the hook keeps a fork's code off the
+# rig, and keeps checkout's git from running what an earlier job left in
+# the workspace or git's configuration; code from this repository (a push,
+# a dispatch, a pull request from a branch of it) stays fully trusted with
+# the rig user's account until the runner has a user of its own.
 #
 # Isolation needs the owner, with sudo, and is not done here. Root-owned
 # hook files alone change nothing while the runner runs as the rig's user,
@@ -109,6 +116,9 @@
 # (gh variable set CI_RUNNER --body hosted) to send ci.yml to GitHub's
 # runners, and delete it (gh variable delete CI_RUNNER) to come back.
 #
+# install stops the runner before it changes anything, refusing while the
+# runner runs a job (unless --force), and replaces each file whole.
+#
 # uninstall stops the runner (refusing while it runs a job, unless --force),
 # deletes its GitHub registration and removes everything above, the work
 # directory and its build included.
@@ -127,6 +137,8 @@ PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
 LOG="/tmp/cuttlefish-runner-${SLUG}.log"
 RIG_HOOK="${RIG_HOME}/bin/runner-pre-job-hook.sh"
 RECORD="${HOOK_DIR}/checksums.sha256"
+# How often install asks GitHub whether the runner is online (scripts/test_ci_rig_runner.py: less).
+POLL_SECONDS="${CI_RIG_POLL_SECONDS:-10}"
 # The PATH of the keepalive, so of the runner and its jobs (write_keepalive).
 RUNNER_PATH="/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.cargo/bin:/usr/local/bin:/opt/homebrew/bin"
 NAME="cuttlefish-$(hostname -s)"
@@ -167,12 +179,13 @@ set_env() {
 }
 
 cmd_install() {
-    local cuttle="" gh swift="" labels="$LABELS"
+    local cuttle="" gh swift="" labels="$LABELS" force=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --cuttle) cuttle="$2"; shift 2 ;;
             --swift) swift=yes; shift ;;
             --no-swift) swift=no; shift ;;
+            --force) force=1; shift ;;
             *) die "unknown install option $1" ;;
         esac
     done
@@ -197,6 +210,14 @@ cmd_install() {
     if [ "$swift" = yes ]; then labels="${labels},${SWIFT_LABEL}"; fi
     ok "labels ${labels}"
 
+    # The runner stops before its hook and record change: a job that started
+    # meanwhile would run a hook that is half written, or none (a missing
+    # hook fails only its own step, and the job goes on).
+    if [ "$(runner_field .busy 2>/dev/null || true)" = true ] && [ "$force" = 0 ]; then
+        die "${NAME} is running a job; wait for it, or pass --force to fail that job"
+    fi
+    stop_agent
+    ok "runner stopped"
     mkdir -p "$HOOK_DIR" "$RUNNER_DIR" "$(dirname "$WRAPPER")" "$(dirname "$PLIST")"
     write_hook
     ok "hook ${HOOK_DIR}/job-started.sh"
@@ -217,14 +238,17 @@ cmd_install() {
     # and register adds CLOUDSDK_CONFIG=<runner>/_gcloud).
     mkdir -p "${RUNNER_DIR}/_gh" "${RUNNER_DIR}/_docker-empty"
     chmod 700 "${RUNNER_DIR}/_gh" "${RUNNER_DIR}/_docker-empty"
+    : | replace "${RUNNER_DIR}/_gitconfig" 600
     touch "${RUNNER_DIR}/.env"
     set_env ACTIONS_RUNNER_HOOK_JOB_STARTED "${HOOK_DIR}/job-started.sh"
     set_env GH_CONFIG_DIR "${RUNNER_DIR}/_gh"
+    set_env GIT_CONFIG_GLOBAL "${RUNNER_DIR}/_gitconfig"
+    set_env GIT_CONFIG_NOSYSTEM 1
     set_env DOCKER_CONFIG "${RUNNER_DIR}/_docker-empty"
     set_env SSH_AUTH_SOCK /dev/null
     set_env RIG_SKIP_DOCKER_PREFLIGHT 1
     # What register's config.sh writes there (env.sh: echo $PATH>.path).
-    printf '%s\n' "$RUNNER_PATH" >"${RUNNER_DIR}/.path"
+    printf '%s\n' "$RUNNER_PATH" | replace "${RUNNER_DIR}/.path" 644
     ok "runner environment ${RUNNER_DIR}/.env and .path"
     write_keepalive "$gh" "$cuttle" "$labels"
     write_record
@@ -233,30 +257,40 @@ cmd_install() {
     ok "record ${RECORD} matches"
 }
 
+# replace <path> <mode>: stdin becomes <path> through a temporary file
+# beside it and a rename, so nothing ever reads it half written or finds
+# it missing.
+replace() {
+    local tmp
+    tmp="$(mktemp "$(dirname "$1")/.$(basename "$1").XXXXXX")" || return 1
+    if cat >"$tmp" && chmod "$2" "$tmp" && mv -f "$tmp" "$1"; then return 0; fi
+    rm -f "$tmp"
+    return 1
+}
+
 # write_hook: the job-started hook, from scripts/ci_rig_hook.sh with this
-# rig's paths, and the guard it runs, outside any checkout.
+# rig's paths, and the guard it runs, outside any checkout; each replaced
+# whole, the hook only once it parses.
 write_hook() {
-    local value
+    local value hook
     for value in "$REPO" "$RUNNER_DIR" "$HOOK_DIR" "$RIG_HOOK"; do
         case "$value" in *"'"* | *"|"* | *"&"* | *"\\"*) die "the hook cannot hold the path ${value}" ;; esac
     done
-    cp "${HERE}/ci_rig_guard.py" "${HOOK_DIR}/ci_rig_guard.py"
-    chmod 644 "${HOOK_DIR}/ci_rig_guard.py"
-    sed -e "s|@REPO@|${REPO}|g" -e "s|@RUNNER_DIR@|${RUNNER_DIR}|g" \
-        -e "s|@HOOK_DIR@|${HOOK_DIR}|g" -e "s|@RIG_HOOK@|${RIG_HOOK}|g" \
-        "${HERE}/ci_rig_hook.sh" >"${HOOK_DIR}/job-started.sh"
-    chmod 755 "${HOOK_DIR}/job-started.sh"
-    ! grep -q '@[A-Z_]*@' "${HOOK_DIR}/job-started.sh" || die "${HOOK_DIR}/job-started.sh kept a placeholder"
-    /bin/bash -n "${HOOK_DIR}/job-started.sh"
+    replace "${HOOK_DIR}/ci_rig_guard.py" 644 <"${HERE}/ci_rig_guard.py" || die "could not write ${HOOK_DIR}/ci_rig_guard.py"
+    hook="$(sed -e "s|@REPO@|${REPO}|g" -e "s|@RUNNER_DIR@|${RUNNER_DIR}|g" \
+        -e "s|@HOOK_DIR@|${HOOK_DIR}|g" -e "s|@RIG_HOOK@|${RIG_HOOK}|g" "${HERE}/ci_rig_hook.sh")" ||
+        die "could not read ${HERE}/ci_rig_hook.sh"
+    ! printf '%s\n' "$hook" | grep -q '@[A-Z_]*@' || die "the hook kept a placeholder"
+    printf '%s\n' "$hook" | /bin/bash -n || die "the hook does not parse"
+    printf '%s\n' "$hook" | replace "${HOOK_DIR}/job-started.sh" 755 || die "could not write ${HOOK_DIR}/job-started.sh"
 }
 
 # write_record: the checksums the hook checks before every job. The rig
 # hook is Cuttlefish's, which updates it, so it is not among them.
 write_record() {
     shasum -a 256 "${HOOK_DIR}/job-started.sh" "${HOOK_DIR}/ci_rig_guard.py" \
-        "${RUNNER_DIR}/.env" "${RUNNER_DIR}/.path" "$WRAPPER" "$PLIST" >"${RECORD}.tmp"
-    chmod 644 "${RECORD}.tmp"
-    mv "${RECORD}.tmp" "$RECORD"
+        "${RUNNER_DIR}/.env" "${RUNNER_DIR}/.path" "$WRAPPER" "$PLIST" | replace "$RECORD" 644 ||
+        die "could not write ${RECORD}"
     ok "record ${RECORD}"
 }
 
@@ -298,8 +332,7 @@ write_keepalive() {
         "export PATH=\"${RUNNER_PATH}\"" \
         "TOKEN=\"\$('$1' api -X POST 'repos/${REPO}/actions/runners/registration-token' --jq .token)\"" \
         "exec '$2' agent github-runner register --watchdog-min-offline 35m --repo '${REPO}' --name \"cuttlefish-\$(hostname -s)\" --labels '$3' --token \"\$TOKEN\"" \
-        >"$WRAPPER"
-    chmod 755 "$WRAPPER"
+        | replace "$WRAPPER" 755 || die "could not write $WRAPPER"
     ok "keepalive $WRAPPER (labels $3)"
 }
 
@@ -321,7 +354,7 @@ write_plist() {
         "  <key>StandardErrorPath</key><string>${LOG}</string>" \
         '</dict>' \
         '</plist>' \
-        >"$PLIST"
+        | replace "$PLIST" 644 || die "could not write $PLIST"
     plutil -lint "$PLIST" >/dev/null
 }
 
@@ -344,7 +377,7 @@ start_and_wait() {
     launchctl bootstrap "$DOMAIN" "$PLIST"
     echo "  ..  ${LABEL} loaded; waiting for GitHub to list ${NAME} online with $1"
     for _ in $(seq 1 24); do
-        /bin/sleep 10
+        /bin/sleep "$POLL_SECONDS"
         labels="$(runner_field 'select(.status == "online") | [.labels[].name] | join(",")' 2>/dev/null || true)"
         case ",${labels}," in *",$1,"*) ok "${NAME} online: ${labels}"; return 0 ;; esac
     done
@@ -383,6 +416,8 @@ cmd_status() {
     [ -f "$LOG" ] && tail -5 "$LOG" | sed 's/^/  log: /'
 }
 
+# Sourced (scripts/test_ci_rig_runner.py), it only defines the above.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in

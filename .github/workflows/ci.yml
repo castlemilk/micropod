@@ -367,9 +367,12 @@ jobs:
             # SwiftPM recompiles its plugins, and with them SwiftProtobuf
             # (100 files), whenever the environment it builds in changes,
             # and every job's does (GITHUB_RUN_ID and more): on a rig the
-            # build gets the same few variables each time.
+            # build gets the same few variables each time, among them the
+            # runner's git configuration (scripts/ci_rig_runner.sh: not the
+            # rig user's ~/.gitconfig) for SwiftPM's git.
             user="${USER:-$(id -un)}"
             env -i HOME="$HOME" PATH="$PATH" USER="$user" LOGNAME="${LOGNAME:-$user}" TMPDIR="${TMPDIR:-/tmp}" \
+              GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:?the rig runner sets it}" GIT_CONFIG_NOSYSTEM=1 \
               swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
           else
             swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"

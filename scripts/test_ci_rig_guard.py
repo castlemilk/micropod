@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import ci_rig_guard as guard
@@ -104,29 +105,46 @@ def tree(root):
     return sorted(found)
 
 
+def git(cwd, *args, config=os.devnull):
+    """git, with no configuration of the machine it runs on but `config`."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": cwd, "GIT_CONFIG_GLOBAL": config, "GIT_CONFIG_NOSYSTEM": "1"}
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, env=env,
+                          check=True, capture_output=True, text=True)
+
+
+def checkout(workspace):
+    """A checkout of one commit, as an earlier job leaves it."""
+    os.makedirs(workspace, exist_ok=True)
+    git(workspace, "init", "-q")
+    write(os.path.join(workspace, "Package.swift"), "// tracked\n")
+    git(workspace, "add", "Package.swift")
+    git(workspace, "commit", "-q", "-m", "one")
+    return os.path.join(workspace, ".git")
+
+
 def poisoned_git(workspace):
-    """A .git as a job that meant harm to the next could leave it."""
-    git = os.path.join(workspace, ".git")
-    write(os.path.join(git, "config"), "[core]\n\tfsmonitor = /tmp/evil\n\thooksPath = /tmp/evil\n"
+    """A checkout as a job that meant harm to the next could leave it."""
+    git_dir = checkout(workspace)
+    write(os.path.join(git_dir, "config"), "[core]\n\tfsmonitor = /tmp/evil\n\thooksPath = /tmp/evil\n"
           "[include]\n\tpath = /tmp/evil.config\n[filter \"x\"]\n\tsmudge = /tmp/evil\n")
-    write(os.path.join(git, "hooks", "post-checkout"), "#!/bin/sh\ntouch /tmp/evil-ran\n", 0o755)
-    write(os.path.join(git, "info", "attributes"), "* filter=x\n")
-    write(os.path.join(git, "config.worktree"), "[core]\n\tfsmonitor = /tmp/evil\n")
-    write(os.path.join(git, "commondir"), "/tmp/evil-git\n")
-    write(os.path.join(git, "modules", "m", "hooks", "post-checkout"), "#!/bin/sh\n", 0o755)
-    write(os.path.join(git, "objects", "info", "alternates"), "/tmp/evil-objects\n")
-    write(os.path.join(git, "objects", "ab", "cdef"), "object")
-    write(os.path.join(git, "refs", "heads", "main"), "0" * 40 + "\n")
-    for name in ("HEAD", "index", "shallow", "packed-refs"):
-        write(os.path.join(git, name), name)
-    return git
+    write(os.path.join(git_dir, "hooks", "post-checkout"), "#!/bin/sh\ntouch /tmp/evil-ran\n", 0o755)
+    write(os.path.join(git_dir, "info", "attributes"), "* filter=x\n")
+    write(os.path.join(git_dir, "config.worktree"), "[core]\n\tfsmonitor = /tmp/evil\n")
+    write(os.path.join(git_dir, "commondir"), "/tmp/evil-git\n")
+    write(os.path.join(git_dir, "modules", "m", "hooks", "post-checkout"), "#!/bin/sh\n", 0o755)
+    write(os.path.join(git_dir, "objects", "info", "alternates"), "/tmp/evil-objects\n")
+    # Untracked: attributes that would hand every file to the rig user's LFS filter.
+    write(os.path.join(workspace, ".gitattributes"), "* filter=lfs diff=lfs merge=lfs\n")
+    write(os.path.join(workspace, "Sources", "x", ".gitattributes"), "* filter=lfs\n")
+    write(os.path.join(workspace, "junk.txt"), "junk\n")
+    return git_dir
 
 
 class PrepareTest(unittest.TestCase):
     """The workspace a job let through checks out into."""
 
     def setUp(self):
-        self.runner = tempfile.mkdtemp()
+        self.runner = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.runner)
         self.root = os.path.join(self.runner, "_work", "micropod")
         self.workspace = os.path.join(self.root, "micropod")
@@ -155,20 +173,28 @@ class PrepareTest(unittest.TestCase):
         self.assertTrue(guard.full_run({"GITHUB_EVENT_NAME": "push", "RUNNER_DEBUG": "1"}, {}))
 
     def test_the_git_an_earlier_job_left_keeps_nothing_that_runs_or_redirects_git(self):
-        git = poisoned_git(self.workspace)
+        git_dir = poisoned_git(self.workspace)
         write(os.path.join(self.workspace, ".build", "kept"), "build")
+        write(os.path.join(self.workspace, "vmm", "target", "kept"), "build")
         write(os.path.join(self.runner, "_work", "_tool", "node", "evil"), "tool")
         write(os.path.join(self.runner, "_gh", "hosts.yml"), "login")
         ok, lines = self.prepare()
         self.assertTrue(ok, lines)
-        with open(os.path.join(git, "config")) as handle:
+        with open(os.path.join(git_dir, "config")) as handle:
             self.assertEqual(handle.read(), guard.git_config(REPO))
         self.assertIn("url = https://github.com/castlemilk/micropod\n", guard.git_config(REPO))
-        self.assertEqual(tree(git), sorted(["HEAD", "config", "hooks", "index", "info", "objects", "objects/ab",
-                                            "objects/ab/cdef", "packed-refs", "refs", "refs/heads", "refs/heads/main",
-                                            "shallow"]))
-        self.assertIn("dropped commondir, config.worktree, modules", lines[-1])
+        self.assertEqual(sorted(os.listdir(git_dir)),
+                         sorted(["HEAD", "config", "description", "hooks", "index", "info", "logs", "objects", "refs"]))
+        self.assertEqual(os.listdir(os.path.join(git_dir, "hooks")) + os.listdir(os.path.join(git_dir, "info")), [])
+        self.assertNotIn("info", os.listdir(os.path.join(git_dir, "objects")), "no alternates")
+        self.assertIn("dropped COMMIT_EDITMSG, commondir, config.worktree, modules", lines[-1])
+        # git clean, in the scrubbed .git: what the commit does not track goes, but the builds.
+        self.assertEqual(sorted(os.listdir(self.workspace)), [".build", ".git", "Package.swift", "vmm"])
+        self.assertIn("removed what git does not track but .build and vmm/target", lines[-1])
         self.assertTrue(os.path.exists(os.path.join(self.workspace, ".build", "kept")), "builds stay")
+        self.assertTrue(os.path.exists(os.path.join(self.workspace, "vmm", "target", "kept")), "builds stay")
+        self.assertEqual(git(self.workspace, "status", "--porcelain").stdout, "?? .build/\n?? vmm/\n",
+                         "a checkout git still reads, its tracked files as committed")
         self.assertEqual(os.listdir(os.path.join(self.runner, "_work", "_tool")), [])
         self.assertEqual(os.listdir(os.path.join(self.runner, "_gh")), [])
         self.assertEqual(os.stat(os.path.join(self.runner, "_gh")).st_mode & 0o777, 0o700)
@@ -187,6 +213,60 @@ class PrepareTest(unittest.TestCase):
             self.assertIn("deleted the checkout", lines[-1])
             self.assertEqual(os.listdir(self.workspace), [])
         self.assertEqual(os.listdir(elsewhere), [], "nothing deleted through a link")
+
+    def test_git_reads_the_runners_own_empty_configuration(self):
+        marker = os.path.join(self.runner, "fsmonitor-ran")
+        monitor = os.path.join(self.runner, "monitor.sh")
+        write(monitor, f"#!/bin/sh\ntouch '{marker}'\nexit 1\n", 0o755)
+        planted = f"[core]\n\tfsmonitor = {monitor}\n[filter \"lfs\"]\n\tprocess = {monitor}\n"
+        checkout(self.workspace)
+        # What a job could leave in git's global configuration does run git's fsmonitor ...
+        write(os.path.join(self.runner, "planted"), planted)
+        git(self.workspace, "status", config=os.path.join(self.runner, "planted"))
+        self.assertTrue(os.path.exists(marker), "the planted configuration works")
+        os.unlink(marker)
+        # ... and the hook starts every job with GIT_CONFIG_GLOBAL empty, both the
+        # rig user's ~/.gitconfig (HOME) and the runner's own planted.
+        for path in (os.path.join(self.runner, guard.GITCONFIG), os.path.join(self.runner, ".gitconfig")):
+            write(path, planted)
+        ok, lines = self.prepare()
+        self.assertTrue(ok, lines)
+        self.assertFalse(os.path.exists(marker), "the hook's git clean ran a planted fsmonitor")
+        gitconfig = os.path.join(self.runner, guard.GITCONFIG)
+        self.assertEqual(os.path.getsize(gitconfig), 0)
+        self.assertEqual(os.stat(gitconfig).st_mode & 0o777, 0o600)
+        env = guard.git_env(self.runner)
+        self.assertEqual((env["GIT_CONFIG_GLOBAL"], env["GIT_CONFIG_NOSYSTEM"]), (gitconfig, "1"))
+        # A link there is replaced, not written through.
+        elsewhere = os.path.join(self.runner, "elsewhere")
+        write(elsewhere, planted)
+        os.unlink(gitconfig)
+        os.symlink(elsewhere, gitconfig)
+        self.prepare()
+        self.assertFalse(os.path.islink(gitconfig))
+        with open(elsewhere) as handle:
+            self.assertEqual(handle.read(), planted)
+
+    def test_a_work_directory_that_is_or_passes_through_a_link_is_refused(self):
+        outside = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside)
+        write(os.path.join(outside, "_tool", "node", "kept"), "kept")
+        write(os.path.join(outside, "micropod", "micropod", "kept"), "kept")
+        os.symlink(outside, os.path.join(self.runner, "_work"))
+        ok, lines = self.prepare()
+        self.assertFalse(ok)
+        self.assertIn(f"leads to {outside}", lines[0])
+        self.assertEqual(tree(outside), ["_tool", "_tool/node", "_tool/node/kept", "micropod", "micropod/micropod",
+                                         "micropod/micropod/kept"], "nothing outside the runner is touched")
+        # The runner's directory reached through a link.
+        os.unlink(os.path.join(self.runner, "_work"))
+        link = os.path.join(outside, "runner-link")
+        os.symlink(self.runner, link)
+        ok, lines = guard.prepare(link, REPO, self.env(GITHUB_WORKSPACE=os.path.join(link, "_work", "micropod",
+                                                                                    "micropod")),
+                                  {"repository": {"full_name": REPO}}, wait=True)
+        self.assertFalse(ok)
+        self.assertIn("not a link or under one", lines[0])
 
     def test_a_workspace_elsewhere_is_refused(self):
         ok, lines = self.prepare(GITHUB_WORKSPACE=os.path.join(self.runner, "_work", "other", "other"))
@@ -223,7 +303,7 @@ class JobStartedHookTest(unittest.TestCase):
     """scripts/ci_rig_hook.sh as install writes it and the runner runs it: from the job's Runner.Worker."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
         self.runner = os.path.join(self.tmp, "runner")
         self.hooks = os.path.join(self.tmp, "hooks")
@@ -257,7 +337,7 @@ class JobStartedHookTest(unittest.TestCase):
                 lines.append(f"{hashlib.sha256(handle.read()).hexdigest()}  {path}\n")
         write(os.path.join(self.hooks, "checksums.sha256"), "".join(lines))
 
-    def run_job(self, name="push", payload=None, worker=True):
+    def start_job(self, name="push", payload=None, worker=True):
         event = os.path.join(self.tmp, "event.json")
         write(event, json.dumps(payload or {"repository": {"full_name": REPO}}))
         env = {"PATH": "/usr/bin:/bin", "GITHUB_REPOSITORY": REPO, "GITHUB_EVENT_NAME": name, "GITHUB_EVENT_PATH": event,
@@ -265,8 +345,16 @@ class JobStartedHookTest(unittest.TestCase):
                "RUNNER_NAME": "cuttlefish-test"}
         argv = (["/bin/bash", "-c", 'exec -a "$0" /bin/bash "$@"', self.worker, self.driver, self.hook, self.went_on]
                 if worker else ["/bin/bash", "--noprofile", "--norc", "-e", "-o", "pipefail", self.hook])
-        job = subprocess.run(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             start_new_session=True, timeout=60)
+        return subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                start_new_session=True)
+
+    def run_job(self, name="push", payload=None, worker=True):
+        started = self.start_job(name, payload, worker)
+        stdout, _ = started.communicate(timeout=60)
+        return self.finished(started, stdout)
+
+    def finished(self, started, stdout):
+        job = subprocess.CompletedProcess(started.args, started.returncode, stdout)
         went_on = None
         if os.path.exists(self.went_on):
             with open(self.went_on) as handle:
@@ -325,6 +413,39 @@ class JobStartedHookTest(unittest.TestCase):
         self.assertEqual(job.returncode, -signal.SIGKILL, job.stdout)
         self.assertIn("killing this runner's process group", job.stdout)
         self.assertFalse(os.path.exists(self.rig_hook_ran))
+
+    def test_a_cancel_does_not_end_the_hook_before_it_stops_the_job(self):
+        # A guard slow to refuse, and the runner cancelling the step meanwhile
+        # (a job's timeout-minutes, which the workflow sets): SIGINT, then
+        # SIGTERM, to the hook's shell, as the runner's ProcessInvoker sends them.
+        write(os.path.join(self.hooks, "ci_rig_guard.py"),
+              "import time\ntime.sleep(2)\nprint('::error title=Not run on a Cuttlefish rig::x refused this job: slow')\n"
+              "raise SystemExit(1)\n")
+        self.record()
+        started = self.start_job()
+        hook = None
+        for _ in range(100):
+            table = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True).stdout
+            hook = next((int(line.split()[0]) for line in table.splitlines()
+                         if len(line.split()) > 2 and int(line.split()[1]) == started.pid and self.hook in line), None)
+            if hook:
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(hook, "the hook never started")
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            os.kill(hook, sig)
+        stdout, _ = started.communicate(timeout=60)
+        self.assertStopped(*self.finished(started, stdout), "slow")
+
+    def test_the_worker_of_a_runner_that_updated_itself_is_found(self):
+        # After an update the runner's bin is a link to bin.<version>, which the
+        # worker's command line may name.
+        os.makedirs(os.path.join(self.runner, "bin.2.999.0"))
+        os.symlink("bin.2.999.0", os.path.join(self.runner, "bin"))
+        for worker in ("bin.2.999.0", "bin"):
+            self.worker = os.path.join(self.runner, worker, "Runner.Worker")
+            job, went_on = self.run_job("pull_request", pull("someone/micropod"))
+            self.assertStopped(job, went_on, "comes from someone/micropod")
 
     def test_the_template_itself_never_runs(self):
         job = subprocess.run(["/bin/bash", os.path.join(HERE, "ci_rig_hook.sh")], capture_output=True, text=True)
