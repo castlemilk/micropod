@@ -170,14 +170,14 @@ jobs:
   # the build cache, builds incrementally (swift build --build-tests) and runs
   # its tests with scripts/ci_swift_test.py: one xctest process per test
   # class, several at a time, without swift test's second manifest load.
-  # Part 1's snapshot tests keep a core busy, so it runs three at once (four
-  # took 115 s, three 89 s); part 2's tests mostly wait on processes,
-  # sockets and timers, so it runs four on the runner's three cores. Part 1
-  # runs its test targets and part 2 every other one, so the parts cover
-  # the suite exactly and a new test target runs in part 2. Serial XCTest
-  # time per target (Dec 2026): App 130s, Runtime 92s, Integration 80s, API
-  # 78s, DockerShim 62s, Core 57s, the rest 40s; each part's tests took 4.5
-  # min serially and 1.5 min this way.
+  # Part 1's snapshot tests keep a core busy, so it runs three at once;
+  # part 2's tests mostly wait on processes, sockets and timers, so it runs
+  # four on the runner's three cores. Part 1 runs its test targets and part
+  # 2 every other one, so the parts cover the suite exactly and a new test
+  # target runs in part 2. Time in test processes run this way (Dec 2026):
+  # App 200s, Integration 121s, Runtime 104s, API 104s, DockerShim 85s, Core
+  # 69s, the rest 65s, so each part's tests take under 2 min (4.5 min
+  # serially in one swift test).
   #
   # The .build cache is incremental because scripts/ci_source_mtimes.py,
   # run after the restore, gives each unchanged file the mtime the saving
@@ -209,7 +209,7 @@ jobs:
         part: [1, 2]
     env:
       PART: ${{ matrix.part }}
-      PART_1: MicropodAppTests|MicropodIntegrationTests|MicropodCoreTests
+      PART_1: MicropodAppTests|MicropodIntegrationTests
     steps:
       - name: Runner image
         run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
