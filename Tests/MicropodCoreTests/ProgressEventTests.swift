@@ -1,4 +1,3 @@
-// CI warm-run probe: a comment-only change (reverted in the next commit).
 import XCTest
 
 @testable import MicropodCore
