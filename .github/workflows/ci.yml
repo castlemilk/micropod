@@ -1,7 +1,8 @@
 name: CI
 
-# EXPERIMENT (do not merge): measures where a warm Swift build-test spends
-# its time, and a build without debug info or the index store.
+# EXPERIMENT (do not merge): a warm build with and without debug info, the
+# index store and a local manifest cache: as restored, then after a change to
+# MicropodCore's interface, then the whole suite on one runner.
 on:
   pull_request:
 
@@ -20,11 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [warm-p1, warm-p2, nodebug]
+        mode: [debug-warm, nodebug-warm]
     env:
       MODE: ${{ matrix.mode }}
-      PART_1: MicropodAppTests,MicropodIntegrationTests,MicropodCoreTests
-      PART_2: MicropodAPITests,MicropodCLITests,MicropodDockerShimTests,MicropodMCPTests,MicropodRuntimeHostKitTests,MicropodRuntimeTests,MicropodSharedFSTests
     steps:
       - name: Runner image
         run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
@@ -32,8 +31,7 @@ jobs:
       - name: Toolchain, untracked build inputs and image
         run: bash scripts/ci_swift_env.sh >> "$GITHUB_ENV"
       - name: Restore Swift debug build
-        id: restore
-        if: matrix.mode != 'nodebug'
+        if: matrix.mode == 'debug-warm'
         uses: actions/cache/restore@v4
         with:
           path: .build
@@ -42,75 +40,49 @@ jobs:
             swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-
             swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-
       - name: Restore experimental build
-        id: restore-exp
-        if: matrix.mode == 'nodebug'
+        if: matrix.mode == 'nodebug-warm'
         uses: actions/cache/restore@v4
         with:
           path: .build
-          key: exp-nodebug-${{ runner.os }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
+          key: exp-nodebug-${{ runner.os }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-
           restore-keys: |
             exp-nodebug-${{ runner.os }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-
       - name: Source mtimes against the restored build
         run: python3 scripts/ci_source_mtimes.py
-      - name: Probe
-        run: |
-          set -x
-          du -sh .build/* 2>/dev/null | sort -h || true
-          du -sh .build/arm64-apple-macosx/debug/* 2>/dev/null | sort -h | tail -30 || true
-          ls -la ~/Library/Caches/org.swift.swiftpm/ || true
-          sysctl -n hw.ncpu hw.memsize
-          time swift package describe --type json > /dev/null
-          if [ "$MODE" = warm-p1 ]; then
-            time swift package show-dependencies > /dev/null
-            time swift package show-dependencies > /dev/null
-          fi
-          if [ "$MODE" = nodebug ]; then
-            time swift package --manifest-cache local show-dependencies > /dev/null
-            time swift package --manifest-cache local show-dependencies > /dev/null
-          fi
-      - name: Build
+      - name: Build as restored
         run: |
           set -euo pipefail
-          stamp() { perl -MTime::HiRes=time -pe 'BEGIN { $| = 1 } printf "%.3f ", time'; }
-          case "$MODE" in
-            warm-p1)
-              time swift build --build-tests --very-verbose 2>&1 | stamp > "$RUNNER_TEMP/vv.log"
-              grep -E '\] (Compiling|Linking|Planning|Emitting|Generating|Write|Copying)|Build complete|Fetching|Updating|Cloning' "$RUNNER_TEMP/vv.log" | head -200
-              echo "== second, no-op build"
-              time swift build --build-tests 2>&1 | tail -20
-              ;;
-            warm-p2)
-              mv .build/repositories "$RUNNER_TEMP/repositories"
-              time swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -vE '\] Compiling ' | tail -60
-              grep -c -E '\] Compiling ' "$RUNNER_TEMP/build.log" || true
-              ls .build
-              ;;
-            nodebug)
-              time swift build --build-tests -debug-info-format none --disable-index-store --manifest-cache local 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -vE '\] Compiling ' | tail -60
-              grep -c -E '\] Compiling ' "$RUNNER_TEMP/build.log" || true
-              echo "== second, no-op build"
-              time swift build --build-tests -debug-info-format none --disable-index-store --manifest-cache local 2>&1 | tail -20
-              du -sh .build/* | sort -h
-              du -sh .build/arm64-apple-macosx/debug/* | sort -h | tail -30
-              ;;
-          esac
-      - name: Save experimental build
-        if: matrix.mode == 'nodebug' && steps.restore-exp.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .build
-          key: exp-nodebug-${{ runner.os }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
-      - name: Test
+          flags=()
+          [ "$MODE" = nodebug-warm ] && flags=(-debug-info-format none --disable-index-store --manifest-cache local)
+          echo "FLAGS=${flags[*]}" >> "$GITHUB_ENV"
+          time swift build --build-tests "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/b1.log" | grep -vE '\] Compiling ' | tail -30
+          echo "compiled $(grep -c -E '\] Compiling ' "$RUNNER_TEMP/b1.log" || true)"
+      - name: Build after a change to MicropodCore's interface
         run: |
           set -euo pipefail
-          case "$MODE" in
-            warm-p1) time python3 scripts/ci_swift_test.py --jobs 3 --targets "$PART_1" ;;
-            warm-p2) time python3 scripts/ci_swift_test.py --jobs 4 --targets "$PART_2" ;;
-            nodebug) time python3 scripts/ci_swift_test.py --jobs 3 ;;
-          esac
-      - uses: actions/upload-artifact@v7
-        if: always() && matrix.mode == 'warm-p1'
+          read -ra flags <<< "$FLAGS"
+          printf '\npublic func ciProbeMarker() -> Int { 1 }\n' >> Sources/MicropodCore/KindConfig.swift
+          time swift build --build-tests "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/b2.log" | grep -vE '\] Compiling ' | tail -30
+          echo "compiled $(grep -c -E '\] Compiling ' "$RUNNER_TEMP/b2.log" || true)"
+          du -sh .build/* | sort -h
+          du -sh .build/arm64-apple-macosx/debug/* | sort -h | tail -12
+      - name: Whole suite on one runner
+        run: time python3 scripts/ci_swift_test.py --jobs 4
+
+  go-slowest:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
         with:
-          name: very-verbose-build
-          path: ${{ runner.temp }}/vv.log
-          if-no-files-found: ignore
+          go-version-file: .go-version
+          cache-dependency-path: |
+            guest/go.sum
+            guest/runner/go.sum
+      - name: Slowest guest/runner tests
+        run: |
+          cd guest/runner
+          go test -c -o "$RUNNER_TEMP/runner.test" .
+          time sudo "$RUNNER_TEMP/runner.test" -test.v 2>&1 | tee "$RUNNER_TEMP/go.log" | tail -3
+          grep -E '^\s*--- (PASS|FAIL|SKIP)' "$RUNNER_TEMP/go.log" | sed -E 's/.*--- (\w+): (\S+) \(([0-9.]+)s\)/\3 \1 \2/' | sort -rn | head -40
