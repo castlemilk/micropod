@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "2baaf607f69d3deb204d63decff37e88ea7f288d",
+  "targetVersion": "0.14.6",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-04",
+  "host": "Gamma-128GB (Apple silicon, Micropod engine, Cuttlefish rig)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.14.6: 8 release assets present, release-manifest.json Ed25519 signature valid (37 HVF files), qualification feed item matches the signed manifest's DMG signature and length",
+    "upgradePassed": "cuttle micropod upgrade --channel qualification --version 0.14.6 --yes from 0.14.4: staged, drained, swapped, verified (Micropod 0.14.6 answers, engine Docker endpoint answers), intake restored; engine payload 0.14.6 booted and became known-good",
+    "smokePassed": "on 0.14.6: docker run with DNS, published port served over 127.0.0.1, read-only bind mount, docker build and run of the built image, micropod setup --headless --json exit 0 (engineIsDefault true), micropod runtime prune --dry-run",
+    "rollbackPassed": "micropod update hvf rollback --previous --force: 0.14.4 payload booted, passed health probes and activated (switchover 1699 ms), container ran; repeated to return to 0.14.6: booted, passed health probes, activated (switchover 8782 ms), container ran"
+  },
+  "notCovered": [
+    "a second rig: Gamma-64GB's upgrade was not applied (the rig was saturated and its agent did not answer the drain request); 0.14.6 is staged there",
+    "the rig upgrade's automatic rollback after a failed step; the app bundle was not returned to 0.14.4 (a rig upgrade never downgrades)",
+    "the dedicated Apple runtime component update, which reported an unfinished runtime operation on this host and is unused here"
+  ]
+}

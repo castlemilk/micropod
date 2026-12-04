@@ -1,5 +1,5 @@
 {
-  "policy": "workload-preserving-candidate",
+  "policy": "hvf-v1",
   "tag": "v0.14.6",
   "source": "2baaf607f69d3deb204d63decff37e88ea7f288d",
   "releaseID": 468685676,
@@ -49,5 +49,9 @@
       "sha256": "b6e20aa13e2ee2f82e429275efb76a58e3b08a7e450e48ccde78fbfa1816aaff"
     }
   },
-  "runtimeComponentsSecurityFloor": null
+  "runtimeComponentsSecurityFloor": null,
+  "hvfQualification": {
+    "path": "docs/hvf-qualification/v0.14.6.json",
+    "sha256": "c3fb9c309dd418620623648fcfa42f594f541a28082225691a614838896628cf"
+  }
 }
