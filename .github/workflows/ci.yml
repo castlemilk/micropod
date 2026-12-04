@@ -151,9 +151,15 @@ jobs:
 
   # The Swift build and tests in two parts on two runners. Each part restores
   # the build cache, builds incrementally (swift build --build-tests) and runs
-  # its tests with swift test --skip-build --parallel. Part 1 selects its test
-  # targets and part 2 runs every test part 1 does not select, so the parts
-  # cover the suite exactly and a new test target runs in part 2.
+  # its tests serially in one process (swift test --skip-build), as a single
+  # job did. Part 1 selects its test targets and part 2 runs every test part 1
+  # does not select, so the parts cover the suite exactly and a new test
+  # target runs in part 2. Serial XCTest time per target (Dec 2026): App
+  # 130s, Runtime 92s, Integration 80s, API 78s, DockerShim 62s, Core 57s,
+  # the rest 40s. swift test --parallel cut each part's tests by a quarter
+  # to a third, but runs three test processes on the runner's three cores,
+  # and under that load ContainerCLIClientTests'
+  # testStreamFinishesPromptlyAfterExit missed its 1.5 s budget.
   #
   # The .build cache is incremental because scripts/ci_source_mtimes.py gives
   # each tracked file an mtime derived from its content: with checkout's
@@ -180,7 +186,7 @@ jobs:
         part: [1, 2]
     env:
       PART: ${{ matrix.part }}
-      PART_1: MicropodAppTests|MicropodIntegrationTests|MicropodAPITests
+      PART_1: MicropodAppTests|MicropodIntegrationTests|MicropodCoreTests
     steps:
       - uses: actions/checkout@v7
       - name: Content-derived source mtimes
@@ -210,7 +216,7 @@ jobs:
           MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
-          swift build --build-tests -v 2>&1 | tee "$RUNNER_TEMP/build.log"
+          swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
           compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
           echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Save Swift debug build
@@ -223,8 +229,8 @@ jobs:
         run: |
           set -euo pipefail
           case "$PART" in
-            1) swift test --skip-build --parallel --filter "^(${PART_1})\." ;;
-            2) swift test --skip-build --parallel --skip "^(${PART_1})\." ;;
+            1) swift test --skip-build --filter "^(${PART_1})\." ;;
+            2) swift test --skip-build --skip "^(${PART_1})\." ;;
             *) echo "::error::unknown part $PART"; exit 1 ;;
           esac
 
