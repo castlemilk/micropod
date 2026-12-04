@@ -124,13 +124,8 @@ func (s *dockerEngine) serveBuildkitConn(ctx context.Context, conn net.Conn) err
 // machine's, and anything else (the history, the content and trace
 // services, reflection) is refused.
 func (s *dockerEngine) serveDockerBuildControl(ctx context.Context, conn net.Conn, bk control.ControlClient, cc grpc.ClientConnInterface) {
-	transport := &http2.Transport{AllowHTTP: true, DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", s.buildkitSocket)
-	}}
-	defer transport.CloseIdleConnections()
-	proxy := httputil.ReverseProxy{Transport: transport, FlushInterval: -1, Rewrite: func(r *httputil.ProxyRequest) {
-		r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "http", "localhost", "localhost"
-	}}
+	proxy, closeProxy := buildkitPassthrough(s.buildkitSocket)
+	defer closeProxy()
 	viewer := viewerOf(ctx)
 	cacheNS := s.buildCacheNamespace(viewer)
 	solver := grpc.NewServer(grpc.MaxRecvMsgSize(buildkitMaxMessage), grpc.MaxSendMsgSize(buildkitMaxMessage))
@@ -174,6 +169,46 @@ func (s *dockerEngine) serveDockerBuildControl(ctx context.Context, conn net.Con
 	})
 	server := &http2.Server{IdleTimeout: time.Minute}
 	server.ServeConn(conn, &http2.ServeConnOpts{Context: ctx, Handler: handler})
+}
+
+// buildkitPassthrough forwards a gRPC call to the buildkitd at socket as it
+// is (its headers, messages and trailers), over an HTTP/2 connection of its
+// own, which the returned func drops.
+func buildkitPassthrough(socket string) (*httputil.ReverseProxy, func()) {
+	transport := &http2.Transport{AllowHTTP: true, DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	return &httputil.ReverseProxy{Transport: transport, FlushInterval: -1, Rewrite: func(r *httputil.ProxyRequest) {
+		r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "http", "localhost", "localhost"
+	}, ModifyResponse: grpcTrailersOnlyAsTrailers}, transport.CloseIdleConnections
+}
+
+// grpcTrailersOnlyAsTrailers passes on the status of a call that ends before
+// it answers anything as trailers. buildkitd (grpc-go) ends such a call, an
+// error or a stream of no messages, with gRPC's Trailers-Only response: one
+// HEADERS frame that ends the stream, whose grpc-status, grpc-message,
+// grpc-status-details-bin and metadata stand where headers otherwise do.
+// ReverseProxy relays those as the response's headers and arms a flush that
+// can send them before the handler returns (FlushInterval -1 flushes at
+// once, on a timer's goroutine); sent that way, they are headers of a stream
+// that then ends without trailers, and the client gets "server closed the
+// stream without sending trailers" (Internal) in place of BuildKit's own
+// status and error details. As trailers they reach the client whether or not
+// the headers went first, as grpc-go's ServeHTTP sends a status.
+func grpcTrailersOnlyAsTrailers(res *http.Response) error {
+	if res.Header.Get("Grpc-Status") == "" {
+		return nil // gRPC sends grpc-status in the headers only in Trailers-Only
+	}
+	header := http.Header{}
+	for key, values := range res.Header {
+		if key == "Content-Type" {
+			header[key] = values
+		} else {
+			header[http.TrailerPrefix+key] = values
+		}
+	}
+	res.Header = header
+	return nil
 }
 
 // buildkitGatewayService is the frontend gateway's service, whose calls name
