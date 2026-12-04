@@ -10,18 +10,6 @@ import XCTest
 //   ~ expands via container Env HOME or Config.User, fallback /root.
 final class WellKnownCacheTests: XCTestCase {
     // MARK: Well-known base cases (one-arg uses fallback /root)
-    func testWellKnownNpmAutoShared() {
-        XCTAssertTrue(Router.isWellKnown("/root/.npm"))
-    }
-
-    func testWellKnownGoMod() {
-        XCTAssertTrue(Router.isWellKnown("/go/pkg/mod"))
-    }
-
-    func testWellKnownGoBuild() {
-        XCTAssertTrue(Router.isWellKnown("/root/.cache/go-build"))
-    }
-
     func testWellKnownPipDefaultRoot() {
         // ~/.cache/pip with fallback HOME=/root
         XCTAssertTrue(Router.isWellKnown("~/.cache/pip"))

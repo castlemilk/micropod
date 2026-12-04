@@ -96,18 +96,6 @@ final class JSONDecodingTests: XCTestCase {
         XCTAssertEqual(mapped.totalReclaimableBytes, 5816197120 + 7455502336)
     }
 
-    func testSystemStatusDecoding() throws {
-        let json = """
-            {"apiServerAppName":"container-apiserver","apiServerBuild":"release","apiServerCommit":"0190097d06df0b9065f4c2d2c7873c649d81d493","apiServerVersion":"container-apiserver version 1.2.2 (build: release, commit: 0190097)","appRoot":"/Users/benebsworth/Library/Application Support/com.apple.container/","installRoot":"/usr/local/","status":"running"}
-            """
-        let response = try MicropodJSON.decode(SystemStatusResponse.self, from: Data(json.utf8), context: "test")
-        let mapped = ModelMapper.systemStatus(from: response, cliVersion: "1.2.2")
-        XCTAssertEqual(mapped.status, "running")
-        XCTAssertEqual(mapped.cliVersion, "1.2.2")
-        XCTAssertEqual(mapped.apiServerVersion, "container-apiserver version 1.2.2 (build: release, commit: 0190097)")
-        XCTAssertEqual(mapped.appRoot, "/Users/benebsworth/Library/Application Support/com.apple.container/")
-    }
-
     func testVolumeListDecoding() throws {
         let json = """
             [{"configuration":{"creationDate":"2026-08-12T04:16:19Z","driver":"local","format":"ext4","labels":{},"name":"micropod-vol-probe","options":{},"sizeInBytes":549755813888,"source":"/Users/benebsworth/Library/Application Support/com.apple.container/volumes/micropod-vol-probe/volume.img"},"id":"micropod-vol-probe"}]

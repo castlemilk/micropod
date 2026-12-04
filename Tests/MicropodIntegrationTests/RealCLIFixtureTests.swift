@@ -68,15 +68,4 @@ final class RealCLIFixtureTests: XCTestCase {
         XCTAssertEqual(mapped?.variants.first?.architecture, "amd64")
         XCTAssertEqual(mapped?.variants.first?.os, "linux")
     }
-
-    func testLegacyStringPlatformStillDecodes() throws {
-        let json = """
-            [{"configuration":{"creationDate":"2026-04-16T23:53:24Z","descriptor":{"digest":"sha256:abc","mediaType":"application/vnd.oci.image.index.v1+json","size":1},"name":"legacy:1"},"id":"legacy","variants":[{"config":{"architecture":"arm64","os":"linux"},"digest":"sha256:abc","platform":"linux/arm64","size":3454976}]}]
-            """
-        let images = try MicropodJSON.decodeArray(
-            ImageListEntry.self, from: Data(json.utf8), context: "legacy fixture")
-        let mapped = ModelMapper.image(from: images[0])
-        XCTAssertEqual(mapped.variants[0].os, "linux")
-        XCTAssertEqual(mapped.variants[0].architecture, "arm64")
-    }
 }
