@@ -324,7 +324,9 @@ func TestDockerInit(t *testing.T) {
 	if code, out := run("echo ran; exit 7", 0); code != 7 || !strings.Contains(out, "ran") {
 		t.Errorf("exit %d %q, want 7", code, out)
 	}
-	if code, out := run("trap 'echo got-term; exit 42' TERM; sleep 10 & wait", syscall.SIGTERM); code != 42 || !strings.Contains(out, "got-term") {
+	// The trap ends the background sleep too: it shares the output pipe, which
+	// Wait reads until every writer closes it.
+	if code, out := run("trap 'kill $!; echo got-term; exit 42' TERM; sleep 10 & wait", syscall.SIGTERM); code != 42 || !strings.Contains(out, "got-term") {
 		t.Errorf("a forwarded SIGTERM: exit %d %q, want 42", code, out)
 	}
 	if code, _ := run("kill -KILL $$", 0); code != 128+9 {
