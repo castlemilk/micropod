@@ -49,6 +49,25 @@ version, build and executable digest. The Sparkle floor
 the guarded path can never run, or where the policy is `disruptive`, with
 the command that updates the host.
 
+### Commands at a glance
+
+| Command | What it does | Interrupts containers |
+| --- | --- | --- |
+| `micropod update [status] [--json]` | the app's, the CLI's and the HVF payload's versions, and the policy | no |
+| `micropod update check` | asks the app to check now; a standalone CLI asks the release channel | no |
+| `micropod update stage` | downloads and verifies a release and pre-stages its HVF payload | no |
+| `micropod update apply` | the app's guarded install; a hard replacement when the app is not running; a rig upgrade under policy `disruptive` | the last two, yes |
+| `micropod update apply --disruptive` | a rig upgrade ([rig-upgrade.md](rig-upgrade.md)) | yes |
+| `micropod update apply --abandon` | drops a rig upgrade that has not stopped anything | no |
+| `micropod update replace` | a hard replacement | yes |
+| `micropod update recover [--rig]` | reconciles a retained update transaction; with `--rig`, resumes or rolls back a rig upgrade | it may |
+| `micropod update verify` | the dedicated desktop's acceptance test across an app update | it runs test containers |
+| `micropod update cli [--rollback]` | updates or rolls back a standalone CLI | yes, unless `--wait-idle` |
+| `micropod update policy guarded\|disruptive` | how this host takes releases | no |
+| `micropod update auto on\|off\|status [--idle-after S]` | the app's automatic installs (needs the app) | no |
+| `micropod update channel stable\|qualification` | the app's channel (needs the app) | no |
+| `micropod update hvf status\|stage\|apply\|rollback\|prune` | the engine payload; `apply` and `rollback` are refused (exit 75) while containers run unless `--force` | with `--force`, yes |
+
 ## What a host sees
 
 - **Channel feeds.** `https://castlemilk.github.io/micropod/appcast.xml`
