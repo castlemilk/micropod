@@ -5,7 +5,7 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-staged=$(git diff --cached --name-only)
+staged=$(git diff --cached --name-only --diff-filter=d)  # deleted files have nothing to check
 [ -z "$staged" ] && exit 0
 
 fail=0

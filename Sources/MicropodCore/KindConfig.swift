@@ -17,7 +17,6 @@ public struct KindClusterConfig: Sendable, Equatable {
             protocol proto: String = "tcp"
         ) {
             self.containerPort = containerPort
-            // CI cache measurement: a one-file change (reverted before merge).
             self.hostPort = hostPort ?? containerPort
             self.listenAddress = listenAddress
             self.protocol = proto.lowercased()

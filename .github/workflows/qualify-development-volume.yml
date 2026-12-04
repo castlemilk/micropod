@@ -59,7 +59,7 @@ jobs:
       - name: Build Micropod CLI
         if: steps.cli.outputs.cache-hit != 'true'
         run: |
-          swift build --product micropod --manifest-cache local
+          swift build --product micropod
           mkdir -p .qualification-bin
           cp .build/debug/micropod .qualification-bin/micropod
       - name: Cache the built CLI
