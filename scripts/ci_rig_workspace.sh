@@ -16,7 +16,9 @@
 # Package.resolved change, or a new Xcode, builds from scratch, as it
 # restores no cache on a hosted runner. CLEAN_BUILD=true (a full dispatch,
 # the release gate, or a re-run with debug logging) deletes the build in
-# either mode. What was decided goes to $GITHUB_ENV as RIG_BUILD.
+# either mode, once per run attempt: build-test's second part on the same
+# runner keeps the build its first part made from scratch. What was decided
+# goes to $GITHUB_ENV as RIG_BUILD.
 #
 # It fails first when this job's processes tag the files they create with
 # com.apple.provenance (macOS provenance tracking, which a hosted runner
@@ -42,6 +44,10 @@ note() {
     [ -z "${GITHUB_ENV:-}" ] || echo "RIG_BUILD=$1" >>"$GITHUB_ENV"
 }
 
+# This run attempt, recorded in a build made from scratch for CLEAN_BUILD.
+attempt="run ${GITHUB_RUN_ID:-local} attempt ${GITHUB_RUN_ATTEMPT:-1}"
+cleaned_in_this_attempt() { [ "$(cat "$1/ci-rig-clean" 2>/dev/null)" = "$attempt" ]; }
+
 case "$mode" in
 '') ;;
 swift)
@@ -49,7 +55,7 @@ swift)
     key="toolchain $TOOLCHAIN inputs $INPUTS"
     stamp=.build/ci-rig-build
     reason=""
-    if [ "${CLEAN_BUILD:-false}" = true ]; then
+    if [ "${CLEAN_BUILD:-false}" = true ] && ! cleaned_in_this_attempt .build; then
         reason="a full run or a re-run with debug logging builds from scratch"
     elif [ ! -d .build ]; then
         reason="no build on this runner yet"
@@ -65,15 +71,22 @@ swift)
         rm -rf .build
         mkdir .build
         echo "$key" >"$stamp"
+        [ "${CLEAN_BUILD:-false}" != true ] || echo "$attempt" >.build/ci-rig-clean
         note "clean build: $reason"
+    elif [ "${CLEAN_BUILD:-false}" = true ]; then
+        note "the build an earlier job of this $attempt made from scratch ($key)"
     else
         note "incremental build on the runner's .build ($key)"
     fi
     ;;
 vmm)
-    if [ "${CLEAN_BUILD:-false}" = true ]; then
+    if [ "${CLEAN_BUILD:-false}" = true ] && ! cleaned_in_this_attempt vmm/target; then
         rm -rf vmm/target
+        mkdir -p vmm/target
+        echo "$attempt" >vmm/target/ci-rig-clean
         note "clean build: a full run or a re-run with debug logging builds from scratch"
+    elif [ "${CLEAN_BUILD:-false}" = true ]; then
+        note "the build an earlier job of this $attempt made from scratch"
     elif [ -d vmm/target ]; then
         note "incremental build on the runner's vmm/target"
     else
