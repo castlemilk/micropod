@@ -17,9 +17,23 @@
 # restores no cache on a hosted runner. CLEAN_BUILD=true (a full dispatch,
 # the release gate, or a re-run with debug logging) deletes the build in
 # either mode. What was decided goes to $GITHUB_ENV as RIG_BUILD.
+#
+# It fails first when this job's processes tag the files they create with
+# com.apple.provenance (macOS provenance tracking, which a hosted runner
+# never has): the Swift tests that check a copy's extended attributes or run
+# a copied executable fail there. The runner's PATH decides which bash, git
+# and python3 a job runs (scripts/ci_rig_runner.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode="${1:-}"
+
+probe="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ci-rig-provenance.XXXXXX")"
+if xattr -p com.apple.provenance "$probe" >/dev/null 2>&1; then
+    rm -f "$probe"
+    echo "::error title=Rig runner tags files with com.apple.provenance::This job's processes (its shell is ${BASH:-bash}) tag what they create, which no hosted runner does and some tests fail on. Reinstall the runner (scripts/ci_rig_runner.sh install puts macOS's own tools first on its PATH) and delete its work directory, whose files carry the tag."
+    exit 1
+fi
+rm -f "$probe"
 
 git clean -ffdx -q -e /.build -e /vmm/target
 

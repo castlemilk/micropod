@@ -180,13 +180,18 @@ cmd_install() {
 
 # write_keepalive <gh> <cuttle> <labels>: onboard-repo.sh's keepalive, with
 # what the rig's other keepalives add (a fixed name, the watchdog window),
-# the labels, and the tools ci.yml's macOS jobs use on PATH (Homebrew's node
-# and python3, rustup's cargo).
+# the labels, and the PATH its jobs get (register's config.sh writes it to
+# the runner's .path). macOS's own bash, git and python3 come first: on a Mac
+# with provenance tracking, Homebrew's tag every file they and their children
+# create with com.apple.provenance (Gamma-64GB's do), which a hosted runner
+# never does, and the Swift tests that check a copy's extended attributes or
+# run a copied executable then fail. rustup's cargo for vmm-rust; Homebrew
+# last, for anything else.
 write_keepalive() {
     printf '%s\n' \
         '#!/usr/bin/env bash' \
         'set -euo pipefail' \
-        "export PATH=\"/usr/local/bin:/opt/homebrew/bin:${HOME}/.cargo/bin:\$PATH\"" \
+        "export PATH=\"/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.cargo/bin:/usr/local/bin:/opt/homebrew/bin\"" \
         "TOKEN=\"\$('$1' api -X POST 'repos/${REPO}/actions/runners/registration-token' --jq .token)\"" \
         "exec '$2' agent github-runner register --watchdog-min-offline 35m --repo '${REPO}' --name \"cuttlefish-\$(hostname -s)\" --labels '$3' --token \"\$TOKEN\"" \
         >"$WRAPPER"
