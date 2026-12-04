@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [debug-warm, nodebug-warm]
+        mode: [debug-warm]
     env:
       MODE: ${{ matrix.mode }}
     steps:
@@ -52,37 +52,20 @@ jobs:
       - name: Build as restored
         run: |
           set -euo pipefail
-          flags=()
-          [ "$MODE" = nodebug-warm ] && flags=(-debug-info-format none --disable-index-store --manifest-cache local)
+          flags=(--build-tests)
+          [ "$MODE" = nodebug-warm ] && flags+=(-debug-info-format none --disable-index-store --manifest-cache local)
           echo "FLAGS=${flags[*]}" >> "$GITHUB_ENV"
-          time swift build --build-tests "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/b1.log" | grep -vE '\] Compiling ' | tail -30
+          time swift build "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/b1.log" | grep -vE '\] Compiling ' | tail -30
           echo "compiled $(grep -c -E '\] Compiling ' "$RUNNER_TEMP/b1.log" || true)"
       - name: Build after a change to MicropodCore's interface
         run: |
           set -euo pipefail
           read -ra flags <<< "$FLAGS"
           printf '\npublic func ciProbeMarker() -> Int { 1 }\n' >> Sources/MicropodCore/KindConfig.swift
-          time swift build --build-tests "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/b2.log" | grep -vE '\] Compiling ' | tail -30
+          time swift build "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/b2.log" | grep -vE '\] Compiling ' | tail -30
           echo "compiled $(grep -c -E '\] Compiling ' "$RUNNER_TEMP/b2.log" || true)"
           du -sh .build/* | sort -h
           du -sh .build/arm64-apple-macosx/debug/* | sort -h | tail -12
       - name: Whole suite on one runner
         run: time python3 scripts/ci_swift_test.py --jobs 4
 
-  go-slowest:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: .go-version
-          cache-dependency-path: |
-            guest/go.sum
-            guest/runner/go.sum
-      - name: Slowest guest/runner tests
-        run: |
-          cd guest/runner
-          go test -c -o "$RUNNER_TEMP/runner.test" .
-          time sudo "$RUNNER_TEMP/runner.test" -test.v 2>&1 | tee "$RUNNER_TEMP/go.log" | tail -3
-          grep -E '^\s*--- (PASS|FAIL|SKIP)' "$RUNNER_TEMP/go.log" | sed -E 's/.*--- (\w+): (\S+) \(([0-9.]+)s\)/\3 \1 \2/' | sort -rn | head -40
