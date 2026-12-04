@@ -1,149 +1,172 @@
 ---
 name: micropod
-description: Drive the Micropod Apple Silicon container engine via its 75-tool MCP server, 12 Connect/gRPC services, REST /v1 API, Docker Engine socket, and CLI. Covers the shared HVF Linux engine, isolated VM sandboxes, GitHub Actions runners (Testcontainers/Ryuk + Cuttlefish), 15-tool persistent caches, unified HVF Prometheus/OTLP telemetry, and signed self-updates. Routes to specialized companion skills for setup/onboarding (`micropod-setup`), container optimization (`micropod-container-optimizer`), and cache auditing/options reporting (`micropod-cache-optimizer`).
+description: Drive the Micropod container engine on an Apple silicon Mac — the shared hvf Linux machine behind a Docker Engine socket — through its 81-tool MCP server, 12 Connect/gRPC services, REST /v1 API and CLI. Covers containers, compose, sandboxes, dependency caches, extra volumes, telemetry and updates, and which commands interrupt running work. Routes to micropod-setup, micropod-container-optimizer and micropod-cache-optimizer.
 ---
 
 # Micropod
 
-Micropod is a rootless, Apple Silicon container engine built on a Rust Hypervisor.framework VMM (`micropod-vmm`), containerd 2.2, Virtio-FS, and persistent `caches.ext4` dependency caches.
+Micropod runs Linux containers on a Mac. Its default engine, **hvf**, is one Linux VM per user under
+`~/.micropod/hvf`, booted by Micropod's own VMM (`micropod-vmm`, Hypervisor.framework), with containerd inside, a
+Docker Engine API socket in front, and a separate cache disk (`caches.ext4`) for dependency caches. Other engines
+(`apple`, `docker`, `sandbox`, `ci`) are opt-in.
 
-## Skill Library Routing
+## Skill library
 
-Install the complete library with `npx skills add castlemilk/micropod` (or pick a single skill with `--skill <name>`):
+Install all four with `npx skills add castlemilk/micropod` (one: `--skill <name>`):
 
 | Skill | Use when the user asks to… |
 |---|---|
-| **`micropod`** (this skill) | Run containers/sandboxes/compose stacks, call MCP/Connect/REST/SDK APIs, inspect status, or manage lifecycles. |
-| **`micropod-setup`** | Install or onboard Micropod on a desktop Mac or headless CI rig, wire Docker CLI/Buildx/Testcontainers, register `micropod-mcp`, move storage to external APFS, configure Cuttlefish, or manage signed self-updates and rollback. |
-| **`micropod-container-optimizer`** | Audit or speed up Dockerfiles, Compose stacks, Testcontainers suites, GitHub runner jobs, Virtio-FS mounts, `linux/amd64` vs `linux/arm64` emulation, BuildKit cache mounts, or sandbox vs shared-engine placement. |
-| **`micropod-cache-optimizer`** | Audit live cache utilization across `caches.ext4`, BuildKit, build-context cache, SharedFS, images/volumes; diagnose cache skips (`cache explain`) and Go build duplication (`cache dedupe`); generate a ranked Options Report and observability recommendations. |
+| **`micropod`** (this skill) | run containers, sandboxes or compose stacks, call the MCP/Connect/REST/SDK APIs, read status, manage the engine |
+| **`micropod-setup`** | install or set up Micropod on a desktop Mac or headless rig, size the engine, wire Docker/Buildx/Testcontainers, register `micropod-mcp`, move storage, configure updates |
+| **`micropod-container-optimizer`** | speed up Dockerfiles, compose stacks, Testcontainers suites, runner jobs, mounts, `linux/amd64` emulation |
+| **`micropod-cache-optimizer`** | audit cache use (`caches.ext4`, BuildKit, build contexts, images, volumes), diagnose skips, report options |
 
-## Four Core Pillars
+## Surfaces
 
-1. **Shared HVF Engine (`hvf`, default on fresh installs)** — One shared Linux VM (`micropod-vmm` + containerd 2.2) backing Docker CLI, Compose, BuildKit, and `micropod` CLI. Measured on Apple M5 Max: 271 ms cold boot, ~7 MiB guest RAM per idle container, 1,000 live containers with 0 errors, 6.98 µs Virtio-FS readdir, 11.4 GiB/s published TCP, 0.2 ms capacity RPC.
-2. **Isolated VM Sandboxes (`sandbox`)** — Dedicated micro-VM per run for untrusted code or autonomous agents. Offline by default; `--allow-net` + `--allow-host` enforces host-side egress allowlists; `--secret NAME=ENV@host` performs host-side TLS secret substitution so raw credentials never enter the guest; checkpoints fork over APFS CoW in 10.7 ms median.
-3. **GitHub Actions Runners & Testcontainers** — Full Docker Engine API over Unix socket (`~/.micropod/docker.sock` / `<hvf-root>/run/docker.sock`), delegated family sockets (`docker_socket: any`), real Testcontainers + Ryuk 0.13.0 support (863 ms Postgres ready), CRI CPU weights for stable starts under 32-way compile load, and Cuttlefish drain-aware upgrades.
-4. **15-Tool Persistent Caches (`caches.ext4`)** — Automatic mounts & env injection for `gomod`, `gobuild`, `npm`, `pnpm`, `yarn`, `yarnberry`, `pip`, `uv`, `cargo`, `corepack`, `maven`, `gradle`, `bun`, `sccache`, and `playwright`. Features L0 content-hash-verified sharing (`gomod`, `npm`, `pnpm`), POSIX default ACLs, volatile overlayfs CoW views for untrusted PRs, and a crash fence (`.dirty`, `.meta/clean-stop`, `.trash`).
-
-## Programmatic Surfaces (Best First)
-
-| Surface | Endpoint / Binary | Best for |
+| Surface | Endpoint | Best for |
 |---|---|---|
-| **MCP server (75 tools)** | `micropod-mcp` (STDIO JSON-RPC 2.0, `~/.local/bin/micropod-mcp`) | AI coding agents (Claude Code, Cursor, Codex, Antigravity) |
-| **Connect / gRPC API (12 services)** | `unix://~/.micropod/api.sock` or `http://127.0.0.1:45454/api/micropod.v1.<Service>/<Method>` | Typed SDKs (Go, TypeScript, Swift), streaming logs/pulls |
-| **REST facade (70 routes)** | `unix://~/.micropod/api.sock` or `http://127.0.0.1:45454/v1/*` | Scripts, curl health/metrics/cache checks, SSE logs |
-| **Docker Engine API** | `unix://~/.micropod/docker.sock` (linked to HVF `run/docker.sock`) | Stock `docker`, Compose, Buildx, Testcontainers, GitHub runners |
-| **CLI** | `micropod` (`~/.local/bin/micropod`) | Interactive ops, setup, cache auditing, updates |
+| MCP server (81 tools) | `micropod-mcp` (`~/.local/bin/micropod-mcp`, STDIO JSON-RPC 2.0) | agents |
+| Connect / gRPC (12 services) | `unix://~/.micropod/api.sock`, `http://127.0.0.1:45454/api/micropod.v1.<Service>/<Method>` | typed SDKs (Go, TypeScript, Swift), streams |
+| REST | `unix://~/.micropod/api.sock`, `http://127.0.0.1:45454/v1/*` | scripts, curl |
+| Docker Engine API | `unix://$HOME/.micropod/hvf/run/docker.sock` (`micropod machine docker-endpoint`); docker context `micropod` | `docker`, compose, buildx, Testcontainers, GitHub runners |
+| CLI | `micropod` (`~/.local/bin/micropod`) | everything, plus setup and updates |
 
-Quick liveness probe:
 ```bash
 curl -s --unix-socket ~/.micropod/api.sock http://localhost/health   # {"status":"ok"}
-micropod status --json
+micropod status                                                      # machine, engine, containers, API
 ```
 
-## MCP Server (75 Tools)
+## Before you act
 
-Client config (`~/.claude.json`, `.mcp.json`, Cursor, Antigravity):
+The repository's [AGENTS.md](https://github.com/castlemilk/micropod/blob/master/AGENTS.md) is the full quick
+reference. The rules that matter most:
+
+- **Read-only, safe:** `micropod status`, `machine status|resources|capacity|disk|top|logs`, `update status`,
+  `update hvf status`, `machine volume ls|explain`, `cache status|ls|explain|policy`, `docker status`, `ps`, `df`,
+  and every `--dry-run`.
+- **Interrupts running containers:** `micropod machine stop|restart` (the CLI does not check for running containers),
+  `machine resize --restart --force`, `update hvf apply|rollback --force`, `update apply --disruptive`,
+  `update replace`, `update apply --force|--from`, and plain `update apply` when the app is not running or the policy
+  is `disruptive`.
+- **Needs the owner's approval on a shared rig:** anything that interrupts containers, any `--force`, deleting
+  containers, images, volumes or caches, cache policy and runtime changes, adding or removing host shares, and update
+  settings. On a Cuttlefish rig, `cuttle micropod upgrade` owns updates.
+- **Never:** delete `~/.micropod` or anything in it; delete the host's Go or package caches; remove or relink Docker
+  Desktop or OrbStack; bind-mount paths outside `$HOME` (`/tmp`, `/private/tmp`, `$TMPDIR`, `/Volumes/…` are refused —
+  use an extra volume grant).
+
+## MCP server
+
 ```json
-{
-  "mcpServers": {
-    "micropod": { "command": "micropod-mcp" }
-  }
-}
+{ "mcpServers": { "micropod": { "command": "micropod-mcp" } } }
 ```
-Use `"$HOME/.local/bin/micropod-mcp"` if `~/.local/bin` is not in the client's `PATH`.
 
-Tool inventory by domain:
-- **Containers (11):** `list_containers`, `run`, `start`, `stop`, `restart`, `kill`, `delete`, `inspect`, `exec`, `logs`, `stats`
-- **HVF Machine & Rig (12):** `rig_health`, `machine_status`, `machine_control`, `list_machines`, `machine_stats`, `machine_logs`, `engine_stats`, `runtime_mode`, `runtimes`, `runtime_set_default`, `runtime_update`, `runtime_status` (`runtime_manage`)
-- **Caches (9):** `cache_status` (includes live `metrics`, `sealed` Go store & `evictions.shortfall`), `cache_ls`, `cache_explain`, `cache_dedupe`, `cache_policy`, `cache_policy_set`, `cache_prune`, `build_cache_stats`, `df`
-- **Sandboxes (8):** `sandbox_run`, `sandbox_status`, `sandbox_exec`, `sandbox_files`, `sandbox_checkpoint`, `sandbox_checkpoints`, `sandbox_checkpoint_create`, `sandbox_checkpoint_delete`
-- **Images, Volumes, Networks, Compose (11):** `list_images`, `pull`, `push`, `list_volumes`, `volume_policy`, `volume_policy_set`, `list_networks`, `compose_up`, `compose_down`, `compose_ps`, `status`
-- **SharedFS (5):** `share_mount`, `share_unmount`, `share_list`, `share_sync`, `share_gc`
-- **Telemetry & Metrics (4):** `telemetry_health`, `telemetry_issues`, `telemetry_traces`, `metrics_history`
-- **Updates (6):** `update_status`, `update_check`, `update_apply`, `update_hvf_status`, `update_hvf_apply`, `update_hvf_rollback`
-- **Kubernetes opt-in (8):** `k8s_enable`, `k8s_disable`, `k8s_up`, `k8s_down`, `k8s_status`, `k8s_kubeconfig`, `k8s_load_image`, `k8s_images`
+Use `"$HOME/.local/bin/micropod-mcp"` when `~/.local/bin` is not on the client's `PATH`. The tools answer through the
+API daemon (`~/.micropod/api.sock`). Without it, the engine, cache, volume, payload and telemetry tools return an
+error, and the container, image and sandbox tools fall back to Apple's runtime and the CLI. The `update_*` tools need
+the Micropod app running.
 
-## Essential CLI Workflows
+| Task | Tools | CLI |
+|---|---|---|
+| Containers (11) | `list_containers`, `run`, `start`, `stop`, `restart`, `kill`, `delete`, `inspect`, `exec`, `logs`, `stats` | `micropod ps`, `run`, `start`, … `rm --force` |
+| Engine and rig (9) | `machine_status`, `machine_control`, `rig_health`, `rig_drain`, `engine_stats`, `runtime_mode`, `runtimes`, `runtime_set_default`, `runtime_update` | `micropod machine status\|start\|stop\|restart\|drain\|top`, `micropod runtime …` |
+| Extra volumes (5) | `machine_volumes`, `machine_volume_share`, `machine_volume_grant`, `machine_volume_revoke`, `machine_volume_explain` | `micropod machine volume ls\|share\|grant\|revoke\|explain` |
+| Caches (8) | `cache_status`, `cache_ls`, `cache_explain`, `cache_dedupe`, `cache_policy`, `cache_policy_set`, `cache_prune`, `build_cache_stats` | `micropod cache …`, `micropod build-cache stats` |
+| Images, volumes, networks, compose (9) | `list_images`, `pull`, `push`, `list_volumes`, `list_networks`, `df`, `compose_up`, `compose_down`, `compose_ps` | `micropod images`, `pull`, `push`, `volumes`, `networks`, `df`, `compose …` |
+| Sandboxes (8) | `sandbox_run`, `sandbox_exec`, `sandbox_files`, `sandbox_status`, `sandbox_checkpoint`, `sandbox_checkpoints`, `sandbox_checkpoint_create`, `sandbox_checkpoint_delete` | `micropod sandbox …` |
+| Updates (6) | `update_status`, `update_check`, `update_apply`, `update_hvf_status`, `update_hvf_apply`, `update_hvf_rollback` | `micropod update …`, `micropod update hvf …` |
+| Telemetry and metrics (4) | `telemetry_health`, `telemetry_issues`, `telemetry_traces`, `metrics_history` | `micropod telemetry …`, `micropod metrics` |
+| Synchronized shares (5) | `share_mount`, `share_unmount`, `share_list`, `share_sync`, `share_gc` | `micropod share …` |
+| Kubernetes, opt-in (8) | `k8s_status`, `k8s_enable`, `k8s_disable`, `k8s_up`, `k8s_down`, `k8s_kubeconfig`, `k8s_load_image`, `k8s_images` | `micropod k8s …` |
+| Apple runtime (8) | `status`, `runtime_status`, `runtime_manage`, `list_machines`, `machine_stats`, `machine_logs`, `volume_policy`, `volume_policy_set` | `micropod runtime status`, `micropod machines` |
 
-### Shared HVF Engine
+Two defaults differ between MCP and CLI: `machine_control` refuses a stop or restart while containers run unless
+`force`, and the CLI's `machine stop|restart` do not check; `cache_prune` is a dry run unless `apply: true`, and the
+CLI's `cache prune` evicts unless `--dry-run`.
+
+## CLI
+
+### The engine
 ```bash
-micropod machine start
 micropod machine status --json
-micropod machine capacity --json       # CPU, mem, PSI pressure, container families, headroom
-micropod machine top --families        # live per-container/family CPU, mem, IO, sparklines
-micropod machine disk --json           # OS disk + caches.ext4 virtual vs sparse host bytes
+micropod machine resources            # vCPUs, memory, disks: now, next start, in use, bounds
+micropod machine capacity --json      # CPU, memory, pressure (PSI), container families, headroom
+micropod machine top --families       # per-container and per-family CPU, memory, IO
+micropod machine disk --json          # OS and cache disk: image size, filesystem, bytes on the Mac
 micropod machine logs -n 100
 ```
 
-### Containers & Dependency Caches
+### Containers and dependency caches
 ```bash
-# Default: all enabled tools attach under default scope
-micropod run --runtime hvf golang:1.24 -- go test ./...
-
-# Narrow tools or isolate scope per container
+micropod run --runtime hvf golang:1.24 -- go test ./...                       # caches attach by default
 micropod run --runtime hvf --cache go,npm --cache-scope ci-backend node:22 -- npm test
 micropod run --runtime hvf --cache off alpine:3.20 -- echo clean
-
-# Cache diagnostics & safe dry-run prune
 micropod cache status
-micropod cache ls
 micropod cache explain <container>
-micropod cache dedupe --buckets 32
 micropod cache prune --max-bytes 16g --dry-run
 ```
 
-### Isolated VM Sandboxes
+### Extra host directories
+Bind mounts resolve under one workspace (`$HOME` by default). For data on another volume, attach it once and grant it
+per project or per runner:
 ```bash
-# Offline disposable sandbox (rootfs discarded on exit)
-micropod sandbox run node:22 -- node -e 'console.log(1)'
+micropod machine volume share add data /Volumes/Data      # then one `micropod machine restart`
+micropod machine volume grant acme-ml-data --source /Volumes/Data/acme-ml --target /data --auto-mount --project acme-ml
+micropod machine volume explain --project acme-ml --trust trusted
+```
+`--runner` matches the labels `io.micropod.runner`, `io.micropod.github.repository`, `github.repository` and
+Cuttlefish's `cuttle.owner`; `--project` matches `io.micropod.project` or a cache scope `<project>` / `cf-<project>-*`;
+`--scope` matches the cache scope. Untrusted containers get a grant read-only unless `--no-untrusted-ro`.
 
-# Read-only copy-on-write host mount (host untouched unless :rw + --allow-host-writes)
+### Sandboxes
+```bash
+micropod sandbox run node:22 -- node -e 'console.log(1)'          # offline; the rootfs is discarded on exit
 micropod sandbox run --mount ./src:/workspace python:3.12 -- python /workspace/test.py
-
-# Scoped egress + host-side TLS secret substitution (raw secret never enters VM)
 micropod sandbox run --allow-net --allow-host api.github.com \
-  --secret GITHUB_TOKEN=GH_TOKEN@api.github.com \
-  ghcr.io/org/agent:latest -- sh -c 'curl -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/user'
-
-# Warm APFS CoW checkpoints (~10.7 ms fork)
+  --secret GITHUB_TOKEN=GH_TOKEN@api.github.com ghcr.io/org/agent:latest -- sh -c 'curl -s https://api.github.com/user'
 micropod sandbox checkpoint create warm-py --allow-net python:3.12 -- pip install pytest
 micropod sandbox run --from warm-py -- pytest
 ```
 
-### Telemetry, Disk Usage & On-Demand Tracing (HVF-Native)
+### Telemetry and disk use
 ```bash
-micropod df [--json]                           # HVF images, containers, volumes, BuildKit, caches.ext4 & host APFS disks
-micropod telemetry health                      # Auto-resolves running shared HVF engine (no CI worker required)
-micropod telemetry issues                      # Surfaces Docker API errors, Virtio-FS, Ryuk & actionable cache skips
-micropod telemetry metrics --format prometheus # Unified VMM + HVF caches + APFS disks + sealed Go + depproxy
-micropod telemetry trace enable                # Zero overhead when off; toggles live on vmm-telemetry.sock
-micropod telemetry trace dump --summary
-micropod telemetry trace disable
+micropod df --json
+micropod telemetry health                       # the CI worker when one is set up, else the hvf machine
+micropod telemetry issues
+micropod telemetry metrics --format prometheus
+micropod telemetry trace enable && micropod telemetry trace dump --summary && micropod telemetry trace disable
 ```
 
-## Connect / gRPC Services (12) & REST Endpoints (69)
+## Connect and REST
 
-Services mounted under `/api/micropod.v1.<Service>/<Method>`:
-`ContainerService`, `ImageService`, `VolumeService`, `NetworkService`, `ComposeService`, `SystemService`, `MachineService`, `SandboxService`, `CacheService`, `RigService`, `TelemetryService`, `K8sService`.
+Services under `/api/micropod.v1.<Service>/<Method>`: `ContainerService`, `ImageService`, `VolumeService`,
+`NetworkService`, `ComposeService`, `SystemService`, `MachineService`, `SandboxService`, `CacheService`,
+`RigService`, `TelemetryService`, `K8sService`.
 
-Key REST endpoints (send `-H 'Content-Type: application/json'` on every `POST`/`PUT`, even with empty body, or the server returns `415`):
+Send `Content-Type: application/json` on every `POST` and `PUT`, even with an empty body, or the server answers `415`.
+
 - `GET /health`, `GET /metrics`
-- `GET /v1/rig/health`, `GET /v1/rig/capacity`, `GET|PUT /v1/rig/mode`
+- `GET /v1/rig/health`, `GET /v1/rig/capacity`, `GET|PUT /v1/rig/mode`, `GET|PUT /v1/rig/resources`
+- `GET|POST|DELETE /v1/rig/drain`, `GET /v1/rig/volumes`, `POST /v1/rig/volumes/explain`
 - `GET /v1/caches`, `GET /v1/caches/dedupe`, `GET|PUT /v1/caches/policy`, `GET /v1/caches/explain/{id}`, `POST /v1/caches/prune`
-- `GET /v1/ci/health`, `GET /v1/ci/metrics`, `GET /v1/ci/traces`, `POST /v1/ci/tracing/{enable,disable}`
-- `GET /v1/containers`, `POST /v1/containers`, `GET /v1/containers/{id}/logs`, `GET /v1/usage`, `GET /v1/stats`
+- `GET /v1/ci/health`, `GET /v1/ci/metrics`, `GET /v1/ci/traces`
+- `GET|POST /v1/containers`, `GET /v1/containers/{id}/logs`, `GET /v1/usage`, `GET /v1/stats`
 - `GET /v1/rig/hvf/update`, `POST /v1/rig/hvf/update/rollback`, `POST /v1/rig/hvf/link-socket`
 
-Full interactive explorer & schemas: `https://castlemilk.github.io/micropod/api/`
+Component versions (useful after an app-only update, when services can lag the app):
+`SystemService/Ping` → `.components[] | {name, version, state}`.
+
+Explorer and schemas: `https://castlemilk.github.io/micropod/api/`.
 
 ### SDKs
-- **TypeScript:** `npm i @micropod/sdk` (`createMicropodClient("http://127.0.0.1:45454")`, plus `Sandbox.start({...})` for long-lived sandboxes)
-- **Go:** `github.com/castlemilk/micropod/sdk/go` (`micropod.NewClient("http://127.0.0.1:45454/api", micropod.WithConnectOptions(connect.WithProtoJSON()))`)
-- **Swift:** `MicropodSDK` SwiftPM package (`MicropodClient(baseURL:)`)
+- **TypeScript:** `npm i @micropod/sdk` (`createMicropodClient("http://127.0.0.1:45454")`, `Sandbox.start({...})`)
+- **Go:** `github.com/castlemilk/micropod/sdk/go`
+- **Swift:** `MicropodSDK` (SwiftPM)
 
-## Operational Gotchas
-- **API security:** `:45454` binds loopback only, refuses non-loopback `Host` / foreign `Origin`, and rejects `POST`/`PUT` without a JSON/Connect/gRPC `Content-Type`. Prefer `unix://~/.micropod/api.sock` for local scripts and owner-only policy changes (`docker_socket`, `default_limits` require the owner's Unix socket).
-- **Bind mount root:** HVF bind mounts resolve under the machine's configured workspace (`$HOME` by default; change with `micropod machine install --workspace <dir>`).
-- **Sandbox `micropod.json` trust:** A repo's `micropod.json` that grants host access (mounts, ports, `allow_net`, secrets) is refused until reviewed and trusted via `micropod sandbox trust`; any edit revokes trust automatically.
-- **Destructive prune safety:** `cache_prune` over MCP/REST defaults to dry-run (`apply: true` required to evict), whereas CLI `micropod cache prune` evicts unless `--dry-run` is passed — always pass `--dry-run` first when auditing!
+## Gotchas
+- **API security:** `:45454` listens on loopback only. Owner-only changes (`docker_socket`, `default_limits`, host
+  shares and grants) are accepted only on the Unix socket `~/.micropod/api.sock`.
+- **Sandbox `micropod.json`:** a repository's `micropod.json` that grants host access is refused until
+  `micropod sandbox trust`; any edit revokes the trust.
+- **Updates:** an app-only (Sparkle) update does not restart launchd-owned services or activate a new engine payload;
+  `micropod update status` and `Ping` components show what lags. See `docs/update-system.md` in the repository.

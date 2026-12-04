@@ -802,7 +802,7 @@
           ]
         },
         "projects": {
-          "description": "Project patterns matching io.micropod.project or cf-<project>-* cache scopes.",
+          "description": "Project patterns, case-insensitive; match the label io.micropod.project, or a cache scope that equals the pattern or is cf-<pattern>-*.",
           "items": {
             "type": "string"
           },
@@ -816,7 +816,7 @@
           "type": "boolean"
         },
         "runners": {
-          "description": "GitHub runner / repo patterns (e.g. dorja-labs/sfh-next); matches io.micropod.runner, github.repository, and Cuttlefish cuttle.owner.",
+          "description": "GitHub runner / repository patterns (e.g. owner/repo), case-insensitive; match the labels io.micropod.runner, io.micropod.github.repository, github.repository and Cuttlefish's cuttle.owner (its whole value or its last path segment; '/' also matches '_').",
           "items": {
             "type": "string"
           },
@@ -826,7 +826,7 @@
           ]
         },
         "scopes": {
-          "description": "Glob patterns matched against io.micropod.cache.scope.",
+          "description": "Glob patterns matched against the container's cache scope (io.micropod.cache.scope, else the cache policy's default scope).",
           "items": {
             "type": "string"
           },
@@ -1101,7 +1101,7 @@
           "type": "string"
         },
         "runtime": {
-          "description": "apple | docker | sandbox | ci | hvf; ci is this account's persistent Linux CI worker (`micropod ci start`), hvf is the shared Linux machine, started on first run once installed with `micropod machine install`.",
+          "description": "apple | docker | sandbox | ci | hvf; ci is this account's persistent Linux CI worker (`micropod ci start`), hvf is the shared Linux machine, started on first run once set up with `micropod setup`.",
           "type": "string"
         }
       },
@@ -1813,7 +1813,7 @@
     "name": "stats"
   },
   {
-    "description": "Runtime status: running/stopped + CLI + apiserver versions.",
+    "description": "The Apple runtime's state (running or stopped) and its CLI and apiserver versions. For the shared HVF machine use machine_status; for the whole rig, rig_health.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -1839,7 +1839,7 @@
     "name": "stop"
   },
   {
-    "description": "The Linux CI worker's health verdict (healthy, degraded or unhealthy) with its warnings, engine, workloads and cache totals. A tool error when no worker runs.",
+    "description": "Health verdict (healthy, degraded or unhealthy) with its warnings, engine, workloads and cache totals, from the Linux CI worker when one is set up, else the shared HVF machine. A tool error when neither answers.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -1848,7 +1848,7 @@
     "name": "telemetry_health"
   },
   {
-    "description": "The CI worker's recent request issues (slow or failed guest API calls) and warnings.",
+    "description": "Recent request issues (slow or failed guest API calls) and warnings, from the CI worker when one is set up, else the shared HVF machine.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -1857,7 +1857,7 @@
     "name": "telemetry_issues"
   },
   {
-    "description": "The CI worker's traces as OTLP/JSON (resourceSpans from the VMM and the guest).",
+    "description": "Traces as OTLP/JSON (resourceSpans from the VMM and the guest), from the CI worker when one is set up, else the shared HVF machine.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -1866,7 +1866,7 @@
     "name": "telemetry_traces"
   },
   {
-    "description": "Install a downloaded app update: quits Micropod, Sparkle applies it, app relaunches.",
+    "description": "Install the update the Micropod app downloaded (the guarded Sparkle path): the app quits, Sparkle replaces it and the app relaunches. Needs the app running. It neither restarts launchd-owned services nor activates a new HVF payload (update_hvf_apply). A rig whose update policy is disruptive takes releases with `micropod update apply --disruptive` (a Cuttlefish rig: `cuttle micropod upgrade`), which no tool runs.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -1875,7 +1875,7 @@
     "name": "update_apply"
   },
   {
-    "description": "Trigger a background app update check (Sparkle) via the Micropod app.",
+    "description": "Ask the Micropod app's updater (Sparkle) to check for a newer version now. Needs the app running.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -1898,7 +1898,7 @@
     "name": "update_hvf_apply"
   },
   {
-    "description": "Return the HVF machine to its last known-good payload (probed after the restart). Deferred, as a tool error, while containers run or idleness cannot be confirmed, unless force is true.",
+    "description": "Return the HVF machine to its last known-good payload (probed after the restart). A successful apply makes its payload known-good, so after one this changes nothing: `micropod update hvf rollback --previous` reverts an apply. Deferred, as a tool error, while containers run or idleness cannot be confirmed, unless force is true.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1921,7 +1921,7 @@
     "name": "update_hvf_status"
   },
   {
-    "description": "Last-known app update state (checking/upToDate/updateAvailable/installing).",
+    "description": "The Micropod app's last-known update state (checking, upToDate, updateAvailable, readyToInstall, installing, error). Needs the app running. The HVF payload's state is update_hvf_status.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},

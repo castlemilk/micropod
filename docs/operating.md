@@ -1,0 +1,153 @@
+# Operating the Micropod engine
+
+The engine is the **hvf machine**: one Linux VM per user under `~/.micropod/hvf` (`MICROPOD_HVF_ROOT`), booted by
+`micropod-vmm`, with containerd inside and a Docker Engine API socket at `~/.micropod/hvf/run/docker.sock`. This page
+covers setting it up, sizing it, what it can mount, the app and the services around it, and the messages that need no
+action. Updates are in [update-system.md](update-system.md); extra host directories in
+[project-runner-volumes.md](project-runner-volumes.md). [AGENTS.md](../AGENTS.md) has the quick reference: which
+commands are safe and which interrupt work.
+
+## Set it up
+
+```bash
+micropod setup --dry-run                              # the plan; changes nothing
+micropod setup --headless --autostart --docker --use  # a rig or a Mac without the app
+```
+
+`--headless` already implies `--autostart`, `--docker` and `--use`. It runs ten steps, each reported as done, kept,
+skipped or failed:
+
+| Step | What it does |
+| --- | --- |
+| runtime files | copies `micropod-vmm`, the kernel, the initrd and the guest tools from the app bundle or the CLI package |
+| disk | clones the package's base disk (`hvf-base-disk.ext4`, or decompresses `.ext4.zst`) |
+| cache disk | creates a sparse ext4 disk for dependency caches |
+| start | launchd starts the machine when `--autostart` loads its LaunchAgent; otherwise setup starts it |
+| default runtime | leaves the default runtime alone unless `--make-default` (a fresh install defaults to `hvf`) |
+| autostart | the LaunchAgent `com.skunkworq.micropod.machine` (`micropod machine autostart on`) |
+| api | the LaunchAgent `com.skunkworq.micropod.api` |
+| links | `~/.local/bin/micropod` and `micropod-mcp` |
+| sandbox-kernel | refreshes the sandbox kernel when one is available |
+| docker | the docker context `micropod`, selected (`micropod docker install --use`) |
+
+Without `--headless`, setup runs the first five steps and adds only what `--autostart`, `--docker` and `--use` ask for.
+Running it again keeps what is there.
+
+## What a new machine gets
+
+| Resource | Default | Where it comes from |
+| --- | --- | --- |
+| vCPUs | 4 | `HVFMachineConfig` `cpus` ([HVFMachineLayout.swift](../Sources/MicropodRuntime/HVF/HVFMachineLayout.swift)) |
+| memory | 4 GiB | `HVFMachineConfig` `memoryMiB` (4096) |
+| OS disk | 4 GiB | the size of the base disk setup clones (`SIZE_MB=4096` in [ci/build-base-disk.sh](../ci/build-base-disk.sh)) |
+| cache disk | 32 GiB | `HVFMachineBootstrap.defaultCacheDiskBytes` |
+
+`--cpus` and `--memory-mib` size a new machine. `--disk-size` (default 64g) applies only to a disk made from an OCI
+image (`--disk-image`); the cloned base disk keeps its 4 GiB. Grow it afterwards (next section).
+
+## Size it for CI
+
+The defaults are too small for CI. Images, containers, volumes and BuildKit's cache live on the OS disk, and 4 GiB
+fills after a few images. Four vCPUs and 4 GiB of memory suit a laptop, not parallel CI jobs.
+
+Leave the Mac about 2 cores and about 30% of its memory:
+
+| This Mac | vCPUs | memory | `machine resources` allows up to |
+| --- | --- | --- | --- |
+| 10 cores, 16 GB | 8 | 8 GiB | 8 GiB |
+| 12 cores, 32 GB | 10 | 22 GiB | 24 GiB |
+| 14 cores, 64 GB | 12 | 44 GiB | 48 GiB |
+| 18 cores, 128 GB | 16 | 88 GiB | 96 GiB |
+
+The upper bound is the Mac's memory less a quarter of it (at least 8 GiB) kept for macOS. For a CI rig, give the OS disk
+at least 128 GiB and the cache disk 64 to 128 GiB. Both disks are sparse: the Mac stores only what the guest writes.
+
+```bash
+micropod machine resources                                    # now, next start, in use, bounds
+micropod machine resize --cpus 16 --memory 88g --disk 128g --cache-disk 128g --dry-run
+micropod machine resize --cpus 16 --memory 88g --disk 128g --cache-disk 128g
+micropod machine resize --restart                             # apply now; refused while containers run
+```
+
+| Change | When it applies |
+| --- | --- |
+| `--cache-budget`, `--cache-max-age`, `--cache-min-free` | at once |
+| `--cpus`, `--memory` | at the next restart |
+| `--disk`, `--cache-disk` | grown offline before the next boot; a disk never shrinks |
+| `--restart` | restarts now; while containers run it refuses and keeps the change, unless `--force` (stops them) |
+| `--revert` | drops a change that has not applied yet |
+
+If the first boot with a new size fails, the supervisor goes back to the previous vCPUs and memory and records why.
+Details: [shared-engine-rig.md, Sizing the machine](shared-engine-rig.md#sizing-the-machine).
+
+## Machine commands
+
+| Command | What it does | Interrupts containers |
+| --- | --- | --- |
+| `micropod machine status [--json]` | phase, pids, restarts, endpoints, capabilities | no |
+| `micropod machine start` | boots it and waits for Docker | no |
+| `micropod machine stop` | powers the guest off | **yes, at once** |
+| `micropod machine restart` | stop, then start | **yes, at once** |
+| `micropod machine install …` | installs or changes assets; refuses while the machine runs | `--replace-disk` discards images, containers and volumes |
+| `micropod machine autostart on\|off\|status` | the LaunchAgent that starts the machine at login and stops it cleanly at logout | `on` and `off` refuse while containers run, unless `--force` |
+| `micropod machine resources`, `resize` | size; see above | only `resize --restart --force` |
+| `micropod machine disk [grow]` | disk sizes; grows a stopped machine's disks | no |
+| `micropod machine capacity`, `top`, `logs` | headroom, per-container use, console log | no |
+| `micropod machine docker-endpoint` | prints `unix://…/run/docker.sock` for `DOCKER_HOST` | no |
+
+The MCP tool `machine_control` and the API's `ControlMachine` refuse a stop or restart while containers run unless
+`force` is set. The CLI's `machine stop` and `machine restart` do not check.
+
+## Bind mounts: one workspace root
+
+The machine shares one host directory, the workspace: your home directory unless `machine.json` says otherwise
+(`micropod machine install --workspace <dir>` with the machine stopped; `--workspace ""` turns host bind mounts off). A bind source must be
+inside it. Anything else is refused with `bind source is outside the configured workspace`. That includes:
+
+- `/tmp` and `/private/tmp`;
+- `$TMPDIR` (`/var/folders/…`), where some tools write files they then bind-mount;
+- `/Volumes/…` and any other volume.
+
+Put the files under `$HOME`, or set `TMPDIR` to a directory under `$HOME` for a tool that binds temporary files. For
+data that must stay on another volume, attach it as an extra share and grant it
+([project-runner-volumes.md](project-runner-volumes.md)).
+
+A bind may not reach the machine's own directory, `~/.micropod/hvf`. A bind source inside it is refused, and a bind
+that covers it (`-v $HOME:/h`) shows an empty directory there.
+
+## The app and the services
+
+The menu bar icon is the Micropod app. It shows only while the app runs. The app adds no login item of its own: add
+`Micropod.app` in System Settings → General → Login Items to have it at login. The engine does not need the app.
+
+| Piece | Runs as | At login | After a crash |
+| --- | --- | --- | --- |
+| Micropod.app (menu bar, windows, Sparkle updates) | the app | only with a login item | not restarted |
+| The machine, with autostart on | LaunchAgent `com.skunkworq.micropod.machine` running `micropod machine serve --link-socket` | started | see below |
+| The machine, without autostart | a detached supervisor started by `machine start`, `micropod run --runtime hvf` or the API | not started; the next on-demand start boots it | see below |
+| The API (`~/.micropod/api.sock`, `:45454`) | LaunchAgent `com.skunkworq.micropod.api` (setup `--headless`), else the app's own agent | started (LaunchAgent) | the LaunchAgent restarts a crashed API |
+| Retained services (`docker-shim`, `api-server`, `shared-fs`) | LaunchAgents `com.skunkworq.micropod.service.<id>`, registered by the app on a host with the dedicated Apple runtime | started | restarted (`KeepAlive`) |
+
+The supervisor relaunches a VMM that exits unexpectedly, after 1 s at first and up to 30 s later. It gives up after five
+rapid failures in a row (each before the engine answered or within a minute of its launch) and marks the machine
+`failed`. launchd restarts a supervisor that
+crashed, not one that gave up or one stopped with `micropod machine stop`. At logout or shutdown launchd sends the
+supervisor SIGTERM, and the guest powers off cleanly. Without autostart nothing stops it cleanly at logout.
+
+Quitting the app stops only the agents it started itself. The machine, the LaunchAgents and their containers keep
+running.
+
+## Messages that need no action
+
+| Message | Where | What it means |
+| --- | --- | --- |
+| `note: did not link /Users/<you>/.micropod/docker.sock: failedPrecondition: another daemon is actively listening on /Users/<you>/.micropod/docker.sock; stop it or pass --force to replace it with the HVF socket` | `machine start`, `machine restart`, `logs/supervisor.log` | Another process listens on `~/.micropod/docker.sock`, for example Micropod's Docker shim for the Apple runtime, whose default socket that is. The machine runs. Its socket is `~/.micropod/hvf/run/docker.sock`, which the `micropod` docker context and `DOCKER_HOST=$(micropod machine docker-endpoint)` use. Only a client that hard-codes `~/.micropod/docker.sock` is affected; `micropod machine link-socket --force` takes the path over (the owner's call). |
+| `note: left /Users/<you>/.micropod/docker.sock alone: … is not the standard machine root; …` | `machine start` with another `MICROPOD_HVF_ROOT` | A throwaway machine never takes the rig's Docker link. |
+| `note: this host runs CI (Cuttlefish), which names the cache tier of every container it creates; containers without io.micropod.cache.trust stay trusted here, so your own docker run warms the caches. …` | `micropod machine install` on a Cuttlefish host | Nothing changed. Cuttlefish labels the trust tier of its own containers. Yours stay trusted unless you choose `micropod cache policy --default-trust untrusted`. |
+| ``guest tools ship BuildKit: `micropod machine buildkit-endpoint` names its socket`` | `micropod machine install`, `micropod setup` | BuildKit is present. `docker build` already works on the Docker socket (`machine status`: `docker build: ready (docker socket)`; `micropod docker status`: `builder: the context's own builder`). You need no remote builder. `micropod machine builder install` is only for an engine whose status says `fallback builder only`. |
+
+## See also
+
+- [shared-engine-rig.md](shared-engine-rig.md): trust tiers, delegated Docker sockets, capacity and admission.
+- [amd64-emulation.md](amd64-emulation.md): `linux/amd64` containers.
+- [storage-location.md](storage-location.md): moving runtime data to another APFS volume.

@@ -87,7 +87,7 @@ Micropod runs `linux/amd64` containers via QEMU 10.0.13 `binfmt_misc` (TCG). Sta
      COPY --from=builder /out/app /app
      ENTRYPOINT ["/app"]
      ```
-   - On pure arm64 CI rigs that should fail fast rather than silently emulating amd64, disable emulation: `micropod machine install --amd64 off` (takes effect on next machine boot).
+   - On pure arm64 CI rigs that should fail fast rather than silently emulating amd64, disable emulation: `micropod machine install --amd64 off` (it refuses while the machine runs: `micropod machine stop` first, which interrupts containers; on a shared rig, the owner's call).
 
 ## Step 4: Optimize Virtio-FS & Volume Mounts
 
@@ -95,7 +95,7 @@ Micropod's Virtio-FS driver uses kernel notification invalidation (`6.98 µs` re
 
 - **Keep source code on Virtio-FS bind mounts; move heavy write-churn directories off host binds:**
   - Put `node_modules/`, Rust `target/`, Python `.venv/`, Next.js `.next/`, Gradle `.gradle/`, and database data directories (`PGDATA`) into **named Docker volumes**, **`tmpfs`**, or **Micropod's automatic 15-tool `caches.ext4`** rather than macOS host bind mounts.
-- **Avoid mounting `$HOME` or `/` wholesale:** mount only the repo root (must sit inside the HVF workspace, `$HOME` by default).
+- **Avoid mounting `$HOME` or `/` wholesale:** mount only the repo root. It must sit inside the HVF workspace (`$HOME` by default): `/tmp`, `/private/tmp`, `$TMPDIR` (`/var/folders/…`) and `/Volumes/…` are refused (`bind source is outside the configured workspace`). For data on another volume, use `micropod machine volume share` and `grant`.
 - **For parallel read-mostly workspaces with isolated per-container writes:** use `micropod share mount <src>` (APFS `clonefile` + 256 KiB chunk dedup) or sandbox CoW `--mount ./src:/workspace` instead of copying gigabytes per container.
 - **Check Spotlight overhead on host repos:** for very large monorepos on macOS, consider a Spotlight-excluded APFS volume (`micropod storage dev-volume help`).
 
@@ -128,15 +128,15 @@ Audit every `Dockerfile` against this checklist:
 - **Mount ephemeral DB storage on `tmpfs` and disable fsync for test DBs:**
   - Postgres: `-e POSTGRES_HOST_AUTH_METHOD=trust`, command `postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off`, and tmpfs `/var/lib/postgresql/data`.
 - **Use explicit lightweight healthchecks** (`interval: 500ms`, `retries: 20`) instead of multi-second `sleep` waits in Compose stacks.
-- **Check Docker socket routing:** verify `DOCKER_HOST` points to `~/.micropod/docker.sock` (or `micropod` context is active) so Testcontainers doesn't accidentally hit a slower legacy runtime.
+- **Check Docker socket routing:** verify `DOCKER_HOST` is `$(micropod machine docker-endpoint)` (`unix://$HOME/.micropod/hvf/run/docker.sock`), or that the `micropod` docker context is active, so Testcontainers doesn't hit another runtime. `~/.micropod/docker.sock` leads there only when `micropod machine link-socket` (or `machine start`) made the link; `micropod docker status` shows it on its `canonical link:` line.
 
 ### Concurrency, CPU Limits & Memory Sizing
 - **Check `default_limits` in cache/machine policy (`micropod cache policy show`):**
   - `job` gives containers without explicit limits `1 CPU, 1 GiB RAM, 512 PIDs` — safe for dense multi-tenant CI, **but throttles single heavy compiler/linker containers!**
   - Switch to `--default-limits none` on dedicated dev laptops or pass explicit `--cpus` / `--memory` flags on heavy CI build steps.
 - **Check guest PSI pressure in `micropod machine capacity --json`:**
-  - High `cpu` PSI + slow container starts → reduce parallel compile jobs per container (`GOMAXPROCS`, `CARGO_BUILD_JOBS`, `make -j`) or grow HVF VM vCPUs (`micropod machine install --cpus N`).
-  - High `memory` PSI or OOM kills → grow VM memory (`micropod machine install --memory-mib N`) or cap memory-hungry JVM/Node heaps (`NODE_OPTIONS=--max-old-space-size=...`, `GRADLE_OPTS=-Xmx...`).
+  - High `cpu` PSI + slow container starts → reduce parallel compile jobs per container (`GOMAXPROCS`, `CARGO_BUILD_JOBS`, `make -j`) or grow the machine's vCPUs (`micropod machine resize --cpus N`, applied at the next restart).
+  - High `memory` PSI or OOM kills → grow the machine's memory (`micropod machine resize --memory 32g`, applied at the next restart) or cap memory-hungry JVM/Node heaps (`NODE_OPTIONS=--max-old-space-size=...`, `GRADLE_OPTS=-Xmx...`).
 - **Clean up zombie/stopped containers:** enforce `--rm` / `AutoRemove` on ephemeral CI and test containers, or verify Ryuk is active.
 
 ## Step 7: Deliver the Container Optimization Report

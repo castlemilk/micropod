@@ -2,7 +2,7 @@
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "micropod",
   "version": "0.14.0",
-  "description": "Micropod skill library and MCP plugin for Apple Silicon — registers the 75-tool micropod MCP server and provides skills for core engine/API control (micropod), setup and onboarding (micropod-setup), container and CI optimization (micropod-container-optimizer), and 15-ecosystem cache auditing and optimization (micropod-cache-optimizer).",
+  "description": "Micropod skill library and MCP plugin for Apple Silicon — registers the 81-tool micropod MCP server and provides skills for core engine/API control (micropod), setup and onboarding (micropod-setup), container and CI optimization (micropod-container-optimizer), and 15-ecosystem cache auditing and optimization (micropod-cache-optimizer).",
   "author": {
     "name": "castlemilk",
     "url": "https://github.com/castlemilk"

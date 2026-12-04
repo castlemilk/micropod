@@ -38,7 +38,7 @@ agent-driven container management.
 - **Runtime setup** — missing-runtime detection, a signed managed installer under
   qualification, opt-in automatic startup, persistent manual stops and native
   readiness diagnostics. See [dependency management](docs/runtime-dependencies.md).
-- **MCP server** — STDIO JSON-RPC 2.0 (75 tools: status, runtime_status, list_containers,
+- **MCP server** — STDIO JSON-RPC 2.0 (81 tools: status, runtime_status, list_containers,
   start/stop/kill/delete, run, pull/push, inspect, logs, df, compose_up,
   share_mount/unmount/list/sync/gc, build_cache_stats, the HVF machine's caches,
   engine_stats and rig, sandboxes, telemetry). With the API daemon running it talks to it in
@@ -48,7 +48,7 @@ agent-driven container management.
   `micropod sandbox` directly, as before.
 - **Agent skill library (`npx`)** — Install all four Micropod skills across
   Claude Code, Cursor, Codex, and Antigravity via `npx skills add castlemilk/micropod`:
-  `micropod` (core engine, 75 MCP tools, Connect/REST APIs),
+  `micropod` (core engine, 81 MCP tools, Connect/REST APIs),
   `micropod-setup` (desktop/headless setup, Docker CLI/Buildx, MCP, Cuttlefish, self-updates),
   `micropod-container-optimizer` (Dockerfiles, Compose, Testcontainers, Virtio-FS, arm64 vs amd64), and
   `micropod-cache-optimizer` (15-ecosystem cache review, HVF `df`, unified Prometheus/depproxy metrics, dry-run reclaim, options reporting, and observability audit).
@@ -114,7 +114,8 @@ tarball (`scripts/verify_release_payload.sh`, Developer ID included once
 signed). Publishing a frozen qualification (`publication_version`) runs the
 same verifier on the frozen DMG and tarball first. `micropod update cli`
 updates the CLI, MCP, API, Docker shim and shared-filesystem binaries beside
-it and stages the HVF payload; `micropod update hvf apply` activates it.
+it, stages the HVF payload and activates it (`--wait-idle` defers that while
+containers run; `--no-activate-hvf` leaves it for `micropod update hvf apply`).
 
 Sandboxes boot Micropod's own HVF kernel: the one `micropod sandbox setup`
 staged and recorded, else the installed machine's, else the `vmlinux-hvf`
@@ -122,11 +123,16 @@ shipped with Micropod. The `com.apple.container` kernel is used only with
 `MICROPOD_LEGACY_APPLE=1`. The sandbox `vminit` is pinned by digest;
 `--vminit` and `MICROPOD_SANDBOX_VMINIT` take only `repo[:tag]@sha256:<digest>`. The [Gamma qualification report](docs/benchmarks/2026-11-26/workspace-reply-wait-and-native-network.md) records the tested package, Docker API coverage and CI timings.
 
-Released Micropod 0.12.6 uses an externally installed Apple `container` CLI and
-service. This branch adds an administrator-approved installer and dedicated
-runtime account, with rig coordination. Physical qualification is pending under
-[#89](https://github.com/castlemilk/micropod/issues/89). The app builds and runs
-without the CLI. See [dependency management](docs/runtime-dependencies.md).
+Apple's `container` runtime is optional. A fresh install uses the hvf engine and
+leaves Apple's runtime off until `micropod runtime enable apple`. For hosts that
+use it, Micropod has an administrator-approved installer and a dedicated runtime
+account, with rig coordination. The app builds and runs without the `container`
+CLI. See [dependency management](docs/runtime-dependencies.md).
+
+Operators and agents: [AGENTS.md](AGENTS.md) has the quick reference (safe and
+disruptive commands, what needs the owner's approval), and
+[docs/operating.md](docs/operating.md) covers setup, sizing, bind mounts and the
+services.
 
 ## Validation
 
@@ -844,10 +850,17 @@ The app checks for updates at launch and hourly (Sparkle, EdDSA-signed
 appcast) and downloads them in the background. A downloaded update shows
 as a banner ("Restart to Update"), in the menu bar, in Settings, and as a
 notification. It installs on quit, or by itself once you've been away for
-10 minutes, the app isn't frontmost, and nothing is running. A restart
-briefly stops the app's agents (Docker shim, API), and in-flight jobs
-would notice. `micropod update [status|check|apply]` and the MCP
-`update_*` tools drive the same updater.
+10 minutes (`micropod update auto on --idle-after <seconds>`) and the app
+isn't frontmost. Running containers do not block it, and a host whose
+policy is `disruptive` never installs by itself. A restart stops the
+agents the app runs as its own children; the machine and the launchd-owned
+services keep running, on their old binaries until they restart, so
+components can report different versions afterwards
+([update-system.md](docs/update-system.md#after-an-app-only-update-mixed-versions)).
+`micropod update [status|check|apply]` and the MCP `update_*` tools drive
+the same updater. The tools need the app running; `micropod update apply`
+without a running app hard-replaces the installation instead, interrupting
+containers ([update-system.md](docs/update-system.md)).
 
 **The CLI and MCP server update with the app.** The app bundle carries
 them (`Contents/MacOS/micropod-cli`, `Contents/MacOS/MicropodMCP`), signed
@@ -860,11 +873,18 @@ linking off.
 
 A **standalone** install (a copy from the release tarball, a headless
 machine) updates itself with `micropod update cli`:
-- It reads the same appcast and downloads the release DMG.
-- It checks the DMG against Sparkle's EdDSA key, the one the app trusts.
-- It takes `micropod-cli` and `MicropodMCP` from the signed app inside and
-  requires micropod's Developer ID signature on both.
-- It swaps them in atomically and keeps `.bak` copies.
+- It picks the release the way [update-system.md](docs/update-system.md)
+  describes (on the stable channel, GitHub's Latest release manifest first,
+  then the appcast) and downloads its tarball or DMG.
+- It checks the download against the Ed25519-signed manifest's SHA-256
+  and, where the release carries one, the EdDSA signature the app trusts.
+- It takes `micropod-cli`, `MicropodMCP` and `MicropodAPI` (those installed)
+  from the signed app inside and requires micropod's Developer ID signature.
+- With an HVF machine installed, it stages the app's HVF payload and
+  activates it at once, restarting the machine even while containers run,
+  unless `--wait-idle`.
+- It swaps the files in atomically and keeps `.bak` copies
+  (`micropod update cli --rollback` restores them).
 
 After interactive commands, a standalone CLI mentions a newer release once
 a day (checked in the background, never blocking a command). Scripts, CI,
@@ -1378,7 +1398,7 @@ What a job runner needs, beyond CRUD:
 |---|---|
 | `SystemService.Ping` | Cheap liveness (one XPC `ping` on native, one `container system status` on CLI, never `df`): `status` (`running`/`stopped`) and `runtime_backend` (`native`/`cli`). A stopped runtime is a status, never an error. `GetSystem` reports the same `status.runtime_backend` and answers `status: "stopped"` with empty disk usage instead of failing. |
 | `ContainerService.GetContainer` | One container, `not_found` when absent. `exit_code` is filled from the native exit-code registry. |
-| `ContainerService.WaitContainer{id, timeout_seconds}` | Server-side poll (default 30 s, cap 300 s) → `{exited, known, exit_code, state}`. `exited: false` means the timeout elapsed: call again. `known: true` only when the native backend recorded the exit; a container that is already stopped returns at once. The code can arrive while `state` is still `stopping`, and `CommitVolumeClone` needs `stopped`. Call `WaitContainer` from a client without `WithTimeout` (as the skill's [recipe 4](plugins/micropod/skills/micropod/SKILL.md#4-job-runner-in-go-connect-sdk-real-exit-codes-cloned-caches) does), or keep `timeout_seconds` below the client deadline; the server keeps polling for the full `timeout_seconds`. |
+| `ContainerService.WaitContainer{id, timeout_seconds}` | Server-side poll (default 30 s, cap 300 s) → `{exited, known, exit_code, state}`. `exited: false` means the timeout elapsed: call again. `known: true` only when the native backend recorded the exit; a container that is already stopped returns at once. The code can arrive while `state` is still `stopping`, and `CommitVolumeClone` needs `stopped`. Call `WaitContainer` from a client without `WithTimeout`, or keep `timeout_seconds` below the client deadline; the server keeps polling for the full `timeout_seconds`. |
 | `RunContainerRequest` `entrypoint`, `platform`, `workdir`, `user` | `docker run --entrypoint/--platform/--workdir/--user`. |
 | `RunContainerRequest.no_pull` | A missing image (or one without the requested platform) is `not_found` naming the platform, instead of an unbounded server-side pull. Pull with `PullImage` under your own deadline, then create again. |
 | `ExecRequest.arguments` | Verbatim argv; takes precedence over the whitespace-split `command`. |
@@ -1419,8 +1439,8 @@ Client rules:
 ## Agent skills
 
 The repo ships a **Claude Code plugin marketplace** — one command installs
-the plugin, which registers the `micropod` MCP server (32 tools) and adds
-the agent skill:
+the plugin, which registers the `micropod` MCP server (81 tools) and adds
+the agent skills:
 
 ```
 /plugin marketplace add castlemilk/micropod
@@ -1430,13 +1450,15 @@ the agent skill:
 Outside Claude Code, the skill is at
 [`plugins/micropod/skills/micropod/SKILL.md`](plugins/micropod/skills/micropod/SKILL.md)
 — drop it into any agent's skills dir and register `micropod-mcp` in your
-client's MCP config. `scripts/install.sh` also installs the skill to
-`~/.claude/skills/micropod` alongside the app and binaries.
+client's MCP config. `scripts/install.sh`, run from a checkout, also copies
+the skill to `~/.claude/skills/micropod`; the copy does not update with the
+app, so copy it again after an update.
 
-The skill covers the MCP tools, the Connect API (six `micropod.v1` domain
-services), the `/v1/*` REST facade, the Docker Engine shim, and recipes for
-cuttlefish-style worker orchestration + Testcontainers/Ryuk disposable test
-containers. See [`docs/agent/micropod-skill.md`](docs/agent/micropod-skill.md).
+The skill covers the MCP tools, the Connect API (twelve `micropod.v1`
+services), the `/v1/*` REST facade, the Docker Engine socket, and the
+engine's CLI. See
+[`docs/agent/micropod-skill.md`](docs/agent/micropod-skill.md), and
+[AGENTS.md](AGENTS.md) for the agent quick reference.
 
 ## CI pipelines on micropod
 
@@ -1470,10 +1492,14 @@ portable to stock macOS (python3-based `timeout` fallback — macOS ships no
 ```jsonc
 {
   "mcpServers": {
-    "micropod": { "command": "/path/to/dist/micropod-mcp" }
+    "micropod": { "command": "micropod-mcp" }  // ~/.local/bin/micropod-mcp, linked by the app or install.sh
   }
 }
 ```
+
+The server has 81 tools; [AGENTS.md](AGENTS.md) groups them by task with their
+CLI equivalents. The engine, cache, volume and payload tools need the API daemon
+(`~/.micropod/api.sock`); the `update_*` tools need the app.
 
 ## CLI
 

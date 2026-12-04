@@ -1,10 +1,18 @@
 # Disruptive rig upgrades
 
 `micropod update apply --disruptive` replaces Micropod on a CI rig in one
-operation: the desktop app with its CLI and MCP, the retained docker-shim and
-shared-fs services, and the Connect API (`dev.micropod.api`). Jobs on the host
-may be interrupted. The guarded Sparkle path ([updater-admission.md](updater-admission.md))
-stays the default for desktops; nothing about it changes unless a host opts in.
+operation: the desktop app (or a headless `~/.micropod/current` root) with
+its CLI and MCP, the retained docker-shim and shared-fs services, the Connect
+API (`dev.micropod.api`), and the HVF engine payload, which it activates
+even while containers run. Jobs on the host may be interrupted. The guarded
+Sparkle path ([updater-admission.md](updater-admission.md)) stays the default
+for desktops; nothing about it changes unless a host opts in.
+
+Two parts are opt-in since 0.14.5: the drain (`--drain`, `--drain-timeout`
+or `--drain-socket`; without one the upgrade runs as if
+`--already-drained` were given) and the smoke container (`--smoke-image`).
+On a Cuttlefish rig, `cuttle micropod upgrade` drains the rig itself and
+then runs `micropod update apply --disruptive --already-drained`.
 
 The upgrade itself never touches the root runtime helper, the dedicated API
 or the Apple runtime. When the dedicated runtime is in use, the upgrade still
@@ -70,11 +78,11 @@ before every step) under a kernel lock that only a running engine holds.
 
 | Phase | What happens | Changed so far |
 | --- | --- | --- |
-| `prepared` | Refuses on any of the conditions below. Then copies the staged bundle to a service payload. Saves every file it will replace into `ops/<operation>/previous/` and the new versions into `ops/<operation>/new/`, using the staged release's own service definitions (`rig-helper --probe`). Records which launchd jobs are loaded and the components `Ping` reports, and runs a baseline smoke container on the current release. | nothing |
-| `draining` | Verifies the staged bundle, payload and replacements again, and that this process is signed by Micropod's team. Asks Cuttlefish to drain (see [The drain](#the-drain)). | nothing |
+| `prepared` | Refuses on any of the conditions below. Then copies the staged bundle to a service payload. Saves every file it will replace into `ops/<operation>/previous/` and the new versions into `ops/<operation>/new/`, using the staged release's own service definitions (`rig-helper --probe`). Records which launchd jobs are loaded and the components `Ping` reports, and, with `--smoke-image`, runs a baseline smoke container on the current release. | nothing |
+| `draining` | Verifies the staged bundle, payload and replacements again, and that this process is signed by Micropod's team. With `--drain` (or `--drain-timeout`, `--drain-socket`), asks Cuttlefish to drain (see [The drain](#the-drain)). | nothing |
 | `stopping` | Freezes the app (SIGSTOP), so it neither respawns agents nor runs its quit path. Ends the agents it spawned from its bundle gracefully (SIGTERM, then SIGKILL after 10 s), so the API's in-process VMs, docker-shim and shared-fs tear down. Then SIGKILLs the app, and runs `launchctl bootout` for each retained service and for `dev.micropod.api`. The app never quits normally: its quit path is where Sparkle installs an update it staged for quit. | services stopped |
 | `swapping` | `renamex_np(RENAME_SWAP)` exchanges the staged bundle with `/Applications/Micropod.app`. Records, launch agents, `connect/bin/MicropodAPI`, `micropod-guest` and `connect/VERSION` are each replaced atomically. An app that is neither release (replaced by something else since prepare) is never swapped. | app and files |
-| `starting` | Bootstraps each job that was loaded. A job still loaded with another program is booted out and loaded again. Relaunches the app if it was running. | |
+| `starting` | Bootstraps each job that was loaded. A job still loaded with another program is booted out and loaded again. Relaunches the app if it was running. Activates the staged HVF payload when the machine is installed; with `--already-drained` (the default) or `--force-undrained` it restarts the machine even while containers run. | |
 | `verifying` | Runs the health gate (see [Health gate](#health-gate)) within `--health-timeout` (120 s). | |
 | `completing` | Keeps the swapped-out app as `releases/<previous>/`, releases the drain, garbage-collects. | |
 | `completed` | Terminal. | |
@@ -263,7 +271,8 @@ Nothing in use is removed.
 
 ## The drain
 
-The drain is a `rig-upgrade` drain on Cuttlefish's maintenance socket
+The upgrade asks for a drain only with `--drain`, `--drain-timeout` or
+`--drain-socket`. The drain is a `rig-upgrade` drain on Cuttlefish's maintenance socket
 (`~/.cuttlefish/runner-state/micropod-maintenance.sock`), one JSON line each
 way. The shapes are pinned in [contracts/rig-upgrade-drain.json](contracts/rig-upgrade-drain.json),
 which both sides test against.
@@ -291,20 +300,21 @@ which both sides test against.
   - Any later engine run (including a new prepare that replaces the journal) and `recover --rig` release what is listed. Entries older than seven days are dropped.
 - **Coordinators of other accounts.** Only this account's coordinator is asked to drain. A Cuttlefish maintenance socket found under another account's home is noted and logged, not used.
 
-### What Cuttlefish must implement
+### What Cuttlefish implements
 
-None of this is on Cuttlefish `main` yet. Until it ships, every rig-upgrade drain is `incompatible`, and a configured rig refuses the upgrade unless `--force-undrained` is given.
+Cuttlefish's agent implements this side (skunkworq/cuttlefish `cmd/agent/micropod_rig_upgrade.go`, tested against the
+same contract), including the bounded grace, preemption with `maintenance_preempted` and the release of a hold after
+two minutes without a call. An agent older than that answers every rig-upgrade drain `incompatible`, and a configured
+rig then refuses the upgrade unless `--force-undrained` is given. The contract asks of it:
 
-- Accept a maintenance-socket peer signed `com.skunkworq.micropod.cli` (team `WFTX6CN23F`), as well as `com.skunkworq.micropod`, for `kind: rig-upgrade`. Today only the app's identifier is accepted.
-- Decode the `kind` field. `micropodMaintenanceCall` decodes with `DisallowUnknownFields`, which rejects it today.
+- Accept a maintenance-socket peer signed `com.skunkworq.micropod.cli` (team `WFTX6CN23F`), as well as `com.skunkworq.micropod`, for `kind: rig-upgrade`.
+- Decode the `kind` field (`micropodMaintenanceCall` decodes with `DisallowUnknownFields`).
 - For this kind, skip the `validManagedRuntimeRoot` install-root check and the version, package digest, `localGeneration` and `targetState` validation. The request carries none of them.
 - For this kind, take no host fence, and do not require the local admission `fence.json` to be absent on `abortComplete`.
 - Answer every decoded rig-upgrade call with one reply line, never a silent close:
   - for `drain`: `draining`, `drained`, or `refused`/`blocked` with a reason;
   - for a release: `aborting` then `cancelled`;
   - for an operation it never recorded: `blocked` with a reason containing "unknown".
-
-The bounded grace, preemption with `maintenance_preempted`, and release of a hold with no call for two minutes all come from Cuttlefish changes that are not merged yet: skunkworq/cuttlefish `claude/maintenance-preemption-agent` (d8593eb7, 9e332180). Until they land, a drain only waits for idle, and Micropod's timeout decides.
 
 The list is repeated in the contract fixture as `cuttlefishMustImplement`.
 
