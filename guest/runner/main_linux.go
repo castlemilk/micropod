@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	containers "github.com/containerd/containerd/api/services/containers/v1"
 	content "github.com/containerd/containerd/api/services/content/v1"
 	images "github.com/containerd/containerd/api/services/images/v1"
@@ -524,7 +526,12 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	}
 	res = result{Type: "done", Runtime: handler, Image: image, Hit: hit, ImageMS: time.Since(begin).Milliseconds()}
 	setup := time.Now()
-	p, prepared, err := n.acquire(ctx, handler)
+	acquireCtx, acquireSpan := lifecycleStep(ctx, "sandbox.acquire")
+	p, prepared, err := n.acquire(acquireCtx, handler)
+	if acquireSpan != nil && err == nil {
+		acquireSpan.SetAttributes(attribute.Bool("micropod.sandbox.prewarmed", prepared))
+	}
+	endStep(acquireSpan, err)
 	if err != nil {
 		return res, err
 	}
@@ -571,12 +578,17 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	startCtx, finishSetup := context.WithTimeout(ctx, 3*time.Minute)
 	defer finishSetup()
 	if hooks.configure != nil {
-		if err := hooks.configure(startCtx, p, container); err != nil {
+		setupCtx, setupSpan := lifecycleStep(startCtx, "container.configure")
+		err := hooks.configure(setupCtx, p, container)
+		endStep(setupSpan, err)
+		if err != nil {
 			return res, err
 		}
 	}
 	create := time.Now()
-	c, err := n.createImageContainer(startCtx, &cri.CreateContainerRequest{PodSandboxId: res.Pod, Config: container, SandboxConfig: pod})
+	createCtx, createSpan := lifecycleStep(startCtx, "cri.CreateContainer")
+	c, err := n.createImageContainer(createCtx, &cri.CreateContainerRequest{PodSandboxId: res.Pod, Config: container, SandboxConfig: pod})
+	endStep(createSpan, err)
 	if err != nil {
 		return res, err
 	}
@@ -588,13 +600,18 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 		}
 	}
 	if hooks.bindRootFS != nil {
-		binding, err = hooks.bindRootFS(startCtx, p, res.Container)
+		rootfsCtx, rootfsSpan := lifecycleStep(startCtx, "rootfs.bind")
+		binding, err = hooks.bindRootFS(rootfsCtx, p, res.Container)
+		endStep(rootfsSpan, err)
 		if err != nil {
 			return res, err
 		}
 	}
 	start := time.Now()
-	if _, err = n.runtime.StartContainer(startCtx, &cri.StartContainerRequest{ContainerId: res.Container}); err != nil {
+	launchCtx, launchSpan := lifecycleStep(startCtx, "cri.StartContainer")
+	_, err = n.runtime.StartContainer(launchCtx, &cri.StartContainerRequest{ContainerId: res.Container})
+	endStep(launchSpan, err)
+	if err != nil {
 		return res, err
 	}
 	if binding != nil {

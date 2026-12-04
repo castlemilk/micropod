@@ -40,12 +40,14 @@ type routeStats struct {
 }
 
 type guestTraceSpan struct {
-	SpanID      string            `json:"span_id"`
-	Name        string            `json:"name"`
-	StartUnixNS int64             `json:"start_unix_ns"`
-	EndUnixNS   int64             `json:"end_unix_ns"`
-	StatusOK    bool              `json:"status_ok"`
-	Attrs       map[string]string `json:"attrs"`
+	TraceID, ParentID string
+	Kind              int
+	SpanID            string            `json:"span_id"`
+	Name              string            `json:"name"`
+	StartUnixNS       int64             `json:"start_unix_ns"`
+	EndUnixNS         int64             `json:"end_unix_ns"`
+	StatusOK          bool              `json:"status_ok"`
+	Attrs             map[string]string `json:"attrs"`
 }
 
 type apiMetrics struct {
@@ -408,14 +410,18 @@ func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, star
 			StatusOK:    !isErr,
 			Attrs:       attrs,
 		}
-		if len(m.spans) >= maxRecentTraceSpans {
-			copy(m.spans, m.spans[1:])
-			m.spans[len(m.spans)-1] = span
-		} else {
-			m.spans = append(m.spans, span)
-		}
+		m.appendSpanLocked(span)
 	}
 	m.mu.Unlock()
+}
+
+func (m *apiMetrics) appendSpanLocked(span guestTraceSpan) {
+	if len(m.spans) >= maxRecentTraceSpans {
+		copy(m.spans, m.spans[1:])
+		m.spans[len(m.spans)-1] = span
+	} else {
+		m.spans = append(m.spans, span)
+	}
 }
 
 func (m *apiMetrics) snapshot() (map[string]any, []apiIssue) {
@@ -470,16 +476,24 @@ func (m *apiMetrics) renderOTLPTraces() map[string]any {
 		if !sp.StatusOK {
 			code = 2
 		}
-		otlpSpans = append(otlpSpans, map[string]any{
-			"traceId":           traceID,
+		id, kind := sp.TraceID, sp.Kind
+		if id == "" {
+			id, kind = traceID, 2
+		}
+		item := map[string]any{
+			"traceId":           id,
 			"spanId":            sp.SpanID,
 			"name":              sp.Name,
-			"kind":              2, // SPAN_KIND_SERVER
+			"kind":              kind,
 			"startTimeUnixNano": strconv.FormatInt(sp.StartUnixNS, 10),
 			"endTimeUnixNano":   strconv.FormatInt(sp.EndUnixNS, 10),
 			"attributes":        attrs,
 			"status":            map[string]int{"code": code},
-		})
+		}
+		if sp.ParentID != "" {
+			item["parentSpanId"] = sp.ParentID
+		}
+		otlpSpans = append(otlpSpans, item)
 	}
 	return map[string]any{
 		"resourceSpans": []map[string]any{

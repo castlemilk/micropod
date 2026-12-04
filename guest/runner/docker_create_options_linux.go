@@ -413,7 +413,10 @@ func (s *dockerEngine) makeAnonymousVolumesLocked(ctx context.Context, spec dock
 		if createdBy == "" {
 			labels = stampFamily(ctx, labels)
 		}
-		if err := ensureVolumeBy(name, labels, createdBy); err != nil {
+		_, span := lifecycleStep(ctx, "volume.create_anonymous")
+		err := ensureVolumeBy(name, labels, createdBy)
+		endStep(span, err)
+		if err != nil {
 			return made, err
 		}
 		made = append(made, name)

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -186,7 +188,12 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		err = s.socketOwnerGoneLocked(viewer)
 		var created bool
 		if err == nil {
+			_, span := lifecycleStep(r.Context(), "volume.ensure")
 			created, err = ensureVolumeNoSyncLocked(opts.Name, stampFamily(r.Context(), opts.Labels), viewer)
+			if span != nil && err == nil {
+				span.SetAttributes(attribute.Bool("micropod.volume.created", created))
+			}
+			endStep(span, err)
 		}
 		var v volumeInfo
 		if err == nil {
@@ -204,7 +211,10 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		if err == nil && created {
 			// Sync directories after releasing s.mu so disk fsyncs never block
 			// concurrent API requests, while staying durable before HTTP 201.
-			if syncErr := syncVolumeNames(); syncErr != nil {
+			_, span := lifecycleStep(r.Context(), "volume.sync")
+			syncErr := syncVolumeNames()
+			endStep(span, syncErr)
+			if syncErr != nil {
 				s.mu.Lock()
 				if !s.volumeInUse(opts.Name) {
 					os.Remove(volumeMeta(opts.Name))

@@ -31,3 +31,11 @@ tracing:
 health:
   memory_warn_pct: 90
   vmm_timeout_ms: 2000
+
+# Guest Docker provisioning spans use the caller's sampled W3C traceparent on
+# the machine socket. Read the recent spans with 'micropod telemetry trace dump'.
+# For ongoing OTLP/HTTP protobuf export, add this argument to the worker's
+# machine.json kernelArguments, using a collector reachable from the guest:
+# micropod.otlp_traces_endpoint=https://collector.example.org/v1/traces
+# With that endpoint, unparented provisioning calls also start a trace. Guest
+# loopback is the guest itself. The host VMM tracing endpoint is independent.

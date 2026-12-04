@@ -222,7 +222,7 @@ func (s *dockerEngine) containerLifecycle(w http.ResponseWriter, r *http.Request
 			c.manualStop = false
 			c.cancelRestartLocked()
 			s.mu.Unlock()
-			return s.start(c, false, viewerOf(ctx))
+			return s.startWithContext(ctx, c, false, viewerOf(ctx))
 		}
 	case "kill":
 		signal, err := dockerPID1Signal(q.Get("signal"))
@@ -314,5 +314,5 @@ func (s *dockerEngine) restart(ctx context.Context, c *dockerContainer, timeout 
 	s.mu.Lock()
 	c.manualStop = false
 	s.mu.Unlock()
-	return s.start(c, true, viewerOf(ctx))
+	return s.startWithContext(ctx, c, true, viewerOf(ctx))
 }

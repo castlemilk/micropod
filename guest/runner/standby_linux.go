@@ -89,8 +89,10 @@ func sandboxConfig(id, dir, handler string) *cri.PodSandboxConfig {
 
 // runPodSandbox names the engine's sandbox lease (runtime_lease_linux.go),
 // and goes again without it if CRI finds no such lease.
-func (n node) runPodSandbox(ctx context.Context, request *cri.RunPodSandboxRequest) (*cri.RunPodSandboxResponse, error) {
-	result, err := n.runtime.RunPodSandbox(n.sandboxLeaseContext(ctx), request)
+func (n node) runPodSandbox(ctx context.Context, request *cri.RunPodSandboxRequest) (result *cri.RunPodSandboxResponse, err error) {
+	ctx, span := lifecycleStep(ctx, "cri.RunPodSandbox")
+	defer func() { endStep(span, err) }()
+	result, err = n.runtime.RunPodSandbox(n.sandboxLeaseContext(ctx), request)
 	if missingRuntimeLease(err) {
 		return n.runtime.RunPodSandbox(ctx, request)
 	}
