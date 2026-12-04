@@ -12,9 +12,15 @@ prints one line; one that fails prints all its output.
     python3 scripts/ci_swift_test.py [--jobs N] [--only 'A|B' | --skip 'A|B']
 
 --only runs the classes of those test targets and --skip every other one, so
-a run with --only X and a run with --skip X together run the suite once. The
-exit status is 1 if a class or Swift Testing failed, crashed or outlived
---timeout, or if --only names a target with no XCTest class.
+a run with --only X and a run with --skip X together run the suite once.
+
+Every test the bundle lists must run: the exit status is 1 if a class or
+Swift Testing failed, crashed or outlived --timeout (which kills the
+process's whole group); if a class ran a different number of tests than
+swiftpm-xctest-helper listed for it, ran none or printed no summary; if
+Swift Testing ran a different number than its --list-tests found for these
+targets, or matched none where it found some; or if --only names a target
+with no XCTest class.
 """
 import argparse
 import concurrent.futures
@@ -22,6 +28,7 @@ import glob
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,16 +36,24 @@ import threading
 import time
 
 EXECUTED = re.compile(r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?")
+RAN = re.compile(r"Test run with (\d+) tests?")
+TEST_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\.\S")
 SWIFT_TESTING = "Swift Testing"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-NO_TESTS = 69  # EX_UNAVAILABLE: swiftpm-testing-helper's filter matched no test, which swift test accepts
+NO_TESTS = 69  # EX_UNAVAILABLE: swiftpm-testing-helper's filter matched no test
+
+
+def chosen(name: str, only: list, skip: list) -> bool:
+    """Whether a "Module.Name" belongs to these targets."""
+    module = name.split(".")[0]
+    return (not only or module in only) and module not in skip
 
 
 def select(classes: dict, only: list, skip: list) -> list:
-    """The "Module.Class" names to run, largest (most tests) first."""
-    chosen = [name for name in classes
-              if (not only or name.split(".")[0] in only) and name.split(".")[0] not in skip]
-    return sorted(chosen, key=lambda name: (-classes[name], name))
+    """The "Module.Class" names to run, largest (most tests) first. A class
+    that lists no test (a base class such as HTTP2TestCase) has nothing to run."""
+    picked = [name for name, count in classes.items() if count and chosen(name, only, skip)]
+    return sorted(picked, key=lambda name: (-classes[name], name))
 
 
 def swift_testing_filter(only: list, skip: list) -> list:
@@ -50,18 +65,74 @@ def swift_testing_filter(only: list, skip: list) -> list:
     return []
 
 
-def executed(output: str) -> tuple:
-    """(cases, skipped, failures) from xctest's last summary line."""
-    counts = (0, 0, 0)
+def executed(output: str):
+    """(cases, skipped, failures) from xctest's last summary line, or None without one."""
+    counts = None
     for match in EXECUTED.finditer(output):
         counts = (int(match.group(1)), int(match.group(2) or 0), int(match.group(3)))
     return counts
 
 
-def swift_testing_summary(output: str) -> str:
-    """Swift Testing's closing line ("Test run with 38 tests ... passed"), without colour."""
-    lines = [ANSI.sub("", line).strip(" \u2714\u2718\u25c7") for line in output.splitlines() if "Test run with" in line]
-    return lines[-1] if lines else "no tests"
+def swift_testing_ran(output: str):
+    """How many tests Swift Testing's closing line says ran, or None without one."""
+    counts = [int(match.group(1)) for match in RAN.finditer(ANSI.sub("", output))]
+    return counts[-1] if counts else None
+
+
+def judge_xctest(code: int, output: str, listed: int) -> tuple:
+    """(passed, tests run, why not) for one class's xctest process."""
+    counts = executed(output)
+    if counts is None:
+        return False, 0, f"exit {code} without an 'Executed N tests' summary"
+    if code != 0:
+        return False, counts[0], f"exit {code}"
+    if counts[0] == 0:
+        return False, 0, "exit 0 having run no test"
+    if counts[0] != listed:
+        return False, counts[0], f"ran {counts[0]} tests where {listed} are listed"
+    return True, counts[0], ""
+
+
+def judge_swift_testing(code: int, output: str, listed: int) -> tuple:
+    """(passed, tests run, why not) for Swift Testing. Matching no test (exit
+    69) passes only where --list-tests found none for these targets."""
+    ran = swift_testing_ran(output)
+    if listed == 0:
+        if code == NO_TESTS or (code == 0 and not ran):
+            return True, 0, ""
+        return False, ran or 0, f"exit {code}" if code else f"ran {ran} tests where none are listed"
+    if code == NO_TESTS:
+        return False, 0, f"matched no test where {listed} are listed"
+    if code != 0:
+        return False, ran or 0, f"exit {code}"
+    if ran is None:
+        return False, 0, "exit 0 without a 'Test run with N tests' summary"
+    if ran != listed:
+        return False, ran, f"ran {ran} tests where {listed} are listed"
+    return True, ran, ""
+
+
+def swift_testing_ids(text: str) -> list:
+    """Test IDs ("Module.name(...)") from swiftpm-testing-helper --list-tests."""
+    return [line.strip() for line in text.splitlines() if TEST_ID.match(line.strip())]
+
+
+def run_process(command: list, env: dict, timeout: float) -> tuple:
+    """(exit status, output). The process leads its own session, so on
+    timeout its whole group (the test's own children too) is killed."""
+    process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, errors="replace", start_new_session=True)
+    try:
+        output, _ = process.communicate(timeout=timeout)
+        return process.returncode, output
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        try:
+            output, _ = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:  # a descendant that left the group still holds the pipe
+            process.kill()
+            output = ""
+        return -signal.SIGKILL, f"{output}\nkilled with its process group after {timeout:.0f} s\n"
 
 
 def xcrun(*args: str) -> str:
@@ -88,6 +159,16 @@ def list_classes(helpers: str, bundle: str, env: dict) -> dict:
     return {suite["name"]: len(suite.get("tests", [])) for product in products for suite in product.get("tests", [])}
 
 
+def list_swift_testing(helpers: str, binary: str, env: dict) -> list:
+    """Every Swift Testing test ID in the bundle."""
+    result = subprocess.run([os.path.join(helpers, "swiftpm-testing-helper"), "--test-bundle-path", binary,
+                             "--testing-library", "swift-testing", "--list-tests"],
+                            env=env, capture_output=True, text=True, errors="replace")
+    if result.returncode not in (0, NO_TESTS):
+        raise RuntimeError(f"swiftpm-testing-helper --list-tests: exit {result.returncode}\n{result.stdout}{result.stderr}")
+    return swift_testing_ids(result.stdout)
+
+
 def main(argv) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
@@ -112,9 +193,11 @@ def main(argv) -> int:
         print(f"::error::no XCTest class in {', '.join(missing)}: a renamed or removed test target?")
         return 1
     order = select(classes, only, skip)
+    listed_xctest = sum(classes[name] for name in order)
+    listed_swift_testing = sum(chosen(test, only, skip) for test in list_swift_testing(helpers, binary, env))
 
     lock = threading.Lock()
-    failed, took, totals = [], {}, [0, 0, 0]
+    failed, took, ran, skipped = [], {}, {}, [0]
 
     def run(item: str) -> None:
         if item == SWIFT_TESTING:
@@ -125,39 +208,37 @@ def main(argv) -> int:
             command = [xctest, "-XCTest", item, bundle]
             item_env = dict(env, SWIFT_TESTING_ENABLED="0")
         started = time.monotonic()
-        try:
-            result = subprocess.run(command, env=item_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, errors="replace", timeout=args.timeout)
-            output, code = result.stdout, result.returncode
-        except subprocess.TimeoutExpired as error:
-            partial = error.stdout or ""
-            output = (partial.decode(errors="replace") if isinstance(partial, bytes) else partial)
-            output += f"\nkilled after {args.timeout:.0f} s\n"
-            code = -9
-        if item == SWIFT_TESTING and code == NO_TESTS:
-            code = 0
+        code, output = run_process(command, item_env, args.timeout)
+        if item == SWIFT_TESTING:
+            passed, count, why = judge_swift_testing(code, output, listed_swift_testing)
+        else:
+            passed, count, why = judge_xctest(code, output, classes[item])
         with lock:
             took[item] = time.monotonic() - started
-            if item == SWIFT_TESTING:
-                what = swift_testing_summary(output)
-            else:
-                counts = executed(output)
-                totals[:] = [total + count for total, count in zip(totals, counts)]
-                what = f"{counts[0]} tests, {counts[1]} skipped"
-            if code == 0:
-                print(f"{item} passed in {took[item]:.1f} s ({what})")
+            ran[item] = count
+            if item != SWIFT_TESTING:
+                skipped[0] += (executed(output) or (0, 0, 0))[1]
+            if passed:
+                print(f"{item} passed in {took[item]:.1f} s ({count} tests)")
             else:
                 failed.append(item)
-                print(f"{output.rstrip()}\n::error::{item} failed (exit {code}) after {took[item]:.1f} s")
+                print(f"{output.rstrip()}\n::error::{item} failed after {took[item]:.1f} s: {why}")
             sys.stdout.flush()
 
     started = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         list(pool.map(run, [*order, SWIFT_TESTING]))
     slowest = sorted(took.items(), key=lambda item: -item[1])[:10]
-    print(f"{len(order)} classes, {totals[0]} XCTest cases ({totals[1]} skipped, {totals[2]} failures), "
-          f"{args.jobs} at a time: {time.monotonic() - started:.1f} s, {sum(took.values()):.1f} s in processes")
+    ran_xctest = sum(count for item, count in ran.items() if item != SWIFT_TESTING)
+    ran_swift_testing = ran.get(SWIFT_TESTING, 0)
+    print(f"{len(order)} classes, {args.jobs} at a time: {time.monotonic() - started:.1f} s, "
+          f"{sum(took.values()):.1f} s in processes")
+    print(f"XCTest: {listed_xctest} listed, {ran_xctest} ran ({skipped[0]} skipped); "
+          f"Swift Testing: {listed_swift_testing} listed, {ran_swift_testing} ran")
     print("slowest: " + ", ".join(f"{name} {seconds:.1f} s" for name, seconds in slowest))
+    if (ran_xctest, ran_swift_testing) != (listed_xctest, listed_swift_testing):
+        print("::error::the tests that ran are not the tests listed")
+        return 1
     if failed:
         print(f"::error::failed: {' '.join(failed)}")
         return 1

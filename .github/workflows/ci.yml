@@ -195,8 +195,9 @@ jobs:
   # for the same toolchain, and saves nothing: its cache would serve it alone
   # and each is 1.5 GB of the repository's 10 GB. A master push restores the
   # newest earlier master build and part 1 saves the new one before testing,
-  # so a failing test still leaves the build for the next push. Re-running
-  # with debug logging builds from scratch.
+  # so a failing test still leaves the build for the next push (part 2 may
+  # save one too: see the end of the job). Re-running with debug logging
+  # builds from scratch.
   build-test-part:
     name: build-test (part ${{ matrix.part }})
     needs: changes
@@ -254,6 +255,26 @@ jobs:
             2) python3 scripts/ci_swift_test.py --jobs 4 --skip "$PART_1" ;;
             *) echo "::error::unknown part $PART"; exit 1 ;;
           esac
+      # GitHub's macos-26 runners are mid-way through a move between two
+      # images (Dec 2026), and a build restored on the other image compiles
+      # every C file again (+3 min). So that each image has a warm build, part
+      # 2 also saves the build for its image, after its tests, when part 1,
+      # on the other image, did not. Drop these two steps when every runner
+      # reports one image.
+      - name: Look up this commit's build for this image
+        id: lookup
+        if: matrix.part == 2 && github.event_name == 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
+          lookup-only: true
+      - name: Save Swift debug build for this image
+        if: steps.lookup.outcome == 'success' && steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
 
   # The check named build-test: passes when every part passed, or when no
   # Swift input changed since an ancestor on which ci.yml passed.

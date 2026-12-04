@@ -434,7 +434,8 @@ final class ContainerCLIClientTests: XCTestCase {
     /// A stream finishes promptly once its process has exited and closed
     /// its output — the drain adds no fixed delay. Each stream is measured
     /// against the same command run by Process alone, so a loaded machine
-    /// slows both; a fixed delay shows in every one of the five.
+    /// slows both. The median of five must be under the bound: one slow
+    /// sample is load, but a delay in at least three of the five fails.
     func testStreamFinishesPromptlyAfterExit() async throws {
         let client = ContainerCLIClient(executableURL: URL(fileURLWithPath: "/bin/sh"))
         let clock = ContinuousClock()
@@ -453,7 +454,8 @@ final class ContainerCLIClientTests: XCTestCase {
             overheads.append(started.duration(to: clock.now) - plain)
         }
         XCTAssertLessThan(
-            try XCTUnwrap(overheads.min()), .milliseconds(200), "each stream outlasted its process: \(overheads)")
+            overheads.sorted()[overheads.count / 2], .milliseconds(200),
+            "most streams outlasted their process: \(overheads)")
     }
 
     private func waitForFile(at url: URL, timeout: Duration) async throws -> Bool {

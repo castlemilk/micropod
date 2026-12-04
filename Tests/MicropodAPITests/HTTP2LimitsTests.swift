@@ -782,12 +782,13 @@ final class HTTP2LimitsTests: HTTP2TestCase {
     }
 
     /// A response far larger than the client's windows and the bridge's
-    /// buffers arrives whole, over the bridge and NIO's flow control.
+    /// buffers (12 MiB, three times the 4 MiB of unsent response bytes the
+    /// bridge holds) arrives whole, over the bridge and NIO's flow control.
     func testALargeResponseArrivesWhole() async throws {
         let served = try await serve(H2Fixture())
         let client = try await H2Client.unix(served.socket)
         defer { client.close() }
-        let size = 32 * 1024 * 1024
+        let size = 12 * 1024 * 1024
         let answer = try await client.request(path: "/big?bytes=\(size)", timeout: .seconds(60))
         XCTAssertEqual(answer.status, 200)
         XCTAssertEqual(answer.body.count, size)
