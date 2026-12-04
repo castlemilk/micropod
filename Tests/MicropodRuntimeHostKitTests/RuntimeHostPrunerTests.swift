@@ -243,9 +243,19 @@ final class RuntimeHostPrunerTests: XCTestCase {
 
     // MARK: The real process lister
 
-    /// Starts a copy of /bin/sleep at `executable`; it is ended at teardown.
+    /// Starts an ad-hoc signed copy of /bin/sleep at `executable`; it is
+    /// ended at teardown. macOS 26.5.2 kills a plain copy of /bin/sleep at
+    /// launch (SIGKILL), which 26.5.1 runs; a copy signed ad hoc runs on both.
     private func sleeper(at executable: URL) throws -> Process {
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--sign", "-", "--force", executable.path]
+        sign.standardOutput = FileHandle.nullDevice
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0, "codesign --sign - \(executable.path)")
         let process = Process()
         process.executableURL = executable
         process.arguments = ["60"]

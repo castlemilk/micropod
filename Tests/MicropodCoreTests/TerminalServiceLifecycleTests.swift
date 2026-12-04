@@ -57,7 +57,13 @@ final class TerminalServiceLifecycleTests: XCTestCase {
         let fixture = try makeFixture("/usr/bin/head -c 4194304 /dev/zero\n")
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let connection = try await fixture.service.open(containerID: "fixture", shell: "/bin/sh")
-        try await Task.sleep(for: .milliseconds(400))
+        // Nothing reads until the full buffer has made the service detach the
+        // shell (4 MiB cannot fit in 1 MiB), however long a loaded Mac takes;
+        // a fixed 400 ms let a rig at load 100 read it all as it came.
+        let deadline = ContinuousClock.now + .seconds(60)
+        while await fixture.service.activeSessionCount > 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         var bytes = 0
         do {
             for try await chunk in connection.stream { bytes += chunk.count }
