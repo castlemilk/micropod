@@ -17,6 +17,9 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+
 	"github.com/distribution/reference"
 	"golang.org/x/sys/unix"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -40,6 +43,7 @@ var engineCommit = "unknown"
 func (s *dockerEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w}
+	r, span := s.traceLifecycleRequest(r)
 	var errMsg string
 	if err := s.dispatch(rec, r); err != nil {
 		code := 500
@@ -49,6 +53,17 @@ func (s *dockerEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		errMsg = err.Error()
 		writeJSON(rec, code, map[string]string{"message": errMsg})
+	}
+	if span != nil {
+		status := rec.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		span.SetAttributes(attribute.Int("http.response.status_code", status))
+		if status >= 400 {
+			span.SetStatus(codes.Error, "")
+		}
+		span.End()
 	}
 	s.metrics.api.recordHTTP("docker_api", r.Method, r.URL.Path, rec.status, start, time.Since(start), errMsg)
 }

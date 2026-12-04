@@ -285,7 +285,10 @@ trap 'exit 0' TERM INT
 # wait below returns.
 # A socket file an earlier boot left would look like this boot's below.
 rm -f /var/lib/micropod/docker.sock
-"$tools/runner/bin/job" engine &
+# A collector address is operator boot configuration. Scope the exporter to
+# the runner process so containers and other guest services do not inherit it.
+trace_endpoint=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^micropod\.otlp_traces_endpoint=//p' | tail -n 1)
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${trace_endpoint:-${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}}" "$tools/runner/bin/job" engine &
 api=$!
 # The OCI service runs a scheduler job as soon as it is asked to, and the
 # engine's recovery removes every job and ready pod it finds. So the service

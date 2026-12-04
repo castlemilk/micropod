@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	containers "github.com/containerd/containerd/api/services/containers/v1"
 	"github.com/containerd/platforms"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -171,6 +173,7 @@ type dockerContainer struct {
 	dropVolumes bool
 }
 type dockerEngine struct {
+	lifecycle      trace.Tracer
 	buildkitSocket string
 	// sysctls is the kernel settings' baseline privileged containers'
 	// changes go back to (docker_privileged_linux.go), recorded before the
@@ -594,6 +597,9 @@ func serveEngine(ctx context.Context, n node) error {
 		n.watchLog = logWatcher.watch
 	}
 	s := &dockerEngine{node: n, workspace: os.Getenv("MICROPOD_ENGINE_WORKSPACE"), containers: make(map[string]*dockerContainer), execs: make(map[string]*dockerExec)}
+	tp := lifecycleProvider(ctx, &s.metrics.api)
+	defer closeLifecycleProvider(tp)
+	s.lifecycle = tp.Tracer("micropod.lifecycle")
 	s.metrics.started.Store(time.Now().Unix())
 	if !privateRootless() {
 		s.machineDir = engineMachineDir()
@@ -864,7 +870,9 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	spec.HostConfig.applyDefaultLimits(s.cachePolicy.get())
 	s.imageMu.RLock()
 	defer s.imageMu.RUnlock()
-	img, err := s.createImage(ctx, spec.Image, platform)
+	imageCtx, imageSpan := lifecycleStep(ctx, "image.resolve")
+	img, err := s.createImage(imageCtx, spec.Image, platform)
+	endStep(imageSpan, err)
 	if err != nil {
 		return nil, err
 	}
@@ -892,7 +900,9 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	}
 	// Before s.mu: a first probe of an image mounts it (tens of ms, seconds
 	// when containerd must unpack it first).
-	plan, runAs, err := s.cacheDecisionFor(ctx, spec, img.Image.Id, imagePlatformName)
+	cacheCtx, cacheSpan := lifecycleStep(ctx, "container.cache_plan")
+	plan, runAs, err := s.cacheDecisionFor(cacheCtx, spec, img.Image.Id, imagePlatformName)
+	endStep(cacheSpan, err)
 	if err != nil {
 		return nil, err
 	}
@@ -971,7 +981,9 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err != nil {
 		return nil, err
 	}
+	_, mountSpan := lifecycleStep(ctx, "container.open_mounts")
 	files, _, _, err := s.openMountsWith(spec, containerVolumeRules(s.cachePolicy.get(), spec, plan, createdBy), true, mountSockets{bindRoots: bindRoots, extraBindRoots: extraBindRoots, creator: creator}, "")
+	endStep(mountSpan, err)
 	if err != nil {
 		var api apiError
 		if !errors.As(err, &api) {
@@ -1352,7 +1364,10 @@ func readNpmrc(f *os.File) []byte {
 
 // start starts c; viewer is the container whose delegated socket asked for
 // it ("" for the host's socket).
-func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (startErr error) {
+func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) error {
+	return s.startWithContext(context.Background(), c, restart, viewer)
+}
+func (s *dockerEngine) startWithContext(request context.Context, c *dockerContainer, restart bool, viewer string) (startErr error) {
 	begun := time.Now()
 	s.capacity.starting.Add(1)
 	defer func() {
@@ -1400,7 +1415,9 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 		lease.Close()
 		return err
 	}
+	_, setupSpan := lifecycleStep(request, "container.prepare_start")
 	p, err := s.prepareStart(c, viewer)
+	endStep(setupSpan, err)
 	if err != nil {
 		lease.Close()
 		return err
@@ -1408,6 +1425,8 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) (s
 	closeSocket, caches, files, mounts, f, console := p.closeSocket, p.caches, p.files, p.mounts, p.log, p.console
 	jobParent, namedPrimary, bridgeEnabled, held := p.jobParent, p.namedPrimary, p.bridgeEnabled, p.held
 	write, sealLog, ctx, cancel := p.write, p.sealLog, p.ctx, p.cancel
+	// The container keeps its own cancellation lifetime after the start request returns.
+	ctx = trace.ContextWithSpan(ctx, trace.SpanFromContext(request))
 	started := make(chan error, 1)
 	go func() {
 		defer lease.Close()
