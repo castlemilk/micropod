@@ -229,7 +229,7 @@ jobs:
       # In the shorter part, so it costs no wall time.
       - name: Swift format check
         if: matrix.part == 2
-        run: swift format lint --strict --recursive Sources Tests Package.swift
+        run: swift format lint --strict --recursive --parallel Sources Tests Package.swift
       - name: Toolchain, untracked build inputs and image
         run: bash scripts/ci_swift_env.sh >> "$GITHUB_ENV"
       - name: Restore Swift debug build
