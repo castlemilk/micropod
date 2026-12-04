@@ -53,7 +53,11 @@ enum MCPToolCatalog {
                     "action", ["install", "repair", "start", "stop", "restart", "operation", "cancel", "recover"],
                     "What to do.", required: true, noun: "runtime action")
             ]),
-        MCPTool(name: "status", description: "Runtime status: running/stopped + CLI + apiserver versions."),
+        MCPTool(
+            name: "status",
+            description:
+                "The Apple runtime's state (running or stopped) and its CLI and apiserver versions. For the shared "
+                + "HVF machine use machine_status; for the whole rig, rig_health."),
         MCPTool(
             name: "runtime_status",
             description:
@@ -81,7 +85,7 @@ enum MCPToolCatalog {
                     "runtime",
                     "apple | docker | sandbox | ci | hvf; ci is this account's persistent Linux CI worker "
                         + "(`micropod ci start`), hvf is the shared Linux machine, started on first run once "
-                        + "installed with `micropod machine install`."),
+                        + "set up with `micropod setup`."),
             ]),
         MCPTool(
             name: "runtimes",
@@ -236,14 +240,24 @@ enum MCPToolCatalog {
             description: "Content-addressed build contexts: entries, bytes, shared bytes, cap.",
             parameters: [.string("path", "Cache root (default the standard one).")]),
         MCPTool(
-            name: "update_check", description: "Trigger a background app update check (Sparkle) via the Micropod app."),
+            name: "update_check",
+            description:
+                "Ask the Micropod app's updater (Sparkle) to check for a newer version now. Needs the app running."
+        ),
         MCPTool(
             name: "update_status",
-            description: "Last-known app update state (checking/upToDate/updateAvailable/installing)."
+            description:
+                "The Micropod app's last-known update state (checking, upToDate, updateAvailable, readyToInstall, "
+                + "installing, error). Needs the app running. The HVF payload's state is update_hvf_status."
         ),
         MCPTool(
             name: "update_apply",
-            description: "Install a downloaded app update: quits Micropod, Sparkle applies it, app relaunches."
+            description:
+                "Install the update the Micropod app downloaded (the guarded Sparkle path): the app quits, Sparkle "
+                + "replaces it and the app relaunches. Needs the app running. It neither restarts launchd-owned "
+                + "services nor activates a new HVF payload (update_hvf_apply). A rig whose update policy is "
+                + "disruptive takes releases with `micropod update apply --disruptive` (a Cuttlefish rig: "
+                + "`cuttle micropod upgrade`), which no tool runs."
         ),
         MCPTool(
             name: "k8s_status",
@@ -353,8 +367,10 @@ enum MCPToolCatalog {
         MCPTool(
             name: "update_hvf_rollback",
             description:
-                "Return the HVF machine to its last known-good payload (probed after the restart). Deferred, as a "
-                + "tool error, while containers run or idleness cannot be confirmed, unless force is true.",
+                "Return the HVF machine to its last known-good payload (probed after the restart). A successful "
+                + "apply makes its payload known-good, so after one this changes nothing: "
+                + "`micropod update hvf rollback --previous` reverts an apply. Deferred, as a tool error, while "
+                + "containers run or idleness cannot be confirmed, unless force is true.",
             parameters: [
                 .boolean("force", "Restart onto known-good even while containers run (interrupts them).")
             ]),
@@ -471,10 +487,17 @@ enum MCPToolCatalog {
                 .choice("trust", ["any", "trusted"], "Minimum trust tier required (default any)."),
                 .list(
                     "runners",
-                    "GitHub runner / repo patterns (e.g. dorja-labs/sfh-next); matches io.micropod.runner, "
-                        + "github.repository, and Cuttlefish cuttle.owner."),
-                .list("projects", "Project patterns matching io.micropod.project or cf-<project>-* cache scopes."),
-                .list("scopes", "Glob patterns matched against io.micropod.cache.scope."),
+                    "GitHub runner / repository patterns (e.g. owner/repo), case-insensitive; match the labels "
+                        + "io.micropod.runner, io.micropod.github.repository, github.repository and Cuttlefish's "
+                        + "cuttle.owner (its whole value or its last path segment; '/' also matches '_')."),
+                .list(
+                    "projects",
+                    "Project patterns, case-insensitive; match the label io.micropod.project, or a cache scope that "
+                        + "equals the pattern or is cf-<pattern>-*."),
+                .list(
+                    "scopes",
+                    "Glob patterns matched against the container's cache scope (io.micropod.cache.scope, else the "
+                        + "cache policy's default scope)."),
                 .list("labels", "KEY=PATTERN container label selectors (all must match)."),
                 .list("names", "Glob patterns matched against the container name."),
                 .list("env", "KEY=VALUE environment variables injected when auto_mount attaches this grant."),
@@ -541,13 +564,18 @@ enum MCPToolCatalog {
         MCPTool(
             name: "telemetry_health",
             description:
-                "The Linux CI worker's health verdict (healthy, degraded or unhealthy) with its warnings, engine, "
-                + "workloads and cache totals. A tool error when no worker runs."),
+                "Health verdict (healthy, degraded or unhealthy) with its warnings, engine, workloads and cache "
+                + "totals, from the Linux CI worker when one is set up, else the shared HVF machine. A tool error "
+                + "when neither answers."),
         MCPTool(
             name: "telemetry_issues",
-            description: "The CI worker's recent request issues (slow or failed guest API calls) and warnings."),
+            description:
+                "Recent request issues (slow or failed guest API calls) and warnings, from the CI worker when one "
+                + "is set up, else the shared HVF machine."),
         MCPTool(
             name: "telemetry_traces",
-            description: "The CI worker's traces as OTLP/JSON (resourceSpans from the VMM and the guest)."),
+            description:
+                "Traces as OTLP/JSON (resourceSpans from the VMM and the guest), from the CI worker when one is set "
+                + "up, else the shared HVF machine."),
     ]
 }

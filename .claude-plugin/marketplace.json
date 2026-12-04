@@ -13,7 +13,7 @@
     {
       "name": "micropod",
       "source": "./plugins/micropod",
-      "description": "Drive Apple's container runtime from agents: registers the micropod MCP server (32 tools) and installs the micropod skill with API/SDK recipes.",
+      "description": "Drive the Micropod container engine from agents: registers the micropod MCP server (81 tools) and installs the Micropod skills (engine and API, setup, container and cache optimization).",
       "version": "0.8.0",
       "author": {
         "name": "castlemilk",

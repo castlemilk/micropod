@@ -26,14 +26,16 @@ store already exists ([InstallOrigin](../Sources/MicropodCore/Support/InstallOri
 
 | Path | Command | Requires | Leaves a record in |
 | --- | --- | --- | --- |
-| Sparkle, guarded | the app's scheduler; `micropod update apply` (no flags) | app ≥ 0.13.6 (`minimumUpdateVersion` hides newer items from older apps), host kind above, a feed item with `micropodSourceRevision` and workload protocol; policy `guarded` | `~/.micropod/updates/` (continuity receipt) |
-| Rig upgrade | `micropod update apply --disruptive [--already-drained] [--version V \| --manifest URL]` | Micropod's signed app installed and writable by this account, same volume as `~/.micropod/releases`, a release with a source revision | `~/.micropod/rig-upgrade/journal.json` (every outcome, refusals included); helper `com.skunkworq.micropod.rig-upgrade` |
+| Sparkle, guarded | the app's scheduler; `micropod update apply` (no flags) while the app runs | app ≥ 0.13.6 (`minimumUpdateVersion` hides newer items from older apps), host kind above, a feed item with `micropodSourceRevision` and workload protocol; policy `guarded` | `~/.micropod/updates/` (continuity receipt) |
+| Rig upgrade | `micropod update apply --disruptive [--drain] [--version V \| --manifest URL]`; plain `micropod update apply` under policy `disruptive` | Micropod's signed app installed and writable by this account, same volume as `~/.micropod/releases`, a release with a source revision | `~/.micropod/rig-upgrade/journal.json` (every outcome, refusals included); helper `com.skunkworq.micropod.rig-upgrade` |
+| Hard replacement | `micropod update replace`, `micropod update apply --force \| --from <app\|tgz\|dmg>`, and plain `micropod update apply` when the app is not running | a release to download, or a local app, tarball or DMG | none: it replaces the bundle (or `~/.micropod/current`) and the `~/.local/bin` links, stages the HVF payload and activates it even while containers run, restarts `com.skunkworq.micropod.api`, and relaunches the app if it ran. No drain, no journal; the retained `com.skunkworq.micropod.service.*` jobs are left as they are. |
 | Stage | `micropod update stage [--channel C \| --version V \| --manifest URL]` | network; verifies EdDSA/SHA-256 and the Developer ID seal | `~/.micropod/releases/<version>-<rev>/staged.json` |
-| Standalone CLI | `micropod update cli [--rollback]` | a CLI not linked into the app | `~/.micropod/cli-rollback/` |
+| Standalone CLI | `micropod update cli [--rollback] [--wait-idle] [--no-activate-hvf]` | a CLI not linked into the app; it activates the staged HVF payload at once, even while containers run, unless `--wait-idle` or `--no-activate-hvf` | `~/.micropod/cli-rollback/` |
 | HVF payload | `micropod update hvf stage\|apply\|rollback\|prune` | an HVF machine | `~/.micropod/hvf` payload store |
 | Dedicated runtime | `micropod runtime update` (chained by the rig upgrade) | root runtime authority | runtime operation journal |
 | Recovery | `micropod update recover` (receipt), `micropod update recover --rig` (journal) | | |
-| Host settings | `micropod update policy guarded\|disruptive`, `update auto on\|off`, `update channel stable\|qualification` | | `~/.micropod/rig-upgrade/policy.json`; the app's defaults |
+| Acceptance | `micropod update verify [--automatic] [--image IMAGE]` | the app, a dedicated (managed) desktop and no retained update transaction; it runs its own test containers | `~/.micropod/updates/verification/` |
+| Host settings | `micropod update policy guarded\|disruptive`, `update auto on\|off`, `update channel stable\|qualification` | `auto` and `channel` need the app running | `~/.micropod/rig-upgrade/policy.json`; the app's defaults |
 
 `update apply --disruptive` exits 0 when it completed (or there was nothing
 to do), 3 when it refused and changed nothing, and 1 otherwise. A refusal
@@ -51,14 +53,27 @@ the command that updates the host.
 
 - **Channel feeds.** `https://castlemilk.github.io/micropod/appcast.xml`
   (stable) and `qualification-appcast.xml` (qualification), from
-  `landing/`. The app reads the one its channel names; the CLI reads
-  `--feed`, `MICROPOD_UPDATE_FEED`, `--channel`, else the app's saved
-  channel, and takes the newest item with an enclosure (informational
-  items carry none).
+  `landing/`. The app reads the one its channel names
+  (`micropod update channel stable|qualification` sets it; the app must be
+  running). The CLI uses `--channel`, else the app's saved channel, else
+  `stable`.
+- **How the CLI picks a release** (`update cli`, `update stage`,
+  `update apply --disruptive`, `update replace`), first match wins:
+  1. `--manifest URL`: that signed manifest.
+  2. `--version V`: `releases/download/vV/release-manifest.json`, else that
+     version's item in the channel feed.
+  3. The stable channel with no `--feed` or `MICROPOD_UPDATE_FEED`: GitHub's
+     Latest release, `releases/latest/download/release-manifest.json`.
+  4. The channel feed's newest item with an enclosure (informational items
+     carry none), read through its signed manifest when there is one.
+
+  GitHub's Latest release is the newest publication with an installable
+  stable policy (`hvf-v1`, `workload-preserving-v1`), or a tag build that
+  was the highest version when it was cut. A qualification publication is
+  never marked Latest.
 - **Signed release manifest.** Every release carries `release-manifest.json`
-  + `.sig` (Ed25519, the key the app embeds). `--version V` resolves
-  `releases/download/vV/release-manifest.json` first, so a pinned version
-  needs no feed; `cuttle micropod upgrade --version V` does the same.
+  + `.sig` (Ed25519, the key the app embeds). A pinned version needs no
+  feed; `cuttle micropod upgrade --version V` resolves it the same way.
 - **Who writes the feeds.** Only `release.yml`'s `publish-qualified` job,
   from a reviewed `docs/qualified-releases/vX.Y.Z.json`. Its policy picks
   the feed: `workload-preserving-candidate` → qualification;
@@ -67,9 +82,76 @@ the command that updates the host.
   continuity or HVF qualification evidence. `release/updater-policy.json`
   holds the floor and workload protocol every writer checks.
 - **Tag builds reach no feed.** A `v*` tag push builds, signs and publishes
-  the GitHub Release (Latest) and its manifest, and writes no appcast. A
-  version that has a release can no longer be qualified. v0.14.0 and
-  v0.14.1 are such releases: reachable only with `--version`/`--manifest`.
+  the GitHub Release (Latest when it is the highest version) and its
+  manifest, and writes no appcast. The app never offers it; the CLI's
+  stable channel takes it while it is Latest. A version that has a release
+  can no longer be qualified. v0.14.0 and v0.14.1 are such releases, now
+  reachable only with `--version`/`--manifest`.
+
+## Automatic installs: what idle means
+
+`micropod update auto on [--idle-after SECONDS]` (0 to 3600; the default is
+600) turns on the app's automatic checks and installs. It needs the app
+running. The app checks hourly. It installs by itself only when all of
+these hold:
+
+- an update is available or downloaded, and automatic installation is on;
+- the policy is `guarded` (`disruptive` keeps the checks and never installs);
+- the app is not the frontmost app;
+- there has been no keyboard or mouse input for the idle time;
+- no rig upgrade is in flight.
+
+Running containers do not block it: the machine and the launchd-owned
+services keep running while the app is replaced.
+
+## After an app-only update: mixed versions
+
+A Sparkle update replaces `/Applications/Micropod.app` and relaunches the
+app. It does not restart what launchd owns, and it does not stage or
+activate an engine payload. Afterwards these can report older versions
+than the app:
+
+| Component | Runs | Moves to the new release with |
+| --- | --- | --- |
+| The engine payload (`hvf-machine`) | `~/.micropod/hvf/versions/<version>-<rev>/` | `micropod update hvf stage --from /Applications/Micropod.app`, then `micropod update hvf apply` (exit 75 while containers run) |
+| The API, LaunchAgent `com.skunkworq.micropod.api` | the bundle's `MicropodAPI`, loaded when it started | a restart of the job: `launchctl kickstart -k gui/$(id -u)/com.skunkworq.micropod.api` (sandboxes it hosts end) |
+| The machine's supervisor, `com.skunkworq.micropod.machine` | the CLI binary it started with | the next machine restart |
+| Retained services, `com.skunkworq.micropod.service.<id>` | a copy under `~/.micropod/services/payloads/` | only a rig upgrade |
+
+To see them:
+
+```bash
+micropod update status          # app, CLI, and "HVF runtime — <current> (running <version>)"
+curl -s --unix-socket ~/.micropod/api.sock -X POST -H 'Content-Type: application/json' -d '{}' \
+  http://localhost/api/micropod.v1.SystemService/Ping | jq '.components[] | {name, version, state}'
+```
+
+`micropod update apply --disruptive` (on a Cuttlefish rig, `cuttle micropod
+upgrade`) moves all of them in one operation.
+
+## Rollback
+
+| Command | What it does |
+| --- | --- |
+| `micropod update hvf rollback [--force]` | boots the last known-good engine payload. After a successful apply that is the current one, so it changes nothing. |
+| `micropod update hvf rollback --previous [--force]` | boots, probes and activates the payload before the current one: the revert of an apply. |
+| `micropod update recover --rig` | resumes or rolls back an interrupted rig upgrade, retries a rollback that gave up, releases its drain. |
+| `micropod update cli --rollback` | a standalone CLI: restores the previous CLI, MCP and API binaries and payload. |
+| `micropod update replace --version X.Y.Z` | hard-replaces the app with a named release, an older one included. |
+
+Both `hvf rollback` forms are refused (exit 75) while containers run,
+unless `--force`. A rig upgrade that fails a step or its health gate rolls
+itself back ([rig-upgrade.md](rig-upgrade.md#rollback)).
+
+## Cuttlefish rigs
+
+On a rig whose jobs Cuttlefish runs, Cuttlefish owns updates.
+`cuttle micropod upgrade` stages the release, pauses intake and hands back
+running work, then runs `micropod update apply --disruptive
+--already-drained`, and restores intake. Set the host's policy to
+`disruptive` (`micropod update policy disruptive`) so the app never
+installs a Sparkle update by itself there, and do not run
+`micropod update apply` by hand.
 
 ## The pipeline (Taskfile)
 

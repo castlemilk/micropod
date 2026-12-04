@@ -1,6 +1,6 @@
 ---
 name: micropod-setup
-description: Install, onboard, configure, troubleshoot, and upgrade Micropod on macOS Apple Silicon. Use when setting up Micropod on a developer Mac or headless Mac mini CI runner, wiring Docker CLI/Compose/Buildx/Testcontainers, registering the 75-tool micropod MCP server in AI editors, migrating storage to an external APFS drive, integrating Cuttlefish runner fleets, or managing signed Ed25519 self-updates and HVF rollbacks.
+description: Install, onboard, size, configure, troubleshoot, and upgrade Micropod on macOS Apple Silicon. Use when setting up Micropod on a developer Mac or headless Mac mini CI runner, sizing the hvf engine for CI, wiring Docker CLI/Compose/Buildx/Testcontainers, registering the 81-tool micropod MCP server in AI editors, migrating storage to an external APFS drive, integrating Cuttlefish runner fleets, or managing signed Ed25519 self-updates and HVF rollbacks.
 ---
 
 # Micropod Setup & Onboarding
@@ -14,7 +14,7 @@ Run read-only checks first to detect OS compatibility, architecture, free disk s
 ```bash
 uname -m                                  # Must be arm64 (Apple Silicon)
 sw_vers                                   # macOS 26+ required for Hypervisor.framework features
-df -h / "$HOME"                           # Recommend >= 40 GiB free (64 GiB OS + 32 GiB cache sparse disks)
+df -h / "$HOME"                           # Room for the sparse disks as they fill (a CI rig: 128 GiB OS + 64-128 GiB cache)
 command -v micropod micropod-mcp docker || true
 ls -la ~/.micropod /var/run/docker.sock 2>/dev/null || true
 docker context ls 2>/dev/null || true
@@ -46,31 +46,41 @@ Preview what setup will create without changing anything:
 micropod setup --dry-run
 ```
 
-Then run setup tailored to the host's hardware:
+A new machine gets 4 vCPUs, 4 GiB of memory, a 4 GiB OS disk and a 32 GiB cache disk. That is too small for CI:
+images, containers, volumes and BuildKit's cache all live on the OS disk. Setup clones the bundled base disk at its own
+size (4 GiB); `--disk-size` applies only to a disk made from an OCI image (`--disk-image`). So set vCPUs and memory
+at setup, then grow the disks with `micropod machine resize`.
 
-| Host RAM | Recommended `--cpus` | Recommended `--memory-mib` | `--disk-size` | `--cache-disk-size` |
-|---|---|---|---|---|
-| 16–24 GB MacBook | `4`–`6` | `8192` | `64g` | `32g` |
-| 32–48 GB Workstation | `8`–`10` | `16384` | `96g` | `48g` |
-| 64–128 GB Mac Studio / CI Rig | `12`–`16` | `32768`–`49152` | `128g` | `64g` |
+Leave macOS about 2 cores and about 30% of its memory, within the bound `micropod machine resources` shows (the Mac's
+memory less a quarter of it, at least 8 GiB):
 
-*(Both `--disk-size` and `--cache-disk-size` are sparse APFS ext4 images — they only consume host blocks actually written, and can be grown offline later via `micropod machine disk grow --os <size> --cache <size>`, never shrunk.)*
+| This Mac | `--cpus` | memory (`--memory-mib`) | disks for CI |
+|---|---|---|---|
+| 10 cores, 16 GB | `8` | 8 GiB (`8192`) | OS 64 GiB, cache 32 GiB |
+| 12 cores, 32 GB | `10` | 22 GiB (`22528`) | OS 128 GiB, cache 64 GiB |
+| 14 cores, 64 GB | `12` | 44 GiB (`45056`) | OS 128 GiB, cache 128 GiB |
+| 18 cores, 128 GB | `16` | 88 GiB (`90112`) | OS 128 GiB, cache 128 GiB |
+
+Both disks are sparse: the Mac stores only what the guest writes. A disk grows offline before the next boot and never
+shrinks.
 
 ### Desktop / Dev Onboarding
 ```bash
-micropod setup \
-  --cpus 8 --memory-mib 16384 \
-  --disk-size 96g --cache-disk-size 48g \
-  --docker --use --autostart
+micropod setup --cpus 8 --memory-mib 16384 --docker --use --autostart
+micropod machine resize --disk 64g --dry-run
+micropod machine resize --disk 64g --restart      # refused while containers run, unless --force
 ```
 
 ### Headless CI Rig Onboarding
 ```bash
-micropod setup --headless \
-  --cpus 16 --memory-mib 49152 \
-  --disk-size 128g --cache-disk-size 64g
+micropod setup --headless --autostart --docker --use --cpus 16 --memory-mib 90112
+micropod machine resize --disk 128g --cache-disk 128g --restart
+micropod machine resources                        # confirm
 ```
-`--headless` automatically implies `--autostart`, `--docker`, `--use`, installs the `com.skunkworq.micropod.api` LaunchAgent, refreshes `~/.local/bin/{micropod,micropod-mcp}` symlinks, and primes the standalone sandbox kernel.
+`--headless` already implies `--autostart`, `--docker` and `--use`. It also installs the `com.skunkworq.micropod.api` LaunchAgent, refreshes the `~/.local/bin/{micropod,micropod-mcp}` links, and refreshes the sandbox kernel when one is available.
+
+Later changes: `micropod machine resize --cpus N --memory 64g` applies at the next restart, `--cache-budget` at once,
+`--revert` drops a change that has not applied. A size whose first boot fails is undone.
 
 Ensure `~/.local/bin` is on `PATH` in `~/.zshrc` (or `~/.zprofile` for non-interactive SSH):
 ```bash
@@ -126,7 +136,7 @@ For **single-developer laptops** (all local builds trusted), keep `--default-tru
    ```
    *(Or install globally non-interactively: `npx skills add castlemilk/micropod -g -y`.)*
 
-2. **Register the 75-tool `micropod-mcp` server** in the user's client:
+2. **Register the 81-tool `micropod-mcp` server** in the user's client:
    - **Claude Code:** `claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"` (or install the repo plugin `plugins/micropod`)
    - **Cursor / Windsurf / Antigravity / generic MCP JSON:**
      ```json
@@ -170,19 +180,28 @@ micropod telemetry validate
 
 Every release publishes an Ed25519-signed `release-manifest.json` + `.sig` pinning exact SHA-256 digests for host binaries and HVF payloads.
 
-- **Desktop Macs:** Sparkle handles GUI updates (`micropod update check`, `micropod update apply`, `micropod update auto on --idle-after 300`).
-- **Standalone CLI:** `micropod update cli` (rollback: `micropod update cli --rollback`).
-- **Headless / Cuttlefish Rigs (zero-surprise two-phase upgrade):**
+Channels: `stable` (the default) and `qualification`. On `stable` the CLI takes GitHub's Latest release manifest
+first, then the appcast; the app reads only the appcast. `--version X.Y.Z` pins a release.
+
+- **Desktop Macs:** Sparkle, in the app (`micropod update check`, `micropod update apply`,
+  `micropod update auto on --idle-after 600`; these need the app running). It installs by itself only when the user
+  has been idle that long and the app is in the background; running containers do not block it.
+- **After an app-only update:** launchd-owned services keep their old binaries and the engine keeps its old payload, so
+  components can report mixed versions. See them with `micropod update status` and `SystemService/Ping` `.components`;
+  move the engine with `micropod update hvf stage --from /Applications/Micropod.app` then `micropod update hvf apply`.
+- **Standalone CLI:** `micropod update cli` (rollback: `micropod update cli --rollback`). It activates the staged
+  engine payload at once, interrupting containers, unless `--wait-idle`.
+- **Cuttlefish rigs:** Cuttlefish owns updates. Run `cuttle micropod upgrade`: it stages, pauses intake and hands back
+  running work, runs `micropod update apply --disruptive --already-drained`, and restores intake. Set
+  `micropod update policy disruptive` so the app never installs by itself, and do not run `micropod update apply` by
+  hand.
+- **Other headless rigs** (`apply --disruptive` and `rollback --force` interrupt containers; on a shared rig, the
+  owner's call):
   ```bash
-  # 1. Stage offline while jobs keep running (verifies Ed25519 + SHA-256 + unpacks)
-  micropod update stage
-
-  # 2. Apply atomically (Cuttlefish drains jobs first and passes --already-drained)
-  micropod update apply --disruptive --already-drained
-
-  # 3. Verify health; roll back HVF payload immediately if needed
+  micropod update stage                          # download and verify while jobs keep running
+  micropod update apply --disruptive             # replace app, services and engine payload; add --drain to ask Cuttlefish to drain first
   micropod update hvf status
-  micropod update hvf rollback --previous --force
+  micropod update hvf rollback --previous --force   # only if the new engine payload misbehaves
   ```
 - **Recover an interrupted rig upgrade:** `micropod update recover --rig`
 

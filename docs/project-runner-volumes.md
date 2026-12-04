@@ -72,9 +72,9 @@ A grant matches a container when **every non-empty selector** on `match` succeed
 
 | Selector | What it matches | Case sensitivity | Example |
 | --- | --- | --- | --- |
-| `runners` | `io.micropod.runner`, `io.micropod.github.repository`, `github.repository`, and the trailing directory segment of `cuttle.owner` (normalizing `/` ↔ `_` so `dorja-labs/sfh-next` matches `.../gha-runner-pool/dorja-labs_sfh-next`) | Case-insensitive | `["dorja-labs/sfh-next", "skunkworq/*"]` |
-| `projects` | `io.micropod.project`, or `io.micropod.cache.scope` matching `<project>` or `cf-<project>-*` | Case-insensitive | `["sfh-next", "cuttlefish"]` |
-| `scopes` | `io.micropod.cache.scope` (or `com.micropod.cache.scope`) | Exact glob | `["cf-sfh-next-*"]` |
+| `runners` | The labels `io.micropod.runner`, `io.micropod.github.repository`, `github.repository`, and Cuttlefish's `cuttle.owner`, both its whole value and its last path segment. A `/` in the pattern also matches `_`, so `dorja-labs/sfh-next` matches `.../gha-runner-pool/dorja-labs_sfh-next` | Case-insensitive | `["dorja-labs/sfh-next", "skunkworq/*"]` |
+| `projects` | The label `io.micropod.project`, or the container's cache scope (below) when it equals `<project>` or matches `cf-<project>-*` | Case-insensitive | `["sfh-next", "cuttlefish"]` |
+| `scopes` | The container's cache scope: the label `io.micropod.cache.scope` (or `com.micropod.cache.scope`), else `MICROPOD_CACHE_SCOPE` in its environment (not under an untrusted default), else the cache policy's default scope (`default` as shipped) | Exact glob | `["cf-sfh-next-*"]` |
 | `labels` | Container labels (`KEY=PATTERN`; every key must exist and match) | Exact glob | `{"cuttle.kind": "attempt"}` |
 | `names` | Container name | Exact glob | `["gha-runner-*"]` |
 | `trust` | Resolved trust tier (`any` allows both trusted and untrusted; `trusted` requires trusted) | Exact | `"any"` / `"trusted"` |
@@ -146,6 +146,54 @@ micropod machine volume explain --runner dorja-labs/sfh-next --trust trusted
 # 5. Inspect live mount status (mounted vs pending-restart) and enforcement counters
 micropod machine volume ls
 ```
+
+### Worked example: a project whose data lives on an external drive
+
+A project `acme-ml` keeps its datasets on `/Volumes/Data/acme-ml`. `/Volumes` is outside the machine's workspace
+(`$HOME`), so a plain `-v /Volumes/Data/acme-ml:/data` is refused (`bind source is outside the configured workspace`).
+Attach the drive and grant the project its directory:
+
+```sh
+# 1. Attach the drive. Default-deny: no container can use it yet.
+micropod machine volume share add data /Volumes/Data
+#    note: run `micropod machine restart` once so micropod-vmm attaches Virtio-FS device 'mp-vol-data'
+micropod machine restart          # once, when no containers run (on a shared rig: the owner's call)
+micropod machine volume ls        # the share is mounted
+
+# 2. Grant the project its directory, mounted at /data in each of its containers.
+#    A host path inside a share is stored as share:data/acme-ml. No restart.
+micropod machine volume grant acme-ml-data \
+  --source /Volumes/Data/acme-ml --target /data --auto-mount \
+  --project acme-ml --env DATA_DIR=/data
+
+# 3. See what a container gets. Untrusted containers get it read-only.
+micropod machine volume explain --project acme-ml --trust trusted
+micropod machine volume explain --project acme-ml --trust untrusted
+
+# 4. Label the project's containers.
+docker run --rm -l io.micropod.project=acme-ml alpine ls /data
+docker run --rm -l io.micropod.project=acme-ml -v /Volumes/Data/acme-ml/raw:/raw:ro alpine ls /raw
+```
+
+In a compose file, set the label on each service (`labels: { io.micropod.project: acme-ml }`). Containers that
+Cuttlefish runs for a Cuttlefish project of the same name match through their cache scope (`cf-acme-ml-*`) without a
+label. A container labelled
+`io.micropod.volumes=off` gets no automatic mount.
+
+### Network (SMB) mounts
+
+Micropod does not check which filesystem a share is on, so `share add` accepts a directory on an SMB mount. It works
+within these limits:
+
+- macOS must have it mounted before the machine starts. A share whose path is missing at boot stays `pending-restart`,
+  or fails the boot when it is `--required`.
+- micropod-vmm opens the share's directory once, when the machine starts. If the network drops, file operations wait on
+  or fail with macOS's SMB client, and a remount is not seen until the machine restarts.
+- Every read and write goes through macOS's SMB client to the server. Speed, file locking and permissions are the
+  server's, not a local disk's.
+
+Keep build caches, databases and anything that relies on locks or `fsync` on a local disk. Use an SMB share for data
+that jobs mostly read.
 
 ---
 
