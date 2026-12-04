@@ -367,7 +367,18 @@ jobs:
         run: |
           set -euo pipefail
           # Classes at a time: a hosted runner has three cores, a rig 12 to 18.
-          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then jobs1=6 jobs2=8; else jobs1=3 jobs2=4; fi
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            jobs1=6 jobs2=8
+            # The tests get an empty home, as on a hosted runner. The rig
+            # user's holds the rig's own Micropod (~/.micropod) and other
+            # runners' state: there, ControlPlaneServiceTests compared the
+            # rig's real sandbox record, and a test could change the rig's
+            # engine. CFFIXED_USER_HOME moves Foundation's home directory.
+            export HOME="$RUNNER_TEMP/home" CFFIXED_USER_HOME="$RUNNER_TEMP/home"
+            mkdir -p "$HOME"
+          else
+            jobs1=3 jobs2=4
+          fi
           case "$PART" in
             1) python3 scripts/ci_swift_test.py --jobs "$jobs1" --only "$PART_1" ;;
             2) python3 scripts/ci_swift_test.py --jobs "$jobs2" --skip "$PART_1" ;;
