@@ -1,0 +1,92 @@
+import os
+import time
+import unittest
+
+import ci_swift_test as runner
+
+CLASSES = {"ATests.Small": 1, "ATests.Big": 9, "BTests.Mid": 5, "CTests.One": 1, "BTests.BaseCase": 0}
+PASSED = "\t Executed 3 tests, with 1 test skipped and 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"
+FAILED = "\t Executed 3 tests, with 1 failure (0 unexpected) in 0.1 (0.1) seconds\n"
+SWIFT_TESTING_PASSED = "\x1b[92m✔\x1b[0m Test run with 38 tests in 3 suites passed after 0.2 seconds.\n"
+
+
+class SelectionTest(unittest.TestCase):
+    def test_only_and_skip_of_the_same_targets_run_every_class_once(self):
+        part_1 = runner.select(CLASSES, ["ATests", "CTests"], [])
+        part_2 = runner.select(CLASSES, [], ["ATests", "CTests"])
+        self.assertEqual(sorted(part_1 + part_2), sorted(name for name, count in CLASSES.items() if count))
+        self.assertEqual(set(part_1) & set(part_2), set())
+
+    def test_largest_class_first_and_a_class_listing_no_test_is_not_run(self):
+        self.assertEqual(runner.select(CLASSES, [], []), ["ATests.Big", "BTests.Mid", "ATests.Small", "CTests.One"])
+
+    def test_swift_testing_follows_the_same_targets(self):
+        self.assertEqual(runner.swift_testing_filter(["A", "B"], []), ["--filter", r"^(A|B)\."])
+        self.assertEqual(runner.swift_testing_filter([], ["A"]), ["--skip", r"^(A)\."])
+        self.assertEqual(runner.swift_testing_filter([], []), [])
+        listed = ["ATests.Suite/one()", "ATests.two(path:)", "BTests.three()"]
+        self.assertEqual(sum(runner.chosen(test, ["ATests"], []) for test in listed), 2)
+        self.assertEqual(sum(runner.chosen(test, [], ["ATests"]) for test in listed), 1)
+
+    def test_swift_testing_listing_keeps_only_test_ids(self):
+        listing = "ToyTests.Grouped/inner()\nToyTests.nulArgument(path:)\n\nwarning: something\n"
+        self.assertEqual(runner.swift_testing_ids(listing), ["ToyTests.Grouped/inner()", "ToyTests.nulArgument(path:)"])
+
+
+class CountTest(unittest.TestCase):
+    def test_counts_come_from_the_last_summary(self):
+        output = ("\t Executed 2 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"
+                  "\t Executed 7 tests, with 3 tests skipped and 1 failure (0 unexpected) in 1.0 (1.0) seconds\n")
+        self.assertEqual(runner.executed(output), (7, 3, 1))
+        self.assertIsNone(runner.executed("crashed"))
+        self.assertEqual(runner.swift_testing_ran(SWIFT_TESTING_PASSED), 38)
+        self.assertIsNone(runner.swift_testing_ran("crashed"))
+
+    def test_a_class_passes_only_when_it_runs_every_listed_test(self):
+        self.assertEqual(runner.judge_xctest(0, PASSED, 3), (True, 3, ""))
+
+    def test_a_class_that_runs_fewer_or_more_tests_than_listed_fails(self):
+        self.assertEqual(runner.judge_xctest(0, PASSED, 4), (False, 3, "ran 3 tests where 4 are listed"))
+        self.assertEqual(runner.judge_xctest(0, PASSED, 2), (False, 3, "ran 3 tests where 2 are listed"))
+
+    def test_a_class_without_a_summary_fails_whatever_its_exit_status(self):
+        passed, ran, why = runner.judge_xctest(0, "Test Suite 'Selected tests' started\n", 3)
+        self.assertFalse(passed)
+        self.assertEqual(ran, 0)
+        self.assertIn("without an 'Executed N tests' summary", why)
+
+    def test_exit_0_having_run_no_test_fails(self):
+        output = "\t Executed 0 tests, with 0 failures (0 unexpected) in 0.0 (0.0) seconds\n"
+        self.assertEqual(runner.judge_xctest(0, output, 0), (False, 0, "exit 0 having run no test"))
+
+    def test_a_failing_class_fails(self):
+        self.assertEqual(runner.judge_xctest(1, FAILED, 3), (False, 3, "exit 1"))
+
+    def test_swift_testing_matching_no_test_passes_only_where_none_are_listed(self):
+        self.assertEqual(runner.judge_swift_testing(runner.NO_TESTS, "", 0), (True, 0, ""))
+        self.assertEqual(runner.judge_swift_testing(runner.NO_TESTS, "", 38),
+                         (False, 0, "matched no test where 38 are listed"))
+
+    def test_swift_testing_must_run_every_listed_test(self):
+        self.assertEqual(runner.judge_swift_testing(0, SWIFT_TESTING_PASSED, 38), (True, 38, ""))
+        self.assertEqual(runner.judge_swift_testing(0, SWIFT_TESTING_PASSED, 40),
+                         (False, 38, "ran 38 tests where 40 are listed"))
+        self.assertEqual(runner.judge_swift_testing(0, "", 38), (False, 0, "exit 0 without a 'Test run with N tests' summary"))
+        self.assertEqual(runner.judge_swift_testing(0, SWIFT_TESTING_PASSED, 0),
+                         (False, 38, "ran 38 tests where none are listed"))
+        self.assertEqual(runner.judge_swift_testing(1, SWIFT_TESTING_PASSED, 38), (False, 38, "exit 1"))
+
+
+class TimeoutTest(unittest.TestCase):
+    def test_a_timeout_kills_the_process_and_its_children(self):
+        started = time.monotonic()
+        # The backgrounded sleep holds the output pipe: killing only the shell would leave it open for 30 s.
+        code, output = runner.run_process(["/bin/sh", "-c", "sleep 30 & echo started; wait"], dict(os.environ), 1)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(code, -9)
+        self.assertIn("started", output)
+        self.assertIn("killed with its process group after 1 s", output)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Run the built Swift package's tests, several test classes at a time.
+
+`swift test --skip-build` loads every package manifest again before its first
+test (about 17 s on CI) and runs every class in one serial process, and
+`swift test --parallel` starts one xctest process per test case (2700 of
+them). This runs what swift test runs on macOS, from the built .build: one
+xctest process per XCTest class, JOBS at a time, largest first, and Swift
+Testing's tests in one swiftpm-testing-helper process. A class that passes
+prints one line; one that fails prints all its output.
+
+    python3 scripts/ci_swift_test.py [--jobs N] [--only 'A|B' | --skip 'A|B']
+
+--only runs the classes of those test targets and --skip every other one, so
+a run with --only X and a run with --skip X together run the suite once.
+
+Every test the bundle lists must run: the exit status is 1 if a class or
+Swift Testing failed, crashed or outlived --timeout (which kills the
+process's whole group); if a class ran a different number of tests than
+swiftpm-xctest-helper listed for it, ran none or printed no summary; if
+Swift Testing ran a different number than its --list-tests found for these
+targets, or matched none where it found some; or if --only names a target
+with no XCTest class.
+"""
+import argparse
+import concurrent.futures
+import glob
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+EXECUTED = re.compile(r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?")
+RAN = re.compile(r"Test run with (\d+) tests?")
+TEST_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\.\S")
+SWIFT_TESTING = "Swift Testing"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+NO_TESTS = 69  # EX_UNAVAILABLE: swiftpm-testing-helper's filter matched no test
+
+
+def chosen(name: str, only: list, skip: list) -> bool:
+    """Whether a "Module.Name" belongs to these targets."""
+    module = name.split(".")[0]
+    return (not only or module in only) and module not in skip
+
+
+def select(classes: dict, only: list, skip: list) -> list:
+    """The "Module.Class" names to run, largest (most tests) first. A class
+    that lists no test (a base class such as HTTP2TestCase) has nothing to run."""
+    picked = [name for name, count in classes.items() if count and chosen(name, only, skip)]
+    return sorted(picked, key=lambda name: (-classes[name], name))
+
+
+def swift_testing_filter(only: list, skip: list) -> list:
+    """swiftpm-testing-helper's arguments for the same targets."""
+    if only:
+        return ["--filter", "^(" + "|".join(map(re.escape, only)) + r")\."]
+    if skip:
+        return ["--skip", "^(" + "|".join(map(re.escape, skip)) + r")\."]
+    return []
+
+
+def executed(output: str):
+    """(cases, skipped, failures) from xctest's last summary line, or None without one."""
+    counts = None
+    for match in EXECUTED.finditer(output):
+        counts = (int(match.group(1)), int(match.group(2) or 0), int(match.group(3)))
+    return counts
+
+
+def swift_testing_ran(output: str):
+    """How many tests Swift Testing's closing line says ran, or None without one."""
+    counts = [int(match.group(1)) for match in RAN.finditer(ANSI.sub("", output))]
+    return counts[-1] if counts else None
+
+
+def judge_xctest(code: int, output: str, listed: int) -> tuple:
+    """(passed, tests run, why not) for one class's xctest process."""
+    counts = executed(output)
+    if counts is None:
+        return False, 0, f"exit {code} without an 'Executed N tests' summary"
+    if code != 0:
+        return False, counts[0], f"exit {code}"
+    if counts[0] == 0:
+        return False, 0, "exit 0 having run no test"
+    if counts[0] != listed:
+        return False, counts[0], f"ran {counts[0]} tests where {listed} are listed"
+    return True, counts[0], ""
+
+
+def judge_swift_testing(code: int, output: str, listed: int) -> tuple:
+    """(passed, tests run, why not) for Swift Testing. Matching no test (exit
+    69) passes only where --list-tests found none for these targets."""
+    ran = swift_testing_ran(output)
+    if listed == 0:
+        if code == NO_TESTS or (code == 0 and not ran):
+            return True, 0, ""
+        return False, ran or 0, f"exit {code}" if code else f"ran {ran} tests where none are listed"
+    if code == NO_TESTS:
+        return False, 0, f"matched no test where {listed} are listed"
+    if code != 0:
+        return False, ran or 0, f"exit {code}"
+    if ran is None:
+        return False, 0, "exit 0 without a 'Test run with N tests' summary"
+    if ran != listed:
+        return False, ran, f"ran {ran} tests where {listed} are listed"
+    return True, ran, ""
+
+
+def swift_testing_ids(text: str) -> list:
+    """Test IDs ("Module.name(...)") from swiftpm-testing-helper --list-tests."""
+    return [line.strip() for line in text.splitlines() if TEST_ID.match(line.strip())]
+
+
+def run_process(command: list, env: dict, timeout: float) -> tuple:
+    """(exit status, output). The process leads its own session, so on
+    timeout its whole group (the test's own children too) is killed."""
+    process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, errors="replace", start_new_session=True)
+    try:
+        output, _ = process.communicate(timeout=timeout)
+        return process.returncode, output
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        try:
+            output, _ = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:  # a descendant that left the group still holds the pipe
+            process.kill()
+            output = ""
+        return -signal.SIGKILL, f"{output}\nkilled with its process group after {timeout:.0f} s\n"
+
+
+def xcrun(*args: str) -> str:
+    return subprocess.run(["xcrun", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def tools():
+    """xctest, SwiftPM's helpers directory and the environment swift test gives them."""
+    developer = os.path.join(xcrun("--sdk", "macosx", "--show-sdk-platform-path"), "Developer")
+    helpers = os.path.join(os.path.dirname(os.path.dirname(xcrun("--find", "swift-build"))), "libexec", "swift", "pm")
+    env = dict(os.environ,
+               DYLD_FRAMEWORK_PATH=f"{developer}/Library/Frameworks:{developer}/Library/PrivateFrameworks",
+               DYLD_LIBRARY_PATH=f"{developer}/usr/lib")
+    return xcrun("--find", "xctest"), helpers, env
+
+
+def list_classes(helpers: str, bundle: str, env: dict) -> dict:
+    """{"Module.Class": test count} for every XCTest class in the bundle."""
+    with tempfile.TemporaryDirectory() as scratch:
+        listing = os.path.join(scratch, "tests.json")
+        subprocess.run([os.path.join(helpers, "swiftpm-xctest-helper"), bundle, listing], check=True, env=env)
+        with open(listing) as handle:
+            products = json.load(handle).get("tests", [])
+    return {suite["name"]: len(suite.get("tests", [])) for product in products for suite in product.get("tests", [])}
+
+
+def list_swift_testing(helpers: str, binary: str, env: dict) -> list:
+    """Every Swift Testing test ID in the bundle."""
+    result = subprocess.run([os.path.join(helpers, "swiftpm-testing-helper"), "--test-bundle-path", binary,
+                             "--testing-library", "swift-testing", "--list-tests"],
+                            env=env, capture_output=True, text=True, errors="replace")
+    if result.returncode not in (0, NO_TESTS):
+        raise RuntimeError(f"swiftpm-testing-helper --list-tests: exit {result.returncode}\n{result.stdout}{result.stderr}")
+    return swift_testing_ids(result.stdout)
+
+
+def main(argv) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--only", default="", help="'|'-separated test targets to run")
+    parser.add_argument("--skip", default="", help="'|'-separated test targets not to run")
+    parser.add_argument("--build-dir", default=".build")
+    parser.add_argument("--timeout", type=float, default=900, help="seconds one class may take")
+    args = parser.parse_args(argv)
+    only = [t for t in args.only.split("|") if t]
+    skip = [t for t in args.skip.split("|") if t]
+
+    bundles = glob.glob(os.path.join(args.build_dir, "debug", "*PackageTests.xctest"))
+    if len(bundles) != 1:
+        print(f"::error::expected one test bundle in {args.build_dir}/debug, found {bundles}")
+        return 1
+    bundle = bundles[0]
+    binary = os.path.join(bundle, "Contents", "MacOS", os.path.basename(bundle)[: -len(".xctest")])
+    xctest, helpers, env = tools()
+    classes = list_classes(helpers, bundle, env)
+    missing = sorted(set(only) - {name.split(".")[0] for name in classes})
+    if missing:
+        print(f"::error::no XCTest class in {', '.join(missing)}: a renamed or removed test target?")
+        return 1
+    order = select(classes, only, skip)
+    listed_xctest = sum(classes[name] for name in order)
+    listed_swift_testing = sum(chosen(test, only, skip) for test in list_swift_testing(helpers, binary, env))
+
+    lock = threading.Lock()
+    failed, took, ran, skipped = [], {}, {}, [0]
+
+    def run(item: str) -> None:
+        if item == SWIFT_TESTING:
+            command = [os.path.join(helpers, "swiftpm-testing-helper"), "--test-bundle-path", binary,
+                       "--testing-library", "swift-testing", *swift_testing_filter(only, skip)]
+            item_env = env
+        else:
+            command = [xctest, "-XCTest", item, bundle]
+            item_env = dict(env, SWIFT_TESTING_ENABLED="0")
+        started = time.monotonic()
+        code, output = run_process(command, item_env, args.timeout)
+        if item == SWIFT_TESTING:
+            passed, count, why = judge_swift_testing(code, output, listed_swift_testing)
+        else:
+            passed, count, why = judge_xctest(code, output, classes[item])
+        with lock:
+            took[item] = time.monotonic() - started
+            ran[item] = count
+            if item != SWIFT_TESTING:
+                skipped[0] += (executed(output) or (0, 0, 0))[1]
+            if passed:
+                print(f"{item} passed in {took[item]:.1f} s ({count} tests)")
+            else:
+                failed.append(item)
+                print(f"{output.rstrip()}\n::error::{item} failed after {took[item]:.1f} s: {why}")
+            sys.stdout.flush()
+
+    started = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        list(pool.map(run, [*order, SWIFT_TESTING]))
+    slowest = sorted(took.items(), key=lambda item: -item[1])[:10]
+    ran_xctest = sum(count for item, count in ran.items() if item != SWIFT_TESTING)
+    ran_swift_testing = ran.get(SWIFT_TESTING, 0)
+    print(f"{len(order)} classes, {args.jobs} at a time: {time.monotonic() - started:.1f} s, "
+          f"{sum(took.values()):.1f} s in processes")
+    print(f"XCTest: {listed_xctest} listed, {ran_xctest} ran ({skipped[0]} skipped); "
+          f"Swift Testing: {listed_swift_testing} listed, {ran_swift_testing} ran")
+    print("slowest: " + ", ".join(f"{name} {seconds:.1f} s" for name, seconds in slowest))
+    if (ran_xctest, ran_swift_testing) != (listed_xctest, listed_swift_testing):
+        print("::error::the tests that ran are not the tests listed")
+        return 1
+    if failed:
+        print(f"::error::failed: {' '.join(failed)}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -205,15 +205,16 @@ jobs:
 
   # The Swift build and tests in two parts on two runners. Each part restores
   # the build cache, builds incrementally (swift build --build-tests) and runs
-  # its tests serially in one process (swift test --skip-build), as a single
-  # job did. Part 1 selects its test targets and part 2 runs every test part 1
-  # does not select, so the parts cover the suite exactly and a new test
-  # target runs in part 2. Serial XCTest time per target (Dec 2026): App
-  # 130s, Runtime 92s, Integration 80s, API 78s, DockerShim 62s, Core 57s,
-  # the rest 40s. swift test --parallel cut each part's tests by a quarter
-  # to a third, but runs three test processes on the runner's three cores,
-  # and under that load ContainerCLIClientTests'
-  # testStreamFinishesPromptlyAfterExit missed its 1.5 s budget.
+  # its tests with scripts/ci_swift_test.py: one xctest process per test
+  # class, several at a time, without swift test's second manifest load.
+  # Part 1's snapshot tests keep a core busy, so it runs three at once;
+  # part 2's tests mostly wait on processes, sockets and timers, so it runs
+  # four on the runner's three cores. Part 1 runs its test targets and part
+  # 2 every other one, so the parts cover the suite exactly and a new test
+  # target runs in part 2. Time in test processes run this way (Dec 2026):
+  # App 200s, Integration 121s, Runtime 104s, API 104s, DockerShim 85s, Core
+  # 69s, the rest 65s, so each part's tests take under 2 min (4.5 min
+  # serially in one swift test).
   #
   # The .build cache is incremental because scripts/ci_source_mtimes.py,
   # run after the restore, gives each unchanged file the mtime the saving
@@ -231,8 +232,9 @@ jobs:
   # for the same toolchain, and saves nothing: its cache would serve it alone
   # and each is 1.5 GB of the repository's 10 GB. A master push restores the
   # newest earlier master build and part 1 saves the new one before testing,
-  # so a failing test still leaves the build for the next push. Re-running
-  # with debug logging builds from scratch.
+  # so a failing test still leaves the build for the next push (part 2 may
+  # save one too: see the end of the job). Re-running with debug logging
+  # builds from scratch.
   build-test-part:
     name: build-test (part ${{ matrix.part }})
     needs: changes
@@ -245,7 +247,7 @@ jobs:
         part: [1, 2]
     env:
       PART: ${{ matrix.part }}
-      PART_1: MicropodAppTests|MicropodIntegrationTests|MicropodCoreTests
+      PART_1: MicropodAppTests|MicropodIntegrationTests
     steps:
       - name: Runner image
         run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
@@ -276,6 +278,10 @@ jobs:
           swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
           compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
           echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"
+          # SwiftPM's clones of the dependencies (0.4 GB): a restored build
+          # reads only their checkouts, since a change to Package.resolved
+          # never restores a cache, so the cache leaves them out.
+          rm -rf .build/repositories
       - name: Save Swift debug build
         if: matrix.part == 1 && github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -286,10 +292,30 @@ jobs:
         run: |
           set -euo pipefail
           case "$PART" in
-            1) swift test --skip-build --filter "^(${PART_1})\." ;;
-            2) swift test --skip-build --skip "^(${PART_1})\." ;;
+            1) python3 scripts/ci_swift_test.py --jobs 3 --only "$PART_1" ;;
+            2) python3 scripts/ci_swift_test.py --jobs 4 --skip "$PART_1" ;;
             *) echo "::error::unknown part $PART"; exit 1 ;;
           esac
+      # GitHub's macos-26 runners are mid-way through a move between two
+      # images (Dec 2026), and a build restored on the other image compiles
+      # every C file again (+3 min). So that each image has a warm build, part
+      # 2 also saves the build for its image, after its tests, when part 1,
+      # on the other image, did not. Drop these two steps when every runner
+      # reports one image.
+      - name: Look up this commit's build for this image
+        id: lookup
+        if: matrix.part == 2 && github.event_name == 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
+          lookup-only: true
+      - name: Save Swift debug build for this image
+        if: steps.lookup.outcome == 'success' && steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
 
   # The check named build-test: passes when every part passed, or when no
   # Swift input changed since an ancestor on which ci.yml passed.
