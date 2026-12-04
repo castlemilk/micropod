@@ -18,13 +18,14 @@ enum RuntimeCommands {
         runtime operation|cancel|recover        legacy Apple runtime operation state
         runtime update [--rollback]           legacy Apple dedicated runtime update
         runtime install-authority             legacy Apple root helper setup (sudo)
+        runtime prune [--dry-run]             remove dedicated-runtime copies and tools no record keeps
         """
 
     /// The legacy Apple subcommands, which still manage Apple's runtime
     /// while it is not enabled (say so first).
     static let appleSubcommands: Set<String> = [
         "update", "install-authority", "install", "repair", "start", "stop", "restart", "cancel", "recover",
-        "operation", "status",
+        "operation", "status", "prune",
     ]
 
     static func run(_ args: [String], _ services: Services) async throws {
@@ -38,6 +39,8 @@ enum RuntimeCommands {
             try await RuntimeUpdateCommands.run(Array(args.dropFirst()))
         case "install-authority":
             try await RuntimeAuthorityCommands.run(Array(args.dropFirst()))
+        case "prune":
+            try await RuntimeStorageCommands.run(Array(args.dropFirst()))
         case "install", "repair", "start", "stop", "restart", "cancel", "recover", "operation":
             let parsed = try parseArgs(
                 Array(args.dropFirst()), boolFlags: [], valueFlags: [], commandName: "runtime " + args[0])

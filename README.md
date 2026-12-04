@@ -1487,6 +1487,7 @@ $ micropod doctor               # runtime diagnostics: probe latency, version sk
 $ micropod system logs --last 5m --level error   # backing apiserver logs
 $ micropod compose up ./stack   # dependency-ordered compose up with health probes
 $ micropod df                   # disk usage by category (+ reclaimable)
+$ micropod runtime prune --dry-run  # dedicated Apple runtime copies and tools nothing keeps
 ```
 
 Global flags: `--json` (machine-readable), `--cli <path>` / `MICROPOD_CONTAINER_CLI_PATH`

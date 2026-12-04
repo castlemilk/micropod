@@ -59,9 +59,7 @@ public struct IsolatedRuntimeClient: Sendable {
             DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
                 gate.finish {
                     xpc_connection_cancel(connection)
-                    continuation.resume(
-                        throwing: MicropodError.message(
-                            "Runtime helper request timed out; check operation status before retrying"))
+                    continuation.resume(throwing: RuntimeHelperTimedOut())
                 }
             }
         }
@@ -78,6 +76,15 @@ private final class RuntimeReplyOnce: @unchecked Sendable {
             return true
         }
         if first { body() }
+    }
+}
+
+/// The helper took the request but did not reply within 10 s: whatever it
+/// started may still be running.
+public struct RuntimeHelperTimedOut: LocalizedError, Sendable {
+    public init() {}
+    public var errorDescription: String? {
+        "Runtime helper request timed out; check operation status before retrying"
     }
 }
 

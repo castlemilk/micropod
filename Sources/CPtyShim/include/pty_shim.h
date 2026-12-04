@@ -22,5 +22,9 @@ int micropod_process_parent(pid_t pid, pid_t *parent);
 
 int micropod_uid_processes(uid_t uid, pid_t *pids, int capacity);
 int micropod_process_path(pid_t pid, char *path, int capacity);
+/* (device, inode) of the files a process maps; see pty_shim.c. */
+int micropod_process_mapped_files(pid_t pid, uint32_t *devices, uint64_t *inodes, int capacity);
+int micropod_process_exiting(pid_t pid);
+int micropod_process_exec_path(pid_t pid, char *path, int capacity);
 
 #endif

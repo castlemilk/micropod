@@ -478,6 +478,8 @@ enum MachineCommands {
                 print(String(decoding: try encoder.encode(sizes), as: UTF8.self))
             } else {
                 print("disks: \(diskSizesLine(sizes))")
+                // Not the machine's disk, but where a rig's disk also goes.
+                if let line = RuntimeStorageCommands.diskLine() { print(line) }
             }
         case "grow":
             let parsed = try parseArgs(

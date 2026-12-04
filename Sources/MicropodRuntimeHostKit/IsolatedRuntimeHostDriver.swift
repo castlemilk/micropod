@@ -36,6 +36,13 @@ public protocol IsolatedRuntimeHostDriving: Sendable {
     func prepare(ownerUID: UInt32) async throws -> PreparedIsolatedRuntime
     /// Stages exactly `components`; refuses any other bytes.
     func prepare(ownerUID: UInt32, components: RuntimeComponentSource) async throws -> PreparedIsolatedRuntime
+    /// As above, but the Apple build is the first of `reusing` that still
+    /// verifies as exactly the release this helper installs
+    /// (``ManagedRuntimeInstaller/prepare(reusing:)``); a fresh copy is
+    /// staged only when none does.
+    func prepare(
+        ownerUID: UInt32, components: RuntimeComponentSource, reusing: [ManagedRuntimeLocation.Selection]
+    ) async throws -> PreparedIsolatedRuntime
     /// Re-stages a runtime root retained: its Apple selection, worker and API.
     func restore(identity: IsolatedRuntimeIdentity, runtime: RuntimeComponentRuntime) async throws
         -> PreparedIsolatedRuntime
@@ -57,6 +64,11 @@ extension IsolatedRuntimeHostDriving {
         -> PreparedIsolatedRuntime
     {
         throw MicropodError.message("This runtime cannot stage component updates")
+    }
+    public func prepare(
+        ownerUID: UInt32, components: RuntimeComponentSource, reusing: [ManagedRuntimeLocation.Selection]
+    ) async throws -> PreparedIsolatedRuntime {
+        try await prepare(ownerUID: ownerUID, components: components)
     }
     public func restore(identity: IsolatedRuntimeIdentity, runtime: RuntimeComponentRuntime) async throws
         -> PreparedIsolatedRuntime
@@ -99,6 +111,12 @@ public struct NativeIsolatedRuntimeHostDriver: IsolatedRuntimeHostDriving {
     }
 
     public func prepare(ownerUID: UInt32, components: RuntimeComponentSource) async throws -> PreparedIsolatedRuntime {
+        try await prepare(ownerUID: ownerUID, components: components, reusing: [])
+    }
+
+    public func prepare(
+        ownerUID: UInt32, components: RuntimeComponentSource, reusing: [ManagedRuntimeLocation.Selection]
+    ) async throws -> PreparedIsolatedRuntime {
         try RootRuntimeStorage.prepareRoot()
         try RuntimeSecureCopy.assertSealed(components.bundle, owner: 0, group: 0)
         guard
@@ -106,13 +124,16 @@ public struct NativeIsolatedRuntimeHostDriver: IsolatedRuntimeHostDriving {
                 components.bundle.appendingPathComponent("Contents/MacOS/MicropodRuntimeHost"))
                 == components.helperSHA256
         else { throw MicropodError.message("The verified runtime components changed") }
-        return try await stage(ownerUID: ownerUID, from: components.bundle, expected: components)
+        return try await stage(ownerUID: ownerUID, from: components.bundle, expected: components, reusing: reusing)
     }
 
-    private func stage(ownerUID: UInt32, from bundle: URL, expected: RuntimeComponentSource?) async throws
-        -> PreparedIsolatedRuntime
-    {
-        let receipt = try await ManagedRuntimeInstaller(root: RootRuntimeStorage.apple).prepare()
+    /// `reusing` empty (install and repair): always a fresh verified copy.
+    private func stage(
+        ownerUID: UInt32, from bundle: URL, expected: RuntimeComponentSource?,
+        reusing: [ManagedRuntimeLocation.Selection] = []
+    ) async throws -> PreparedIsolatedRuntime {
+        let installer = ManagedRuntimeInstaller(root: RootRuntimeStorage.apple)
+        let receipt = try await reusing.isEmpty ? installer.prepare() : installer.prepare(reusing: reusing)
         try Task.checkCancellation()
         let identity = try ServiceAccountProvisioner(
             directory: LocalServiceAccountDirectory(), journal: RootRuntimeStorage.accountPlan
