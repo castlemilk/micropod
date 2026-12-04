@@ -161,12 +161,16 @@ jobs:
   # and under that load ContainerCLIClientTests'
   # testStreamFinishesPromptlyAfterExit missed its 1.5 s budget.
   #
-  # The .build cache is incremental because scripts/ci_source_mtimes.py gives
-  # each tracked file an mtime derived from its content: with checkout's
-  # mtimes every source looked changed and all 1219 steps ran on every
-  # restore. The key carries the runner image, because each image's Xcode
-  # and SDK headers have their own mtimes and every C file compiles again on
-  # another image.
+  # The .build cache is incremental because scripts/ci_source_mtimes.py,
+  # run after the restore, gives each unchanged file the mtime the saving
+  # build saw and each changed, new or deleted-beside file the time now
+  # (with checkout's mtimes all 1219 steps ran on every restore; with mtimes
+  # in the past a changed C header left stale Swift objects, because the
+  # Swift driver judges headers by age). The key carries the toolchain, the
+  # inputs the build graph does not track or checks by age only
+  # (scripts/ci_swift_env.sh), and the runner image, because each image's
+  # Xcode and SDK headers have their own mtimes and every C file compiles
+  # again on another image.
   #
   # A pull request restores the build of its base commit, or the newest one
   # for the same toolchain, and saves nothing: its cache would serve it alone
@@ -189,28 +193,20 @@ jobs:
       PART_1: MicropodAppTests|MicropodIntegrationTests|MicropodCoreTests
     steps:
       - uses: actions/checkout@v7
-      - name: Content-derived source mtimes
-        run: python3 scripts/ci_source_mtimes.py
-      - name: Toolchain and image
-        run: |
-          set -euo pipefail
-          versions="$(swift --version 2>&1; xcodebuild -version; xcrun --sdk macosx --show-sdk-build-version)"
-          echo "$versions"
-          echo "Runner image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
-          {
-            echo "TOOLCHAIN=$(printf '%s' "$versions" | shasum | cut -c1-12)"
-            echo "IMAGE=${ImageVersion:-unknown}"
-          } >> "$GITHUB_ENV"
+      - name: Toolchain, untracked build inputs and image
+        run: bash scripts/ci_swift_env.sh >> "$GITHUB_ENV"
       - name: Restore Swift debug build
         id: restore
         if: runner.debug != '1'
         uses: actions/cache/restore@v4
         with:
           path: .build
-          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.IMAGE }}-${{ github.event.pull_request.base.sha || github.sha }}
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
-            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.IMAGE }}-
-            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-
+            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-
+            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-
+      - name: Source mtimes against the restored build
+        run: python3 scripts/ci_source_mtimes.py
       - name: Build
         env:
           MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
@@ -220,11 +216,11 @@ jobs:
           compiled=$(grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$RUNNER_TEMP/build.log" || true)
           echo "Compiled $compiled files; restored ${MATCHED:-no cache}." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Save Swift debug build
-        if: matrix.part == 1 && github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
+        if: matrix.part == 1 && steps.restore.outputs.cache-hit != 'true'  # EXPERIMENT: PR saves too
         uses: actions/cache/save@v4
         with:
           path: .build
-          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.IMAGE }}-${{ github.sha }}
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
       - name: Test
         run: |
           set -euo pipefail
@@ -233,6 +229,62 @@ jobs:
             2) swift test --skip-build --skip "^(${PART_1})\." ;;
             *) echo "::error::unknown part $PART"; exit 1 ;;
           esac
+
+  # EXPERIMENT (removed before merge): a header-only change to a C struct
+  # that Swift reads, built from part 1's cache under the current mtime
+  # scheme and under the old one (content-derived mtimes, no manifest).
+  header-experiment:
+    needs: build-test-part
+    if: ${{ !cancelled() }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/ci_swift_env.sh >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-${{ github.sha }}
+          restore-keys: |
+            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-${{ env.IMAGE }}-
+            swiftpm-debug-build-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ env.INPUTS }}-
+      - name: Header-only change under both schemes
+        run: |
+          set -euo pipefail
+          count() { grep -c -E '^\[[0-9]+/[0-9]+\] Compiling ' "$1" || true; }
+          importers() { grep -o -E 'Compiling [A-Za-z]+ (NativeLoopbackRelay|NativePublishedPortsTests)\.swift' "$1" | sort -u | tr '\n' ' '; }
+          python3 scripts/ci_source_mtimes.py
+          swift build --build-tests > "$RUNNER_TEMP/nochange.log" 2>&1
+          echo "no change, restored into a fresh checkout: $(count "$RUNNER_TEMP/nochange.log") compiled"
+          cp -cR .build "$RUNNER_TEMP/build-before"
+          perl -0pi -e 's/^    uint64_t accepted, connected,/    uint64_t experiment_first;\n    uint64_t accepted, connected,/m' Sources/CPublishedTCP/include/PublishedTCP.h
+          printf '\n// experiment: header-only layout change\n' >> Sources/CPublishedTCP/PublishedTCP.c
+          git diff --stat
+          git -c user.name=ci -c user.email=ci@invalid commit -qam "experiment: change mp_tcp_stats"
+          python3 scripts/ci_source_mtimes.py
+          swift build --build-tests > "$RUNNER_TEMP/current.log" 2>&1
+          echo "current scheme: $(count "$RUNNER_TEMP/current.log") compiled; importers compiled: $(importers "$RUNNER_TEMP/current.log")"
+          grep -E '\] Compiling ' "$RUNNER_TEMP/current.log" | sed 's/^/  current: /' | head -60
+          rm -rf .build && mv "$RUNNER_TEMP/build-before" .build
+          rm .build/ci-source-mtimes.json
+          python3 - <<'EOF'
+          import os, subprocess
+          out = subprocess.run(["git", "ls-files", "-s", "-z"], check=True, capture_output=True).stdout
+          for entry in filter(None, out.split(b"\0")):
+              meta, path = entry.split(b"\t", 1)
+              mode, blob, _ = meta.split(b" ")
+              if mode == b"160000":
+                  continue
+              b = blob.decode()
+              ns = (946684800 + int(b[0:7], 16)) * 10**9 + int(b[7:15], 16) % 10**9
+              try:
+                  os.utime(path, ns=(ns, ns), follow_symlinks=False)
+              except FileNotFoundError:
+                  pass
+          EOF
+          swift build --build-tests > "$RUNNER_TEMP/old.log" 2>&1
+          echo "old scheme: $(count "$RUNNER_TEMP/old.log") compiled; importers compiled: $(importers "$RUNNER_TEMP/old.log")"
+          grep -E '\] Compiling ' "$RUNNER_TEMP/old.log" | sed 's/^/  old: /' | head -60
 
   # The check named build-test: passes when every part passed, or when no
   # Swift input changed since an ancestor on which ci.yml passed.
