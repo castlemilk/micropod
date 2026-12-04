@@ -323,11 +323,13 @@ jobs:
             guest/runner/go.sum
       - name: Format
         run: test -z "$(gofmt -l guest vmm/guest-init)" || { gofmt -l guest vmm/guest-init; exit 1; }
-      - name: Test vmm/guest-init and the sandbox guest helper (guest/)
+      # The sandbox guest helper's (guest/) tests need the sandbox guest (its
+      # umask and mounts); they run there. Here it is vetted and built.
+      - name: Test vmm/guest-init, vet and build the sandbox guest helper
         run: |
           set -euo pipefail
           (cd vmm/guest-init && go vet ./... && go test ./...)
-          (cd guest && go vet ./... && CGO_ENABLED=0 go build -o /dev/null . && go test ./...)
+          (cd guest && go vet ./... && CGO_ENABLED=0 go build -o /dev/null .)
       - name: Test guest/runner
         run: |
           set -euo pipefail

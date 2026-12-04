@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -57,6 +58,7 @@ class BenchmarkWorkerDriveTest(unittest.TestCase):
                 drive.close()
             self.assertEqual(sentinel.read_bytes(), b"preexisting")
 
+    @unittest.skipUnless(sys.platform == "darwin", "the benchmark works under /private/tmp, which only macOS has")
     def test_both_backends_require_the_drive_before_vm_or_rootfs_setup(self):
         path = Path("/unused")
         workers = [

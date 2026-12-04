@@ -15,6 +15,7 @@ import bench_snapshot_fork as bench
 
 
 class SnapshotForkTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "the benchmark works under /private/tmp, which only macOS has")
     def test_ping_requires_a_parsed_200_and_exact_body(self):
         replies = [
             (b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nOK", True),
@@ -152,6 +153,7 @@ class SnapshotForkTest(unittest.TestCase):
                     ("read", "200"), ("read", "201"), ("write", "200"), ("write", "201"), ("read", "200"),
                 ])
 
+    @unittest.skipUnless(sys.platform == "darwin", "the benchmark works under /private/tmp, which only macOS has")
     def test_disk_snapshot_and_socket_paths_are_outside_all_guest_exports(self):
         with TemporaryDirectory(dir="/private/tmp") as directory:
             root = Path(directory)
