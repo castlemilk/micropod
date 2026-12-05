@@ -2,17 +2,24 @@
 //
 // First the endpoint is resolved exactly as the docker CLI resolves it:
 // --context, else -H, else DOCKER_HOST, else DOCKER_CONTEXT, else the
-// configuration's current context, else the default. Then Micropod's rule:
+// configuration's current context, else the default. Then Micropod's rule,
+// which never replaces an engine someone configured:
 //
 //   - MICROPOD_DOCKER_PASSTHROUGH=1: the resolved endpoint, untouched.
 //   - Nothing chose one (the default): the Micropod machine's socket.
-//   - An explicit -H or --context: honoured. When it does not answer as a
-//     Micropod engine, one stderr line says so.
-//   - An ambient choice (DOCKER_HOST, DOCKER_CONTEXT, the current context):
-//     used silently when it answers as a Micropod engine (the machine's
-//     socket, its canonical link, a family socket, or a proxy in front of
-//     one such as a Cuttlefish runner's); otherwise replaced by the
-//     machine's socket, with one stderr line naming what was replaced.
+//   - An endpoint that answers as a Micropod engine (the machine's socket,
+//     its canonical link, a family socket, or a proxy in front of one such
+//     as a Cuttlefish runner's): used, silently.
+//   - An ambient choice (DOCKER_HOST, DOCKER_CONTEXT, the current context)
+//     that is a local unix socket which is missing or refuses connections
+//     (a dead runtime's socket, a stale context): replaced by the machine's
+//     socket, with one stderr line naming what was replaced.
+//   - Every other endpoint, explicit or ambient (any tcp://, any unix
+//     socket that answers, another runtime): used as configured, with one
+//     stderr line saying it is not the Micropod engine.
+//   - An endpoint this command cannot reach at all (ssh://, npipe://, TLS):
+//     an error naming it. Nothing falls back to the local engine.
+//   - A context that does not exist: docker's error.
 //
 // "Answers as a Micropod engine" is the Micropod-Engine header on /_ping,
 // or, from an engine older than the header, Platform.Name "Micropod" in
@@ -25,6 +32,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/castlemilk/micropod/dockercli/internal/config"
 	"github.com/castlemilk/micropod/dockercli/internal/engine"
@@ -76,6 +84,9 @@ type Resolved struct {
 	Value string
 	// Err is a context that could not be read.
 	Err error
+	// TLS is an endpoint that needs TLS: a context with TLS material or
+	// skip-tls-verify, or a tcp:// host with DOCKER_TLS_VERIFY set.
+	TLS bool
 }
 
 // ConflictError is -H with --context.
@@ -99,14 +110,16 @@ func Resolve(in Inputs) (Resolved, error) {
 		if err != nil {
 			return Resolved{}, err
 		}
-		return Resolved{Context: config.DefaultContext, Host: host, Source: SourceFlagHost, Value: in.FlagHosts[0]}, nil
+		return Resolved{Context: config.DefaultContext, Host: host, Source: SourceFlagHost, Value: in.FlagHosts[0],
+			TLS: tlsEnv(getenv, host)}, nil
 	case getenv(EnvHost) != "":
 		v := getenv(EnvHost)
 		host, err := ParseHost(v)
 		if err != nil {
 			return Resolved{Context: config.DefaultContext, Source: SourceEnvHost, Value: v, Err: err}, nil
 		}
-		return Resolved{Context: config.DefaultContext, Host: host, Source: SourceEnvHost, Value: v}, nil
+		return Resolved{Context: config.DefaultContext, Host: host, Source: SourceEnvHost, Value: v,
+			TLS: tlsEnv(getenv, host)}, nil
 	case getenv(EnvContext) != "":
 		return fromContext(in, getenv(EnvContext), SourceEnvContext), nil
 	case in.Config != nil && in.Config.CurrentContext != "" && in.Config.CurrentContext != config.DefaultContext:
@@ -137,7 +150,14 @@ func fromContext(in Inputs, name string, source Source) Resolved {
 		return r
 	}
 	r.Host = host
+	r.TLS = c.Endpoints["docker"].SkipTLSVerify || len(in.Store.TLSFiles(name)) > 0
 	return r
+}
+
+// tlsEnv is DOCKER_TLS_VERIFY (or DOCKER_TLS) for a tcp:// host, which
+// docker then reaches over TLS.
+func tlsEnv(getenv func(string) string, host string) bool {
+	return strings.HasPrefix(host, "tcp://") && (getenv("DOCKER_TLS_VERIFY") != "" || getenv("DOCKER_TLS") != "")
 }
 
 // ParseHost normalises a -H or DOCKER_HOST value as docker does: a bare
@@ -200,40 +220,61 @@ func Decide(ctx context.Context, r Resolved, passthrough bool, machine string, i
 	if r.Source == SourceDefault {
 		return Decision{Host: machine, Context: config.DefaultContext}, nil
 	}
-	if r.Source.Explicit() {
-		if r.Err != nil {
-			return Decision{}, initError(r.Err)
-		}
-		d := Decision{Host: r.Host, Context: r.Context}
-		id, err := identify(ctx, r.Host)
-		if err == nil {
-			d.Identity = &id
-		}
-		if err != nil || !id.Micropod {
-			d.Notice = fmt.Sprintf("micropod docker: %s does not answer as a Micropod engine; using it because it was "+
-				"given explicitly", describe(r))
-		}
-		return d, nil
-	}
-	if r.Err == nil {
-		id, err := identify(ctx, r.Host)
-		if err == nil && id.Micropod {
-			return Decision{Host: r.Host, Context: r.Context, Identity: &id}, nil
-		}
-	}
-	why := "does not answer as a Micropod engine"
 	if r.Err != nil {
-		why = "cannot be used (" + r.Err.Error() + ")"
+		return Decision{}, initError(r.Err)
 	}
-	hint := " (MICROPOD_DOCKER_PASSTHROUGH=1 keeps it)"
-	if r.Source == SourceConfig {
-		hint = " (`docker context use default` stops this; MICROPOD_DOCKER_PASSTHROUGH=1 keeps it)"
+	if r.TLS {
+		return Decision{}, &engine.UnsupportedError{What: describe(r) + ": TLS to the engine"}
 	}
-	return Decision{
-		Host: machine, Context: config.DefaultContext,
-		Notice: fmt.Sprintf("micropod docker: %s %s; using the Micropod engine at %s instead%s",
-			describe(r), why, machine, hint),
-	}, nil
+	d := Decision{Host: r.Host, Context: r.Context}
+	id, err := identify(ctx, r.Host)
+	var unsupported *engine.UnsupportedError
+	switch {
+	case errors.As(err, &unsupported):
+		// Nothing else is tried: this is not the endpoint asked for.
+		return Decision{}, &engine.UnsupportedError{What: describe(r) + ": " + unsupported.What}
+	case err == nil && id.Micropod:
+		d.Identity = &id
+		return d, nil
+	case !r.Source.Explicit() && strings.HasPrefix(r.Host, "unix://") && dead(err) != "":
+		return Decision{
+			Host: machine, Context: config.DefaultContext,
+			Notice: fmt.Sprintf("micropod docker: %s is not answering (%s); using the Micropod engine at %s instead "+
+				"(MICROPOD_DOCKER_PASSTHROUGH=1 keeps it)", describe(r), dead(err), machine),
+		}, nil
+	}
+	if err == nil {
+		d.Identity = &id
+	}
+	switch {
+	case r.Source.Explicit():
+		d.Notice = fmt.Sprintf("micropod docker: %s does not answer as a Micropod engine; using it because it was "+
+			"given explicitly", describe(r))
+	default:
+		hint := "unset " + string(r.Source) + " for the Micropod engine"
+		if r.Source == SourceConfig {
+			hint = "`docker context use default` switches to the Micropod engine"
+		}
+		d.Notice = fmt.Sprintf("micropod docker: %s does not answer as a Micropod engine; using it as configured "+
+			"(%s; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)", describe(r), hint)
+	}
+	return d, nil
+}
+
+// dead says why a unix socket cannot serve: missing, not a socket, or
+// refusing connections ("" when it is none of those).
+func dead(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, syscall.ENOENT):
+		return "no such socket"
+	case errors.Is(err, syscall.ENOTSOCK):
+		return "not a socket"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "it refuses connections"
+	}
+	return ""
 }
 
 func describe(r Resolved) string {

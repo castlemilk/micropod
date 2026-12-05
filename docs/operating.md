@@ -83,23 +83,23 @@ Details: [shared-engine-rig.md, Sizing the machine](shared-engine-rig.md#sizing-
 ## docker on a Micropod Mac
 
 Micropod ships its own `docker` command, `micropod-docker`, inside the app ([docker-cli.md](docker-cli.md)). It is
-Micropod's program, not Docker's, so a Mac with nothing from Docker Inc. installed is served. `micropod docker cli
-install` links it as `docker` and `docker-compose` in `~/.micropod/bin` (Micropod's links only) and, where the name is
-free, in `~/.local/bin`; it never replaces another program's `docker`. `micropod setup --docker` and `--headless` link it
-when no `docker` is on PATH.
+Micropod's program, not Docker's, so a Mac with nothing from Docker Inc. installed is served. It serves only `version`,
+`info` and `context` so far, so nothing puts it on PATH by itself: `micropod docker cli install` links it as `docker` and
+`docker-compose` in `~/.micropod/bin` (Micropod's links only), `--on-path` also in `~/.local/bin` where the name is free.
+Either is refused while another working docker is installed, which it would hide, unless `--force`. `micropod setup
+--docker` uses it from the bundle, unlinked, to make the `micropod` context when no other docker command exists.
 
 | Command | What it does |
 | --- | --- |
-| `micropod docker cli install` | links it; idempotent, downloads nothing |
-| `micropod docker cli status [--json]` | installed, the `docker` PATH reaches and any other before it, its version, the engine, `modified`; exits 0 |
-| `micropod docker cli uninstall` | removes the links that point at `micropod-docker`, nothing else |
+| `micropod docker cli install [--on-path] [--force]` | links it; idempotent, downloads nothing |
+| `micropod docker cli status [--json]` | installed, what it serves, the `docker` PATH reaches and any other before it or hidden by it, its version, the engine, `modified`; exits 0 |
+| `micropod docker cli uninstall` | removes Micropod's links, nothing else |
 
-It serves `version`, `info` and `context` so far; anything else fails with "not supported yet" and docker's exit code. A
-command reaches the machine's socket unless `-H` or `--context` names another endpoint (used, with one stderr line), or an
-ambient `DOCKER_HOST`, `DOCKER_CONTEXT` or current context names an endpoint that answers as a Micropod engine (a
-Cuttlefish runner's socket, for example). Another runtime's ambient endpoint is replaced by the machine's socket, with
-one stderr line; `MICROPOD_DOCKER_PASSTHROUGH=1` keeps it. Launchd-started CI runners get it from `$HOME/.micropod/bin` on
-their PATH.
+Anything it does not serve fails with "not supported yet" and docker's exit code. A command reaches the machine's socket
+unless an endpoint was configured: one that answers as a Micropod engine (a Cuttlefish runner's socket, for example) is
+used silently; any other is used as configured with one stderr line saying it is not the Micropod engine; only a local
+socket that is gone or refuses connections is replaced by the machine's, with one stderr line.
+`MICROPOD_DOCKER_PASSTHROUGH=1` keeps docker's choice, silently.
 
 ## Machine commands
 

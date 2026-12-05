@@ -22,15 +22,18 @@ var (
 )
 
 const (
-	// DockerCompatibility is the docker CLI release whose command grammar,
-	// output formats and exit codes this command aims to reproduce, and
-	// against which its conformance suite compares it. It is the version
-	// part of Client.Version (see ClientVersion): scripts that check
-	// `docker version --format '{{.Client.Version}}'` for a minimum
-	// docker release compare against it. It claims compatibility of the
-	// commands this binary serves, nothing more: commands it does not
-	// serve fail with "not supported yet".
-	DockerCompatibility = "29.0.0"
+	// DockerCompatibility is the newest Docker release whose Engine API
+	// level this client speaks: its maximum API is MaxAPIVersion, 1.47,
+	// which Docker Engine 27.2 to 27.5 speak (Docker's API version matrix,
+	// https://docs.docker.com/reference/api/engine/#api-version-matrix;
+	// 27.5.1 is the last 27.x release). It is the version part of
+	// Client.Version (see ClientVersion), so a script that checks
+	// `docker version --format '{{.Client.Version}}'` for a minimum docker
+	// release compares against what the client can actually speak. It is
+	// raised only when the client speaks a newer API. The command grammar,
+	// output formats and exit codes are compared with docker 29.10.1, the
+	// conformance suite's oracle.
+	DockerCompatibility = "27.5.1"
 	// PlatformName is Client.Platform.Name in `docker version`.
 	PlatformName = "Micropod"
 	// MaxAPIVersion is the newest Engine API version this client speaks

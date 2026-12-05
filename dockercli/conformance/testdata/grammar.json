@@ -78,7 +78,7 @@
       "mode": "divergent",
       "why": "the version string names Micropod",
       "micropod": {
-        "stdout": "Docker version 29.0.0+micropod.dev, build unknown\n",
+        "stdout": "Docker version 27.5.1+micropod.dev, build unknown\n",
         "stderr": "",
         "code": 0
       },

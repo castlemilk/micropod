@@ -12,24 +12,29 @@ import Security
 /// (`/Applications/Micropod.app` or `~/.micropod/current/Micropod.app`),
 /// so every update of the app updates the command.
 ///
-/// Where the links go:
-/// - `~/.micropod/bin/docker` and `docker-compose`: always. The directory
-///   holds only Micropod's links, which is why a launchd-started CI runner
-///   can put it on its PATH without letting a job shadow anything else.
-///   Something there that is not Micropod's is refused, never replaced.
-/// - `~/.local/bin/docker` and `docker-compose` (`MICROPOD_DOCKER_LINK_DIR`
-///   overrides the directory): for interactive shells, only where the name
-///   is free or already Micropod's. Another program's `docker` is left
-///   alone and reported.
+/// Nothing installs it by itself: today it serves only a few docker
+/// commands (`serves` in `status`), and a `docker` on PATH would let tools
+/// that check `command -v docker` or `docker info` go on and then fail at
+/// run, build or compose. `install` is explicit:
+/// - `~/.micropod/bin/docker` and `docker-compose` by default. The
+///   directory holds only Micropod's links; something there that is not
+///   Micropod's is refused, never replaced.
+/// - `~/.local/bin` (`MICROPOD_DOCKER_LINK_DIR`) as well with `onPath`, and
+///   then only where the name is free or already Micropod's.
+/// - Either is refused while another working docker is installed (on the
+///   login PATH, in /usr/local/bin, /opt/homebrew/bin, ~/.docker/bin,
+///   ~/.orbstack/bin or ~/.rd/bin), naming it, unless `force`: a link must
+///   never hide a working docker.
 ///
-/// `uninstall` removes only links that point at a `micropod-docker`, and
-/// restores nothing, because nothing was replaced.
+/// `uninstall` removes only Micropod's links, and restores nothing, because
+/// nothing was replaced.
 ///
 /// Trust: a CI job on a rig runs as the rig's user and can replace any of
-/// these links or the user's files. `status` reports a link that points
-/// elsewhere, and a binary whose code signature no longer validates (or,
-/// for a Developer ID build, is not signed by the app's team), as
-/// `modified`; `install` puts the links back.
+/// these links or the user's files. `status` reports as `modified` a link
+/// Micropod made that now points anywhere but a Micropod.app bundle's
+/// command with a valid signature (or is gone), and a binary whose code
+/// signature no longer validates (or, for a Developer ID build, is not the
+/// app's team's); `install` puts the links back.
 public struct DockerCommandInstall: Sendable {
     public static let binaryName = "micropod-docker"
     public static let linkNames = ["docker", "docker-compose"]
@@ -37,6 +42,8 @@ public struct DockerCommandInstall: Sendable {
     public static let recordName = "docker-command.json"
     /// The app-bundle path of the binary.
     public static let bundledPath = "Contents/MacOS/micropod-docker"
+    /// The binary's flag that prints the commands it serves (JSON).
+    public static let servesFlag = "--micropod-serves"
 
     public let home: URL
     /// `~/.micropod`.
@@ -53,11 +60,15 @@ public struct DockerCommandInstall: Sendable {
     let runner: any HVFCommandRunning
     /// The binary's code signature check (`signature`); replaced in tests.
     let signatureCheck: @Sendable (URL) -> String
+    /// Where another docker is looked for besides PATH; nil for the
+    /// defaults (`defaultSearchDirectories`).
+    let searchDirectories: [URL]?
 
     public init(
         environment: [String: String], engineSocket: URL, current: URL = CLIInstall.currentExecutable(),
         runner: any HVFCommandRunning = HVFProcessRunner(timeout: .seconds(10)),
-        signatureCheck: @escaping @Sendable (URL) -> String = DockerCommandInstall.signature
+        signatureCheck: @escaping @Sendable (URL) -> String = DockerCommandInstall.signature,
+        searchDirectories: [URL]? = nil
     ) {
         let home = URL(fileURLWithPath: environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory())
         self.home = home
@@ -73,6 +84,7 @@ public struct DockerCommandInstall: Sendable {
         self.current = current
         self.runner = runner
         self.signatureCheck = signatureCheck
+        self.searchDirectories = searchDirectories
     }
 
     public var recordURL: URL { micropodHome.appendingPathComponent(Self.recordName) }
@@ -95,11 +107,10 @@ public struct DockerCommandInstall: Sendable {
             micropodHome.appendingPathComponent("current/Micropod.app"),
             URL(fileURLWithPath: "/Applications/Micropod.app"),
         ]
-        func resolved(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
         if let running = CLIInstall.kind(of: current).appBundle {
             let inRunning = running.appendingPathComponent(Self.bundledPath)
             if fm.isExecutableFile(atPath: inRunning.path) {
-                if let same = stable.first(where: { resolved($0) == resolved(running) }) {
+                if let same = stable.first(where: { Self.resolved($0) == Self.resolved(running) }) {
                     return same.appendingPathComponent(Self.bundledPath)
                 }
                 return inRunning
@@ -113,9 +124,71 @@ public struct DockerCommandInstall: Sendable {
         }
     }
 
-    /// A path whose link (or the file itself) is a `micropod-docker`.
+    static func resolved(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
+
+    /// A path whose link (or the file itself) is named `micropod-docker`.
     public static func isMicropodDocker(_ path: String) -> Bool {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().lastPathComponent == binaryName
+    }
+
+    /// `<…>.app/Contents/MacOS/micropod-docker`, symlinks resolved.
+    static func isBundled(_ url: URL) -> Bool {
+        let parts = URL(fileURLWithPath: resolved(url)).pathComponents
+        guard parts.count >= 4 else { return false }
+        return parts[parts.count - 4].hasSuffix(".app") && parts[parts.count - 3] == "Contents"
+            && parts[parts.count - 2] == "MacOS" && parts[parts.count - 1] == binaryName
+    }
+
+    /// Micropod's command: this install's binary, or a Micropod.app
+    /// bundle's whose signature validates.
+    func isGenuine(_ url: URL, binary: URL?) -> Bool {
+        if let binary, Self.resolved(url) == Self.resolved(binary) { return true }
+        return Self.isBundled(url) && signatureCheck(URL(fileURLWithPath: Self.resolved(url))) == "valid"
+    }
+
+    // MARK: Other dockers
+
+    /// Where a docker CLI is installed besides PATH: the login PATH
+    /// (`/etc/paths`, `/etc/paths.d`, which launchd jobs do not get) and the
+    /// places Docker Desktop, Homebrew, OrbStack and Rancher Desktop put one.
+    func defaultSearchDirectories() -> [URL] {
+        var dirs: [String] = []
+        let fm = FileManager.default
+        for file in ["/etc/paths"]
+            + ((try? fm.contentsOfDirectory(atPath: "/etc/paths.d"))?.sorted().map {
+                "/etc/paths.d/\($0)"
+            } ?? [])
+        {
+            guard let text = try? String(contentsOfFile: file, encoding: .utf8) else { continue }
+            dirs += text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        dirs += ["/usr/local/bin", "/opt/homebrew/bin"]
+        dirs += [".docker/bin", ".orbstack/bin", ".rd/bin"].map { home.appendingPathComponent($0).path }
+        return dirs.map { URL(fileURLWithPath: $0) }
+    }
+
+    var pathDirectories: [String] {
+        (environment["PATH"] ?? "").split(separator: ":").map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// Every working docker that is not Micropod's: PATH's in order, then
+    /// the other places it may be; not the link directories' own entries
+    /// (`links` reports those).
+    func otherDockers(binary: URL?) -> [String] {
+        let fm = FileManager.default
+        let skip = Set([micropodBin, userBin].map { $0.standardizedFileURL.path })
+        var seen = Set<String>()
+        var found: [String] = []
+        for dir in pathDirectories + (searchDirectories ?? defaultSearchDirectories()).map(\.path) {
+            let standard = URL(fileURLWithPath: dir).standardizedFileURL.path
+            guard !skip.contains(standard) else { continue }
+            let candidate = URL(fileURLWithPath: standard).appendingPathComponent("docker")
+            guard fm.isExecutableFile(atPath: candidate.path), !isGenuine(candidate, binary: binary) else { continue }
+            let real = Self.resolved(candidate)
+            guard seen.insert(real).inserted else { continue }
+            found.append(candidate.path)
+        }
+        return found
     }
 
     // MARK: Links
@@ -123,9 +196,12 @@ public struct DockerCommandInstall: Sendable {
     public enum LinkState: String, Codable, Sendable, Equatable {
         /// A link to the binary this install uses.
         case ours
-        /// A link to another `micropod-docker` (another bundle): Micropod's,
-        /// repointed by `install`.
+        /// A link to another Micropod.app bundle's command whose signature
+        /// validates: Micropod's, repointed by `install`.
         case stale
+        /// A link Micropod made that is now something else, or a link to a
+        /// `micropod-docker` that is not a valid Micropod.app bundle's.
+        case modified
         /// Nothing there.
         case absent
         /// Something that is not Micropod's: never touched.
@@ -139,28 +215,34 @@ public struct DockerCommandInstall: Sendable {
         public var target: String?
     }
 
-    func link(_ url: URL, binary: URL?) -> Link {
+    func link(_ url: URL, binary: URL?, recorded: Set<String>) -> Link {
         let fm = FileManager.default
         if let target = try? fm.destinationOfSymbolicLink(atPath: url.path) {
             let absolute = URL(fileURLWithPath: target, relativeTo: url.deletingLastPathComponent()).standardizedFileURL
             if let binary, absolute.path == binary.standardizedFileURL.path {
                 return Link(path: url.path, state: .ours, target: target)
             }
-            if absolute.lastPathComponent == Self.binaryName {
+            if Self.isBundled(absolute), signatureCheck(absolute) == "valid" {
                 return Link(path: url.path, state: .stale, target: target)
+            }
+            if recorded.contains(url.path) || absolute.lastPathComponent == Self.binaryName {
+                return Link(path: url.path, state: .modified, target: target)
             }
             return Link(path: url.path, state: .foreign, target: target)
         }
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return Link(path: url.path, state: .absent, target: nil) }
-        return Link(
-            path: url.path, state: .foreign, target: info.st_mode & S_IFMT == S_IFDIR ? "a directory" : "a file")
+        let what = info.st_mode & S_IFMT == S_IFDIR ? "a directory" : "a file"
+        return Link(path: url.path, state: recorded.contains(url.path) ? .modified : .foreign, target: what)
     }
+
+    func recordedLinks() -> Set<String> { Set((try? loadRecord())?.links ?? []) }
 
     /// Every link this install manages, as it is now.
     public func links(binary: URL?) -> [Link] {
-        [micropodBin, userBin].flatMap { dir in
-            Self.linkNames.map { link(dir.appendingPathComponent($0), binary: binary) }
+        let recorded = recordedLinks()
+        return [micropodBin, userBin].flatMap { dir in
+            Self.linkNames.map { link(dir.appendingPathComponent($0), binary: binary, recorded: recorded) }
         }
     }
 
@@ -168,6 +250,8 @@ public struct DockerCommandInstall: Sendable {
     public struct Outcome: Codable, Sendable, Equatable {
         public var actions: [String]
         public var notes: [String]
+        /// The docker commands the linked binary serves.
+        public var serves: [String]
     }
 
     /// `<home>/docker-command.json`: the links `install` made.
@@ -177,52 +261,80 @@ public struct DockerCommandInstall: Sendable {
         public var installedAt: Date
     }
 
-    /// Links `docker` and `docker-compose` to the binary. Idempotent.
-    /// Refuses (changing nothing) when the binary is missing or
-    /// `~/.micropod/bin` holds something that is not Micropod's.
-    public func install() throws -> Outcome {
+    /// Links `docker` and `docker-compose` to the binary in
+    /// `~/.micropod/bin`, and with `onPath` in the user link directory.
+    /// Idempotent. Refuses, changing nothing, when the binary is missing,
+    /// `~/.micropod/bin` holds something not Micropod's, or (unless
+    /// `force`) another working docker is installed.
+    public func install(onPath: Bool = false, force: Bool = false) throws -> Outcome {
         guard let binary = binary() else {
             throw MicropodError.message(
                 "failedPrecondition: this Micropod has no \(Self.binaryName) (a development build?): install the "
                     + "Micropod app, or set MICROPOD_DOCKER_BINARY to a built dockercli")
         }
         let current = links(binary: binary)
-        let blocked = current.filter { $0.state == .foreign && $0.path.hasPrefix(micropodBin.path + "/") }
+        let blocked = current.filter {
+            ($0.state == .foreign || ($0.state == .modified && !Self.isSymlink($0.path)))
+                && $0.path.hasPrefix(micropodBin.path + "/")
+        }
         if !blocked.isEmpty {
             throw MicropodError.message(
                 "failedPrecondition: "
                     + blocked.map { "\($0.path) is not Micropod's (\($0.target ?? "?"))" }.joined(separator: "; ")
                     + ": \(micropodBin.path) holds only Micropod's links; move it away and run this again")
         }
+        let others = otherDockers(binary: binary)
+        if let other = others.first, !force {
+            throw MicropodError.message(
+                "failedPrecondition: \(other) is a working docker, and a `docker` in \(micropodBin.path)"
+                    + (onPath ? " or \(userBin.path)" : "") + " would hide it from callers whose PATH lists that "
+                    + "directory first. Micropod's docker serves only \(serves(binary).joined(separator: ", ")) so "
+                    + "far. Pass --force to link it anyway")
+        }
+        let directories = onPath ? [micropodBin, userBin] : [micropodBin]
         var actions: [String] = []
         var notes: [String] = []
         var made: [String] = []
         for entry in current {
             let url = URL(fileURLWithPath: entry.path)
+            guard directories.contains(where: { url.deletingLastPathComponent().path == $0.path }) else {
+                if entry.state == .ours || entry.state == .stale { made.append(entry.path) }
+                continue
+            }
             switch entry.state {
             case .ours:
                 actions.append("\(entry.path) -> \(binary.path) (unchanged)")
                 made.append(entry.path)
-            case .absent, .stale:
+            case .absent:
                 try FileManager.default.createDirectory(
                     at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Self.swapLink(at: url, to: binary)
-                actions.append(
-                    "\(entry.path) -> \(binary.path) (\(entry.state == .absent ? "linked" : "repointed"))")
+                try Self.createLink(at: url, to: binary)
+                actions.append("\(entry.path) -> \(binary.path) (linked)")
                 made.append(entry.path)
-            case .foreign:
+            case .stale:
+                try Self.replaceLink(at: url, to: binary)
+                actions.append("\(entry.path) -> \(binary.path) (repointed; it was \(entry.target ?? "?"))")
+                made.append(entry.path)
+            case .modified where Self.isSymlink(entry.path):
+                try Self.replaceLink(at: url, to: binary)
+                actions.append("\(entry.path) -> \(binary.path) (restored; it was \(entry.target ?? "?"))")
+                made.append(entry.path)
+            case .foreign, .modified:
                 notes.append(
                     "left \(entry.path) alone: it is not Micropod's (\(entry.target ?? "?")); "
                         + "\(micropodBin.appendingPathComponent(url.lastPathComponent).path) is Micropod's")
             }
         }
+        if let other = others.first {
+            notes.append("\(other) is another working docker; --force linked Micropod's anyway")
+        }
         let record = Record(
             binary: binary.path, links: made,
             installedAt: (try? loadRecord())?.installedAt ?? Date())
         try saveRecord(record)
-        let status = status(binary: binary, runBinary: false)
-        notes += status.notes
-        return Outcome(actions: actions, notes: notes)
+        let served = serves(binary)
+        notes += status(binary: binary, runBinary: false).notes
+        return Outcome(actions: actions, notes: notes, serves: served)
     }
 
     /// Repoints the links that are Micropod's at `binary` (after the app
@@ -232,24 +344,26 @@ public struct DockerCommandInstall: Sendable {
         guard let binary = binary(), (try? loadRecord()) != nil else { return [] }
         var changed: [String] = []
         for entry in links(binary: binary) where entry.state == .stale {
-            try Self.swapLink(at: URL(fileURLWithPath: entry.path), to: binary)
+            try Self.replaceLink(at: URL(fileURLWithPath: entry.path), to: binary)
             changed.append(entry.path)
         }
         return changed
     }
 
-    /// Removes the links that point at a `micropod-docker`, and the record.
+    /// Removes Micropod's links (to this install's binary, another
+    /// Micropod bundle's, or one it recorded), and the record.
     public func uninstall() throws -> Outcome {
         var actions: [String] = []
         var notes: [String] = []
         for entry in links(binary: binary()) {
             switch entry.state {
-            case .ours, .stale:
+            case .ours, .stale,
+                .modified where Self.isSymlink(entry.path):
                 guard unlink(entry.path) == 0 || errno == ENOENT else {
                     throw MicropodError.message("internal: unlink \(entry.path): \(String(cString: strerror(errno)))")
                 }
                 actions.append("removed \(entry.path)")
-            case .foreign:
+            case .foreign, .modified:
                 notes.append("left \(entry.path) alone: it is not Micropod's (\(entry.target ?? "?"))")
             case .absent:
                 break
@@ -258,10 +372,32 @@ public struct DockerCommandInstall: Sendable {
         if unlink(recordURL.path) == 0 { actions.append("removed \(recordURL.path)") }
         rmdir(micropodBin.path)  // only when empty
         if actions.isEmpty { actions.append("Micropod's docker command was not installed") }
-        return Outcome(actions: actions, notes: notes)
+        return Outcome(actions: actions, notes: notes, serves: [])
     }
 
-    static func swapLink(at url: URL, to target: URL) throws {
+    static func isSymlink(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
+    }
+
+    /// A new link; a file that appeared since it was checked is left alone.
+    static func createLink(at url: URL, to target: URL) throws {
+        guard symlink(target.path, url.path) == 0 else {
+            let reason =
+                errno == EEXIST
+                ? "something appeared there since it was checked; left alone" : String(cString: strerror(errno))
+            throw MicropodError.message("failedPrecondition: linking \(url.path): \(reason)")
+        }
+    }
+
+    /// Repoints an existing link, atomically; anything but a link there now
+    /// is left alone.
+    static func replaceLink(at url: URL, to target: URL) throws {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK else {
+            throw MicropodError.message(
+                "failedPrecondition: linking \(url.path): it is no longer a link; left alone")
+        }
         let staging = url.deletingLastPathComponent().appendingPathComponent(
             ".\(url.lastPathComponent).link-\(getpid())")
         try? FileManager.default.removeItem(at: staging)
@@ -296,25 +432,34 @@ public struct DockerCommandInstall: Sendable {
 
     /// `micropod docker cli status --json`: the fields Cuttlefish reads
     /// (`installed`, `path`, `version`, `winsOnPath`, `otherDocker`,
-    /// `engine`, `endpoint`, `modified`) and the details behind them.
+    /// `shadowedDocker`, `engine`, `endpoint`, `modified`, `serves`) and the
+    /// details behind them.
     public struct Status: Codable, Sendable, Equatable {
         /// `~/.micropod/bin/docker` is Micropod's and its binary runs.
         public var installed: Bool
         /// The `docker` a caller with this PATH reaches when it is
         /// Micropod's, else `~/.micropod/bin/docker` when that is.
         public var path: String?
-        /// `docker --version`'s version (`29.0.0+micropod.<release>`).
+        /// `docker --version`'s version (`27.5.1+micropod.<release>`).
         public var version: String?
         /// The first `docker` on PATH is Micropod's.
         public var winsOnPath: Bool
         /// The `docker` on PATH that comes before Micropod's (or the only
         /// one, when Micropod's is not on PATH).
         public var otherDocker: String?
+        /// A working docker that Micropod's links hide from a caller whose
+        /// PATH lists their directory first (another later on this PATH,
+        /// or installed in /usr/local/bin, /opt/homebrew/bin and the like).
+        public var shadowedDocker: String?
         /// The machine's Docker socket, and as a docker host.
         public var engine: String
         public var endpoint: String
-        /// A link or the binary is not what Micropod installed.
+        /// A link Micropod made, or the binary, is not what it installed.
         public var modified: Bool
+        /// The docker commands the binary serves (`version`, `info`,
+        /// `context` today); every other docker command fails with "not
+        /// supported yet". Empty when the binary cannot say.
+        public var serves: [String]
         public var binary: String?
         /// The binary's code signature: `valid`, `invalid`, `wrong team`
         /// or `missing`.
@@ -325,8 +470,8 @@ public struct DockerCommandInstall: Sendable {
         public var userBinOnPath: Bool
         public var notes: [String]
 
-        /// `path`, `version` and `otherDocker` are null, not absent, when
-        /// there is none: a reader can tell "none" from an older Micropod.
+        /// `path`, `version`, `otherDocker` and `shadowedDocker` are null,
+        /// not absent, when there is none.
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(installed, forKey: .installed)
@@ -334,9 +479,11 @@ public struct DockerCommandInstall: Sendable {
             try c.encode(version, forKey: .version)
             try c.encode(winsOnPath, forKey: .winsOnPath)
             try c.encode(otherDocker, forKey: .otherDocker)
+            try c.encode(shadowedDocker, forKey: .shadowedDocker)
             try c.encode(engine, forKey: .engine)
             try c.encode(endpoint, forKey: .endpoint)
             try c.encode(modified, forKey: .modified)
+            try c.encode(serves, forKey: .serves)
             try c.encode(binary, forKey: .binary)
             try c.encode(signature, forKey: .signature)
             try c.encode(links, forKey: .links)
@@ -346,62 +493,78 @@ public struct DockerCommandInstall: Sendable {
         }
     }
 
-    /// The status; `runBinary` asks the binary for its version.
+    /// The status; `runBinary` asks the binary for its version and what it
+    /// serves.
     public func status(runBinary: Bool = true) -> Status {
         status(binary: binary(), runBinary: runBinary)
     }
 
     func status(binary: URL?, runBinary: Bool) -> Status {
         let links = links(binary: binary)
-        let pathDirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init).filter { !$0.isEmpty }
         func onPath(_ dir: URL) -> Bool {
-            pathDirs.contains { URL(fileURLWithPath: $0).standardizedFileURL.path == dir.standardizedFileURL.path }
+            pathDirectories.contains {
+                URL(fileURLWithPath: $0).standardizedFileURL.path == dir.standardizedFileURL.path
+            }
         }
         var first: String?
         var ours: String?
-        var other: String?
-        for dir in pathDirs {
-            let candidate = URL(fileURLWithPath: dir).appendingPathComponent("docker").path
-            guard FileManager.default.isExecutableFile(atPath: candidate) else { continue }
-            if first == nil { first = candidate }
-            if Self.isMicropodDocker(candidate) {
-                if ours == nil { ours = candidate }
-            } else if ours == nil, other == nil {
-                other = candidate
+        var before: Set<String> = []
+        for dir in pathDirectories {
+            let candidate = URL(fileURLWithPath: dir).appendingPathComponent("docker")
+            guard FileManager.default.isExecutableFile(atPath: candidate.path) else { continue }
+            if first == nil { first = candidate.path }
+            if isGenuine(candidate, binary: binary) {
+                if ours == nil { ours = candidate.path }
+            } else if ours == nil {
+                before.insert(Self.resolved(candidate))
             }
         }
+        let other = first != ours ? first : nil
         let main = links.first { $0.path == micropodBin.appendingPathComponent("docker").path }
         let signature = binary.map(signatureCheck) ?? "missing"
-        let recorded = (try? loadRecord())?.links ?? []
-        // A link Micropod made that is now something else, or gone. One
-        // that points at another Micropod bundle (the app moved) is stale,
-        // not modified.
-        let replaced = links.filter { recorded.contains($0.path) && ($0.state == .foreign || $0.state == .absent) }
+        let recorded = recordedLinks()
+        let changed = links.filter {
+            $0.state == .modified || (recorded.contains($0.path) && $0.state == .absent)
+        }
         var version: String?
-        if runBinary, let binary, main?.state == .ours {
-            version = Self.version(binary, runner: runner, environment: environment)
+        var served: [String] = []
+        if runBinary, let binary {
+            if main?.state == .ours { version = Self.version(binary, runner: runner, environment: environment) }
+            served = serves(binary)
         }
         let installed = main?.state == .ours && binary != nil && (!runBinary || version != nil)
         let path = ours ?? (installed ? micropodBin.appendingPathComponent("docker").path : nil)
+        // What Micropod's links hide: any other working docker, except one
+        // that already comes before Micropod's on this PATH.
+        let anyLinked = links.contains { $0.state == .ours || $0.state == .stale }
+        let shadowed =
+            anyLinked
+            ? otherDockers(binary: binary).first {
+                ours == nil || !before.contains(Self.resolved(URL(fileURLWithPath: $0)))
+            }
+            : nil
         var status = Status(
             installed: installed, path: path, version: version, winsOnPath: first != nil && first == ours,
-            otherDocker: other, engine: engineSocket.path, endpoint: "unix://" + engineSocket.path,
-            modified: !replaced.isEmpty || (installed && signature != "valid"), binary: binary?.path,
+            otherDocker: other, shadowedDocker: shadowed, engine: engineSocket.path,
+            endpoint: "unix://" + engineSocket.path,
+            modified: !changed.isEmpty || (installed && signature != "valid"), serves: served, binary: binary?.path,
             signature: signature, links: links, micropodBinOnPath: onPath(micropodBin), userBinOnPath: onPath(userBin),
             notes: [])
-        status.notes = notes(status, replaced: replaced)
+        status.notes = notes(status, changed: changed, recorded: recorded)
         return status
     }
 
-    func notes(_ s: Status, replaced: [Link]) -> [String] {
+    func notes(_ s: Status, changed: [Link], recorded: Set<String>) -> [String] {
         var notes: [String] = []
         guard s.binary != nil else {
             return ["this Micropod has no \(Self.binaryName) (a development build?): install the Micropod app"]
         }
-        if !s.installed, (try? loadRecord()) == nil {
-            notes.append("Micropod's docker command is not installed: `micropod docker cli install`")
+        if !s.installed, recorded.isEmpty {
+            notes.append(
+                "Micropod's docker command is not installed (`micropod docker cli install`; it serves only "
+                    + "\(s.serves.isEmpty ? "a few commands" : s.serves.joined(separator: ", ")) so far)")
         }
-        for link in replaced {
+        for link in changed {
             notes.append(
                 "\(link.path) was Micropod's and is now \(link.target ?? "gone") (something changed it after install; "
                     + "a job on this rig runs as you and can): `micropod docker cli install` restores it")
@@ -415,23 +578,19 @@ public struct DockerCommandInstall: Sendable {
             notes.append(
                 "\(s.binary ?? Self.binaryName)'s code signature is \(s.signature): reinstall Micropod")
         }
-        if let other = s.otherDocker {
-            let dir = s.userBinOnPath ? userBin.path : micropodBin.path
+        if let shadowed = s.shadowedDocker {
             notes.append(
-                "\(other) comes first on PATH, so `docker` is not Micropod's: put \(dir) before "
-                    + "\(URL(fileURLWithPath: other).deletingLastPathComponent().path) "
-                    + "(export PATH=\"\(dir):$PATH\")")
-        } else if s.installed, s.path == micropodBin.appendingPathComponent("docker").path, !s.micropodBinOnPath,
-            !s.userBinOnPath
-        {
-            notes.append(
-                "neither \(userBin.path) nor \(micropodBin.path) is on PATH: add one "
-                    + "(export PATH=\"\(micropodBin.path):$PATH\")")
+                "\(shadowed) is a working docker that Micropod's `docker` hides from callers whose PATH lists "
+                    + "\(s.userBinOnPath ? userBin.path : micropodBin.path) first; `micropod docker cli uninstall` "
+                    + "removes Micropod's links")
+        }
+        if let other = s.otherDocker, s.installed {
+            notes.append("\(other) comes first on PATH, so `docker` here is not Micropod's")
         }
         return notes
     }
 
-    /// `micropod-docker --version` → `29.0.0+micropod.0.14.7`.
+    /// `micropod-docker --version` → `27.5.1+micropod.0.15.0`.
     static func version(_ binary: URL, runner: any HVFCommandRunning, environment: [String: String]) -> String? {
         guard let result = try? runner.run(binary, ["--version"], environment: environment), result.status == 0 else {
             return nil
@@ -439,13 +598,22 @@ public struct DockerCommandInstall: Sendable {
         return parseVersion(result.stdout)
     }
 
-    /// "Docker version 29.0.0+micropod.dev, build abc1234" → the version.
+    /// "Docker version 27.5.1+micropod.dev, build abc1234" → the version.
     static func parseVersion(_ output: String) -> String? {
         let line = output.split(separator: "\n").first.map(String.init) ?? ""
         let prefix = "Docker version "
         guard line.hasPrefix(prefix) else { return nil }
         let rest = line.dropFirst(prefix.count)
         return String(rest.split(separator: ",").first ?? rest)
+    }
+
+    /// The docker commands the binary serves (`--micropod-serves`); empty
+    /// when it cannot say.
+    func serves(_ binary: URL) -> [String] {
+        guard let result = try? runner.run(binary, [Self.servesFlag], environment: environment), result.status == 0,
+            let list = try? JSONDecoder().decode([String].self, from: Data(result.stdout.utf8))
+        else { return [] }
+        return list
     }
 
     /// The binary's code signature: valid (and, when the binary is

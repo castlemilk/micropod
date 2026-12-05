@@ -220,6 +220,9 @@ func (c *CLI) inspectContext(name string) (inspected, error) {
 		obj.Metadata = map[string]any{}
 	}
 	obj.Endpoints = ctx.Endpoints
+	for endpoint, files := range c.Store().TLSFiles(name) {
+		obj.TLSMaterial[endpoint] = files
+	}
 	obj.Storage.MetadataPath, obj.Storage.TLSPath = c.Store().MetaDir(name), c.Store().TLSDir(name)
 	return obj, nil
 }
@@ -291,6 +294,10 @@ func (c *CLI) contextCreate() *cobra.Command {
 				base, err := c.inspectContext(source)
 				if err != nil {
 					return err
+				}
+				if len(base.TLSMaterial) > 0 {
+					return errors.New("micropod docker: context " + strconv.Quote(source) +
+						" has TLS material; copying it into a new context is not supported yet")
 				}
 				ctx.Endpoints = base.Endpoints
 				d, _ := base.Metadata["Description"].(string)

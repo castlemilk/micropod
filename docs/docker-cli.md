@@ -7,7 +7,10 @@ and needs nothing from Docker Inc. at run time: a Mac with Micropod and no Docke
 compose plugin and no `docker-credential-desktop` is fully served.
 
 `micropod docker cli install` links it as `docker` and `docker-compose`. Every update of the app updates it, because the
-links point into the bundle.
+links point into the bundle. Nothing installs it by itself while it serves only `version`, `info` and `context`: a
+`docker` on PATH would let tools that check `command -v docker`, `docker version` or `docker info` (test suites that skip
+without Docker, kind, devcontainers, Testcontainers' compose module, anything calling `docker-compose`) go on and then
+fail at `run`, `build` or `compose`. When a later stage serves those, `micropod setup --docker` may link it again.
 
 ## What it serves
 
@@ -28,37 +31,46 @@ It is being built in stages. Anything it does not serve yet fails loudly, with d
 
 First the endpoint is resolved exactly as docker resolves it: `--context`, else `-H`, else `DOCKER_HOST`, else
 `DOCKER_CONTEXT`, else the configuration's current context (`docker context use`), else the default. Then Micropod's
-rule:
+rule, which never replaces an engine someone configured:
 
-| What chose the endpoint | It answers as a Micropod engine | It does not, or cannot be read |
-| --- | --- | --- |
-| nothing (the default) | the machine's socket, `~/.micropod/hvf/run/docker.sock` (`MICROPOD_HVF_ROOT` moves it), silently | |
-| `-H` or `--context` on the command line | used, silently | used, with one stderr line: `micropod docker: -H … does not answer as a Micropod engine; using it because it was given explicitly` |
-| `DOCKER_HOST`, `DOCKER_CONTEXT` or the current context | used, silently | replaced by the machine's socket, with one stderr line that names what was replaced |
-| `MICROPOD_DOCKER_PASSTHROUGH=1` | used as docker resolved it, silently | used as docker resolved it, silently |
+| The endpoint | What the command does |
+| --- | --- |
+| nothing chose one (the default) | the machine's socket, `~/.micropod/hvf/run/docker.sock` (`MICROPOD_HVF_ROOT` moves it), silently |
+| it answers as a Micropod engine | used, silently |
+| `DOCKER_HOST`, `DOCKER_CONTEXT` or the current context names a local unix socket that is missing or refuses connections (a removed runtime, a stale context) | replaced by the machine's socket, with one stderr line: `micropod docker: DOCKER_HOST=… is not answering (no such socket); using the Micropod engine at … instead` |
+| any other endpoint, from the command line or the environment: every `tcp://`, any unix socket that answers (another runtime) | used as configured, with one stderr line saying it is not the Micropod engine and how to reach it |
+| an endpoint this command cannot reach: `ssh://`, `npipe://`, a context with TLS material, a `tcp://` host under `DOCKER_TLS_VERIFY` | an error that names it; nothing falls back to the local engine |
+| a context that does not exist | docker's error (`Failed to initialize: unable to resolve docker endpoint: …`) |
+| `MICROPOD_DOCKER_PASSTHROUGH=1` | used as docker resolved it, silently |
 
 An endpoint answers as a Micropod engine when its `/_ping` carries the `Micropod-Engine` header, or, for an engine
 older than the header, when `GET /version` names the platform `Micropod`. That holds for the machine's socket, its
 canonical link `~/.micropod/docker.sock`, a container's family socket, and any proxy that forwards `/_ping`, such as a
-Cuttlefish runner's socket. So a runner whose Docker configuration selects its own socket keeps it, and a shell that
-still exports another runtime's `DOCKER_HOST` reaches the engine anyway. The identity check is the ping that API
+Cuttlefish runner's socket. So a runner whose Docker configuration selects its own socket keeps it, a shell that still
+points at a removed runtime's socket reaches the engine, and an engine someone chose on purpose (a build box over
+`tcp://`, another runtime) is used, with a line that says it is not Micropod's. The identity check is the ping that API
 version negotiation needs anyway, bounded by 3 s.
 
 `docker context ls` and `inspect` show the default context's endpoint as the machine's socket, where docker shows
-`unix:///var/run/docker.sock`, because that is where this command goes.
+`unix:///var/run/docker.sock`, because that is where this command goes. `inspect` reports a context's TLS material as
+docker does; `context create` refuses to copy a context that has some (TLS is not served yet).
 
 ## What it says it is
 
 | Where | What | Why |
 | --- | --- | --- |
-| `docker --version` | `Docker version 29.0.0+micropod.<release>, build <commit>` | A `Docker version (\d+\.\d+\.\d+)` match gets 29.0.0; the build metadata names Micropod |
-| `docker version` Client | `Client: Micropod`, `Version: 29.0.0+micropod.<release>` | The same |
-| `{{.Client.Version}}` | `29.0.0+micropod.<release>` | semver build metadata, which version comparisons ignore |
+| `docker --version` | `Docker version 27.5.1+micropod.<release>, build <commit>` | A `Docker version (\d+\.\d+\.\d+)` match gets 27.5.1; the build metadata names Micropod |
+| `docker version` Client | `Client: Micropod`, `Version: 27.5.1+micropod.<release>` | The same |
+| `{{.Client.Version}}` | `27.5.1+micropod.<release>` | semver build metadata, which version comparisons ignore |
 | `{{.Client.APIVersion}}` | the negotiated Engine API version, at most 1.47 | The engine speaks 1.44 to 1.47 |
 | `docker info` Client | `Client: Micropod`, no plugins | compose and buildx will be built in, not plugins |
+| `micropod-docker --micropod-serves` (hidden) | `["context","info","version"]` | what this build serves, for `micropod docker cli status` |
 
-29.0.0 is the docker CLI release whose command grammar, output formats and exit codes this command reproduces, and
-against which the conformance suite compares it. It claims compatibility for the commands it serves, nothing more.
+27.5.1 is the newest Docker release whose Engine API level this client speaks: its maximum is API 1.47, which Docker
+Engine 27.2 to 27.5 speak ([Docker's API version matrix](https://docs.docker.com/reference/api/engine/#api-version-matrix);
+27.5.1 is the last 27.x release). A script that checks for a minimum docker release compares against what the client can
+actually speak. The claim rises only when a stage makes the client speak a newer API. Output formats, grammar and exit
+codes are compared with docker 29.10.1, the conformance suite's oracle.
 
 When `buildx` is served (stage 2), `docker buildx version` will print `github.com/docker/buildx v<level>+micropod.<release>
 micropod`, where `<level>` is the buildx release whose features the served flags match. The docker/* GitHub Actions read
@@ -67,21 +79,32 @@ that version to decide which flags to pass. That stage's change will name the ex
 ## Installing it
 
 ```bash
-micropod docker cli install          # idempotent; links only, downloads nothing
-micropod docker cli status [--json]  # always exits 0
-micropod docker cli uninstall        # removes only links that point at micropod-docker
+micropod docker cli install            # ~/.micropod/bin only; idempotent; downloads nothing
+micropod docker cli install --on-path  # also ~/.local/bin (MICROPOD_DOCKER_LINK_DIR), where the name is free
+micropod docker cli status [--json]    # always exits 0
+micropod docker cli uninstall          # removes only Micropod's links
 ```
 
 | Link | When | Why |
 | --- | --- | --- |
-| `~/.micropod/bin/docker`, `~/.micropod/bin/docker-compose` | always; something there that is not Micropod's is refused | the directory holds only Micropod's links, so a CI runner can put it on its PATH without a job shadowing anything |
-| `~/.local/bin/docker`, `~/.local/bin/docker-compose` (`MICROPOD_DOCKER_LINK_DIR`) | only where the name is free or already Micropod's | interactive shells; another program's `docker` is never replaced |
+| `~/.micropod/bin/docker`, `~/.micropod/bin/docker-compose` | `install`; something there that is not Micropod's is refused | the directory holds only Micropod's links |
+| `~/.local/bin/docker`, `~/.local/bin/docker-compose` (`MICROPOD_DOCKER_LINK_DIR`) | `install --on-path`, only where the name is free or already Micropod's | interactive shells; another program's `docker` is never replaced |
+
+`install` refuses, changing nothing, while another working docker is installed: anywhere on PATH, the login PATH
+(`/etc/paths`, `/etc/paths.d`, which launchd jobs do not get), `/usr/local/bin`, `/opt/homebrew/bin`, `~/.docker/bin`,
+`~/.orbstack/bin` or `~/.rd/bin`. A Micropod link earlier on some caller's PATH would hide it. The refusal names it;
+`--force` links anyway, and `status` then names it as `shadowedDocker`. A dangling link (a removed Docker Desktop) is no
+working docker. Its output says which commands Micropod's docker serves today.
 
 The links point at `Contents/MacOS/micropod-docker` in `/Applications/Micropod.app` or `~/.micropod/current/Micropod.app`
 (a headless install), paths that survive every update. When the app moves, the app at launch and `micropod update
-replace` repoint the links that are Micropod's. `micropod setup --docker` (and `--headless`) links it first when no
-`docker` is on PATH. `micropod docker install` (the `micropod` context) and `micropod machine builder` use it when no
-other docker command is found. `MICROPOD_DOCKER_CLI` still names the one they use.
+replace` repoint the links that are Micropod's. Links are made with `symlink(2)`, so a file that appeared since the check
+is never overwritten.
+
+Nothing else links it. `micropod setup --docker` (and `--headless`), `micropod docker install` (the `micropod` context)
+and `micropod machine builder` use the binary by its path in the bundle, unlinked, when no other docker command is found:
+the context commands are served, and the builder step finds no buildx and is skipped with a note.
+`MICROPOD_DOCKER_CLI` still names the docker command they use.
 
 `status --json` prints one object with at least these fields:
 
@@ -90,21 +113,25 @@ other docker command is found. `MICROPOD_DOCKER_CLI` still names the one they us
 | `installed` | `~/.micropod/bin/docker` is Micropod's and its binary runs |
 | `path` | the `docker` this PATH reaches when it is Micropod's, else `~/.micropod/bin/docker` |
 | `version` | `docker --version`'s version |
+| `serves` | the docker commands this build serves, e.g. `["context","info","version"]`; every other docker command fails with "not supported yet" |
 | `winsOnPath` | the first `docker` on PATH is Micropod's |
-| `otherDocker` | the `docker` that comes before Micropod's on PATH (null when none) |
+| `otherDocker` | the `docker` that comes before Micropod's on PATH, or the only one when Micropod's is not on PATH (null when none) |
+| `shadowedDocker` | a working docker that Micropod's links hide from a caller whose PATH lists their directory first (null when none) |
 | `engine`, `endpoint` | the machine's socket, as a path and as `unix://…` |
-| `modified` | a link Micropod made now points elsewhere or is gone, or the binary's code signature no longer validates (or is not by the app's team) |
+| `modified` | a link Micropod made now points anywhere but a Micropod.app bundle's command with a valid signature, or is gone, or the binary's code signature no longer validates (or is not by the app's team) |
 
-A Micropod older than this answers `micropod docker cli …` with `usage: docker install|uninstall|status …` and exit 2.
+`path`, `version`, `otherDocker` and `shadowedDocker` are null, not absent, when there is none. A Micropod older than this
+answers `micropod docker cli …` with `usage: docker install|uninstall|status …` and exit 2.
 
 `micropod update status` and `micropod machine status` show the command's version and state on one line
 (`dockerCommand` in `--json`).
 
 ### CI runners started by launchd
 
-A launchd job does not read your shell's PATH. Cuttlefish puts `$HOME/.local/bin` and then `$HOME/.micropod/bin` on its
-runners' PATH; a runner that should only ever see Micropod's links can use `$HOME/.micropod/bin` alone. A runner's own
-Docker configuration (a context on its socket) keeps working, since its socket answers as Micropod.
+A launchd job does not read your shell's PATH. Cuttlefish never uses Micropod's docker as its own Docker CLI. A runner
+whose PATH lists `$HOME/.micropod/bin` reaches it once `micropod docker cli install` ran; `status --json`'s `serves` says
+what it can do. A runner's own Docker configuration (a context on its socket) keeps working, since its socket answers as
+Micropod.
 
 ### Trust
 

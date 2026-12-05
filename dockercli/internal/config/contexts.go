@@ -172,6 +172,36 @@ func (s *Store) Create(c Context) error {
 	return os.Rename(tmp.Name(), filepath.Join(dir, "meta.json"))
 }
 
+// TLSFiles is a context's TLS material, as `docker context inspect` shows
+// it: endpoint name → the file names under contexts/tls/<sha256>/<endpoint>.
+func (s *Store) TLSFiles(name string) map[string][]string {
+	out := map[string][]string{}
+	endpoints, err := os.ReadDir(s.TLSDir(name))
+	if err != nil {
+		return out
+	}
+	for _, ep := range endpoints {
+		if !ep.IsDir() {
+			continue
+		}
+		files, err := os.ReadDir(filepath.Join(s.TLSDir(name), ep.Name()))
+		if err != nil {
+			continue
+		}
+		var names []string
+		for _, f := range files {
+			if !f.IsDir() {
+				names = append(names, f.Name())
+			}
+		}
+		if len(names) > 0 {
+			sort.Strings(names)
+			out[ep.Name()] = names
+		}
+	}
+	return out
+}
+
 // Remove deletes a context's metadata and TLS material.
 func (s *Store) Remove(name string) error {
 	if !s.Exists(name) {

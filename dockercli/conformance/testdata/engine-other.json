@@ -11,7 +11,7 @@
       "mode": "divergent",
       "why": "the Client section names Micropod and its own version; an explicit endpoint that is not a Micropod engine is used, with one stderr line",
       "micropod": {
-        "stdout": "Client: Micropod\n Version:           29.0.0+micropod.dev\n API version:       1.47\n Go version:        \u003cGO-VERSION\u003e\n Git commit:        unknown\n Built:             \n OS/Arch:           darwin/arm64\n Context:           default\n\nServer: Docker Engine - Community\n Engine:\n  Version:          29.1.0\n  API version:      1.52 (minimum version 1.44)\n  Go version:       go1.25.0\n  Git commit:       0000000\n  Built:            Sun Nov  1 00:00:00 2026\n  OS/Arch:          linux/arm64\n  Experimental:     false\n",
+        "stdout": "Client: Micropod\n Version:           27.5.1+micropod.dev\n API version:       1.47\n Go version:        \u003cGO-VERSION\u003e\n Git commit:        unknown\n Built:             \n OS/Arch:           darwin/arm64\n Context:           default\n\nServer: Docker Engine - Community\n Engine:\n  Version:          29.1.0\n  API version:      1.52 (minimum version 1.44)\n  Go version:       go1.25.0\n  Git commit:       0000000\n  Built:            Sun Nov  1 00:00:00 2026\n  OS/Arch:          linux/arm64\n  Experimental:     false\n",
         "stderr": "micropod docker: -H unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it because it was given explicitly\n",
         "code": 0
       },
@@ -29,8 +29,8 @@
         "--format",
         "{{json .Server}}"
       ],
-      "mode": "divergent",
-      "why": "an explicit endpoint that is not a Micropod engine is used, with one stderr line",
+      "mode": "stdout",
+      "why": "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so",
       "micropod": {
         "stdout": "{\"Platform\":{\"Name\":\"Docker Engine - Community\"},\"Version\":\"29.1.0\",\"ApiVersion\":\"1.52\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"29.1.0\",\"Details\":{\"ApiVersion\":\"1.52\",\"Arch\":\"arm64\",\"BuildTime\":\"Sun Nov  1 00:00:00 2026\",\"Experimental\":\"false\",\"GitCommit\":\"0000000\",\"GoVersion\":\"go1.25.0\",\"KernelVersion\":\"6.10.0\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\"}}],\"GitCommit\":\"0000000\",\"GoVersion\":\"go1.25.0\",\"KernelVersion\":\"6.10.0\",\"BuildTime\":\"2026-11-01T00:00:00.000000000+00:00\"}\n",
         "stderr": "micropod docker: -H unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it because it was given explicitly\n",
@@ -51,7 +51,7 @@
       "mode": "divergent",
       "why": "the Client section names Micropod and its own version; an explicit endpoint that is not a Micropod engine is used, with one stderr line",
       "micropod": {
-        "stdout": "Client: Micropod\n Version:    29.0.0+micropod.dev\n Context:    default\n Debug Mode: false\n\nServer:\n Containers: 0\n  Running: 0\n  Paused: 0\n  Stopped: 0\n Images: 0\n Server Version: 29.1.0\n Storage Driver: overlay2\n Plugins:\n  Volume: \n  Network: \n  Log: \n Swarm: \n  NodeID: \n  Is Manager: false\n  Node Address: \n Init Binary: \n containerd version: \n runc version: \n init version: \n Kernel Version: 6.10.0\n Operating System: Some Linux\n OSType: linux\n Architecture: aarch64\n CPUs: 4\n Total Memory: 8GiB\n Name: other\n ID: 11111111-1111-1111-1111-111111111111\n Docker Root Dir: /var/lib/docker\n Debug Mode: false\n Experimental: false\n Live Restore Enabled: false\n\n",
+        "stdout": "Client: Micropod\n Version:    27.5.1+micropod.dev\n Context:    default\n Debug Mode: false\n\nServer:\n Containers: 0\n  Running: 0\n  Paused: 0\n  Stopped: 0\n Images: 0\n Server Version: 29.1.0\n Storage Driver: overlay2\n Plugins:\n  Volume: \n  Network: \n  Log: \n Swarm: \n  NodeID: \n  Is Manager: false\n  Node Address: \n Init Binary: \n containerd version: \n runc version: \n init version: \n Kernel Version: 6.10.0\n Operating System: Some Linux\n OSType: linux\n Architecture: aarch64\n CPUs: 4\n Total Memory: 8GiB\n Name: other\n ID: 11111111-1111-1111-1111-111111111111\n Docker Root Dir: /var/lib/docker\n Debug Mode: false\n Experimental: false\n Live Restore Enabled: false\n\n",
         "stderr": "micropod docker: -H unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it because it was given explicitly\n",
         "code": 0
       },
@@ -70,15 +70,37 @@
       "env": {
         "DOCKER_HOST": "{ENGINE}"
       },
-      "mode": "divergent",
-      "why": "an ambient DOCKER_HOST that is not a Micropod engine is replaced by the Micropod machine (not running here), with one stderr line",
+      "mode": "stdout",
+      "why": "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so",
       "micropod": {
-        "stdout": "null\n",
-        "stderr": "micropod docker: DOCKER_HOST=unix://\u003cENGINE\u003e does not answer as a Micropod engine; using the Micropod engine at \u003cDEFAULT-ENDPOINT\u003e instead (MICROPOD_DOCKER_PASSTHROUGH=1 keeps it)\nfailed to connect to the docker API at \u003cDEFAULT-ENDPOINT\u003e; check if the path is correct and if the daemon is running: dial unix \u003cMACHINE\u003e/run/docker.sock: connect: no such file or directory\n",
-        "code": 1
+        "stdout": "{\"Platform\":{\"Name\":\"Docker Engine - Community\"},\"Version\":\"29.1.0\",\"ApiVersion\":\"1.52\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"29.1.0\",\"Details\":{\"ApiVersion\":\"1.52\",\"Arch\":\"arm64\",\"BuildTime\":\"Sun Nov  1 00:00:00 2026\",\"Experimental\":\"false\",\"GitCommit\":\"0000000\",\"GoVersion\":\"go1.25.0\",\"KernelVersion\":\"6.10.0\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\"}}],\"GitCommit\":\"0000000\",\"GoVersion\":\"go1.25.0\",\"KernelVersion\":\"6.10.0\",\"BuildTime\":\"2026-11-01T00:00:00.000000000+00:00\"}\n",
+        "stderr": "micropod docker: DOCKER_HOST=unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it as configured (unset DOCKER_HOST for the Micropod engine; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)\n",
+        "code": 0
       },
       "oracle": {
         "stdout": "{\"Platform\":{\"Name\":\"Docker Engine - Community\"},\"Version\":\"29.1.0\",\"ApiVersion\":\"1.52\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"29.1.0\",\"Details\":{\"ApiVersion\":\"1.52\",\"Arch\":\"arm64\",\"BuildTime\":\"Sun Nov  1 00:00:00 2026\",\"Experimental\":\"false\",\"GitCommit\":\"0000000\",\"GoVersion\":\"go1.25.0\",\"KernelVersion\":\"6.10.0\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\"}}],\"GitCommit\":\"0000000\",\"GoVersion\":\"go1.25.0\",\"KernelVersion\":\"6.10.0\",\"BuildTime\":\"2026-11-01T00:00:00.000000000+00:00\"}\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "info",
+        "--format",
+        "{{.ServerVersion}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so",
+      "micropod": {
+        "stdout": "29.1.0\n",
+        "stderr": "micropod docker: DOCKER_HOST=unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it as configured (unset DOCKER_HOST for the Micropod engine; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)\n",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "29.1.0\n",
         "stderr": "",
         "code": 0
       }

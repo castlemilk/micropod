@@ -36,19 +36,22 @@ enum DockerCommands {
                                     runtimes' contexts, ~/.micropod/docker.sock and
                                     /var/run/docker.sock
 
-          micropod docker cli install [--json]
+          micropod docker cli install [--on-path] [--force] [--json]
                                     links Micropod's own docker command (micropod-docker, in the
                                     app bundle; no part of Docker's) as `docker` and
-                                    `docker-compose`: always in ~/.micropod/bin (Micropod's links
-                                    only, for CI runners' PATH), and in ~/.local/bin
+                                    `docker-compose` in ~/.micropod/bin (Micropod's links only).
+                                    It serves only version, info and context so far: nothing links
+                                    it by itself, and a `docker` on PATH would let tools that check
+                                    for one go on and fail. --on-path also links ~/.local/bin
                                     (MICROPOD_DOCKER_LINK_DIR) where the name is free or already
-                                    Micropod's. Never replaces another program's docker.
-                                    Idempotent; downloads nothing.
+                                    Micropod's. Refused while another working docker is installed
+                                    (it would be hidden), unless --force. Idempotent; downloads
+                                    nothing.
           micropod docker cli status [--json]
-                                    whether it is installed, the `docker` PATH reaches and any
-                                    other docker before it, its version, the engine it uses, and
-                                    whether a link or the binary was changed (`modified`);
-                                    always exits 0
+                                    whether it is installed, what it serves, the `docker` PATH
+                                    reaches, any docker before it (otherDocker) or hidden by it
+                                    (shadowedDocker), its version, the engine it uses, and whether
+                                    a link or the binary was changed (`modified`); always exits 0
           micropod docker cli uninstall [--json]
                                     removes the links that point at micropod-docker, nothing else
 
@@ -137,11 +140,16 @@ enum DockerCommands {
         -> Int32
     {
         let sub = args.first ?? "status"
-        _ = try parseArgs(Array(args.dropFirst()), boolFlags: [], valueFlags: [], commandName: "docker cli \(sub)")
+        let parsed = try parseArgs(
+            Array(args.dropFirst()), boolFlags: sub == "install" ? ["--on-path", "--force"] : [], valueFlags: [],
+            commandName: "docker cli \(sub)")
+        guard parsed.positionals.isEmpty else {
+            throw UsageError(message: "docker cli \(sub) takes no positional arguments")
+        }
         let command = dockerCommand(client, environment: environment)
         switch sub {
         case "install":
-            try emitCLI(try command.install(), json: json)
+            try emitCLI(try command.install(onPath: parsed.has("--on-path"), force: parsed.has("--force")), json: json)
         case "uninstall", "rm", "remove":
             try emitCLI(try command.uninstall(), json: json)
         case "status":
@@ -166,6 +174,11 @@ enum DockerCommands {
             return
         }
         for line in outcome.actions { print(line) }
+        if !outcome.serves.isEmpty {
+            print(
+                "Micropod's docker serves: \(outcome.serves.joined(separator: ", ")). Every other docker command fails "
+                    + "with \"not supported yet\" (docs/docker-cli.md).")
+        }
         note(outcome.notes)
     }
 
@@ -178,7 +191,9 @@ enum DockerCommands {
         }
         var lines: [(String, String)] = [
             ("docker:", docker),
+            ("serves:", s.serves.isEmpty ? "unknown" : s.serves.joined(separator: ", ")),
             ("other docker:", s.otherDocker.map { "\($0) (comes first on PATH)" } ?? "none before it"),
+            ("shadowed:", s.shadowedDocker.map { "\($0) (hidden by Micropod's links)" } ?? "none"),
             ("engine:", s.endpoint),
             ("binary:", (s.binary ?? "missing") + " (signature \(s.signature))"),
             ("modified:", s.modified ? "yes" : "no"),

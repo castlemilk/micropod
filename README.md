@@ -643,17 +643,18 @@ A Mac with Micropod needs nothing from Docker: Micropod ships its own `docker` c
 engine through its Engine API. It is not Docker's CLI and contains none of it.
 
 ```bash
-micropod docker cli install          # link it as docker and docker-compose (~/.micropod/bin, and ~/.local/bin where free)
-micropod docker cli status --json    # installed, path, version, winsOnPath, otherDocker, engine, endpoint, modified
-docker version                       # Client: Micropod … Server: Micropod
+micropod docker cli install            # link it as docker and docker-compose in ~/.micropod/bin (--on-path: ~/.local/bin too)
+micropod docker cli status --json      # installed, serves, path, version, winsOnPath, otherDocker, shadowedDocker, …
+~/.micropod/bin/docker version         # Client: Micropod … Server: Micropod
 ```
 
-It serves `version`, `info` and `context` today. Every other command fails with "not supported yet" and docker's exit
-code, never quietly doing something else; containers, images, `build`, `buildx` and `compose` follow in stages. A
-`DOCKER_HOST`, `DOCKER_CONTEXT` or current context that points at another runtime is replaced by the machine's socket,
-with one line on stderr; `-H` and `--context` given on the command line are honoured; `MICROPOD_DOCKER_PASSTHROUGH=1`
-keeps whatever docker would have used. [docs/docker-cli.md](docs/docker-cli.md) has the rules, the conformance suite
-against the upstream CLI, and the no-Docker-dependency checks.
+It serves `version`, `info` and `context` today, so nothing puts it on PATH by itself, and `install` refuses while
+another working docker is installed (it would hide it) unless `--force`. Every other command fails with "not supported
+yet" and docker's exit code, never quietly doing something else; containers, images, `build`, `buildx` and `compose`
+follow in stages. A configured endpoint is used as configured (with one stderr line when it is not the Micropod engine);
+only a local socket that is gone or refuses connections is replaced by the machine's.
+[docs/docker-cli.md](docs/docker-cli.md) has the rules, the conformance suite against the upstream CLI, and the
+no-Docker-dependency checks.
 
 #### Start at login, stop at logout, and see the machine's state
 

@@ -6,22 +6,34 @@ import XCTest
 @testable import MicropodRuntime
 
 /// `micropod docker cli install|status|uninstall` in a temporary home: the
-/// links to Micropod's own docker command, what is never touched, and the
-/// status contract Cuttlefish reads.
+/// links to Micropod's own docker command, what is never touched or hidden,
+/// and the status contract Cuttlefish reads.
 final class DockerCommandInstallTests: XCTestCase {
     private var root: URL!
     private var home: URL!
     private var binary: URL!
     private var socket: URL!
+    /// Stands in for /usr/local/bin, /opt/homebrew/bin and the like.
+    private var elsewhere: URL!
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("mpdc-\(UUID().uuidString.prefix(8))")
         home = root.appendingPathComponent("home")
+        elsewhere = root.appendingPathComponent("usr-local-bin")
         let bundle = root.appendingPathComponent("Micropod.app/Contents/MacOS")
-        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        for dir in [bundle, home!, elsewhere!] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
         binary = bundle.appendingPathComponent("micropod-docker")
-        try script("#!/bin/sh\necho 'Docker version 29.0.0+micropod.test, build abc1234'\n", at: binary)
+        try script(
+            """
+            #!/bin/sh
+            case "$1" in
+            --version) echo 'Docker version 27.5.1+micropod.test, build abc1234' ;;
+            --micropod-serves) echo '["context","info","version"]' ;;
+            esac
+
+            """, at: binary)
         socket = home.appendingPathComponent(".micropod/hvf/run/docker.sock")
     }
 
@@ -35,16 +47,13 @@ final class DockerCommandInstallTests: XCTestCase {
         chmod(url.path, 0o755)
     }
 
-    private func command(path: [String] = [], signature: String = "valid", extra: [String: String] = [:])
-        -> DockerCommandInstall
-    {
-        var environment = [
+    private func command(path: [String] = [], signature: String = "valid") -> DockerCommandInstall {
+        let environment = [
             "HOME": home.path, "MICROPOD_DOCKER_BINARY": binary.path, "PATH": path.joined(separator: ":"),
         ]
-        environment.merge(extra) { $1 }
         return DockerCommandInstall(
             environment: environment, engineSocket: socket, current: URL(fileURLWithPath: "/usr/bin/true"),
-            signatureCheck: { _ in signature })
+            signatureCheck: { _ in signature }, searchDirectories: [elsewhere])
     }
 
     private var micropodBin: URL { home.appendingPathComponent(".micropod/bin") }
@@ -52,27 +61,69 @@ final class DockerCommandInstallTests: XCTestCase {
 
     private func target(_ url: URL) -> String? { try? FileManager.default.destinationOfSymbolicLink(atPath: url.path) }
 
-    func testInstallLinksDockerAndComposeAndIsIdempotent() throws {
+    /// By default only ~/.micropod/bin; ~/.local/bin only when asked.
+    func testInstallLinksMicropodBinAndThePathOnlyWhenAsked() throws {
         let first = try command().install()
-        for dir in [micropodBin, localBin] {
-            for name in ["docker", "docker-compose"] {
-                XCTAssertEqual(target(dir.appendingPathComponent(name)), binary.path, "\(dir.path)/\(name)")
-            }
+        for name in ["docker", "docker-compose"] {
+            XCTAssertEqual(target(micropodBin.appendingPathComponent(name)), binary.path)
+            XCTAssertNil(target(localBin.appendingPathComponent(name)), "not on PATH unless asked")
         }
-        XCTAssertEqual(first.actions.filter { $0.hasSuffix("(linked)") }.count, 4, "\(first.actions)")
-        let again = try command().install()
-        XCTAssertEqual(again.actions.filter { $0.hasSuffix("(unchanged)") }.count, 4, "\(again.actions)")
-        let record = try XCTUnwrap(try command().loadRecord())
-        XCTAssertEqual(record.binary, binary.path)
-        XCTAssertEqual(record.links.count, 4)
+        XCTAssertEqual(first.serves, ["context", "info", "version"])
+        XCTAssertEqual(first.actions.filter { $0.hasSuffix("(linked)") }.count, 2, "\(first.actions)")
+
+        let onPath = try command().install(onPath: true)
+        XCTAssertEqual(onPath.actions.filter { $0.hasSuffix("(linked)") }.count, 2, "\(onPath.actions)")
+        XCTAssertEqual(onPath.actions.filter { $0.hasSuffix("(unchanged)") }.count, 2, "\(onPath.actions)")
+        XCTAssertEqual(target(localBin.appendingPathComponent("docker")), binary.path)
+        XCTAssertEqual(try XCTUnwrap(try command().loadRecord()).links.count, 4)
+        // A later install without --on-path keeps what is there.
+        _ = try command().install()
+        XCTAssertEqual(try XCTUnwrap(try command().loadRecord()).links.count, 4)
     }
 
-    /// Another program's docker in ~/.local/bin is never replaced; one in
+    /// A link must never hide a working docker: refused, naming it, unless
+    /// forced; status then says what is hidden.
+    func testAnotherWorkingDockerIsNeverHiddenUnlessForced() throws {
+        let other = elsewhere.appendingPathComponent("docker")
+        try script("#!/bin/sh\necho other\n", at: other)
+        XCTAssertThrowsError(try command().install()) {
+            let message = $0.localizedDescription
+            XCTAssertTrue(message.contains("\(other.path) is a working docker"), message)
+            XCTAssertTrue(message.contains("serves only context, info, version"), message)
+            XCTAssertTrue(message.contains("--force"), message)
+        }
+        XCTAssertNil(target(micropodBin.appendingPathComponent("docker")), "a refusal changes nothing")
+
+        let forced = try command().install(force: true)
+        XCTAssertTrue(forced.notes.contains { $0.contains("\(other.path) is another working docker") })
+        // Micropod's first on PATH: the other one is hidden from this caller.
+        var status = command(path: [micropodBin.path, elsewhere.path]).status()
+        XCTAssertTrue(status.winsOnPath)
+        XCTAssertNil(status.otherDocker)
+        XCTAssertEqual(status.shadowedDocker, other.path)
+        XCTAssertTrue(status.notes.contains { $0.contains("hides from callers") }, "\(status.notes)")
+        // The other one first on PATH: this caller reaches it.
+        status = command(path: [elsewhere.path, micropodBin.path]).status()
+        XCTAssertFalse(status.winsOnPath)
+        XCTAssertEqual(status.otherDocker, other.path)
+        XCTAssertNil(status.shadowedDocker)
+        // Micropod's not on this PATH at all: the other one is what it hides
+        // from a caller (a runner) that lists ~/.micropod/bin first.
+        status = command(path: ["/usr/bin"]).status()
+        XCTAssertEqual(status.shadowedDocker, other.path)
+        // A dangling link to a removed Docker Desktop is no working docker.
+        try FileManager.default.removeItem(at: other)
+        try FileManager.default.createSymbolicLink(
+            atPath: other.path, withDestinationPath: "/Applications/Docker.app/Contents/Resources/bin/docker-gone")
+        XCTAssertNil(command(path: [micropodBin.path]).status().shadowedDocker)
+    }
+
+    /// Another program's docker in a link directory is never replaced; one in
     /// ~/.micropod/bin (Micropod's links only) is refused with nothing
     /// changed.
     func testAnotherDockerIsNeverReplaced() throws {
         try script("#!/bin/sh\necho other\n", at: localBin.appendingPathComponent("docker"))
-        let outcome = try command().install()
+        let outcome = try command().install(onPath: true)
         XCTAssertNil(target(localBin.appendingPathComponent("docker")), "the file is still a file")
         XCTAssertEqual(
             try String(contentsOf: localBin.appendingPathComponent("docker"), encoding: .utf8),
@@ -82,7 +133,10 @@ final class DockerCommandInstallTests: XCTestCase {
         XCTAssertEqual(
             target(localBin.appendingPathComponent("docker-compose")), binary.path, "the free name is linked")
 
+        // On a Mac where Micropod linked nothing yet (no record), a link
+        // someone else put in ~/.micropod/bin is not Micropod's.
         try FileManager.default.removeItem(at: micropodBin)
+        try FileManager.default.removeItem(at: command().recordURL)
         try FileManager.default.createDirectory(at: micropodBin, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(
             atPath: micropodBin.appendingPathComponent("docker").path, withDestinationPath: "/usr/local/bin/docker")
@@ -92,25 +146,56 @@ final class DockerCommandInstallTests: XCTestCase {
         XCTAssertNil(target(micropodBin.appendingPathComponent("docker-compose")), "a refusal changes nothing")
     }
 
-    /// A link to another Micropod bundle's command is Micropod's: install
-    /// and refreshLinks repoint it.
-    func testLinksToAnotherBundleAreRepointed() throws {
+    /// A link to another Micropod.app bundle's command with a valid
+    /// signature is stale (Micropod's) and repointed; a link to any other
+    /// micropod-docker is modified.
+    func testLinksToAnotherBundleAreRepointedAndAnythingElseIsModified() throws {
         _ = try command().install()
+        let link = micropodBin.appendingPathComponent("docker")
         let old = root.appendingPathComponent("Old.app/Contents/MacOS/micropod-docker")
         try script("#!/bin/sh\n", at: old)
-        try DockerCommandInstall.swapLink(at: localBin.appendingPathComponent("docker"), to: old)
+        try DockerCommandInstall.replaceLink(at: link, to: old)
         var status = command().status()
-        XCTAssertEqual(status.links.first { $0.path.hasSuffix(".local/bin/docker") }?.state, .stale)
-        XCTAssertFalse(status.modified, "another Micropod's link is stale, not modified")
-        XCTAssertEqual(try command().refreshLinks(), [localBin.appendingPathComponent("docker").path])
-        XCTAssertEqual(target(localBin.appendingPathComponent("docker")), binary.path)
+        XCTAssertEqual(status.links.first { $0.path == link.path }?.state, .stale)
+        XCTAssertFalse(status.modified, "another genuine Micropod's link is stale, not modified")
+        XCTAssertEqual(try command().refreshLinks(), [link.path])
+        XCTAssertEqual(target(link), binary.path)
+
+        // Not a bundle: modified, whatever its name.
+        let planted = root.appendingPathComponent("x/micropod-docker")
+        try script("#!/bin/sh\n", at: planted)
+        try DockerCommandInstall.replaceLink(at: link, to: planted)
         status = command().status()
-        XCTAssertTrue(status.links.allSatisfy { $0.state == .ours })
+        XCTAssertEqual(status.links.first { $0.path == link.path }?.state, .modified)
+        XCTAssertTrue(status.modified)
+        // A bundle whose signature does not validate: modified too.
+        try DockerCommandInstall.replaceLink(at: link, to: old)
+        XCTAssertEqual(command(signature: "invalid").status().links.first { $0.path == link.path }?.state, .modified)
+        // install restores it.
+        try DockerCommandInstall.replaceLink(at: link, to: planted)
+        let restored = try command().install()
+        XCTAssertTrue(restored.actions.contains { $0.contains("(restored;") }, "\(restored.actions)")
+        XCTAssertEqual(target(link), binary.path)
+    }
+
+    /// A link is created with symlink(2): a file that appeared since the
+    /// check is never overwritten; a repoint needs a link there.
+    func testLinksNeverOverwriteAFile() throws {
+        let path = root.appendingPathComponent("docker")
+        try script("#!/bin/sh\n", at: path)
+        XCTAssertThrowsError(try DockerCommandInstall.createLink(at: path, to: binary)) {
+            XCTAssertTrue(
+                $0.localizedDescription.contains("appeared there since it was checked"), $0.localizedDescription)
+        }
+        XCTAssertThrowsError(try DockerCommandInstall.replaceLink(at: path, to: binary)) {
+            XCTAssertTrue($0.localizedDescription.contains("no longer a link"), $0.localizedDescription)
+        }
+        XCTAssertNil(target(path))
     }
 
     func testUninstallRemovesOnlyMicropodsLinks() throws {
         try script("#!/bin/sh\n", at: localBin.appendingPathComponent("docker"))
-        _ = try command().install()
+        _ = try command().install(onPath: true)
         let outcome = try command().uninstall()
         XCTAssertTrue(FileManager.default.fileExists(atPath: localBin.appendingPathComponent("docker").path))
         for link in [
@@ -129,70 +214,63 @@ final class DockerCommandInstallTests: XCTestCase {
         var status = command(path: ["/usr/bin", "/bin"]).status()
         XCTAssertFalse(status.installed)
         XCTAssertNil(status.path)
+        XCTAssertEqual(status.serves, ["context", "info", "version"])
         XCTAssertEqual(status.engine, socket.path)
         XCTAssertEqual(status.endpoint, "unix://" + socket.path)
         XCTAssertTrue(status.notes.contains { $0.contains("micropod docker cli install") })
 
-        _ = try command().install()
-        // Micropod's first on PATH.
+        _ = try command().install(onPath: true)
         status = command(path: [localBin.path, micropodBin.path, "/usr/bin"]).status()
         XCTAssertTrue(status.installed)
         XCTAssertEqual(status.path, localBin.appendingPathComponent("docker").path)
-        XCTAssertEqual(status.version, "29.0.0+micropod.test")
+        XCTAssertEqual(status.version, "27.5.1+micropod.test")
         XCTAssertTrue(status.winsOnPath)
         XCTAssertNil(status.otherDocker)
+        XCTAssertNil(status.shadowedDocker)
         XCTAssertFalse(status.modified)
 
-        // Another docker before it.
-        let other = root.appendingPathComponent("usr-local-bin")
-        try script("#!/bin/sh\n", at: other.appendingPathComponent("docker"))
-        status = command(path: [other.path, micropodBin.path]).status()
-        XCTAssertTrue(status.installed)
-        XCTAssertFalse(status.winsOnPath)
-        XCTAssertEqual(status.otherDocker, other.appendingPathComponent("docker").path)
-        XCTAssertEqual(status.path, micropodBin.appendingPathComponent("docker").path)
-        XCTAssertTrue(
-            status.notes.contains { $0.contains("comes first on PATH") && $0.contains("export PATH=") },
-            "\(status.notes)")
-
-        // Neither link directory on PATH: the wrapper path still answers.
+        // Neither link directory on PATH: the link still answers.
         status = command(path: ["/usr/bin"]).status()
         XCTAssertEqual(status.path, micropodBin.appendingPathComponent("docker").path)
         XCTAssertFalse(status.winsOnPath)
-        XCTAssertTrue(status.notes.contains { $0.contains("is on PATH") }, "\(status.notes)")
 
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any]
-        for key in ["installed", "path", "version", "winsOnPath", "otherDocker", "engine", "endpoint", "modified"] {
+        for key in [
+            "installed", "path", "version", "winsOnPath", "otherDocker", "shadowedDocker", "engine", "endpoint",
+            "modified", "serves",
+        ] {
             XCTAssertNotNil(json?[key], key)
         }
         XCTAssertTrue(json?["otherDocker"] is NSNull, "none is null, not absent")
+        XCTAssertTrue(json?["shadowedDocker"] is NSNull, "none is null, not absent")
+        XCTAssertEqual(json?["serves"] as? [String], ["context", "info", "version"])
     }
 
     func testStatusReportsAModifiedLinkOrBinary() throws {
-        _ = try command().install()
+        _ = try command().install(onPath: true)
         try FileManager.default.removeItem(at: localBin.appendingPathComponent("docker-compose"))
         try script("#!/bin/sh\necho replaced\n", at: localBin.appendingPathComponent("docker-compose"))
         var status = command(path: [localBin.path]).status()
         XCTAssertTrue(status.modified)
         XCTAssertTrue(status.notes.contains { $0.contains("was Micropod's and is now") }, "\(status.notes)")
-        _ = try command().install()
-        XCTAssertTrue(
-            FileManager.default.fileExists(atPath: localBin.appendingPathComponent("docker-compose").path),
-            "install leaves a file it did not make (now foreign) alone")
+        _ = try command().install(onPath: true)
+        XCTAssertNil(
+            target(localBin.appendingPathComponent("docker-compose")), "install leaves a file it did not make alone")
 
         try FileManager.default.removeItem(at: localBin.appendingPathComponent("docker-compose"))
-        _ = try command().install()
+        _ = try command().install(onPath: true)
         status = command(path: [localBin.path], signature: "invalid").status()
         XCTAssertTrue(status.modified, "a binary whose signature no longer validates")
         XCTAssertTrue(status.notes.contains { $0.contains("code signature is invalid") }, "\(status.notes)")
     }
 
     func testABinaryThatDoesNotRunIsNotInstalled() throws {
-        try script("#!/bin/sh\nexit 3\n", at: binary)
         _ = try command().install()
-        let status = command(path: [localBin.path]).status()
+        try script("#!/bin/sh\nexit 3\n", at: binary)
+        let status = command(path: [micropodBin.path]).status()
         XCTAssertFalse(status.installed)
         XCTAssertNil(status.version)
+        XCTAssertEqual(status.serves, [], "a binary that cannot say serves nothing it can be relied on for")
     }
 
     /// The real signature check: a copy of a signed system binary is
@@ -230,21 +308,25 @@ final class DockerCommandInstallTests: XCTestCase {
             ).binary())
         XCTAssertTrue(DockerCommandInstall.isMicropodDocker(binary.path))
         XCTAssertFalse(DockerCommandInstall.isMicropodDocker("/usr/local/bin/docker"))
+        XCTAssertTrue(DockerCommandInstall.isBundled(binary))
+        XCTAssertFalse(DockerCommandInstall.isBundled(root.appendingPathComponent("x/micropod-docker")))
     }
 
     func testParseVersion() {
         XCTAssertEqual(
-            DockerCommandInstall.parseVersion("Docker version 29.0.0+micropod.0.14.7, build abc1234\n"),
-            "29.0.0+micropod.0.14.7")
+            DockerCommandInstall.parseVersion("Docker version 27.5.1+micropod.0.14.7, build abc1234\n"),
+            "27.5.1+micropod.0.14.7")
         XCTAssertNil(DockerCommandInstall.parseVersion("usage: docker install|uninstall|status"))
     }
 
     /// With no docker anywhere, the builder setup and the context wiring
-    /// use Micropod's command; MICROPOD_DOCKER_CLI still names theirs.
-    func testTheWiringFallsBackToMicropodsCommand() throws {
+    /// use Micropod's command by its bundle path, unlinked;
+    /// MICROPOD_DOCKER_CLI still names theirs.
+    func testTheWiringUsesMicropodsCommandUnlinked() throws {
         let layout = HVFMachineLayout(root: home.appendingPathComponent(".micropod/hvf"))
         let environment = ["HOME": home.path, "PATH": "/nonexistent", "MICROPOD_DOCKER_BINARY": binary.path]
         XCTAssertEqual(HVFBuilderSetup.dockerCLI(environment: environment, layout: layout)?.path, binary.path)
+        XCTAssertNil(target(micropodBin.appendingPathComponent("docker")), "nothing is linked")
         var named = environment
         named["MICROPOD_DOCKER_CLI"] = "/bin/sh"
         XCTAssertEqual(HVFBuilderSetup.dockerCLI(environment: named, layout: layout)?.path, "/bin/sh")

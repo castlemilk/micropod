@@ -44,6 +44,8 @@ const (
 	// Server: stdout from its first line beginning "Server", stderr and
 	// the exit code. The Client section names Micropod.
 	Server Mode = "server"
+	// Stdout: stdout and the exit code (Micropod adds a stderr line).
+	Stdout Mode = "stdout"
 	// Stderr: stderr and the exit code.
 	Stderr Mode = "stderr"
 	// Code: the exit code.
@@ -103,6 +105,7 @@ const (
 	whyClient      = "the Client section names Micropod and its own version"
 	whyDefaultHost = "the default context's endpoint is the Micropod machine's socket, not /var/run/docker.sock"
 	whyNotYet      = "Micropod's docker does not serve this yet; it says so, with docker's exit code"
+	whyNotMicropod = "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so"
 )
 
 // cases is the Stage 0 matrix.
@@ -160,12 +163,13 @@ var cases = []Case{
 	{Name: "engine-other", Engine: "other-engine", Steps: []Step{
 		{Args: []string{"-H", "{ENGINE}", "version"}, Mode: Divergent,
 			Why: whyClient + "; an explicit endpoint that is not a Micropod engine is used, with one stderr line"},
-		{Args: []string{"-H", "{ENGINE}", "version", "--format", "{{json .Server}}"}, Mode: Divergent,
-			Why: "an explicit endpoint that is not a Micropod engine is used, with one stderr line"},
+		{Args: []string{"-H", "{ENGINE}", "version", "--format", "{{json .Server}}"}, Mode: Stdout, Why: whyNotMicropod},
 		{Args: []string{"-H", "{ENGINE}", "info"}, Mode: Divergent,
 			Why: whyClient + "; an explicit endpoint that is not a Micropod engine is used, with one stderr line"},
 		{Args: []string{"version", "--format", "{{json .Server}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}"},
-			Mode: Divergent, Why: "an ambient DOCKER_HOST that is not a Micropod engine is replaced by the Micropod machine (not running here), with one stderr line"},
+			Mode: Stdout, Why: whyNotMicropod},
+		{Args: []string{"info", "--format", "{{.ServerVersion}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}"},
+			Mode: Stdout, Why: whyNotMicropod},
 		{Args: []string{"info", "--format", "{{.ServerVersion}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}", "MICROPOD_DOCKER_PASSTHROUGH": "1"},
 			Mode: Exact},
 	}},
@@ -175,8 +179,9 @@ var cases = []Case{
 		{Args: []string{"info", "--format", "{{.ServerVersion}}"}, Mode: Stderr, Loose: true,
 			Why: "nothing answers: docker names /var/run/docker.sock, Micropod its machine's socket"},
 		{Args: []string{"--context", "nope", "version"}, Mode: Exact},
-		{Args: []string{"version"}, Env: map[string]string{"DOCKER_CONTEXT": "nope"}, Mode: Divergent,
-			Why: "an ambient context that does not exist is replaced by the Micropod machine, with one stderr line"},
+		{Args: []string{"version"}, Env: map[string]string{"DOCKER_CONTEXT": "nope"}, Mode: Exact},
+		{Args: []string{"version", "--format", "{{.Server.Version}}"}, Env: map[string]string{"DOCKER_HOST": "unix://{CONFIG}/gone.sock"},
+			Mode: Divergent, Why: "an ambient socket that is gone is replaced by the Micropod machine (not running here), with one stderr line"},
 	}},
 }
 
@@ -247,11 +252,13 @@ func runOracle(t *testing.T, oracle string, e runEnv, st Step) Output {
 	}
 	cmd := exec.Command(oracle, args...)
 	env := e.environ(st)
-	if _, set := env["DOCKER_HOST"]; !set && !storeOnly(args) {
+	_, contextSet := env["DOCKER_CONTEXT"]
+	if _, set := env["DOCKER_HOST"]; !set && !contextSet && !storeOnly(args) {
 		// Never the host's /var/run/docker.sock (which may be another
 		// runtime's): the same absent socket Micropod's command falls back
 		// to. `docker context` never connects, and DOCKER_HOST would change
-		// what it prints.
+		// what it prints; with DOCKER_CONTEXT set the context decides (the
+		// cases name only contexts that do not exist).
 		env["DOCKER_HOST"] = e.expand("{MACHINE_SOCKET}")
 	}
 	for k, v := range st.OracleEnv {
@@ -320,6 +327,10 @@ func agree(t *testing.T, name string, st Step) {
 		if fromServer(m.Stdout) != fromServer(o.Stdout) || m.Stderr != o.Stderr || m.Code != o.Code ||
 			fromServer(o.Stdout) == "" {
 			t.Errorf("%s %v: Server section differs from docker\nmicropod: %+v\noracle:   %+v", name, st.Args, *m, *o)
+		}
+	case Stdout:
+		if m.Stdout != o.Stdout || m.Code != o.Code {
+			t.Errorf("%s %v: stdout or exit code differs from docker\nmicropod: %+v\noracle:   %+v", name, st.Args, *m, *o)
 		}
 	case Stderr:
 		if m.Stderr != o.Stderr || m.Code != o.Code {

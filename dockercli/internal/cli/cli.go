@@ -6,6 +6,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,10 @@ import (
 	"github.com/castlemilk/micropod/dockercli/internal/engine"
 	"github.com/castlemilk/micropod/dockercli/internal/format"
 )
+
+// ServesFlag prints the commands this build serves, as a JSON array
+// (hidden: for `micropod docker cli status`).
+const ServesFlag = "--micropod-serves"
 
 // DocsURL is where what this command serves is written down.
 const DocsURL = "https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md"
@@ -67,6 +72,7 @@ type CLI struct {
 	tlsCert     string
 	tlsKey      string
 	version     bool
+	serves      bool
 
 	cfg   *config.File
 	store *config.Store
@@ -151,6 +157,13 @@ func (c *CLI) rootCommand() *cobra.Command {
 			return fmt.Errorf("docker: unknown command: docker %s\n\nRun 'docker --help' for more information", args[0])
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if c.serves {
+				// For Micropod's own tools (`micropod docker cli status`):
+				// the commands this build serves.
+				data, _ := json.Marshal(servedNames())
+				fmt.Fprintln(c.streams.Out, string(data))
+				return nil
+			}
 			if c.version {
 				fmt.Fprintf(c.streams.Out, "Docker version %s, build %s\n", buildinfo.ClientVersion(), buildinfo.ShortRevision())
 				return nil
@@ -171,6 +184,8 @@ func (c *CLI) rootCommand() *cobra.Command {
 	f.StringVar(&c.tlsKey, "tlskey", "", "Path to TLS key file")
 	f.BoolVar(&c.tlsVerify, "tlsverify", false, "Use TLS and verify the remote")
 	f.BoolVarP(&c.version, "version", "v", false, "Print version information and quit")
+	f.BoolVar(&c.serves, ServesFlag[2:], false, "Print the docker commands this build serves, as JSON")
+	_ = f.MarkHidden(ServesFlag[2:])
 	root.SetFlagErrorFunc(flagError)
 	root.SetHelpTemplate(helpTemplate)
 	root.SetUsageTemplate(usageTemplate)

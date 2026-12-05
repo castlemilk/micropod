@@ -30,9 +30,9 @@ enum SetupCommands {
                             (--make-default makes it hvf last; `micropod runtime use hvf` does it alone)
         --autostart starts the machine at login (`micropod machine autostart on`; launchd then
         starts it now too, instead of step 4), --docker adds the docker context `micropod`
-        (`micropod docker install`; with no docker on PATH it first links Micropod's own docker
-        command, `micropod docker cli install`), --use also selects that docker context (only the
-        docker CLI's: it does not change the default runtime). --headless implies --autostart,
+        (`micropod docker install`; with no docker command on the Mac it uses Micropod's own from
+        the app bundle and links nothing onto PATH), --use also selects that docker context (only
+        the docker CLI's: it does not change the default runtime). --headless implies --autostart,
         --docker and --use, installs the `com.skunkworq.micropod.api` LaunchAgent, refreshes
         ~/.local/bin/{micropod,micropod-mcp} symlinks, and refreshes the sandbox kernel if
         available. Nothing is selected or loaded without them. Re-running keeps what is there.
@@ -410,23 +410,13 @@ enum SetupCommands {
         }
     }
 
-    /// `micropod docker install [--use]` as a step. On a Mac with no docker
-    /// command at all, Micropod's own is linked first
-    /// (`micropod docker cli install`): nothing from Docker is needed.
+    /// `micropod docker install [--use]` as a step. With no docker command
+    /// on the Mac, the context is made through Micropod's own, by its path
+    /// in the app bundle: nothing is linked onto PATH (`micropod docker cli
+    /// install` does that, and only when asked).
     static func dockerStep(
         _ layout: HVFMachineLayout, use: Bool, force: Bool = false, environment: [String: String]
     ) async -> Extra {
-        var lines: [String] = []
-        if noDockerOnPath(environment) {
-            let command = DockerCommandInstall(environment: environment, engineSocket: layout.dockerSocket)
-            do {
-                let outcome = try command.install()
-                lines.append("no docker on PATH: linked Micropod's docker command (micropod docker cli install)")
-                lines += outcome.actions + outcome.notes.map { "note: \($0)" }
-            } catch {
-                lines.append("note: no docker on PATH, and Micropod's could not be linked: \(errorMessage(error))")
-            }
-        }
         let wiring = HVFDockerWiring(layout: layout, environment: environment)
         let client = HVFMachineClient(layout: layout, environment: environment)
         do {
@@ -435,18 +425,9 @@ enum SetupCommands {
             let actions = outcome.actions
             return Extra(
                 id: "docker", state: .done, detail: actions.first ?? "docker context micropod",
-                lines: lines + Array(actions.dropFirst()) + outcome.notes.map { "note: \($0)" })
+                lines: Array(actions.dropFirst()) + outcome.notes.map { "note: \($0)" })
         } catch {
-            return Extra(id: "docker", state: .failed, detail: HVFMachineBootstrap.errorText(error), lines: lines)
-        }
-    }
-
-    /// No `docker` on PATH and none named by MICROPOD_DOCKER_CLI.
-    static func noDockerOnPath(_ environment: [String: String]) -> Bool {
-        if let configured = environment["MICROPOD_DOCKER_CLI"], !configured.isEmpty { return false }
-        return !(environment["PATH"] ?? "").split(separator: ":").contains { directory in
-            FileManager.default.isExecutableFile(
-                atPath: URL(fileURLWithPath: String(directory)).appendingPathComponent("docker").path)
+            return Extra(id: "docker", state: .failed, detail: HVFMachineBootstrap.errorText(error), lines: [])
         }
     }
 

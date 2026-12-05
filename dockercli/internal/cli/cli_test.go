@@ -125,36 +125,93 @@ func TestAnAmbientMicropodEndpointIsKeptSilently(t *testing.T) {
 	}
 }
 
-// An ambient endpoint of another runtime is replaced by the machine, with
-// one line on stderr.
-func TestAnAmbientOtherRuntimeIsReplacedByTheMachine(t *testing.T) {
+// An engine someone configured is never replaced: another runtime's
+// DOCKER_HOST or current context is used as configured, with one line on
+// stderr. Only a local socket that is gone or refuses connections is
+// replaced by the machine.
+func TestAConfiguredEngineIsUsedAndOnlyADeadSocketIsReplaced(t *testing.T) {
 	f := newFixture(t, "micropod-engine")
 	other := f.engine("other-engine")
 	r := f.run(map[string]string{"DOCKER_HOST": other.Host}, "version", "--format", serverFormat)
-	if r.code != 0 || r.out != "Micropod micropod\n" {
-		t.Fatalf("%+v", r)
+	want := "micropod docker: DOCKER_HOST=" + other.Host + " does not answer as a Micropod engine; using it as " +
+		"configured (unset DOCKER_HOST for the Micropod engine; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)\n"
+	if r.code != 0 || r.out != "Docker Engine - Community 29.1.0\n" || r.err != want {
+		t.Fatalf("%+v\nwant stderr %q", r, want)
 	}
-	want := "micropod docker: DOCKER_HOST=" + other.Host + " does not answer as a Micropod engine; using the Micropod " +
-		"engine at " + f.machineHost() + " instead (MICROPOD_DOCKER_PASSTHROUGH=1 keeps it)\n"
-	if r.err != want {
-		t.Fatalf("stderr %q\nwant   %q", r.err, want)
-	}
-	// The current context of another runtime too, with the fix.
+	// The current context of another runtime too, with the way back.
 	store := config.NewStore(f.config)
 	_ = store.Create(config.Context{Name: "orbstack", Endpoints: map[string]config.Endpoint{"docker": {Host: other.Host}}})
 	cfg, _ := config.Load(f.config)
 	cfg.SetCurrentContext("orbstack")
 	_ = cfg.Save()
 	r = f.run(nil, "info", "--format", "{{.ServerVersion}}")
-	if r.code != 0 || r.out != "micropod\n" || !strings.Contains(r.err, "`docker context use default` stops this") ||
+	if r.code != 0 || r.out != "29.1.0\n" || !strings.Contains(r.err, "`docker context use default` switches") ||
 		strings.Count(r.err, "\n") != 1 {
 		t.Fatalf("%+v", r)
 	}
-	// MICROPOD_DOCKER_PASSTHROUGH=1 keeps it.
+	cfg.SetCurrentContext("default")
+	_ = cfg.Save()
+	// MICROPOD_DOCKER_PASSTHROUGH=1: silent.
 	r = f.run(map[string]string{"DOCKER_HOST": other.Host, "MICROPOD_DOCKER_PASSTHROUGH": "1"}, "version", "--format",
 		serverFormat)
 	if r.code != 0 || r.out != "Docker Engine - Community 29.1.0\n" || r.err != "" {
 		t.Fatalf("%+v", r)
+	}
+	// A socket that is gone: replaced, with one line.
+	gone := "unix://" + filepath.Join(f.home, "gone.sock")
+	r = f.run(map[string]string{"DOCKER_HOST": gone}, "version", "--format", serverFormat)
+	if r.code != 0 || r.out != "Micropod micropod\n" ||
+		r.err != "micropod docker: DOCKER_HOST="+gone+" is not answering (no such socket); using the Micropod engine at "+
+			f.machineHost()+" instead (MICROPOD_DOCKER_PASSTHROUGH=1 keeps it)\n" {
+		t.Fatalf("%+v", r)
+	}
+	// ssh:// is refused by name; nothing falls back to the machine.
+	r = f.run(map[string]string{"DOCKER_HOST": "ssh://u@box"}, "version", "--format", serverFormat)
+	if r.code != 1 || !strings.Contains(r.err,
+		"micropod docker: DOCKER_HOST=ssh://u@box: the ssh:// docker host scheme is not supported yet") ||
+		strings.Contains(r.out, "Micropod micropod") {
+		t.Fatalf("%+v", r)
+	}
+	// So is an ambient context that does not exist: docker's error.
+	r = f.run(map[string]string{"DOCKER_CONTEXT": "nope"}, "version")
+	if r.code != 1 || !strings.HasPrefix(r.err, "Failed to initialize: unable to resolve docker endpoint: context \"nope\"") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// TLS material is reported as docker reports it, never copied into a new
+// context, and an endpoint that needs TLS is refused by name.
+func TestContextsWithTLSMaterial(t *testing.T) {
+	f := newFixture(t, "micropod-engine")
+	store := config.NewStore(f.config)
+	_ = store.Create(config.Context{Name: "secure", Endpoints: map[string]config.Endpoint{"docker": {Host: "tcp://box:2376"}}})
+	dir := filepath.Join(store.TLSDir("secure"), "docker")
+	_ = os.MkdirAll(dir, 0o700)
+	for _, name := range []string{"key.pem", "ca.pem", "cert.pem"} {
+		_ = os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600)
+	}
+	r := f.run(nil, "context", "inspect", "secure", "--format", "{{json .TLSMaterial}}")
+	if r.code != 0 || r.out != `{"docker":["ca.pem","cert.pem","key.pem"]}`+"\n" {
+		t.Fatalf("%+v", r)
+	}
+	r = f.run(nil, "context", "create", "copy", "--from", "secure")
+	if r.code != 1 || !strings.Contains(r.err, `context "secure" has TLS material`) || store.Exists("copy") {
+		t.Fatalf("%+v", r)
+	}
+	r = f.run(nil, "--context", "secure", "version")
+	if r.code != 1 || !strings.Contains(r.err, "TLS to the engine is not supported yet") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestServesListsTheCommandsThisBuildServes(t *testing.T) {
+	f := newFixture(t, "")
+	r := f.run(nil, ServesFlag)
+	if r.code != 0 || r.out != `["context","info","version"]`+"\n" {
+		t.Fatalf("%+v", r)
+	}
+	if strings.Contains(f.run(nil, "--help").out, "micropod-serves") {
+		t.Fatal("the flag is hidden")
 	}
 }
 
@@ -187,7 +244,7 @@ func TestAStoppedMachineIsNamedInDockersWords(t *testing.T) {
 func TestVersionAndHelpSayMicropod(t *testing.T) {
 	f := newFixture(t, "")
 	r := f.run(nil, "--version")
-	if r.code != 0 || !strings.HasPrefix(r.out, "Docker version 29.0.0+micropod.dev, build ") {
+	if r.code != 0 || !strings.HasPrefix(r.out, "Docker version 27.5.1+micropod.dev, build ") {
 		t.Fatalf("%+v", r)
 	}
 	r = f.run(nil, "--help")
