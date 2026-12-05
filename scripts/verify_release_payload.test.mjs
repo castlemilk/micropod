@@ -107,13 +107,15 @@ function app(dir, options) {
     const bin = join(bundle, "Contents/MacOS");
     const res = join(bundle, "Contents/Resources");
     payload(bin, res, options);
-    for (const [name, ent] of [["MicropodAPI", cliEntitlements], ["micropod-cli", cliEntitlements], ["MicropodMCP", null]]) {
+    for (const [name, ent] of [["MicropodAPI", cliEntitlements], ["micropod-cli", cliEntitlements], ["MicropodMCP", null],
+        ["micropod-docker", null]]) {
         const dest = join(bin, name);
         copyFileSync(vmmTemplate, dest);
         chmodSync(dest, 0o755);
         signMachO(dest, ent ? "entitled" : "plain", ent);
     }
     file(join(res, "micropod-guest"), elf(), 0o755);
+    file(join(res, "micropod-docker-NOTICE.txt"), "Micropod's docker command (micropod-docker)\n");
     file(join(res, "release-manifest.json"), JSON.stringify({
         schema: 1, version: "0.14.1", sourceRevision: source, channel: "stable",
         publishedAt: "2026-12-01T00:00:00Z", protocolVersion: 1, minimumUpdateVersion: "0.13.6",
@@ -161,6 +163,8 @@ const assets = [
     ["Contents/MacOS/MicropodAPI", "MicropodAPI is missing"],
     ["Contents/MacOS/micropod-cli", "micropod-cli is missing"],
     ["Contents/MacOS/MicropodMCP", "MicropodMCP is missing"],
+    ["Contents/MacOS/micropod-docker", "micropod-docker is missing"],
+    ["Contents/Resources/micropod-docker-NOTICE.txt", "micropod-docker-NOTICE.txt is missing"],
 ];
 
 test("a complete app bundle passes and its assets are summarised with their sizes", () => {
@@ -193,9 +197,9 @@ test("every missing asset is reported, not just the first", () => {
     const result = verify(bundle);
     assertRefused(result, "micropod-vmm is missing", "vmlinux-hvf is missing", "mp-hvf-init.cpio is missing",
         "micropod-oci-tools/ (guest tool bundle) is missing", "MicropodAPI is missing",
-        "micropod-cli is missing", "MicropodMCP is missing", "micropod-guest is missing",
-        "release-manifest.json is missing");
-    assert.match(result.stderr, /failed with 9 problem\(s\)/);
+        "micropod-cli is missing", "MicropodMCP is missing", "micropod-docker is missing",
+        "micropod-docker-NOTICE.txt is missing", "micropod-guest is missing", "release-manifest.json is missing");
+    assert.match(result.stderr, /failed with 11 problem\(s\)/);
 });
 
 test("empty, symlinked, non-executable or foreign-architecture assets fail", () => {

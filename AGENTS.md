@@ -22,6 +22,7 @@ Read before you change a host:
 | Docker endpoint (`DOCKER_HOST`) | `unix://$HOME/.micropod/hvf/run/docker.sock`; `micropod machine docker-endpoint` prints it |
 | Canonical Docker link | `~/.micropod/docker.sock`, a link to the endpoint above once `machine start` or `machine link-socket` made it |
 | docker context | `micropod` (`micropod docker install --use` selects it) |
+| Micropod's own `docker` | `~/.micropod/bin/docker` (and `~/.local/bin/docker` where free) → `Micropod.app/Contents/MacOS/micropod-docker`; serves `version`, `info`, `context` so far ([docs/docker-cli.md](docs/docker-cli.md)) |
 | Micropod API | `~/.micropod/api.sock` (the owner's socket) and `http://127.0.0.1:45454` |
 | Machine root | `~/.micropod/hvf` (`MICROPOD_HVF_ROOT`): `machine.json`, `disk.ext4`, `caches.ext4`, `logs/` |
 | Logs | `micropod machine logs`, `~/.micropod/hvf/logs/supervisor.log`, `~/.micropod/logs/api.log` |
@@ -38,6 +39,7 @@ Read before you change a host:
 | `micropod update status`, `micropod update hvf status` | app, CLI and engine payload versions; running vs current |
 | `micropod cache status`, `ls`, `explain <id>`, `policy` | dependency caches and the policy |
 | `micropod docker status`, `micropod machine autostart status` | docker CLI wiring; the machine's LaunchAgent |
+| `micropod docker cli status [--json]` | Micropod's own docker command: installed, which `docker` PATH reaches, its version, `modified` |
 | `micropod ps -a`, `images`, `df`, `runtime ls` | containers, images, disk use, engines |
 | `micropod setup --dry-run`, `machine resize … --dry-run`, `cache prune --dry-run` | what a change would do |
 

@@ -199,6 +199,24 @@ codesign --force --sign - --entitlements signing/micropod-cli.entitlements "$APP
 codesign --force --sign - "$APP_BUNDLE/Contents/MacOS/MicropodMCP"
 echo "==> CLI + MCP server bundled (micropod-cli, MicropodMCP)"
 
+# Micropod's own docker command (dockercli/, Go): `micropod docker cli install`
+# links it as docker and docker-compose. Built here with the release's version;
+# no part of it is Docker's (docs/docker-cli.md). A release must carry it.
+if command -v go >/dev/null 2>&1; then
+    docker_built="$(LC_ALL=C TZ=UTC date -u '+%a %b %e %H:%M:%S %Y')"
+    (cd dockercli && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath \
+        -ldflags "-s -w -X 'github.com/castlemilk/micropod/dockercli/internal/buildinfo.MicropodVersion=$VERSION' -X 'github.com/castlemilk/micropod/dockercli/internal/buildinfo.Revision=$SOURCE_REVISION' -X 'github.com/castlemilk/micropod/dockercli/internal/buildinfo.BuildTime=$docker_built'" \
+        -o "$ROOT/$APP_BUNDLE/Contents/MacOS/micropod-docker" .)
+    codesign --force --sign - "$APP_BUNDLE/Contents/MacOS/micropod-docker"
+    install -m 644 dockercli/NOTICE "$APP_BUNDLE/Contents/Resources/micropod-docker-NOTICE.txt"
+    echo "==> Docker command bundled (micropod-docker, $("$APP_BUNDLE/Contents/MacOS/micropod-docker" --version))"
+elif [[ "${GITHUB_ACTIONS:-false}" == true ]]; then
+    echo "!! go not found: a release must carry micropod-docker (Micropod's docker command)" >&2
+    exit 1
+else
+    echo "!! go not found — micropod-docker not bundled; \`micropod docker cli install\` will have nothing to link"
+fi
+
 # The ARM Linux executables are read-only VM resources. The Mac client stays beside the CLI.
 oci_tools="$ROOT/.build/oci-tools"
 oci_archive=()

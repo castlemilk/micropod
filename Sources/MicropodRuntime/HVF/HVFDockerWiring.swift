@@ -102,8 +102,8 @@ public struct HVFDockerWiring: Sendable {
         runner: any HVFCommandRunning = HVFProcessRunner(), systemSocket: String = Self.systemSocketPath
     ) {
         self.init(
-            layout: layout, docker: HVFBuilderSetup.dockerCLI(environment: environment), environment: environment,
-            runner: runner, systemSocket: systemSocket)
+            layout: layout, docker: HVFBuilderSetup.dockerCLI(environment: environment, layout: layout),
+            environment: environment, runner: runner, systemSocket: systemSocket)
     }
 
     public init(
@@ -139,9 +139,12 @@ public struct HVFDockerWiring: Sendable {
 
     private func noCLI(_ consequence: String) -> MicropodError {
         .message(
-            "failedPrecondition: the docker CLI was not found on PATH (set MICROPOD_DOCKER_CLI to its path). "
-                + consequence)
+            "failedPrecondition: no docker command was found: not on PATH, and this Micropod has no micropod-docker "
+                + "(set MICROPOD_DOCKER_CLI to one). " + consequence)
     }
+
+    /// The docker command is Micropod's own, which serves no plugins yet.
+    var micropodDocker: Bool { docker.map { DockerCommandInstall.isMicropodDocker($0.path) } ?? false }
 
     // MARK: Record
 
@@ -501,8 +504,8 @@ public struct HVFDockerWiring: Sendable {
             status.builder = Self.builderSummary(machine)
             status.notes =
                 notes + [
-                    "the docker CLI was not found on PATH (set MICROPOD_DOCKER_CLI to its path); without it: "
-                        + "export DOCKER_HOST=\(layout.dockerEndpoint)"
+                    "no docker command was found: not on PATH, and this Micropod has no micropod-docker (set "
+                        + "MICROPOD_DOCKER_CLI to one); without it: export DOCKER_HOST=\(layout.dockerEndpoint)"
                 ] + machineNotes(machine)
             return status
         }
@@ -732,13 +735,21 @@ public struct HVFDockerWiring: Sendable {
                         + "install a newer docker CLI")
             }
         }
-        if compose.version == nil {
-            notes.append("the docker compose plugin was not found\(pluginHint("docker-compose"))")
-        }
-        if buildx.version == nil {
-            notes.append(
-                "the docker buildx plugin was not found: docker build needs buildx (this engine has no classic "
-                    + "/build)\(pluginHint("docker-buildx"))")
+        if micropodDocker {
+            if compose.version == nil || buildx.version == nil {
+                notes.append(
+                    "Micropod's docker command (\(docker?.path ?? "micropod-docker")) does not serve compose, buildx "
+                        + "or build yet (docs/docker-cli.md)")
+            }
+        } else {
+            if compose.version == nil {
+                notes.append("the docker compose plugin was not found\(pluginHint("docker-compose"))")
+            }
+            if buildx.version == nil {
+                notes.append(
+                    "the docker buildx plugin was not found: docker build needs buildx (this engine has no classic "
+                        + "/build)\(pluginHint("docker-buildx"))")
+            }
         }
         for helper in credentialHelpers() where !helper.found {
             let source = helper.key == "credsStore" ? "credsStore \"\(helper.name)\"" : "credHelpers[\"\(helper.key)\"]"

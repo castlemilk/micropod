@@ -1,0 +1,96 @@
+{
+  "name": "The same engine before /_ping carried Micropod-Engine: identified by GET /version's Platform.Name",
+  "interactions": [
+    {
+      "method": "HEAD",
+      "path": "/_ping",
+      "status": 200,
+      "headers": {
+        "Api-Version": "1.47",
+        "Builder-Version": "2",
+        "Ostype": "linux"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/_ping",
+      "status": 200,
+      "headers": {
+        "Api-Version": "1.47",
+        "Builder-Version": "2",
+        "Ostype": "linux"
+      },
+      "text": "OK"
+    },
+    {
+      "method": "GET",
+      "path": "/version",
+      "status": 200,
+      "body": {
+        "ApiVersion": "1.47",
+        "Arch": "arm64",
+        "GitCommit": "2baaf607f69d3deb204d63decff37e88ea7f288d",
+        "MicropodCapabilities": [
+          "caches",
+          "buildkit",
+          "grpc-build",
+          "platform-linux-amd64"
+        ],
+        "MinAPIVersion": "1.44",
+        "Os": "linux",
+        "Platform": {
+          "Name": "Micropod"
+        },
+        "Version": "micropod"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/info",
+      "status": 200,
+      "body": {
+        "Architecture": "aarch64",
+        "CPUShares": true,
+        "CgroupDriver": "cgroupfs",
+        "CgroupVersion": "2",
+        "Containers": 21,
+        "ContainersRunning": 10,
+        "ContainersStopped": 10,
+        "DefaultRuntime": "crun",
+        "Driver": "overlayfs",
+        "ID": "00000000-0000-4000-8000-000000000001",
+        "KernelVersion": "7.3.5-micropod-cc",
+        "Labels": [
+          "io.micropod.instance=00000000-0000-4000-8000-000000000002",
+          "io.micropod.workspace-sha256=0000000000000000000000000000000000000000000000000000000000000000",
+          "io.micropod.published-path=macvlan",
+          "io.micropod.platforms=linux/arm64,linux/amd64",
+          "io.micropod.amd64=qemu"
+        ],
+        "LoggingDriver": "json-file",
+        "MemTotal": 50502500352,
+        "MicropodCapabilities": [
+          "restart"
+        ],
+        "MicropodEmulation": {
+          "emulator": "qemu",
+          "interpreter": "/opt/micropod-oci/runner/emulators/qemu-x86_64",
+          "setupMillis": 5
+        },
+        "NCPU": 16,
+        "NEventsListener": 0,
+        "Name": "micropod",
+        "OSType": "linux",
+        "OSVersion": "",
+        "OperatingSystem": "Micropod",
+        "SecurityOptions": [
+          "name=seccomp,profile=builtin",
+          "name=no-new-privileges",
+          "name=cgroupns"
+        ],
+        "ServerVersion": "micropod",
+        "SystemTime": "2026-12-05T12:33:49.342795761Z"
+      }
+    }
+  ]
+}

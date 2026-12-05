@@ -1,0 +1,372 @@
+// Package engine is the docker command's Engine API client: HTTP over a
+// unix socket or TCP, the API version negotiated from /_ping, and errors in
+// the docker CLI's words.
+//
+// Locking: Client.mu guards only the negotiated version. It is never held
+// across I/O: a slow or hung engine blocks the request that waits for it,
+// never another goroutine that only reads what was negotiated.
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/castlemilk/micropod/dockercli/internal/buildinfo"
+)
+
+// IdentityHeader is the header a Micropod engine (and a proxy in front of
+// one, such as Cuttlefish's per-runner socket) sends on /_ping.
+const IdentityHeader = "Micropod-Engine"
+
+// PlatformName is GET /version's Platform.Name on a Micropod engine.
+const PlatformName = "Micropod"
+
+// Timeouts the client applies itself; streaming requests get none.
+const (
+	// PingTimeout bounds identification and negotiation.
+	PingTimeout = 3 * time.Second
+	// VersionTimeout bounds GET /version for `docker version`.
+	VersionTimeout = 5 * time.Second
+	// DialTimeout bounds connecting to the socket.
+	DialTimeout = 5 * time.Second
+)
+
+// Client talks to one engine endpoint.
+type Client struct {
+	host      string
+	scheme    string // "http"
+	addr      string // the URL host for requests
+	http      *http.Client
+	userAgent string
+	// fixed is DOCKER_API_VERSION: no negotiation when set.
+	fixed string
+
+	mu         sync.Mutex
+	version    string
+	negotiated bool
+}
+
+// Options configure a Client.
+type Options struct {
+	// APIVersion pins the version (DOCKER_API_VERSION); "" negotiates.
+	APIVersion string
+}
+
+// New returns a client for a docker host URL: unix:///path or
+// tcp://host:port (no TLS yet).
+func New(host string, opts Options) (*Client, error) {
+	u, err := url.Parse(host)
+	if err != nil || u.Scheme == "" {
+		return nil, fmt.Errorf("unable to parse docker host `%s`", host)
+	}
+	transport := &http.Transport{DisableCompression: true, MaxIdleConns: 4, IdleConnTimeout: 30 * time.Second}
+	c := &Client{host: host, scheme: "http", userAgent: userAgent(), fixed: strings.TrimPrefix(opts.APIVersion, "v")}
+	switch u.Scheme {
+	case "unix":
+		path := u.Path
+		if path == "" {
+			path = u.Opaque
+		}
+		if path == "" {
+			return nil, fmt.Errorf("unable to parse docker host `%s`", host)
+		}
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			d := net.Dialer{Timeout: DialTimeout}
+			return d.DialContext(ctx, "unix", path)
+		}
+		c.addr = "api.moby.localhost"
+	case "tcp", "http":
+		if u.Host == "" {
+			return nil, fmt.Errorf("unable to parse docker host `%s`", host)
+		}
+		d := net.Dialer{Timeout: DialTimeout}
+		transport.DialContext = d.DialContext
+		c.addr = u.Host
+	default:
+		return nil, &UnsupportedError{What: fmt.Sprintf("the %s:// docker host scheme", u.Scheme)}
+	}
+	c.http = &http.Client{Transport: transport}
+	if c.fixed != "" {
+		if !validVersion(c.fixed) {
+			return nil, fmt.Errorf("invalid DOCKER_API_VERSION %q", opts.APIVersion)
+		}
+		c.version, c.negotiated = c.fixed, true
+	}
+	return c, nil
+}
+
+func userAgent() string {
+	return "Docker-Client/" + buildinfo.ClientVersion() + " (Micropod)"
+}
+
+// Host is the docker host URL.
+func (c *Client) Host() string { return c.host }
+
+// Ping is what GET /_ping says.
+type Ping struct {
+	APIVersion     string
+	OSType         string
+	BuilderVersion string
+	// Micropod is the identity header's value; "" when absent.
+	Micropod string
+}
+
+// Ping asks /_ping (HEAD, then GET when HEAD is refused). It never takes
+// the lock.
+func (c *Client) Ping(ctx context.Context) (Ping, error) {
+	resp, err := c.do(ctx, http.MethodHead, "/_ping", nil, nil, nil)
+	if err == nil && resp.StatusCode >= 400 {
+		resp.Body.Close()
+		resp, err = c.do(ctx, http.MethodGet, "/_ping", nil, nil, nil)
+	}
+	if err != nil {
+		return Ping{}, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	p := Ping{
+		APIVersion:     resp.Header.Get("Api-Version"),
+		OSType:         resp.Header.Get("Ostype"),
+		BuilderVersion: resp.Header.Get("Builder-Version"),
+		Micropod:       resp.Header.Get(IdentityHeader),
+	}
+	if resp.StatusCode >= 400 {
+		return p, &APIError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
+	}
+	return p, nil
+}
+
+// Seed negotiates from a ping already made (the identity check's), so
+// the command does not ping again.
+func (c *Client) Seed(p Ping) {
+	v := negotiate(p.APIVersion)
+	c.mu.Lock()
+	if !c.negotiated {
+		c.version, c.negotiated = v, true
+	}
+	c.mu.Unlock()
+}
+
+// Negotiated is the version once negotiated, without I/O.
+func (c *Client) Negotiated() (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.version, c.negotiated
+}
+
+// APIVersion is the version requests use: DOCKER_API_VERSION, else the
+// lower of this client's maximum and the engine's. It pings at most once
+// per call while not yet negotiated, outside the lock.
+func (c *Client) APIVersion(ctx context.Context) (string, error) {
+	if v, ok := c.Negotiated(); ok {
+		return v, nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, PingTimeout)
+	defer cancel()
+	p, err := c.Ping(pctx)
+	if err != nil {
+		return "", err
+	}
+	c.Seed(p)
+	v, _ := c.Negotiated()
+	return v, nil
+}
+
+// negotiate picks the version for an engine that announces server.
+func negotiate(server string) string {
+	server = strings.TrimPrefix(server, "v")
+	if server == "" || !validVersion(server) {
+		return buildinfo.MinAPIVersion
+	}
+	if Less(server, buildinfo.MaxAPIVersion) {
+		return server
+	}
+	return buildinfo.MaxAPIVersion
+}
+
+func validVersion(v string) bool {
+	major, minor, ok := strings.Cut(v, ".")
+	if !ok {
+		return false
+	}
+	_, e1 := strconv.Atoi(major)
+	_, e2 := strconv.Atoi(minor)
+	return e1 == nil && e2 == nil
+}
+
+// Less compares "1.44" < "1.47" numerically.
+func Less(a, b string) bool {
+	am, an, _ := strings.Cut(a, ".")
+	bm, bn, _ := strings.Cut(b, ".")
+	ai, _ := strconv.Atoi(am)
+	bi, _ := strconv.Atoi(bm)
+	if ai != bi {
+		return ai < bi
+	}
+	aj, _ := strconv.Atoi(an)
+	bj, _ := strconv.Atoi(bn)
+	return aj < bj
+}
+
+// Get sends GET /v<version><path>; a status of 400 or more is an
+// *APIError.
+func (c *Client) Get(ctx context.Context, path string, query url.Values) (*http.Response, error) {
+	v, err := c.APIVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.do(ctx, http.MethodGet, "/v"+v+path, query, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		return nil, readAPIError(resp)
+	}
+	return resp, nil
+}
+
+// GetJSON decodes GET <path> into out.
+func (c *Client) GetJSON(ctx context.Context, path string, query url.Values, out any) error {
+	resp, err := c.Get(ctx, path, query)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("error reading the engine's answer to GET %s: %w", path, err)
+	}
+	return nil
+}
+
+// GetRaw returns the body of GET <path>.
+func (c *Client) GetRaw(ctx context.Context, path string, query url.Values) ([]byte, error) {
+	resp, err := c.Get(ctx, path, query)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, body io.Reader,
+	header http.Header) (*http.Response, error) {
+	u := url.URL{Scheme: c.scheme, Host: c.addr, Path: path}
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	for k, vs := range header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	req.Header.Set("User-Agent", c.userAgent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, c.connectError(ctx, err)
+	}
+	return resp, nil
+}
+
+// connectError turns a transport failure into docker's message.
+func (c *Client) connectError(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
+	return &ConnectError{Host: c.host, Err: err}
+}
+
+// ConnectError is docker's message for an engine it cannot reach: a
+// socket that does not exist is named with the dial error, anything else
+// is "Cannot connect to the Docker daemon".
+type ConnectError struct {
+	Host string
+	Err  error
+}
+
+func (e *ConnectError) Error() string {
+	var op *net.OpError
+	if errors.Is(e.Err, os.ErrNotExist) && errors.As(e.Err, &op) {
+		return fmt.Sprintf("failed to connect to the docker API at %s; check if the path is correct and if the "+
+			"daemon is running: %v", e.Host, op)
+	}
+	return fmt.Sprintf("Cannot connect to the Docker daemon at %s. Is the docker daemon running?", e.Host)
+}
+
+func (e *ConnectError) Unwrap() error { return e.Err }
+
+// APIError is an engine's error answer.
+type APIError struct {
+	Status  int
+	Message string
+}
+
+func (e *APIError) Error() string { return "Error response from daemon: " + e.Message }
+
+func readAPIError(resp *http.Response) error {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var m struct {
+		Message string `json:"message"`
+	}
+	msg := strings.TrimSpace(string(data))
+	if json.Unmarshal(data, &m) == nil && m.Message != "" {
+		msg = m.Message
+	}
+	if msg == "" {
+		msg = http.StatusText(resp.StatusCode)
+	}
+	return &APIError{Status: resp.StatusCode, Message: msg}
+}
+
+// UnsupportedError is a feature this command does not serve yet.
+type UnsupportedError struct{ What string }
+
+func (e *UnsupportedError) Error() string {
+	return "micropod docker: " + e.What + " is not supported yet"
+}
+
+// Identity says whether an endpoint is a Micropod engine.
+type Identity struct {
+	Ping     Ping
+	Micropod bool
+	// Via is how: "ping header" or "version".
+	Via string
+}
+
+// Identify pings the endpoint and decides whether it is a Micropod engine:
+// the identity header on /_ping, else (an engine from before the header)
+// Platform.Name in GET /version. Bounded by PingTimeout.
+func (c *Client) Identify(ctx context.Context) (Identity, error) {
+	ctx, cancel := context.WithTimeout(ctx, PingTimeout)
+	defer cancel()
+	p, err := c.Ping(ctx)
+	if err != nil {
+		return Identity{}, err
+	}
+	c.Seed(p)
+	if p.Micropod != "" {
+		return Identity{Ping: p, Micropod: true, Via: "ping header"}, nil
+	}
+	var v struct {
+		Platform struct{ Name string }
+	}
+	if err := c.GetJSON(ctx, "/version", nil, &v); err != nil {
+		return Identity{Ping: p}, nil
+	}
+	return Identity{Ping: p, Micropod: v.Platform.Name == PlatformName, Via: "version"}, nil
+}

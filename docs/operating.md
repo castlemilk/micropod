@@ -80,6 +80,27 @@ micropod machine resize --restart                             # apply now; refus
 If the first boot with a new size fails, the supervisor goes back to the previous vCPUs and memory and records why.
 Details: [shared-engine-rig.md, Sizing the machine](shared-engine-rig.md#sizing-the-machine).
 
+## docker on a Micropod Mac
+
+Micropod ships its own `docker` command, `micropod-docker`, inside the app ([docker-cli.md](docker-cli.md)). It is
+Micropod's program, not Docker's, so a Mac with nothing from Docker Inc. installed is served. `micropod docker cli
+install` links it as `docker` and `docker-compose` in `~/.micropod/bin` (Micropod's links only) and, where the name is
+free, in `~/.local/bin`; it never replaces another program's `docker`. `micropod setup --docker` and `--headless` link it
+when no `docker` is on PATH.
+
+| Command | What it does |
+| --- | --- |
+| `micropod docker cli install` | links it; idempotent, downloads nothing |
+| `micropod docker cli status [--json]` | installed, the `docker` PATH reaches and any other before it, its version, the engine, `modified`; exits 0 |
+| `micropod docker cli uninstall` | removes the links that point at `micropod-docker`, nothing else |
+
+It serves `version`, `info` and `context` so far; anything else fails with "not supported yet" and docker's exit code. A
+command reaches the machine's socket unless `-H` or `--context` names another endpoint (used, with one stderr line), or an
+ambient `DOCKER_HOST`, `DOCKER_CONTEXT` or current context names an endpoint that answers as a Micropod engine (a
+Cuttlefish runner's socket, for example). Another runtime's ambient endpoint is replaced by the machine's socket, with
+one stderr line; `MICROPOD_DOCKER_PASSTHROUGH=1` keeps it. Launchd-started CI runners get it from `$HOME/.micropod/bin` on
+their PATH.
+
 ## Machine commands
 
 | Command | What it does | Interrupts containers |

@@ -386,3 +386,26 @@ func TestImageEnv(t *testing.T) {
 		t.Fatalf("%q", config.Env)
 	}
 }
+
+// /_ping says the engine is Micropod's, on the machine's socket and on a
+// delegated one, for HEAD and GET and with the API version in the path:
+// Micropod's docker command keeps an ambient endpoint only when it does.
+func TestPingIdentifiesAMicropodEngine(t *testing.T) {
+	s, owner, _, _, _ := delegatedFixture(t)
+	for _, tc := range []struct {
+		method, path string
+		ctx          context.Context
+	}{
+		{"GET", "/_ping", context.Background()},
+		{"HEAD", "/_ping", context.Background()},
+		{"HEAD", "/v1.44/_ping", context.Background()},
+		{"GET", "/_ping", withViewer(context.Background(), owner.ID)},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil).WithContext(tc.ctx)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != 200 || rec.Header().Get("Micropod-Engine") != "1" || rec.Header().Get("Api-Version") != dockerAPI {
+			t.Fatalf("%s %s: %d %v", tc.method, tc.path, rec.Code, rec.Header())
+		}
+	}
+}

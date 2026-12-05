@@ -40,6 +40,13 @@ const dockerCommitUnavailable = "docker commit is not available on this engine: 
 // recorded in the bundle's runner/manifest.json, and reported as GitCommit.
 var engineCommit = "unknown"
 
+// The /_ping header that identifies a Micropod engine, and its value (the
+// identity's version, not the engine's).
+const (
+	micropodEngineHeader   = "Micropod-Engine"
+	micropodEngineIdentity = "1"
+)
+
 func (s *dockerEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w}
@@ -92,6 +99,11 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 	case path == "_ping" && (method == "HEAD" || method == "GET"):
 		w.Header().Set("API-Version", dockerAPI)
 		w.Header().Set("Ostype", "linux")
+		// Says this is a Micropod engine, on every socket and through any
+		// proxy that forwards /_ping (a Cuttlefish runner's): Micropod's
+		// docker command keeps an ambient endpoint that sends it and
+		// replaces one that does not (dockercli/internal/endpoint).
+		w.Header().Set(micropodEngineHeader, micropodEngineIdentity)
 		if s.buildkitSocket != "" {
 			w.Header().Set("Builder-Version", "2")
 		}

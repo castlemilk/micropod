@@ -1,0 +1,447 @@
+// Package conformance compares Micropod's docker command with the upstream
+// docker CLI, step by step: the same arguments, against the same recorded
+// engine (a cassette) or none, compared on stdout, stderr and exit code.
+//
+// Every case keeps both outputs in testdata/<case>.json: what Micropod's
+// command must print (checked on every `go test`) and what the upstream
+// docker CLI printed when the case was recorded. A step's mode says how
+// much of the two must agree, and a step that may differ says why.
+//
+// The upstream CLI is a test oracle only, in development and CI; it is
+// never shipped or installed. To record:
+//
+//	bash conformance/fetch-oracle.sh "$scratch"            # pinned, checksummed
+//	MICROPOD_DOCKER_ORACLE="$scratch/docker" go test ./conformance -update
+package conformance
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/castlemilk/micropod/dockercli/internal/cassette"
+	"github.com/castlemilk/micropod/dockercli/internal/cli"
+)
+
+var update = flag.Bool("update", false, "rewrite the expected outputs (Micropod's always; the oracle's with MICROPOD_DOCKER_ORACLE)")
+
+// Mode is how much of Micropod's output must equal the oracle's.
+type Mode string
+
+const (
+	// Exact: stdout, stderr and the exit code.
+	Exact Mode = "exact"
+	// Server: stdout from its first line beginning "Server", stderr and
+	// the exit code. The Client section names Micropod.
+	Server Mode = "server"
+	// Stderr: stderr and the exit code.
+	Stderr Mode = "stderr"
+	// Code: the exit code.
+	Code Mode = "code"
+	// Divergent: nothing; Why says what differs on purpose.
+	Divergent Mode = "divergent"
+)
+
+// Step is one command of a case.
+type Step struct {
+	Args []string `json:"args"`
+	// Env adds to the case's environment; {ENGINE}, {CONFIG} and
+	// {MACHINE_SOCKET} expand.
+	Env map[string]string `json:"env,omitempty"`
+	// OracleEnv adds to the oracle's only: where docker would fall back to
+	// /var/run/docker.sock (which on a Mac may be another runtime's), it
+	// is pointed at the same absent socket Micropod's command falls back to.
+	OracleEnv map[string]string `json:"oracleEnv,omitempty"`
+	Mode      Mode              `json:"mode"`
+	// Why explains a mode other than exact.
+	Why string `json:"why,omitempty"`
+	// Loose compares tables by their cells, not their padding (for
+	// outputs whose paths differ in length between the two).
+	Loose    bool    `json:"loose,omitempty"`
+	Micropod *Output `json:"micropod,omitempty"`
+	Oracle   *Output `json:"oracle,omitempty"`
+}
+
+// Output is what a command printed.
+type Output struct {
+	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr"`
+	Code   int    `json:"code"`
+}
+
+// Case is a sequence of steps sharing a configuration directory.
+type Case struct {
+	Name string `json:"name"`
+	// Engine is a cassette under testdata/cassettes ("" for none).
+	Engine string `json:"engine,omitempty"`
+	Steps  []Step `json:"steps"`
+}
+
+func step(mode Mode, why string, args ...string) Step { return Step{Args: args, Mode: mode, Why: why} }
+
+func exact(args ...string) Step { return step(Exact, "", args...) }
+
+// onEngine points every step at the case's cassette engine.
+func onEngine(steps ...Step) []Step {
+	for i := range steps {
+		steps[i].Env = map[string]string{"DOCKER_HOST": "{ENGINE}"}
+	}
+	return steps
+}
+
+const (
+	whyClient      = "the Client section names Micropod and its own version"
+	whyDefaultHost = "the default context's endpoint is the Micropod machine's socket, not /var/run/docker.sock"
+	whyNotYet      = "Micropod's docker does not serve this yet; it says so, with docker's exit code"
+)
+
+// cases is the Stage 0 matrix.
+var cases = []Case{
+	{Name: "grammar", Steps: []Step{
+		exact("foo"),
+		exact("--bogus"),
+		exact("version", "--format", "{{"),
+		exact("-H", "unix:///a", "--context", "b", "version"),
+		step(Divergent, "the version string names Micropod", "--version"),
+	}},
+	{Name: "not-served", Engine: "micropod-engine", Steps: onEngine(
+		step(Code, whyNotYet, "run", "alpine"),
+		step(Code, whyNotYet, "ps"),
+		step(Code, whyNotYet, "exec", "x", "ls"),
+		step(Code, whyNotYet, "start", "x"),
+		step(Code, "docker without plugins knows no compose; Micropod's will serve it", "compose", "up"),
+		step(Code, "docker without plugins knows no buildx; Micropod's will serve it", "buildx", "version"),
+	)},
+	{Name: "context-store", Steps: []Step{
+		{Args: []string{"context", "ls"}, Mode: Exact, Loose: true, Why: whyDefaultHost},
+		{Args: []string{"context", "ls", "--format", "json"}, Mode: Divergent, Why: whyDefaultHost},
+		exact("context", "ls", "-q"),
+		exact("context", "show"),
+		{Args: []string{"context", "inspect"}, Mode: Divergent, Why: whyDefaultHost},
+		exact("context", "use", "nope"),
+		exact("context", "create", "t1", "--description", "d 1", "--docker", "host=unix:///tmp/x.sock"),
+		exact("context", "create", "default"),
+		exact("context", "create", "bad name", "--docker", "host=unix:///x"),
+		{Args: []string{"context", "ls"}, Mode: Exact, Loose: true, Why: whyDefaultHost},
+		exact("context", "inspect", "t1"),
+		exact("context", "inspect", "t1", "--format", "{{.Name}} {{.Endpoints.docker.Host}}"),
+		exact("context", "inspect", "nope"),
+		exact("context", "ls", "--format", "{{.Name}}|{{.Current}}"),
+		exact("context", "ls", "--format", `table {{.Name}}\t{{.Description}}`),
+		exact("context", "use", "t1"),
+		exact("context", "show"),
+		{Args: []string{"context", "show"}, Env: map[string]string{"DOCKER_CONTEXT": "default"}, Mode: Exact},
+		exact("context", "rm", "t1"),
+		exact("context", "use", "default"),
+		exact("context", "rm", "t1", "t2"),
+		exact("context", "rm", "t1"),
+		{Args: []string{"context", "ls"}, Env: map[string]string{"DOCKER_HOST": "unix:///tmp/y.sock"}, Mode: Exact},
+	}},
+	{Name: "engine-micropod", Engine: "micropod-engine", Steps: []Step{
+		{Args: []string{"version"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}"}, Mode: Server, Why: whyClient},
+		{Args: []string{"info"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}"}, Mode: Server, Why: whyClient},
+		{Args: []string{"version", "--format", "{{json .Server}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}"}, Mode: Exact},
+		{Args: []string{"version", "--format", "{{.Server.Version}} {{.Server.APIVersion}} {{.Server.Os}}/{{.Server.Arch}} {{.Client.APIVersion}} {{.Server.Platform.Name}}"},
+			Env: map[string]string{"DOCKER_HOST": "{ENGINE}"}, Mode: Exact},
+		{Args: []string{"info", "--format", "{{.ServerVersion}}|{{.Swarm.LocalNodeState}}|{{.Images}}|{{json .SecurityOptions}}|{{.DockerRootDir}}|{{.CgroupVersion}}|{{.OSType}}/{{.Architecture}}|{{json .Plugins}}|{{.Driver}}|{{.NCPU}}|{{.MemTotal}}|{{json .Labels}}"},
+			Env: map[string]string{"DOCKER_HOST": "{ENGINE}"}, Mode: Exact},
+		{Args: []string{"info", "--format", "{{.ServerVersion}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}"}, Mode: Exact},
+	}},
+	{Name: "engine-other", Engine: "other-engine", Steps: []Step{
+		{Args: []string{"-H", "{ENGINE}", "version"}, Mode: Divergent,
+			Why: whyClient + "; an explicit endpoint that is not a Micropod engine is used, with one stderr line"},
+		{Args: []string{"-H", "{ENGINE}", "version", "--format", "{{json .Server}}"}, Mode: Divergent,
+			Why: "an explicit endpoint that is not a Micropod engine is used, with one stderr line"},
+		{Args: []string{"-H", "{ENGINE}", "info"}, Mode: Divergent,
+			Why: whyClient + "; an explicit endpoint that is not a Micropod engine is used, with one stderr line"},
+		{Args: []string{"version", "--format", "{{json .Server}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}"},
+			Mode: Divergent, Why: "an ambient DOCKER_HOST that is not a Micropod engine is replaced by the Micropod machine (not running here), with one stderr line"},
+		{Args: []string{"info", "--format", "{{.ServerVersion}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}", "MICROPOD_DOCKER_PASSTHROUGH": "1"},
+			Mode: Exact},
+	}},
+	{Name: "no-engine", Steps: []Step{
+		{Args: []string{"version", "--format", "{{.Client.Os}}"}, Mode: Stderr, Loose: true,
+			Why: "nothing answers: docker names /var/run/docker.sock, Micropod its machine's socket"},
+		{Args: []string{"info", "--format", "{{.ServerVersion}}"}, Mode: Stderr, Loose: true,
+			Why: "nothing answers: docker names /var/run/docker.sock, Micropod its machine's socket"},
+		{Args: []string{"--context", "nope", "version"}, Mode: Exact},
+		{Args: []string{"version"}, Env: map[string]string{"DOCKER_CONTEXT": "nope"}, Mode: Divergent,
+			Why: "an ambient context that does not exist is replaced by the Micropod machine, with one stderr line"},
+	}},
+}
+
+type runEnv struct {
+	home, config, machine string
+	engine                *cassette.Server
+}
+
+func (e runEnv) expand(s string) string {
+	if e.engine != nil {
+		s = strings.ReplaceAll(s, "{ENGINE}", e.engine.Host)
+	}
+	s = strings.ReplaceAll(s, "{MACHINE_SOCKET}", "unix://"+filepath.Join(e.machine, "run", "docker.sock"))
+	return strings.ReplaceAll(s, "{CONFIG}", e.config)
+}
+
+func (e runEnv) environ(st Step) map[string]string {
+	env := map[string]string{
+		"HOME": e.home, "DOCKER_CONFIG": e.config, "PATH": "/usr/bin:/bin",
+		"MICROPOD_HVF_ROOT": e.machine,
+	}
+	for k, v := range st.Env {
+		env[k] = e.expand(v)
+	}
+	return env
+}
+
+// normalize replaces what changes from run to run.
+func (e runEnv) normalize(s string, loose bool) string {
+	if e.engine != nil {
+		s = strings.ReplaceAll(s, e.engine.Host, "unix://<ENGINE>")
+	}
+	s = strings.ReplaceAll(s, "unix://"+filepath.Join(e.machine, "run", "docker.sock"), "<DEFAULT-ENDPOINT>")
+	s = strings.ReplaceAll(s, "unix:///var/run/docker.sock", "<DEFAULT-ENDPOINT>")
+	s = strings.ReplaceAll(s, e.machine, "<MACHINE>")
+	s = strings.ReplaceAll(s, e.config, "<CONFIG>")
+	s = strings.ReplaceAll(s, e.home, "<HOME>")
+	if loose {
+		lines := strings.Split(s, "\n")
+		spaces := regexp.MustCompile(` {2,}`)
+		for i, l := range lines {
+			lines[i] = strings.TrimRight(spaces.ReplaceAllString(l, "  "), " ")
+		}
+		s = strings.Join(lines, "\n")
+	}
+	return s
+}
+
+func runMicropod(e runEnv, st Step) Output {
+	var out, errOut bytes.Buffer
+	env := e.environ(st)
+	args := make([]string, len(st.Args))
+	for i, a := range st.Args {
+		args[i] = e.expand(a)
+	}
+	code := cli.Main(context.Background(), append([]string{"docker"}, args...),
+		cli.Streams{In: strings.NewReader(""), Out: &out, Err: &errOut}, func(k string) string { return env[k] })
+	// The Go release that built the test binary is not part of the
+	// expectation (only Micropod's own output names it).
+	stdout := strings.ReplaceAll(out.String(), runtime.Version(), "<GO-VERSION>")
+	return Output{Stdout: e.normalize(stdout, st.Loose), Stderr: e.normalize(errOut.String(), st.Loose), Code: code}
+}
+
+func runOracle(t *testing.T, oracle string, e runEnv, st Step) Output {
+	args := make([]string, len(st.Args))
+	for i, a := range st.Args {
+		args[i] = e.expand(a)
+	}
+	cmd := exec.Command(oracle, args...)
+	env := e.environ(st)
+	if _, set := env["DOCKER_HOST"]; !set && !storeOnly(args) {
+		// Never the host's /var/run/docker.sock (which may be another
+		// runtime's): the same absent socket Micropod's command falls back
+		// to. `docker context` never connects, and DOCKER_HOST would change
+		// what it prints.
+		env["DOCKER_HOST"] = e.expand("{MACHINE_SOCKET}")
+	}
+	for k, v := range st.OracleEnv {
+		env[k] = e.expand(v)
+	}
+	cmd.Env = nil
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		cmd.Env = append(cmd.Env, k+"="+env[k])
+	}
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr, cmd.Stdin = &out, &errOut, strings.NewReader("")
+	code := 0
+	if err := cmd.Run(); err != nil {
+		ee, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("oracle %v: %v", st.Args, err)
+		}
+		code = ee.ExitCode()
+	}
+	return Output{Stdout: e.normalize(out.String(), st.Loose), Stderr: e.normalize(errOut.String(), st.Loose), Code: code}
+}
+
+// storeOnly is a `docker context` command, which reads only the store.
+func storeOnly(args []string) bool {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return a == "context"
+		}
+	}
+	return false
+}
+
+// fromServer is stdout from its first line beginning "Server".
+func fromServer(s string) string {
+	if i := strings.Index(s, "\nServer"); i >= 0 {
+		return s[i+1:]
+	}
+	if strings.HasPrefix(s, "Server") {
+		return s
+	}
+	return ""
+}
+
+// agree checks Micropod's expected output against the oracle's per mode.
+func agree(t *testing.T, name string, st Step) {
+	t.Helper()
+	m, o := st.Micropod, st.Oracle
+	if m == nil || o == nil {
+		t.Errorf("%s %v: missing recorded output; run with -update (and MICROPOD_DOCKER_ORACLE)", name, st.Args)
+		return
+	}
+	if st.Mode != Exact && st.Mode != Divergent && st.Why == "" && !st.Loose {
+		t.Errorf("%s %v: mode %s needs a reason", name, st.Args, st.Mode)
+	}
+	switch st.Mode {
+	case Exact:
+		if *m != *o {
+			t.Errorf("%s %v: differs from docker\nmicropod: %+v\noracle:   %+v", name, st.Args, *m, *o)
+		}
+	case Server:
+		if fromServer(m.Stdout) != fromServer(o.Stdout) || m.Stderr != o.Stderr || m.Code != o.Code ||
+			fromServer(o.Stdout) == "" {
+			t.Errorf("%s %v: Server section differs from docker\nmicropod: %+v\noracle:   %+v", name, st.Args, *m, *o)
+		}
+	case Stderr:
+		if m.Stderr != o.Stderr || m.Code != o.Code {
+			t.Errorf("%s %v: stderr or exit code differs from docker\nmicropod: %+v\noracle:   %+v", name, st.Args, *m, *o)
+		}
+	case Code:
+		if m.Code != o.Code {
+			t.Errorf("%s %v: exit code %d, docker's %d", name, st.Args, m.Code, o.Code)
+		}
+	case Divergent:
+		if st.Why == "" {
+			t.Errorf("%s %v: a divergent step needs a reason", name, st.Args)
+		}
+	default:
+		t.Errorf("%s %v: unknown mode %q", name, st.Args, st.Mode)
+	}
+}
+
+func casePath(name string) string { return filepath.Join("testdata", name+".json") }
+
+func TestConformance(t *testing.T) {
+	oracle := os.Getenv("MICROPOD_DOCKER_ORACLE")
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			var recorded Case
+			if data, err := os.ReadFile(casePath(c.Name)); err == nil {
+				if err := json.Unmarshal(data, &recorded); err != nil {
+					t.Fatal(err)
+				}
+			} else if !*update {
+				t.Fatalf("%s: %v (run with -update)", c.Name, err)
+			}
+			if !*update && len(recorded.Steps) != len(c.Steps) {
+				t.Fatalf("%s: %d recorded steps for %d steps (run with -update)", c.Name, len(recorded.Steps), len(c.Steps))
+			}
+			micropod := newEnv(t, c)
+			var oracleEnv runEnv
+			if oracle != "" {
+				oracleEnv = newEnv(t, c)
+			}
+			for i, st := range c.Steps {
+				got := runMicropod(micropod, st)
+				if *update {
+					st.Micropod = &got
+					if oracle != "" {
+						o := runOracle(t, oracle, oracleEnv, st)
+						st.Oracle = &o
+					} else if i < len(recorded.Steps) {
+						st.Oracle = recorded.Steps[i].Oracle
+					}
+					c.Steps[i] = st
+					continue
+				}
+				want := recorded.Steps[i]
+				if strings.Join(want.Args, "\x00") != strings.Join(st.Args, "\x00") {
+					t.Fatalf("%s step %d: recorded %v, case has %v (run with -update)", c.Name, i, want.Args, st.Args)
+				}
+				if want.Micropod == nil || got != *want.Micropod {
+					t.Errorf("%s %v:\ngot:  %+v\nwant: %+v", c.Name, st.Args, got, want.Micropod)
+				}
+				if oracle != "" {
+					if o := runOracle(t, oracle, oracleEnv, st); want.Oracle == nil || o != *want.Oracle {
+						t.Errorf("%s %v: the oracle now prints\n%+v\nnot the recorded\n%+v", c.Name, st.Args, o, want.Oracle)
+					}
+				}
+				st.Micropod, st.Oracle = want.Micropod, want.Oracle
+				agree(t, c.Name, st)
+			}
+			if *update {
+				data, err := json.MarshalIndent(c, "", "  ")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(casePath(c.Name), append(data, '\n'), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				for _, st := range c.Steps {
+					agree(t, c.Name, st)
+				}
+			}
+		})
+	}
+}
+
+// newEnv is a fresh home and configuration directory, a machine root with
+// no socket in it (nothing here may reach a real engine), and the case's
+// cassette engine.
+func newEnv(t *testing.T, c Case) runEnv {
+	t.Helper()
+	root, err := os.MkdirTemp("", "mpd-conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	e := runEnv{home: filepath.Join(root, "home"), config: filepath.Join(root, "config"), machine: filepath.Join(root, "machine")}
+	for _, dir := range []string{e.home, e.config} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c.Engine != "" {
+		cas, err := cassette.Load(filepath.Join("..", "testdata", "cassettes", c.Engine+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := cassette.Start(cas)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(srv.Close)
+		e.engine = srv
+	}
+	return e
+}
+
+func TestEveryNonExactStepSaysWhy(t *testing.T) {
+	for _, c := range cases {
+		for _, st := range c.Steps {
+			if st.Mode != Exact && st.Why == "" {
+				t.Errorf("%s %v: mode %s without a reason", c.Name, st.Args, st.Mode)
+			}
+		}
+	}
+	_ = fmt.Sprint()
+}

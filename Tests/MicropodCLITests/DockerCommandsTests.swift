@@ -59,4 +59,37 @@ final class DockerCommandsTests: XCTestCase {
         XCTAssertTrue(MicropodCLI.helpText.contains("docker install [--use]|uninstall|status"))
         XCTAssertTrue(DockerCommands.helpText.contains("--system-socket"))
     }
+
+    func testDockerCommandRoutingAndLines() throws {
+        XCTAssertEqual(DockerCommands.route(["docker", "cli", "status", "--json"])?.args, ["cli", "status"])
+        XCTAssertEqual(DockerCommands.route(["--json", "docker", "cli", "install"])?.json, true)
+        XCTAssertTrue(MicropodCLI.helpText.contains("docker cli install|status|uninstall"))
+        XCTAssertTrue(DockerCommands.helpText.contains("micropod docker cli status [--json]"))
+
+        let data = Data(
+            #"""
+            {"installed":true,"path":"/h/.local/bin/docker","version":"29.0.0+micropod.0.15.0","winsOnPath":false,
+             "otherDocker":"/usr/local/bin/docker","engine":"/h/.micropod/hvf/run/docker.sock",
+             "endpoint":"unix:///h/.micropod/hvf/run/docker.sock","modified":true,
+             "binary":"/Applications/Micropod.app/Contents/MacOS/micropod-docker","signature":"valid",
+             "links":[{"path":"/h/.micropod/bin/docker","state":"ours",
+                       "target":"/Applications/Micropod.app/Contents/MacOS/micropod-docker"}],
+             "micropodBinOnPath":true,"userBinOnPath":true,"notes":[]}
+            """#.utf8)
+        let status = try JSONDecoder().decode(DockerCommandInstall.Status.self, from: data)
+        let lines = Dictionary(DockerCommands.cliLines(status), uniquingKeysWith: { $1 })
+        XCTAssertEqual(lines["docker:"], "Micropod's 29.0.0+micropod.0.15.0 at /h/.local/bin/docker")
+        XCTAssertEqual(lines["other docker:"], "/usr/local/bin/docker (comes first on PATH)")
+        XCTAssertEqual(lines["modified:"], "yes")
+        XCTAssertEqual(
+            UpdateCommands.dockerCommandLine(status),
+            "Docker command — Micropod's 29.0.0+micropod.0.15.0 at /h/.local/bin/docker; /usr/local/bin/docker "
+                + "comes first on PATH; modified: `micropod docker cli status`")
+        var absent = status
+        absent.installed = false
+        XCTAssertEqual(
+            UpdateCommands.dockerCommandLine(absent), "Docker command — not installed (`micropod docker cli install`)")
+        absent.binary = nil
+        XCTAssertEqual(UpdateCommands.dockerCommandLine(absent), "Docker command — none in this Micropod")
+    }
 }

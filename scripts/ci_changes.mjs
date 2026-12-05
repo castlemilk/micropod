@@ -36,7 +36,7 @@ export const CONTROL = [".github/", "scripts/ci_changes.mjs", "scripts/ci_record
 // Paths no Swift build or test reads, except the SWIFT_READS beneath them.
 // scripts/ci_changes.test.mjs fails if Sources/, Tests/ or Package.swift
 // name a file under these that SWIFT_READS does not cover.
-export const SWIFT_UNREAD = ["docs/", "landing/", "blog/", "web/", "vmm/", "guest/", "README.md"];
+export const SWIFT_UNREAD = ["docs/", "landing/", "blog/", "web/", "vmm/", "guest/", "dockercli/", "README.md"];
 export const SWIFT_READS = ["docs/contracts/", "guest/runner/testdata/"];
 
 // The tests macos-scripts runs under macOS's /bin/bash 3.2: each runs a
@@ -57,6 +57,8 @@ export const JOB_INPUTS = {
     // On a rig, ci_rig_workspace.sh decides whether vmm/target survives.
     vmm: ["vmm/", "scripts/ci_rig_workspace.sh"],
     guest: ["guest/", "vmm/guest-init/", "ci/runner/", ".go-version"],
+    // Micropod's docker command, a Go module of its own.
+    dockercli: ["dockercli/", ".go-version"],
     sdk: ["proto/", "sdk/", "api/", "Sources/MicropodCore/Generated/", "buf.yaml", "buf.lock", "buf.gen.yaml",
         "buf.gen.sdk.yaml", "scripts/gen-sdk.sh", ".go-version"],
     // MACOS_TESTS and every repository file they read or run.
@@ -75,6 +77,7 @@ export const GROUPS = {
     sdk: { label: "ubuntu-latest", job: (name) => name === "generated-sdk" },
     vmm: { label: "macos-26", job: (name) => name === "vmm-rust" },
     guest: { label: "ubuntu-24.04-arm", job: (name) => name === "guest-go" },
+    dockercli: { label: "macos-26", job: (name) => name === "docker-cli" },
     macos: { label: "macos-26", job: (name) => name === "macos-scripts" },
     other: { label: "ubuntu-latest", job: (name) => name === "cache-eval-fast" },
 };
@@ -82,7 +85,7 @@ export const MAX_EVIDENCE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_EVIDENCE_RUNS = 30;
 
 export const RECORD = /^docs\/qualified-releases\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.json$/;
-export const OUTPUTS = ["swift", "vmm", "guest", "sdk", "lint", "macos", "other"];
+export const OUTPUTS = ["swift", "vmm", "guest", "dockercli", "sdk", "lint", "macos", "other"];
 
 export const within = (path, prefixes) => prefixes.some((p) => (p.endsWith("/") ? path.startsWith(p) : path === p));
 
@@ -115,6 +118,7 @@ export function classify(changes) {
         swift: paths.some((p) => !within(p, SWIFT_UNREAD) || within(p, SWIFT_READS)),
         vmm: paths.some((p) => within(p, JOB_INPUTS.vmm)),
         guest: paths.some((p) => within(p, JOB_INPUTS.guest)),
+        dockercli: paths.some((p) => within(p, JOB_INPUTS.dockercli)),
         sdk: paths.some((p) => within(p, JOB_INPUTS.sdk)),
         lint: changes.length > 0,
         macos: paths.some((p) => within(p, JOB_INPUTS.macos) || SHELL_CHECKED.test(p)),

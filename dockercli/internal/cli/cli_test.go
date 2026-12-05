@@ -1,0 +1,265 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/castlemilk/micropod/dockercli/internal/cassette"
+	"github.com/castlemilk/micropod/dockercli/internal/config"
+)
+
+type result struct {
+	out, err string
+	code     int
+}
+
+// fixture is a home, a docker configuration and a Micropod machine root
+// whose socket is the given cassette engine (or absent).
+type fixture struct {
+	t       *testing.T
+	home    string
+	config  string
+	machine string
+	env     map[string]string
+}
+
+func newFixture(t *testing.T, machineCassette string) *fixture {
+	t.Helper()
+	root, err := os.MkdirTemp("", "mpd-cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	f := &fixture{t: t, home: filepath.Join(root, "h"), config: filepath.Join(root, "c"), machine: filepath.Join(root, "m")}
+	for _, d := range []string{f.home, f.config, filepath.Join(f.machine, "run")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if machineCassette != "" {
+		s := f.engine(machineCassette)
+		// The machine's socket is a link to the cassette's, as
+		// ~/.micropod/docker.sock links to the machine's.
+		if err := os.Symlink(s.Socket, filepath.Join(f.machine, "run", "docker.sock")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.env = map[string]string{"HOME": f.home, "DOCKER_CONFIG": f.config, "MICROPOD_HVF_ROOT": f.machine}
+	return f
+}
+
+func (f *fixture) engine(name string) *cassette.Server {
+	f.t.Helper()
+	c, err := cassette.Load(filepath.Join("..", "..", "testdata", "cassettes", name+".json"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	s, err := cassette.Start(c)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(s.Close)
+	return s
+}
+
+func (f *fixture) machineHost() string {
+	return "unix://" + filepath.Join(f.machine, "run", "docker.sock")
+}
+
+func (f *fixture) run(extra map[string]string, args ...string) result {
+	env := map[string]string{}
+	for k, v := range f.env {
+		env[k] = v
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	var out, errOut bytes.Buffer
+	code := Main(context.Background(), append([]string{"docker"}, args...),
+		Streams{In: strings.NewReader(""), Out: &out, Err: &errOut}, func(k string) string { return env[k] })
+	return result{out.String(), errOut.String(), code}
+}
+
+const serverFormat = "{{.Server.Platform.Name}} {{.Server.Version}}"
+
+func TestNothingConfiguredUsesTheMachineSilently(t *testing.T) {
+	f := newFixture(t, "micropod-engine")
+	r := f.run(nil, "version", "--format", serverFormat)
+	if r.code != 0 || r.out != "Micropod micropod\n" || r.err != "" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// An ambient endpoint that answers as Micropod is kept, without a word:
+// a Cuttlefish runner's socket (a proxy in front of the engine), or an
+// engine from before the identity header.
+func TestAnAmbientMicropodEndpointIsKeptSilently(t *testing.T) {
+	f := newFixture(t, "")
+	for _, name := range []string{"micropod-engine", "micropod-engine-before-identity-header"} {
+		s := f.engine(name)
+		r := f.run(map[string]string{"DOCKER_HOST": s.Host}, "version", "--format", serverFormat)
+		if r.code != 0 || r.out != "Micropod micropod\n" || r.err != "" {
+			t.Fatalf("%s: %+v", name, r)
+		}
+		if len(s.Requests()) == 0 {
+			t.Fatalf("%s: the ambient endpoint was not the one asked", name)
+		}
+	}
+	// The same through a context the runner's configuration selects.
+	s := f.engine("micropod-engine")
+	store := config.NewStore(f.config)
+	if err := store.Create(config.Context{Name: "cuttlefish-rig",
+		Endpoints: map[string]config.Endpoint{"docker": {Host: s.Host}}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := config.Load(f.config)
+	cfg.SetCurrentContext("cuttlefish-rig")
+	_ = cfg.Save()
+	r := f.run(nil, "version", "--format", "{{.Client.Context}} "+serverFormat)
+	if r.code != 0 || r.out != "cuttlefish-rig Micropod micropod\n" || r.err != "" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// An ambient endpoint of another runtime is replaced by the machine, with
+// one line on stderr.
+func TestAnAmbientOtherRuntimeIsReplacedByTheMachine(t *testing.T) {
+	f := newFixture(t, "micropod-engine")
+	other := f.engine("other-engine")
+	r := f.run(map[string]string{"DOCKER_HOST": other.Host}, "version", "--format", serverFormat)
+	if r.code != 0 || r.out != "Micropod micropod\n" {
+		t.Fatalf("%+v", r)
+	}
+	want := "micropod docker: DOCKER_HOST=" + other.Host + " does not answer as a Micropod engine; using the Micropod " +
+		"engine at " + f.machineHost() + " instead (MICROPOD_DOCKER_PASSTHROUGH=1 keeps it)\n"
+	if r.err != want {
+		t.Fatalf("stderr %q\nwant   %q", r.err, want)
+	}
+	// The current context of another runtime too, with the fix.
+	store := config.NewStore(f.config)
+	_ = store.Create(config.Context{Name: "orbstack", Endpoints: map[string]config.Endpoint{"docker": {Host: other.Host}}})
+	cfg, _ := config.Load(f.config)
+	cfg.SetCurrentContext("orbstack")
+	_ = cfg.Save()
+	r = f.run(nil, "info", "--format", "{{.ServerVersion}}")
+	if r.code != 0 || r.out != "micropod\n" || !strings.Contains(r.err, "`docker context use default` stops this") ||
+		strings.Count(r.err, "\n") != 1 {
+		t.Fatalf("%+v", r)
+	}
+	// MICROPOD_DOCKER_PASSTHROUGH=1 keeps it.
+	r = f.run(map[string]string{"DOCKER_HOST": other.Host, "MICROPOD_DOCKER_PASSTHROUGH": "1"}, "version", "--format",
+		serverFormat)
+	if r.code != 0 || r.out != "Docker Engine - Community 29.1.0\n" || r.err != "" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestAnExplicitOtherRuntimeIsHonouredWithALine(t *testing.T) {
+	f := newFixture(t, "micropod-engine")
+	other := f.engine("other-engine")
+	r := f.run(nil, "-H", other.Host, "version", "--format", serverFormat)
+	want := "micropod docker: -H " + other.Host + " does not answer as a Micropod engine; using it because it was " +
+		"given explicitly\n"
+	if r.code != 0 || r.out != "Docker Engine - Community 29.1.0\n" || r.err != want {
+		t.Fatalf("%+v", r)
+	}
+	s := f.engine("micropod-engine")
+	if r := f.run(nil, "-H", s.Host, "version", "--format", serverFormat); r.err != "" || r.code != 0 {
+		t.Fatalf("an explicit Micropod endpoint is silent: %+v", r)
+	}
+}
+
+func TestAStoppedMachineIsNamedInDockersWords(t *testing.T) {
+	f := newFixture(t, "")
+	r := f.run(nil, "info")
+	if r.code != 1 || !strings.HasPrefix(r.out, "Client: Micropod\n") || !strings.HasSuffix(r.out, "\nServer:\n") {
+		t.Fatalf("%+v", r)
+	}
+	if !strings.HasPrefix(r.err, "failed to connect to the docker API at "+f.machineHost()+"; ") {
+		t.Fatalf("%q", r.err)
+	}
+}
+
+func TestVersionAndHelpSayMicropod(t *testing.T) {
+	f := newFixture(t, "")
+	r := f.run(nil, "--version")
+	if r.code != 0 || !strings.HasPrefix(r.out, "Docker version 29.0.0+micropod.dev, build ") {
+		t.Fatalf("%+v", r)
+	}
+	r = f.run(nil, "--help")
+	for _, want := range []string{"  version      Show the Docker version information", "  run        * Create and run",
+		"  swarm      - Manage Swarm", "  context      Manage contexts", DocsURL} {
+		if !strings.Contains(r.out, want) {
+			t.Errorf("help lacks %q:\n%s", want, r.out)
+		}
+	}
+}
+
+// Every command it does not serve fails loudly, whatever its flags, with
+// docker's exit code for a refused command; nothing is attempted.
+func TestCommandsNotServedFailLoudly(t *testing.T) {
+	f := newFixture(t, "")
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"run", "--rm", "-it", "alpine", "sh"}, 125, "docker: `docker run` is not supported yet"},
+		{[]string{"ps", "-a"}, 1, "micropod docker: `docker ps` is not supported yet"},
+		{[]string{"image", "ls"}, 1, "micropod docker: `docker image ls` is not supported yet"},
+		{[]string{"compose", "up", "-d"}, 1, "micropod docker: `docker compose up` is not supported yet"},
+		{[]string{"buildx", "build", "."}, 1, "micropod docker: `docker buildx build` is not supported yet"},
+		{[]string{"swarm", "init"}, 1, "micropod docker: `docker swarm init` is not available: Micropod engines run no swarm"},
+		{[]string{"context", "export", "x"}, 1, "micropod docker: `docker context export` is not supported yet"},
+	} {
+		r := f.run(nil, tc.args...)
+		if r.code != tc.code || !strings.HasPrefix(r.err, tc.want) || r.out != "" {
+			t.Errorf("%v: %+v", tc.args, r)
+		}
+	}
+}
+
+func TestInvokedAsDockerComposeItIsDockerCompose(t *testing.T) {
+	f := newFixture(t, "")
+	var out, errOut bytes.Buffer
+	code := Main(context.Background(), []string{"/Users/u/.micropod/bin/docker-compose", "up", "-d"},
+		Streams{In: strings.NewReader(""), Out: &out, Err: &errOut}, func(k string) string { return f.env[k] })
+	if code != 1 || !strings.HasPrefix(errOut.String(), "micropod docker: `docker compose up` is not supported yet") {
+		t.Fatalf("%d %q", code, errOut.String())
+	}
+}
+
+func TestTLSIsRefusedByName(t *testing.T) {
+	f := newFixture(t, "micropod-engine")
+	r := f.run(nil, "--tlsverify", "version")
+	if r.code != 1 || !strings.Contains(r.err, "TLS to the engine (--tls, --tlsverify) is not supported yet") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// The notice is printed once per invocation, however many times the
+// command asks for its client.
+func TestTheNoticeIsPrintedOnce(t *testing.T) {
+	f := newFixture(t, "micropod-engine")
+	other := f.engine("other-engine")
+	env := map[string]string{"DOCKER_HOST": other.Host}
+	for k, v := range f.env {
+		env[k] = v
+	}
+	var errOut bytes.Buffer
+	c := &CLI{streams: Streams{Out: &bytes.Buffer{}, Err: &errOut}, getenv: func(k string) string { return env[k] },
+		home: f.home}
+	c.identify = defaultIdentify(c.getenv)
+	for i := 0; i < 3; i++ {
+		if _, err := c.Client(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Count(errOut.String(), "\n") != 1 {
+		t.Fatalf("%q", errOut.String())
+	}
+}

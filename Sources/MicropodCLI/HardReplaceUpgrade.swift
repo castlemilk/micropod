@@ -241,6 +241,14 @@ enum HardReplaceUpgrade {
         // Refresh ~/.local/bin/{micropod,micropod-mcp} symlinks.
         let targetBin = binDirectory ?? home.appendingPathComponent(".local/bin")
         _ = try? CLIInstall.linkTools(from: installedBundle, into: targetBin)
+        // Micropod's docker links follow the bundle when it moved.
+        var dockerEnvironment = ProcessInfo.processInfo.environment
+        dockerEnvironment["HOME"] = home.path
+        if binDirectory != nil || !isRealHome { dockerEnvironment["MICROPOD_DOCKER_LINK_DIR"] = targetBin.path }
+        _ = try? DockerCommandInstall(
+            environment: dockerEnvironment, engineSocket: hvfLayout.dockerSocket,
+            current: installedBundle.appendingPathComponent("Contents/MacOS/micropod-cli")
+        ).refreshLinks()
 
         // 4. Stage and hard-activate HVF payload in lockstep if an HVF machine exists.
         var hvfUpdated = false

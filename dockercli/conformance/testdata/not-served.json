@@ -1,0 +1,132 @@
+{
+  "name": "not-served",
+  "engine": "micropod-engine",
+  "steps": [
+    {
+      "args": [
+        "run",
+        "alpine"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "code",
+      "why": "Micropod's docker does not serve this yet; it says so, with docker's exit code",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: `docker run` is not supported yet; Micropod's docker serves: context, info, version (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: Error response from daemon: cassette \"The Micropod engine (guest engine 2baaf607, API 1.44-1.47), recorded read-only on 2026-12-05 from GET /_ping, /version and /info; IDs and the workspace hash zeroed; the Micropod-Engine ping header added by this change\" has no interaction for POST /v1.47/containers/create\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      }
+    },
+    {
+      "args": [
+        "ps"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "code",
+      "why": "Micropod's docker does not serve this yet; it says so, with docker's exit code",
+      "micropod": {
+        "stdout": "",
+        "stderr": "micropod docker: `docker ps` is not supported yet; Micropod's docker serves: context, info, version (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: cassette \"The Micropod engine (guest engine 2baaf607, API 1.44-1.47), recorded read-only on 2026-12-05 from GET /_ping, /version and /info; IDs and the workspace hash zeroed; the Micropod-Engine ping header added by this change\" has no interaction for GET /v1.47/containers/json\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "x",
+        "ls"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "code",
+      "why": "Micropod's docker does not serve this yet; it says so, with docker's exit code",
+      "micropod": {
+        "stdout": "",
+        "stderr": "micropod docker: `docker exec` is not supported yet; Micropod's docker serves: context, info, version (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: cassette \"The Micropod engine (guest engine 2baaf607, API 1.44-1.47), recorded read-only on 2026-12-05 from GET /_ping, /version and /info; IDs and the workspace hash zeroed; the Micropod-Engine ping header added by this change\" has no interaction for GET /v1.47/containers/x/json\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "start",
+        "x"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "code",
+      "why": "Micropod's docker does not serve this yet; it says so, with docker's exit code",
+      "micropod": {
+        "stdout": "",
+        "stderr": "micropod docker: `docker start` is not supported yet; Micropod's docker serves: context, info, version (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: cassette \"The Micropod engine (guest engine 2baaf607, API 1.44-1.47), recorded read-only on 2026-12-05 from GET /_ping, /version and /info; IDs and the workspace hash zeroed; the Micropod-Engine ping header added by this change\" has no interaction for POST /v1.47/containers/x/start\nfailed to start containers: x\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "up"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "code",
+      "why": "docker without plugins knows no compose; Micropod's will serve it",
+      "micropod": {
+        "stdout": "",
+        "stderr": "micropod docker: `docker compose up` is not supported yet; Micropod's docker serves: context, info, version (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: unknown command: docker compose\n\nRun 'docker --help' for more information\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "buildx",
+        "version"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "code",
+      "why": "docker without plugins knows no buildx; Micropod's will serve it",
+      "micropod": {
+        "stdout": "",
+        "stderr": "micropod docker: `docker buildx version` is not supported yet; Micropod's docker serves: context, info, version (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: unknown command: docker buildx\n\nRun 'docker --help' for more information\n",
+        "code": 1
+      }
+    }
+  ]
+}

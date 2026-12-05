@@ -53,6 +53,7 @@ if [ -n "$IDENTITY" ]; then
             micropod-vmm) identifiers=(--identifier com.skunkworq.micropod.vmm) ;;
             MicropodMCP) identifiers=(--identifier com.skunkworq.micropod.mcp) ;;
             micropod-docker-shim) identifiers=(--identifier com.skunkworq.micropod.docker-shim) ;;
+            micropod-docker) identifiers=(--identifier com.skunkworq.micropod.docker) ;;
             micropod-sharedfs) identifiers=(--identifier com.skunkworq.micropod.sharedfs) ;;
         esac
         codesign --force --options runtime --timestamp ${identifiers[@]+"${identifiers[@]}"} ${entitlements[@]+"${entitlements[@]}"} \

@@ -1,5 +1,6 @@
 import Foundation
 import MicropodCore
+import MicropodRuntime
 
 /// Keeps `~/.local/bin/micropod` and `~/.local/bin/micropod-mcp` pointing
 /// into this app bundle, so the CLI and the MCP server update whenever
@@ -41,6 +42,17 @@ enum CLIToolLinks {
                 case .unchanged:
                     break
                 }
+            }
+            // Micropod's docker links (micropod docker cli install) follow
+            // the app when it moved; nothing is created here.
+            for path
+                in (try? DockerCommandInstall(
+                    environment: ProcessInfo.processInfo.environment,
+                    engineSocket: HVFMachineLayout().dockerSocket,
+                    current: bundle.appendingPathComponent("Contents/MacOS/micropod-cli")
+                ).refreshLinks()) ?? []
+            {
+                AppLog.shared.log("cli", "repointed \(path) → \(bundle.path)")
             }
             lastError = nil
         } catch {
