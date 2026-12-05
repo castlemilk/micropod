@@ -557,29 +557,87 @@ final class StorageLocationTests: XCTestCase {
             try String(contentsOf: target.appendingPathComponent("micropod/hvf/disk.ext4"), encoding: .utf8), "newer")
     }
 
-    func testRemoveTreeRefusesLiveDataAndUnexpectedPaths() async throws {
+    func testRemovalPathsComeFromTheLayoutAndLiveDataIsRefused() async throws {
         let hvf = try seedMachineTree()
-        let staging = root.appendingPathComponent("ext/micropod/.hvf.copying")
-        for live in [URL(fileURLWithPath: "/"), paths.home, root!, paths.micropodHome, hvf] {
-            XCTAssertThrowsError(
-                try StorageLocation.removeTree(live, expected: live, paths: paths), "\(live.path) was not refused")
+        let target = root.appendingPathComponent("ext/micropod")
+        let staging = try StorageLocation.location(of: .copyStaging(tree: "hvf", root: target), paths: paths)
+        XCTAssertEqual(staging.path, target.appendingPathComponent("micropod/.hvf.copying").path)
+        XCTAssertEqual(
+            try StorageLocation.location(of: .resetStaging(tree: "hvf"), paths: paths).path,
+            paths.micropodHome.appendingPathComponent(".hvf.reset-staging").path)
+        XCTAssertThrowsError(try StorageLocation.location(of: .resetStaging(tree: "nope"), paths: paths))
+
+        let home = paths.home.standardizedFileURL.path
+        for live in [
+            "/", home, root.standardizedFileURL.path, paths.micropodHome.path, hvf.path, hvf.path + ".pre-relocate",
+        ] {
+            XCTAssertNotNil(StorageLocation.liveDataRefusal(live, paths: paths), "\(live) was not refused")
         }
-        XCTAssertThrowsError(
-            try StorageLocation.removeTree(hvf, expected: staging, paths: paths), "not the expected staging")
+        XCTAssertNil(StorageLocation.liveDataRefusal(staging.path, paths: paths))
+
         // A staging name that is a link to live data.
         try FileManager.default.createDirectory(
             at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: staging, withDestinationURL: hvf)
-        XCTAssertThrowsError(try StorageLocation.removeTree(staging, expected: staging, paths: paths))
+        XCTAssertThrowsError(try StorageLocation.removeTree(.copyStaging(tree: "hvf", root: target), paths: paths))
         try FileManager.default.removeItem(at: staging)
-        // A target the default path links to.
-        let target = root.appendingPathComponent("ext/micropod")
+        // A copy the default path links to.
         try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+        XCTAssertThrowsError(try StorageLocation.removeTree(.placedCopy(tree: "hvf", root: target), paths: paths))
         let moved = target.appendingPathComponent("micropod/hvf")
-        XCTAssertThrowsError(try StorageLocation.removeTree(moved, expected: moved, paths: paths))
         XCTAssertEqual(
             try String(contentsOf: moved.appendingPathComponent("disk.ext4"), encoding: .utf8), "vm-disk",
             "nothing live was touched")
+    }
+
+    func testRemoveTreeNeverEntersAnotherVolume() throws {
+        let staging = root.appendingPathComponent(".hvf.copying")
+        try seed(staging.appendingPathComponent("mounted"), file: "theirs", contents: "theirs")
+        XCTAssertThrowsError(
+            try StorageLocation.removeTree(
+                at: staging.path,
+                device: { path, device in
+                    path.hasSuffix("/mounted") ? device &+ 1 : device
+                })
+        ) { error in
+            XCTAssertTrue("\(error)".contains("on another volume"), "\(error)")
+        }
+        XCTAssertEqual(
+            try String(contentsOf: staging.appendingPathComponent("mounted/theirs"), encoding: .utf8), "theirs")
+    }
+
+    func testAMoveKilledAfterTheMoveAsideNeverRemovesTheVerifiedCopy() async throws {
+        let hvf = try seedMachineTree()
+        let target = root.appendingPathComponent("ext/micropod")
+        let aside = URL(fileURLWithPath: hvf.path + StorageLocation.oldDataSuffix)
+        do {
+            try await StorageLocation.apply(
+                root: target.path, migrate: true, paths: paths, control: { _ in },
+                checkpoint: { tree, step in if tree == "hvf" && step == "copied" { throw Cut() } })
+            XCTFail("the cut did not happen")
+        } catch is Cut {}
+        // Killed after the move-aside, before it was journalled.
+        try FileManager.default.moveItem(at: hvf, to: aside)
+        // An install recreates the default path before the retry.
+        try seed(hvf, file: "machine.json", contents: "{}")
+        let moved = target.appendingPathComponent("micropod/hvf")
+        do {
+            try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+            XCTFail("the move linked past data at the default path")
+        } catch {
+            XCTAssertTrue("\(error)".contains("holds data again"), "\(error)")
+        }
+        XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent("disk.ext4"), encoding: .utf8), "vm-disk")
+        XCTAssertEqual(
+            try String(contentsOf: moved.appendingPathComponent("versions/0.14.6/micropod-vmm"), encoding: .utf8),
+            "binary", "the verified copy is untouched")
+
+        // Moved away, the same command links the verified copy.
+        try FileManager.default.removeItem(at: hvf)
+        try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: hvf.path), moved.path)
+        XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent("disk.ext4"), encoding: .utf8), "vm-disk")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: aside.path), "the original stays aside")
     }
 
     func testRemoveTreeNeverFollowsALinkSwappedInDuringTheWalk() throws {

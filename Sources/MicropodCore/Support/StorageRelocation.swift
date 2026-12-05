@@ -273,11 +273,43 @@ extension StorageLocation {
 
     // MARK: - Removing a staging tree
 
-    /// Deletes `url`, a tree a move made: a staging copy, or a placed copy
-    /// that no longer verifies. `expected` is the path the caller computed
-    /// for it; anything else is refused, and so are `/`, the home directory
-    /// and its parents, `~/.micropod`, a default path of the data (the live
-    /// tree), anything a default path links to, and a root that is a link.
+    /// A tree a move made, which it may delete. Each names its tree and,
+    /// where it applies, the move's root: the path is derived from the
+    /// layout (`Paths.trees(under:)`), never passed in.
+    public enum MoveScratch: Sendable, Equatable {
+        /// `<target parent>/.<tree>.copying`, a copy being made for `set`.
+        case copyStaging(tree: String, root: URL)
+        /// `<default parent>/.<tree>.reset-staging`, a copy being made for `reset`.
+        case resetStaging(tree: String)
+        /// `<root>/…/<tree>`, a placed copy that no longer matches its source.
+        case placedCopy(tree: String, root: URL)
+    }
+
+    /// Where `scratch` lives, from the layout.
+    static func location(of scratch: MoveScratch, paths: Paths) throws -> URL {
+        func tree(_ name: String, under root: URL) throws -> (source: URL, target: URL) {
+            guard let entry = paths.trees(under: root).first(where: { $0.name == name }) else {
+                throw MicropodError.message("no data tree named \(name)")
+            }
+            return (entry.source, entry.target)
+        }
+        switch scratch {
+        case .copyStaging(let name, let root):
+            let target = try tree(name, under: root.standardizedFileURL).target
+            return target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).copying")
+        case .resetStaging(let name):
+            let source = try tree(name, under: paths.home).source
+            return source.deletingLastPathComponent().appendingPathComponent(
+                ".\(source.lastPathComponent).reset-staging")
+        case .placedCopy(let name, let root):
+            return try tree(name, under: root.standardizedFileURL).target
+        }
+    }
+
+    /// Deletes `scratch`, at the path the layout gives it. Refused, on top
+    /// of that: `/`, the home directory and its parents, `~/.micropod`, a
+    /// default path of the data (the live tree) and its `.pre-relocate`,
+    /// anything a default path links to, and a root that is a link.
     ///
     /// `TreeCopy` gives each copied directory its source's mode, and the HVF
     /// machine's tree has read-only ones (`versions/<v>`, `tools`: 0555),
@@ -285,13 +317,17 @@ extension StorageLocation {
     /// descriptors: each directory is opened with `O_NOFOLLOW|O_DIRECTORY`,
     /// made writable with `fchmod`, and emptied with `unlinkat`, so a
     /// directory swapped for a link during the walk is removed as a link and
-    /// never followed. User immutable and append flags a copied file carries
-    /// are cleared. A missing tree is already removed.
-    public static func removeTree(_ url: URL, expected: URL, paths: Paths) throws {
-        let path = url.standardizedFileURL.path
-        guard path == expected.standardizedFileURL.path else {
-            throw MicropodError.message("refusing to remove \(path): it is not \(expected.path)")
-        }
+    /// never followed, and a directory on another device (a mount inside the
+    /// tree) is refused rather than entered. User immutable and append flags
+    /// a copied file carries are cleared. A missing tree is already removed.
+    public static func removeTree(_ scratch: MoveScratch, paths: Paths) throws {
+        let path = try location(of: scratch, paths: paths).standardizedFileURL.path
+        if let refusal = liveDataRefusal(path, paths: paths) { throw MicropodError.message(refusal) }
+        try removeTree(at: path)
+    }
+
+    /// Why `path` must not be removed, or nil.
+    static func liveDataRefusal(_ path: String, paths: Paths) -> String? {
         let home = paths.home.standardizedFileURL.path
         var protected = ["/", paths.micropodHome.standardizedFileURL.path]
         protected += paths.trees(under: paths.home).flatMap { _, source, _ in
@@ -303,14 +339,18 @@ extension StorageLocation {
             }
         }
         if protected.contains(path) || linked.contains(path) || path == home || home.hasPrefix(path + "/") {
-            throw MicropodError.message("refusing to remove \(path): it holds live data")
+            return "refusing to remove \(path): it holds live data"
         }
-        try removeTree(at: path)
+        return nil
     }
 
     /// The walk, for a root the caller has vetted. `beforeEntering` runs just
-    /// before each directory below the root is opened (tests swap it for a link).
-    static func removeTree(at path: String, beforeEntering: ((String) -> Void)? = nil) throws {
+    /// before each directory below the root is opened (tests swap it for a
+    /// link); `device` reports a directory's device (tests fake a mount).
+    static func removeTree(
+        at path: String, beforeEntering: ((String) -> Void)? = nil,
+        device: ((String, dev_t) -> dev_t)? = nil
+    ) throws {
         let parent = (path as NSString).deletingLastPathComponent
         let name = (path as NSString).lastPathComponent
         let parentFD = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
@@ -327,12 +367,17 @@ extension StorageLocation {
         guard info.st_mode & S_IFMT == S_IFDIR else {
             throw MicropodError.message("refusing to remove \(path): it is not a directory")
         }
-        try removeDirectory(name, in: parentFD, path: path, beforeEntering: beforeEntering)
+        let walk = Walk(rootDevice: info.st_dev, beforeEntering: beforeEntering, device: device)
+        try removeDirectory(name, in: parentFD, path: path, walk)
     }
 
-    private static func removeDirectory(
-        _ name: String, in parentFD: Int32, path: String, beforeEntering: ((String) -> Void)?
-    ) throws {
+    private struct Walk {
+        let rootDevice: dev_t
+        let beforeEntering: ((String) -> Void)?
+        let device: ((String, dev_t) -> dev_t)?
+    }
+
+    private static func removeDirectory(_ name: String, in parentFD: Int32, path: String, _ walk: Walk) throws {
         let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else {
             // Swapped for a link (ELOOP) or a file (ENOTDIR): remove that, never follow it.
@@ -346,6 +391,10 @@ extension StorageLocation {
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw removal(path) }
+        // A mount inside the tree is someone else's data: never empty it.
+        guard (walk.device?(path, info.st_dev) ?? info.st_dev) == walk.rootDevice else {
+            throw MicropodError.message("refusing to remove \(path): it is on another volume")
+        }
         if info.st_flags & UInt32(UF_IMMUTABLE | UF_APPEND) != 0 {
             _ = fchflags(fd, info.st_flags & ~UInt32(UF_IMMUTABLE | UF_APPEND))
         }
@@ -360,8 +409,8 @@ extension StorageLocation {
                 throw removal(childPath)
             }
             if entry.st_mode & S_IFMT == S_IFDIR {
-                beforeEntering?(childPath)
-                try removeDirectory(child, in: fd, path: childPath, beforeEntering: beforeEntering)
+                walk.beforeEntering?(childPath)
+                try removeDirectory(child, in: fd, path: childPath, walk)
             } else {
                 try removeFile(child, in: fd, path: childPath, flags: entry.st_flags, mode: entry.st_mode)
             }

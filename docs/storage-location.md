@@ -81,10 +81,14 @@ single volume.
   read-only directories (`versions/<v>` is 0555). A partial copy does not
   keep the disk full, and the next run starts clean. A copy that was placed
   but no longer matches its source when the move is run again (the machine
-  ran in between) is removed and made again. The removal works only on the
-  staging or target path the move computed, and never on `/`, the home
-  directory, `~/.micropod` or live data. It walks by descriptor and never
-  follows a link.
+  ran in between) is removed and made again. The removal works only on a
+  staging or target path derived from the layout, and never on `/`, the home
+  directory, `~/.micropod` or live data. It walks by descriptor, never
+  follows a link, and never enters another volume.
+- When the original was already moved aside (`.pre-relocate`), the move
+  never removes its verified copy. If something recreated the default path
+  meanwhile (an install or setup), it stops and asks you to move that
+  directory away. The same `storage set` then links the copy.
 - `set` records each tree's step in `~/.micropod/storage-move.json`. Running
   the same `set` again after a crash or a full disk continues from there.
   `remove-old` deletes nothing while a moved-aside copy may be the only one,

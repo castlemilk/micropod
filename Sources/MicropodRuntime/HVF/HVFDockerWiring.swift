@@ -159,6 +159,8 @@ public struct HVFDockerWiring: Sendable {
     }
 
     func saveRecord(_ record: Record) throws {
+        let writing = try layout.holdAgainstRelocation("the Docker wiring record")
+        defer { writing?.release() }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
