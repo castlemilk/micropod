@@ -77,10 +77,43 @@ Read before you change a host:
   `runtimes.json`).
 - Never delete the host's Go or package caches (`~/Library/Caches/go-build*`, `~/go/pkg/mod`) or run
   `go clean -cache`.
-- Never uninstall, quit or relink Docker Desktop or OrbStack to make room for Micropod. They run beside it.
+- Never uninstall, quit or relink another runtime (Docker Desktop, OrbStack) as a side effect of Micropod work: on
+  someone else's Mac that is the owner's decision.
+- Never install, start or select another container runtime on the owner's Macs (Gamma-128GB, Gamma-64GB and the
+  other Cuttlefish rigs): no OrbStack (`orb start`), Colima, Rancher Desktop, Lima or Docker Desktop, no
+  `docker --context desktop-linux|orbstack|default`, no `DOCKER_HOST` naming another engine. Every container there
+  runs on Micropod. When something does not work on Micropod, stop and report the command and its exact error;
+  do not move the work to another engine.
 - Never bind-mount a path outside the workspace (`$HOME` by default). `/tmp`, `/private/tmp`, `$TMPDIR`
   (`/var/folders/…`) and `/Volumes/…` are refused: use a directory under `$HOME`, or an extra volume grant.
 - Never give the machine's Docker socket to code you do not trust: whoever holds it controls every container.
+
+### Images and clusters: build, push, test
+
+Check the engine first: `docker context show` prints `micropod`, `micropod machine status` says `machine: running`,
+`micropod docker status` shows buildx, compose and the credential helpers. On a shared rig other jobs run on the same
+engine: run one heavy step at a time (an emulated `linux/amd64` stage or a large `linux/amd64` pull is heavy), and
+remove only what you created (`docker rm`, `docker rmi`, `docker buildx rm` of your own builder, `docker compose
+down -v`). Never `docker system prune`, `docker image prune -a`, `docker buildx prune`, or remove a builder, container
+or image you did not create.
+
+| Task | Command (docker context `micropod`) |
+| --- | --- |
+| Build a `linux/amd64` image | `docker buildx build --platform linux/amd64 -t app:dev --load .` (or `docker build --platform linux/amd64`). Cross-compile in a `FROM --platform=$BUILDPLATFORM` stage with `TARGETOS`/`TARGETARCH`: `RUN` in an amd64 stage is emulated and slow |
+| Build and push | `docker buildx build --platform linux/amd64 --push -t ghcr.io/org/app:tag --metadata-file build.json .`; the digest is `jq -r '."containerimage.digest"' build.json` |
+| Log in | `gh auth token \| docker login ghcr.io -u <user> --password-stdin` (the engine checks it over HTTPS); GAR and ECR use the `credHelpers` in `~/.docker/config.json` |
+| Verify | `docker buildx imagetools inspect <ref>`; `docker pull --platform linux/amd64 <ref>`; `docker image inspect <ref> --format '{{.Os}}/{{.Architecture}}'`; `docker run --rm --platform linux/amd64 --entrypoint /app <ref> --version` |
+| Multi-platform | `docker buildx build --platform linux/amd64,linux/arm64 --push …` to a registry, or `--output type=oci,dest=app.tar`. `--load` of more than one platform is refused (`docker exporter does not currently support exporting manifest lists`) |
+| Compose | `docker compose up -d --wait`, `docker compose down -v` (build, ports, health checks, volumes, binds under `$HOME`) |
+| kind | Needs privileged containers, which the owner allows per machine (`micropod machine cache policy --privileged host`; off on the shared rigs, where `kind create cluster` fails with `--privileged is not available on a shared engine`). Do not change the policy yourself: ask. With it allowed: `kind create cluster --name <n>`, `kind load docker-image app:dev`, `kind delete cluster --name <n>` |
+| Save, load | `docker save -o app.tar app:dev` (one platform: of a multi-platform image, linux/arm64), `docker load -i app.tar`. `docker save --platform` and `docker load --platform` need API 1.48 and the engine serves 1.47 (`"--platform" requires API version 1.48`): use `kind load docker-image`, or a plain `docker save` for an arm64 node |
+
+What does not work on the engine, by design: a registry at `localhost:<port>` (a `registry:2` published on the Mac's
+loopback is not reachable from the engine for push, pull, login or `buildx --push`: push to a registry outside the
+machine, or `--load` and `kind load`); `--network host` on a shared engine; a buildx docker-container builder's
+`--driver-opt network=host` and `buildkitd.toml` (the builder is a stand-in for the machine's BuildKit); IPv6
+networks. Details: [docs/docker-api-coverage.md](docs/docker-api-coverage.md) and
+[docs/shared-engine-rig.md](docs/shared-engine-rig.md).
 
 ### MCP tools by task
 

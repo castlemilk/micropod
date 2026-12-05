@@ -154,6 +154,40 @@ data that must stay on another volume, attach it as an extra share and grant it
 A bind may not reach the machine's own directory, `~/.micropod/hvf`. A bind source inside it is refused, and a bind
 that covers it (`-v $HOME:/h`) shows an empty directory there.
 
+## A Mac whose only engine is Micropod
+
+On the owner's Macs (Gamma-128GB, Gamma-64GB and the other Cuttlefish rigs) every container runs on the machine:
+builds, pushes, smoke tests, compose stacks, Testcontainers and, where the owner allows privileged containers, kind.
+No other runtime is installed, started or selected there. The commands, and what does not work, are in
+[AGENTS.md, "Images and clusters"](../AGENTS.md#images-and-clusters-build-push-test).
+
+Check a Mac:
+
+```bash
+docker context show            # micropod
+micropod machine status        # machine: running; engine: micropod; docker build: ready
+micropod docker status         # buildx, compose, credential helpers; "other runtimes:" should list none
+docker context ls              # only micropod (and the built-in default)
+```
+
+The docker CLI's pieces can still come from another runtime's app after that runtime is gone, or break when it is
+removed. On a Mac that had Docker Desktop, `~/.docker/cli-plugins/docker-buildx` and `docker-compose`,
+`/usr/local/bin/docker-credential-osxkeychain` (the `credsStore`) and `/var/run/docker.sock` are links into
+`/Applications/Docker.app` or its socket. Before Docker Desktop is removed, give the CLI its own copies, then check
+`micropod docker status` again:
+
+```bash
+brew install docker-buildx docker-credential-helper    # docker-compose too, if it is not installed
+c=$(mktemp) && jq '.cliPluginsExtraDirs = ["/opt/homebrew/lib/docker/cli-plugins"]' ~/.docker/config.json >"$c" && mv "$c" ~/.docker/config.json
+rm ~/.docker/cli-plugins/docker-buildx ~/.docker/cli-plugins/docker-compose   # the links into Docker.app
+docker context rm desktop-linux
+micropod docker install --system-socket                # prints the sudo command that links /var/run/docker.sock here
+```
+
+A buildx builder left on a removed runtime's context (`docker buildx ls` shows it with `error`) is harmless; remove
+it only if it is yours. When something does not work on the machine, stop and report the command and its exact
+error (and `micropod machine status`); do not move the work to another engine.
+
 ## The app and the services
 
 The menu bar icon is the Micropod app. It shows only while the app runs. The app adds no login item of its own: add

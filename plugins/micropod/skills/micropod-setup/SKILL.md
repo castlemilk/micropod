@@ -25,6 +25,7 @@ Check for common preflight traps:
 - **`DOCKER_HOST` or `DOCKER_CONTEXT` exported in shell profile** (`~/.zshrc`): overrides `docker context use micropod` silently. Note it so you can remove or switch it in Step 4.
 - **Conflicting `/var/run/docker.sock`** owned by Docker Desktop, OrbStack, or Colima: do not blindly overwrite while another runtime is running; use `micropod docker install --use` (context-based) first, and only relink `/var/run/docker.sock` if tools ignore Docker contexts.
 - **Low internal disk space (< 30 GiB free)**: plan to relocate runtime storage to an external APFS SSD in Step 6 (`micropod storage volumes`).
+- **A Mac meant to run only Micropod** (the owner's Gamma Macs and Cuttlefish rigs): report, do not fix, anything that still points at another runtime: contexts other than `micropod` and `default` in `docker context ls`, `~/.docker/cli-plugins/*` or `docker-credential-*` links into `/Applications/Docker.app` or `OrbStack.app` (buildx, compose and the `credsStore` break when that app goes), `/var/run/docker.sock` naming another socket, a shell profile that sources `~/.orbstack/shell/init.zsh` or sets `DOCKER_HOST`, and `brew list --cask` entries `orbstack`, `docker-desktop`, `rancher` or formulae `colima`, `lima`. Removing them is the owner's call; the order that keeps buildx, compose and credentials working is in `docs/operating.md`, "A Mac whose only engine is Micropod". Never start or select another runtime to get past a Micropod error.
 
 ## Step 2: Choose an Installation Profile
 
@@ -216,6 +217,8 @@ micropod cache status
 micropod docker status
 curl -s --unix-socket ~/.micropod/api.sock http://localhost/v1/rig/health
 docker run --rm alpine:3.20 uname -a
+docker run --rm --platform linux/amd64 alpine:3.20 uname -m   # x86_64: amd64 images run (emulated)
+docker context ls                                              # on a Micropod-only Mac: micropod (and default) only
 ```
 
 **Done criteria:**
