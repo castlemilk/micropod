@@ -753,6 +753,64 @@ final class StorageLocationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: aside), "a missing journal counts as unfinished")
     }
 
+    func testRemoveOldDeletesAnOriginalWithReadOnlyDirectories() async throws {
+        let hvf = try seedMachineTree()
+        let aside = hvf.path + StorageLocation.oldDataSuffix
+        try await StorageLocation.apply(
+            root: root.appendingPathComponent("ext/micropod").path, migrate: true, paths: paths, control: { _ in })
+        XCTAssertNotNil(
+            StorageLocation.liveDataRefusal(aside, paths: paths), "the other kinds still refuse the aside")
+        XCTAssertEqual(try StorageLocation.removeOldData(paths: paths), [aside])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: aside), "the 0555 versions/<v> went too")
+    }
+
+    func testRemoveOldKeepsTheOriginalWhenTheMovedCopyIsEmpty() async throws {
+        let hvf = try seedMachineTree()
+        let aside = hvf.path + StorageLocation.oldDataSuffix
+        let target = root.appendingPathComponent("ext/micropod")
+        try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+        // An emptied or replaced volume is mounted at the same path.
+        let moved = target.appendingPathComponent("micropod/hvf")
+        try StorageLocation.removeTree(at: moved.path)
+        try FileManager.default.createDirectory(at: moved, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try StorageLocation.removeOldData(paths: paths)) { error in
+            XCTAssertTrue("\(error)".contains("which is empty now"), "\(error)")
+        }
+        XCTAssertThrowsError(try StorageLocation.removeTree(.movedAside(tree: "hvf"), paths: paths))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: aside))
+    }
+
+    func testResetAbandonsAnUnfinishedMoveSoALaterSetStartsFresh() async throws {
+        let hvf = try seedMachineTree()
+        let first = root.appendingPathComponent("ext/first")
+        try await StorageLocation.apply(root: first.path, migrate: true, paths: paths, control: { _ in })
+        let earlier = first.appendingPathComponent("micropod/hvf")
+        let second = root.appendingPathComponent("ext/second")
+        do {
+            try await StorageLocation.apply(
+                root: second.path, migrate: true, paths: paths, control: { _ in },
+                checkpoint: { tree, step in if tree == "hvf" && step == "link-removed" { throw Cut() } })
+            XCTFail("the cut did not happen")
+        } catch is Cut {}
+        // Repaired by hand: the default path points at A again. Then a reset.
+        try FileManager.default.createSymbolicLink(at: hvf, withDestinationURL: earlier)
+        try await StorageLocation.reset(migrate: true, paths: paths, control: { _ in })
+        XCTAssertEqual(StorageLocation.loadJournal(paths)?.abandoned, true)
+        XCTAssertEqual(try String(contentsOf: hvf.appendingPathComponent("disk.ext4"), encoding: .utf8), "vm-disk")
+
+        // Following the notes: the old original and the stale copy go; set again.
+        try StorageLocation.removeTree(at: hvf.path + StorageLocation.oldDataSuffix)
+        try StorageLocation.removeTree(at: second.path)
+        try await StorageLocation.apply(root: second.path, migrate: true, paths: paths, control: { _ in })
+        let moved = second.appendingPathComponent("micropod/hvf")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: hvf.path), moved.path)
+        XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent("disk.ext4"), encoding: .utf8), "vm-disk")
+        let journal = StorageLocation.loadJournal(paths)
+        XCTAssertEqual(journal?.finished, true)
+        XCTAssertNil(journal?.abandoned, "a fresh journal, not the abandoned one")
+        XCTAssertNil(journal?.unlinking?["hvf"], "nothing resumed from the old move")
+    }
+
     // MARK: - Drive discovery
 
     private func vol(

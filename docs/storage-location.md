@@ -95,8 +95,12 @@ single volume.
   location. A run cut short right after the drop then checks its copy
   against the earlier location, never deletes it, and finishes the link.
   `remove-old` deletes nothing while a moved-aside copy may be the only one.
-  It needs the default path to link to the moved data and a finished move to
-  the configured location on record. A missing journal counts as unfinished.
+  It needs the default path to link to the moved data, and a finished move to
+  the configured location on record (a missing journal counts as
+  unfinished). For a move that copied the data, the linked directory must
+  not be empty. It removes read-only directories inside the copy too.
+- `reset` marks an unfinished move abandoned, so a later `set` to the same
+  location starts fresh instead of resuming it.
 - After `reset --migrate`, the `.pre-relocate` copies are the originals from
   before the first move. They are stale, because the reset put the moved
   data back at the default paths. `reset` prints each one with its size.

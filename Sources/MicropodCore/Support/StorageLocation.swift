@@ -581,7 +581,9 @@ public enum StorageLocation {
         // An unfinished move to the same root continues from its journal;
         // anything else starts a fresh one.
         var journal =
-            loadJournal(paths).flatMap { $0.root == rootURL.path && $0.finished != true ? $0 : nil }
+            loadJournal(paths).flatMap {
+                $0.root == rootURL.path && $0.finished != true && $0.abandoned != true ? $0 : nil
+            }
             ?? MoveJournal(root: rootURL.path, migrate: migrate)
         func record(_ name: String, _ phase: MoveJournal.Phase) throws {
             journal.phases[name] = phase
@@ -814,6 +816,13 @@ public enum StorageLocation {
                     Problem.doesNotFit(volume: "the internal disk", needed: needed, available: free).description)
             }
         }
+        // A move cut short is over once the data goes back: a later `set` to
+        // the same location must not resume it (and ask to move live data
+        // away to link a stale copy).
+        if var unfinished = loadJournal(paths), unfinished.finished != true, unfinished.abandoned != true {
+            unfinished.abandoned = true
+            try saveJournal(unfinished, paths)
+        }
         progress(.stopRuntime)
         try await control(false)
         do {
@@ -869,31 +878,52 @@ public enum StorageLocation {
     @discardableResult
     public static func removeOldData(paths: Paths = Paths()) throws -> [String] {
         let fm = FileManager.default
-        let journal = loadJournal(paths)
-        let configured = loadConfig(paths).root
-        var asides: [String] = []
+        var asides: [(name: String, path: String)] = []
         for (name, source, _) in paths.trees(under: paths.home) {
             let aside = source.path + oldDataSuffix
             guard fm.fileExists(atPath: aside) else { continue }
-            guard
-                let target = (try? fm.destinationOfSymbolicLink(atPath: source.path)).map({
-                    URL(fileURLWithPath: $0, relativeTo: source.deletingLastPathComponent())
-                })
-            else {
-                throw MicropodError.message(leftoverOriginalNote(aside: aside, source: source.path, bytes: nil))
-            }
-            let finished =
-                journal.map { $0.finished == true && $0.root == configured && $0.phases[name] == .linked } ?? false
-            guard isDirectory(target), finished else {
-                throw MicropodError.message(
-                    "kept \(aside): no finished move of \(name) to the configured location is on record, so it "
-                        + "may be the only copy. Run the same `micropod storage set` again to finish or record the "
-                        + "move, then retry")
-            }
-            asides.append(aside)
+            if let refusal = asideRemovalRefusal(name, paths: paths) { throw MicropodError.message(refusal) }
+            asides.append((name, aside))
         }
-        for aside in asides { try fm.removeItem(atPath: aside) }
-        return asides
+        // The descriptor walk: the original hvf tree has read-only
+        // directories (`versions/<v>`, `tools`) `removeItem` cannot empty.
+        for aside in asides { try removeTree(.movedAside(tree: aside.name), paths: paths) }
+        return asides.map(\.path)
+    }
+
+    /// Why the `.pre-relocate` of `name` must be kept, or nil when it may
+    /// go: its default path links to an existing directory, a finished move
+    /// of that tree to the configured location is on record (a missing or
+    /// unfinished journal refuses), and, for a move that copied the data
+    /// (`--migrate`), the linked directory is not empty, so an emptied or
+    /// replaced volume mounted at the same path authorises nothing.
+    static func asideRemovalRefusal(_ name: String, paths: Paths) -> String? {
+        let fm = FileManager.default
+        guard let source = paths.trees(under: paths.home).first(where: { $0.name == name })?.source else {
+            return "no data tree named \(name)"
+        }
+        let aside = source.path + oldDataSuffix
+        guard
+            let target = (try? fm.destinationOfSymbolicLink(atPath: source.path)).map({
+                URL(fileURLWithPath: $0, relativeTo: source.deletingLastPathComponent())
+            })
+        else {
+            return leftoverOriginalNote(aside: aside, source: source.path, bytes: nil)
+        }
+        let journal = loadJournal(paths)
+        let configured = loadConfig(paths).root
+        let finished =
+            journal.map { $0.finished == true && $0.root == configured && $0.phases[name] == .linked } ?? false
+        guard isDirectory(target), finished else {
+            return "kept \(aside): no finished move of \(name) to the configured location is on record, so it "
+                + "may be the only copy. Run the same `micropod storage set` again to finish or record the move, "
+                + "then retry"
+        }
+        if journal?.migrate == true, (try? fm.contentsOfDirectory(atPath: target.path))?.isEmpty ?? true {
+            return "kept \(aside): the move copied \(name) to \(target.path), which is empty now (an emptied "
+                + "or replaced volume at the same path?), so this may be the only copy"
+        }
+        return nil
     }
 
     /// The `.pre-relocate` copies whose default path is a directory again

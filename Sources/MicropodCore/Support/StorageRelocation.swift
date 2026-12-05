@@ -283,6 +283,9 @@ extension StorageLocation {
         case resetStaging(tree: String)
         /// `<root>/…/<tree>`, a placed copy that no longer matches its source.
         case placedCopy(tree: String, root: URL)
+        /// `<default>.pre-relocate`, the original a finished move kept aside.
+        /// Removed only under `removeOldData`'s rule (`asideRemovalRefusal`).
+        case movedAside(tree: String)
     }
 
     /// Where `scratch` lives, from the layout.
@@ -303,6 +306,8 @@ extension StorageLocation {
                 ".\(source.lastPathComponent).reset-staging")
         case .placedCopy(let name, let root):
             return try tree(name, under: root.standardizedFileURL).target
+        case .movedAside(let name):
+            return URL(fileURLWithPath: try tree(name, under: paths.home).source.path + oldDataSuffix)
         }
     }
 
@@ -322,16 +327,24 @@ extension StorageLocation {
     /// a copied file carries are cleared. A missing tree is already removed.
     public static func removeTree(_ scratch: MoveScratch, paths: Paths) throws {
         let path = try location(of: scratch, paths: paths).standardizedFileURL.path
-        if let refusal = liveDataRefusal(path, paths: paths) { throw MicropodError.message(refusal) }
+        if case .movedAside(let name) = scratch {
+            // Its own rule: a finished move whose data is in place.
+            if let refusal = asideRemovalRefusal(name, paths: paths) { throw MicropodError.message(refusal) }
+            if let refusal = liveDataRefusal(path, paths: paths, allowingAside: true) {
+                throw MicropodError.message(refusal)
+            }
+        } else if let refusal = liveDataRefusal(path, paths: paths) {
+            throw MicropodError.message(refusal)
+        }
         try removeTree(at: path)
     }
 
     /// Why `path` must not be removed, or nil.
-    static func liveDataRefusal(_ path: String, paths: Paths) -> String? {
+    static func liveDataRefusal(_ path: String, paths: Paths, allowingAside: Bool = false) -> String? {
         let home = paths.home.standardizedFileURL.path
         var protected = ["/", paths.micropodHome.standardizedFileURL.path]
         protected += paths.trees(under: paths.home).flatMap { _, source, _ in
-            [source.standardizedFileURL.path, source.path + oldDataSuffix]
+            [source.standardizedFileURL.path] + (allowingAside ? [] : [source.path + oldDataSuffix])
         }
         let linked = paths.trees(under: paths.home).compactMap { _, source, _ in
             (try? FileManager.default.destinationOfSymbolicLink(atPath: source.path)).map {
@@ -507,6 +520,9 @@ extension StorageLocation {
         /// Every tree reached its link. A finished journal is kept as the
         /// record `removeOldData` needs; a new move starts a fresh one.
         var finished: Bool?
+        /// `storage reset` ran while this move was unfinished: it is over and
+        /// is never resumed.
+        var abandoned: Bool?
     }
 
     static func journalURL(_ paths: Paths) -> URL {
