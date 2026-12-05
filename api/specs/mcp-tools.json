@@ -73,7 +73,7 @@
     "name": "cache_ls"
   },
   {
-    "description": "Show the active HVF machine dependency cache policy (defaultTrust, dockerSocket, sharedL0, goProxy, npmRegistry, tools, budget).",
+    "description": "Show the active HVF machine dependency cache policy (defaultTrust, dockerSocket, imageNames, sharedL0, goProxy, npmRegistry, tools, budget).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -95,11 +95,11 @@
           "type": "string"
         },
         "default_scope": {
-          "description": "Scope for containers naming none; none attaches only to containers naming one.",
+          "description": "Scope for containers naming none; none attaches only to containers naming one. Accepted only over the owner's API socket.",
           "type": "string"
         },
         "default_trust": {
-          "description": "Trust tier of containers naming none: untrusted ones only read the shared caches.",
+          "description": "Trust tier of containers naming none: untrusted ones only read the shared caches. Accepted only over the owner's API socket.",
           "enum": [
             "trusted",
             "untrusted"
@@ -115,7 +115,15 @@
           "type": "string"
         },
         "go_proxy": {
-          "description": "GOPROXY for containers, e.g. http://10.42.0.1:7677/go|direct; off or \"\" clears it.",
+          "description": "GOPROXY for containers, e.g. http://10.42.0.1:7677/go|direct; off or \"\" clears it. Accepted only over the owner's API socket.",
+          "type": "string"
+        },
+        "image_names": {
+          "description": "Whose image names a job's tag, build, load and pull write: shared (the machine's one set, which every job and the Mac's owner run by tag) or family (each job family's own). Accepted only over the owner's API socket.",
+          "enum": [
+            "shared",
+            "family"
+          ],
           "type": "string"
         },
         "max_age_days": {
@@ -141,11 +149,11 @@
           "type": "string"
         },
         "npm_registry": {
-          "description": "npm registry URL for containers; off or \"\" clears it.",
+          "description": "npm registry URL for containers; off or \"\" clears it. Accepted only over the owner's API socket.",
           "type": "string"
         },
         "proxy_untrusted": {
-          "description": "Also give untrusted containers go_proxy and npm_registry.",
+          "description": "Also give untrusted containers go_proxy and npm_registry. Accepted only over the owner's API socket.",
           "type": "boolean"
         },
         "shared_l0": {

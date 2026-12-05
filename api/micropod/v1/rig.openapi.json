@@ -5022,6 +5022,11 @@
             "type": "string",
             "title": "default_limits",
             "description": "job or none: what a container naming no limit gets\n (CachePolicy.default_limits as the guest applies it)."
+          },
+          "imageNames": {
+            "type": "string",
+            "title": "image_names",
+            "description": "shared or family: whose image names a job writes\n (CachePolicy.image_names as the guest applies it)."
           }
         },
         "title": "RigCachePolicySummary",

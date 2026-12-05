@@ -57,12 +57,12 @@
   {
     "method": "GET",
     "path": "/v1/caches/policy",
-    "description": "Read the active shared cache retention and trust policy."
+    "description": "Read the active shared cache retention and trust policy (imageNames as machine.json says, imageNamesApplied as the running guest applies it)."
   },
   {
     "method": "PUT",
     "path": "/v1/caches/policy",
-    "description": "Update the shared cache retention and trust policy."
+    "description": "Update the shared cache retention and trust policy (fields that change trust or dependency sources on the owner API socket only)."
   },
   {
     "method": "GET",
