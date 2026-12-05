@@ -578,8 +578,10 @@ public enum StorageLocation {
                 throw MicropodError.message(problem.description)
             }
         }
+        // An unfinished move to the same root continues from its journal;
+        // anything else starts a fresh one.
         var journal =
-            loadJournal(paths).flatMap { $0.root == rootURL.path ? $0 : nil }
+            loadJournal(paths).flatMap { $0.root == rootURL.path && $0.finished != true ? $0 : nil }
             ?? MoveJournal(root: rootURL.path, migrate: migrate)
         func record(_ name: String, _ phase: MoveJournal.Phase) throws {
             journal.phases[name] = phase
@@ -603,8 +605,10 @@ public enum StorageLocation {
                     progress: progress)
             }
             try saveConfig(Config.at(rootURL, on: targetVolume), paths)
-            try? FileManager.default.removeItem(at: journalURL(paths))
-            try? saveRestored([], paths)
+            // Kept, marked finished: `removeOldData` deletes a moved-aside
+            // copy only when a finished move to this root is on record.
+            journal.finished = true
+            try saveJournal(journal, paths)
         } catch {
             // Leave the runtime running on whatever is in place: a partial
             // move still has every tree reachable (aside or linked), and the
@@ -631,28 +635,37 @@ public enum StorageLocation {
             return
         }
         // An earlier run dropped the link to the previous location and was
-        // cut short before the new link. The default path is no source: the
-        // complete data is at that previous location, and the target holds
-        // its verified copy. Never remove the target here: check it against
-        // the previous location and finish the link, or say what to move.
+        // cut short before the new link (the location is journalled only
+        // after the copy was verified and placed). The default path is no
+        // source: the data is at that previous location, and the target holds
+        // its verified copy. This state never falls through to the copy
+        // logic below, which could remove the target: finish the link, or
+        // say what to do.
         let phase = journal.phases[name]
-        if current == nil, phase == .copied || phase == .unlinked,
-            let earlier = journal.unlinking?[name].map({ URL(fileURLWithPath: $0) }),
-            isDirectory(earlier), fm.fileExists(atPath: target.path)
-        {
+        if current == nil, let earlierPath = journal.unlinking?[name] {
+            let earlier = URL(fileURLWithPath: earlierPath)
+            guard fm.fileExists(atPath: target.path) else {
+                throw MicropodError.message(
+                    "this move's copy of \(name) at \(target.path) is missing, and the data it came from is at "
+                        + "\(earlier.path): point \(source.path) back at it by hand (`ln -s`), then retry")
+            }
             guard isMissingOrEmptyDirectory(source) else {
                 throw MicropodError.message(
                     "\(source.path) holds data again (an install or setup recreates it), while this move's "
                         + "copy is at \(target.path) and the data it came from at \(earlier.path): move "
                         + "\(source.path) away, then run the same `micropod storage set` again to link the copy")
             }
-            do {
-                try verify(name, earlier, target, progress: progress)
-            } catch {
-                throw MicropodError.message(
-                    "the copy at \(target.path) no longer matches \(earlier.path), where \(name) was before "
-                        + "this move (\(error.localizedDescription)): both are kept. Point \(source.path) back at "
-                        + "one by hand (`ln -s`), then retry")
+            // With the previous location mounted, check the copy against it
+            // again. Unmounted, the check made before the drop stands.
+            if isDirectory(earlier) {
+                do {
+                    try verify(name, earlier, target, progress: progress)
+                } catch {
+                    throw MicropodError.message(
+                        "the copy at \(target.path) no longer matches \(earlier.path), where \(name) was before "
+                            + "this move (\(error.localizedDescription)): both are kept. Point \(source.path) back "
+                            + "at one by hand (`ln -s`), then retry")
+                }
             }
             try? fm.removeItem(at: source)
             try link(name, source: source, target: target, hold: hold, progress: progress)
@@ -829,10 +842,6 @@ public enum StorageLocation {
                 }
                 // The swap left the old link at the staging name.
                 _ = unlink(staging.path)
-                if migrate {
-                    // Copied back and verified: its `.pre-relocate` may go.
-                    try saveRestored(loadRestored(paths).union([name]), paths)
-                }
             }
             try saveConfig(Config(root: nil), paths)
         } catch {
@@ -851,42 +860,62 @@ public enum StorageLocation {
 
     /// Deletes the `.pre-relocate` copies a move left behind. Returns the
     /// paths removed. Refuses, deleting nothing, while any of them may be
-    /// the only copy. A copy may go when its default path links to an
-    /// existing directory and no unfinished move is journalled for it, or,
-    /// after `reset --migrate`, when that reset copied the tree back,
-    /// verified it and put it in place, and the data has not moved since.
-    /// Read-only directories inside (`versions/<v>`) are removed too.
+    /// the only copy: its default path must link to an existing directory,
+    /// and a finished move to the configured root must be on record (a
+    /// missing or unfinished journal refuses). After `storage reset` the
+    /// default path is a directory again and the copy left aside is the
+    /// original from before the first move: `removeOldData` never deletes
+    /// it, and says how to check before deleting it by hand.
     @discardableResult
     public static func removeOldData(paths: Paths = Paths()) throws -> [String] {
         let fm = FileManager.default
         let journal = loadJournal(paths)
-        let restored = loadRestored(paths)
         let configured = loadConfig(paths).root
-        var asides: [(name: String, path: String)] = []
+        var asides: [String] = []
         for (name, source, _) in paths.trees(under: paths.home) {
             let aside = source.path + oldDataSuffix
             guard fm.fileExists(atPath: aside) else { continue }
-            let target = (try? fm.destinationOfSymbolicLink(atPath: source.path)).map {
-                URL(fileURLWithPath: $0, relativeTo: source.deletingLastPathComponent())
+            guard
+                let target = (try? fm.destinationOfSymbolicLink(atPath: source.path)).map({
+                    URL(fileURLWithPath: $0, relativeTo: source.deletingLastPathComponent())
+                })
+            else {
+                throw MicropodError.message(leftoverOriginalNote(aside: aside, source: source.path, bytes: nil))
             }
-            let unfinished = journal.map { $0.phases[name] != nil && $0.phases[name] != .linked } ?? false
-            let moved = target.map(isDirectory) == true && !unfinished
-            let reset =
-                target == nil && configured == nil && restored.contains(name) && isDirectory(source) && !unfinished
-            guard moved || reset else {
+            let finished =
+                journal.map { $0.finished == true && $0.root == configured && $0.phases[name] == .linked } ?? false
+            guard isDirectory(target), finished else {
                 throw MicropodError.message(
-                    target == nil
-                        ? "kept \(aside): \(source.path) was not copied back and verified by `micropod storage "
-                            + "reset --migrate`, so it may hold data nothing else has. Delete it by hand if you do "
-                            + "not need it"
-                        : "kept \(aside): \(source.path) does not link to its moved data yet, so it may be the only "
-                            + "copy. Finish the move by running the same `micropod storage set` again")
+                    "kept \(aside): no finished move of \(name) to the configured location is on record, so it "
+                        + "may be the only copy. Run the same `micropod storage set` again to finish or record the "
+                        + "move, then retry")
             }
-            asides.append((name, aside))
+            asides.append(aside)
         }
-        for aside in asides { try removeTree(at: aside.path) }
-        try saveRestored(restored.subtracting(asides.map(\.name)), paths)
-        return asides.map(\.path)
+        for aside in asides { try fm.removeItem(atPath: aside) }
+        return asides
+    }
+
+    /// The `.pre-relocate` copies whose default path is a directory again
+    /// (after `storage reset`): the originals from before the first move.
+    public static func leftoverOriginals(paths: Paths = Paths()) -> [(aside: String, source: String)] {
+        paths.trees(under: paths.home).compactMap { _, source, _ in
+            let aside = source.path + oldDataSuffix
+            guard FileManager.default.fileExists(atPath: aside),
+                (try? FileManager.default.destinationOfSymbolicLink(atPath: source.path)) == nil
+            else { return nil }
+            return (aside, source.path)
+        }
+    }
+
+    /// What a leftover original is, and the check to make before deleting it.
+    public static func leftoverOriginalNote(aside: String, source: String, bytes: Int64?) -> String {
+        let size = bytes.map { " (\(ByteFormat.string($0)))" } ?? ""
+        return "\(aside)\(size) is the original from before the first move, not the data in use: "
+            + "`micropod storage reset` put the moved data back at \(source). `micropod storage remove-old` "
+            + "does not delete it. Before deleting it yourself, check that \(source) is complete: "
+            + "`du -sh '\(source)' '\(aside)'` shows the sizes, and the engine starts from \(source) "
+            + "(`micropod machine status`). Then: chmod -R u+w '\(aside)' && rm -rf '\(aside)'"
     }
 
     /// True while an HVF machine supervisor holds `hvf/run/supervisor.lock`

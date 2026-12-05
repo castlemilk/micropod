@@ -20,8 +20,7 @@ enum StorageCommands {
           micropod storage relink                 re-point the data at its drive after the
                                                   drive was renamed or remounted elsewhere
           micropod storage reset [--migrate]      back to the internal disk
-          micropod storage remove-old             delete the copies a finished move (or a verified
-                                                  reset --migrate) left behind
+          micropod storage remove-old             delete the copies a finished move left behind
 
         `set` stops the container runtime, copies the current data across
         with --migrate (or starts empty without it), links the default paths
@@ -71,6 +70,16 @@ enum StorageCommands {
             case "reset":
                 try await StorageLocation.reset(
                     migrate: args.contains("--migrate"), control: systemControl, progress: printStep)
+                if args.contains("--migrate") {
+                    // The original from before the first move is still aside, stale.
+                    for left in StorageLocation.leftoverOriginals() {
+                        let bytes = StorageLocation.estimateBytes(of: [URL(fileURLWithPath: left.aside)])
+                        print(
+                            "note: "
+                                + StorageLocation.leftoverOriginalNote(
+                                    aside: left.aside, source: left.source, bytes: bytes))
+                    }
+                }
                 print("data is back on the internal disk")
             case "remove-old":
                 let removed = try StorageLocation.removeOldData()
