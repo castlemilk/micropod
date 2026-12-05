@@ -31,6 +31,8 @@ final class HVFDockerWiringTests: XCTestCase {
         environment = [
             "DOCKER_CONFIG": config.path, "HOME": root.path, "PATH": "/nonexistent",
             "MICROPOD_DOCKER_SOCK": root.appendingPathComponent("canonical-docker.sock").path,
+            // No Micropod docker command either (DockerCommandInstallTests has those).
+            "MICROPOD_DOCKER_BINARY": "/nonexistent",
         ]
     }
 
@@ -338,7 +340,9 @@ final class HVFDockerWiringTests: XCTestCase {
         XCTAssertThrowsError(try wiring.install(use: true, builder: .auto, force: false, machine: ready)) {
             let message = $0.localizedDescription
             XCTAssertTrue(
-                message.contains("the docker CLI was not found on PATH (set MICROPOD_DOCKER_CLI to its path)"), message)
+                message.contains(
+                    "no docker command was found: not on PATH, and this Micropod has no micropod-docker (set "
+                        + "MICROPOD_DOCKER_CLI to one)"), message)
             XCTAssertTrue(message.contains("export DOCKER_HOST=\(layout.dockerEndpoint)"), message)
         }
         XCTAssertThrowsError(try wiring.uninstall(force: false))

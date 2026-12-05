@@ -1,0 +1,92 @@
+{
+  "name": "grammar",
+  "steps": [
+    {
+      "args": [
+        "foo"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: unknown command: docker foo\n\nRun 'docker --help' for more information\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: unknown command: docker foo\n\nRun 'docker --help' for more information\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "--bogus"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "unknown flag: --bogus\n\nUsage:  docker [OPTIONS] COMMAND [ARG...]\n\nRun 'docker --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "unknown flag: --bogus\n\nUsage:  docker [OPTIONS] COMMAND [ARG...]\n\nRun 'docker --help' for more information\n",
+        "code": 125
+      }
+    },
+    {
+      "args": [
+        "version",
+        "--format",
+        "{{"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "template parsing error: template: version:1: unclosed action\n",
+        "code": 64
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "template parsing error: template: version:1: unclosed action\n",
+        "code": 64
+      }
+    },
+    {
+      "args": [
+        "-H",
+        "unix:///a",
+        "--context",
+        "b",
+        "version"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "conflicting options: cannot specify both --host and --context\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "conflicting options: cannot specify both --host and --context\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "--version"
+      ],
+      "mode": "divergent",
+      "why": "the version string names Micropod",
+      "micropod": {
+        "stdout": "Docker version 27.5.1+micropod.dev, build unknown\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Docker version 29.10.1, build c48360f\n",
+        "stderr": "",
+        "code": 0
+      }
+    }
+  ]
+}

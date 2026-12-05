@@ -43,6 +43,7 @@ jobs:
       swift: ${{ steps.decide.outputs.swift }}
       vmm: ${{ steps.decide.outputs.vmm }}
       guest: ${{ steps.decide.outputs.guest }}
+      dockercli: ${{ steps.decide.outputs.dockercli }}
       sdk: ${{ steps.decide.outputs.sdk }}
       lint: ${{ steps.decide.outputs.lint }}
       macos: ${{ steps.decide.outputs.macos }}
@@ -528,6 +529,49 @@ jobs:
           # As root, with the module and build caches setup-go restored
           # (root's own are empty: every module downloaded, everything compiled).
           sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" go test ./...
+
+  # Micropod's docker command (dockercli/, a Go module of its own, shipped in
+  # the app as micropod-docker): gofmt, vet, its tests (the no-Docker-
+  # dependency guard, the NOTICE check, the conformance suite against its
+  # recorded docker CLI outputs, all against recorded engines) and a
+  # darwin/arm64 build. It is a Mac program, so it runs on the macOS runner
+  # (a rig's, or GitHub's macos-26); a rig's shared Go caches are used as
+  # they are, not restored over.
+  docker-cli:
+    needs: changes
+    if: needs.changes.outputs.dockercli != 'false'
+    runs-on: ${{ fromJSON(needs.changes.outputs.macos_runner) }}
+    timeout-minutes: 15
+    steps:
+      - name: Runner image
+        run: |
+          # A rig has no image: its macOS and Xcode builds are what a job there runs with.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "::notice title=ci-environment::rig-macos$(sw_vers -buildVersion)-xcode$(xcodebuild -version | awk '/^Build version/ {print $3}')"
+          else
+            echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+          fi
+      - uses: actions/checkout@v7
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+      - name: Rig checkout
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci_rig_workspace.sh
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: .go-version
+          cache: ${{ runner.environment != 'self-hosted' }}
+          cache-dependency-path: dockercli/go.sum
+      - name: Format, vet, test and build micropod-docker
+        run: |
+          set -euo pipefail
+          cd dockercli
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          go test ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o "$RUNNER_TEMP/micropod-docker" .
+          "$RUNNER_TEMP/micropod-docker" --version
 
   # The cache scorecard's host layer, when it or its benchmark changes
   # (its receipt normalisation tests run in lint).

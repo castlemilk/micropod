@@ -1,0 +1,104 @@
+{
+  "name": "no-engine",
+  "steps": [
+    {
+      "args": [
+        "version",
+        "--format",
+        "{{.Client.Os}}"
+      ],
+      "mode": "stderr",
+      "why": "nothing answers: docker names /var/run/docker.sock, Micropod its machine's socket",
+      "loose": true,
+      "micropod": {
+        "stdout": "darwin\n",
+        "stderr": "failed to connect to the docker API at \u003cDEFAULT-ENDPOINT\u003e; check if the path is correct and if the daemon is running: dial unix \u003cMACHINE\u003e/run/docker.sock: connect: no such file or directory\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "darwin\n",
+        "stderr": "failed to connect to the docker API at \u003cDEFAULT-ENDPOINT\u003e; check if the path is correct and if the daemon is running: dial unix \u003cMACHINE\u003e/run/docker.sock: connect: no such file or directory\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "info",
+        "--format",
+        "{{.ServerVersion}}"
+      ],
+      "mode": "stderr",
+      "why": "nothing answers: docker names /var/run/docker.sock, Micropod its machine's socket",
+      "loose": true,
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "failed to connect to the docker API at \u003cDEFAULT-ENDPOINT\u003e; check if the path is correct and if the daemon is running: dial unix \u003cMACHINE\u003e/run/docker.sock: connect: no such file or directory\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "failed to connect to the docker API at \u003cDEFAULT-ENDPOINT\u003e; check if the path is correct and if the daemon is running: dial unix \u003cMACHINE\u003e/run/docker.sock: connect: no such file or directory\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "--context",
+        "nope",
+        "version"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Failed to initialize: unable to resolve docker endpoint: context \"nope\": context not found: open \u003cCONFIG\u003e/contexts/meta/ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce/meta.json: no such file or directory\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Failed to initialize: unable to resolve docker endpoint: context \"nope\": context not found: open \u003cCONFIG\u003e/contexts/meta/ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce/meta.json: no such file or directory\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "version"
+      ],
+      "env": {
+        "DOCKER_CONTEXT": "nope"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Failed to initialize: unable to resolve docker endpoint: context \"nope\": context not found: open \u003cCONFIG\u003e/contexts/meta/ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce/meta.json: no such file or directory\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Failed to initialize: unable to resolve docker endpoint: context \"nope\": context not found: open \u003cCONFIG\u003e/contexts/meta/ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce/meta.json: no such file or directory\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "version",
+        "--format",
+        "{{.Server.Version}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "unix://{CONFIG}/gone.sock"
+      },
+      "mode": "divergent",
+      "why": "an ambient socket that is gone is replaced by the Micropod machine (not running here), with one stderr line",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "micropod docker: DOCKER_HOST=unix://\u003cCONFIG\u003e/gone.sock is not answering (no such socket); using the Micropod engine at \u003cDEFAULT-ENDPOINT\u003e instead (MICROPOD_DOCKER_PASSTHROUGH=1 keeps it)\nfailed to connect to the docker API at \u003cDEFAULT-ENDPOINT\u003e; check if the path is correct and if the daemon is running: dial unix \u003cMACHINE\u003e/run/docker.sock: connect: no such file or directory\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "failed to connect to the docker API at unix://\u003cCONFIG\u003e/gone.sock; check if the path is correct and if the daemon is running: dial unix \u003cCONFIG\u003e/gone.sock: connect: no such file or directory\n",
+        "code": 1
+      }
+    }
+  ]
+}

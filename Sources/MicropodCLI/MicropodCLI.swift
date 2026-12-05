@@ -274,6 +274,9 @@ struct MicropodCLI {
                                              docker context `micropod` on the hvf machine for the
                                              docker CLI, compose and buildx; --use selects it
                                              (`micropod docker help`)
+          docker cli install|status|uninstall
+                                             Micropod's own docker command, linked as `docker`
+                                             (no part of Docker's; docs/docker-cli.md)
           kind create|delete|get|export|load|status
                                              fast, lightweight, kind-compatible Kubernetes on the hvf
                                              machine (k3s + static CNI + zero-vsock image loading;

@@ -30,8 +30,9 @@ enum SetupCommands {
                             (--make-default makes it hvf last; `micropod runtime use hvf` does it alone)
         --autostart starts the machine at login (`micropod machine autostart on`; launchd then
         starts it now too, instead of step 4), --docker adds the docker context `micropod`
-        (`micropod docker install`), --use also selects that docker context (only the docker
-        CLI's: it does not change the default runtime). --headless implies --autostart,
+        (`micropod docker install`; with no docker command on the Mac it uses Micropod's own from
+        the app bundle and links nothing onto PATH), --use also selects that docker context (only
+        the docker CLI's: it does not change the default runtime). --headless implies --autostart,
         --docker and --use, installs the `com.skunkworq.micropod.api` LaunchAgent, refreshes
         ~/.local/bin/{micropod,micropod-mcp} symlinks, and refreshes the sandbox kernel if
         available. Nothing is selected or loaded without them. Re-running keeps what is there.
@@ -409,7 +410,10 @@ enum SetupCommands {
         }
     }
 
-    /// `micropod docker install [--use]` as a step.
+    /// `micropod docker install [--use]` as a step. With no docker command
+    /// on the Mac, the context is made through Micropod's own, by its path
+    /// in the app bundle: nothing is linked onto PATH (`micropod docker cli
+    /// install` does that, and only when asked).
     static func dockerStep(
         _ layout: HVFMachineLayout, use: Bool, force: Bool = false, environment: [String: String]
     ) async -> Extra {

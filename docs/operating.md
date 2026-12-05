@@ -80,6 +80,27 @@ micropod machine resize --restart                             # apply now; refus
 If the first boot with a new size fails, the supervisor goes back to the previous vCPUs and memory and records why.
 Details: [shared-engine-rig.md, Sizing the machine](shared-engine-rig.md#sizing-the-machine).
 
+## docker on a Micropod Mac
+
+Micropod ships its own `docker` command, `micropod-docker`, inside the app ([docker-cli.md](docker-cli.md)). It is
+Micropod's program, not Docker's, so a Mac with nothing from Docker Inc. installed is served. It serves only `version`,
+`info` and `context` so far, so nothing puts it on PATH by itself: `micropod docker cli install` links it as `docker` and
+`docker-compose` in `~/.micropod/bin` (Micropod's links only), `--on-path` also in `~/.local/bin` where the name is free.
+Either is refused while another working docker is installed, which it would hide, unless `--force`. `micropod setup
+--docker` uses it from the bundle, unlinked, to make the `micropod` context when no other docker command exists.
+
+| Command | What it does |
+| --- | --- |
+| `micropod docker cli install [--on-path] [--force]` | links it; idempotent, downloads nothing |
+| `micropod docker cli status [--json]` | installed, what it serves, the `docker` PATH reaches and any other before it or hidden by it, its version, the engine, `modified`; exits 0 |
+| `micropod docker cli uninstall` | removes Micropod's links, nothing else |
+
+Anything it does not serve fails with "not supported yet" and docker's exit code. A command reaches the machine's socket
+unless an endpoint was configured: one that answers as a Micropod engine (a Cuttlefish runner's socket, for example) is
+used silently; any other is used as configured with one stderr line saying it is not the Micropod engine; only a local
+socket that is gone or refuses connections is replaced by the machine's, with one stderr line.
+`MICROPOD_DOCKER_PASSTHROUGH=1` keeps docker's choice, silently.
+
 ## Machine commands
 
 | Command | What it does | Interrupts containers |

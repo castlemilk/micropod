@@ -206,6 +206,10 @@ enum UpdateCommands {
         let rig = UpdateStateResolver.rig(layout: rigLayout)
         let policy = RigUpgradePolicy.read(layout: rigLayout)
         let hvfStatus = HVFPayloadStore.status(layout: HVFMachineLayout())
+        // Micropod's docker command updates with the bundle it links into.
+        let dockerCommand = DockerCommandInstall(
+            environment: ProcessInfo.processInfo.environment, engineSocket: HVFMachineLayout().dockerSocket
+        ).status()
         if json {
             var cli: [String: Any] = ["version": MicropodBuildInfo.version, "path": exe.path]
             switch kind {
@@ -224,6 +228,9 @@ enum UpdateCommands {
             if let hvfObj = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(hvfStatus)) {
                 out["hvf"] = hvfObj
             }
+            if let docker = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(dockerCommand)) {
+                out["dockerCommand"] = docker
+            }
             if let rig {
                 out["rig"] = [
                     "kind": "\(rig.kind)", "phase": rig.phase, "operation": rig.operationID,
@@ -241,7 +248,22 @@ enum UpdateCommands {
         }
         print(cliLine(kind: kind, path: exe, latest: latest))
         if let hvfLine = hvfStatusLine(hvfStatus) { print(hvfLine) }
+        print(dockerCommandLine(dockerCommand))
         if let line = RigUpgradeCommands.statusLine(rig, policy: policy) { print(line) }
+    }
+
+    /// `Docker command — …`: Micropod's docker command and its version,
+    /// which is the bundle's.
+    static func dockerCommandLine(_ s: DockerCommandInstall.Status) -> String {
+        guard s.installed else {
+            return s.binary == nil
+                ? "Docker command — none in this Micropod"
+                : "Docker command — not installed (`micropod docker cli install`)"
+        }
+        var line = "Docker command — Micropod's \(s.version ?? "?") at \(s.path ?? "?")"
+        if let other = s.otherDocker { line += "; \(other) comes first on PATH" }
+        if s.modified { line += "; modified: `micropod docker cli status`" }
+        return line
     }
 
     static func appLine(_ status: [String: Any]) -> String {

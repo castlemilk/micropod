@@ -2134,8 +2134,9 @@ extension HVFMachineTests {
         XCTAssertTrue(
             HVFBuilderSetup.saysMissing(HVFCommandResult(status: 1, stderr: "context \"micropod\": context not found")))
         XCTAssertFalse(HVFBuilderSetup.saysMissing(HVFCommandResult(status: 1, stderr: "permission denied")))
-        let path = HVFBuilderSetup.dockerCLI(environment: ["PATH": "/nonexistent:/bin"])
-        XCTAssertNil(path, "no docker in /bin")
+        let path = HVFBuilderSetup.dockerCLI(
+            environment: ["PATH": "/nonexistent:/bin", "MICROPOD_DOCKER_BINARY": "/nonexistent"])
+        XCTAssertNil(path, "no docker in /bin, and no Micropod docker command")
         XCTAssertEqual(
             HVFBuilderSetup.dockerCLI(environment: ["MICROPOD_DOCKER_CLI": "/bin/sh", "PATH": ""])?.path, "/bin/sh")
     }

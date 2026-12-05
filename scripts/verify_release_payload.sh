@@ -338,6 +338,9 @@ check_app() {
     check_signed_host_binary "$target" "MicropodAPI" "$app/Contents/MacOS/MicropodAPI" "$app" "com.apple.security.virtualization"
     check_signed_host_binary "$target" "micropod-cli" "$app/Contents/MacOS/micropod-cli" "$app" "com.apple.security.virtualization"
     check_signed_host_binary "$target" "MicropodMCP" "$app/Contents/MacOS/MicropodMCP" "$app" ""
+    # Micropod's own docker command and the notice of what it links (docs/docker-cli.md).
+    check_signed_host_binary "$target" "micropod-docker" "$app/Contents/MacOS/micropod-docker" "$app" ""
+    asset_labeled "$target" micropod-docker-NOTICE.txt "$app/Contents/Resources/micropod-docker-NOTICE.txt" || true
     # Verify sandbox guest helper (Linux ARM64 ELF) and bundled release-manifest.json.
     if asset_labeled "$target" micropod-guest "$app/Contents/Resources/micropod-guest" && ! linux_arm64_elf "$app/Contents/Resources/micropod-guest"; then
         fail "$target: micropod-guest is not a Linux arm64 executable ($app/Contents/Resources/micropod-guest)"

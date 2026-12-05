@@ -1,0 +1,436 @@
+{
+  "name": "context-store",
+  "steps": [
+    {
+      "args": [
+        "context",
+        "ls"
+      ],
+      "mode": "exact",
+      "why": "the default context's endpoint is the Micropod machine's socket, not /var/run/docker.sock",
+      "loose": true,
+      "micropod": {
+        "stdout": "NAME  DESCRIPTION  DOCKER ENDPOINT  ERROR\ndefault *  Current DOCKER_HOST based configuration  \u003cDEFAULT-ENDPOINT\u003e\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "NAME  DESCRIPTION  DOCKER ENDPOINT  ERROR\ndefault *  Current DOCKER_HOST based configuration  \u003cDEFAULT-ENDPOINT\u003e\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "ls",
+        "--format",
+        "json"
+      ],
+      "mode": "divergent",
+      "why": "the default context's endpoint is the Micropod machine's socket, not /var/run/docker.sock",
+      "micropod": {
+        "stdout": "{\"Current\":true,\"Description\":\"Current DOCKER_HOST based configuration\",\"DockerEndpoint\":\"\u003cDEFAULT-ENDPOINT\u003e\",\"Error\":\"\",\"Name\":\"default\"}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "{\"Current\":true,\"Description\":\"Current DOCKER_HOST based configuration\",\"DockerEndpoint\":\"\u003cDEFAULT-ENDPOINT\u003e\",\"Error\":\"\",\"Name\":\"default\"}\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "ls",
+        "-q"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "default\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "default\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "show"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "default\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "default\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "inspect"
+      ],
+      "mode": "divergent",
+      "why": "the default context's endpoint is the Micropod machine's socket, not /var/run/docker.sock",
+      "micropod": {
+        "stdout": "[\n    {\n        \"Name\": \"default\",\n        \"Metadata\": {},\n        \"Endpoints\": {\n            \"docker\": {\n                \"Host\": \"\u003cDEFAULT-ENDPOINT\u003e\",\n                \"SkipTLSVerify\": false\n            }\n        },\n        \"TLSMaterial\": {},\n        \"Storage\": {\n            \"MetadataPath\": \"\\u003cIN MEMORY\\u003e\",\n            \"TLSPath\": \"\\u003cIN MEMORY\\u003e\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "[\n    {\n        \"Name\": \"default\",\n        \"Metadata\": {},\n        \"Endpoints\": {\n            \"docker\": {\n                \"Host\": \"\u003cDEFAULT-ENDPOINT\u003e\",\n                \"SkipTLSVerify\": false\n            }\n        },\n        \"TLSMaterial\": {},\n        \"Storage\": {\n            \"MetadataPath\": \"\\u003cIN MEMORY\\u003e\",\n            \"TLSPath\": \"\\u003cIN MEMORY\\u003e\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "use",
+        "nope"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "context \"nope\": context not found: open \u003cCONFIG\u003e/contexts/meta/ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce/meta.json: no such file or directory\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "context \"nope\": context not found: open \u003cCONFIG\u003e/contexts/meta/ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce/meta.json: no such file or directory\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "context",
+        "create",
+        "t1",
+        "--description",
+        "d 1",
+        "--docker",
+        "host=unix:///tmp/x.sock"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "t1\n",
+        "stderr": "Successfully created context \"t1\"\n",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "t1\n",
+        "stderr": "Successfully created context \"t1\"\n",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "create",
+        "default"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "\"default\" is a reserved context name\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "\"default\" is a reserved context name\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "context",
+        "create",
+        "bad name",
+        "--docker",
+        "host=unix:///x"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "context name \"bad name\" is invalid, names are validated against regexp \"^[a-zA-Z0-9][a-zA-Z0-9_.+-]+$\"\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "context name \"bad name\" is invalid, names are validated against regexp \"^[a-zA-Z0-9][a-zA-Z0-9_.+-]+$\"\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "context",
+        "ls"
+      ],
+      "mode": "exact",
+      "why": "the default context's endpoint is the Micropod machine's socket, not /var/run/docker.sock",
+      "loose": true,
+      "micropod": {
+        "stdout": "NAME  DESCRIPTION  DOCKER ENDPOINT  ERROR\ndefault *  Current DOCKER_HOST based configuration  \u003cDEFAULT-ENDPOINT\u003e\nt1  d 1  unix:///tmp/x.sock\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "NAME  DESCRIPTION  DOCKER ENDPOINT  ERROR\ndefault *  Current DOCKER_HOST based configuration  \u003cDEFAULT-ENDPOINT\u003e\nt1  d 1  unix:///tmp/x.sock\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "inspect",
+        "t1"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[\n    {\n        \"Name\": \"t1\",\n        \"Metadata\": {\n            \"Description\": \"d 1\"\n        },\n        \"Endpoints\": {\n            \"docker\": {\n                \"Host\": \"unix:///tmp/x.sock\",\n                \"SkipTLSVerify\": false\n            }\n        },\n        \"TLSMaterial\": {},\n        \"Storage\": {\n            \"MetadataPath\": \"\u003cCONFIG\u003e/contexts/meta/628b49d96dcde97a430dd4f597705899e09a968f793491e4b704cae33a40dc02\",\n            \"TLSPath\": \"\u003cCONFIG\u003e/contexts/tls/628b49d96dcde97a430dd4f597705899e09a968f793491e4b704cae33a40dc02\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "[\n    {\n        \"Name\": \"t1\",\n        \"Metadata\": {\n            \"Description\": \"d 1\"\n        },\n        \"Endpoints\": {\n            \"docker\": {\n                \"Host\": \"unix:///tmp/x.sock\",\n                \"SkipTLSVerify\": false\n            }\n        },\n        \"TLSMaterial\": {},\n        \"Storage\": {\n            \"MetadataPath\": \"\u003cCONFIG\u003e/contexts/meta/628b49d96dcde97a430dd4f597705899e09a968f793491e4b704cae33a40dc02\",\n            \"TLSPath\": \"\u003cCONFIG\u003e/contexts/tls/628b49d96dcde97a430dd4f597705899e09a968f793491e4b704cae33a40dc02\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "inspect",
+        "t1",
+        "--format",
+        "{{.Name}} {{.Endpoints.docker.Host}}"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "t1 unix:///tmp/x.sock\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "t1 unix:///tmp/x.sock\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "inspect",
+        "nope"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[]\n",
+        "stderr": "context \"nope\": context not found: open \u003cCONFIG\u003e/contexts/meta/ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce/meta.json: no such file or directory\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "[]\n",
+        "stderr": "context \"nope\": context not found: open \u003cCONFIG\u003e/contexts/meta/ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce/meta.json: no such file or directory\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "context",
+        "ls",
+        "--format",
+        "{{.Name}}|{{.Current}}"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "default|true\nt1|false\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "default|true\nt1|false\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "ls",
+        "--format",
+        "table {{.Name}}\\t{{.Description}}"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME      DESCRIPTION\ndefault   Current DOCKER_HOST based configuration\nt1        d 1\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "NAME      DESCRIPTION\ndefault   Current DOCKER_HOST based configuration\nt1        d 1\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "use",
+        "t1"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "t1\n",
+        "stderr": "Current context is now \"t1\"\n",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "t1\n",
+        "stderr": "Current context is now \"t1\"\n",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "show"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "t1\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "t1\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "show"
+      ],
+      "env": {
+        "DOCKER_CONTEXT": "default"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "default\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "default\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "rm",
+        "t1"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "context \"t1\" is in use, set -f flag to force remove\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "context \"t1\" is in use, set -f flag to force remove\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "context",
+        "use",
+        "default"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "default\n",
+        "stderr": "Current context is now \"default\"\n",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "default\n",
+        "stderr": "Current context is now \"default\"\n",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "context",
+        "rm",
+        "t1",
+        "t2"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "t1\n",
+        "stderr": "context \"t2\" does not exist\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "t1\n",
+        "stderr": "context \"t2\" does not exist\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "context",
+        "rm",
+        "t1"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "context \"t1\" does not exist\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "context \"t1\" does not exist\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "context",
+        "ls"
+      ],
+      "env": {
+        "DOCKER_HOST": "unix:///tmp/y.sock"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME        DESCRIPTION                               DOCKER ENDPOINT      ERROR\ndefault *   Current DOCKER_HOST based configuration   unix:///tmp/y.sock   \n",
+        "stderr": "Warning: DOCKER_HOST environment variable overrides the active context. To use a context, either set the global --context flag, or unset DOCKER_HOST environment variable.\n",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "NAME        DESCRIPTION                               DOCKER ENDPOINT      ERROR\ndefault *   Current DOCKER_HOST based configuration   unix:///tmp/y.sock   \n",
+        "stderr": "Warning: DOCKER_HOST environment variable overrides the active context. To use a context, either set the global --context flag, or unset DOCKER_HOST environment variable.\n",
+        "code": 0
+      }
+    }
+  ]
+}

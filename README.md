@@ -636,6 +636,26 @@ Clients that ignore docker contexts and only try `/var/run/docker.sock` need a l
 (Docker Desktop, OrbStack, …) and runs nothing; `uninstall` prints the `sudo rm` line when the link still leads here.
 `scripts/e2e_docker_wiring.sh` runs all of it against a throwaway machine with a temporary `DOCKER_CONFIG`.
 
+#### docker on a Micropod Mac
+
+A Mac with Micropod needs nothing from Docker: Micropod ships its own `docker` command, `micropod-docker`, built from
+`dockercli/` in this repository and signed inside the app. It speaks the docker command line and drives the Micropod
+engine through its Engine API. It is not Docker's CLI and contains none of it.
+
+```bash
+micropod docker cli install            # link it as docker and docker-compose in ~/.micropod/bin (--on-path: ~/.local/bin too)
+micropod docker cli status --json      # installed, serves, path, version, winsOnPath, otherDocker, shadowedDocker, …
+~/.micropod/bin/docker version         # Client: Micropod … Server: Micropod
+```
+
+It serves `version`, `info` and `context` today, so nothing puts it on PATH by itself, and `install` refuses while
+another working docker is installed (it would hide it) unless `--force`. Every other command fails with "not supported
+yet" and docker's exit code, never quietly doing something else; containers, images, `build`, `buildx` and `compose`
+follow in stages. A configured endpoint is used as configured (with one stderr line when it is not the Micropod engine);
+only a local socket that is gone or refuses connections is replaced by the machine's.
+[docs/docker-cli.md](docs/docker-cli.md) has the rules, the conformance suite against the upstream CLI, and the
+no-Docker-dependency checks.
+
 #### Start at login, stop at logout, and see the machine's state
 
 `micropod machine autostart on` hands the machine to launchd: a per-user LaunchAgent runs `micropod machine serve

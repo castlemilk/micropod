@@ -148,6 +148,10 @@ curl -s --unix-socket ~/.micropod/api.sock -X POST -H 'Content-Type: application
 `micropod update apply --disruptive` (on a Cuttlefish rig, `cuttle micropod
 upgrade`) moves all of them in one operation.
 
+Micropod's own docker command (`micropod-docker`, [docker-cli.md](docker-cli.md)) is in the app bundle, and
+`micropod docker cli install` links it from the bundle's stable path, so it moves with the app on every path above.
+`micropod update status` shows its version (`Docker command — …`).
+
 ## Rollback
 
 | Command | What it does |

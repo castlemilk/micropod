@@ -390,6 +390,8 @@ enum MachineCommands {
         var cacheDisk: HVFCacheDiskObservation
         /// Each disk's image, filesystem and allocated sizes.
         var diskSizes: [String: HVFMachineDisks.Sizes]
+        /// Micropod's docker command (`micropod docker cli status`).
+        var dockerCommand: DockerCommandInstall.Status
     }
 
     static func status(_ client: HVFMachineClient, json: Bool) async throws -> Int32 {
@@ -415,6 +417,9 @@ enum MachineCommands {
         for disk in HVFMachineDisks.Disk.allCases {
             if let sizes = HVFMachineDisks.sizes(disk, layout: client.layout) { diskSizes[disk.rawValue] = sizes }
         }
+        let dockerCommand = DockerCommandInstall(
+            environment: ProcessInfo.processInfo.environment, engineSocket: client.layout.dockerSocket
+        ).status()
         if json {
             let report = StatusReport(
                 root: status.root, endpoint: client.layout.dockerEndpoint, dockerEndpoint: client.layout.dockerEndpoint,
@@ -425,7 +430,7 @@ enum MachineCommands {
                 imageNamesApplied: HVFMachineCachePolicy.appliedImageNames(layout: client.layout), caches: cachesLine,
                 dockerBuild: buildLine,
                 hostPorts: hostPorts, hostReach: hostReach, diskFlush: diskFlush, cacheDisk: cacheDisk,
-                diskSizes: diskSizes)
+                diskSizes: diskSizes, dockerCommand: dockerCommand)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
@@ -454,6 +459,9 @@ enum MachineCommands {
             print("disk flush: \(diskFlush.summary)")
             print("disks:      \(diskSizesLine(diskSizes))")
         }
+        print(
+            "docker cmd: \(UpdateCommands.dockerCommandLine(dockerCommand).replacingOccurrences(of: "Docker command — ", with: ""))"
+        )
         if let state = status.state {
             print("supervisor: pid \(state.supervisorPID)\(status.supervisorAlive ? "" : " (exited)")")
             if let vmm = state.vmmPID, status.supervisorAlive { print("vmm:        pid \(vmm)") }

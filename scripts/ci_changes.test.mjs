@@ -84,7 +84,9 @@ test("each job runs when its inputs change and only then", () => {
         "scripts/release_publication.test.mjs": ["swift", "lint"],
         "scripts/bench_package_caches.py": ["swift", "lint", "other"],
         ".nvmrc": ["swift", "lint", "macos", "other"],
-        ".go-version": ["swift", "guest", "sdk", "lint", "other"],
+        ".go-version": ["swift", "guest", "dockercli", "sdk", "lint", "other"],
+        "dockercli/internal/cli/cli.go": ["dockercli", "lint"],
+        "dockercli/conformance/testdata/grammar.json": ["dockercli", "lint"],
         "Taskfile.yml": ["swift", "lint"],
     };
     for (const [path, expected] of Object.entries(cases)) assert.deepEqual(runs(classify([change(path)])), expected, path);
@@ -111,8 +113,8 @@ test("the base is the nearest ancestor with a green ci.yml push run", () => {
 const NOW = Date.parse("2026-12-04T06:00:00Z");
 const daysAgo = (days) => new Date(NOW - days * 864e5).toISOString();
 const RECORD_DIFF = "A\0docs/qualified-releases/v0.14.5.json\0";
-const JOB_NAMES = ["build-test (part 1)", "build-test (part 2)", "lint", "generated-sdk", "vmm-rust", "guest-go", "macos-scripts",
-    "cache-eval-fast"];
+const JOB_NAMES = ["build-test (part 1)", "build-test (part 2)", "lint", "generated-sdk", "vmm-rust", "guest-go", "docker-cli",
+    "macos-scripts", "cache-eval-fast"];
 const LABEL = { "guest-go": "ubuntu-24.04-arm", "lint": "ubuntu-latest", "generated-sdk": "ubuntu-latest", "cache-eval-fast": "ubuntu-latest" };
 const imageOf = (label) => ({ "macos-26": "macos26-20261130.0538.1", "ubuntu-24.04-arm": "ubuntu24-20261201.1",
     "ubuntu-latest": "ubuntu24-20261201.2" })[label];
@@ -172,7 +174,7 @@ test("a skip needs a run of that job no older than 7 days", () => {
 test("a skip needs the image the job would get now", () => {
     const newer = (label) => (label === "macos-26" ? "macos26-20261207.0100.1" : imageOf(label));
     const d = decide(io({ current: newer }));
-    assert.deepEqual(runs(d).sort(), ["macos", "swift", "vmm"], "every macos-26 job runs");
+    assert.deepEqual(runs(d).sort(), ["dockercli", "macos", "swift", "vmm"], "every macos-26 job runs");
     assert.match(d.evidence.swift.why, /ran it on macos26-20261130\.0538\.1, and macos-26 now gives macos26-20261207\.0100\.1/);
     assert.equal(d.guest, false);
     assert.equal(d.lint, false, "lint runs on ubuntu-latest");
@@ -191,7 +193,7 @@ test("on the Cuttlefish rigs a skip needs the environment the rig jobs report no
     assert.equal(runsOn("macos-26", "swift", {}), "macos-26");
     assert.equal(runsOn("ubuntu-latest", "lint", rigEnv), "ubuntu-latest", "only the macOS jobs move");
     const rig = "rig-macos25F80-xcode17F42";
-    const rigJobs = Object.fromEntries(["build-test (part 1)", "build-test (part 2)", "vmm-rust", "macos-scripts"]
+    const rigJobs = Object.fromEntries(["build-test (part 1)", "build-test (part 2)", "vmm-rust", "docker-cli", "macos-scripts"]
         .map((name) => [`10/${name}`, rig]));
     const toRig = (label, group) => runsOn(label, group, { CI_MACOS_LABEL: "micropod-ci" });
     const asked = [];
@@ -204,11 +206,11 @@ test("on the Cuttlefish rigs a skip needs the environment the rig jobs report no
     // The newest rig job reported another rig's builds.
     const other = decide({ ...io({ images: rigJobs,
         current: (label) => (label === "micropod-ci" ? "rig-macos25F80-xcode17F51" : imageOf(label)) }), runsOn: toRig });
-    assert.deepEqual(runs(other).sort(), ["macos", "swift", "vmm"]);
+    assert.deepEqual(runs(other).sort(), ["dockercli", "macos", "swift", "vmm"]);
     assert.match(other.evidence.swift.why, /ran it on rig-macos25F80-xcode17F42, and micropod-ci now gives rig-macos25F80-xcode17F51/);
     // Evidence from a hosted image does not skip a rig job.
     const hosted = decide({ ...io({ current: (label) => (label === "micropod-ci" ? rig : imageOf(label)) }), runsOn: toRig });
-    assert.deepEqual(runs(hosted).sort(), ["macos", "swift", "vmm"]);
+    assert.deepEqual(runs(hosted).sort(), ["dockercli", "macos", "swift", "vmm"]);
     // vmm-rust reports the rig's Rust toolchain too: each group's evidence
     // compares with what that group's jobs report now, not the label's other jobs.
     const rust = `${rig}-rustc1.99.1-cargo1.99.1`;

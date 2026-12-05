@@ -1,0 +1,130 @@
+{
+  "name": "engine-micropod",
+  "engine": "micropod-engine",
+  "steps": [
+    {
+      "args": [
+        "version"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "server",
+      "why": "the Client section names Micropod and its own version",
+      "micropod": {
+        "stdout": "Client: Micropod\n Version:           27.5.1+micropod.dev\n API version:       1.47\n Go version:        \u003cGO-VERSION\u003e\n Git commit:        unknown\n Built:             \n OS/Arch:           darwin/arm64\n Context:           default\n\nServer: Micropod\n Engine:\n  Version:          micropod\n  API version:      1.47 (minimum version 1.44)\n  Go version:       \n  Git commit:       \n  Built:            \n  OS/Arch:          linux/arm64\n  Experimental:     \n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Client: Docker Engine - Community\n Version:           29.10.1\n API version:       1.47 (downgraded from 1.57)\n Go version:        go1.27.4\n Git commit:        c48360f\n Built:             Tue Nov 24 19:44:41 2026\n OS/Arch:           darwin/arm64\n Context:           default\n\nServer: Micropod\n Engine:\n  Version:          micropod\n  API version:      1.47 (minimum version 1.44)\n  Go version:       \n  Git commit:       \n  Built:            \n  OS/Arch:          linux/arm64\n  Experimental:     \n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "info"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "server",
+      "why": "the Client section names Micropod and its own version",
+      "micropod": {
+        "stdout": "Client: Micropod\n Version:    27.5.1+micropod.dev\n Context:    default\n Debug Mode: false\n\nServer:\n Containers: 21\n  Running: 10\n  Paused: 0\n  Stopped: 10\n Images: 0\n Server Version: micropod\n Storage Driver: overlayfs\n Logging Driver: json-file\n Cgroup Driver: cgroupfs\n Cgroup Version: 2\n Plugins:\n  Volume: \n  Network: \n  Log: \n Swarm: \n  NodeID: \n  Is Manager: false\n  Node Address: \n Init Binary: \n containerd version: \n runc version: \n init version: \n Security Options:\n  seccomp\n   Profile: builtin\n  no-new-privileges\n  cgroupns\n Kernel Version: 7.3.5-micropod-cc\n Operating System: Micropod\n OSType: linux\n Architecture: aarch64\n CPUs: 16\n Total Memory: 47.03GiB\n Name: micropod\n ID: 00000000-0000-4000-8000-000000000001\n Docker Root Dir: \n Debug Mode: false\n Labels:\n  io.micropod.instance=00000000-0000-4000-8000-000000000002\n  io.micropod.workspace-sha256=0000000000000000000000000000000000000000000000000000000000000000\n  io.micropod.published-path=macvlan\n  io.micropod.platforms=linux/arm64,linux/amd64\n  io.micropod.amd64=qemu\n Experimental: false\n Live Restore Enabled: false\n\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Client: Docker Engine - Community\n Version:    29.10.1\n Context:    default\n Debug Mode: false\n\nServer:\n Containers: 21\n  Running: 10\n  Paused: 0\n  Stopped: 10\n Images: 0\n Server Version: micropod\n Storage Driver: overlayfs\n Logging Driver: json-file\n Cgroup Driver: cgroupfs\n Cgroup Version: 2\n Plugins:\n  Volume: \n  Network: \n  Log: \n Swarm: \n  NodeID: \n  Is Manager: false\n  Node Address: \n Init Binary: \n containerd version: \n runc version: \n init version: \n Security Options:\n  seccomp\n   Profile: builtin\n  no-new-privileges\n  cgroupns\n Kernel Version: 7.3.5-micropod-cc\n Operating System: Micropod\n OSType: linux\n Architecture: aarch64\n CPUs: 16\n Total Memory: 47.03GiB\n Name: micropod\n ID: 00000000-0000-4000-8000-000000000001\n Docker Root Dir: \n Debug Mode: false\n Labels:\n  io.micropod.instance=00000000-0000-4000-8000-000000000002\n  io.micropod.workspace-sha256=0000000000000000000000000000000000000000000000000000000000000000\n  io.micropod.published-path=macvlan\n  io.micropod.platforms=linux/arm64,linux/amd64\n  io.micropod.amd64=qemu\n Experimental: false\n Live Restore Enabled: false\n\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "version",
+        "--format",
+        "{{json .Server}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Platform\":{\"Name\":\"Micropod\"},\"Version\":\"micropod\",\"ApiVersion\":\"1.47\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"micropod\",\"Details\":{\"ApiVersion\":\"1.47\",\"Arch\":\"arm64\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\"}}]}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "{\"Platform\":{\"Name\":\"Micropod\"},\"Version\":\"micropod\",\"ApiVersion\":\"1.47\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"micropod\",\"Details\":{\"ApiVersion\":\"1.47\",\"Arch\":\"arm64\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\"}}]}\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "version",
+        "--format",
+        "{{.Server.Version}} {{.Server.APIVersion}} {{.Server.Os}}/{{.Server.Arch}} {{.Client.APIVersion}} {{.Server.Platform.Name}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "micropod 1.47 linux/arm64 1.47 Micropod\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "micropod 1.47 linux/arm64 1.47 Micropod\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "info",
+        "--format",
+        "{{.ServerVersion}}|{{.Swarm.LocalNodeState}}|{{.Images}}|{{json .SecurityOptions}}|{{.DockerRootDir}}|{{.CgroupVersion}}|{{.OSType}}/{{.Architecture}}|{{json .Plugins}}|{{.Driver}}|{{.NCPU}}|{{.MemTotal}}|{{json .Labels}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "micropod||0|[\"name=seccomp,profile=builtin\",\"name=no-new-privileges\",\"name=cgroupns\"]||2|linux/aarch64|{\"Volume\":null,\"Network\":null,\"Authorization\":null,\"Log\":null}|overlayfs|16|50502500352|[\"io.micropod.instance=00000000-0000-4000-8000-000000000002\",\"io.micropod.workspace-sha256=0000000000000000000000000000000000000000000000000000000000000000\",\"io.micropod.published-path=macvlan\",\"io.micropod.platforms=linux/arm64,linux/amd64\",\"io.micropod.amd64=qemu\"]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "micropod||0|[\"name=seccomp,profile=builtin\",\"name=no-new-privileges\",\"name=cgroupns\"]||2|linux/aarch64|{\"Volume\":null,\"Network\":null,\"Authorization\":null,\"Log\":null}|overlayfs|16|50502500352|[\"io.micropod.instance=00000000-0000-4000-8000-000000000002\",\"io.micropod.workspace-sha256=0000000000000000000000000000000000000000000000000000000000000000\",\"io.micropod.published-path=macvlan\",\"io.micropod.platforms=linux/arm64,linux/amd64\",\"io.micropod.amd64=qemu\"]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "info",
+        "--format",
+        "{{.ServerVersion}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "micropod\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "micropod\n",
+        "stderr": "",
+        "code": 0
+      }
+    }
+  ]
+}

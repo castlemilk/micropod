@@ -131,20 +131,27 @@ public struct HVFBuilderSetup: Sendable {
         self.runner = runner
     }
 
-    /// With the docker CLI found on `PATH` (or `MICROPOD_DOCKER_CLI`).
+    /// With the docker command `dockerCLI` finds.
     public init(
         layout: HVFMachineLayout, environment: [String: String],
         runner: any HVFCommandRunning = HVFProcessRunner()
     ) throws {
-        guard let docker = Self.dockerCLI(environment: environment) else {
+        guard let docker = Self.dockerCLI(environment: environment, layout: layout) else {
             throw MicropodError.message(
-                "failedPrecondition: the docker CLI was not found on PATH (set MICROPOD_DOCKER_CLI to its path)")
+                "failedPrecondition: no docker command was found: not on PATH, and this Micropod has no "
+                    + "micropod-docker (set MICROPOD_DOCKER_CLI to one)")
         }
         self.init(layout: layout, docker: docker, environment: environment, runner: runner)
     }
 
-    /// `MICROPOD_DOCKER_CLI`, else the first executable `docker` on `PATH`.
-    public static func dockerCLI(environment: [String: String], fileManager: FileManager = .default) -> URL? {
+    /// `MICROPOD_DOCKER_CLI`, else the first executable `docker` on `PATH`,
+    /// else Micropod's own docker command (`micropod-docker` in the app
+    /// bundle), linked or not, when its code signature validates: a Mac with
+    /// nothing from Docker still gets its contexts made, and a replaced
+    /// binary is never run.
+    public static func dockerCLI(
+        environment: [String: String], layout: HVFMachineLayout? = nil, fileManager: FileManager = .default
+    ) -> URL? {
         if let configured = environment["MICROPOD_DOCKER_CLI"], !configured.isEmpty {
             return fileManager.isExecutableFile(atPath: configured) ? URL(fileURLWithPath: configured) : nil
         }
@@ -152,8 +159,12 @@ public struct HVFBuilderSetup: Sendable {
             let candidate = URL(fileURLWithPath: String(directory)).appendingPathComponent("docker")
             if fileManager.isExecutableFile(atPath: candidate.path) { return candidate }
         }
-        return nil
+        let socket = (layout ?? HVFMachineLayout(environment: environment)).dockerSocket
+        return DockerCommandInstall(environment: environment, engineSocket: socket).trustedBinary()
     }
+
+    /// The docker command is Micropod's own (micropod-docker).
+    public var isMicropodDocker: Bool { DockerCommandInstall.isMicropodDocker(docker.path) }
 
     /// buildx's state directory: `BUILDX_CONFIG`, else `$DOCKER_CONFIG/buildx`.
     var buildxDirectory: URL {
@@ -262,6 +273,7 @@ public struct HVFBuilderSetup: Sendable {
     static func saysNoBuildx(_ result: HVFCommandResult) -> Bool {
         let text = (result.stderr + "\n" + result.stdout).lowercased()
         return text.contains("unknown command: docker buildx") || text.contains("'buildx' is not a docker command")
+            || text.contains("`docker buildx") && text.contains("is not supported yet")
     }
 
     /// Two docker endpoints name the same socket: equal, or `unix://` paths

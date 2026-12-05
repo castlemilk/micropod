@@ -36,11 +36,31 @@ enum DockerCommands {
                                     runtimes' contexts, ~/.micropod/docker.sock and
                                     /var/run/docker.sock
 
+          micropod docker cli install [--on-path] [--force] [--json]
+                                    links Micropod's own docker command (micropod-docker, in the
+                                    app bundle; no part of Docker's) as `docker` and
+                                    `docker-compose` in ~/.micropod/bin (Micropod's links only).
+                                    It serves only version, info and context so far: nothing links
+                                    it by itself, and a `docker` on PATH would let tools that check
+                                    for one go on and fail. --on-path also links ~/.local/bin
+                                    (MICROPOD_DOCKER_LINK_DIR) where the name is free or already
+                                    Micropod's. Refused while another working docker is installed
+                                    (it would be hidden), unless --force. Idempotent; downloads
+                                    nothing.
+          micropod docker cli status [--json]
+                                    whether it is installed, what it serves, the `docker` PATH
+                                    reaches, any docker before it (otherDocker) or hidden by it
+                                    (shadowedDocker), its version, the engine it uses, and whether
+                                    a link or the binary was changed (`modified`); always exits 0
+          micropod docker cli uninstall [--json]
+                                    removes the links that point at micropod-docker, nothing else
+
         None of these starts the machine (`micropod machine start`). Contexts change only
-        through the docker CLI (MICROPOD_DOCKER_CLI, else `docker` on PATH), so DOCKER_CONFIG
-        decides whose docker configuration changes. Problems that do not stop the command
-        (a missing plugin, a shell override, a stopped machine) are printed as `note:` lines
-        on stderr. `micropod machine builder` is the lower-level form of the builder part.
+        through a docker command (MICROPOD_DOCKER_CLI, else `docker` on PATH, else Micropod's
+        own), so DOCKER_CONFIG decides whose docker configuration changes. Problems that do not
+        stop the command (a missing plugin, a shell override, a stopped machine) are printed as
+        `note:` lines on stderr. `micropod machine builder` is the lower-level form of the
+        builder part. docs/docker-cli.md describes Micropod's docker command.
         """
 
     /// The docker command in a whole `micropod` argv, if it is one: the
@@ -88,13 +108,15 @@ enum DockerCommands {
                 }
                 let wiring = HVFDockerWiring(layout: client.layout, environment: environment)
                 try emit(try wiring.uninstall(force: parsed.has("--force")), json: json)
+            case "cli":
+                return try cli(rest, client: client, environment: environment, json: json)
             case "status":
                 _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "docker status")
                 let wiring = HVFDockerWiring(
                     layout: client.layout, environment: environment, runner: HVFProcessRunner(timeout: .seconds(10)))
                 try show(wiring.status(machine: await machine(client)), json: json)
             default:
-                throw UsageError(message: "docker install|uninstall|status (`micropod docker help`)")
+                throw UsageError(message: "docker install|uninstall|status|cli (`micropod docker help`)")
             }
             return ExitCode.ok
         } catch let error as UsageError {
@@ -104,6 +126,82 @@ enum DockerCommands {
             FileHandle.standardError.write(Data("error: \(errorMessage(error))\n".utf8))
             return ExitCode.failure
         }
+    }
+
+    // MARK: micropod docker cli
+
+    static func dockerCommand(_ client: HVFMachineClient, environment: [String: String]) -> DockerCommandInstall {
+        DockerCommandInstall(environment: environment, engineSocket: client.layout.dockerSocket)
+    }
+
+    /// `micropod docker cli install|status|uninstall`. status always exits
+    /// 0, so a caller reads its JSON whatever it says.
+    static func cli(_ args: [String], client: HVFMachineClient, environment: [String: String], json: Bool) throws
+        -> Int32
+    {
+        let sub = args.first ?? "status"
+        let parsed = try parseArgs(
+            Array(args.dropFirst()), boolFlags: sub == "install" ? ["--on-path", "--force"] : [], valueFlags: [],
+            commandName: "docker cli \(sub)")
+        guard parsed.positionals.isEmpty else {
+            throw UsageError(message: "docker cli \(sub) takes no positional arguments")
+        }
+        let command = dockerCommand(client, environment: environment)
+        switch sub {
+        case "install":
+            try emitCLI(try command.install(onPath: parsed.has("--on-path"), force: parsed.has("--force")), json: json)
+        case "uninstall", "rm", "remove":
+            try emitCLI(try command.uninstall(), json: json)
+        case "status":
+            let status = command.status()
+            if json {
+                print(String(decoding: try encoder().encode(status), as: UTF8.self))
+            } else {
+                for (label, value) in cliLines(status) {
+                    print(label.padding(toLength: 14, withPad: " ", startingAt: 0) + value)
+                }
+                note(status.notes)
+            }
+        default:
+            throw UsageError(message: "docker cli install|status|uninstall (`micropod docker help`)")
+        }
+        return ExitCode.ok
+    }
+
+    static func emitCLI(_ outcome: DockerCommandInstall.Outcome, json: Bool) throws {
+        if json {
+            print(String(decoding: try encoder().encode(outcome), as: UTF8.self))
+            return
+        }
+        for line in outcome.actions { print(line) }
+        if !outcome.serves.isEmpty {
+            print(
+                "Micropod's docker serves: \(outcome.serves.joined(separator: ", ")). Every other docker command fails "
+                    + "with \"not supported yet\" (docs/docker-cli.md).")
+        }
+        note(outcome.notes)
+    }
+
+    static func cliLines(_ s: DockerCommandInstall.Status) -> [(String, String)] {
+        let docker: String
+        if s.installed {
+            docker = "Micropod's \(s.version ?? "") at \(s.path ?? "?")" + (s.winsOnPath ? " (first on PATH)" : "")
+        } else {
+            docker = "not installed (`micropod docker cli install`)"
+        }
+        var lines: [(String, String)] = [
+            ("docker:", docker),
+            ("serves:", s.serves.isEmpty ? "unknown" : s.serves.joined(separator: ", ")),
+            ("other docker:", s.otherDocker.map { "\($0) (comes first on PATH)" } ?? "none before it"),
+            ("shadowed:", s.shadowedDocker.map { "\($0) (hidden by Micropod's links)" } ?? "none"),
+            ("engine:", s.endpoint),
+            ("binary:", (s.binary ?? "missing") + " (signature \(s.signature))"),
+            ("modified:", s.modified ? "yes" : "no"),
+        ]
+        for link in s.links {
+            lines.append(("link:", "\(link.path) \(link.state.rawValue)" + (link.target.map { " -> \($0)" } ?? "")))
+        }
+        return lines
     }
 
     static func builderMode(_ raw: String?) throws -> HVFDockerWiring.BuilderMode {
