@@ -1,6 +1,6 @@
 # Development volumes on macOS
 
-`micropod storage dev-volume` puts a projects directory and the selected npm, pnpm and Go stores on a sibling APFS volume. The old paths continue to work through symlinks. The volume uses the projects filesystem's case sensitivity and defaults to encryption with a passphrase entered in macOS's prompt. A source inside the projects tree, including a workspace-specific pnpm store, travels with the projects. A separate store can share hard links with the workspace on the new volume.
+`micropod storage dev-volume` moves selected trees to a sibling APFS volume: a projects directory, the npm, pnpm and Go stores, and Micropod's runtime data. Select any of them; none is required. The old paths keep working through symlinks. The volume uses the case sensitivity of the filesystem the data comes from. By default it is encrypted, with a passphrase entered in a macOS prompt. A source inside the projects tree, such as a workspace-specific pnpm store, moves with the projects. A separate store can share hard links with the workspace on the new volume.
 
 ## Plan and migrate
 
@@ -21,6 +21,48 @@ Pass an existing store. Omit the store options to migrate only projects. If you 
 Run migration outside the source directories and close editors, shells or rig jobs using them. The CLI reports open process IDs. Migration copies as the login user, verifies bytes, modes, hard links, symlinks, macOS extended attributes, flags and ACLs, then atomically switches each top-level path. A top-level path with its own mount, or an embedded filesystem detected during verification, stops the migration. Each tree has a separate commit point. Its journal and filesystem state allow the same command to continue after interruption.
 
 Budget space for the verified destination copy and the retained source. Transfers stage a verified copy before switching paths. Micropod groups eligible APFS clones by source device, clone family and content hash. It recreates byte-identical files as independent copy-on-write clones on the destination and preserves each file's metadata. Diverged contents remain independent. Files with special flags and destinations without clone support can retain full copies. Allow for the temporary full-copy space during migration. The CLI prints the original backup path for each tree in JSON status. A new migration after restore starts a new generation and retains previous copies.
+
+## Caches or engine data without projects
+
+Projects are optional. A build rig can move only its shared stores, only Micropod's runtime data, or both:
+
+```sh
+cd "$HOME"
+micropod storage dev-volume plan --go-build-cache "$(go env GOCACHE)" --go-mod-cache "$(go env GOMODCACHE)" --unencrypted
+micropod storage dev-volume create --go-build-cache "$(go env GOCACHE)" --go-mod-cache "$(go env GOMODCACHE)" --unencrypted
+micropod storage dev-volume migrate --dry-run
+micropod storage dev-volume migrate
+```
+
+`--engine` adds Micropod's runtime data, including the hvf machine's disk images. Pass it to `plan` or `create`, or enroll it later with `add --engine`. `add-caches` is another name for `add`. `migrate` hands the data to `micropod storage set <payload>/runtime --migrate`, and `restore` hands it to `micropod storage reset --migrate`. Both refuse while the hvf machine runs. Run `micropod machine stop` first; running containers stop. The copy keeps the disk images sparse. The machine writes no file system events for its open disk images, so move them to free internal space, not to reduce event load.
+
+An encrypted volume stays locked after every restart until `micropod storage dev-volume mount` unlocks it at a prompt. Use `--unencrypted` on a machine that has to come back unattended. Its data is then protected by the Mac's hardware keys, not by the login password.
+
+## Dry runs
+
+`migrate --dry-run` and `restore --dry-run` list each copy, link and retained original, the directories whose users must close, and the engine command, and change nothing. `share --dry-run` prints the share registration. `plan` reports free space in the APFS container. Each tree needs its own size free while it is copied, and its original stays next to the old path until you delete it.
+
+## Containers and the volume
+
+The hvf machine shares one host directory with its containers, the home directory. It accepts a bind source only when the path is inside that directory and resolves there without leaving it. A symlink from `~/projects` to `/Volumes/…` leaves it, so the engine refuses `-v ~/projects/app:/src` after a migration.
+
+`share` registers a migrated tree's copy on the volume as an engine share named `dev-<tree>`, `dev-projects` by default. Containers that use the host socket may bind it read-write, as they can bind the home directory:
+
+```sh
+micropod storage dev-volume share --dry-run
+micropod storage dev-volume share
+micropod machine restart   # once; running containers stop
+docker run -v "$(cd ~/projects/app && pwd -P):/src" alpine ls /src
+```
+
+The machine attaches a new share when it starts. Bind by the volume path that `pwd -P` prints. A bind through the link is still refused. Extra shares do not get the workspace's change notifications or its 60-second attribute caching, so builds that read many files through such a bind are slower than through the home workspace.
+
+## What the volume changes for file system events
+
+- `fseventsd` keeps a persistent event history in `.fseventsd` on each volume. `no_log` stops that history for this volume only, and only from the next mount. That is why `create` remounts the volume. On two rigs, volumes kept writing history pages after `no_log` appeared, until the next restart.
+- Live notifications continue. Every watcher whose path covers a file on the volume still receives its events. `fseventsd` itself cannot be turned off, and the startup volume keeps its history.
+- The hvf machine watches the whole home directory through FSEvents, with file-level events and no batching, so it can refresh what containers see. Changes to a tree that moved to `/Volumes/…` no longer reach that watcher.
+- Spotlight stops indexing the volume. `mds` still receives its events and discards them.
 
 ## Reuse npm and Go caches across checkouts
 
@@ -58,14 +100,7 @@ Micropod requests Spotlight indexing off with `mdutil -i off` on this volume and
 
 pnpm's automatic import mode can clone package files on APFS when the workspaces and store share a volume. On Gamma, 16 installs of the same package shared 32 APFS clone families. The migration keeps the existing pnpm configuration. Run `python3 scripts/bench_pnpm_storage.py --apfs` on the target filesystem to verify automatic import, hard links and copying with the installed pnpm version.
 
-Projects, pnpm's store and Micropod's VM disk store have separate owners. To move VM data as well, schedule an idle rig window and use the existing runtime storage command. Keep prepared disk images and their writable clones on the same APFS volume.
-
-```sh
-payload="$(micropod storage dev-volume status --json | jq -er 'select(.mounted and .initialized) | .payload')"
-micropod storage set "$payload/runtime" --migrate
-```
-
-This operation stops and restarts the runtime during migration. Workspace `restore` handles the selected projects and pnpm directories. Manage the runtime store through `micropod storage`. [Runtime storage](storage-location.md).
+Projects, pnpm's store and Micropod's VM disk store have separate owners. To move the VM data as well, enroll it with `add --engine` and schedule an idle window: `migrate` refuses while the hvf machine runs. Keep prepared disk images and their writable clones on the same APFS volume. [Runtime storage](storage-location.md).
 
 ## Measure a persistent Linux kernel
 

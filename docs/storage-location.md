@@ -23,9 +23,17 @@ The same is in the app under **Settings → Storage Location**.
 ## How it works
 
 `set` stops the container runtime, copies each tree under the new directory
-with `ditto` (or starts it empty without `--migrate`), moves the original
+(or starts it empty without `--migrate`), moves the original
 aside as `<path>.pre-relocate`, and replaces the default path with a
 **symlink** to the new location. Then it starts the runtime again.
+
+The copy keeps holes in sparse files. The hvf machine's `disk.ext4` and
+`caches.ext4` are 64–128 GiB sparse files that hold far less data. `ditto`,
+which earlier versions used, writes their holes out as zeros. On macOS 26 a
+1 GiB file holding 64 KiB of data came out of `ditto` with 1 GiB allocated,
+and out of the current copy (`copyfile` with `COPYFILE_DATA_SPARSE`) with
+64 KiB. Hard links and symbolic links stay links. APFS clones become separate
+files. Sockets are skipped, because the runtime recreates them.
 
 The symlink is the setting. Apple `container` 1.5.0's `system start`
 defaults `--app-root` to `ApplicationRoot.defaultPath` and does not read
@@ -48,6 +56,11 @@ single volume.
   `micropod storage remove-old`. `micropod storage reset [--migrate]` moves
   everything back.
 - Running containers stop while the runtime restarts.
+- **Stop the hvf machine first** with `micropod machine stop`. `set`, `reset`
+  and `relink` refuse while its supervisor runs. They stop only Apple's
+  `container` runtime, and the machine holds its disk images open: a copy
+  taken then would be inconsistent, and the moved-aside original would keep
+  receiving the machine's writes.
 
 ## Cuttlefish rigs
 

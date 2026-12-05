@@ -3,16 +3,28 @@ import Foundation
 
 enum DevVolumeCommands {
     static let help = """
-        micropod storage dev-volume plan|create --projects <dir> [cache options]
+        micropod storage dev-volume plan|create [--projects <dir>] [cache options] [--engine]
             [--container diskN] [--unencrypted] [--state-dir <dir>]
-        micropod storage dev-volume add-caches [cache options] [--state-dir <dir>]
+        micropod storage dev-volume add [cache options] [--engine] [--state-dir <dir>]
         Cache options: --npm-cache <dir> --go-mod-cache <dir> --go-build-cache <dir> --pnpm-store <dir>
-        micropod storage dev-volume status|mount|remount|repair|migrate|restore [--state-dir <dir>]
+        micropod storage dev-volume migrate|restore [--dry-run] [--state-dir <dir>]
+        micropod storage dev-volume share [--tree <name>] [--dry-run] [--state-dir <dir>]
+        micropod storage dev-volume status|mount|remount|repair [--state-dir <dir>]
 
-        create provisions an encrypted APFS volume by default. macOS prompts for its passphrase.
+        Select any of --projects, the cache options and --engine, at least one.
+        create provisions an encrypted APFS volume by default. macOS prompts for its passphrase,
+        and after a restart the volume stays locked until mount unlocks it. Pass --unencrypted
+        for a machine that must come back unattended.
         migrate checks for open files, verifies a copy, then swaps in a link at the original path.
+        --engine also moves Micropod's runtime data with `micropod storage set`. Stop the hvf
+        machine first. Its open disk images log no file events, so move them to free space,
+        not to reduce event load.
         restore brings the current volume contents back, including edits made after migration.
-        add-caches enrolls existing shared stores. Run migrate to move new entries.
+        share registers a migrated tree (projects by default) as an engine share. Containers then
+        bind it by its path on the volume after the next machine restart.
+        add enrolls existing shared stores or the engine data. Run migrate to move them.
+        add-caches is another name for add.
+        --dry-run prints the steps and changes nothing.
         Each migrated directory retains an original backup next to its old path.
         """
 
@@ -20,22 +32,39 @@ enum DevVolumeCommands {
         let action: String
         let projects: String?
         static let cacheOptions = ["pnpm-store", "npm-cache", "go-mod-cache", "go-build-cache"]
+        static let aliases = ["add-caches": "add"]
         let cachePaths: [String: String]
         let container: String?
         let unencrypted: Bool
+        let engine: Bool
+        let dryRun: Bool
+        let tree: String?
         let state: String
 
         init(_ args: [String]) throws {
-            action = args.first ?? "status"
+            let first = args.first ?? "status"
+            action = Self.aliases[first] ?? first
             var values: [String: String] = [:]
             var flags = Set<String>()
             var cursor = args.dropFirst().makeIterator()
             let provisioning = ["plan", "create"].contains(action)
             var allowed = ["--state-dir"]
-            if provisioning { allowed += ["--projects", "--container"] }
-            if provisioning || action == "add-caches" { allowed += Self.cacheOptions.map { "--" + $0 } }
+            var allowedFlags: [String] = []
+            if provisioning {
+                allowed += ["--projects", "--container"]
+                allowedFlags.append("--unencrypted")
+            }
+            if provisioning || action == "add" {
+                allowed += Self.cacheOptions.map { "--" + $0 }
+                allowedFlags.append("--engine")
+            }
+            if ["migrate", "restore", "share"].contains(action) { allowedFlags.append("--dry-run") }
+            if action == "share" { allowed.append("--tree") }
             while let key = cursor.next() {
-                if key == "--unencrypted", provisioning, flags.insert(key).inserted { continue }
+                if allowedFlags.contains(key) {
+                    guard flags.insert(key).inserted else { throw DevVolumeError("Invalid option \(key)\n\(help)") }
+                    continue
+                }
                 guard allowed.contains(key), values[key] == nil, let value = cursor.next(), !value.hasPrefix("-"),
                     !value.isEmpty
                 else { throw DevVolumeError("Invalid option \(key)\n\(help)") }
@@ -46,11 +75,18 @@ enum DevVolumeCommands {
                 uniqueKeysWithValues: Self.cacheOptions.compactMap { name in
                     values["--" + name].map { (name, $0) }
                 })
-            if action == "add-caches" && cachePaths.isEmpty { throw DevVolumeError("Supply at least one cache option") }
+            engine = flags.contains("--engine")
+            dryRun = flags.contains("--dry-run")
+            tree = values["--tree"]
+            if action == "add" && cachePaths.isEmpty && !engine {
+                throw DevVolumeError("Supply at least one cache option or --engine")
+            }
             container = values["--container"]
             unencrypted = flags.contains("--unencrypted")
             state = DevVolumeMigration.physical(values["--state-dir"] ?? NSHomeDirectory() + "/.micropod/dev-volume")
-            if provisioning && projects == nil { throw DevVolumeError("Supply --projects <directory>\n\(help)") }
+            if provisioning && projects == nil && cachePaths.isEmpty && !engine {
+                throw DevVolumeError("Supply --projects <directory>, a cache option or --engine\n\(help)")
+            }
         }
 
         func requestedPath(_ value: String) -> String {
@@ -61,10 +97,13 @@ enum DevVolumeCommands {
         }
 
         func selectedTrees() throws -> [DevVolume.Tree] {
-            guard let projects else { throw DevVolumeError("Missing projects directory") }
-            let first = DevVolume.Tree(name: "projects", source: requestedPath(projects))
-            try DevVolumeMigration.validateSource(first.source, state: state)
-            return [first] + (try newCacheTrees(existing: [first], volume: nil))
+            var trees: [DevVolume.Tree] = []
+            if let projects {
+                let first = DevVolume.Tree(name: "projects", source: requestedPath(projects))
+                try DevVolumeMigration.validateSource(first.source, state: state)
+                trees.append(first)
+            }
+            return trees + (try newCacheTrees(existing: trees, volume: nil))
         }
 
         func newCacheTrees(existing: [DevVolume.Tree], volume: DevVolume?) throws -> [DevVolume.Tree] {
@@ -105,6 +144,79 @@ enum DevVolumeCommands {
         }
     }
 
+    /// Free space on the APFS container that holds the home directory. A new
+    /// volume in the same container draws on the same space.
+    static func freeBytes() -> Int64? {
+        let values = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityKey])
+        return values?.volumeAvailableCapacity.map(Int64.init)
+    }
+
+    /// What `plan` reports: the selection, and what it costs to carry out.
+    static func planReport(_ opt: Arguments, trees: [DevVolume.Tree], state: String, free: Int64?)
+        -> ([String: Any], [String])
+    {
+        var body: [String: Any] = [
+            "sources": trees.map(\.source), "trees": trees.map { ["name": $0.name, "source": $0.source] },
+            "encrypted": !opt.unencrypted, "engine": opt.engine, "stateDirectory": state,
+            "persistentFSEvents": false, "spotlightIndexing": false,
+        ]
+        if let free { body["freeBytes"] = free }
+        var lines = trees.map { "\($0.name)  \($0.source)" }
+        if opt.engine {
+            lines.append(
+                "engine  Micropod runtime data, moved with `micropod storage set` while the hvf machine is stopped")
+        }
+        lines += [
+            "Volume encryption  \(opt.unencrypted ? "off" : "on: locked after each restart until mount unlocks it")",
+            "State  \(state)",
+        ]
+        if let free {
+            lines.append("Free in the container  \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))")
+        }
+        lines += [
+            "Existing copies stay in place until migrate.",
+            "Each tree needs its own size free while it is copied. Its original stays next to its old path afterwards.",
+        ]
+        if trees.contains(where: { $0.name == "projects" }) {
+            lines.append("After migrate, share lets containers bind projects by their path on the volume.")
+        }
+        return (body, lines)
+    }
+
+    /// What `migrate` or `restore` would do, without doing it.
+    static func dryRunReport(
+        _ volume: DevVolume, migrating: Bool, pending: [DevVolume.Tree], engine: [String]?
+    ) -> ([String: Any], [String]) {
+        var trees: [[String: Any]] = []
+        var lines: [String] = []
+        for tree in pending {
+            let destination = volume.destination(tree)
+            trees.append([
+                "name": tree.name, "source": tree.source, "destination": destination, "backup": tree.backup,
+            ])
+            if migrating {
+                lines.append("copy \(tree.source) to \(destination), verify it, link \(tree.source) to it")
+                lines.append("  keep the original at \(tree.backup)")
+            } else {
+                lines.append("copy \(destination) back, verify it, put it in place at \(tree.source)")
+            }
+        }
+        if !pending.isEmpty {
+            let paths = pending.map { migrating ? $0.source : volume.destination($0) }
+            lines.append("close every process using \(paths.joined(separator: ", ")) (checked with sudo lsof +D)")
+        }
+        if let engine {
+            lines.append(
+                "stop the hvf machine (`micropod machine stop`), then run `micropod \(engine.joined(separator: " "))`")
+        }
+        if lines.isEmpty { lines.append("Nothing to \(migrating ? "migrate" : "restore").") }
+        var body: [String: Any] = ["dryRun": true, "action": migrating ? "migrate" : "restore", "trees": trees]
+        if let engine {
+            body["engine"] = ["command": ["micropod"] + engine, "machineMustBeStopped": true] as [String: Any]
+        }
+        return (body, lines)
+    }
+
     static func run(_ args: [String], json: Bool) throws {
         if args.first == "_initialize" {
             try DevVolume.initializeVolume(Array(args.dropFirst()))
@@ -137,20 +249,13 @@ enum DevVolumeCommands {
         }
         if opt.action == "plan" {
             let trees = try opt.selectedTrees()
-            let details = trees.map { "\($0.name)  \($0.source)" }
-            try emit(
-                [
-                    "sources": trees.map(\.source), "encrypted": !opt.unencrypted, "stateDirectory": state.path,
-                    "persistentFSEvents": false, "spotlightIndexing": false,
-                ],
-                details + [
-                    "Volume encryption  \(opt.unencrypted ? "off" : "on")", "State  \(state.path)",
-                    "Existing copies stay in place until migrate.",
-                ])
+            let (body, lines) = planReport(opt, trees: trees, state: state.path, free: freeBytes())
+            try emit(body, lines)
             return
         }
         guard
-            ["create", "add-caches", "status", "migrate", "restore", "remount", "mount", "repair"].contains(opt.action)
+            ["create", "add", "status", "migrate", "restore", "remount", "mount", "repair", "share"].contains(
+                opt.action)
         else {
             throw DevVolumeError(help)
         }
@@ -184,12 +289,14 @@ enum DevVolumeCommands {
             guard let id = (container["APFSContainerUUID"] as? String).flatMap(UUID.init(uuidString:)) else {
                 throw DevVolumeError("No APFS container UUID")
             }
-            let sensitivity = try URL(fileURLWithPath: trees[0].source).resourceValues(forKeys: [
+            // Match the filesystem the data comes from. Engine data lives in the home directory.
+            let reference = trees.first?.source ?? DevVolumeMigration.physical(NSHomeDirectory())
+            let sensitivity = try URL(fileURLWithPath: reference).resourceValues(forKeys: [
                 .volumeSupportsCaseSensitiveNamesKey
             ]).volumeSupportsCaseSensitiveNames
             volume = DevVolume(
                 token: UUID(), containerID: id, encrypted: !opt.unencrypted, caseSensitive: sensitivity == true,
-                trees: trees)
+                trees: trees, engine: opt.engine ? true : nil)
             try save(volume)
         } else {
             volume = try load()
@@ -198,13 +305,14 @@ enum DevVolumeCommands {
         switch opt.action {
         case "create":
             // Validate repeat invocations even after the recorded paths became links.
-            guard let projects = opt.projects, opt.requestedPath(projects) == volume.trees.first?.source,
-                volume.encrypted == !opt.unencrypted
-            else {
+            let recordedProjects = volume.trees.first { $0.name == "projects" }?.source
+            guard opt.projects.map(opt.requestedPath) == recordedProjects, volume.encrypted == !opt.unencrypted else {
                 throw DevVolumeError("The existing record describes a different development volume")
             }
-            guard try opt.newCacheTrees(existing: volume.trees, volume: volume).isEmpty else {
-                throw DevVolumeError("Use add-caches to enroll additional stores on the existing volume")
+            guard try opt.newCacheTrees(existing: volume.trees, volume: volume).isEmpty,
+                !opt.engine || volume.engine == true
+            else {
+                throw DevVolumeError("Use add to enroll additional stores or the engine data on the existing volume")
             }
             if let selected = opt.container {
                 guard let cid = try DevVolume.container(device: selected)["APFSContainerUUID"] as? String,
@@ -226,12 +334,18 @@ enum DevVolumeCommands {
                 volume.initialized = true
                 try save(volume)
             }
-        case "add-caches":
+        case "add":
             let additions = try opt.newCacheTrees(existing: volume.trees, volume: volume)
+            var changed = false
             if !additions.isEmpty {
                 volume.trees += additions
-                try save(volume)
+                changed = true
             }
+            if opt.engine && volume.engine != true {
+                volume.engine = true
+                changed = true
+            }
+            if changed { try save(volume) }
         case "mount", "remount": try volume.mountVolume(remount: opt.action == "remount")
         case "migrate", "restore":
             guard volume.initialized else { throw DevVolumeError("Volume setup is incomplete. Repeat create.") }
@@ -253,28 +367,81 @@ enum DevVolumeCommands {
                 let linked = DevVolumeMigration.link($0.source) == volume.destination($0)
                 return migrating != linked
             }
-            guard !pending.isEmpty else { break }
-            try DevVolumeMigration.quiescent(
-                volume.trees.map {
-                    let target = volume.destination($0)
-                    return DevVolumeMigration.link($0.source) == target ? target : $0.source
-                })
-            var links = DevVolumeMigration.FileLinks()
-            for index in volume.trees.indices {
-                var tree = volume.trees[index]
-                if opt.action == "migrate" {
-                    if try DevVolumeMigration.kind(tree.source) == S_IFDIR,
-                        try DevVolumeMigration.kind(volume.destination(tree)) != nil
-                    {
-                        tree.generation = UUID()
-                        volume.trees[index] = tree
-                        try save(volume)
+            let engine = DevVolumeEngine.step(volume, migrating: migrating)
+            if opt.dryRun {
+                let (body, lines) = dryRunReport(volume, migrating: migrating, pending: pending, engine: engine)
+                try emit(body, lines)
+                return
+            }
+            if engine != nil && DevVolumeEngine.machineRunning() {
+                throw DevVolumeError(
+                    "The hvf machine is running and holds its disk images open. Stop it with `micropod machine stop` "
+                        + "(running containers stop), then repeat \(opt.action).")
+            }
+            if !pending.isEmpty {
+                try DevVolumeMigration.quiescent(
+                    volume.trees.map {
+                        let target = volume.destination($0)
+                        return DevVolumeMigration.link($0.source) == target ? target : $0.source
+                    })
+                var links = DevVolumeMigration.FileLinks()
+                for index in volume.trees.indices {
+                    var tree = volume.trees[index]
+                    if migrating {
+                        if try DevVolumeMigration.kind(tree.source) == S_IFDIR,
+                            try DevVolumeMigration.kind(volume.destination(tree)) != nil
+                        {
+                            tree.generation = UUID()
+                            volume.trees[index] = tree
+                            try save(volume)
+                        }
+                        try DevVolumeMigration.migrate(tree, volume: volume, state: state.path, links: &links)
+                    } else {
+                        try DevVolumeMigration.restore(tree, volume: volume, links: &links)
                     }
-                    try DevVolumeMigration.migrate(tree, volume: volume, state: state.path, links: &links)
-                } else {
-                    try DevVolumeMigration.restore(tree, volume: volume, links: &links)
                 }
             }
+            if let engine {
+                try DevTool.interact(try DevVolumeEngine.executable(), engine)
+            }
+        case "share":
+            guard volume.initialized else { throw DevVolumeError("Volume setup is incomplete. Repeat create.") }
+            _ = try volume.diskInfo(requireMount: true)
+            let name = opt.tree ?? "projects"
+            guard let tree = volume.trees.first(where: { $0.name == name }) else {
+                throw DevVolumeError("No recorded tree named \(name)")
+            }
+            let target = volume.destination(tree)
+            guard DevVolumeMigration.link(tree.source) == target else {
+                throw DevVolumeError("Migrate \(tree.source) before sharing it")
+            }
+            let arguments = DevVolumeEngine.shareArguments(tree, volume: volume)
+            let notes = [
+                "Containers bind it by its path on the volume, \(target)/<dir>.",
+                "The engine refuses a bind spelled through the link (\(tree.source)/<dir>): the link leaves the home workspace.",
+            ]
+            var body: [String: Any] = [
+                "tree": name, "share": DevVolumeEngine.shareName(name), "hostPath": target,
+                "command": ["micropod"] + arguments.dropFirst(),
+            ]
+            if opt.dryRun {
+                body["dryRun"] = true
+                try emit(body, ["would run: micropod " + arguments.dropFirst().joined(separator: " ")] + notes)
+                return
+            }
+            let reply = try DevTool.capture(try DevVolumeEngine.executable(), arguments)
+            guard reply.code == 0 else {
+                throw DevVolumeError("Registering the share failed. \(reply.error)")
+            }
+            let answer = (try? JSONSerialization.jsonObject(with: reply.data)) as? [String: Any]
+            let restart = answer?["restartRequired"] as? Bool ?? false
+            body["restartRequired"] = restart
+            let restartNote =
+                restart
+                ? "Run `micropod machine restart` once to attach it. Running containers stop."
+                : "The machine attaches it when it next starts."
+            try emit(body, ["Registered \(DevVolumeEngine.shareName(name)) for \(target)", restartNote] + notes)
+            return
         default: break
         }
         if volume.volumeID == nil {
@@ -294,17 +461,23 @@ enum DevVolumeCommands {
                 "linked": DevVolumeMigration.link(tree.source) == target,
             ]
         }
-        try emit(
-            [
-                "configured": true, "initialized": volume.initialized, "volumeUUID": volume.volumeID?.uuidString ?? "",
-                "mount": volume.mount, "mounted": mounted, "payload": volume.payload, "spotlight": observed,
-                "persistentLogMarker": mounted && fm.fileExists(atPath: volume.mount + "/.fseventsd/no_log")
-                    ? "present" : "unverified",
-                "trees": trees,
-            ],
+        var body: [String: Any] = [
+            "configured": true, "initialized": volume.initialized, "volumeUUID": volume.volumeID?.uuidString ?? "",
+            "mount": volume.mount, "mounted": mounted, "payload": volume.payload, "spotlight": observed,
+            "persistentLogMarker": mounted && fm.fileExists(atPath: volume.mount + "/.fseventsd/no_log")
+                ? "present" : "unverified",
+            "trees": trees,
+        ]
+        var lines =
             ["Development volume  \(volume.mount)  \(mounted ? "mounted" : "offline")", observed]
-                + volume.trees.map {
-                    "\($0.source)  \(DevVolumeMigration.link($0.source) == volume.destination($0) ? "on volume" : "original path")"
-                })
+            + volume.trees.map {
+                "\($0.source)  \(DevVolumeMigration.link($0.source) == volume.destination($0) ? "on volume" : "original path")"
+            }
+        if volume.engine == true {
+            let relocated = DevVolumeEngine.relocated(volume)
+            body["engine"] = ["root": DevVolumeEngine.root(volume), "relocated": relocated]
+            lines.append("Micropod runtime data  \(relocated ? "on volume" : "internal disk")")
+        }
+        try emit(body, lines)
     }
 }

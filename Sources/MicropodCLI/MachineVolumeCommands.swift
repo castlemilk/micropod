@@ -117,7 +117,8 @@ enum MachineVolumeCommands {
             defaultAccess: defaultAccess,
             required: parsed.has("--required")
         )
-        let existed = config.shares.contains { $0.name == name }
+        let previous = config.shares.first { $0.name == name }
+        let existed = previous != nil
         if let idx = config.shares.firstIndex(where: { $0.name == name }) {
             config.shares[idx] = share
         } else {
@@ -127,7 +128,16 @@ enum MachineVolumeCommands {
         try saveAndApply(config: config, client: client)
 
         let supervisorAlive = client.status().supervisorAlive
-        let restartNeeded = supervisorAlive && !existed
+        // The VM attaches a share's host directory and mounts it at its guest
+        // path, read-only or not, when it boots: a new share, or one whose
+        // directory, guest path or mode changed, needs a restart. Access
+        // policy reloads live.
+        let restartNeeded =
+            supervisorAlive
+            && (previous.map {
+                $0.hostPath != share.hostPath || $0.effectiveGuestPath != share.effectiveGuestPath
+                    || $0.readOnly != share.readOnly
+            } ?? true)
         if json {
             struct Output: Encodable {
                 let share: HVFMachineShare

@@ -12,7 +12,7 @@ enum StorageCommands {
         Usage:
           micropod storage [show]                 where the data is, per tree, and its volume
           micropod storage volumes                drives it could move to (kind, format, free space)
-          micropod storage dev-volume help        provision a low-indexing APFS workspace for projects and package caches
+          micropod storage dev-volume help        move projects, package caches or runtime data to a low-indexing APFS volume
           micropod storage set <target> [--migrate]
                                                   move the data to <target>: a folder
                                                   (/Volumes/Ext/micropod), or a drive's name or
@@ -25,7 +25,11 @@ enum StorageCommands {
         `set` stops the container runtime, copies the current data across
         with --migrate (or starts empty without it), links the default paths
         to <dir>, and starts the runtime again. Running containers stop. The
-        old data is kept as <path>.pre-relocate until `remove-old`.
+        old data is kept as <path>.pre-relocate until `remove-old`. The copy
+        keeps the hvf machine's sparse disk images sparse.
+
+        Stop the hvf machine first (`micropod machine stop`): set, reset and
+        relink refuse while it runs, because it holds its disk images open.
 
         Everything that starts the runtime — this app, `container system
         start`, the Cuttlefish agent's repair — follows the links, so the

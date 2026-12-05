@@ -809,13 +809,16 @@ Container images, volumes, VMs and sandbox data can live on any local APFS
 volume, such as an external drive on a rig whose internal disk is full:
 `micropod storage set /Volumes/External/micropod --migrate`, or **Settings →
 Storage Location**. The default paths become symlinks, so every
-`container system start` follows them. Keep the drive connected. See
+`container system start` follows them. Keep the drive connected, and stop
+the hvf machine first (`micropod machine stop`). See
 [docs/storage-location.md](docs/storage-location.md).
 
-Use `micropod storage dev-volume plan --projects "$HOME/projects"` to plan a
-separate APFS workspace for repositories and shared npm, pnpm and Go caches. The CLI can
-migrate and restore the trees, preserve hard links and reapply volume indexing
-settings. [Development volumes and live-rig benchmarks](docs/development-volume.md).
+Use `micropod storage dev-volume plan` with any of `--projects "$HOME/projects"`,
+the npm, pnpm and Go cache options and `--engine` to plan a separate APFS volume
+without Spotlight indexing or an FSEvents history. The CLI can migrate and restore
+the trees (`--dry-run` lists the steps), preserve hard links, register a migrated
+projects tree as an engine share and reapply volume indexing settings.
+[Development volumes and live-rig benchmarks](docs/development-volume.md).
 
 ## Metrics history
 

@@ -146,6 +146,62 @@ final class StorageLocationTests: XCTestCase {
         XCTAssertEqual(control.calls, [], "the runtime is never stopped for a bad path")
     }
 
+    func testApplyResetAndRelinkRefuseWhileTheHVFMachineRuns() async throws {
+        try seed(paths.micropodHome.appendingPathComponent("hvf"), file: "disk.ext4", contents: "vm-disk")
+        let run = paths.micropodHome.appendingPathComponent("hvf/run")
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        let lockPath = run.appendingPathComponent("supervisor.lock").path
+        XCTAssertTrue(FileManager.default.createFile(atPath: lockPath, contents: nil))
+        XCTAssertFalse(StorageLocation.hvfMachineRunning(paths: paths), "an unheld lock file is a stopped machine")
+
+        // The supervisor holds its lock exclusively while the machine runs.
+        let held = open(lockPath, O_RDONLY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(held, 0)
+        XCTAssertEqual(flock(held, LOCK_EX | LOCK_NB), 0)
+        defer { close(held) }
+        XCTAssertTrue(StorageLocation.hvfMachineRunning(paths: paths))
+
+        let control = Control()
+        let target = root.appendingPathComponent("ext/micropod")
+        for attempt in ["apply", "reset"] {
+            do {
+                if attempt == "apply" {
+                    try await StorageLocation.apply(
+                        root: target.path, migrate: true, paths: paths, control: { try await control($0) })
+                } else {
+                    try await StorageLocation.reset(migrate: true, paths: paths, control: { try await control($0) })
+                }
+                XCTFail("\(attempt) must refuse while the machine runs")
+            } catch {
+                XCTAssertTrue("\(error)".contains("micropod machine stop"), "\(error)")
+            }
+        }
+        XCTAssertEqual(control.calls, [], "nothing was stopped")
+        XCTAssertNil(
+            try? FileManager.default.destinationOfSymbolicLink(
+                atPath: paths.micropodHome.appendingPathComponent("hvf").path), "the machine's data did not move")
+    }
+
+    func testMigrationKeepsTheMachineDisksSparse() async throws {
+        let hvf = paths.micropodHome.appendingPathComponent("hvf")
+        try FileManager.default.createDirectory(at: hvf, withIntermediateDirectories: true)
+        let disk = hvf.appendingPathComponent("disk.ext4")
+        XCTAssertTrue(FileManager.default.createFile(atPath: disk.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: disk)
+        try handle.truncate(atOffset: 256 << 20)
+        try handle.seek(toOffset: 128 << 20)
+        try handle.write(contentsOf: Data(repeating: 7, count: 64 << 10))
+        try handle.close()
+        let target = root.appendingPathComponent("ext/micropod")
+
+        try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+
+        var copied = stat()
+        XCTAssertEqual(lstat(target.appendingPathComponent("micropod/hvf/disk.ext4").path, &copied), 0)
+        XCTAssertEqual(copied.st_size, 256 << 20)
+        XCTAssertLessThan(Int64(copied.st_blocks) * 512, 16 << 20, "the 256 MiB image holding 64 KiB stayed sparse")
+    }
+
     // MARK: - Drive discovery
 
     private func vol(

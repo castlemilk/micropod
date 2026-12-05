@@ -479,6 +479,7 @@ public enum StorageLocation {
         guard let oldRoot = config.root, let newRoot = config.resolvedRoot(mounted: volumes), newRoot != oldRoot else {
             return []
         }
+        try refuseWhileHVFMachineRuns(paths)
         let fm = FileManager.default
         let newURL = URL(fileURLWithPath: newRoot)
         var relinked: [String] = []
@@ -515,10 +516,14 @@ public enum StorageLocation {
     }
 
     /// Moves every tree under `root` and points its default path there.
-    /// `migrate` copies the current data across (`ditto`, preserving
-    /// sparseness and clones within the source); without it the new location
-    /// starts empty. The old data is kept as `<default>.pre-relocate` either
-    /// way; `removeOldData` deletes it. `progress` reports each step.
+    /// `migrate` copies the current data across (`TreeCopy`, which keeps the
+    /// holes in the HVF machine's sparse disk images; APFS clones are copied
+    /// as separate files); without it the new location starts empty. The old
+    /// data is kept as `<default>.pre-relocate` either way; `removeOldData`
+    /// deletes it. `progress` reports each step.
+    ///
+    /// Refuses while the HVF machine runs: `control` stops only Apple's
+    /// `container` runtime, and the machine keeps its disk images open.
     public static func apply(
         root: String, migrate: Bool, paths: Paths = Paths(), control: SystemControl,
         estimate: @Sendable ([URL]) -> Int64 = { estimateBytes(of: $0) },
@@ -526,6 +531,7 @@ public enum StorageLocation {
     ) async throws {
         let problems = validate(root: root, paths: paths)
         if let first = problems.first { throw MicropodError.message(first.description) }
+        try refuseWhileHVFMachineRuns(paths)
         let rootURL = URL(fileURLWithPath: root).standardizedFileURL
         let targetVolume = volume(containing: rootURL)
         // Refuse before stopping anything when the copy cannot fit.
@@ -561,7 +567,7 @@ public enum StorageLocation {
                         throw MicropodError.message(Problem.targetNotEmpty(target.path).description)
                     }
                     progress(.copy(name: name, from: dataAt.path, to: target.path))
-                    try runDitto(from: dataAt, to: target)
+                    try TreeCopy.copy(from: dataAt, to: target)
                 } else {
                     try fm.createDirectory(at: target, withIntermediateDirectories: true)
                 }
@@ -599,13 +605,14 @@ public enum StorageLocation {
     /// back with `migrate`) and clears the setting.
     public static func reset(migrate: Bool, paths: Paths = Paths(), control: SystemControl) async throws {
         let fm = FileManager.default
+        try refuseWhileHVFMachineRuns(paths)
         try await control(false)
         for (_, source, _) in paths.trees(under: paths.home) {
             guard let link = try? fm.destinationOfSymbolicLink(atPath: source.path) else { continue }
             let target = URL(fileURLWithPath: link)
             try fm.removeItem(at: source)
             if migrate, fm.fileExists(atPath: target.path) {
-                try runDitto(from: target, to: source)
+                try TreeCopy.copy(from: target, to: source)
             } else {
                 try fm.createDirectory(at: source, withIntermediateDirectories: true)
             }
@@ -629,17 +636,30 @@ public enum StorageLocation {
         return removed
     }
 
-    static func runDitto(from source: URL, to target: URL) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        process.arguments = [source.path, target.path]
-        let errors = Pipe()
-        process.standardError = errors
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            throw MicropodError.message("copying \(source.path) to \(target.path) failed: \(message)")
+    /// True while an HVF machine supervisor holds `hvf/run/supervisor.lock`
+    /// (followed through a moved `hvf` link). The machine keeps `disk.ext4` and
+    /// `caches.ext4` open and written: a copy taken then is not
+    /// crash-consistent, and moving the tree aside leaves the VMM writing into
+    /// the copy kept as `.pre-relocate`.
+    public static func hvfMachineRunning(paths: Paths = Paths()) -> Bool {
+        let lock = paths.micropodHome.appendingPathComponent("hvf/run/supervisor.lock").path
+        let fd = open(lock, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        while true {
+            if flock(fd, LOCK_SH | LOCK_NB) == 0 {
+                flock(fd, LOCK_UN)
+                return false
+            }
+            if errno == EINTR { continue }
+            return errno == EWOULDBLOCK
         }
+    }
+
+    static func refuseWhileHVFMachineRuns(_ paths: Paths) throws {
+        guard hvfMachineRunning(paths: paths) else { return }
+        throw MicropodError.message(
+            "the hvf machine is running and holds its disk images open: stop it first with "
+                + "`micropod machine stop` (running containers stop), then retry")
     }
 }
