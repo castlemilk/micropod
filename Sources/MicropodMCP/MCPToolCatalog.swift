@@ -321,7 +321,7 @@ enum MCPToolCatalog {
         MCPTool(
             name: "cache_policy",
             description:
-                "Show the active HVF machine dependency cache policy (defaultTrust, dockerSocket, sharedL0, goProxy, npmRegistry, tools, budget)."
+                "Show the active HVF machine dependency cache policy (defaultTrust, dockerSocket, imageNames, sharedL0, goProxy, npmRegistry, tools, budget)."
         ),
         MCPTool(
             name: "cache_policy_set",
@@ -332,8 +332,12 @@ enum MCPToolCatalog {
                 .boolean("shared_l0", "Share the gomod, npm and pnpm stores across scopes (fleet L0)."),
                 .choice(
                     "default_trust", ["trusted", "untrusted"],
-                    "Trust tier of containers naming none: untrusted ones only read the shared caches."),
-                .boolean("proxy_untrusted", "Also give untrusted containers go_proxy and npm_registry."),
+                    "Trust tier of containers naming none: untrusted ones only read the shared caches. Accepted only "
+                        + "over the owner's API socket."),
+                .boolean(
+                    "proxy_untrusted",
+                    "Also give untrusted containers go_proxy and npm_registry. Accepted only over the owner's API "
+                        + "socket."),
                 .choice(
                     "docker_socket", ["trusted", "any"],
                     "Who may bind /var/run/docker.sock: trusted containers only, or any (shared-engine rig). "
@@ -342,11 +346,23 @@ enum MCPToolCatalog {
                     "default_limits", ["job", "none"],
                     "What a container naming no limit gets: job (1 CPU, 1 GiB, 512 processes) or none (no CPU "
                         + "quota, the machine's memory). Accepted only over the owner's API socket."),
+                .choice(
+                    "image_names", ["shared", "family"],
+                    "Whose image names a job's tag, build, load and pull write: shared (the machine's one set, which "
+                        + "every job and the Mac's owner run by tag) or family (each job family's own). Accepted only "
+                        + "over the owner's API socket."),
                 .string(
-                    "go_proxy", "GOPROXY for containers, e.g. http://10.42.0.1:7677/go|direct; off or \"\" clears it."),
-                .string("npm_registry", "npm registry URL for containers; off or \"\" clears it."),
+                    "go_proxy",
+                    "GOPROXY for containers, e.g. http://10.42.0.1:7677/go|direct; off or \"\" clears it. Accepted "
+                        + "only over the owner's API socket."),
                 .string(
-                    "default_scope", "Scope for containers naming none; none attaches only to containers naming one."),
+                    "npm_registry",
+                    "npm registry URL for containers; off or \"\" clears it. Accepted only over the owner's API "
+                        + "socket."),
+                .string(
+                    "default_scope",
+                    "Scope for containers naming none; none attaches only to containers naming one. Accepted only "
+                        + "over the owner's API socket."),
                 .size("max_bytes", "Janitor byte ceiling, e.g. 50g; 0 clears it."),
                 .integer("max_age_days", "Janitor idle-age cap in days; 0 clears it.", in: 0...36_500),
             ]),

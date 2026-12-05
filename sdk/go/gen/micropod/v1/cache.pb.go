@@ -1349,8 +1349,17 @@ type CachePolicy struct {
 	// (1 CPU, 1 GiB, 512 processes) or none (no CPU quota, the machine's
 	// memory, 65536 processes). Unset is job.
 	DefaultLimits *string `protobuf:"bytes,19,opt,name=default_limits,json=defaultLimits,proto3,oneof" json:"default_limits,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Whose image names a job's tag, build, load and pull write: shared (the
+	// machine's one set of names) or family (a job family's names are its own,
+	// never the machine's). Unset is shared.
+	ImageNames *string `protobuf:"bytes,20,opt,name=image_names,json=imageNames,proto3,oneof" json:"image_names,omitempty"`
+	// What the running machine's guest applies of image_names (shared or
+	// family), read from the policy file it reads; image_names is what
+	// machine.json says. Set only by GetCachePolicy, and only while a machine
+	// runs.
+	ImageNamesApplied *string `protobuf:"bytes,21,opt,name=image_names_applied,json=imageNamesApplied,proto3,oneof" json:"image_names_applied,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *CachePolicy) Reset() {
@@ -1512,6 +1521,20 @@ func (x *CachePolicy) GetDockerSocket() string {
 func (x *CachePolicy) GetDefaultLimits() string {
 	if x != nil && x.DefaultLimits != nil {
 		return *x.DefaultLimits
+	}
+	return ""
+}
+
+func (x *CachePolicy) GetImageNames() string {
+	if x != nil && x.ImageNames != nil {
+		return *x.ImageNames
+	}
+	return ""
+}
+
+func (x *CachePolicy) GetImageNamesApplied() string {
+	if x != nil && x.ImageNamesApplied != nil {
+		return *x.ImageNamesApplied
 	}
 	return ""
 }
@@ -2303,7 +2326,12 @@ func (x *CacheStringList) GetValues() []string {
 
 // Every field is a change when set. "" clears go_proxy and npm_registry; 0
 // clears max_bytes, max_age_days and min_free_bytes (as null does in PUT
-// /v1/caches/policy).
+// /v1/caches/policy). The fields that change a container's trust tier or
+// where its dependencies come from (allowed_scopes, default_scope,
+// default_trust, proxy_untrusted, go_proxy, npm_registry, docker_socket,
+// default_limits, image_names) are changed only on the owner's private
+// socket: a call over loopback TCP that names one is refused
+// (permission_denied) and writes nothing.
 type SetCachePolicyRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Mode           *string                `protobuf:"bytes,1,opt,name=mode,proto3,oneof" json:"mode,omitempty"`
@@ -2326,6 +2354,9 @@ type SetCachePolicyRequest struct {
 	// job or none. Changed only on the owner's private socket, like
 	// docker_socket.
 	DefaultLimits *string `protobuf:"bytes,16,opt,name=default_limits,json=defaultLimits,proto3,oneof" json:"default_limits,omitempty"`
+	// shared or family. Changed only on the owner's private socket, like
+	// docker_socket.
+	ImageNames    *string `protobuf:"bytes,17,opt,name=image_names,json=imageNames,proto3,oneof" json:"image_names,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2468,6 +2499,13 @@ func (x *SetCachePolicyRequest) GetDockerSocket() string {
 func (x *SetCachePolicyRequest) GetDefaultLimits() string {
 	if x != nil && x.DefaultLimits != nil {
 		return *x.DefaultLimits
+	}
+	return ""
+}
+
+func (x *SetCachePolicyRequest) GetImageNames() string {
+	if x != nil && x.ImageNames != nil {
+		return *x.ImageNames
 	}
 	return ""
 }
@@ -3017,7 +3055,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x05units\x18\x01 \x03(\tR\x05units\"g\n" +
 	"\rCacheBuildKit\x12'\n" +
 	"\x0fregister_buildx\x18\x01 \x01(\bR\x0eregisterBuildx\x12-\n" +
-	"\x05extra\x18\x02 \x01(\v2\x17.google.protobuf.StructR\x05extra\"\xd6\x06\n" +
+	"\x05extra\x18\x02 \x01(\v2\x17.google.protobuf.StructR\x05extra\"\xd9\a\n" +
 	"\vCachePolicy\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x12\n" +
 	"\x04mode\x18\x02 \x01(\tR\x04mode\x12#\n" +
@@ -3040,7 +3078,10 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\bbuildkit\x18\x10 \x01(\v2\x1a.micropod.v1.CacheBuildKitR\bbuildkit\x12-\n" +
 	"\x05extra\x18\x11 \x01(\v2\x17.google.protobuf.StructR\x05extra\x12(\n" +
 	"\rdocker_socket\x18\x12 \x01(\tH\x06R\fdockerSocket\x88\x01\x01\x12*\n" +
-	"\x0edefault_limits\x18\x13 \x01(\tH\aR\rdefaultLimits\x88\x01\x01B\x10\n" +
+	"\x0edefault_limits\x18\x13 \x01(\tH\aR\rdefaultLimits\x88\x01\x01\x12$\n" +
+	"\vimage_names\x18\x14 \x01(\tH\bR\n" +
+	"imageNames\x88\x01\x01\x123\n" +
+	"\x13image_names_applied\x18\x15 \x01(\tH\tR\x11imageNamesApplied\x88\x01\x01B\x10\n" +
 	"\x0e_default_trustB\v\n" +
 	"\t_go_proxyB\x0f\n" +
 	"\r_npm_registryB\f\n" +
@@ -3049,7 +3090,9 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\r_max_age_daysB\x11\n" +
 	"\x0f_min_free_bytesB\x10\n" +
 	"\x0e_docker_socketB\x11\n" +
-	"\x0f_default_limits\"\x86\a\n" +
+	"\x0f_default_limitsB\x0e\n" +
+	"\f_image_namesB\x16\n" +
+	"\x14_image_names_applied\"\x86\a\n" +
 	"\vCacheStatus\x12\x12\n" +
 	"\x04root\x18\x01 \x01(\tR\x04root\x12\x1f\n" +
 	"\vmount_point\x18\x02 \x01(\tR\n" +
@@ -3142,7 +3185,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	" \x01(\x04H\x00R\fskippedDirty\x88\x01\x01B\x10\n" +
 	"\x0e_skipped_dirty\")\n" +
 	"\x0fCacheStringList\x12\x16\n" +
-	"\x06values\x18\x01 \x03(\tR\x06values\"\xcc\a\n" +
+	"\x06values\x18\x01 \x03(\tR\x06values\"\x99\b\n" +
 	"\x15SetCachePolicyRequest\x12\x17\n" +
 	"\x04mode\x18\x01 \x01(\tH\x00R\x04mode\x88\x01\x01\x12(\n" +
 	"\rdefault_scope\x18\x02 \x01(\tH\x01R\fdefaultScope\x88\x01\x01\x12C\n" +
@@ -3163,7 +3206,9 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"maxAgeDays\x88\x01\x01\x12)\n" +
 	"\x0emin_free_bytes\x18\x0e \x01(\x04H\vR\fminFreeBytes\x88\x01\x01\x12=\n" +
 	"\rdocker_socket\x18\x0f \x01(\tB\x13\xbaH\x10r\x0eR\atrustedR\x03anyH\fR\fdockerSocket\x88\x01\x01\x12<\n" +
-	"\x0edefault_limits\x18\x10 \x01(\tB\x10\xbaH\rr\vR\x03jobR\x04noneH\rR\rdefaultLimits\x88\x01\x01B\a\n" +
+	"\x0edefault_limits\x18\x10 \x01(\tB\x10\xbaH\rr\vR\x03jobR\x04noneH\rR\rdefaultLimits\x88\x01\x01\x12;\n" +
+	"\vimage_names\x18\x11 \x01(\tB\x15\xbaH\x12r\x10R\x06sharedR\x06familyH\x0eR\n" +
+	"imageNames\x88\x01\x01B\a\n" +
 	"\x05_modeB\x10\n" +
 	"\x0e_default_scopeB\x0e\n" +
 	"\f_go_trimpathB\x12\n" +
@@ -3179,7 +3224,8 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\r_max_age_daysB\x11\n" +
 	"\x0f_min_free_bytesB\x10\n" +
 	"\x0e_docker_socketB\x11\n" +
-	"\x0f_default_limits\"f\n" +
+	"\x0f_default_limitsB\x0e\n" +
+	"\f_image_names\"f\n" +
 	"\x16SetCachePolicyResponse\x120\n" +
 	"\x06policy\x18\x01 \x01(\v2\x18.micropod.v1.CachePolicyR\x06policy\x12\x1a\n" +
 	"\bwarnings\x18\x02 \x03(\tR\bwarnings\"\xc4\x01\n" +

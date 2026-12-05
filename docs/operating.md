@@ -94,9 +94,48 @@ Details: [shared-engine-rig.md, Sizing the machine](shared-engine-rig.md#sizing-
 | `micropod machine disk [grow]` | disk sizes; grows a stopped machine's disks | no |
 | `micropod machine capacity`, `top`, `logs` | headroom, per-container use, console log | no |
 | `micropod machine docker-endpoint` | prints `unix://…/run/docker.sock` for `DOCKER_HOST` | no |
+| `micropod machine cache policy [--image-names …]` | the policy every container gets; see below | no; applies at once |
+| `micropod machine host-ports [show\|allow\|deny]` | the Mac's loopback ports containers reach; see below | no; at the next start |
+| `micropod machine host-reach [show\|refuse\|allow]` | whether containers reach the Mac's own addresses; see below | no; at the next start |
 
 The MCP tool `machine_control` and the API's `ControlMachine` refuse a stop or restart while containers run unless
 `force` is set. The CLI's `machine stop` and `machine restart` do not check.
+
+## What containers reach and write
+
+Three settings decide what jobs on a shared machine can touch beyond their own containers. All three are the owner's:
+the CLI sets each, and no API route changes the last two.
+
+| Setting | Command | machine.json | Applies |
+| --- | --- | --- | --- |
+| whose image names a job's tag, build, load and pull write | `micropod machine cache policy --image-names family\|shared` | `cache.imageNames` (absent: `shared`) | at once |
+| the Mac's loopback ports containers reach at `10.42.0.1:<port>` | `micropod machine host-ports allow\|deny <port>…` | `allowHostPorts` | at the next start |
+| whether containers reach the Mac's own addresses and the networks only it reaches | `micropod machine host-reach refuse\|allow` | `hostReach` (absent: `refuse`) | at the next start |
+
+```bash
+micropod machine cache policy --image-names family   # each job family's names are its own
+micropod machine host-ports allow 7678                # says "restart pending" while the running machine differs
+micropod machine host-reach refuse
+micropod machine restart                              # applies the last two; only while nothing runs
+micropod machine status --json | jq '{imageNames: .cachePolicy.imageNames, hostPorts, hostReach}'
+```
+
+Each command validates before it writes machine.json (with the same atomic writer as every other change), refuses a
+value it does not know without writing anything, takes `--json`, and never restarts the machine: `host-ports` and
+`host-reach` print whether a restart is pending (`restartPending` in `--json`). A change that exposes more says what in
+a `warning:` line: `--image-names shared` lets any job write the names this Mac's owner runs by tag, `host-ports allow`
+lets every container, of any trust tier, reach whatever listens on that port, and `host-reach allow` lets containers
+reach every service on the Mac's own addresses and every network only it reaches (VM bridges, VPNs).
+
+Over the API, `imageNames` is changed only on the owner's private socket (`PUT /v1/caches/policy`, `SetCachePolicy`,
+the MCP tool `cache_policy_set`), as are the other policy fields that change a container's trust tier or where its
+dependencies come from (`dockerSocket`, `defaultLimits`, `defaultTrust`, `proxyUntrusted`, `goProxy`, `npmRegistry`,
+`allowedScopes`, `defaultScope`); a request over loopback TCP that names one is refused with `permission_denied`. No
+API route changes `allowHostPorts` or `hostReach`. `GET /v1/caches/policy` reports `imageNames` (what machine.json
+says) and, while the machine runs, `imageNamesApplied` (what its guest applies). Writers of machine.json from these
+commands and the policy API take `run/config.lock` around their load, change and save. Details:
+[shared-engine-rig.md](shared-engine-rig.md#imagenames-family-default-shared) and
+[The Mac's own services](shared-engine-rig.md#the-macs-own-services).
 
 ## Bind mounts: one workspace root
 

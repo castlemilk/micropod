@@ -273,6 +273,10 @@ public nonisolated struct Micropod_V1_RigCachePolicySummary: Sendable {
   /// (CachePolicy.default_limits as the guest applies it).
   public var defaultLimits: String = String()
 
+  /// shared or family: whose image names a job writes
+  /// (CachePolicy.image_names as the guest applies it).
+  public var imageNames: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2699,7 +2703,7 @@ nonisolated extension Micropod_V1_RigHVFHealth: SwiftProtobuf.Message, SwiftProt
 
 nonisolated extension Micropod_V1_RigCachePolicySummary: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RigCachePolicySummary"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}mode\0\u{3}shared_l0\0\u{3}default_trust\0\u{3}go_proxy\0\u{3}tool_count\0\u{3}docker_socket\0\u{3}default_limits\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}mode\0\u{3}shared_l0\0\u{3}default_trust\0\u{3}go_proxy\0\u{3}tool_count\0\u{3}docker_socket\0\u{3}default_limits\0\u{3}image_names\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2714,6 +2718,7 @@ nonisolated extension Micropod_V1_RigCachePolicySummary: SwiftProtobuf.Message, 
       case 5: try { try decoder.decodeSingularInt32Field(value: &self.toolCount) }()
       case 6: try { try decoder.decodeSingularStringField(value: &self.dockerSocket) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self.defaultLimits) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.imageNames) }()
       default: break
       }
     }
@@ -2741,6 +2746,9 @@ nonisolated extension Micropod_V1_RigCachePolicySummary: SwiftProtobuf.Message, 
     if !self.defaultLimits.isEmpty {
       try visitor.visitSingularStringField(value: self.defaultLimits, fieldNumber: 7)
     }
+    if !self.imageNames.isEmpty {
+      try visitor.visitSingularStringField(value: self.imageNames, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2752,6 +2760,7 @@ nonisolated extension Micropod_V1_RigCachePolicySummary: SwiftProtobuf.Message, 
     if lhs.toolCount != rhs.toolCount {return false}
     if lhs.dockerSocket != rhs.dockerSocket {return false}
     if lhs.defaultLimits != rhs.defaultLimits {return false}
+    if lhs.imageNames != rhs.imageNames {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

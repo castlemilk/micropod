@@ -1180,6 +1180,22 @@
             ],
             "title": "default_limits",
             "description": "What a container that names no CPU, memory or process limit gets: job\n (1 CPU, 1 GiB, 512 processes) or none (no CPU quota, the machine's\n memory, 65536 processes). Unset is job."
+          },
+          "imageNames": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "image_names",
+            "description": "Whose image names a job's tag, build, load and pull write: shared (the\n machine's one set of names) or family (a job family's names are its own,\n never the machine's). Unset is shared."
+          },
+          "imageNamesApplied": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "image_names_applied",
+            "description": "What the running machine's guest applies of image_names (shared or\n family), read from the policy file it reads; image_names is what\n machine.json says. Set only by GetCachePolicy, and only while a machine\n runs."
           }
         },
         "title": "CachePolicy",
@@ -2403,11 +2419,23 @@
               "none"
             ],
             "description": "job or none. Changed only on the owner's private socket, like\n docker_socket."
+          },
+          "imageNames": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "image_names",
+            "enum": [
+              "shared",
+              "family"
+            ],
+            "description": "shared or family. Changed only on the owner's private socket, like\n docker_socket."
           }
         },
         "title": "SetCachePolicyRequest",
         "additionalProperties": false,
-        "description": "Every field is a change when set. \"\" clears go_proxy and npm_registry; 0\n clears max_bytes, max_age_days and min_free_bytes (as null does in PUT\n /v1/caches/policy)."
+        "description": "Every field is a change when set. \"\" clears go_proxy and npm_registry; 0\n clears max_bytes, max_age_days and min_free_bytes (as null does in PUT\n /v1/caches/policy). The fields that change a container's trust tier or\n where its dependencies come from (allowed_scopes, default_scope,\n default_trust, proxy_untrusted, go_proxy, npm_registry, docker_socket,\n default_limits, image_names) are changed only on the owner's private\n socket: a call over loopback TCP that names one is refused\n (permission_denied) and writes nothing."
       },
       "micropod.v1.SetCachePolicyResponse": {
         "type": "object",

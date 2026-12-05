@@ -24,6 +24,7 @@ import Synchronization
 /// <root>/run/supervisor.lock held (flock) by the one live supervisor
 /// <root>/run/start.lock      serialises clients that launch a supervisor
 /// <root>/run/install.lock    held by `machine install` for its whole run
+/// <root>/run/config.lock     held across each load, change and save of machine.json
 /// <root>/run/state.json      HVFMachineState, written by the supervisor
 /// <root>/run/containers.json HVFContainerIndex: the machine's container ids
 ///                            and names, so routing works while it is stopped
@@ -141,6 +142,10 @@ public struct HVFMachineLayout: Sendable, Equatable {
     public var installLock: URL { runDirectory.appendingPathComponent("install.lock") }
     /// Serialises writers of `resourcesRecord`.
     var resourcesLock: URL { runDirectory.appendingPathComponent("resources.lock") }
+    /// Held across a load, change and save of machine.json
+    /// (`HVFMachineConfig.withConfigLock`), so two writers never both save
+    /// what they loaded before the other's change.
+    public var configLock: URL { runDirectory.appendingPathComponent("config.lock") }
     public var state: URL { runDirectory.appendingPathComponent("state.json") }
     public var containerIndex: URL { runDirectory.appendingPathComponent("containers.json") }
     var containerIndexLock: URL { runDirectory.appendingPathComponent("containers.lock") }
@@ -315,7 +320,8 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     /// Host loopback TCP ports reachable from inside the guest via `10.42.0.1:<port>`
     /// (`host.micropod.internal:<port>`). Passed as `--allow-host-port` to `micropod-vmm`;
     /// every container in the machine reaches them as a local client. Micropod's
-    /// control ports are refused (`HVFHostPortAllowlist.controlPorts`).
+    /// control ports are refused (`HVFHostPortAllowlist.controlPorts`). Edited by
+    /// `micropod machine host-ports`; applies at the next start.
     public var allowHostPorts: [UInt16]
     /// The rig dependency proxy's host port: opened to the guest when, and
     /// only when, the cache policy's `goProxy` or `npmRegistry` names it at
@@ -348,7 +354,8 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     /// Whether containers reach this Mac's own addresses
     /// (`HVFHostReachPlan`): "refuse", also when absent (nil), or "allow",
     /// the behaviour before micropod-vmm refused them (`--host-reach
-    /// allow`), for a development machine only. Applies at the next start.
+    /// allow`), for a development machine only. Edited by `micropod machine
+    /// host-reach`; applies at the next start.
     public var hostReach: String?
     /// Additional macOS host directories exposed via Virtio-FS (`--share mp-vol-<name>:<hostPath>`)
     /// beyond the primary `workspace` share. Access is governed per-project/per-runner by `volumes`.
@@ -503,6 +510,22 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     }
 
     private static let keptConfigs = Mutex<[String: (identity: FileIdentity, config: HVFMachineConfig)]>([:])
+
+    /// `body` (a load, change and save of `layout.config`) under
+    /// `layout.configLock`. Without it two writers that loaded the same file
+    /// each save their own change, and the second silently undoes the first
+    /// (an `imageNames` back to shared, a port closed again). Held only for
+    /// the edit: never across a machine start or a guest call that can wait.
+    public static func withConfigLock<T>(
+        _ layout: HVFMachineLayout, wait: Duration = .seconds(10), _ body: () throws -> T
+    ) throws -> T {
+        guard let lock = try HVFFileLock.acquire(layout.configLock, wait: wait) else {
+            throw MicropodError.message(
+                "unavailable: another change of \(layout.config.path) is being saved; nothing was written, retry")
+        }
+        defer { lock.release() }
+        return try body()
+    }
 
     public func save(to url: URL) throws {
         try validate()

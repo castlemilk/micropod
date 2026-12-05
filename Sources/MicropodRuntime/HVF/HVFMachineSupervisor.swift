@@ -504,6 +504,7 @@ public actor HVFMachineSupervisor {
             // changed it since this supervisor started).
             let policy = try HVFMachineCachePolicy.writeGuestFile(layout: layout, fallback: config)
             log("cache policy: \(policy.summary) (\(layout.cachePolicyFile.path))")
+            for warning in policy.loadWarnings { log("WARNING: \(warning)") }
             let volPolicy = try HVFMachineVolumePolicy.writeGuestFile(layout: layout, fallback: config)
             if !volPolicy.shares.isEmpty || !volPolicy.grants.isEmpty {
                 log(

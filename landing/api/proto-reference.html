@@ -9159,6 +9159,25 @@ container of any tier; a shared-engine rig). Unset is trusted. </p></td>
 memory, 65536 processes). Unset is job. </p></td>
                 </tr>
               
+                <tr>
+                  <td>image_names</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Whose image names a job&#39;s tag, build, load and pull write: shared (the
+machine&#39;s one set of names) or family (a job family&#39;s names are its own,
+never the machine&#39;s). Unset is shared. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>image_names_applied</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>What the running machine&#39;s guest applies of image_names (shared or
+family), read from the policy file it reads; image_names is what
+machine.json says. Set only by GetCachePolicy, and only while a machine
+runs. </p></td>
+                </tr>
+              
             </tbody>
           </table>
 
@@ -10540,7 +10559,7 @@ be positive. </p></td>
         
       
         <h3 id="micropod.v1.SetCachePolicyRequest">SetCachePolicyRequest</h3>
-        <p>Every field is a change when set. "" clears go_proxy and npm_registry; 0</p><p>clears max_bytes, max_age_days and min_free_bytes (as null does in PUT</p><p>/v1/caches/policy).</p>
+        <p>Every field is a change when set. "" clears go_proxy and npm_registry; 0</p><p>clears max_bytes, max_age_days and min_free_bytes (as null does in PUT</p><p>/v1/caches/policy). The fields that change a container's trust tier or</p><p>where its dependencies come from (allowed_scopes, default_scope,</p><p>default_trust, proxy_untrusted, go_proxy, npm_registry, docker_socket,</p><p>default_limits, image_names) are changed only on the owner's private</p><p>socket: a call over loopback TCP that names one is refused</p><p>(permission_denied) and writes nothing.</p>
 
         
           <table class="field-table">
@@ -10660,6 +10679,14 @@ loopback TCP that names it is refused (permission_denied). </p></td>
                   <td><a href="#string">string</a></td>
                   <td>optional</td>
                   <td><p>job or none. Changed only on the owner&#39;s private socket, like
+docker_socket. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>image_names</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>shared or family. Changed only on the owner&#39;s private socket, like
 docker_socket. </p></td>
                 </tr>
               
@@ -16991,6 +17018,14 @@ Virtio-FS device detaches on the next machine restart). </p></td>
                   <td></td>
                   <td><p>job or none: what a container naming no limit gets
 (CachePolicy.default_limits as the guest applies it). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>image_names</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>shared or family: whose image names a job writes
+(CachePolicy.image_names as the guest applies it). </p></td>
                 </tr>
               
             </tbody>

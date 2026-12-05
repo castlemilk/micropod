@@ -44,7 +44,10 @@ extension APIHandlers {
                 return unary(CacheProto.prune(try await pruneCaches(body: Self.pruneBody(req))), binary: binary)
 
             case "GetCachePolicy":
-                return unary(CacheProto.policy(try cachePolicyInForce()), binary: binary)
+                let read = try cachePolicyRead()
+                var policy = CacheProto.policy(read.policy)
+                if let applied = read.imageNamesApplied { policy.imageNamesApplied = applied.rawValue }
+                return unary(policy, binary: binary)
 
             case "SetCachePolicy":
                 let req = try decode(Micropod_V1_SetCachePolicyRequest.self, body, binary: binary)
@@ -89,10 +92,43 @@ extension APIHandlers {
         try HVFMachineConfig.loadKept(from: hvfMachineClient().layout.config).effectiveCachePolicy
     }
 
+    /// `GET /v1/caches/policy`: the policy in force, and what the running
+    /// guest applies of `imageNames`.
+    func cachePolicyRead() throws -> HVFCachePolicyReadResponse {
+        let layout = hvfMachineClient().layout
+        return HVFCachePolicyReadResponse(
+            policy: try cachePolicyInForce(),
+            imageNamesApplied: HVFMachineCachePolicy.appliedImageNames(layout: layout))
+    }
+
+    /// The fields only the machine's owner changes, with the CLI flag that
+    /// changes each: who may be given a Docker socket, what a container that
+    /// names no limit may use, whose image names a job writes, the trust
+    /// tier of a container that names none, and where dependencies come
+    /// from (the proxies, which containers get them, and which scopes a
+    /// container may name or gets). Loopback TCP is open to every local
+    /// process (other macOS accounts, sandboxed apps that cannot open
+    /// api.sock, and through an allowed host port a container); the owner's
+    /// 0600 socket is not. Every writer of these fields uses that socket:
+    /// the CLI writes machine.json itself, Cuttlefish's policy wiring and the
+    /// app and MCP server go through `~/.micropod/api.sock`. The rest (mode,
+    /// tools, budgets, sharedL0, goTrimpath, pnpmLegacyEnv) change no tier
+    /// and no source: sharedL0 shares only stores whose tools verify every
+    /// read by content hash.
+    static let ownerOnlyPolicyFields: [(field: String, flag: String)] = [
+        ("dockerSocket", "--docker-socket trusted|any"), ("defaultLimits", "--default-limits job|none"),
+        ("imageNames", "--image-names shared|family"), ("defaultTrust", "--default-trust trusted|untrusted"),
+        ("proxyUntrusted", "--proxy-untrusted on|off"), ("goProxy", "--go-proxy URL|off"),
+        ("npmRegistry", "--npm-registry URL|off"), ("allowedScopes", "--allow-scopes a,b*"),
+        ("defaultScope", "--default-scope S|none"),
+    ]
+
     /// `PUT /v1/caches/policy`'s body: checked before machine.json is read,
     /// and machine.json must read cleanly (a config that fails to load is an
-    /// error, never replaced by the defaults). Saves machine.json and renders
-    /// the guest's copy, which a running guest picks up live.
+    /// error, never replaced by the defaults). Renders the guest's copy,
+    /// which a running guest picks up live, then saves machine.json, under
+    /// machine.json's writer lock: a failed save puts the guest's copy back,
+    /// so the two never disagree.
     func setCachePolicy(body: Data) throws -> HVFCachePolicyUpdateResponse {
         let patch = try RequestFields(body, allowed: Self.cachePolicyFields, what: "cache policy")
         guard !patch.namesNothing(clearable: Self.cachePolicyClearableFields) else {
@@ -100,13 +136,7 @@ extension APIHandlers {
                 message: "cache policy: name at least one field to change "
                     + "(\(Self.cachePolicyFields.sorted().joined(separator: ", "))); nothing was written")
         }
-        // Who may be given a Docker socket is the machine owner's to say:
-        // loopback TCP is open to every local process (and, through an
-        // allowed host port, to a container), the owner's socket is not.
-        // So is what a container that names no limit may use.
-        for (field, flag) in [
-            ("dockerSocket", "--docker-socket trusted|any"), ("defaultLimits", "--default-limits job|none"),
-        ] where patch.contains(field) && !RequestOrigin.ownerSocket {
+        for (field, flag) in Self.ownerOnlyPolicyFields where patch.contains(field) && !RequestOrigin.ownerSocket {
             throw OwnerSocketOnly(
                 message: "cache policy: \(field) is changed only on the owner's private API socket "
                     + "(or with `micropod cache policy \(flag)`); nothing was written")
@@ -114,14 +144,27 @@ extension APIHandlers {
         let client = hvfMachineClient()
         let layout = client.layout
         if layout.installInProgress { throw layout.installInProgressError() }
-        var cfg = try HVFMachineConfig.load(from: layout.config)
-        let policy = try Self.cachePolicy(cfg.effectiveCachePolicy, patchedWith: patch)
-        cfg.cache = policy
-        try cfg.save(to: layout.config)
-        try HVFMachineCachePolicy.write(policy, layout: layout)
-        // The saved policy, plus `warnings` when a policy URL opens no host
-        // port or names one the running machine has not opened.
-        return HVFCachePolicyUpdateResponse(saved: cfg, client: client)
+        let (saved, before) = try HVFMachineConfig.withConfigLock(layout) {
+            var cfg = try HVFMachineConfig.load(from: layout.config)
+            let before = cfg.effectiveCachePolicy
+            let policy = try Self.cachePolicy(before, patchedWith: patch)
+            cfg.cache = policy
+            try cfg.validate()
+            try HVFMachineCachePolicy.write(policy, layout: layout)
+            do {
+                try cfg.save(to: layout.config)
+            } catch {
+                try? HVFMachineCachePolicy.write(before, layout: layout)
+                throw error
+            }
+            return (cfg, before)
+        }
+        // The saved policy, plus `warnings`: what the change exposes, and a
+        // policy URL that opens no host port or names one the running
+        // machine has not opened.
+        return HVFCachePolicyUpdateResponse(
+            saved: saved, client: client,
+            exposures: HVFMachineCachePolicy.changeNotices(from: before, to: saved.effectiveCachePolicy).warnings)
     }
 
     func explainCache(_ container: String) async throws -> HVFContainerCacheExplain {
@@ -163,6 +206,7 @@ extension APIHandlers {
         if req.hasProxyUntrusted { body["proxyUntrusted"] = req.proxyUntrusted }
         if req.hasDockerSocket { body["dockerSocket"] = req.dockerSocket }
         if req.hasDefaultLimits { body["defaultLimits"] = req.defaultLimits }
+        if req.hasImageNames { body["imageNames"] = req.imageNames }
         if req.hasGoProxy { body["goProxy"] = req.goProxy }
         if req.hasNpmRegistry { body["npmRegistry"] = req.npmRegistry }
         if req.hasMaxBytes { body["maxBytes"] = req.maxBytes }
@@ -378,6 +422,7 @@ enum CacheProto {
             $0.proxyUntrusted = p.proxyUntrusted
             if let socket = p.dockerSocket { $0.dockerSocket = socket.rawValue }
             if let limits = p.defaultLimits { $0.defaultLimits = limits.rawValue }
+            if let names = p.imageNames { $0.imageNames = names.rawValue }
             if let proxy = p.goProxy { $0.goProxy = proxy }
             if let registry = p.npmRegistry { $0.npmRegistry = registry }
             if let bytes = p.maxBytes { $0.maxBytes = bytes }

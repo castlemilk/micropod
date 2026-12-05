@@ -453,7 +453,7 @@ final class APIHandlers: Sendable {
                 return try encodeJSONResponse(200, try await pruneCaches(body: request.body))
 
             case ("caches", .get) where segments == ["v1", "caches", "policy"]:
-                return try encodeJSONResponse(200, try cachePolicyInForce())
+                return try encodeJSONResponse(200, try cachePolicyRead())
 
             case ("caches", .put) where segments == ["v1", "caches", "policy"]:
                 return try encodeJSONResponse(200, try setCachePolicy(body: request.body))
@@ -1525,7 +1525,7 @@ extension APIHandlers {
     static let cachePolicyFields: Set<String> = [
         "mode", "defaultScope", "allowedScopes", "tools", "goTrimpath", "pnpmLegacyEnv", "sharedL0", "goProxy",
         "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "defaultTrust", "proxyUntrusted", "dockerSocket",
-        "defaultLimits",
+        "defaultLimits", "imageNames",
     ]
     /// The optional settings `null` clears.
     static let cachePolicyClearableFields: Set<String> = [
@@ -1569,6 +1569,12 @@ extension APIHandlers {
                 throw BadRequest(message: "cache policy: defaultLimits must be job or none, got '\(raw)'")
             }
             policy.defaultLimits = limits
+        }
+        if let raw = try fields.string("imageNames") {
+            guard let names = HVFMachineCachePolicy.ImageNames(rawValue: raw) else {
+                throw BadRequest(message: "cache policy: imageNames must be shared or family, got '\(raw)'")
+            }
+            policy.imageNames = names
         }
         if fields.contains("goProxy") {
             policy.goProxy = try fields.string("goProxy").flatMap { $0.isEmpty ? nil : $0 }

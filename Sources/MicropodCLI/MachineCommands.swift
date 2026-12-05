@@ -84,11 +84,25 @@ enum MachineCommands {
                                    [--allow-scopes a,b*] [--tools go,npm,…|all] [--go-trimpath on|off]
                                    [--default-trust trusted|untrusted] [--proxy-untrusted on|off]
                                    [--docker-socket trusted|any] [--default-limits job|none]
-                                   [--privileged off|host|trusted]
+                                   [--privileged off|host|trusted] [--image-names shared|family]
                                    [--pnpm-legacy-env on|off] [--register-buildx on|off]
                                                   the dependency-cache policy every container on the
                                                   machine's Docker socket gets (machine.json `cache`);
-                                                  applied at once while running
+                                                  applied at once while running. --image-names family:
+                                                  a job family's tag, build, load and pull write names
+                                                  of its own, never the machine's (shared, the default:
+                                                  one set of names every job writes)
+          micropod machine host-ports [show] | allow <port>… | deny <port>… [--json]
+                                                  the Mac's loopback ports containers reach at
+                                                  10.42.0.1:<port> (machine.json `allowHostPorts`);
+                                                  every container, of any trust tier, reaches an
+                                                  allowed port. Applies at the next start: says when a
+                                                  restart is pending, never restarts
+          micropod machine host-reach [show] | refuse | allow [--json]
+                                                  whether containers reach this Mac's own addresses and
+                                                  the networks only it reaches (machine.json
+                                                  `hostReach`; refuse, the default, leaves only the host
+                                                  ports). Applies at the next start, like host-ports
           micropod machine volume ls|share|grant|revoke|explain
                                                   attach extra macOS host directories (Virtio-FS shares,
                                                   e.g. /Volumes/…) and grant per-project or per-GitHub-
@@ -139,7 +153,8 @@ enum MachineCommands {
     static let hvfOnly: Set<String> = [
         "install", "start", "restart", "status", "capacity", "top", "serve", "docker-endpoint", "buildkit-endpoint",
         "link-socket",
-        "help", "cache", "volume", "volumes", "builder", "autostart", "disk", "resources", "resize",
+        "help", "cache", "volume", "volumes", "builder", "autostart", "disk", "resources", "resize", "host-ports",
+        "host-reach",
     ]
 
     /// The hvf machine command in a whole `micropod` argv, if it is one: the
@@ -237,6 +252,8 @@ enum MachineCommands {
                     rest, agent: HVFMachineAutostartAgent(layout: client.layout, environment: environment),
                     client: client, environment: environment, json: json)
             case "cache": try cache(rest, client: client, json: json)
+            case "host-ports": try MachineHostAccessCommands.hostPorts(rest, client: client, json: json)
+            case "host-reach": try MachineHostAccessCommands.hostReach(rest, client: client, json: json)
             case "volume", "volumes": try await MachineVolumeCommands.run(rest, client: client, json: json)
             case "drain": try await drain(rest, client: client, json: json)
             case "disk": try await disk(rest, layout: client.layout, json: json)
@@ -354,6 +371,9 @@ enum MachineCommands {
         var capabilities: HVFMachineCapabilities
         /// The effective cache policy (machine.json `cache`, else the defaults).
         var cachePolicy: HVFMachineCachePolicy
+        /// What the running machine's guest applies of `cachePolicy.imageNames`
+        /// (its rendered policy file); nil while no machine runs.
+        var imageNamesApplied: HVFMachineCachePolicy.ImageNames?
         /// The `caches:` line.
         var caches: String
         /// The `docker build:` line.
@@ -401,7 +421,9 @@ enum MachineCommands {
                 buildkitEndpoint: buildkit, installed: status.installed, missing: status.missing,
                 problem: status.problem, phase: status.phase.rawValue, supervisorAlive: status.supervisorAlive,
                 summary: status.summary, state: status.state, stateError: status.stateError,
-                capabilities: capabilities, cachePolicy: policy, caches: cachesLine, dockerBuild: buildLine,
+                capabilities: capabilities, cachePolicy: policy,
+                imageNamesApplied: HVFMachineCachePolicy.appliedImageNames(layout: client.layout), caches: cachesLine,
+                dockerBuild: buildLine,
                 hostPorts: hostPorts, hostReach: hostReach, diskFlush: diskFlush, cacheDisk: cacheDisk,
                 diskSizes: diskSizes)
             let encoder = JSONEncoder()
@@ -423,6 +445,7 @@ enum MachineCommands {
         }
         if status.installed {
             print("caches:     \(cachesLine)")
+            for warning in policy.loadWarnings { print("            warning: \(warning)") }
             print("cache disk: \(cacheDisk.summary)")
             print("docker build: \(buildLine)")
             print("host ports: \(hostPorts.summary)")
@@ -756,7 +779,7 @@ enum MachineCommands {
         "--mode", "--default-scope", "--allow-scopes", "--tools", "--go-trimpath", "--pnpm-legacy-env",
         "--register-buildx", "--share-l0", "--go-proxy", "--npm-registry", "--max-bytes", "--max-age-days",
         "--min-free-bytes", "--default-trust", "--proxy-untrusted", "--docker-socket",
-        "--default-limits", "--privileged",
+        "--default-limits", "--privileged", "--image-names",
     ]
 
     /// `machine capacity`: the report `GetMachineCapacity` answers, read
@@ -832,6 +855,7 @@ enum MachineCommands {
                     + "[--max-age-days N|off] [--min-free-bytes SIZE|off] "
                     + "[--default-trust trusted|untrusted] [--proxy-untrusted on|off] "
                     + "[--docker-socket trusted|any] [--default-limits job|none] [--privileged off|host|trusted] "
+                    + "[--image-names shared|family] "
                     + "[--go-trimpath on|off] [--pnpm-legacy-env on|off] [--register-buildx on|off]")
         }
         let parsed = try parseArgs(
@@ -850,19 +874,31 @@ enum MachineCommands {
             throw UsageError(message: "machine cache policy: `show` takes no flags")
         }
         if layout.installInProgress { throw layout.installInProgressError() }
-        var config = try HVFMachineConfig.load(from: layout.config)
-        let policy = try applyPolicyFlags(parsed, to: config.effectiveCachePolicy)
-        config.cache = policy
-        try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
-        try config.save(to: layout.config)
         // A live supervisor (booting or running) launched its VMM with the
-        // old file: replace it. Otherwise the next launch renders it.
-        var applied = false
-        if client.status().supervisorAlive {
-            try HVFMachineSupervisor.rewritePolicy(layout: layout)
-            applied = true
+        // old policy: its guest's copy is replaced first, and put back if
+        // machine.json cannot be saved, so the two never disagree. Otherwise
+        // the next launch renders machine.json.
+        let alive = client.status().supervisorAlive
+        let (before, policy) = try HVFMachineConfig.withConfigLock(layout) {
+            var config = try HVFMachineConfig.load(from: layout.config)
+            let before = config.effectiveCachePolicy
+            let policy = try applyPolicyFlags(parsed, to: before)
+            config.cache = policy
+            try config.validate()
+            try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
+            if alive { try HVFMachineCachePolicy.write(policy, layout: layout) }
+            do {
+                try config.save(to: layout.config)
+            } catch {
+                if alive { try? HVFMachineCachePolicy.write(before, layout: layout) }
+                throw error
+            }
+            return (before, policy)
         }
-        showPolicy(policy, layout: layout, json: json, applied: applied)
+        let (warnings, notes) = HVFMachineCachePolicy.changeNotices(from: before, to: policy)
+        for warning in warnings { FileHandle.standardError.write(Data("warning: \(warning)\n".utf8)) }
+        if !json { for note in notes { print("note: \(note)") } }
+        showPolicy(policy, layout: layout, json: json, applied: alive, warnings: warnings)
     }
 
     /// The policy with the flags in `parsed` applied and validated.
@@ -945,6 +981,13 @@ enum MachineCommands {
                     message: "machine cache policy: --privileged wants off, host or trusted, got '\(raw)'")
             }
             policy.privilegedContainers = privileged
+        }
+        if let raw = parsed.value("--image-names") {
+            guard let names = HVFMachineCachePolicy.ImageNames(rawValue: raw.lowercased()) else {
+                throw UsageError(
+                    message: "machine cache policy: --image-names wants shared or family, got '\(raw)'")
+            }
+            policy.imageNames = names
         }
         if let raw = parsed.value("--go-proxy") {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
@@ -1050,13 +1093,39 @@ enum MachineCommands {
         var file: String
         /// nil for `show`; true when the running machine's file was replaced.
         var applied: Bool?
+        /// What the running machine's guest applies of `imageNames`; nil while
+        /// no machine runs (`HVFMachineCachePolicy.appliedImageNames`).
+        var imageNamesApplied: HVFMachineCachePolicy.ImageNames?
+        /// What the change exposes (`HVFMachineCachePolicy.changeNotices`) and
+        /// what machine.json says that was read otherwise (`loadWarnings`);
+        /// nil when nothing.
+        var warnings: [String]?
     }
 
-    static func showPolicy(_ policy: HVFMachineCachePolicy, layout: HVFMachineLayout, json: Bool, applied: Bool?) {
+    static func showPolicy(
+        _ policy: HVFMachineCachePolicy, layout: HVFMachineLayout, json: Bool, applied: Bool?, warnings: [String] = []
+    ) {
+        let imageNamesApplied = HVFMachineCachePolicy.appliedImageNames(layout: layout)
+        var warnings = warnings
+        for warning in policy.loadWarnings {
+            warnings.append(warning)
+            FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
+        }
+        if let imageNamesApplied, imageNamesApplied != policy.effectiveImageNames {
+            let warning =
+                "the running engine applies image names \(imageNamesApplied.rawValue), not "
+                + "\(policy.effectiveImageNames.rawValue) as machine.json says: its copy of the policy was not "
+                + "rendered again; any `micropod machine cache policy` change (such as --image-names "
+                + "\(policy.effectiveImageNames.rawValue)) renders it"
+            warnings.append(warning)
+            FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
+        }
         if json {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            let report = PolicyReport(policy: policy, file: layout.cachePolicyFile.path, applied: applied)
+            let report = PolicyReport(
+                policy: policy, file: layout.cachePolicyFile.path, applied: applied,
+                imageNamesApplied: imageNamesApplied, warnings: warnings.isEmpty ? nil : warnings)
             if let data = try? encoder.encode(report) { print(String(decoding: data, as: UTF8.self)) }
             return
         }
@@ -1093,6 +1162,7 @@ enum MachineCommands {
                     ? " (a container naming no limit gets no CPU quota, the machine's memory and 65536 processes)"
                     : " (a container naming no limit gets 1 CPU, 1 GiB and 512 processes)"))
         print(privilegedLine(policy))
+        print(imageNamesLine(policy))
         if let gp = policy.goProxy { print("go proxy (L0):   \(gp)") }
         if let nr = policy.npmRegistry { print("npm proxy (L0):  \(nr)") }
         if let maxB = policy.maxBytes { print("budget ceiling:  \(CacheCommands.formatBytes(maxB))") }
@@ -1101,10 +1171,24 @@ enum MachineCommands {
         print("register buildx: \(onOff(policy.buildkit.registerBuildx))")
         if !policy.extra.isEmpty { print("other keys:      \(policy.extra.keys.sorted().joined(separator: ", "))") }
         switch applied {
-        case true?: print("applied (\(layout.cachePolicyFile.path))")
-        case false?: print("applies at next start")
+        case true?: print("applied (\(layout.cachePolicyFile.path)): the running engine reads it within seconds")
+        case false?: print("applies at next start (the machine is not running)")
         case nil: break
         }
+    }
+
+    /// The `image names:` line of `machine cache policy`.
+    static func imageNamesLine(_ policy: HVFMachineCachePolicy) -> String {
+        let meaning =
+            switch policy.effectiveImageNames {
+            case .shared:
+                "one set of names: a job's tag, build, load or pull writes the names every job and this Mac's "
+                    + "owner run by"
+            case .family:
+                "a job family's tag, build, load and pull write names of its own, never the machine's"
+            }
+        return "image names:     \(policy.effectiveImageNames.rawValue)"
+            + (policy.imageNames == nil ? " (not set)" : "") + " (\(meaning))"
     }
 
     /// The `privileged:` line of `machine cache policy`.

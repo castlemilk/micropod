@@ -101,6 +101,8 @@ public enum ControlPlaneJSON {
         if p.proxyUntrusted { out["proxyUntrusted"] = true }
         if p.hasDockerSocket { out["dockerSocket"] = p.dockerSocket }
         if p.hasDefaultLimits { out["defaultLimits"] = p.defaultLimits }
+        if p.hasImageNames { out["imageNames"] = p.imageNames }
+        if p.hasImageNamesApplied { out["imageNamesApplied"] = p.imageNamesApplied }
         var buildkit: [String: Any] = [:]
         for (key, value) in p.buildkit.extra.fields { buildkit[key] = foundation(jsonValue(value)) }
         buildkit["registerBuildx"] = p.buildkit.registerBuildx
@@ -356,6 +358,7 @@ public enum ControlPlaneJSON {
                 "defaultTrust": h.cachePolicy.defaultTrust, "goProxy": h.cachePolicy.goProxy,
                 "dockerSocket": h.cachePolicy.dockerSocket.isEmpty ? "trusted" : h.cachePolicy.dockerSocket,
                 "defaultLimits": h.cachePolicy.defaultLimits.isEmpty ? "job" : h.cachePolicy.defaultLimits,
+                "imageNames": h.cachePolicy.imageNames.isEmpty ? "shared" : h.cachePolicy.imageNames,
                 "toolCount": Int(h.cachePolicy.toolCount),
             ] as [String: Any],
             "depproxy": ["url": h.depproxy.url, "healthy": h.depproxy.healthy] as [String: Any],
