@@ -1,6 +1,6 @@
 ---
 name: micropod
-description: Drive the Micropod container engine on an Apple silicon Mac — the shared hvf Linux machine behind a Docker Engine socket — through its 81-tool MCP server, 12 Connect/gRPC services, REST /v1 API and CLI. Covers containers, compose, sandboxes, dependency caches, extra volumes, telemetry and updates, and which commands interrupt running work. Routes to micropod-setup, micropod-container-optimizer and micropod-cache-optimizer.
+description: Drive the Micropod container engine on an Apple silicon Mac — the shared hvf Linux machine behind a Docker Engine socket — through its 81-tool MCP server, 12 Connect/gRPC services, REST /v1 API and CLI. Covers containers, compose, building, pushing and smoke-testing linux/amd64 images, kind, sandboxes, dependency caches, extra volumes, telemetry and updates, and which commands interrupt running work. On the owner's Macs it is the only container engine: use it instead of OrbStack, Colima or Docker Desktop. Routes to micropod-setup, micropod-container-optimizer and micropod-cache-optimizer.
 ---
 
 # Micropod
@@ -51,9 +51,16 @@ reference. The rules that matter most:
 - **Needs the owner's approval on a shared rig:** anything that interrupts containers, any `--force`, deleting
   containers, images, volumes or caches, cache policy and runtime changes, adding or removing host shares, and update
   settings. On a Cuttlefish rig, `cuttle micropod upgrade` owns updates.
-- **Never:** delete `~/.micropod` or anything in it; delete the host's Go or package caches; remove or relink Docker
-  Desktop or OrbStack; bind-mount paths outside `$HOME` (`/tmp`, `/private/tmp`, `$TMPDIR`, `/Volumes/…` are refused —
-  use an extra volume grant).
+- **Never:** delete `~/.micropod` or anything in it; delete the host's Go or package caches; remove or relink another
+  runtime as a side effect of Micropod work; bind-mount paths outside `$HOME` (`/tmp`, `/private/tmp`, `$TMPDIR`,
+  `/Volumes/…` are refused — use an extra volume grant).
+- **On the owner's Macs (Gamma-128GB, Gamma-64GB, the Cuttlefish rigs) Micropod is the only engine.** Never install,
+  start or select OrbStack, Colima, Rancher Desktop, Lima or a Docker Desktop context (`desktop-linux`, `orbstack`,
+  `default`), and never point `DOCKER_HOST` elsewhere. When a step fails on Micropod, stop and report the command and
+  its exact error; do not move the work to another engine.
+- **Shared engine manners:** one heavy step at a time (an emulated `linux/amd64` stage or a large amd64 pull is heavy);
+  remove only what you created; never `docker system prune`, `docker image prune -a`, `docker buildx prune`, or remove
+  another job's builder, container or image.
 
 ## MCP server
 
@@ -105,6 +112,35 @@ micropod cache status
 micropod cache explain <container>
 micropod cache prune --max-bytes 16g --dry-run
 ```
+
+### Images: build, push, test (`linux/amd64` included)
+The docker CLI, buildx and compose work against the docker context `micropod`. Check it first:
+`docker context show` (`micropod`), `micropod machine status` (`machine: running`), `micropod docker status`.
+```bash
+# Build for linux/amd64 (cross-compile in a FROM --platform=$BUILDPLATFORM stage; RUN in an amd64 stage is emulated)
+docker buildx build --platform linux/amd64 -t app:dev --load .
+# Push to a registry outside the machine, and read the digest
+gh auth token | docker login ghcr.io -u "$(gh api user -q .login)" --password-stdin
+docker buildx build --platform linux/amd64 --push -t ghcr.io/org/app:tag --metadata-file build.json .
+jq -r '."containerimage.digest"' build.json
+# Verify
+docker buildx imagetools inspect ghcr.io/org/app:tag
+docker pull --platform linux/amd64 ghcr.io/org/app:tag
+docker run --rm --platform linux/amd64 --entrypoint /app ghcr.io/org/app:tag --version
+# Compose
+docker compose up -d --wait && docker compose down -v
+```
+- Multi-platform: `--platform linux/amd64,linux/arm64` with `--push` or `--output type=oci,dest=app.tar`; `--load`
+  of several platforms is refused (`docker exporter does not currently support exporting manifest lists`).
+- kind needs privileged containers: `micropod machine cache policy --privileged host`, the owner's setting, off on
+  the shared rigs (`--privileged is not available on a shared engine`). Ask; do not change it, and do not run kind
+  on another engine. With it on: `kind create cluster`, `kind load docker-image app:dev`, `kind delete cluster`.
+- `docker save --platform` / `docker load --platform` need API 1.48 (the engine serves 1.47): use plain
+  `docker save` (one platform, linux/arm64 of a multi-platform image) or `kind load docker-image`.
+- Not reachable from the engine: a registry at `localhost:<port>` (a `registry:2` published on the Mac). Push, pull,
+  login and `buildx --push` there are refused; push to a real registry, or `--load` and `kind load`.
+- Refused on a shared engine: `--network host`; a docker-container builder's `network=host` and `buildkitd.toml`
+  (the builder is a stand-in for the machine's BuildKit).
 
 ### Extra host directories
 Bind mounts resolve under one workspace (`$HOME` by default). For data on another volume, attach it once and grant it
