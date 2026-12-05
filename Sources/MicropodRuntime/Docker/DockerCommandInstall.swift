@@ -30,11 +30,13 @@ import Security
 /// nothing was replaced.
 ///
 /// Trust: a CI job on a rig runs as the rig's user and can replace any of
-/// these links or the user's files. `status` reports as `modified` a link
-/// Micropod made that now points anywhere but a Micropod.app bundle's
-/// command with a valid signature (or is gone), and a binary whose code
-/// signature no longer validates (or, for a Developer ID build, is not the
-/// app's team's); `install` puts the links back.
+/// these links or the user's files, a headless bundle under ~/.micropod
+/// included. The binary's code signature is checked before anything runs
+/// it: one that does not validate (or, for a Developer ID build, is not
+/// the app's team's) is never run or linked, unless MICROPOD_DOCKER_BINARY
+/// names it. `status` reports it, and a link Micropod made that now points
+/// anywhere but a Micropod.app bundle's command with a valid signature (or
+/// is gone), as `modified`; `install` puts the links back.
 public struct DockerCommandInstall: Sendable {
     public static let binaryName = "micropod-docker"
     public static let linkNames = ["docker", "docker-compose"]
@@ -125,6 +127,22 @@ public struct DockerCommandInstall: Sendable {
     }
 
     static func resolved(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
+
+    /// MICROPOD_DOCKER_BINARY names the binary (development and tests).
+    var explicitBinary: Bool { !(environment["MICROPOD_DOCKER_BINARY"] ?? "").isEmpty }
+
+    /// The binary may be run or linked: its code signature validates (and,
+    /// for a Developer ID build, is the app's team's), or it was named
+    /// explicitly. A binary found in a user-writable place (a headless
+    /// bundle, beside the CLI) that fails this is never executed: a job
+    /// running as the rig's user could have replaced it.
+    func trusted(_ binary: URL, signature: String) -> Bool { explicitBinary || signature == "valid" }
+
+    /// `binary()` when it may be run, else nil.
+    public func trustedBinary() -> URL? {
+        guard let binary = binary() else { return nil }
+        return trusted(binary, signature: signatureCheck(binary)) ? binary : nil
+    }
 
     /// A path whose link (or the file itself) is named `micropod-docker`.
     public static func isMicropodDocker(_ path: String) -> Bool {
@@ -263,14 +281,21 @@ public struct DockerCommandInstall: Sendable {
 
     /// Links `docker` and `docker-compose` to the binary in
     /// `~/.micropod/bin`, and with `onPath` in the user link directory.
-    /// Idempotent. Refuses, changing nothing, when the binary is missing,
-    /// `~/.micropod/bin` holds something not Micropod's, or (unless
-    /// `force`) another working docker is installed.
+    /// Idempotent. Refuses, changing nothing, when the binary is missing
+    /// or its code signature does not validate, `~/.micropod/bin` holds
+    /// something not Micropod's, or (unless `force`) another working docker
+    /// is installed.
     public func install(onPath: Bool = false, force: Bool = false) throws -> Outcome {
         guard let binary = binary() else {
             throw MicropodError.message(
                 "failedPrecondition: this Micropod has no \(Self.binaryName) (a development build?): install the "
                     + "Micropod app, or set MICROPOD_DOCKER_BINARY to a built dockercli")
+        }
+        let signature = signatureCheck(binary)
+        guard trusted(binary, signature: signature) else {
+            throw MicropodError.message(
+                "failedPrecondition: \(binary.path)'s code signature is \(signature): Micropod neither runs nor links "
+                    + "it (something may have replaced it); reinstall Micropod")
         }
         let current = links(binary: binary)
         let blocked = current.filter {
@@ -341,7 +366,7 @@ public struct DockerCommandInstall: Sendable {
     /// moved); creates nothing and touches nothing else.
     @discardableResult
     public func refreshLinks() throws -> [String] {
-        guard let binary = binary(), (try? loadRecord()) != nil else { return [] }
+        guard let binary = trustedBinary(), (try? loadRecord()) != nil else { return [] }
         var changed: [String] = []
         for entry in links(binary: binary) where entry.state == .stale {
             try Self.replaceLink(at: URL(fileURLWithPath: entry.path), to: binary)
@@ -462,7 +487,8 @@ public struct DockerCommandInstall: Sendable {
         public var serves: [String]
         public var binary: String?
         /// The binary's code signature: `valid`, `invalid`, `wrong team`
-        /// or `missing`.
+        /// or `missing`. Only a valid one is run (`serves`, `version`), so
+        /// trust `serves` only when this is `valid` and `modified` false.
         public var signature: String
         public var links: [Link]
         /// `~/.micropod/bin` and the user link directory are on PATH.
@@ -526,13 +552,15 @@ public struct DockerCommandInstall: Sendable {
         let changed = links.filter {
             $0.state == .modified || (recorded.contains($0.path) && $0.state == .absent)
         }
+        // The signature first: an untrusted binary is never run.
+        let trustworthy = binary.map { trusted($0, signature: signature) } ?? false
         var version: String?
         var served: [String] = []
-        if runBinary, let binary {
+        if runBinary, let binary, trustworthy {
             if main?.state == .ours { version = Self.version(binary, runner: runner, environment: environment) }
             served = serves(binary)
         }
-        let installed = main?.state == .ours && binary != nil && (!runBinary || version != nil)
+        let installed = main?.state == .ours && trustworthy && (!runBinary || version != nil)
         let path = ours ?? (installed ? micropodBin.appendingPathComponent("docker").path : nil)
         // What Micropod's links hide: any other working docker, except one
         // that already comes before Micropod's on this PATH.
@@ -547,7 +575,8 @@ public struct DockerCommandInstall: Sendable {
             installed: installed, path: path, version: version, winsOnPath: first != nil && first == ours,
             otherDocker: other, shadowedDocker: shadowed, engine: engineSocket.path,
             endpoint: "unix://" + engineSocket.path,
-            modified: !changed.isEmpty || (installed && signature != "valid"), serves: served, binary: binary?.path,
+            modified: !changed.isEmpty || (binary != nil && signature != "valid"), serves: served,
+            binary: binary?.path,
             signature: signature, links: links, micropodBinOnPath: onPath(micropodBin), userBinOnPath: onPath(userBin),
             notes: [])
         status.notes = notes(status, changed: changed, recorded: recorded)
@@ -574,9 +603,11 @@ public struct DockerCommandInstall: Sendable {
                 "\(link.path) points at another Micropod's docker (\(link.target ?? "?")): "
                     + "`micropod docker cli install` repoints it")
         }
-        if s.installed, s.signature != "valid" {
+        if s.signature != "valid" {
             notes.append(
-                "\(s.binary ?? Self.binaryName)'s code signature is \(s.signature): reinstall Micropod")
+                "\(s.binary ?? Self.binaryName)'s code signature is \(s.signature)"
+                    + (explicitBinary ? " (MICROPOD_DOCKER_BINARY names it, so it was run)" : ": it was not run")
+                    + "; reinstall Micropod")
         }
         if let shadowed = s.shadowedDocker {
             notes.append(

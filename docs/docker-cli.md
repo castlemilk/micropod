@@ -120,7 +120,14 @@ the context commands are served, and the builder step finds no buildx and is ski
 | `engine`, `endpoint` | the machine's socket, as a path and as `unix://…` |
 | `modified` | a link Micropod made now points anywhere but a Micropod.app bundle's command with a valid signature, or is gone, or the binary's code signature no longer validates (or is not by the app's team) |
 
-`path`, `version`, `otherDocker` and `shadowedDocker` are null, not absent, when there is none. A Micropod older than this
+`path`, `version`, `otherDocker` and `shadowedDocker` are null, not absent, when there is none. `signature` is the
+binary's code signature: `valid`, `invalid`, `wrong team` (Developer ID, not the app's team) or `missing`.
+
+The signature is checked before anything runs the binary. One that is not `valid` is never run: `status` reports
+`serves: []`, `version: null` and `modified: true`, says why in `signature`, and `install` refuses to link it. The binary
+can come from a user-writable place (`~/.micropod/current/Micropod.app`, beside the CLI) that a job running as the rig's
+user could replace. Only `MICROPOD_DOCKER_BINARY` (development and tests) is run unchecked. A caller trusts `serves` only
+when `signature` is `valid` and `modified` is `false`. A Micropod older than this
 answers `micropod docker cli …` with `usage: docker install|uninstall|status …` and exit 2.
 
 `micropod update status` and `micropod machine status` show the command's version and state on one line
@@ -135,8 +142,9 @@ Micropod.
 
 ### Trust
 
-A CI job on a rig runs as the rig's user and can replace these links or anything else that user owns.
-`micropod docker cli status` reports a changed link or binary as `modified`, and `install` puts the links back.
+A CI job on a rig runs as the rig's user and can replace these links, the user's files, or a headless bundle under
+`~/.micropod`. Nothing runs a `micropod-docker` whose code signature does not validate (above). `micropod docker cli
+status` reports a changed link or binary as `modified`, and `install` puts the links back.
 
 ## No Docker dependency
 

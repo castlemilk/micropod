@@ -146,8 +146,9 @@ public struct HVFBuilderSetup: Sendable {
 
     /// `MICROPOD_DOCKER_CLI`, else the first executable `docker` on `PATH`,
     /// else Micropod's own docker command (`micropod-docker` in the app
-    /// bundle), linked or not: a Mac with nothing from Docker still gets
-    /// its contexts made.
+    /// bundle), linked or not, when its code signature validates: a Mac with
+    /// nothing from Docker still gets its contexts made, and a replaced
+    /// binary is never run.
     public static func dockerCLI(
         environment: [String: String], layout: HVFMachineLayout? = nil, fileManager: FileManager = .default
     ) -> URL? {
@@ -159,7 +160,7 @@ public struct HVFBuilderSetup: Sendable {
             if fileManager.isExecutableFile(atPath: candidate.path) { return candidate }
         }
         let socket = (layout ?? HVFMachineLayout(environment: environment)).dockerSocket
-        return DockerCommandInstall(environment: environment, engineSocket: socket).binary()
+        return DockerCommandInstall(environment: environment, engineSocket: socket).trustedBinary()
     }
 
     /// The docker command is Micropod's own (micropod-docker).

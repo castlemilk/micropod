@@ -264,6 +264,58 @@ final class DockerCommandInstallTests: XCTestCase {
         XCTAssertTrue(status.notes.contains { $0.contains("code signature is invalid") }, "\(status.notes)")
     }
 
+    /// A binary found in a user-writable place (here a headless bundle the
+    /// running CLI is in) whose signature does not validate is never run:
+    /// status reports it modified and serving nothing, install refuses to
+    /// link it, and the builder setup does not use it. A valid one is run.
+    func testAnUntrustedBinaryIsNeverExecuted() throws {
+        let app = root.appendingPathComponent("Planted.app/Contents/MacOS")
+        let planted = app.appendingPathComponent("micropod-docker")
+        let marker = root.appendingPathComponent("ran")
+        try script(
+            """
+            #!/bin/sh
+            /usr/bin/touch '\(marker.path)'
+            case "$1" in
+            --version) echo 'Docker version 27.5.1+micropod.planted, build 0' ;;
+            --micropod-serves) echo '["run","build","compose"]' ;;
+            esac
+
+            """, at: planted)
+        try script("#!/bin/sh\n", at: app.appendingPathComponent("micropod-cli"))
+        func found(_ signature: String) -> DockerCommandInstall {
+            DockerCommandInstall(
+                environment: ["HOME": home.path, "PATH": micropodBin.path], engineSocket: socket,
+                current: app.appendingPathComponent("micropod-cli"), signatureCheck: { _ in signature },
+                searchDirectories: [])
+        }
+        XCTAssertEqual(found("invalid").binary()?.path, planted.path, "the fixture finds the planted binary")
+
+        // Linked earlier (as if by a genuine install), then replaced.
+        try FileManager.default.createDirectory(at: micropodBin, withIntermediateDirectories: true)
+        try DockerCommandInstall.createLink(at: micropodBin.appendingPathComponent("docker"), to: planted)
+        for signature in ["invalid", "wrong team"] {
+            let status = found(signature).status()
+            XCTAssertEqual(status.signature, signature)
+            XCTAssertTrue(status.modified)
+            XCTAssertFalse(status.installed)
+            XCTAssertEqual(status.serves, [])
+            XCTAssertNil(status.version)
+            XCTAssertTrue(status.notes.contains { $0.contains("it was not run") }, "\(status.notes)")
+            XCTAssertThrowsError(try found(signature).install(force: true)) {
+                XCTAssertTrue($0.localizedDescription.contains("neither runs nor links it"), $0.localizedDescription)
+            }
+            XCTAssertNil(found(signature).trustedBinary())
+            XCTAssertEqual(try found(signature).refreshLinks(), [])
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the planted binary never ran")
+
+        // The same binary with a valid signature is run.
+        let status = found("valid").status()
+        XCTAssertEqual(status.serves, ["run", "build", "compose"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+    }
+
     func testABinaryThatDoesNotRunIsNotInstalled() throws {
         _ = try command().install()
         try script("#!/bin/sh\nexit 3\n", at: binary)
