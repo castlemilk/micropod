@@ -39,7 +39,16 @@ final class UpdateControlSocketTests: XCTestCase {
         let controller = UpdateController(feedConfigured: false)
         var installs = 0
         controller.stageUpdate(version: "test-version", handler: { installs += 1 })
-        let socket = NSTemporaryDirectory() + "mp-update-test-\(UUID().uuidString.prefix(8)).sock"
+        // A private directory per test with a short path: NSTemporaryDirectory()
+        // on a CI rig can push a socket past the 104-byte sockaddr_un limit, and
+        // a shared directory lets a stale socket from another run get in the way.
+        var template = Array("/tmp/mpuc-XXXXXX".utf8CString)
+        guard template.withUnsafeMutableBufferPointer({ mkdtemp($0.baseAddress!) }) != nil else {
+            return XCTFail("mkdtemp: \(String(cString: strerror(errno)))")
+        }
+        let directory = String(cString: template)
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let socket = directory + "/control.sock"
         let server = AppControlServer(socketPath: socket, updateController: { controller })
         server.start()
         defer { server.stop() }

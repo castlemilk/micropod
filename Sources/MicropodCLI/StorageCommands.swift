@@ -12,7 +12,7 @@ enum StorageCommands {
         Usage:
           micropod storage [show]                 where the data is, per tree, and its volume
           micropod storage volumes                drives it could move to (kind, format, free space)
-          micropod storage dev-volume help        provision a low-indexing APFS workspace for projects and package caches
+          micropod storage dev-volume help        move projects, package caches or runtime data to a low-indexing APFS volume
           micropod storage set <target> [--migrate]
                                                   move the data to <target>: a folder
                                                   (/Volumes/Ext/micropod), or a drive's name or
@@ -20,12 +20,18 @@ enum StorageCommands {
           micropod storage relink                 re-point the data at its drive after the
                                                   drive was renamed or remounted elsewhere
           micropod storage reset [--migrate]      back to the internal disk
-          micropod storage remove-old             delete the copies a move left behind
+          micropod storage remove-old             delete the copies a finished move left behind
 
         `set` stops the container runtime, copies the current data across
         with --migrate (or starts empty without it), links the default paths
         to <dir>, and starts the runtime again. Running containers stop. The
-        old data is kept as <path>.pre-relocate until `remove-old`.
+        old data is kept as <path>.pre-relocate until `remove-old`. The copy
+        keeps the hvf machine's sparse disk images sparse.
+
+        Stop the hvf machine first (`micropod machine stop`): set, reset and
+        relink refuse while it runs, because it holds its disk images open.
+        A move holds the machine's lock until it ends, checks each copy before
+        linking it, and continues where it stopped when run again.
 
         Everything that starts the runtime — this app, `container system
         start`, the Cuttlefish agent's repair — follows the links, so the
@@ -62,7 +68,8 @@ enum StorageCommands {
                     try await systemControl(true)
                 }
             case "reset":
-                try await StorageLocation.reset(migrate: args.contains("--migrate"), control: systemControl)
+                try await StorageLocation.reset(
+                    migrate: args.contains("--migrate"), control: systemControl, progress: printStep)
                 print("data is back on the internal disk")
             case "remove-old":
                 let removed = try StorageLocation.removeOldData()
@@ -160,19 +167,33 @@ enum StorageCommands {
             print("note: \(vol.name) is an external volume; keep it connected, or the runtime will not start")
         }
         if migrate { print("measuring the data to copy…") }
-        let progress: @Sendable (StorageLocation.Step) -> Void = { step in
-            switch step {
-            case .stopRuntime: print("stopping the container runtime")
-            case .copy(let name, let from, let to): print("copying \(name): \(from) → \(to)")
-            case .moveAside(let name, _, let to): print("keeping old \(name) data at \(to)")
-            case .link(let name, let at, let to): print("linked \(name): \(at) → \(to)")
-            case .alreadyThere(let name): print("\(name) already at the location")
-            case .startRuntime: print("starting the container runtime")
-            }
-        }
-        try await StorageLocation.apply(root: root, migrate: migrate, control: systemControl, progress: progress)
+        try await StorageLocation.apply(root: root, migrate: migrate, control: systemControl, progress: printStep)
         print("done. old copies stay until `micropod storage remove-old`")
     }
 
     static func gib(_ bytes: Int64) -> String { String(format: "%.0f GiB", Double(bytes) / 1_073_741_824) }
+
+    /// One line per step of a move. The check of a copy hashes every byte of
+    /// both sides (for the hvf machine's disk images, about 450 GiB): it says
+    /// how much and roughly how long, then reports as it goes.
+    static let printStep: @Sendable (StorageLocation.Step) -> Void = { step in
+        print(describe(step))
+    }
+
+    static func describe(_ step: StorageLocation.Step) -> String {
+        switch step {
+        case .stopRuntime: return "stopping the container runtime"
+        case .copy(let name, let from, let to): return "copying \(name): \(from) → \(to)"
+        case .moveAside(let name, _, let to): return "keeping old \(name) data at \(to)"
+        case .link(let name, let at, let to): return "linked \(name): \(at) → \(to)"
+        case .alreadyThere(let name): return "\(name) already at the location"
+        case .startRuntime: return "starting the container runtime"
+        case .verify(let name, let bytes):
+            // SHA-256 of both copies runs at roughly 2 GiB/s on Apple silicon.
+            let minutes = max(1, Int((Double(bytes) / 2_147_483_648 / 60).rounded(.up)))
+            return "checking \(name): hashing \(gib(bytes)) (both copies), about \(minutes) min"
+        case .verifying(let name, let hashed, let total):
+            return "checking \(name): \(gib(hashed)) of \(gib(total)) hashed"
+        }
+    }
 }

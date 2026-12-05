@@ -219,6 +219,8 @@ public struct HVFMachineAutostartAgent: Sendable {
     }
 
     func save(_ record: Record) throws {
+        let writing = try layout.holdAgainstRelocation("the autostart setting")
+        defer { writing?.release() }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601

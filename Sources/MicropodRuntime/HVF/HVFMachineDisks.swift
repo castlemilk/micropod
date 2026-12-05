@@ -111,6 +111,8 @@ public enum HVFMachineDisks {
         }
         defer { starting.release() }
         try refuseWhileRunning(layout)
+        let writing = try layout.holdAgainstRelocation("a disk grow")
+        defer { writing?.release() }
         guard let updating = try HVFFileLock.acquire(layout.updateLock, wait: .milliseconds(250)) else {
             throw MicropodError.message(
                 "failedPrecondition: an HVF payload update is running on \(layout.root.path); retry when it finishes")

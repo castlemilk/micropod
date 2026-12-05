@@ -448,7 +448,9 @@ public enum StorageLocation {
                     name: name, defaultPath: source.path, location: target ?? source.path, moved: link != nil,
                     missing: missing, oldDataLeft: old))
             if missing, let target, !disconnected, relinkTo == nil {
-                problems.append("\(name) data is at \(target), which is not mounted: connect the drive")
+                problems.append(
+                    "\(name) data is at \(target), which is not mounted (a locked or disconnected volume): "
+                        + "unlock or connect it")
             }
         }
         if let relinkTo {
@@ -479,6 +481,8 @@ public enum StorageLocation {
         guard let oldRoot = config.root, let newRoot = config.resolvedRoot(mounted: volumes), newRoot != oldRoot else {
             return []
         }
+        let hold = try holdForRelocation(paths)
+        defer { hold.release() }
         let fm = FileManager.default
         let newURL = URL(fileURLWithPath: newRoot)
         var relinked: [String] = []
@@ -512,20 +516,57 @@ public enum StorageLocation {
         case link(name: String, at: String, to: String)
         case alreadyThere(name: String)
         case startRuntime
+        /// A copy is about to be checked: `bytes` will be read and hashed
+        /// (both sides; a sparse disk image's holes count).
+        case verify(name: String, bytes: Int64)
+        /// The check has hashed `hashed` of `of` bytes.
+        case verifying(name: String, hashed: Int64, of: Int64)
     }
 
+    /// Checks `copy` against `source` with progress: the size of the check
+    /// first, then every few GiB hashed.
+    static func verify(_ name: String, _ source: URL, _ copy: URL, progress: (Step) -> Void) throws {
+        let total = bytesToVerify(source)
+        progress(.verify(name: name, bytes: total))
+        try withoutActuallyEscaping(progress) { report in
+            try verifyCopy(of: source, at: copy) { hashed in
+                report(.verifying(name: name, hashed: hashed, of: total))
+            }
+        }
+    }
+
+    /// Copies a tree for a move. Injected by tests to slow, fail or observe it.
+    public typealias TreeCopier = @Sendable (_ from: URL, _ to: URL) throws -> Void
+
+    public static let defaultCopier: TreeCopier = { from, to in _ = try TreeCopy.copy(from: from, to: to) }
+
     /// Moves every tree under `root` and points its default path there.
-    /// `migrate` copies the current data across (`ditto`, preserving
-    /// sparseness and clones within the source); without it the new location
-    /// starts empty. The old data is kept as `<default>.pre-relocate` either
-    /// way; `removeOldData` deletes it. `progress` reports each step.
+    /// `migrate` copies the current data across (`TreeCopy`, which keeps the
+    /// holes in the HVF machine's sparse disk images; APFS clones are copied
+    /// as separate files, and so are hard links between two trees); without
+    /// it the new location starts empty. The old data is kept as
+    /// `<default>.pre-relocate` either way; `removeOldData` deletes it once
+    /// the move is complete. `progress` reports each step.
+    ///
+    /// The move holds the relocation lock and the HVF machine's supervisor
+    /// lock from before the first copy until the last link is in place, so
+    /// the machine cannot start on a tree being copied (`control` stops only
+    /// Apple's `container` runtime). A copy is verified against its source
+    /// in a staging directory before it is put in place. Each tree's step is
+    /// journalled: a move cut short continues from the journal when run again.
+    /// `checkpoint` is called after each journalled step; tests throw from it
+    /// to cut a move short.
     public static func apply(
         root: String, migrate: Bool, paths: Paths = Paths(), control: SystemControl,
         estimate: @Sendable ([URL]) -> Int64 = { estimateBytes(of: $0) },
+        copy: TreeCopier = defaultCopier,
+        checkpoint: @Sendable (_ tree: String, _ step: String) throws -> Void = { _, _ in },
         progress: @Sendable (Step) -> Void = { _ in }
     ) async throws {
         let problems = validate(root: root, paths: paths)
         if let first = problems.first { throw MicropodError.message(first.description) }
+        let hold = try holdForRelocation(paths)
+        defer { hold.release() }
         let rootURL = URL(fileURLWithPath: root).standardizedFileURL
         let targetVolume = volume(containing: rootURL)
         // Refuse before stopping anything when the copy cannot fit.
@@ -537,56 +578,29 @@ public enum StorageLocation {
                 throw MicropodError.message(problem.description)
             }
         }
-        let fm = FileManager.default
+        var journal =
+            loadJournal(paths).flatMap { $0.root == rootURL.path ? $0 : nil }
+            ?? MoveJournal(root: rootURL.path, migrate: migrate)
+        func record(_ name: String, _ phase: MoveJournal.Phase) throws {
+            journal.phases[name] = phase
+            try saveJournal(journal, paths)
+            try checkpoint(name, phase.rawValue)
+        }
         progress(.stopRuntime)
         try await control(false)
         do {
             for (name, source, target) in paths.trees(under: rootURL) {
-                if let link = try? fm.destinationOfSymbolicLink(atPath: source.path),
-                    URL(fileURLWithPath: link).standardizedFileURL == target
-                {
-                    progress(.alreadyThere(name: name))
-                    continue
-                }
-                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let current = (try? fm.destinationOfSymbolicLink(atPath: source.path)).map {
-                    URL(fileURLWithPath: $0)
-                }
-                let dataAt = current ?? source
-                let hasData = fm.fileExists(atPath: dataAt.path)
-                if migrate, hasData {
-                    if fm.fileExists(atPath: target.path),
-                        !((try? fm.contentsOfDirectory(atPath: target.path))?.isEmpty ?? true)
-                    {
-                        throw MicropodError.message(Problem.targetNotEmpty(target.path).description)
-                    }
-                    progress(.copy(name: name, from: dataAt.path, to: target.path))
-                    try runDitto(from: dataAt, to: target)
-                } else {
-                    try fm.createDirectory(at: target, withIntermediateDirectories: true)
-                }
-                if current != nil {
-                    // Previously moved elsewhere: drop only the link; the old
-                    // location's data stays where it is.
-                    try fm.removeItem(at: source)
-                } else if hasData {
-                    let aside = URL(fileURLWithPath: source.path + oldDataSuffix)
-                    if fm.fileExists(atPath: aside.path) {
-                        throw MicropodError.message(
-                            "\(aside.path) already exists from an earlier move: remove it (`micropod storage remove-old`) first"
-                        )
-                    }
-                    progress(.moveAside(name: name, from: source.path, to: aside.path))
-                    try fm.moveItem(at: source, to: aside)
-                }
-                progress(.link(name: name, at: source.path, to: target.path))
-                try fm.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.createSymbolicLink(at: source, withDestinationURL: target)
+                try moveTree(
+                    name, source: source, target: target, migrate: migrate, journal: journal, hold: hold,
+                    paths: paths, root: rootURL, copy: copy, record: record, checkpoint: checkpoint,
+                    progress: progress)
             }
             try saveConfig(Config.at(rootURL, on: targetVolume), paths)
+            try? FileManager.default.removeItem(at: journalURL(paths))
         } catch {
             // Leave the runtime running on whatever is in place: a partial
-            // move still has every tree reachable (aside or linked).
+            // move still has every tree reachable (aside or linked), and the
+            // journal lets the same command finish it.
             progress(.startRuntime)
             try? await control(true)
             throw error
@@ -595,51 +609,235 @@ public enum StorageLocation {
         try await control(true)
     }
 
+    private static func moveTree(
+        _ name: String, source: URL, target: URL, migrate: Bool, journal: MoveJournal, hold: RelocationHold,
+        paths: Paths, root: URL, copy: TreeCopier, record: (String, MoveJournal.Phase) throws -> Void,
+        checkpoint: (_ tree: String, _ step: String) throws -> Void, progress: (Step) -> Void
+    ) throws {
+        let fm = FileManager.default
+        let current = (try? fm.destinationOfSymbolicLink(atPath: source.path)).map { URL(fileURLWithPath: $0) }
+        if current?.standardizedFileURL == target {
+            progress(.alreadyThere(name: name))
+            try record(name, .linked)
+            return
+        }
+        let aside = URL(fileURLWithPath: source.path + oldDataSuffix)
+        // The source was moved aside: by an earlier run that stopped before
+        // the link, perhaps before it journalled the move-aside. The target
+        // is then the verified copy and must never be removed: whatever is
+        // at the default path now (an install or setup recreates it) is not
+        // the data. Finish the link, or say what to move first.
+        if current == nil, fm.fileExists(atPath: aside.path) {
+            let phase = journal.phases[name]
+            guard phase == .copied || phase == .aside, fm.fileExists(atPath: target.path) else {
+                throw MicropodError.message(
+                    "\(aside.path) is left from an earlier move and may be the only copy of that data: "
+                        + "check it and move it away by hand before moving \(name) again")
+            }
+            guard isMissingOrEmptyDirectory(source) else {
+                throw MicropodError.message(
+                    "\(source.path) holds data again (an install or setup recreates it), while this move's "
+                        + "verified copy is at \(target.path) and the original at \(aside.path): move "
+                        + "\(source.path) away, then run the same `micropod storage set` again to link the copy")
+            }
+            try? fm.removeItem(at: source)
+            try link(name, source: source, target: target, hold: hold, progress: progress)
+            try record(name, .linked)
+            return
+        }
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let dataAt = current ?? source
+        let hasData = fm.fileExists(atPath: dataAt.path)
+        if migrate, hasData {
+            let earlier = journal.phases[name]
+            var placed = false
+            if earlier == .copied || earlier == .placing, fm.fileExists(atPath: target.path) {
+                // Placed by an earlier run, perhaps cut short before it was
+                // journalled as copied, or before the link: the default path
+                // still serves the source, which may have changed since. Keep
+                // the copy if it still verifies; otherwise copy again.
+                do {
+                    try verify(name, dataAt, target, progress: progress)
+                    placed = true
+                } catch {
+                    try removeTree(.placedCopy(tree: name, root: root), paths: paths)
+                }
+            }
+            if !placed {
+                if !isMissingOrEmptyDirectory(target) {
+                    throw MicropodError.message(Problem.targetNotEmpty(target.path).description)
+                }
+                let staging = target.deletingLastPathComponent().appendingPathComponent(
+                    ".\(target.lastPathComponent).copying")
+                try removeTree(.copyStaging(tree: name, root: root), paths: paths)
+                progress(.copy(name: name, from: dataAt.path, to: target.path))
+                do {
+                    try copy(dataAt, staging)
+                    try verify(name, dataAt, staging, progress: progress)
+                } catch {
+                    // A partial copy must not keep the disk full, nor block a retry.
+                    try? removeTree(.copyStaging(tree: name, root: root), paths: paths)
+                    throw error
+                }
+                try record(name, .placing)
+                try? fm.removeItem(at: target)
+                try fm.moveItem(at: staging, to: target)
+                try checkpoint(name, "placed")
+            }
+        } else {
+            try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        }
+        try record(name, .copied)
+        if current != nil {
+            // Previously moved elsewhere: drop only the link; the old
+            // location's data stays where it is.
+            try fm.removeItem(at: source)
+            try record(name, .unlinked)
+        } else if hasData {
+            if fm.fileExists(atPath: aside.path) {
+                throw MicropodError.message(
+                    "\(aside.path) is left from an earlier move and may be the only copy of that data: "
+                        + "check it and move it away by hand before moving \(name) again")
+            }
+            progress(.moveAside(name: name, from: source.path, to: aside.path))
+            try fm.moveItem(at: source, to: aside)
+            try record(name, .aside)
+        }
+        try link(name, source: source, target: target, hold: hold, progress: progress)
+        try record(name, .linked)
+    }
+
+    /// Points `source` at `target`. For the HVF machine's tree, its new
+    /// supervisor lock is held first, so the machine cannot start on the new
+    /// tree before the move ends.
+    private static func link(
+        _ name: String, source: URL, target: URL, hold: RelocationHold, progress: (Step) -> Void
+    ) throws {
+        if name == "hvf", !(try hold.take(supervisorLock(target))) {
+            throw MicropodError.message(hvfRunningMessage)
+        }
+        progress(.link(name: name, at: source.path, to: target.path))
+        try FileManager.default.createDirectory(
+            at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: source, withDestinationURL: target)
+    }
+
     /// Moves the data back to the internal disk's default paths (copying it
     /// back with `migrate`) and clears the setting.
-    public static func reset(migrate: Bool, paths: Paths = Paths(), control: SystemControl) async throws {
+    ///
+    /// With `migrate`, every moved tree's data must be reachable (its volume
+    /// mounted and unlocked) and fit on the internal disk, or nothing is
+    /// touched. Each tree is copied into a staging directory next to its
+    /// default path, verified, and swapped with the link in one step
+    /// (`renamex_np` `RENAME_SWAP`). A run cut short leaves each tree either
+    /// linked or complete; running it again removes leftover staging and
+    /// continues. The setting is cleared only when every tree is back.
+    /// `available` is the free space of the internal disk; tests inject it.
+    public static func reset(
+        migrate: Bool, paths: Paths = Paths(), control: SystemControl,
+        estimate: @Sendable ([URL]) -> Int64 = { estimateBytes(of: $0) },
+        available: @Sendable (URL) -> Int64? = { volume(containing: $0)?.availableBytes },
+        copy: TreeCopier = defaultCopier,
+        progress: @Sendable (Step) -> Void = { _ in }
+    ) async throws {
         let fm = FileManager.default
-        try await control(false)
-        for (_, source, _) in paths.trees(under: paths.home) {
-            guard let link = try? fm.destinationOfSymbolicLink(atPath: source.path) else { continue }
-            let target = URL(fileURLWithPath: link)
-            try fm.removeItem(at: source)
-            if migrate, fm.fileExists(atPath: target.path) {
-                try runDitto(from: target, to: source)
-            } else {
-                try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        let hold = try holdForRelocation(paths)
+        defer { hold.release() }
+        let moved: [(name: String, source: URL, target: URL)] = paths.trees(under: paths.home).compactMap {
+            name, source, _ in
+            guard let link = try? fm.destinationOfSymbolicLink(atPath: source.path) else { return nil }
+            return (name, source, URL(fileURLWithPath: link, relativeTo: source.deletingLastPathComponent()))
+        }
+        if migrate {
+            if let gone = moved.first(where: { !isDirectory($0.target) }) {
+                throw MicropodError.message(
+                    "\(gone.name) data is at \(gone.target.path), which is not available (a locked or "
+                        + "disconnected volume): unlock or connect it and retry. `micropod storage reset` without "
+                        + "--migrate starts on the internal disk without the data instead")
+            }
+            let needed = requiredBytes(forData: estimate(moved.map(\.target)))
+            if let free = available(paths.home), needed > free {
+                throw MicropodError.message(
+                    Problem.doesNotFit(volume: "the internal disk", needed: needed, available: free).description)
             }
         }
-        try saveConfig(Config(root: nil), paths)
+        progress(.stopRuntime)
+        try await control(false)
+        do {
+            for (name, source, target) in moved {
+                let staging = source.deletingLastPathComponent().appendingPathComponent(
+                    ".\(source.lastPathComponent).reset-staging")
+                try removeTree(.resetStaging(tree: name), paths: paths)
+                if migrate {
+                    progress(.copy(name: name, from: target.path, to: source.path))
+                    do {
+                        try copy(target, staging)
+                        try verify(name, target, staging, progress: progress)
+                    } catch {
+                        try? removeTree(.resetStaging(tree: name), paths: paths)
+                        throw error
+                    }
+                } else {
+                    try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+                }
+                if name == "hvf", !(try hold.take(supervisorLock(staging))) {
+                    throw MicropodError.message(hvfRunningMessage)
+                }
+                guard renamex_np(staging.path, source.path, UInt32(RENAME_SWAP)) == 0 else {
+                    throw MicropodError.message(
+                        "putting \(name) back at \(source.path): \(String(cString: strerror(errno)))")
+                }
+                // The swap left the old link at the staging name.
+                _ = unlink(staging.path)
+            }
+            try saveConfig(Config(root: nil), paths)
+        } catch {
+            progress(.startRuntime)
+            try? await control(true)
+            throw error
+        }
+        progress(.startRuntime)
         try await control(true)
     }
 
-    /// Deletes the `.pre-relocate` copies a move left behind. Returns the
-    /// paths removed.
-    @discardableResult
-    public static func removeOldData(paths: Paths = Paths()) throws -> [String] {
-        var removed: [String] = []
-        for (_, source, _) in paths.trees(under: paths.home) {
-            let aside = source.path + oldDataSuffix
-            if FileManager.default.fileExists(atPath: aside) {
-                try FileManager.default.removeItem(atPath: aside)
-                removed.append(aside)
-            }
-        }
-        return removed
+    static func isDirectory(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
     }
 
-    static func runDitto(from source: URL, to target: URL) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        process.arguments = [source.path, target.path]
-        let errors = Pipe()
-        process.standardError = errors
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            throw MicropodError.message("copying \(source.path) to \(target.path) failed: \(message)")
+    /// Deletes the `.pre-relocate` copies a move left behind. Returns the
+    /// paths removed. Refuses, deleting nothing, while any of them may be
+    /// the only copy: its default path must link to an existing directory,
+    /// and no unfinished move may be journalled for it.
+    @discardableResult
+    public static func removeOldData(paths: Paths = Paths()) throws -> [String] {
+        let fm = FileManager.default
+        let journal = loadJournal(paths)
+        var asides: [String] = []
+        for (name, source, _) in paths.trees(under: paths.home) {
+            let aside = source.path + oldDataSuffix
+            guard fm.fileExists(atPath: aside) else { continue }
+            let target = (try? fm.destinationOfSymbolicLink(atPath: source.path)).map {
+                URL(fileURLWithPath: $0, relativeTo: source.deletingLastPathComponent())
+            }
+            let unfinished = journal.map { $0.phases[name] != nil && $0.phases[name] != .linked } ?? false
+            guard let target, isDirectory(target), !unfinished else {
+                throw MicropodError.message(
+                    "kept \(aside): \(source.path) does not link to its moved data yet, so it may be the only copy. "
+                        + "Finish the move by running the same `micropod storage set` again")
+            }
+            asides.append(aside)
         }
+        for aside in asides { try fm.removeItem(atPath: aside) }
+        return asides
+    }
+
+    /// True while an HVF machine supervisor holds `hvf/run/supervisor.lock`
+    /// (followed through a moved `hvf` link). The machine keeps `disk.ext4` and
+    /// `caches.ext4` open and written: a copy taken then is not
+    /// crash-consistent, and moving the tree aside leaves the VMM writing into
+    /// the copy kept as `.pre-relocate`.
+    public static func hvfMachineRunning(paths: Paths = Paths()) -> Bool {
+        lockHeld(supervisorLock(paths.micropodHome.appendingPathComponent("hvf")))
     }
 }

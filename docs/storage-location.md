@@ -23,9 +23,17 @@ The same is in the app under **Settings → Storage Location**.
 ## How it works
 
 `set` stops the container runtime, copies each tree under the new directory
-with `ditto` (or starts it empty without `--migrate`), moves the original
+(or starts it empty without `--migrate`), moves the original
 aside as `<path>.pre-relocate`, and replaces the default path with a
 **symlink** to the new location. Then it starts the runtime again.
+
+The copy keeps holes in sparse files. The hvf machine's `disk.ext4` and
+`caches.ext4` are 64–128 GiB sparse files that hold far less data. `ditto`,
+which earlier versions used, writes their holes out as zeros. On macOS 26 a
+1 GiB file holding 64 KiB of data came out of `ditto` with 1 GiB allocated,
+and out of the current copy (`copyfile` with `COPYFILE_DATA_SPARSE`) with
+64 KiB. Hard links and symbolic links stay links. APFS clones become separate
+files. Sockets are skipped, because the runtime recreates them.
 
 The symlink is the setting. Apple `container` 1.5.0's `system start`
 defaults `--app-root` to `ApplicationRoot.defaultPath` and does not read
@@ -48,6 +56,48 @@ single volume.
   `micropod storage remove-old`. `micropod storage reset [--migrate]` moves
   everything back.
 - Running containers stop while the runtime restarts.
+- **Stop the hvf machine first** with `micropod machine stop`. `set`, `reset`
+  and `relink` refuse while its supervisor runs. They stop only Apple's
+  `container` runtime, and the machine holds its disk images open: a copy
+  taken then would be inconsistent, and the moved-aside original would keep
+  receiving the machine's writes.
+- A move holds the machine's supervisor lock and a relocation lock
+  (`~/.micropod/storage-relocation.lock`) from before the first copy until
+  the last link is in place. No supervisor can start meanwhile, and a request
+  that would start the machine fails with "Micropod's runtime data is being
+  moved" instead of waiting.
+- Every other writer of the machine's tree holds the relocation lock shared
+  for its whole run: machine.json edits (the caches-policy API and CLI,
+  volume and host-access commands, resize), disk grow, install, and payload
+  updates and activations. A writer refuses while a move runs, with the
+  same message. A move refuses while a writer runs, and names it.
+- Each copy goes to a staging directory and is checked before anything points
+  at it. The check compares every entry's type, permissions, flags, size,
+  modification time, link target and extended attributes, and a SHA-256 of
+  each file's contents. The SHA-256 reads both copies in full, holes
+  included: for the machine's disk images that is about 450 GiB, a few
+  minutes. The CLI prints the size, an estimate and progress.
+- A copy that fails or does not match is removed at once, including its
+  read-only directories (`versions/<v>` is 0555). A partial copy does not
+  keep the disk full, and the next run starts clean. A copy that was placed
+  but no longer matches its source when the move is run again (the machine
+  ran in between) is removed and made again. The removal works only on a
+  staging or target path derived from the layout, and never on `/`, the home
+  directory, `~/.micropod` or live data. It walks by descriptor, never
+  follows a link, and never enters another volume.
+- When the original was already moved aside (`.pre-relocate`), the move
+  never removes its verified copy. If something recreated the default path
+  meanwhile (an install or setup), it stops and asks you to move that
+  directory away. The same `storage set` then links the copy.
+- `set` records each tree's step in `~/.micropod/storage-move.json`. Running
+  the same `set` again after a crash or a full disk continues from there.
+  `remove-old` deletes nothing while a moved-aside copy may be the only one,
+  that is, until its default path links to the moved data.
+- `reset --migrate` first checks that the moved data is reachable and fits on
+  the internal disk. It refuses, changing nothing, when the drive is locked
+  or disconnected. Each tree is copied next to its default path, checked,
+  then swapped with the link in one step. The setting is cleared only when
+  every tree is back, so a run cut short is repeated, not restarted.
 
 ## Cuttlefish rigs
 

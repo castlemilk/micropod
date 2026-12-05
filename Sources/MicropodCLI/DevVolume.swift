@@ -100,6 +100,9 @@ struct DevVolume: Codable {
     var initialized = false
     var volumeID: UUID?
     var trees: [Tree]
+    /// Micropod's runtime data moves to the volume too (`micropod storage set`).
+    /// Optional so that records written before this field still decode.
+    var engine: Bool?
     var label: String { "MicropodDev-" + token.uuidString }
     var mount: String { "/Volumes/" + label }
     var payload: String { mount + "/data-" + token.uuidString }

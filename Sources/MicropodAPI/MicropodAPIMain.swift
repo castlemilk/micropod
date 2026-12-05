@@ -293,12 +293,21 @@ final class HTTPServer: @unchecked Sendable {
 
     /// Starts the loopback TCP listeners and returns. `keepAlive`: serve
     /// more than one request per connection (see the type's comment).
+    /// TCP for a loopback listener, with Nagle off: on a kept connection no
+    /// close flushes the tail of a reply longer than one segment, so with
+    /// Nagle on it would wait for the client's delayed ACK (100 ms or more).
+    static func loopbackTCPParameters() -> NWParameters {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        return NWParameters(tls: nil, tcp: tcp)
+    }
+
     func startListening(keepAlive: Bool = true) throws {
         // Loopback only: the API is unauthenticated and can launch privileged
         // workloads, so it must never be reachable from the network.
         // (`NWListener(using:on:)` alone binds every interface.)
         for address in Self.loopbackAddresses {
-            let parameters = NWParameters.tcp
+            let parameters = Self.loopbackTCPParameters()
             // Network.framework reserves a port per process across
             // addresses: without this the second (::1) listener fails
             // EADDRINUSE. Probed: another process still cannot bind either

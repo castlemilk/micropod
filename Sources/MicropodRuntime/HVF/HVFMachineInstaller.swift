@@ -99,6 +99,8 @@ public enum HVFMachineInstaller {
         progress: @Sendable (String) -> Void
     ) async throws -> [String] {
         try layout.validatePaths()
+        let writing = try layout.holdAgainstRelocation("machine install")
+        defer { writing?.release() }
         try refuseWhileRunning(layout)
         let fm = FileManager.default
         guard let installing = try HVFFileLock.acquire(layout.installLock, wait: .zero) else {
