@@ -27,7 +27,9 @@ public struct HVFMachineStatus: Sendable, Equatable {
 
     /// One line for `machine status` and engine probes.
     public var summary: String {
-        if !installed { return "not installed: missing \(missing.joined(separator: ", "))" }
+        // A locked or disconnected data volume also leaves the assets missing:
+        // name the volume, not a missing install.
+        if !installed { return problem ?? "not installed: missing \(missing.joined(separator: ", "))" }
         if let problem { return problem }
         if let stateError { return "\(phase.rawValue) (\(stateError))" }
         // Staging never moves `current`: the pending target is what is staged.
@@ -214,6 +216,25 @@ public struct HVFMachineClient: Sendable {
 
     // MARK: Status
 
+    /// The storage paths of a standard root, `<home>/.micropod/hvf`, whose data
+    /// `micropod storage set` can move; nil for any other root.
+    static func storagePaths(for root: URL) -> StorageLocation.Paths? {
+        let micropod = root.standardizedFileURL.deletingLastPathComponent()
+        guard root.lastPathComponent == "hvf", micropod.lastPathComponent == ".micropod" else { return nil }
+        return StorageLocation.Paths(home: micropod.deletingLastPathComponent())
+    }
+
+    /// Names the machine's data when its root is a link (`micropod storage
+    /// set`, a development volume) to a directory that is not there: its
+    /// volume is locked or disconnected. Nil otherwise.
+    static func unavailableData(_ root: URL) -> String? {
+        guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: root.path) else { return nil }
+        let resolved = URL(fileURLWithPath: target, relativeTo: root.deletingLastPathComponent()).standardizedFileURL
+        guard !FileManager.default.fileExists(atPath: resolved.path) else { return nil }
+        return "the hvf machine's data is at \(resolved.path), which is not mounted (a locked or disconnected "
+            + "volume): unlock or connect it (`micropod storage dev-volume mount` unlocks a development volume)"
+    }
+
     /// Never boots anything and never talks to the guest.
     public func status() -> HVFMachineStatus {
         let alive = HVFFileLock.isHeld(layout.supervisorLock)
@@ -230,7 +251,8 @@ public struct HVFMachineClient: Sendable {
         let payload = HVFPayloadStore.status(layout: layout)
         return HVFMachineStatus(
             root: layout.root.path, socket: layout.dockerSocket.path, missing: missing,
-            problem: missing.isEmpty ? layout.configurationProblem() : nil, supervisorAlive: alive, phase: phase,
+            problem: Self.unavailableData(layout.root) ?? (missing.isEmpty ? layout.configurationProblem() : nil),
+            supervisorAlive: alive, phase: phase,
             state: state, stateError: stateError, updatePending: payload.updatePending, payload: payload)
     }
 
@@ -263,6 +285,13 @@ public struct HVFMachineClient: Sendable {
     /// `machine install` runs, and when the supervisor it started is
     /// stopped (`machine stop`) before the machine became ready.
     public func ensureRunning(timeout: Duration = .seconds(180)) async throws {
+        // A move of the runtime data holds the supervisor lock: without this
+        // a request would wait the whole timeout for a supervisor that never
+        // comes. Say what is happening instead.
+        if let paths = Self.storagePaths(for: layout.root), StorageLocation.relocationInProgress(paths: paths) {
+            throw MicropodError.message(StorageLocation.relocationInProgressMessage)
+        }
+        if let problem = Self.unavailableData(layout.root) { throw MicropodError.message("unavailable: \(problem)") }
         if layout.installInProgress { throw layout.installInProgressError() }
         let missing = layout.missingAssets()
         guard missing.isEmpty else {

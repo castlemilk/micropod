@@ -975,6 +975,44 @@ final class HVFMachineTests: XCTestCase {
         XCTAssertFalse(HVFFileLock.isHeld(layout.supervisorLock), "nothing was launched")
     }
 
+    func testEnsureRunningRefusesWhileTheDataIsBeingMoved() async throws {
+        // A standard root, <home>/.micropod/hvf, whose data `storage set` moves.
+        let home = URL(fileURLWithPath: "/tmp/mprl-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let moving = HVFMachineLayout(root: home.appendingPathComponent(".micropod/hvf"))
+        try FileManager.default.createDirectory(at: moving.runDirectory, withIntermediateDirectories: true)
+        let hold = try StorageLocation.holdForRelocation(StorageLocation.Paths(home: home))
+        defer { hold.release() }
+        do {
+            try await HVFMachineClient(layout: moving, environment: [:]).ensureRunning(timeout: .seconds(5))
+            XCTFail("a move owns the data")
+        } catch {
+            XCTAssertEqual(ConnectCodeMapping.code(for: error), "unavailable")
+            XCTAssertTrue(error.localizedDescription.contains("being moved"), error.localizedDescription)
+        }
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: moving.startLock.path), "no supervisor launch was attempted")
+    }
+
+    func testStatusAndEnsureRunningNameALockedDataVolume() async throws {
+        let home = URL(fileURLWithPath: "/tmp/mpdv-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(
+            at: home.appendingPathComponent(".micropod"), withIntermediateDirectories: true)
+        let root = home.appendingPathComponent(".micropod/hvf")
+        try FileManager.default.createSymbolicLink(
+            at: root, withDestinationURL: URL(fileURLWithPath: "/Volumes/NoSuchVolume-\(UUID().uuidString)/hvf"))
+        let client = HVFMachineClient(layout: HVFMachineLayout(root: root), environment: [:])
+        XCTAssertTrue(client.status().problem?.contains("not mounted (a locked or disconnected volume)") ?? false)
+        do {
+            try await client.ensureRunning(timeout: .seconds(1))
+            XCTFail("the data is not there")
+        } catch {
+            XCTAssertEqual(ConnectCodeMapping.code(for: error), "unavailable")
+            XCTAssertTrue(error.localizedDescription.contains("unlock or connect it"), error.localizedDescription)
+        }
+    }
+
     func testStopWaitsForAStartInFlightAndIgnoresABrokenConfig() async throws {
         try installPlaceholders()
         try FileManager.default.createDirectory(at: layout.runDirectory, withIntermediateDirectories: true)

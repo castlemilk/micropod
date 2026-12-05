@@ -72,6 +72,14 @@ enum DevVolumeEngine {
         ]
     }
 
+    /// What `status` says when the runtime data is on the volume and the
+    /// volume is locked or not mounted.
+    static func unavailableNote(locked: Bool) -> String {
+        "Micropod's runtime data is on this volume, which is \(locked ? "locked" : "not mounted"): "
+            + "the hvf machine cannot start until `micropod storage dev-volume mount` "
+            + "\(locked ? "unlocks" : "mounts") it."
+    }
+
     static func executable() throws -> String {
         guard let path = Bundle.main.executableURL?.resolvingSymlinksInPath().path else {
             throw DevVolumeError("Cannot locate the micropod executable")

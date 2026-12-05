@@ -32,18 +32,47 @@ final class DevVolumeCommandsTests: XCTestCase {
     }
 
     func testProvisioningNeedsAnySelectionNotProjects() throws {
-        XCTAssertThrowsError(try DevVolumeCommands.Arguments(["plan"]), "an empty selection is refused")
-        let engineOnly = try DevVolumeCommands.Arguments(["create", "--engine", "--unencrypted"])
+        XCTAssertThrowsError(
+            try DevVolumeCommands.Arguments(["plan", "--unencrypted"], isRig: false), "an empty selection is refused")
+        let engineOnly = try DevVolumeCommands.Arguments(["create", "--engine", "--unencrypted"], isRig: false)
         XCTAssertTrue(engineOnly.engine)
         XCTAssertTrue(engineOnly.unencrypted)
         XCTAssertNil(engineOnly.projects)
 
         let cache = try directory("go-build")
         let state = try directory("state")
-        let cachesOnly = try DevVolumeCommands.Arguments(["plan", "--go-build-cache", cache, "--state-dir", state])
+        let cachesOnly = try DevVolumeCommands.Arguments(
+            ["plan", "--go-build-cache", cache, "--state-dir", state], isRig: false)
         let trees = try cachesOnly.selectedTrees()
         XCTAssertEqual(trees.map(\.name), ["go-build-cache"])
         XCTAssertEqual(trees.map(\.source), [cache])
+    }
+
+    func testEngineDataOrARigNeedsAnExplicitEncryptionChoice() throws {
+        for args in [["create", "--engine"], ["plan", "--engine"]] {
+            XCTAssertThrowsError(try DevVolumeCommands.Arguments(args, isRig: false)) { error in
+                XCTAssertTrue("\(error.localizedDescription)".contains("stays locked after every restart"))
+            }
+        }
+        let cache = try directory("go-build")
+        XCTAssertThrowsError(
+            try DevVolumeCommands.Arguments(["create", "--go-build-cache", cache], isRig: true),
+            "a rig chooses explicitly")
+        XCTAssertNoThrow(try DevVolumeCommands.Arguments(["create", "--go-build-cache", cache], isRig: false))
+        let encrypted = try DevVolumeCommands.Arguments(["create", "--engine", "--encrypted"], isRig: true)
+        XCTAssertFalse(encrypted.unencrypted)
+        XCTAssertTrue(encrypted.encryptionChosen)
+        XCTAssertTrue(
+            try DevVolumeCommands.Arguments(["create", "--engine", "--unencrypted"], isRig: true).unencrypted)
+        XCTAssertThrowsError(
+            try DevVolumeCommands.Arguments(["create", "--engine", "--encrypted", "--unencrypted"], isRig: false))
+        XCTAssertThrowsError(try DevVolumeCommands.Arguments(["migrate", "--encrypted"], isRig: false))
+    }
+
+    func testStatusNamesALockedEngineVolume() {
+        let locked = DevVolumeEngine.unavailableNote(locked: true)
+        XCTAssertTrue(locked.contains("which is locked") && locked.contains("dev-volume mount` unlocks it"), locked)
+        XCTAssertTrue(DevVolumeEngine.unavailableNote(locked: false).contains("not mounted"))
     }
 
     func testAddCachesIsAnAliasOfAddAndTakesTheEngine() throws {
@@ -66,7 +95,7 @@ final class DevVolumeCommandsTests: XCTestCase {
     }
 
     func testPlanReportsTheEngineAndTheSpaceItNeeds() throws {
-        let opt = try DevVolumeCommands.Arguments(["plan", "--engine", "--unencrypted"])
+        let opt = try DevVolumeCommands.Arguments(["plan", "--engine", "--unencrypted"], isRig: false)
         let (body, lines) = DevVolumeCommands.planReport(opt, trees: [], state: "/state", free: 10_000_000_000)
         XCTAssertEqual(body["engine"] as? Bool, true)
         XCTAssertEqual(body["encrypted"] as? Bool, false)

@@ -4,7 +4,7 @@ import Foundation
 enum DevVolumeCommands {
     static let help = """
         micropod storage dev-volume plan|create [--projects <dir>] [cache options] [--engine]
-            [--container diskN] [--unencrypted] [--state-dir <dir>]
+            [--container diskN] [--encrypted|--unencrypted] [--state-dir <dir>]
         micropod storage dev-volume add [cache options] [--engine] [--state-dir <dir>]
         Cache options: --npm-cache <dir> --go-mod-cache <dir> --go-build-cache <dir> --pnpm-store <dir>
         micropod storage dev-volume migrate|restore [--dry-run] [--state-dir <dir>]
@@ -14,7 +14,8 @@ enum DevVolumeCommands {
         Select any of --projects, the cache options and --engine, at least one.
         create provisions an encrypted APFS volume by default. macOS prompts for its passphrase,
         and after a restart the volume stays locked until mount unlocks it. Pass --unencrypted
-        for a machine that must come back unattended.
+        for a machine that must come back unattended. With --engine, or on a Cuttlefish rig,
+        choose --encrypted or --unencrypted explicitly.
         migrate checks for open files, verifies a copy, then swaps in a link at the original path.
         --engine also moves Micropod's runtime data with `micropod storage set`. Stop the hvf
         machine first. Its open disk images log no file events, so move them to free space,
@@ -36,12 +37,25 @@ enum DevVolumeCommands {
         let cachePaths: [String: String]
         let container: String?
         let unencrypted: Bool
+        /// --encrypted or --unencrypted was given.
+        let encryptionChosen: Bool
         let engine: Bool
         let dryRun: Bool
         let tree: String?
         let state: String
 
-        init(_ args: [String]) throws {
+        static let encryptionChoice =
+            "Choose --encrypted or --unencrypted for a volume that holds the engine's data or a rig's trees: "
+            + "an encrypted volume stays locked after every restart until someone types its passphrase, so the "
+            + "engine cannot start unattended; an unencrypted one is protected by the Mac's hardware keys, not "
+            + "the login password."
+
+        /// A Cuttlefish rig keeps its configuration in `~/.cuttlefish/rig.conf`.
+        static func isCuttlefishRig() -> Bool {
+            FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.cuttlefish/rig.conf")
+        }
+
+        init(_ args: [String], isRig: Bool = Arguments.isCuttlefishRig()) throws {
             let first = args.first ?? "status"
             action = Self.aliases[first] ?? first
             var values: [String: String] = [:]
@@ -52,7 +66,7 @@ enum DevVolumeCommands {
             var allowedFlags: [String] = []
             if provisioning {
                 allowed += ["--projects", "--container"]
-                allowedFlags.append("--unencrypted")
+                allowedFlags += ["--unencrypted", "--encrypted"]
             }
             if provisioning || action == "add" {
                 allowed += Self.cacheOptions.map { "--" + $0 }
@@ -83,9 +97,16 @@ enum DevVolumeCommands {
             }
             container = values["--container"]
             unencrypted = flags.contains("--unencrypted")
+            encryptionChosen = unencrypted || flags.contains("--encrypted")
+            if unencrypted && flags.contains("--encrypted") {
+                throw DevVolumeError("Choose one of --encrypted and --unencrypted")
+            }
             state = DevVolumeMigration.physical(values["--state-dir"] ?? NSHomeDirectory() + "/.micropod/dev-volume")
             if provisioning && projects == nil && cachePaths.isEmpty && !engine {
                 throw DevVolumeError("Supply --projects <directory>, a cache option or --engine\n\(help)")
+            }
+            if provisioning && (engine || isRig) && !encryptionChosen {
+                throw DevVolumeError(Self.encryptionChoice)
             }
         }
 
@@ -475,8 +496,15 @@ enum DevVolumeCommands {
             }
         if volume.engine == true {
             let relocated = DevVolumeEngine.relocated(volume)
-            body["engine"] = ["root": DevVolumeEngine.root(volume), "relocated": relocated]
+            let locked = info["Locked"] as? Bool == true
+            let unavailable = relocated && (!mounted || locked)
+            body["engine"] = [
+                "root": DevVolumeEngine.root(volume), "relocated": relocated, "available": !unavailable,
+            ]
             lines.append("Micropod runtime data  \(relocated ? "on volume" : "internal disk")")
+            if unavailable {
+                lines.append(DevVolumeEngine.unavailableNote(locked: locked))
+            }
         }
         try emit(body, lines)
     }

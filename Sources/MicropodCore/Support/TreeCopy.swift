@@ -20,6 +20,16 @@ import Foundation
 /// It skips sockets, FIFOs and device nodes and reports their paths. These
 /// are runtime endpoints such as `hvf/run/docker.sock`, which the service
 /// recreates when it starts. No file copy can carry them.
+///
+/// Hard links are kept only inside one copied tree. A file linked from two
+/// trees that are copied separately becomes two files, and takes its space
+/// twice on the destination.
+///
+/// The destination must be new or empty: a copy never merges into data
+/// already there. On a case-insensitive destination, a source directory
+/// holding two names that differ only by case (possible on a
+/// case-sensitive source) is refused before anything is written, because
+/// the destination cannot keep them apart.
 public enum TreeCopy {
     public struct Report: Sendable, Equatable {
         public var files = 0
@@ -33,10 +43,19 @@ public enum TreeCopy {
     }
 
     /// Copies the contents of `source` into `target`. `target` is created when
-    /// missing. An existing `target` must be a directory, and entries already
-    /// in it are never overwritten.
+    /// missing; an existing `target` must be an empty directory.
     @discardableResult
     public static func copy(from source: URL, to target: URL) throws -> Report {
+        if let existing = try? FileManager.default.contentsOfDirectory(atPath: target.path), !existing.isEmpty {
+            throw MicropodError.message("copying \(source.path): \(target.path) is not empty")
+        }
+        if StorageLocation.isDirectory(source), !caseSensitive(target),
+            let clash = try firstCaseCollision(in: source.path)
+        {
+            throw MicropodError.message(
+                "copying \(source.path): \(clash.joined(separator: " and ")) differ only by case, and "
+                    + "\(target.path) is on a case-insensitive volume that cannot keep them apart")
+        }
         var report = Report()
         var links: [Inode: String] = [:]
         try copyEntry(source.path, target.path, links: &links, report: &report)
@@ -84,6 +103,45 @@ public enum TreeCopy {
         default:
             report.skipped.append(source)
         }
+    }
+
+    /// Whether the volume that holds `url` (or its nearest existing parent)
+    /// tells names apart by case. Unknown reads as case-insensitive, the
+    /// safe answer for the collision check.
+    static func caseSensitive(_ url: URL) -> Bool {
+        var probe = url
+        while !FileManager.default.fileExists(atPath: probe.path), probe.pathComponents.count > 1 {
+            probe.deleteLastPathComponent()
+        }
+        let values = try? probe.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        return values?.volumeSupportsCaseSensitiveNames ?? false
+    }
+
+    /// The names in `names` that another name equals when case and Unicode
+    /// normalisation are ignored, as a case-insensitive APFS volume compares
+    /// them.
+    static func caseCollisions(_ names: [String]) -> [String] {
+        var groups: [String: [String]] = [:]
+        for name in names { groups[name.decomposedStringWithCanonicalMapping.lowercased(), default: []].append(name) }
+        return groups.values.filter { $0.count > 1 }.flatMap { $0 }.sorted()
+    }
+
+    /// The first directory under `root` holding names that collide by case:
+    /// their full paths, or nil. Symbolic links are not followed.
+    static func firstCaseCollision(in root: String) throws -> [String]? {
+        var pending = [root]
+        while let directory = pending.popLast() {
+            let names = try FileManager.default.contentsOfDirectory(atPath: directory)
+            let clash = caseCollisions(names)
+            if !clash.isEmpty { return clash.map { directory + "/" + $0 } }
+            for name in names {
+                var info = stat()
+                if lstat(directory + "/" + name, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
+                    pending.append(directory + "/" + name)
+                }
+            }
+        }
+        return nil
     }
 
     private static func copyAttributes(_ source: String, _ target: String) throws {

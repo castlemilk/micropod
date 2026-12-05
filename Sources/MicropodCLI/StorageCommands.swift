@@ -20,7 +20,7 @@ enum StorageCommands {
           micropod storage relink                 re-point the data at its drive after the
                                                   drive was renamed or remounted elsewhere
           micropod storage reset [--migrate]      back to the internal disk
-          micropod storage remove-old             delete the copies a move left behind
+          micropod storage remove-old             delete the copies a finished move left behind
 
         `set` stops the container runtime, copies the current data across
         with --migrate (or starts empty without it), links the default paths
@@ -30,6 +30,8 @@ enum StorageCommands {
 
         Stop the hvf machine first (`micropod machine stop`): set, reset and
         relink refuse while it runs, because it holds its disk images open.
+        A move holds the machine's lock until it ends, checks each copy before
+        linking it, and continues where it stopped when run again.
 
         Everything that starts the runtime — this app, `container system
         start`, the Cuttlefish agent's repair — follows the links, so the

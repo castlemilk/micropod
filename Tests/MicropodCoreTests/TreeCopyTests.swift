@@ -16,6 +16,10 @@ final class TreeCopyTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        // Read-only directories must be writable again to be removed.
+        if let walker = FileManager.default.enumerator(atPath: root.path) {
+            for case let relative as String in walker { _ = chmod(root.path + "/" + relative, 0o755) }
+        }
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -88,7 +92,7 @@ final class TreeCopyTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("sub/docker.sock").path))
     }
 
-    func testCopyIntoAnExistingDirectoryNeverOverwrites() throws {
+    func testCopyRefusesADestinationThatHoldsData() throws {
         let source = root.appendingPathComponent("src")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("new".utf8).write(to: source.appendingPathComponent("f"))
@@ -96,6 +100,75 @@ final class TreeCopyTests: XCTestCase {
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         try TreeCopy.copy(from: source, to: target)
         XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("f"), encoding: .utf8), "new")
-        XCTAssertThrowsError(try TreeCopy.copy(from: source, to: target), "an existing file is never replaced")
+        XCTAssertThrowsError(try TreeCopy.copy(from: source, to: target), "a copy never merges into data") { error in
+            XCTAssertTrue("\(error)".contains("is not empty"), "\(error)")
+        }
+    }
+
+    func testCopyKeepsReadOnlyTreesAttributesAndFlags() throws {
+        let source = root.appendingPathComponent("src")
+        let sealed = source.appendingPathComponent("sealed")
+        try FileManager.default.createDirectory(at: sealed, withIntermediateDirectories: true)
+        let file = sealed.appendingPathComponent("blob")
+        try Data("payload".utf8).write(to: file)
+        let value = Array("v1".utf8)
+        XCTAssertEqual(setxattr(file.path, "com.micropod.test", value, value.count, 0, XATTR_NOFOLLOW), 0)
+        XCTAssertEqual(setxattr(sealed.path, "com.micropod.dir", value, value.count, 0, XATTR_NOFOLLOW), 0)
+        XCTAssertEqual(chflags(file.path, UInt32(UF_HIDDEN)), 0)
+        XCTAssertEqual(chmod(file.path, 0o444), 0)
+        XCTAssertEqual(chmod(sealed.path, 0o555), 0)
+
+        let target = root.appendingPathComponent("dst")
+        try TreeCopy.copy(from: source, to: target)
+        try StorageLocation.verifyCopy(of: source, at: target)
+
+        var info = stat()
+        XCTAssertEqual(lstat(target.appendingPathComponent("sealed/blob").path, &info), 0)
+        XCTAssertEqual(info.st_mode & 0o777, 0o444)
+        XCTAssertEqual(info.st_flags & UInt32(UF_HIDDEN), UInt32(UF_HIDDEN))
+        XCTAssertEqual(lstat(target.appendingPathComponent("sealed").path, &info), 0)
+        XCTAssertEqual(info.st_mode & 0o777, 0o555)
+        var read = [UInt8](repeating: 0, count: 8)
+        let length = getxattr(
+            target.appendingPathComponent("sealed/blob").path, "com.micropod.test", &read, read.count, 0,
+            XATTR_NOFOLLOW)
+        XCTAssertEqual(Array(read.prefix(max(length, 0))), value)
+    }
+
+    func testVerifyCatchesChangedMissingAndExtraEntries() throws {
+        let source = root.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data("abc".utf8).write(to: source.appendingPathComponent("f"))
+        let target = root.appendingPathComponent("dst")
+        try TreeCopy.copy(from: source, to: target)
+        try StorageLocation.verifyCopy(of: source, at: target)
+
+        // Same length and modification time, other bytes.
+        let copied = target.appendingPathComponent("f")
+        var before = stat()
+        XCTAssertEqual(lstat(copied.path, &before), 0)
+        try Data("abd".utf8).write(to: copied)
+        XCTAssertEqual(utimensat(AT_FDCWD, copied.path, [before.st_atimespec, before.st_mtimespec], 0), 0)
+        XCTAssertThrowsError(try StorageLocation.verifyCopy(of: source, at: target)) { error in
+            XCTAssertTrue("\(error)".contains("other contents"), "\(error)")
+        }
+        try FileManager.default.removeItem(at: copied)
+        XCTAssertThrowsError(try StorageLocation.verifyCopy(of: source, at: target))
+        try Data("abc".utf8).write(to: target.appendingPathComponent("extra"))
+        XCTAssertThrowsError(try StorageLocation.verifyCopy(of: source, at: target))
+    }
+
+    func testNamesThatDifferOnlyByCaseAreFound() {
+        XCTAssertEqual(TreeCopy.caseCollisions(["Foo", "foo", "bar"]), ["Foo", "foo"])
+        XCTAssertEqual(TreeCopy.caseCollisions(["caf\u{E9}", "CAFE\u{301}", "x"]), ["CAFE\u{301}", "caf\u{E9}"])
+        XCTAssertEqual(TreeCopy.caseCollisions(["a", "b"]), [])
+    }
+
+    func testCaseSensitivityIsReadFromTheNearestExistingDirectory() throws {
+        // The temporary directory is on the startup volume: case-insensitive APFS.
+        let missing = root.appendingPathComponent("not/yet/here")
+        XCTAssertEqual(
+            TreeCopy.caseSensitive(missing),
+            try root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames)
     }
 }

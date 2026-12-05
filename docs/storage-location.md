@@ -61,6 +61,24 @@ single volume.
   `container` runtime, and the machine holds its disk images open: a copy
   taken then would be inconsistent, and the moved-aside original would keep
   receiving the machine's writes.
+- A move holds the machine's supervisor lock and a relocation lock
+  (`~/.micropod/storage-relocation.lock`) from before the first copy until
+  the last link is in place. No supervisor can start meanwhile, and a request
+  that would start the machine fails with "Micropod's runtime data is being
+  moved" instead of waiting.
+- Each copy goes to a staging directory and is checked before anything points
+  at it. The check compares every entry's type, permissions, flags, size,
+  modification time, link target and extended attributes, and a SHA-256 of
+  each file's contents.
+- `set` records each tree's step in `~/.micropod/storage-move.json`. Running
+  the same `set` again after a crash or a full disk continues from there.
+  `remove-old` deletes nothing while a moved-aside copy may be the only one,
+  that is, until its default path links to the moved data.
+- `reset --migrate` first checks that the moved data is reachable and fits on
+  the internal disk. It refuses, changing nothing, when the drive is locked
+  or disconnected. Each tree is copied next to its default path, checked,
+  then swapped with the link in one step. The setting is cleared only when
+  every tree is back, so a run cut short is repeated, not restarted.
 
 ## Cuttlefish rigs
 
