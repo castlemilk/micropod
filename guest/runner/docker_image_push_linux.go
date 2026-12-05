@@ -119,8 +119,9 @@ func (s *dockerEngine) pushImage(w http.ResponseWriter, r *http.Request, raw str
 			log.Printf("image push of %s: %s: %.300s", target.ref, status.Code(err), line)
 			if writeErr == nil && r.Context().Err() == nil {
 				// Registry and transport error text can include remote response
-				// bodies and URLs. Only emit messages derived from status codes.
-				message := imagePushErrorMessage(err)
+				// bodies and URLs. Only emit messages derived from status codes
+				// and from the class of a connection or TLS failure.
+				message := imagePushErrorMessage(err, reference.Domain(target.ref))
 				_ = write(dockerPushMessage{Error: message, ErrorDetail: &dockerPushError{Message: message}})
 			}
 			return nil
@@ -323,8 +324,14 @@ func imagePushProgress(p *transfer.Progress) (dockerPushMessage, bool) {
 	return msg, true
 }
 
-func imagePushErrorMessage(err error) string {
+// imagePushErrorMessage is what the client is told of a push to registry
+// that failed with err: a message derived from the status code, or from the
+// class of a connection or TLS failure (registryReachProblem), never the text
+// containerd gave, which can carry remote response bodies and URLs.
+func imagePushErrorMessage(err error, registry string) string {
 	problem := status.Convert(err)
+	message := problem.Message()
+	line, _, _ := strings.Cut(message[:min(len(message), 4096)], "\n")
 	switch problem.Code() {
 	case codes.Unauthenticated, codes.PermissionDenied:
 		return "registry denied image push"
@@ -333,18 +340,22 @@ func imagePushErrorMessage(err error) string {
 	case codes.Unimplemented:
 		return "the runtime does not support this image push"
 	case codes.Unavailable, codes.DeadlineExceeded:
+		if reach := registryReachProblem(registry, line); reach != "" {
+			return "image push failed: " + reach
+		}
 		return "the runtime or registry was unavailable during image push"
 	case codes.Unknown:
 		// Containerd's registry HTTP errors may cross Transfer as Unknown.
 		// Recognize only the status line it constructs and its auth sentinel.
-		message := problem.Message()
-		line, _, _ := strings.Cut(message[:min(len(message), 4096)], "\n")
 		if strings.Contains(line, "unexpected status from ") &&
 			(strings.HasSuffix(line, ": 401 Unauthorized") || strings.HasSuffix(line, ": 403 Forbidden")) ||
 			line == "authorization failed" || strings.HasSuffix(line, ": authorization failed") ||
 			strings.HasSuffix(line, "authorization failed: no basic auth credentials") {
 			return "registry denied image push"
 		}
+	}
+	if reach := registryReachProblem(registry, line); reach != "" {
+		return "image push failed: " + reach
 	}
 	return "image push failed"
 }
