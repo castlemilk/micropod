@@ -1695,9 +1695,27 @@ mod tests {
         assert!(target.lookup.is_none());
     }
 
+    /// A loopback listener on a free port. A saturated CI host can briefly
+    /// run out of ephemeral ports (EADDRNOTAVAIL): retry with a short,
+    /// bounded backoff instead of failing the test on the host's load.
+    fn bind_loopback() -> TcpListener {
+        let mut delay = Duration::from_millis(10);
+        for _ in 0..8 {
+            match TcpListener::bind("127.0.0.1:0") {
+                Ok(listener) => return listener,
+                Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => {
+                    thread::sleep(delay);
+                    delay = (delay * 2).min(Duration::from_millis(500));
+                }
+                Err(e) => panic!("bind 127.0.0.1:0: {e}"),
+            }
+        }
+        TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0 after retrying EADDRNOTAVAIL")
+    }
+
     #[test]
     fn otlp_request_releases_unresponsive_loopback_collector_within_budget() {
-        let collector = TcpListener::bind("127.0.0.1:0").unwrap();
+        let collector = bind_loopback();
         let endpoint = format!("http://{}", collector.local_addr().unwrap());
         let mut target = OtlpDestination::new(&endpoint, "/v1/metrics").unwrap();
         let start = Instant::now();
@@ -1715,7 +1733,7 @@ mod tests {
         // Off by default -> zero-cost start_span returns None
         assert!(tracer.start_span("ignored", None).is_none());
 
-        let collector = TcpListener::bind("127.0.0.1:0").unwrap();
+        let collector = bind_loopback();
         let col_addr = collector.local_addr().unwrap();
         let received = Arc::new(Mutex::new(Vec::<String>::new()));
         let rec_c = received.clone();

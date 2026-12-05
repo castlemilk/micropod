@@ -12,21 +12,23 @@ extension StorageLocation {
     /// Closing a descriptor releases its `flock`, so releasing is closing.
     public final class RelocationHold: @unchecked Sendable {
         private var descriptors: [Int32] = []
+        private var notes: [String] = []
         private let lock = NSLock()
 
         init() {}
         deinit { release() }
 
-        /// Takes an exclusive lock on `path`, creating the file (mode 0600)
-        /// and its directory when missing. False when another process holds it.
-        func take(_ path: String) throws -> Bool {
+        /// Takes a lock on `path`, exclusive unless `shared`, creating the file
+        /// (mode 0600) and its directory when missing. False when another
+        /// process holds a lock that conflicts.
+        func take(_ path: String, shared: Bool = false) throws -> Bool {
             try FileManager.default.createDirectory(
                 atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
             guard fd >= 0 else {
                 throw MicropodError.message("opening \(path): \(String(cString: strerror(errno)))")
             }
-            while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            while flock(fd, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0 {
                 if errno == EINTR { continue }
                 close(fd)
                 return false
@@ -35,12 +37,59 @@ extension StorageLocation {
             return true
         }
 
+        /// Records what holds the lock, for a refused move to name. Removed on release.
+        func note(_ purpose: String, in directory: URL) {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent("\(getpid())-\(UUID().uuidString)").path
+            if FileManager.default.createFile(atPath: file, contents: Data(purpose.utf8)) {
+                lock.withLock { notes.append(file) }
+            }
+        }
+
         public func release() {
             lock.withLock {
+                for file in notes { _ = unlink(file) }
+                notes = []
                 for fd in descriptors.reversed() { close(fd) }
                 descriptors = []
             }
         }
+    }
+
+    /// Where writers record what they are doing while they hold the
+    /// relocation lock shared.
+    static func writersDirectory(_ paths: Paths) -> URL {
+        paths.micropodHome.appendingPathComponent("storage-writers")
+    }
+
+    /// Held by a writer of the machine's tree (install, disk grow, a payload
+    /// update or activation, a machine.json change) for its whole run: the
+    /// relocation lock, shared. A move takes that lock exclusively, so a move
+    /// refuses while any writer runs, and a writer refuses while a move runs.
+    /// `purpose` names the writer in a refused move's message.
+    public static func holdForWriting(_ paths: Paths, purpose: String) throws -> RelocationHold {
+        let hold = RelocationHold()
+        guard try hold.take(relocationLock(paths).path, shared: true) else {
+            throw MicropodError.message(relocationInProgressMessage)
+        }
+        hold.note(purpose, in: writersDirectory(paths))
+        return hold
+    }
+
+    /// What live writers recorded they are doing: the purposes of processes
+    /// still running.
+    static func runningWriters(_ paths: Paths) -> [String] {
+        let directory = writersDirectory(paths)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        var purposes: [String] = []
+        for name in names {
+            guard let pid = Int32(name.split(separator: "-").first ?? ""), pid > 0,
+                kill(pid, 0) == 0 || errno == EPERM,
+                let data = FileManager.default.contents(atPath: directory.appendingPathComponent(name).path)
+            else { continue }
+            purposes.append(String(decoding: data, as: UTF8.self))
+        }
+        return Array(Set(purposes)).sorted()
     }
 
     /// The lock a move holds for its whole run. Clients that would start the
@@ -84,7 +133,14 @@ extension StorageLocation {
     public static func holdForRelocation(_ paths: Paths) throws -> RelocationHold {
         let hold = RelocationHold()
         guard try hold.take(relocationLock(paths).path) else {
-            throw MicropodError.message("another `micropod storage` move is running; retry when it finishes")
+            // Exclusive: another move. Shared: writers of the machine's tree.
+            if relocationInProgress(paths: paths) {
+                throw MicropodError.message("another `micropod storage` move is running; retry when it finishes")
+            }
+            let writers = runningWriters(paths)
+            let what = writers.isEmpty ? "a change to Micropod's runtime data" : writers.joined(separator: ", ")
+            throw MicropodError.message(
+                "\(what) is running and writes Micropod's runtime data: retry the move when it finishes")
         }
         // A tree without `run` has never hosted a machine: no supervisor can
         // start on it (its assets are missing), and the relocation lock
@@ -217,40 +273,137 @@ extension StorageLocation {
 
     // MARK: - Removing a staging tree
 
-    /// Deletes a tree a move made (a staging copy, or a placed copy that does
-    /// not verify). `TreeCopy` gives each copied directory its source's mode,
-    /// and the HVF machine's tree has read-only ones (`versions/<v>`,
-    /// `tools`: 0555), which `FileManager.removeItem` cannot empty. This walks
-    /// with `lstat`, never follows a link, makes directories (only) writable
-    /// and searchable before emptying them, clears the user immutable and
-    /// append flags a copied file may carry, and removes everything. A
-    /// missing path is already removed.
-    public static func removeTree(_ url: URL) throws {
-        try removeEntry(url.path)
+    /// Deletes `url`, a tree a move made: a staging copy, or a placed copy
+    /// that no longer verifies. `expected` is the path the caller computed
+    /// for it; anything else is refused, and so are `/`, the home directory
+    /// and its parents, `~/.micropod`, a default path of the data (the live
+    /// tree), anything a default path links to, and a root that is a link.
+    ///
+    /// `TreeCopy` gives each copied directory its source's mode, and the HVF
+    /// machine's tree has read-only ones (`versions/<v>`, `tools`: 0555),
+    /// which `FileManager.removeItem` cannot empty. The walk works on
+    /// descriptors: each directory is opened with `O_NOFOLLOW|O_DIRECTORY`,
+    /// made writable with `fchmod`, and emptied with `unlinkat`, so a
+    /// directory swapped for a link during the walk is removed as a link and
+    /// never followed. User immutable and append flags a copied file carries
+    /// are cleared. A missing tree is already removed.
+    public static func removeTree(_ url: URL, expected: URL, paths: Paths) throws {
+        let path = url.standardizedFileURL.path
+        guard path == expected.standardizedFileURL.path else {
+            throw MicropodError.message("refusing to remove \(path): it is not \(expected.path)")
+        }
+        let home = paths.home.standardizedFileURL.path
+        var protected = ["/", paths.micropodHome.standardizedFileURL.path]
+        protected += paths.trees(under: paths.home).flatMap { _, source, _ in
+            [source.standardizedFileURL.path, source.path + oldDataSuffix]
+        }
+        let linked = paths.trees(under: paths.home).compactMap { _, source, _ in
+            (try? FileManager.default.destinationOfSymbolicLink(atPath: source.path)).map {
+                URL(fileURLWithPath: $0, relativeTo: source.deletingLastPathComponent()).standardizedFileURL.path
+            }
+        }
+        if protected.contains(path) || linked.contains(path) || path == home || home.hasPrefix(path + "/") {
+            throw MicropodError.message("refusing to remove \(path): it holds live data")
+        }
+        try removeTree(at: path)
     }
 
-    private static func removeEntry(_ path: String) throws {
-        var info = stat()
-        guard lstat(path, &info) == 0 else {
+    /// The walk, for a root the caller has vetted. `beforeEntering` runs just
+    /// before each directory below the root is opened (tests swap it for a link).
+    static func removeTree(at path: String, beforeEntering: ((String) -> Void)? = nil) throws {
+        let parent = (path as NSString).deletingLastPathComponent
+        let name = (path as NSString).lastPathComponent
+        let parentFD = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard parentFD >= 0 else {
             if errno == ENOENT { return }
-            throw MicropodError.message("removing \(path): \(String(cString: strerror(errno)))")
+            throw removal(path)
         }
+        defer { close(parentFD) }
+        var info = stat()
+        guard fstatat(parentFD, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+            if errno == ENOENT { return }
+            throw removal(path)
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR else {
+            throw MicropodError.message("refusing to remove \(path): it is not a directory")
+        }
+        try removeDirectory(name, in: parentFD, path: path, beforeEntering: beforeEntering)
+    }
+
+    private static func removeDirectory(
+        _ name: String, in parentFD: Int32, path: String, beforeEntering: ((String) -> Void)?
+    ) throws {
+        let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            // Swapped for a link (ELOOP) or a file (ENOTDIR): remove that, never follow it.
+            if errno == ELOOP || errno == ENOTDIR {
+                guard unlinkat(parentFD, name, 0) == 0 || errno == ENOENT else { throw removal(path) }
+                return
+            }
+            if errno == ENOENT { return }
+            throw removal(path)
+        }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw removal(path) }
         if info.st_flags & UInt32(UF_IMMUTABLE | UF_APPEND) != 0 {
-            _ = lchflags(path, info.st_flags & ~UInt32(UF_IMMUTABLE | UF_APPEND))
+            _ = fchflags(fd, info.st_flags & ~UInt32(UF_IMMUTABLE | UF_APPEND))
         }
-        if info.st_mode & S_IFMT == S_IFDIR {
-            if info.st_mode & 0o700 != 0o700, chmod(path, (info.st_mode & 0o7777) | 0o700) != 0 {
-                throw MicropodError.message("removing \(path): \(String(cString: strerror(errno)))")
-            }
-            for name in try FileManager.default.contentsOfDirectory(atPath: path) {
-                try removeEntry(path + "/" + name)
-            }
-            guard rmdir(path) == 0 else {
-                throw MicropodError.message("removing \(path): \(String(cString: strerror(errno)))")
-            }
-        } else if unlink(path) != 0 {
-            throw MicropodError.message("removing \(path): \(String(cString: strerror(errno)))")
+        if info.st_mode & 0o700 != 0o700, fchmod(fd, (info.st_mode & 0o7777) | 0o700) != 0 {
+            throw removal(path)
         }
+        for child in try entries(of: fd, path: path) {
+            let childPath = path + "/" + child
+            var entry = stat()
+            guard fstatat(fd, child, &entry, AT_SYMLINK_NOFOLLOW) == 0 else {
+                if errno == ENOENT { continue }
+                throw removal(childPath)
+            }
+            if entry.st_mode & S_IFMT == S_IFDIR {
+                beforeEntering?(childPath)
+                try removeDirectory(child, in: fd, path: childPath, beforeEntering: beforeEntering)
+            } else {
+                try removeFile(child, in: fd, path: childPath, flags: entry.st_flags, mode: entry.st_mode)
+            }
+        }
+        guard unlinkat(parentFD, name, AT_REMOVEDIR) == 0 || errno == ENOENT else { throw removal(path) }
+    }
+
+    private static func removeFile(_ name: String, in fd: Int32, path: String, flags: UInt32, mode: mode_t) throws {
+        if unlinkat(fd, name, 0) == 0 || errno == ENOENT { return }
+        let failure = errno
+        // A copied file may carry the user immutable or append flag.
+        guard failure == EPERM, flags & UInt32(UF_IMMUTABLE | UF_APPEND) != 0, mode & S_IFMT == S_IFREG else {
+            errno = failure
+            throw removal(path)
+        }
+        let file = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { throw removal(path) }
+        _ = fchflags(file, flags & ~UInt32(UF_IMMUTABLE | UF_APPEND))
+        close(file)
+        guard unlinkat(fd, name, 0) == 0 || errno == ENOENT else { throw removal(path) }
+    }
+
+    /// The names in the directory open at `fd`, read through a duplicate.
+    private static func entries(of fd: Int32, path: String) throws -> [String] {
+        let copy = dup(fd)
+        guard copy >= 0, let directory = fdopendir(copy) else {
+            if copy >= 0 { close(copy) }
+            throw removal(path)
+        }
+        defer { closedir(directory) }
+        var names: [String] = []
+        while let entry = readdir(directory) {
+            let name = withUnsafePointer(to: entry.pointee.d_name) {
+                String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
+            }
+            if name != "." && name != ".." { names.append(name) }
+        }
+        return names
+    }
+
+    private static func removal(_ path: String) -> MicropodError {
+        .message("removing \(path): \(String(cString: strerror(errno)))")
     }
 
     private static func extendedAttributes(_ path: String) throws -> [String: Data] {

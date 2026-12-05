@@ -1123,13 +1123,18 @@ public enum HVFPayloadStore {
     /// `update.lock`, or a busy error. Clears a `trial` a killed activator
     /// left: under the lock no activation is live.
     static func transactionLock(_ layout: HVFMachineLayout) throws -> HVFFileLock {
-        try layout.refuseWhileRelocating()
+        // A move must not copy the payload while it changes (an activation
+        // repoints `current`): the transaction holds the relocation lock
+        // shared until its update lock is released.
+        let writing = try layout.holdAgainstRelocation("a payload update")
         // Readers probe the lock with a brief shared flock; ride those out.
         guard let lock = try HVFFileLock.acquire(layout.updateLock, wait: .milliseconds(250)) else {
+            writing?.release()
             throw MicropodError.message(
                 "unavailable: another HVF payload update (stage, apply, rollback or prune) is in progress on "
                     + "\(layout.root.path); retry when it finishes")
         }
+        if let writing { lock.releasing(writing) }
         unlink(layout.trialLink.path)
         return lock
     }

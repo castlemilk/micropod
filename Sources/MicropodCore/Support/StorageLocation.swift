@@ -592,7 +592,7 @@ public enum StorageLocation {
             for (name, source, target) in paths.trees(under: rootURL) {
                 try moveTree(
                     name, source: source, target: target, migrate: migrate, journal: journal, hold: hold,
-                    copy: copy, record: record, checkpoint: checkpoint, progress: progress)
+                    paths: paths, copy: copy, record: record, checkpoint: checkpoint, progress: progress)
             }
             try saveConfig(Config.at(rootURL, on: targetVolume), paths)
             try? FileManager.default.removeItem(at: journalURL(paths))
@@ -610,7 +610,7 @@ public enum StorageLocation {
 
     private static func moveTree(
         _ name: String, source: URL, target: URL, migrate: Bool, journal: MoveJournal, hold: RelocationHold,
-        copy: TreeCopier, record: (String, MoveJournal.Phase) throws -> Void,
+        paths: Paths, copy: TreeCopier, record: (String, MoveJournal.Phase) throws -> Void,
         checkpoint: (_ tree: String, _ step: String) throws -> Void, progress: (Step) -> Void
     ) throws {
         let fm = FileManager.default
@@ -641,13 +641,15 @@ public enum StorageLocation {
             let earlier = journal.phases[name]
             var placed = false
             if earlier == .copied || earlier == .placing, fm.fileExists(atPath: target.path) {
-                // Placed by an earlier run (perhaps cut short before it was
-                // journalled as copied): keep it if it still verifies.
+                // Placed by an earlier run, perhaps cut short before it was
+                // journalled as copied, or before the link: the default path
+                // still serves the source, which may have changed since. Keep
+                // the copy if it still verifies; otherwise copy again.
                 do {
                     try verify(name, dataAt, target, progress: progress)
                     placed = true
-                } catch  where earlier == .placing {
-                    try removeTree(target)
+                } catch {
+                    try removeTree(target, expected: target, paths: paths)
                 }
             }
             if !placed {
@@ -656,14 +658,14 @@ public enum StorageLocation {
                 }
                 let staging = target.deletingLastPathComponent().appendingPathComponent(
                     ".\(target.lastPathComponent).copying")
-                try removeTree(staging)
+                try removeTree(staging, expected: staging, paths: paths)
                 progress(.copy(name: name, from: dataAt.path, to: target.path))
                 do {
                     try copy(dataAt, staging)
                     try verify(name, dataAt, staging, progress: progress)
                 } catch {
                     // A partial copy must not keep the disk full, nor block a retry.
-                    try? removeTree(staging)
+                    try? removeTree(staging, expected: staging, paths: paths)
                     throw error
                 }
                 try record(name, .placing)
@@ -754,14 +756,14 @@ public enum StorageLocation {
             for (name, source, target) in moved {
                 let staging = source.deletingLastPathComponent().appendingPathComponent(
                     ".\(source.lastPathComponent).reset-staging")
-                try removeTree(staging)
+                try removeTree(staging, expected: staging, paths: paths)
                 if migrate {
                     progress(.copy(name: name, from: target.path, to: source.path))
                     do {
                         try copy(target, staging)
                         try verify(name, target, staging, progress: progress)
                     } catch {
-                        try? removeTree(staging)
+                        try? removeTree(staging, expected: staging, paths: paths)
                         throw error
                     }
                 } else {

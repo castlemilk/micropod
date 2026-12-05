@@ -66,10 +66,11 @@ single volume.
   the last link is in place. No supervisor can start meanwhile, and a request
   that would start the machine fails with "Micropod's runtime data is being
   moved" instead of waiting.
-- While a move runs, everything else that writes the machine's tree refuses
-  with the same message: machine.json edits (the caches-policy API and
-  CLI, volume and host-access commands, resize), disk grow, install and
-  payload updates.
+- Every other writer of the machine's tree holds the relocation lock shared
+  for its whole run: machine.json edits (the caches-policy API and CLI,
+  volume and host-access commands, resize), disk grow, install, and payload
+  updates and activations. A writer refuses while a move runs, with the
+  same message. A move refuses while a writer runs, and names it.
 - Each copy goes to a staging directory and is checked before anything points
   at it. The check compares every entry's type, permissions, flags, size,
   modification time, link target and extended attributes, and a SHA-256 of
@@ -78,7 +79,12 @@ single volume.
   minutes. The CLI prints the size, an estimate and progress.
 - A copy that fails or does not match is removed at once, including its
   read-only directories (`versions/<v>` is 0555). A partial copy does not
-  keep the disk full, and the next run starts clean.
+  keep the disk full, and the next run starts clean. A copy that was placed
+  but no longer matches its source when the move is run again (the machine
+  ran in between) is removed and made again. The removal works only on the
+  staging or target path the move computed, and never on `/`, the home
+  directory, `~/.micropod` or live data. It walks by descriptor and never
+  follows a link.
 - `set` records each tree's step in `~/.micropod/storage-move.json`. Running
   the same `set` again after a crash or a full disk continues from there.
   `remove-old` deletes nothing while a moved-aside copy may be the only one,

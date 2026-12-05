@@ -15,7 +15,7 @@ final class StorageLocationTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        try? StorageLocation.removeTree(root)
+        try? StorageLocation.removeTree(at: root.path)
     }
 
     /// The HVF machine's tree has read-only directories (`versions/<v>`, `tools`).
@@ -290,7 +290,7 @@ final class StorageLocationTests: XCTestCase {
 
     func testAMoveCutShortAfterAnyStepFinishesWhenRunAgain() async throws {
         for step in ["placing", "placed", "copied", "aside", "linked"] {
-            try? StorageLocation.removeTree(root)
+            try? StorageLocation.removeTree(at: root.path)
             try setUpWithError()
             let paths = self.paths!
             let hvf = paths.micropodHome.appendingPathComponent("hvf")
@@ -490,10 +490,111 @@ final class StorageLocationTests: XCTestCase {
         try seed(outside, file: "keep", contents: "keep")
         try FileManager.default.createSymbolicLink(
             at: tree.appendingPathComponent("link"), withDestinationURL: outside)
-        try StorageLocation.removeTree(tree)
+        try StorageLocation.removeTree(at: tree.path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tree.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: outside.appendingPathComponent("keep").path))
-        XCTAssertNoThrow(try StorageLocation.removeTree(tree), "a missing tree is already removed")
+        XCTAssertNoThrow(try StorageLocation.removeTree(at: tree.path), "a missing tree is already removed")
+    }
+
+    func testAMoveRefusesWhileAWriterRunsAndNamesIt() async throws {
+        try seed(paths.micropodHome.appendingPathComponent("hvf"), file: "disk.ext4", contents: "vm-disk")
+        let writer = try StorageLocation.holdForWriting(paths, purpose: "a payload update")
+        let control = Control()
+        let target = root.appendingPathComponent("ext/micropod")
+        do {
+            try await StorageLocation.apply(
+                root: target.path, migrate: true, paths: paths, control: { try await control($0) })
+            XCTFail("the move started under a running writer")
+        } catch {
+            XCTAssertTrue("\(error)".contains("a payload update is running"), "\(error)")
+        }
+        XCTAssertEqual(control.calls, [], "nothing was stopped")
+        writer.release()
+        try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+        XCTAssertNotNil(
+            try? FileManager.default.destinationOfSymbolicLink(
+                atPath: paths.micropodHome.appendingPathComponent("hvf").path))
+    }
+
+    private final class WriterProbe: @unchecked Sendable {
+        var refusals: [String] = []
+    }
+
+    func testAWriterRefusesWhileAMoveRuns() async throws {
+        try seed(paths.micropodHome.appendingPathComponent("hvf"), file: "disk.ext4", contents: "vm-disk")
+        let probe = WriterProbe()
+        let paths = self.paths!
+        try await StorageLocation.apply(
+            root: root.appendingPathComponent("ext/micropod").path, migrate: true, paths: paths, control: { _ in },
+            copy: { from, to in
+                // An install starts in the middle of the move.
+                do {
+                    let started = try StorageLocation.holdForWriting(paths, purpose: "machine install")
+                    started.release()
+                    probe.refusals.append("started")
+                } catch {
+                    probe.refusals.append("\(error)")
+                }
+                try StorageLocation.defaultCopier(from, to)
+            })
+        XCTAssertEqual(probe.refusals.count, 1)
+        XCTAssertTrue(probe.refusals.allSatisfy { $0.contains("being moved") }, "\(probe.refusals)")
+    }
+
+    func testACopyMadeStaleBeforeTheLinkIsCopiedAgain() async throws {
+        let hvf = try seedMachineTree()
+        let target = root.appendingPathComponent("ext/micropod")
+        do {
+            try await StorageLocation.apply(
+                root: target.path, migrate: true, paths: paths, control: { _ in },
+                checkpoint: { tree, step in if tree == "hvf" && step == "copied" { throw Cut() } })
+            XCTFail("the cut did not happen")
+        } catch is Cut {}
+        // The default path still served the source, and the machine changed it.
+        try Data("newer".utf8).write(to: hvf.appendingPathComponent("disk.ext4"))
+        try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+        XCTAssertEqual(
+            try String(contentsOf: target.appendingPathComponent("micropod/hvf/disk.ext4"), encoding: .utf8), "newer")
+    }
+
+    func testRemoveTreeRefusesLiveDataAndUnexpectedPaths() async throws {
+        let hvf = try seedMachineTree()
+        let staging = root.appendingPathComponent("ext/micropod/.hvf.copying")
+        for live in [URL(fileURLWithPath: "/"), paths.home, root!, paths.micropodHome, hvf] {
+            XCTAssertThrowsError(
+                try StorageLocation.removeTree(live, expected: live, paths: paths), "\(live.path) was not refused")
+        }
+        XCTAssertThrowsError(
+            try StorageLocation.removeTree(hvf, expected: staging, paths: paths), "not the expected staging")
+        // A staging name that is a link to live data.
+        try FileManager.default.createDirectory(
+            at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: staging, withDestinationURL: hvf)
+        XCTAssertThrowsError(try StorageLocation.removeTree(staging, expected: staging, paths: paths))
+        try FileManager.default.removeItem(at: staging)
+        // A target the default path links to.
+        let target = root.appendingPathComponent("ext/micropod")
+        try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+        let moved = target.appendingPathComponent("micropod/hvf")
+        XCTAssertThrowsError(try StorageLocation.removeTree(moved, expected: moved, paths: paths))
+        XCTAssertEqual(
+            try String(contentsOf: moved.appendingPathComponent("disk.ext4"), encoding: .utf8), "vm-disk",
+            "nothing live was touched")
+    }
+
+    func testRemoveTreeNeverFollowsALinkSwappedInDuringTheWalk() throws {
+        let staging = root.appendingPathComponent(".hvf.copying")
+        try seed(staging.appendingPathComponent("sub"), file: "f", contents: "x")
+        let outside = root.appendingPathComponent("outside")
+        try seed(outside, file: "keep", contents: "keep")
+        try StorageLocation.removeTree(at: staging.path) { path in
+            guard path.hasSuffix("/sub") else { return }
+            // Between the listing and the open, the directory becomes a link.
+            try? FileManager.default.removeItem(atPath: path)
+            try? FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: outside.path)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+        XCTAssertEqual(try String(contentsOf: outside.appendingPathComponent("keep"), encoding: .utf8), "keep")
     }
 
     // MARK: - Drive discovery

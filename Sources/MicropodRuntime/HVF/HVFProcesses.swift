@@ -10,6 +10,7 @@ import MicropodCore
 final class HVFFileLock: @unchecked Sendable {
     private let lock = NSLock()
     private var fd: Int32
+    private var companions: [StorageLocation.RelocationHold] = []
 
     private init(fd: Int32) { self.fd = fd }
 
@@ -47,12 +48,20 @@ final class HVFFileLock: @unchecked Sendable {
         }
     }
 
+    /// Releases `hold` together with this lock.
+    func releasing(_ hold: StorageLocation.RelocationHold) {
+        lock.withLock { companions.append(hold) }
+    }
+
     func release() {
-        lock.withLock {
-            guard fd >= 0 else { return }
+        let held = lock.withLock { () -> [StorageLocation.RelocationHold] in
+            defer { companions = [] }
+            guard fd >= 0 else { return companions }
             close(fd)
             fd = -1
+            return companions
         }
+        for hold in held { hold.release() }
     }
 
     deinit { release() }

@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MicropodCore
+import Network
 import XCTest
 
 @testable import MicropodAPI
@@ -477,23 +478,21 @@ final class HTTPKeepAliveTests: XCTestCase {
 
     /// A reply longer than one segment is not held back on a kept TCP
     /// connection: there is no close to flush its tail past Nagle while the
-    /// client delays its ACK.
+    /// client delays its ACK. The listener turns Nagle off; a wall-clock
+    /// bound on the replies failed on a saturated CI host, so the setting
+    /// itself is what is checked, and the replies only for their length.
     func testLongRepliesOnAKeptTCPConnectionAreNotHeldBack() async throws {
+        let tcp = try XCTUnwrap(
+            HTTPServer.loopbackTCPParameters().defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)
+        XCTAssertTrue(tcp.noDelay, "the loopback listener must send without Nagle's delay")
         let (_, port) = try await tcpServer()
         try await blocking {
             let client = try RawConnection.tcp(port)
-            var slowest = 0.0
             // Lengths just past one or a few 16 KiB loopback segments.
             for bytes in [100_000, 16_400, 17_000, 32_800, 49_100, 16_390, 70_000, 33_333] {
-                let started = Date()
                 try client.write(Self.get("/big?bytes=\(bytes)", host: "127.0.0.1:\(port)"))
-                let reply = try client.reply()
-                slowest = max(slowest, Date().timeIntervalSince(started))
-                XCTAssertEqual(reply.body.count, bytes)
+                XCTAssertEqual(try client.reply().body.count, bytes)
             }
-            // Sub-millisecond when nothing holds a tail back; a delayed-ACK
-            // stall is 100 ms or more.
-            XCTAssertLessThan(slowest, 0.08, "slowest long reply took \(slowest) s")
         }
     }
 

@@ -1010,6 +1010,15 @@ final class HVFMachineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: moving.config.path), "nothing was written")
         hold.release()
         XCTAssertNoThrow(try HVFMachineConfig().save(to: moving.config), "writes resume after the move")
+
+        // Writer first: a disk grow holds the relocation lock shared for its
+        // whole run, so a move that starts meanwhile refuses and names it.
+        let grow = try XCTUnwrap(try moving.holdAgainstRelocation("a disk grow"))
+        XCTAssertThrowsError(try StorageLocation.holdForRelocation(StorageLocation.Paths(home: home))) { error in
+            XCTAssertTrue(error.localizedDescription.contains("a disk grow is running"), error.localizedDescription)
+        }
+        grow.release()
+        XCTAssertNoThrow(try StorageLocation.holdForRelocation(StorageLocation.Paths(home: home)).release())
     }
 
     func testStatusAndEnsureRunningNameALockedDataVolume() async throws {

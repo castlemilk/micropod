@@ -276,6 +276,19 @@ public struct HVFMachineLayout: Sendable, Equatable {
         }
     }
 
+    /// Held by a writer of this root's tree for its whole run (release it
+    /// when done): the relocation lock, shared. A move refuses while any
+    /// writer holds it, naming `purpose`; the writer refuses while a move
+    /// runs. Nil for a root no move applies to.
+    public func holdAgainstRelocation(_ purpose: String) throws -> StorageLocation.RelocationHold? {
+        try Self.holdAgainstRelocation(root: root, purpose)
+    }
+
+    public static func holdAgainstRelocation(root: URL, _ purpose: String) throws -> StorageLocation.RelocationHold? {
+        guard let paths = storagePaths(for: root) else { return nil }
+        return try StorageLocation.holdForWriting(paths, purpose: purpose)
+    }
+
     public func installInProgressError() -> MicropodError {
         .message(
             "unavailable: the hvf machine under \(root.path) is being installed; "
@@ -542,7 +555,8 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     public static func withConfigLock<T>(
         _ layout: HVFMachineLayout, wait: Duration = .seconds(10), _ body: () throws -> T
     ) throws -> T {
-        try layout.refuseWhileRelocating()
+        let writing = try layout.holdAgainstRelocation("a machine.json change")
+        defer { writing?.release() }
         guard let lock = try HVFFileLock.acquire(layout.configLock, wait: wait) else {
             throw MicropodError.message(
                 "unavailable: another change of \(layout.config.path) is being saved; nothing was written, retry")
@@ -552,7 +566,9 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     }
 
     public func save(to url: URL) throws {
-        try HVFMachineLayout.refuseWhileRelocating(root: url.deletingLastPathComponent())
+        let writing = try HVFMachineLayout.holdAgainstRelocation(
+            root: url.deletingLastPathComponent(), "a machine.json change")
+        defer { writing?.release() }
         try validate()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
