@@ -5,7 +5,7 @@ enum DevVolumeCommands {
     static let help = """
         micropod storage dev-volume plan|create [--projects <dir>] [cache options] [--engine]
             [--container diskN] [--encrypted|--unencrypted] [--state-dir <dir>]
-        micropod storage dev-volume add [cache options] [--engine] [--state-dir <dir>]
+        micropod storage dev-volume add [cache options] [--engine [--encrypted]] [--state-dir <dir>]
         Cache options: --npm-cache <dir> --go-mod-cache <dir> --go-build-cache <dir> --pnpm-store <dir>
         micropod storage dev-volume migrate|restore [--dry-run] [--state-dir <dir>]
         micropod storage dev-volume share [--tree <name>] [--dry-run] [--state-dir <dir>]
@@ -72,6 +72,8 @@ enum DevVolumeCommands {
                 allowed += Self.cacheOptions.map { "--" + $0 }
                 allowedFlags.append("--engine")
             }
+            // add --engine on an encrypted volume needs the same explicit choice.
+            if action == "add" { allowedFlags.append("--encrypted") }
             if ["migrate", "restore", "share"].contains(action) { allowedFlags.append("--dry-run") }
             if action == "share" { allowed.append("--tree") }
             while let key = cursor.next() {
@@ -163,6 +165,17 @@ enum DevVolumeCommands {
                 !candidates.contains { $0.source != child.source && contains($0.source, child.source) }
             }
         }
+    }
+
+    /// Why `add --engine` must not enroll the engine's data on `volume`, or
+    /// nil. An encrypted volume stays locked after every restart until someone
+    /// types its passphrase, so the engine would not start unattended: that
+    /// takes an explicit --encrypted.
+    static func engineRefusal(_ volume: DevVolume, _ opt: Arguments) -> String? {
+        guard opt.engine, volume.engine != true, volume.encrypted, !opt.encryptionChosen else { return nil }
+        return "This volume is encrypted. After every restart it stays locked until someone types its passphrase, "
+            + "so the engine will not start unattended. Pass --encrypted to enroll the engine's data anyway, or "
+            + "keep it on the internal disk."
     }
 
     /// Free space on the APFS container that holds the home directory. A new
@@ -356,6 +369,7 @@ enum DevVolumeCommands {
                 try save(volume)
             }
         case "add":
+            if let refusal = engineRefusal(volume, opt) { throw DevVolumeError(refusal) }
             let additions = try opt.newCacheTrees(existing: volume.trees, volume: volume)
             var changed = false
             if !additions.isEmpty {

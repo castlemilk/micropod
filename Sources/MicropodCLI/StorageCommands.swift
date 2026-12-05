@@ -68,7 +68,8 @@ enum StorageCommands {
                     try await systemControl(true)
                 }
             case "reset":
-                try await StorageLocation.reset(migrate: args.contains("--migrate"), control: systemControl)
+                try await StorageLocation.reset(
+                    migrate: args.contains("--migrate"), control: systemControl, progress: printStep)
                 print("data is back on the internal disk")
             case "remove-old":
                 let removed = try StorageLocation.removeOldData()
@@ -166,19 +167,33 @@ enum StorageCommands {
             print("note: \(vol.name) is an external volume; keep it connected, or the runtime will not start")
         }
         if migrate { print("measuring the data to copy…") }
-        let progress: @Sendable (StorageLocation.Step) -> Void = { step in
-            switch step {
-            case .stopRuntime: print("stopping the container runtime")
-            case .copy(let name, let from, let to): print("copying \(name): \(from) → \(to)")
-            case .moveAside(let name, _, let to): print("keeping old \(name) data at \(to)")
-            case .link(let name, let at, let to): print("linked \(name): \(at) → \(to)")
-            case .alreadyThere(let name): print("\(name) already at the location")
-            case .startRuntime: print("starting the container runtime")
-            }
-        }
-        try await StorageLocation.apply(root: root, migrate: migrate, control: systemControl, progress: progress)
+        try await StorageLocation.apply(root: root, migrate: migrate, control: systemControl, progress: printStep)
         print("done. old copies stay until `micropod storage remove-old`")
     }
 
     static func gib(_ bytes: Int64) -> String { String(format: "%.0f GiB", Double(bytes) / 1_073_741_824) }
+
+    /// One line per step of a move. The check of a copy hashes every byte of
+    /// both sides (for the hvf machine's disk images, about 450 GiB): it says
+    /// how much and roughly how long, then reports as it goes.
+    static let printStep: @Sendable (StorageLocation.Step) -> Void = { step in
+        print(describe(step))
+    }
+
+    static func describe(_ step: StorageLocation.Step) -> String {
+        switch step {
+        case .stopRuntime: return "stopping the container runtime"
+        case .copy(let name, let from, let to): return "copying \(name): \(from) → \(to)"
+        case .moveAside(let name, _, let to): return "keeping old \(name) data at \(to)"
+        case .link(let name, let at, let to): return "linked \(name): \(at) → \(to)"
+        case .alreadyThere(let name): return "\(name) already at the location"
+        case .startRuntime: return "starting the container runtime"
+        case .verify(let name, let bytes):
+            // SHA-256 of both copies runs at roughly 2 GiB/s on Apple silicon.
+            let minutes = max(1, Int((Double(bytes) / 2_147_483_648 / 60).rounded(.up)))
+            return "checking \(name): hashing \(gib(bytes)) (both copies), about \(minutes) min"
+        case .verifying(let name, let hashed, let total):
+            return "checking \(name): \(gib(hashed)) of \(gib(total)) hashed"
+        }
+    }
 }

@@ -253,6 +253,29 @@ public struct HVFMachineLayout: Sendable, Equatable {
     /// supervisor may start until it finishes.
     public var installInProgress: Bool { HVFFileLock.isHeld(installLock) }
 
+    /// The storage paths of a standard root, `<home>/.micropod/hvf`, whose data
+    /// `micropod storage set` can move; nil for any other root.
+    public static func storagePaths(for root: URL) -> StorageLocation.Paths? {
+        let micropod = root.standardizedFileURL.deletingLastPathComponent()
+        guard root.lastPathComponent == "hvf", micropod.lastPathComponent == ".micropod" else { return nil }
+        return StorageLocation.Paths(home: micropod.deletingLastPathComponent())
+    }
+
+    /// Throws while `micropod storage set`, `reset` or `relink` moves this
+    /// root's data. A move copies the tree, checks the copy against the
+    /// source and links it: anything written in between (machine.json, a
+    /// disk, a payload) would fail the check, or be left behind. Every
+    /// writer of the tree calls this first.
+    public func refuseWhileRelocating() throws {
+        try Self.refuseWhileRelocating(root: root)
+    }
+
+    public static func refuseWhileRelocating(root: URL) throws {
+        if let paths = storagePaths(for: root), StorageLocation.relocationInProgress(paths: paths) {
+            throw MicropodError.message(StorageLocation.relocationInProgressMessage)
+        }
+    }
+
     public func installInProgressError() -> MicropodError {
         .message(
             "unavailable: the hvf machine under \(root.path) is being installed; "
@@ -519,6 +542,7 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     public static func withConfigLock<T>(
         _ layout: HVFMachineLayout, wait: Duration = .seconds(10), _ body: () throws -> T
     ) throws -> T {
+        try layout.refuseWhileRelocating()
         guard let lock = try HVFFileLock.acquire(layout.configLock, wait: wait) else {
             throw MicropodError.message(
                 "unavailable: another change of \(layout.config.path) is being saved; nothing was written, retry")
@@ -528,6 +552,7 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     }
 
     public func save(to url: URL) throws {
+        try HVFMachineLayout.refuseWhileRelocating(root: url.deletingLastPathComponent())
         try validate()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

@@ -15,7 +15,17 @@ final class StorageLocationTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        try? FileManager.default.removeItem(at: root)
+        try? StorageLocation.removeTree(root)
+    }
+
+    /// The HVF machine's tree has read-only directories (`versions/<v>`, `tools`).
+    private func seedMachineTree() throws -> URL {
+        let hvf = paths.micropodHome.appendingPathComponent("hvf")
+        try seed(hvf, file: "disk.ext4", contents: "vm-disk")
+        let version = hvf.appendingPathComponent("versions/0.14.6")
+        try seed(version, file: "micropod-vmm", contents: "binary")
+        XCTAssertEqual(chmod(version.path, 0o555), 0)
+        return hvf
     }
 
     /// Records runtime stop/start calls in order.
@@ -268,6 +278,9 @@ final class StorageLocationTests: XCTestCase {
         }
         let hvf = paths.micropodHome.appendingPathComponent("hvf")
         XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: hvf.path), "nothing points at it")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: target.appendingPathComponent("micropod/.hvf.copying").path),
+            "the rejected copy does not keep the disk full")
         XCTAssertEqual(try String(contentsOf: hvf.appendingPathComponent("disk.ext4"), encoding: .utf8), "vm-disk")
         XCTAssertFalse(FileManager.default.fileExists(atPath: hvf.path + StorageLocation.oldDataSuffix))
         XCTAssertNil(StorageLocation.loadConfig(paths).root)
@@ -276,8 +289,8 @@ final class StorageLocationTests: XCTestCase {
     private struct Cut: Error {}
 
     func testAMoveCutShortAfterAnyStepFinishesWhenRunAgain() async throws {
-        for step in ["copied", "aside", "linked"] {
-            try? FileManager.default.removeItem(at: root)
+        for step in ["placing", "placed", "copied", "aside", "linked"] {
+            try? StorageLocation.removeTree(root)
             try setUpWithError()
             let paths = self.paths!
             let hvf = paths.micropodHome.appendingPathComponent("hvf")
@@ -379,6 +392,108 @@ final class StorageLocationTests: XCTestCase {
                 atPath: paths.micropodHome.appendingPathComponent(".hvf.reset-staging").path),
             "leftover staging was removed")
         XCTAssertNil(StorageLocation.loadConfig(paths).root)
+    }
+
+    func testAFailedCopyOfReadOnlyDirectoriesLeavesNoStagingAndTheRetryWorks() async throws {
+        let hvf = try seedMachineTree()
+        let target = root.appendingPathComponent("ext/micropod")
+        let staging = target.appendingPathComponent("micropod/.hvf.copying")
+        do {
+            try await StorageLocation.apply(
+                root: target.path, migrate: true, paths: paths, control: { _ in },
+                copy: { from, to in
+                    try StorageLocation.defaultCopier(from, to)
+                    // The read-only directory is copied (mode 0555); then the disk is full.
+                    if from.lastPathComponent == "hvf" { throw POSIXError(.ENOSPC) }
+                })
+            XCTFail("the full disk was not reported")
+        } catch {
+            XCTAssertEqual((error as? POSIXError)?.code, .ENOSPC, "\(error)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path), "the partial copy was removed")
+
+        try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+        let moved = target.appendingPathComponent("micropod/hvf")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: hvf.path), moved.path)
+        XCTAssertEqual(
+            try String(contentsOf: moved.appendingPathComponent("versions/0.14.6/micropod-vmm"), encoding: .utf8),
+            "binary")
+    }
+
+    func testAFailedResetOfReadOnlyDirectoriesLeavesNoStagingAndTheRetryWorks() async throws {
+        let hvf = try seedMachineTree()
+        let target = root.appendingPathComponent("ext/micropod")
+        try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+        let staging = paths.micropodHome.appendingPathComponent(".hvf.reset-staging")
+        do {
+            try await StorageLocation.reset(
+                migrate: true, paths: paths, control: { _ in },
+                copy: { from, to in
+                    try StorageLocation.defaultCopier(from, to)
+                    if from.lastPathComponent == "hvf" { throw POSIXError(.ENOSPC) }
+                })
+            XCTFail("the full disk was not reported")
+        } catch {
+            XCTAssertEqual((error as? POSIXError)?.code, .ENOSPC, "\(error)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path), "the partial copy was removed")
+        try await StorageLocation.reset(migrate: true, paths: paths, control: { _ in })
+        XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: hvf.path))
+        XCTAssertEqual(
+            try String(contentsOf: hvf.appendingPathComponent("versions/0.14.6/micropod-vmm"), encoding: .utf8),
+            "binary")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+    }
+
+    func testAPlacedCopyThatNoLongerVerifiesIsCopiedAgain() async throws {
+        let hvf = try seedMachineTree()
+        let target = root.appendingPathComponent("ext/micropod")
+        do {
+            try await StorageLocation.apply(
+                root: target.path, migrate: true, paths: paths, control: { _ in },
+                checkpoint: { tree, step in if tree == "hvf" && step == "placed" { throw Cut() } })
+            XCTFail("the cut did not happen")
+        } catch is Cut {}
+        // The placed copy changed before the retry.
+        let placed = target.appendingPathComponent("micropod/hvf/disk.ext4")
+        try Data("changed".utf8).write(to: placed)
+        try await StorageLocation.apply(root: target.path, migrate: true, paths: paths, control: { _ in })
+        XCTAssertEqual(try String(contentsOf: placed, encoding: .utf8), "vm-disk", "copied again from the source")
+        XCTAssertNotNil(try? FileManager.default.destinationOfSymbolicLink(atPath: hvf.path))
+    }
+
+    func testTheCheckSaysHowMuchItHashes() async throws {
+        let hvf = paths.micropodHome.appendingPathComponent("hvf")
+        try seed(hvf, file: "disk.ext4", contents: String(repeating: "x", count: 1000))
+        let recorder = StepRecorder()
+        try await StorageLocation.apply(
+            root: root.appendingPathComponent("ext/micropod").path, migrate: true, paths: paths, control: { _ in },
+            progress: { recorder.add($0) })
+        XCTAssertTrue(recorder.steps.contains(.verify(name: "hvf", bytes: 2000)), "\(recorder.steps)")
+
+        var reports: [Int64] = []
+        var meter = StorageLocation.HashMeter(report: { reports.append($0) })
+        meter.add(4 << 30)
+        meter.add(4 << 30)
+        meter.add(1 << 30)
+        XCTAssertEqual(reports, [8 << 30], "one report per 8 GiB hashed")
+    }
+
+    func testRemoveTreeEmptiesReadOnlyDirectoriesAndNeverFollowsLinks() throws {
+        let tree = root.appendingPathComponent("staging")
+        let sealed = tree.appendingPathComponent("versions/v1")
+        try seed(sealed, file: "binary", contents: "x")
+        XCTAssertEqual(chmod(sealed.appendingPathComponent("binary").path, 0o444), 0)
+        XCTAssertEqual(chmod(sealed.path, 0o555), 0)
+        let outside = root.appendingPathComponent("outside")
+        try seed(outside, file: "keep", contents: "keep")
+        try FileManager.default.createSymbolicLink(
+            at: tree.appendingPathComponent("link"), withDestinationURL: outside)
+        try StorageLocation.removeTree(tree)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tree.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outside.appendingPathComponent("keep").path))
+        XCTAssertNoThrow(try StorageLocation.removeTree(tree), "a missing tree is already removed")
     }
 
     // MARK: - Drive discovery

@@ -297,6 +297,10 @@ struct StorageLocationSection: View {
         case .link(let name, _, _): return "linked \(name)"
         case .alreadyThere(let name): return "\(name) already there"
         case .startRuntime: return "starting the runtime"
+        case .verify(let name, let bytes):
+            return "checking \(name): hashing \(ByteFormat.string(bytes)) (both copies)"
+        case .verifying(let name, let hashed, let total):
+            return "checking \(name): \(ByteFormat.string(hashed)) of \(ByteFormat.string(total))"
         }
     }
 }

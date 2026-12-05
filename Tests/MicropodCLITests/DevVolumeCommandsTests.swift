@@ -69,6 +69,23 @@ final class DevVolumeCommandsTests: XCTestCase {
         XCTAssertThrowsError(try DevVolumeCommands.Arguments(["migrate", "--encrypted"], isRig: false))
     }
 
+    func testAddingTheEngineToAnEncryptedVolumeNeedsAnExplicitChoice() throws {
+        let encrypted = DevVolume(
+            token: UUID(), containerID: UUID(), encrypted: true, caseSensitive: false, trees: [], engine: nil)
+        let plain = DevVolume(
+            token: UUID(), containerID: UUID(), encrypted: false, caseSensitive: false, trees: [], engine: nil)
+        let add = try DevVolumeCommands.Arguments(["add", "--engine"])
+        let refusal = try XCTUnwrap(DevVolumeCommands.engineRefusal(encrypted, add))
+        XCTAssertTrue(refusal.contains("will not start unattended") && refusal.contains("--encrypted"), refusal)
+        XCTAssertNil(DevVolumeCommands.engineRefusal(plain, add), "an unencrypted volume needs no choice")
+        let accepted = try DevVolumeCommands.Arguments(["add", "--engine", "--encrypted"])
+        XCTAssertNil(DevVolumeCommands.engineRefusal(encrypted, accepted))
+        XCTAssertNil(
+            DevVolumeCommands.engineRefusal(encrypted, try DevVolumeCommands.Arguments(["add", "--npm-cache", "/x"])),
+            "only the engine's data needs it")
+        XCTAssertThrowsError(try DevVolumeCommands.Arguments(["add", "--engine", "--unencrypted"]))
+    }
+
     func testStatusNamesALockedEngineVolume() {
         let locked = DevVolumeEngine.unavailableNote(locked: true)
         XCTAssertTrue(locked.contains("which is locked") && locked.contains("dev-volume mount` unlocks it"), locked)

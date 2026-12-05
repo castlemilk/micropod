@@ -36,7 +36,7 @@ micropod storage dev-volume migrate
 
 `--engine` adds Micropod's runtime data, including the hvf machine's disk images. Pass it to `plan` or `create`, or enroll it later with `add --engine`. `add-caches` is another name for `add`. `migrate` hands the data to `micropod storage set <payload>/runtime --migrate`, and `restore` hands it to `micropod storage reset --migrate`. Both refuse while the hvf machine runs. Run `micropod machine stop` first; running containers stop. The copy keeps the disk images sparse. The machine writes no file system events for its open disk images, so move them to free internal space, not to reduce event load.
 
-An encrypted volume stays locked after every restart until `micropod storage dev-volume mount` unlocks it at a prompt. Use `--unencrypted` on a machine that has to come back unattended. Its data is then protected by the Mac's hardware keys, not by the login password. With `--engine`, and on a Cuttlefish rig, `plan` and `create` require an explicit `--encrypted` or `--unencrypted`. `dev-volume status`, `storage show` and `machine status` say when the engine's data is on a locked or unmounted volume.
+An encrypted volume stays locked after every restart until `micropod storage dev-volume mount` unlocks it at a prompt. Use `--unencrypted` on a machine that has to come back unattended. Its data is then protected by the Mac's hardware keys, not by the login password. With `--engine`, and on a Cuttlefish rig, `plan` and `create` require an explicit `--encrypted` or `--unencrypted`, and `add --engine` on an encrypted volume requires `--encrypted`. `dev-volume status`, `storage show` and `machine status` say when the engine's data is on a locked or unmounted volume.
 
 ## Dry runs
 

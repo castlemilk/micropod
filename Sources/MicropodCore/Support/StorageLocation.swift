@@ -516,6 +516,23 @@ public enum StorageLocation {
         case link(name: String, at: String, to: String)
         case alreadyThere(name: String)
         case startRuntime
+        /// A copy is about to be checked: `bytes` will be read and hashed
+        /// (both sides; a sparse disk image's holes count).
+        case verify(name: String, bytes: Int64)
+        /// The check has hashed `hashed` of `of` bytes.
+        case verifying(name: String, hashed: Int64, of: Int64)
+    }
+
+    /// Checks `copy` against `source` with progress: the size of the check
+    /// first, then every few GiB hashed.
+    static func verify(_ name: String, _ source: URL, _ copy: URL, progress: (Step) -> Void) throws {
+        let total = bytesToVerify(source)
+        progress(.verify(name: name, bytes: total))
+        try withoutActuallyEscaping(progress) { report in
+            try verifyCopy(of: source, at: copy) { hashed in
+                report(.verifying(name: name, hashed: hashed, of: total))
+            }
+        }
     }
 
     /// Copies a tree for a move. Injected by tests to slow, fail or observe it.
@@ -575,7 +592,7 @@ public enum StorageLocation {
             for (name, source, target) in paths.trees(under: rootURL) {
                 try moveTree(
                     name, source: source, target: target, migrate: migrate, journal: journal, hold: hold,
-                    copy: copy, record: record, progress: progress)
+                    copy: copy, record: record, checkpoint: checkpoint, progress: progress)
             }
             try saveConfig(Config.at(rootURL, on: targetVolume), paths)
             try? FileManager.default.removeItem(at: journalURL(paths))
@@ -593,7 +610,8 @@ public enum StorageLocation {
 
     private static func moveTree(
         _ name: String, source: URL, target: URL, migrate: Bool, journal: MoveJournal, hold: RelocationHold,
-        copy: TreeCopier, record: (String, MoveJournal.Phase) throws -> Void, progress: (Step) -> Void
+        copy: TreeCopier, record: (String, MoveJournal.Phase) throws -> Void,
+        checkpoint: (_ tree: String, _ step: String) throws -> Void, progress: (Step) -> Void
     ) throws {
         let fm = FileManager.default
         let current = (try? fm.destinationOfSymbolicLink(atPath: source.path)).map { URL(fileURLWithPath: $0) }
@@ -620,21 +638,38 @@ public enum StorageLocation {
         let dataAt = current ?? source
         let hasData = fm.fileExists(atPath: dataAt.path)
         if migrate, hasData {
-            if journal.phases[name] == .copied, fm.fileExists(atPath: target.path) {
-                // Copied and verified by an earlier run: check it again.
-                try verifyCopy(of: dataAt, at: target)
-            } else {
+            let earlier = journal.phases[name]
+            var placed = false
+            if earlier == .copied || earlier == .placing, fm.fileExists(atPath: target.path) {
+                // Placed by an earlier run (perhaps cut short before it was
+                // journalled as copied): keep it if it still verifies.
+                do {
+                    try verify(name, dataAt, target, progress: progress)
+                    placed = true
+                } catch  where earlier == .placing {
+                    try removeTree(target)
+                }
+            }
+            if !placed {
                 if !isMissingOrEmptyDirectory(target) {
                     throw MicropodError.message(Problem.targetNotEmpty(target.path).description)
                 }
                 let staging = target.deletingLastPathComponent().appendingPathComponent(
                     ".\(target.lastPathComponent).copying")
-                if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
+                try removeTree(staging)
                 progress(.copy(name: name, from: dataAt.path, to: target.path))
-                try copy(dataAt, staging)
-                try verifyCopy(of: dataAt, at: staging)
+                do {
+                    try copy(dataAt, staging)
+                    try verify(name, dataAt, staging, progress: progress)
+                } catch {
+                    // A partial copy must not keep the disk full, nor block a retry.
+                    try? removeTree(staging)
+                    throw error
+                }
+                try record(name, .placing)
                 try? fm.removeItem(at: target)
                 try fm.moveItem(at: staging, to: target)
+                try checkpoint(name, "placed")
             }
         } else {
             try fm.createDirectory(at: target, withIntermediateDirectories: true)
@@ -689,7 +724,8 @@ public enum StorageLocation {
         migrate: Bool, paths: Paths = Paths(), control: SystemControl,
         estimate: @Sendable ([URL]) -> Int64 = { estimateBytes(of: $0) },
         available: @Sendable (URL) -> Int64? = { volume(containing: $0)?.availableBytes },
-        copy: TreeCopier = defaultCopier
+        copy: TreeCopier = defaultCopier,
+        progress: @Sendable (Step) -> Void = { _ in }
     ) async throws {
         let fm = FileManager.default
         let hold = try holdForRelocation(paths)
@@ -712,15 +748,22 @@ public enum StorageLocation {
                     Problem.doesNotFit(volume: "the internal disk", needed: needed, available: free).description)
             }
         }
+        progress(.stopRuntime)
         try await control(false)
         do {
             for (name, source, target) in moved {
                 let staging = source.deletingLastPathComponent().appendingPathComponent(
                     ".\(source.lastPathComponent).reset-staging")
-                if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
+                try removeTree(staging)
                 if migrate {
-                    try copy(target, staging)
-                    try verifyCopy(of: target, at: staging)
+                    progress(.copy(name: name, from: target.path, to: source.path))
+                    do {
+                        try copy(target, staging)
+                        try verify(name, target, staging, progress: progress)
+                    } catch {
+                        try? removeTree(staging)
+                        throw error
+                    }
                 } else {
                     try fm.createDirectory(at: staging, withIntermediateDirectories: false)
                 }
@@ -736,9 +779,11 @@ public enum StorageLocation {
             }
             try saveConfig(Config(root: nil), paths)
         } catch {
+            progress(.startRuntime)
             try? await control(true)
             throw error
         }
+        progress(.startRuntime)
         try await control(true)
     }
 

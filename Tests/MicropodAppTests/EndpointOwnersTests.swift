@@ -46,20 +46,31 @@ final class EndpointOwnersTests: XCTestCase {
     }
 
     func testFindsTCPListenerOnItsPortOnly() throws {
-        // Reserve-then-release an ephemeral port for the listener.
+        // Reserve-then-release an ephemeral port for the listener. Each call
+        // is checked: an unchecked failure here gave port 0 on a loaded rig.
         let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return XCTFail("socket: \(String(cString: strerror(errno)))") }
         var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_addr.s_addr = inet_addr("127.0.0.1")
         var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &addr) {
+        let bound = withUnsafeMutablePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, len) }
         }
-        _ = withUnsafeMutablePointer(to: &addr) {
+        guard bound == 0 else {
+            let reason = String(cString: strerror(errno))
+            close(fd)
+            return XCTFail("bind 127.0.0.1:0: \(reason)")
+        }
+        let named = withUnsafeMutablePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
         }
         let port = UInt16(bigEndian: addr.sin_port)
         close(fd)
+        guard named == 0, port != 0 else {
+            return XCTFail("getsockname gave no port (\(named == 0 ? "port 0" : String(cString: strerror(errno))))")
+        }
 
         let listener = try spawn("/usr/bin/python3", ["-m", "http.server", "\(port)", "--bind", "127.0.0.1"])
         defer { listener.terminate() }

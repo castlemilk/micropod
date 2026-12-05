@@ -1123,6 +1123,7 @@ public enum HVFPayloadStore {
     /// `update.lock`, or a busy error. Clears a `trial` a killed activator
     /// left: under the lock no activation is live.
     static func transactionLock(_ layout: HVFMachineLayout) throws -> HVFFileLock {
+        try layout.refuseWhileRelocating()
         // Readers probe the lock with a brief shared flock; ride those out.
         guard let lock = try HVFFileLock.acquire(layout.updateLock, wait: .milliseconds(250)) else {
             throw MicropodError.message(

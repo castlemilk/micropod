@@ -994,6 +994,24 @@ final class HVFMachineTests: XCTestCase {
             FileManager.default.fileExists(atPath: moving.startLock.path), "no supervisor launch was attempted")
     }
 
+    func testWritersOfTheMachineTreeRefuseWhileTheDataIsBeingMoved() throws {
+        let home = URL(fileURLWithPath: "/tmp/mprw-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let moving = HVFMachineLayout(root: home.appendingPathComponent(".micropod/hvf"))
+        try FileManager.default.createDirectory(at: moving.runDirectory, withIntermediateDirectories: true)
+        let hold = try StorageLocation.holdForRelocation(StorageLocation.Paths(home: home))
+        // A caches-policy PUT, a volume command, a resize: each saves machine.json.
+        XCTAssertThrowsError(try HVFMachineConfig().save(to: moving.config)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("being moved"), error.localizedDescription)
+        }
+        XCTAssertThrowsError(try HVFMachineConfig.withConfigLock(moving) { 1 }) { error in
+            XCTAssertEqual(ConnectCodeMapping.code(for: error), "unavailable")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: moving.config.path), "nothing was written")
+        hold.release()
+        XCTAssertNoThrow(try HVFMachineConfig().save(to: moving.config), "writes resume after the move")
+    }
+
     func testStatusAndEnsureRunningNameALockedDataVolume() async throws {
         let home = URL(fileURLWithPath: "/tmp/mpdv-\(UUID().uuidString.prefix(8))")
         defer { try? FileManager.default.removeItem(at: home) }
