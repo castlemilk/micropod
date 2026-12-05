@@ -438,17 +438,17 @@ final class MachineCommandsTests: XCTestCase {
     func testImageNamesChangesSayWhatTheyExpose() {
         let shared = HVFMachineCachePolicy()
         let family = HVFMachineCachePolicy(imageNames: .family)
-        let loosened = MachineCommands.policyChangeNotices(from: family, to: shared)
+        let loosened = HVFMachineCachePolicy.changeNotices(from: family, to: shared)
         XCTAssertEqual(loosened.warnings, [HVFMachineCachePolicy.imageNamesSharedExposure])
         XCTAssertTrue(loosened.warnings[0].contains("a job put there"), loosened.warnings[0])
         XCTAssertEqual(loosened.notes.count, 1)
-        let tightened = MachineCommands.policyChangeNotices(from: shared, to: family)
+        let tightened = HVFMachineCachePolicy.changeNotices(from: shared, to: family)
         XCTAssertEqual(tightened.warnings, [])
         XCTAssertTrue(tightened.notes.first?.contains("the machine's own tags stay as they are") == true)
         var other = shared
         other.sharedL0 = true
         for (from, to) in [(family, family), (shared, other)] {
-            let none = MachineCommands.policyChangeNotices(from: from, to: to)
+            let none = HVFMachineCachePolicy.changeNotices(from: from, to: to)
             XCTAssertEqual(none.warnings, [])
             XCTAssertEqual(none.notes, [])
         }

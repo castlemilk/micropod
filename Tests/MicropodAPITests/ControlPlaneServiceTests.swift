@@ -322,6 +322,40 @@ final class ControlPlaneServiceTests: XCTestCase {
         XCTAssertEqual(ControlPlaneJSON.policy(shown)["imageNames"] as? String, "family")
     }
 
+    func testSetCachePolicyChangesTrustAndSourcesOnlyOnTheOwnersSocketAndWarnsWhatItExposes() async throws {
+        let api = await makeHandlers()
+        let before = try Data(contentsOf: layout.config)
+        for request in [
+            Micropod_V1_SetCachePolicyRequest.with { $0.defaultTrust = "untrusted" },
+            .with { $0.goProxy = "http://10.42.0.1:7677/go|direct" }, .with { $0.npmRegistry = "" },
+            .with { $0.proxyUntrusted = true }, .with { $0.defaultScope = "" },
+            .with { $0.allowedScopes = .with { $0.values = ["*"] } },
+        ] {
+            let reply = try await rpc(api, "CacheService", "SetCachePolicy", request)
+            XCTAssertEqual(reply.status, 403, "\(request)")
+            XCTAssertEqual(reply.json["code"] as? String, "permission_denied")
+        }
+        XCTAssertEqual(try Data(contentsOf: layout.config), before, "machine.json is untouched")
+
+        let family = Micropod_V1_SetCachePolicyRequest.with { $0.imageNames = "family" }
+        let shared = Micropod_V1_SetCachePolicyRequest.with { $0.imageNames = "shared" }
+        let replies = try await RequestOrigin.$ownerSocket.withValue(true) {
+            (
+                try decoded(
+                    Micropod_V1_SetCachePolicyResponse.self,
+                    try await rpc(api, "CacheService", "SetCachePolicy", family)),
+                try decoded(
+                    Micropod_V1_SetCachePolicyResponse.self,
+                    try await rpc(api, "CacheService", "SetCachePolicy", shared))
+            )
+        }
+        XCTAssertEqual(replies.0.warnings, [])
+        XCTAssertEqual(replies.1.warnings, [HVFMachineCachePolicy.imageNamesSharedExposure])
+        XCTAssertEqual(
+            ControlPlaneJSON.policyUpdate(replies.1)["warnings"] as? [String],
+            [HVFMachineCachePolicy.imageNamesSharedExposure], "the MCP tool's reply carries it")
+    }
+
     /// SetCachePolicy (and the MCP tool and app that send it) has no field
     /// for privileged containers, and a write of another field keeps them.
     func testSetCachePolicyKeepsPrivilegedContainers() async throws {
@@ -359,23 +393,26 @@ final class ControlPlaneServiceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: layout.config), before, "machine.json is untouched")
         XCTAssertFalse(FileManager.default.fileExists(atPath: layout.cachePolicyFile.path))
 
-        // A clear is a value: "" clears go_proxy, 0 clears max_bytes.
-        _ = try decoded(
-            Micropod_V1_SetCachePolicyResponse.self,
-            try await rpc(
-                api, "CacheService", "SetCachePolicy",
-                Micropod_V1_SetCachePolicyRequest.with {
-                    $0.goProxy = "http://10.42.0.1:7677/go|direct"
-                    $0.maxBytes = 1 << 30
-                }))
-        _ = try decoded(
-            Micropod_V1_SetCachePolicyResponse.self,
-            try await rpc(
-                api, "CacheService", "SetCachePolicy",
-                Micropod_V1_SetCachePolicyRequest.with {
-                    $0.goProxy = ""
-                    $0.maxBytes = 0
-                }))
+        // A clear is a value: "" clears go_proxy, 0 clears max_bytes (on the
+        // owner's socket, where go_proxy is changed).
+        try await RequestOrigin.$ownerSocket.withValue(true) {
+            _ = try decoded(
+                Micropod_V1_SetCachePolicyResponse.self,
+                try await rpc(
+                    api, "CacheService", "SetCachePolicy",
+                    Micropod_V1_SetCachePolicyRequest.with {
+                        $0.goProxy = "http://10.42.0.1:7677/go|direct"
+                        $0.maxBytes = 1 << 30
+                    }))
+            _ = try decoded(
+                Micropod_V1_SetCachePolicyResponse.self,
+                try await rpc(
+                    api, "CacheService", "SetCachePolicy",
+                    Micropod_V1_SetCachePolicyRequest.with {
+                        $0.goProxy = ""
+                        $0.maxBytes = 0
+                    }))
+        }
         let policy = try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy
         XCTAssertNil(policy.goProxy)
         XCTAssertNil(policy.maxBytes)

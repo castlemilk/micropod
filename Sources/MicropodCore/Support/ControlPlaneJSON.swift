@@ -102,6 +102,7 @@ public enum ControlPlaneJSON {
         if p.hasDockerSocket { out["dockerSocket"] = p.dockerSocket }
         if p.hasDefaultLimits { out["defaultLimits"] = p.defaultLimits }
         if p.hasImageNames { out["imageNames"] = p.imageNames }
+        if p.hasImageNamesApplied { out["imageNamesApplied"] = p.imageNamesApplied }
         var buildkit: [String: Any] = [:]
         for (key, value) in p.buildkit.extra.fields { buildkit[key] = foundation(jsonValue(value)) }
         buildkit["registerBuildx"] = p.buildkit.registerBuildx

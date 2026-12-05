@@ -371,6 +371,9 @@ enum MachineCommands {
         var capabilities: HVFMachineCapabilities
         /// The effective cache policy (machine.json `cache`, else the defaults).
         var cachePolicy: HVFMachineCachePolicy
+        /// What the running machine's guest applies of `cachePolicy.imageNames`
+        /// (its rendered policy file); nil while no machine runs.
+        var imageNamesApplied: HVFMachineCachePolicy.ImageNames?
         /// The `caches:` line.
         var caches: String
         /// The `docker build:` line.
@@ -418,7 +421,9 @@ enum MachineCommands {
                 buildkitEndpoint: buildkit, installed: status.installed, missing: status.missing,
                 problem: status.problem, phase: status.phase.rawValue, supervisorAlive: status.supervisorAlive,
                 summary: status.summary, state: status.state, stateError: status.stateError,
-                capabilities: capabilities, cachePolicy: policy, caches: cachesLine, dockerBuild: buildLine,
+                capabilities: capabilities, cachePolicy: policy,
+                imageNamesApplied: HVFMachineCachePolicy.appliedImageNames(layout: client.layout), caches: cachesLine,
+                dockerBuild: buildLine,
                 hostPorts: hostPorts, hostReach: hostReach, diskFlush: diskFlush, cacheDisk: cacheDisk,
                 diskSizes: diskSizes)
             let encoder = JSONEncoder()
@@ -440,6 +445,7 @@ enum MachineCommands {
         }
         if status.installed {
             print("caches:     \(cachesLine)")
+            for warning in policy.loadWarnings { print("            warning: \(warning)") }
             print("cache disk: \(cacheDisk.summary)")
             print("docker build: \(buildLine)")
             print("host ports: \(hostPorts.summary)")
@@ -868,51 +874,31 @@ enum MachineCommands {
             throw UsageError(message: "machine cache policy: `show` takes no flags")
         }
         if layout.installInProgress { throw layout.installInProgressError() }
-        var config = try HVFMachineConfig.load(from: layout.config)
-        let before = config.effectiveCachePolicy
-        let policy = try applyPolicyFlags(parsed, to: before)
-        config.cache = policy
-        try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
-        try config.save(to: layout.config)
         // A live supervisor (booting or running) launched its VMM with the
-        // old file: replace it. Otherwise the next launch renders it.
-        var applied = false
-        if client.status().supervisorAlive {
-            try HVFMachineSupervisor.rewritePolicy(layout: layout)
-            applied = true
+        // old policy: its guest's copy is replaced first, and put back if
+        // machine.json cannot be saved, so the two never disagree. Otherwise
+        // the next launch renders machine.json.
+        let alive = client.status().supervisorAlive
+        let (before, policy) = try HVFMachineConfig.withConfigLock(layout) {
+            var config = try HVFMachineConfig.load(from: layout.config)
+            let before = config.effectiveCachePolicy
+            let policy = try applyPolicyFlags(parsed, to: before)
+            config.cache = policy
+            try config.validate()
+            try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
+            if alive { try HVFMachineCachePolicy.write(policy, layout: layout) }
+            do {
+                try config.save(to: layout.config)
+            } catch {
+                if alive { try? HVFMachineCachePolicy.write(before, layout: layout) }
+                throw error
+            }
+            return (before, policy)
         }
-        let (warnings, notes) = policyChangeNotices(from: before, to: policy)
+        let (warnings, notes) = HVFMachineCachePolicy.changeNotices(from: before, to: policy)
         for warning in warnings { FileHandle.standardError.write(Data("warning: \(warning)\n".utf8)) }
         if !json { for note in notes { print("note: \(note)") } }
-        showPolicy(policy, layout: layout, json: json, applied: applied, warnings: warnings)
-    }
-
-    /// What a policy change exposes (`warnings`) and what it leaves as it was
-    /// (`notes`), in plain words; empty when it changed neither.
-    static func policyChangeNotices(from before: HVFMachineCachePolicy, to after: HVFMachineCachePolicy) -> (
-        warnings: [String], notes: [String]
-    ) {
-        switch (before.effectiveImageNames, after.effectiveImageNames) {
-        case (.family, .shared):
-            return (
-                [HVFMachineCachePolicy.imageNamesSharedExposure],
-                [
-                    "the names job families wrote under family stay until each family goes, and nothing resolves "
-                        + "them meanwhile"
-                ]
-            )
-        case (.shared, .family):
-            return (
-                [],
-                [
-                    "image names family applies to what jobs write from now on: the machine's own tags stay as they "
-                        + "are, and any job could write them until now; pull them again from the machine's own "
-                        + "socket to have each name what its registry publishes (docs/shared-engine-rig.md)"
-                ]
-            )
-        default:
-            return ([], [])
-        }
+        showPolicy(policy, layout: layout, json: json, applied: alive, warnings: warnings)
     }
 
     /// The policy with the flags in `parsed` applied and validated.
@@ -1107,19 +1093,39 @@ enum MachineCommands {
         var file: String
         /// nil for `show`; true when the running machine's file was replaced.
         var applied: Bool?
-        /// What the change exposes (`policyChangeNotices`); nil when nothing.
+        /// What the running machine's guest applies of `imageNames`; nil while
+        /// no machine runs (`HVFMachineCachePolicy.appliedImageNames`).
+        var imageNamesApplied: HVFMachineCachePolicy.ImageNames?
+        /// What the change exposes (`HVFMachineCachePolicy.changeNotices`) and
+        /// what machine.json says that was read otherwise (`loadWarnings`);
+        /// nil when nothing.
         var warnings: [String]?
     }
 
     static func showPolicy(
         _ policy: HVFMachineCachePolicy, layout: HVFMachineLayout, json: Bool, applied: Bool?, warnings: [String] = []
     ) {
+        let imageNamesApplied = HVFMachineCachePolicy.appliedImageNames(layout: layout)
+        var warnings = warnings
+        for warning in policy.loadWarnings {
+            warnings.append(warning)
+            FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
+        }
+        if let imageNamesApplied, imageNamesApplied != policy.effectiveImageNames {
+            let warning =
+                "the running engine applies image names \(imageNamesApplied.rawValue), not "
+                + "\(policy.effectiveImageNames.rawValue) as machine.json says: its copy of the policy was not "
+                + "rendered again; any `micropod machine cache policy` change (such as --image-names "
+                + "\(policy.effectiveImageNames.rawValue)) renders it"
+            warnings.append(warning)
+            FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
+        }
         if json {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             let report = PolicyReport(
                 policy: policy, file: layout.cachePolicyFile.path, applied: applied,
-                warnings: warnings.isEmpty ? nil : warnings)
+                imageNamesApplied: imageNamesApplied, warnings: warnings.isEmpty ? nil : warnings)
             if let data = try? encoder.encode(report) { print(String(decoding: data, as: UTF8.self)) }
             return
         }

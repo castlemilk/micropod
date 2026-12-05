@@ -123,6 +123,13 @@ final class CacheRoutesTests: XCTestCase {
 
     // MARK: Policy
 
+    /// `send` as a request that arrived on the owner's private socket.
+    private func ownerSend(
+        _ api: APIHandlers, _ method: HTTPMethod, _ path: String, _ body: String
+    ) async -> (status: Int, body: [String: Any]) {
+        await RequestOrigin.$ownerSocket.withValue(true) { await self.send(api, method, path, body) }
+    }
+
     private func writeConfig(_ config: HVFMachineConfig) throws -> Data {
         try config.save(to: layout.config)
         return try Data(contentsOf: layout.config)
@@ -148,7 +155,7 @@ final class CacheRoutesTests: XCTestCase {
             (#"{"defaultScope": "Not A Scope"}"#, "default scope 'Not A Scope' must match"),
         ]
         for (body, expected) in refused {
-            let reply = await send(api, .put, "/v1/caches/policy", body)
+            let reply = await ownerSend(api, .put, "/v1/caches/policy", body)
             XCTAssertEqual(reply.status, 400, "\(body): \(reply.body)")
             XCTAssertTrue((reply.body["error"] as? String ?? "").contains(expected), "\(body): \(reply.body)")
         }
@@ -159,7 +166,7 @@ final class CacheRoutesTests: XCTestCase {
     func testPolicyPutWritesTypedFieldsAndClearsWithZeroOrNull() async throws {
         _ = try writeConfig(HVFMachineConfig())
         let api = await makeHandlers()
-        var reply = await send(
+        var reply = await ownerSend(
             api, .put, "/v1/caches/policy",
             #"{"sharedL0": true, "maxBytes": 1073741824, "maxAgeDays": 14, "minFreeBytes": 4096, "goProxy": "http://10.43.0.1:7677/go,direct", "pnpmLegacyEnv": false}"#
         )
@@ -173,7 +180,7 @@ final class CacheRoutesTests: XCTestCase {
         XCTAssertFalse(policy.pnpmLegacyEnv)
         XCTAssertTrue(FileManager.default.fileExists(atPath: layout.cachePolicyFile.path))
 
-        reply = await send(
+        reply = await ownerSend(
             api, .put, "/v1/caches/policy", #"{"maxBytes": 0, "goProxy": null, "maxAgeDays": null, "minFreeBytes": 0}"#)
         XCTAssertEqual(reply.status, 200, "\(reply.body)")
         policy = try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy
@@ -187,7 +194,7 @@ final class CacheRoutesTests: XCTestCase {
     func testPolicyPutSetsTheDefaultTrustTier() async throws {
         _ = try writeConfig(HVFMachineConfig())
         let api = await makeHandlers()
-        var reply = await send(
+        var reply = await ownerSend(
             api, .put, "/v1/caches/policy", #"{"defaultTrust": "untrusted", "proxyUntrusted": true}"#)
         XCTAssertEqual(reply.status, 200, "\(reply.body)")
         var policy = try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy
@@ -196,7 +203,7 @@ final class CacheRoutesTests: XCTestCase {
         let rendered = try String(contentsOf: layout.cachePolicyFile, encoding: .utf8)
         XCTAssertTrue(rendered.contains(#""defaultTrust" : "untrusted""#), rendered)
 
-        reply = await send(api, .put, "/v1/caches/policy", #"{"defaultTrust": "trusted"}"#)
+        reply = await ownerSend(api, .put, "/v1/caches/policy", #"{"defaultTrust": "trusted"}"#)
         XCTAssertEqual(reply.status, 200, "\(reply.body)")
         policy = try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy
         XCTAssertEqual(policy.defaultTrust, .trusted)
@@ -207,7 +214,7 @@ final class CacheRoutesTests: XCTestCase {
             (#"{"defaultTrust": "semi"}"#, "defaultTrust must be trusted or untrusted"),
             (#"{"proxyUntrusted": "yes"}"#, "proxyUntrusted must be a boolean"),
         ] {
-            reply = await send(api, .put, "/v1/caches/policy", body)
+            reply = await ownerSend(api, .put, "/v1/caches/policy", body)
             XCTAssertEqual(reply.status, 400, "\(body): \(reply.body)")
             XCTAssertTrue((reply.body["error"] as? String ?? "").contains(expected), "\(body): \(reply.body)")
         }
@@ -340,6 +347,118 @@ final class CacheRoutesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: layout.config), before)
     }
 
+    /// What decides a container's trust tier or where its dependencies come
+    /// from is the owner's to change: over loopback TCP each such field is
+    /// refused and nothing is written, and the rest still change there.
+    func testPolicyFieldsThatChangeTrustOrSourcesAreOwnerSocketOnly() async throws {
+        let saved = try writeConfig(HVFMachineConfig())
+        let api = await makeHandlers()
+        let bodies = [
+            (#"{"defaultTrust": "untrusted"}"#, "defaultTrust", "--default-trust"),
+            (#"{"proxyUntrusted": true}"#, "proxyUntrusted", "--proxy-untrusted"),
+            (#"{"goProxy": "http://10.42.0.1:7677/go|direct"}"#, "goProxy", "--go-proxy"),
+            (#"{"goProxy": null}"#, "goProxy", "--go-proxy"),
+            (#"{"npmRegistry": "http://10.42.0.1:7677/npm"}"#, "npmRegistry", "--npm-registry"),
+            (#"{"allowedScopes": ["*"]}"#, "allowedScopes", "--allow-scopes"),
+            (#"{"defaultScope": "proj"}"#, "defaultScope", "--default-scope"),
+            (#"{"sharedL0": true, "defaultTrust": "trusted"}"#, "defaultTrust", "--default-trust"),
+        ]
+        for (body, field, flag) in bodies {
+            let reply = await send(api, .put, "/v1/caches/policy", body)
+            XCTAssertEqual(reply.status, 403, "\(body): \(reply.body)")
+            XCTAssertEqual(reply.body["code"] as? String, "permission_denied", "\(reply.body)")
+            let message = reply.body["message"] as? String ?? ""
+            XCTAssertTrue(message.contains("\(field) is changed only on the owner's private API socket"), message)
+            XCTAssertTrue(message.contains(flag), message)
+        }
+        XCTAssertEqual(try Data(contentsOf: layout.config), saved, "a refused write leaves machine.json alone")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: layout.cachePolicyFile.path))
+
+        for (body, _, _) in bodies {
+            let reply = await ownerSend(api, .put, "/v1/caches/policy", body)
+            XCTAssertEqual(reply.status, 200, "\(body): \(reply.body)")
+        }
+        let policy = try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy
+        XCTAssertEqual(policy.defaultTrust, .trusted)
+        XCTAssertTrue(policy.proxyUntrusted)
+        XCTAssertNil(policy.goProxy)
+        XCTAssertEqual(policy.npmRegistry, "http://10.42.0.1:7677/npm")
+        XCTAssertEqual(policy.defaultScope, "proj")
+
+        // Mode, tools, budgets and the hash-verified shared stores still
+        // change over loopback TCP (the app's fallback when api.sock is gone).
+        let reply = await send(
+            api, .put, "/v1/caches/policy",
+            #"{"mode": "auto", "tools": ["go"], "sharedL0": false, "maxBytes": 1073741824, "minFreeBytes": 4096}"#)
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+    }
+
+    /// GET says what the running guest applies beside what machine.json
+    /// says: absent with no machine, the rendered copy's value while one
+    /// runs, and family when that copy is missing (the guest fails closed).
+    func testPolicyGetReportsTheImageNamesTheRunningGuestApplies() async throws {
+        var config = HVFMachineConfig()
+        config.cache = HVFMachineCachePolicy(imageNames: .family)
+        _ = try writeConfig(config)
+        let api = await makeHandlers()
+        var reply = await send(api, .get, "/v1/caches/policy", "")
+        XCTAssertEqual(reply.body["imageNames"] as? String, "family", "\(reply.body)")
+        XCTAssertNil(reply.body["imageNamesApplied"], "no machine runs: \(reply.body)")
+
+        // A supervisor holds the machine.
+        let fd = open(layout.supervisorLock.path, O_RDWR | O_CREAT, 0o600)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        XCTAssertEqual(flock(fd, LOCK_EX), 0)
+        defer { close(fd) }
+        reply = await send(api, .get, "/v1/caches/policy", "")
+        XCTAssertEqual(reply.body["imageNamesApplied"] as? String, "family", "no rendered copy fails closed")
+
+        // machine.json edited by hand to family over a copy rendered as shared.
+        try HVFMachineCachePolicy.write(HVFMachineCachePolicy(), layout: layout)
+        reply = await send(api, .get, "/v1/caches/policy", "")
+        XCTAssertEqual(reply.body["imageNames"] as? String, "family", "\(reply.body)")
+        XCTAssertEqual(reply.body["imageNamesApplied"] as? String, "shared", "\(reply.body)")
+
+        reply = await ownerSend(api, .put, "/v1/caches/policy", #"{"imageNames": "family"}"#)
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        reply = await send(api, .get, "/v1/caches/policy", "")
+        XCTAssertEqual(reply.body["imageNamesApplied"] as? String, "family", "\(reply.body)")
+    }
+
+    /// Turning image names back to shared says, in the reply, what it exposes.
+    func testPolicyPutWarnsWhatImageNamesSharedExposes() async throws {
+        var config = HVFMachineConfig()
+        config.cache = HVFMachineCachePolicy(imageNames: .family)
+        _ = try writeConfig(config)
+        let api = await makeHandlers()
+        var reply = await ownerSend(api, .put, "/v1/caches/policy", #"{"imageNames": "shared"}"#)
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        XCTAssertEqual(reply.body["warnings"] as? [String], [HVFMachineCachePolicy.imageNamesSharedExposure])
+        reply = await ownerSend(api, .put, "/v1/caches/policy", #"{"imageNames": "family"}"#)
+        XCTAssertNil(reply.body["warnings"], "tightening exposes nothing: \(reply.body)")
+    }
+
+    /// The guest's copy is rendered before machine.json is saved, and put
+    /// back when the save fails: GET never reports a value the guest does
+    /// not have because the save failed.
+    func testAFailedSaveLeavesTheGuestsCopyAsMachineJSONSays() async throws {
+        let saved = try writeConfig(HVFMachineConfig())
+        let api = await makeHandlers()
+        var reply = await ownerSend(api, .put, "/v1/caches/policy", #"{"sharedL0": true}"#)
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        let before = try Data(contentsOf: layout.cachePolicyFile)
+        let config = try Data(contentsOf: layout.config)
+        XCTAssertNotEqual(config, saved)
+
+        // The machine root refuses new files: machine.json cannot be replaced.
+        XCTAssertEqual(chmod(root.path, 0o555), 0)
+        defer { chmod(root.path, 0o755) }
+        reply = await ownerSend(api, .put, "/v1/caches/policy", #"{"imageNames": "family"}"#)
+        XCTAssertNotEqual(reply.status, 200, "\(reply.body)")
+        XCTAssertEqual(try Data(contentsOf: layout.config), config, "machine.json is as it was")
+        XCTAssertEqual(try Data(contentsOf: layout.cachePolicyFile), before, "and so is the guest's copy")
+    }
+
     /// Who may create privileged containers is set only with the CLI: the
     /// API neither names it nor drops it when it writes another field.
     func testPolicyPutKeepsPrivilegedContainersAndCannotSetThem() async throws {
@@ -411,10 +530,11 @@ final class CacheRoutesTests: XCTestCase {
     func testPolicyPutWarnsWhenAPolicyURLOpensNoHostPort() async throws {
         _ = try writeConfig(HVFMachineConfig())
         let api = await makeHandlers()
-        let opened = await send(api, .put, "/v1/caches/policy", #"{"goProxy": "http://10.42.0.1:7677/go|direct"}"#)
+        let opened = await ownerSend(
+            api, .put, "/v1/caches/policy", #"{"goProxy": "http://10.42.0.1:7677/go|direct"}"#)
         XCTAssertEqual(opened.status, 200, "\(opened.body)")
         XCTAssertNil(opened.body["warnings"], "the depproxy port is opened: \(opened.body)")
-        let refused = await send(api, .put, "/v1/caches/policy", #"{"goProxy": "http://10.43.0.1:5555/go"}"#)
+        let refused = await ownerSend(api, .put, "/v1/caches/policy", #"{"goProxy": "http://10.43.0.1:5555/go"}"#)
         XCTAssertEqual(refused.status, 200, "\(refused.body)")
         let warnings = refused.body["warnings"] as? [String] ?? []
         XCTAssertFalse(warnings.isEmpty, "\(refused.body)")

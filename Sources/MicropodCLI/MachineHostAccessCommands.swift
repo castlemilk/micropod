@@ -29,27 +29,31 @@ enum MachineHostAccessCommands {
         case "allow", "deny":
             let ports = try parsePorts(operands, action: action)
             if layout.installInProgress { throw layout.installInProgressError() }
-            let config = try HVFMachineConfig.load(from: layout.config)
-            var updated = config
+            var updated = HVFMachineConfig()
             var added: [UInt16] = []
             var removed: [UInt16] = []
             var notes: [String] = []
-            if action == "allow" {
-                do {
-                    (updated, added) = try HVFMachineHostAccess.allowing(ports, in: config)
-                } catch {
-                    throw UsageError(
-                        message: "machine host-ports allow: \(MachineCommands.withoutCode(errorMessage(error))); "
-                            + "nothing was written")
+            var changed = false
+            try HVFMachineConfig.withConfigLock(layout) {
+                let config = try HVFMachineConfig.load(from: layout.config)
+                if action == "allow" {
+                    do {
+                        (updated, added) = try HVFMachineHostAccess.allowing(ports, in: config)
+                    } catch {
+                        throw UsageError(
+                            message:
+                                "machine host-ports allow: \(MachineCommands.withoutCode(errorMessage(error))); "
+                                + "nothing was written")
+                    }
+                } else {
+                    (updated, removed) = HVFMachineHostAccess.denying(ports, in: config)
+                    notes = HVFMachineHostAccess.denyNotes(ports, after: updated, removed: removed)
                 }
-            } else {
-                (updated, removed) = HVFMachineHostAccess.denying(ports, in: config)
-                notes = HVFMachineHostAccess.denyNotes(ports, after: updated, removed: removed)
-            }
-            let changed = updated != config
-            if changed {
-                try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
-                try updated.save(to: layout.config)
+                changed = updated != config
+                if changed {
+                    try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
+                    try updated.save(to: layout.config)
+                }
             }
             let status = client.status()
             let report = HVFHostPortsReport(
@@ -128,13 +132,16 @@ enum MachineHostAccessCommands {
             try printHostReach(report, json: json, headline: nil)
         case _ where HVFHostReachPlan.settings.contains(action):
             if layout.installInProgress { throw layout.installInProgressError() }
-            let config = try HVFMachineConfig.load(from: layout.config)
-            let updated = try HVFMachineHostAccess.settingHostReach(action, in: config)
-            let changed = updated != config
-            if changed {
-                try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
-                try updated.save(to: layout.config)
+            let (config, updated) = try HVFMachineConfig.withConfigLock(layout) {
+                let config = try HVFMachineConfig.load(from: layout.config)
+                let updated = try HVFMachineHostAccess.settingHostReach(action, in: config)
+                if updated != config {
+                    try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
+                    try updated.save(to: layout.config)
+                }
+                return (config, updated)
             }
+            let changed = updated != config
             let status = client.status()
             let report = HVFHostReachReport(
                 layout: layout, config: updated, state: status.state, supervisorAlive: status.supervisorAlive,

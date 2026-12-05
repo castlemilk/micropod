@@ -221,10 +221,13 @@ final class RootlessHVFAndBinaryProtoTests: XCTestCase {
             "sharedL0": true,
             "goProxy": "http://10.42.0.1:7677/go|direct",
         ])
-        let putPolicyResp = await api.handle(
-            HTTPRequest(
-                method: .put, path: "/v1/caches/policy", query: [:], body: policyBody,
-                headers: ["content-type": "application/json"]))
+        // goProxy is the owner's to change: this request is on their socket.
+        let putPolicyResp = await RequestOrigin.$ownerSocket.withValue(true) {
+            await api.handle(
+                HTTPRequest(
+                    method: .put, path: "/v1/caches/policy", query: [:], body: policyBody,
+                    headers: ["content-type": "application/json"]))
+        }
         guard case .data(200, "application/json", let updatedBytes) = putPolicyResp else {
             return XCTFail("unexpected PUT /v1/caches/policy: \(putPolicyResp)")
         }

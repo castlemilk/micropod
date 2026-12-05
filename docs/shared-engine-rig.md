@@ -4,7 +4,7 @@ One hvf machine can run every job of a CI rig: Cuttlefish attempts, the containe
 
 ## What the opt-in is
 
-Settings in the machine's policy (`machine.json` `cache`, where `defaultTrust` lives). Only the machine's owner changes them: the `micropod` CLI, or `SetCachePolicy` / `PUT /v1/caches/policy` on the owner's private API socket (`~/.micropod/api.sock`). The same call over loopback TCP is refused with `permission_denied`, and nothing is written.
+Settings in the machine's policy (`machine.json` `cache`, where `defaultTrust` lives). Only the machine's owner changes them: the `micropod` CLI, or `SetCachePolicy` / `PUT /v1/caches/policy` on the owner's private API socket (`~/.micropod/api.sock`). The same call over loopback TCP is refused with `permission_denied`, and nothing is written. That holds for every field that changes a container's trust tier or where its dependencies come from: `dockerSocket`, `defaultLimits`, `imageNames`, `defaultTrust`, `proxyUntrusted`, `goProxy`, `npmRegistry`, `allowedScopes` and `defaultScope`. Loopback TCP still changes `mode`, `tools`, the budgets, `sharedL0` (whose stores the tools verify by content hash on every read), `goTrimpath` and `pnpmLegacyEnv`.
 
 ```
 micropod machine cache policy --docker-socket any --default-limits none --image-names family
@@ -82,7 +82,9 @@ micropod machine cache policy --image-names family                   # "applied 
 jq .imageNames ~/.micropod/hvf/run/guest-config/cache-policy.json    # "family"
 ```
 
-`--image-names shared` turns it off, and says so as a warning. Records a family wrote while it was on stay until the family goes, and nothing resolves them meanwhile. An engine without this change ignores the key. A policy file the guest cannot parse fails closed, which includes `imageNames: family`; an unknown value of the key reads as `family` in the guest. The host refuses a value other than `shared` or `family` in machine.json (Micropod 0.14.6 and earlier passed the key through as one they did not know), so such a file keeps the machine from starting, as any machine.json that does not load does.
+`--image-names shared` turns it off, and says what that exposes as a warning (in the API's reply too, under `warnings`). Records a family wrote while it was on stay until the family goes, and nothing resolves them meanwhile. An engine without this change ignores the key. A policy file the guest cannot parse fails closed, which includes `imageNames: family`. The CLI, the API and the MCP tool take only `shared` or `family`; machine.json is read as the guest reads it, since Micropod 0.14.6 and earlier passed the key through as one they did not know: absent, `null` or `""` is shared, and any other value, a string or not, is family, which the supervisor log and `machine cache policy` name as a warning and the next `machine cache policy` change writes out as `family`.
+
+`GET /v1/caches/policy` (and `GetCachePolicy`) has two keys for this. `imageNames` is what machine.json says. `imageNamesApplied` is what the running machine's guest applies, read from the policy file the guest reads (`run/guest-config/cache-policy.json`; a missing or unreadable one fails closed in the guest, so it is `family`); it is absent while no machine runs. The two differ only until the guest's copy is rendered again, as after a hand edit of machine.json: any `machine cache policy` change renders it, and every API and CLI change renders it before it saves machine.json and puts it back if the save fails. `micropod machine status --json` has `imageNamesApplied` too.
 
 Turning the key on leaves the machine's tags as they are, and until then any job could write them: the store keeps no record of who did. Once it is on, pull every tag the machine has again from the machine's own socket, so that each names what its registry publishes now. The docker CLI sends the operator's registry credentials:
 

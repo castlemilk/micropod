@@ -89,6 +89,24 @@ final class MachineHostAccessCommandsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: layout.config), broken)
     }
 
+    /// A machine.json 0.14.6 ran with an image-names value it passed through
+    /// still loads for every setter, and the next cache-policy save writes a
+    /// valid value.
+    func testAnOddImageNamesValueFrom0146LoadsAndTheNextSaveNormalisesIt() throws {
+        try Data(#"{"schema": 1, "allowHostPorts": [8080], "cache": {"imageNames": "Family"}}"#.utf8)
+            .write(to: layout.config)
+        try MachineHostAccessCommands.hostPorts(["allow", "7678"], client: client, json: true)
+        XCTAssertEqual(try saved().allowHostPorts, [7678, 8080])
+        try MachineCommands.cache(["policy"], client: client, json: true)
+        try MachineCommands.cache(["policy", "--image-names", "family"], client: client, json: true)
+        let stored = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: layout.config)) as? [String: Any])
+        XCTAssertEqual((stored["cache"] as? [String: Any])?["imageNames"] as? String, "family")
+        XCTAssertNil(try saved().effectiveCachePolicy.imageNamesAsRead)
+        XCTAssertThrowsError(
+            try MachineCommands.cache(["policy", "--image-names", "own"], client: client, json: true))
+    }
+
     func testHostReachWritesTheSettingAndRefusesAnUnknownOne() throws {
         XCTAssertNil(try saved().hostReach)
         try MachineHostAccessCommands.hostReach(["refuse"], client: client, json: true)

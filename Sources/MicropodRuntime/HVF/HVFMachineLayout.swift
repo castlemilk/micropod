@@ -24,6 +24,7 @@ import Synchronization
 /// <root>/run/supervisor.lock held (flock) by the one live supervisor
 /// <root>/run/start.lock      serialises clients that launch a supervisor
 /// <root>/run/install.lock    held by `machine install` for its whole run
+/// <root>/run/config.lock     held across each load, change and save of machine.json
 /// <root>/run/state.json      HVFMachineState, written by the supervisor
 /// <root>/run/containers.json HVFContainerIndex: the machine's container ids
 ///                            and names, so routing works while it is stopped
@@ -141,6 +142,10 @@ public struct HVFMachineLayout: Sendable, Equatable {
     public var installLock: URL { runDirectory.appendingPathComponent("install.lock") }
     /// Serialises writers of `resourcesRecord`.
     var resourcesLock: URL { runDirectory.appendingPathComponent("resources.lock") }
+    /// Held across a load, change and save of machine.json
+    /// (`HVFMachineConfig.withConfigLock`), so two writers never both save
+    /// what they loaded before the other's change.
+    public var configLock: URL { runDirectory.appendingPathComponent("config.lock") }
     public var state: URL { runDirectory.appendingPathComponent("state.json") }
     public var containerIndex: URL { runDirectory.appendingPathComponent("containers.json") }
     var containerIndexLock: URL { runDirectory.appendingPathComponent("containers.lock") }
@@ -505,6 +510,22 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     }
 
     private static let keptConfigs = Mutex<[String: (identity: FileIdentity, config: HVFMachineConfig)]>([:])
+
+    /// `body` (a load, change and save of `layout.config`) under
+    /// `layout.configLock`. Without it two writers that loaded the same file
+    /// each save their own change, and the second silently undoes the first
+    /// (an `imageNames` back to shared, a port closed again). Held only for
+    /// the edit: never across a machine start or a guest call that can wait.
+    public static func withConfigLock<T>(
+        _ layout: HVFMachineLayout, wait: Duration = .seconds(10), _ body: () throws -> T
+    ) throws -> T {
+        guard let lock = try HVFFileLock.acquire(layout.configLock, wait: wait) else {
+            throw MicropodError.message(
+                "unavailable: another change of \(layout.config.path) is being saved; nothing was written, retry")
+        }
+        defer { lock.release() }
+        return try body()
+    }
 
     public func save(to url: URL) throws {
         try validate()

@@ -128,8 +128,12 @@ lets every container, of any trust tier, reach whatever listens on that port, an
 reach every service on the Mac's own addresses and every network only it reaches (VM bridges, VPNs).
 
 Over the API, `imageNames` is changed only on the owner's private socket (`PUT /v1/caches/policy`, `SetCachePolicy`,
-the MCP tool `cache_policy_set`), as `dockerSocket` is; a request over loopback TCP is refused with
-`permission_denied`. No API route changes `allowHostPorts` or `hostReach`. Details:
+the MCP tool `cache_policy_set`), as are the other policy fields that change a container's trust tier or where its
+dependencies come from (`dockerSocket`, `defaultLimits`, `defaultTrust`, `proxyUntrusted`, `goProxy`, `npmRegistry`,
+`allowedScopes`, `defaultScope`); a request over loopback TCP that names one is refused with `permission_denied`. No
+API route changes `allowHostPorts` or `hostReach`. `GET /v1/caches/policy` reports `imageNames` (what machine.json
+says) and, while the machine runs, `imageNamesApplied` (what its guest applies). Writers of machine.json from these
+commands and the policy API take `run/config.lock` around their load, change and save. Details:
 [shared-engine-rig.md](shared-engine-rig.md#imagenames-family-default-shared) and
 [The Mac's own services](shared-engine-rig.md#the-macs-own-services).
 

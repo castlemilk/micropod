@@ -393,6 +393,10 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     /// API changes it only on the owner's private socket. The guest reads it
     /// from its policy file, so a running machine applies a change at once.
     public var imageNames: ImageNames?
+    /// What machine.json said when its `imageNames` was neither `shared`,
+    /// `family` nor empty: read as `family`, as the guest reads it, and named
+    /// in `loadWarnings`. Never saved: the next save writes `family`.
+    public var imageNamesAsRead: String?
     /// Optional L0 rig Go proxy list, a `GOPROXY` value (e.g.
     /// `http://10.42.0.1:7677/go|direct`). A gateway URL opens a host port
     /// only as `HVFHostPortAllowlist` allows.
@@ -464,6 +468,36 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
 
     /// `imageNames` as the guest applies it.
     public var effectiveImageNames: ImageNames { imageNames ?? .shared }
+
+    /// machine.json `cache.imageNames` read as the guest reads it
+    /// (guest/runner caches_linux.go): absent, `null` or `""` is not set
+    /// (shared), and any value but `shared` or `family`, a string or not,
+    /// is `family`, the stricter reading. Before Micropod knew the key it
+    /// passed any value through, so a machine.json that ran under 0.14.6
+    /// must still load; only the CLI and the API refuse such a value.
+    static func decodeImageNames(_ c: KeyedDecodingContainer<HVFJSONKey>) throws -> (ImageNames?, String?) {
+        let key = HVFJSONKey("imageNames")
+        guard c.contains(key), try !c.decodeNil(forKey: key) else { return (nil, nil) }
+        if let raw = try? c.decode(String.self, forKey: key) {
+            if raw.isEmpty { return (nil, nil) }
+            if let names = ImageNames(rawValue: raw) { return (names, nil) }
+            return (.family, "\"\(raw)\"")
+        }
+        let value = try c.decode(JSONValue.self, forKey: key)
+        let text = (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "a non-string"
+        return (.family, text)
+    }
+
+    /// What the host read differently from what machine.json says, one line
+    /// each, for the supervisor log and `machine cache policy`.
+    public var loadWarnings: [String] {
+        guard let imageNamesAsRead else { return [] }
+        return [
+            "machine.json cache.imageNames is \(imageNamesAsRead), which is neither shared nor family: read as "
+                + "family, as the guest reads it; `micropod machine cache policy --image-names family` (or shared) "
+                + "writes a valid value"
+        ]
+    }
 
     static let knownKeys: Set<String> = [
         "version", "mode", "defaultScope", "allowedScopes", "tools", "goTrimpath", "pnpmLegacyEnv",
@@ -539,19 +573,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         } else {
             privilegedContainers = nil
         }
-        // Before Micropod knew the key it passed it through as an unknown one,
-        // and the guest read any value but "shared" as family. A value the
-        // host does not know is now refused, like the other host-owned keys.
-        if let raw = try c.decodeIfPresent(String.self, forKey: key("imageNames")) {
-            guard let names = ImageNames(rawValue: raw) else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: key("imageNames"), in: c,
-                    debugDescription: "cache imageNames must be shared or family, got '\(raw)'")
-            }
-            imageNames = names
-        } else {
-            imageNames = nil
-        }
+        (imageNames, imageNamesAsRead) = try Self.decodeImageNames(c)
         buildkit = try c.decodeIfPresent(BuildKit.self, forKey: key("buildkit")) ?? defaults.buildkit
         sealedGo = try c.decodeIfPresent(SealedGo.self, forKey: key("sealedGo"))
         goViewTrimStamp = try c.decodeIfPresent(Bool.self, forKey: key("goViewTrimStamp"))
@@ -757,6 +779,35 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         "docker socket for any container (shared engine: untrusted jobs get a family-scoped Docker socket and "
         + "share this machine's kernel, images and build cache; they still only read the dependency caches)"
 
+    /// What changing `before` to `after` exposes (`warnings`) and what it
+    /// leaves as it was (`notes`), in plain words; empty when it changed
+    /// neither. The CLI prints them, and the API returns the warnings.
+    public static func changeNotices(from before: HVFMachineCachePolicy, to after: HVFMachineCachePolicy) -> (
+        warnings: [String], notes: [String]
+    ) {
+        switch (before.effectiveImageNames, after.effectiveImageNames) {
+        case (.family, .shared):
+            return (
+                [imageNamesSharedExposure],
+                [
+                    "the names job families wrote under family stay until each family goes, and nothing resolves "
+                        + "them meanwhile"
+                ]
+            )
+        case (.shared, .family):
+            return (
+                [],
+                [
+                    "image names family applies to what jobs write from now on: the machine's own tags stay as they "
+                        + "are, and any job could write them until now; pull them again from the machine's own "
+                        + "socket to have each name what its registry publishes (docs/shared-engine-rig.md)"
+                ]
+            )
+        default:
+            return ([], [])
+        }
+    }
+
     /// What `imageNames: family` keeps apart, in one line.
     public static let imageNamesFamilySummary =
         "image names per job family (a job's tag, build, load and pull write names of its own, never the "
@@ -808,6 +859,23 @@ extension HVFMachineCachePolicy {
         let policy = config.effectiveCachePolicy
         try write(policy, layout: layout)
         return policy
+    }
+
+    /// The image names the running machine's guest applies, read from the
+    /// policy file it reads (`layout.cachePolicyFile`) as the guest reads
+    /// it: a missing or unreadable file fails closed there, so it is
+    /// `family`. nil while no supervisor holds the machine, which applies
+    /// nothing; its next launch renders machine.json again.
+    public static func appliedImageNames(layout: HVFMachineLayout) -> ImageNames? {
+        guard HVFFileLock.isHeld(layout.supervisorLock) else { return nil }
+        guard let data = try? Data(contentsOf: layout.cachePolicyFile),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return .family }
+        switch object["imageNames"] {
+        case nil, is NSNull: return .shared
+        case let raw as String: return raw.isEmpty || raw == ImageNames.shared.rawValue ? .shared : .family
+        default: return .family
+        }
     }
 
     public static func write(_ policy: HVFMachineCachePolicy, layout: HVFMachineLayout) throws {

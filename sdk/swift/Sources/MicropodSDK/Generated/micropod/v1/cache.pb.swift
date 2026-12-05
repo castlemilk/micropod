@@ -843,6 +843,19 @@ public nonisolated struct Micropod_V1_CachePolicy: @unchecked Sendable {
   /// Clears the value of `imageNames`. Subsequent reads from it will return its default value.
   public mutating func clearImageNames() {_uniqueStorage()._imageNames = nil}
 
+  /// What the running machine's guest applies of image_names (shared or
+  /// family), read from the policy file it reads; image_names is what
+  /// machine.json says. Set only by GetCachePolicy, and only while a machine
+  /// runs.
+  public var imageNamesApplied: String {
+    get {_storage._imageNamesApplied ?? String()}
+    set {_uniqueStorage()._imageNamesApplied = newValue}
+  }
+  /// Returns true if `imageNamesApplied` has been explicitly set.
+  public var hasImageNamesApplied: Bool {_storage._imageNamesApplied != nil}
+  /// Clears the value of `imageNamesApplied`. Subsequent reads from it will return its default value.
+  public mutating func clearImageNamesApplied() {_uniqueStorage()._imageNamesApplied = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1242,7 +1255,12 @@ public nonisolated struct Micropod_V1_CacheStringList: Sendable {
 
 /// Every field is a change when set. "" clears go_proxy and npm_registry; 0
 /// clears max_bytes, max_age_days and min_free_bytes (as null does in PUT
-/// /v1/caches/policy).
+/// /v1/caches/policy). The fields that change a container's trust tier or
+/// where its dependencies come from (allowed_scopes, default_scope,
+/// default_trust, proxy_untrusted, go_proxy, npm_registry, docker_socket,
+/// default_limits, image_names) are changed only on the owner's private
+/// socket: a call over loopback TCP that names one is refused
+/// (permission_denied) and writes nothing.
 public nonisolated struct Micropod_V1_SetCachePolicyRequest: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -2528,7 +2546,7 @@ nonisolated extension Micropod_V1_CacheBuildKit: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CachePolicy"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{1}mode\0\u{3}default_scope\0\u{3}allowed_scopes\0\u{1}tools\0\u{3}go_trimpath\0\u{3}pnpm_legacy_env\0\u{3}shared_l0\0\u{3}default_trust\0\u{3}proxy_untrusted\0\u{3}go_proxy\0\u{3}npm_registry\0\u{3}max_bytes\0\u{3}max_age_days\0\u{3}min_free_bytes\0\u{1}buildkit\0\u{1}extra\0\u{3}docker_socket\0\u{3}default_limits\0\u{3}image_names\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{1}mode\0\u{3}default_scope\0\u{3}allowed_scopes\0\u{1}tools\0\u{3}go_trimpath\0\u{3}pnpm_legacy_env\0\u{3}shared_l0\0\u{3}default_trust\0\u{3}proxy_untrusted\0\u{3}go_proxy\0\u{3}npm_registry\0\u{3}max_bytes\0\u{3}max_age_days\0\u{3}min_free_bytes\0\u{1}buildkit\0\u{1}extra\0\u{3}docker_socket\0\u{3}default_limits\0\u{3}image_names\0\u{3}image_names_applied\0")
 
   fileprivate class _StorageClass {
     var _version: Int32 = 0
@@ -2551,6 +2569,7 @@ nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProto
     var _dockerSocket: String? = nil
     var _defaultLimits: String? = nil
     var _imageNames: String? = nil
+    var _imageNamesApplied: String? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -2581,6 +2600,7 @@ nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProto
       _dockerSocket = source._dockerSocket
       _defaultLimits = source._defaultLimits
       _imageNames = source._imageNames
+      _imageNamesApplied = source._imageNamesApplied
     }
   }
 
@@ -2619,6 +2639,7 @@ nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProto
         case 18: try { try decoder.decodeSingularStringField(value: &_storage._dockerSocket) }()
         case 19: try { try decoder.decodeSingularStringField(value: &_storage._defaultLimits) }()
         case 20: try { try decoder.decodeSingularStringField(value: &_storage._imageNames) }()
+        case 21: try { try decoder.decodeSingularStringField(value: &_storage._imageNamesApplied) }()
         default: break
         }
       }
@@ -2691,6 +2712,9 @@ nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProto
       try { if let v = _storage._imageNames {
         try visitor.visitSingularStringField(value: v, fieldNumber: 20)
       } }()
+      try { if let v = _storage._imageNamesApplied {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 21)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2720,6 +2744,7 @@ nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProto
         if _storage._dockerSocket != rhs_storage._dockerSocket {return false}
         if _storage._defaultLimits != rhs_storage._defaultLimits {return false}
         if _storage._imageNames != rhs_storage._imageNames {return false}
+        if _storage._imageNamesApplied != rhs_storage._imageNamesApplied {return false}
         return true
       }
       if !storagesAreEqual {return false}

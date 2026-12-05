@@ -232,6 +232,11 @@ message CachePolicy {
   // machine's one set of names) or family (a job family's names are its own,
   // never the machine's). Unset is shared.
   optional string image_names = 20;
+  // What the running machine's guest applies of image_names (shared or
+  // family), read from the policy file it reads; image_names is what
+  // machine.json says. Set only by GetCachePolicy, and only while a machine
+  // runs.
+  optional string image_names_applied = 21;
 }
 
 message CacheStatus {
@@ -339,7 +344,12 @@ message CacheStringList {
 
 // Every field is a change when set. "" clears go_proxy and npm_registry; 0
 // clears max_bytes, max_age_days and min_free_bytes (as null does in PUT
-// /v1/caches/policy).
+// /v1/caches/policy). The fields that change a container's trust tier or
+// where its dependencies come from (allowed_scopes, default_scope,
+// default_trust, proxy_untrusted, go_proxy, npm_registry, docker_socket,
+// default_limits, image_names) are changed only on the owner's private
+// socket: a call over loopback TCP that names one is refused
+// (permission_denied) and writes nothing.
 message SetCachePolicyRequest {
   optional string mode = 1;
   optional string default_scope = 2;

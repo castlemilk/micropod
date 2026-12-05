@@ -209,11 +209,14 @@ public struct HVFCachePolicyUpdateResponse: Encodable, Sendable {
     }
 
     /// Reads the machine as it is now: call it after saving `config`.
-    public init(saved config: HVFMachineConfig, client: HVFMachineClient) {
+    /// `exposures`: what the change exposes
+    /// (`HVFMachineCachePolicy.changeNotices`), first.
+    public init(saved config: HVFMachineConfig, client: HVFMachineClient, exposures: [String] = []) {
         let status = client.status()
         self.init(
             policy: config.effectiveCachePolicy,
-            warnings: HVFHostPortStatus(config: config, state: status.state, supervisorAlive: status.supervisorAlive)
+            warnings: exposures
+                + HVFHostPortStatus(config: config, state: status.state, supervisorAlive: status.supervisorAlive)
                 .policyWarnings)
     }
 
@@ -222,5 +225,30 @@ public struct HVFCachePolicyUpdateResponse: Encodable, Sendable {
         guard !warnings.isEmpty else { return }
         var c = encoder.container(keyedBy: HVFJSONKey.self)
         try c.encode(warnings, forKey: HVFJSONKey("warnings"))
+    }
+}
+
+// MARK: - GET /v1/caches/policy
+
+/// The policy machine.json holds, as `GET /v1/caches/policy` returns it, plus
+/// `imageNamesApplied`: what the running machine's guest applies, read from
+/// the policy file it reads (`HVFMachineCachePolicy.appliedImageNames`).
+/// `imageNames` is what machine.json says; the two differ only until the
+/// guest's copy is rendered again (a machine.json edited by hand, a render
+/// that failed). Absent while no machine runs.
+public struct HVFCachePolicyReadResponse: Encodable, Sendable {
+    public let policy: HVFMachineCachePolicy
+    public let imageNamesApplied: HVFMachineCachePolicy.ImageNames?
+
+    public init(policy: HVFMachineCachePolicy, imageNamesApplied: HVFMachineCachePolicy.ImageNames?) {
+        self.policy = policy
+        self.imageNamesApplied = imageNamesApplied
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        try policy.encode(to: encoder)
+        guard let imageNamesApplied else { return }
+        var c = encoder.container(keyedBy: HVFJSONKey.self)
+        try c.encode(imageNamesApplied.rawValue, forKey: HVFJSONKey("imageNamesApplied"))
     }
 }

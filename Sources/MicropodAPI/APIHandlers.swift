@@ -453,7 +453,7 @@ final class APIHandlers: Sendable {
                 return try encodeJSONResponse(200, try await pruneCaches(body: request.body))
 
             case ("caches", .get) where segments == ["v1", "caches", "policy"]:
-                return try encodeJSONResponse(200, try cachePolicyInForce())
+                return try encodeJSONResponse(200, try cachePolicyRead())
 
             case ("caches", .put) where segments == ["v1", "caches", "policy"]:
                 return try encodeJSONResponse(200, try setCachePolicy(body: request.body))
