@@ -477,6 +477,9 @@ type RigCachePolicySummary struct {
 	// job or none: what a container naming no limit gets
 	// (CachePolicy.default_limits as the guest applies it).
 	DefaultLimits string `protobuf:"bytes,7,opt,name=default_limits,json=defaultLimits,proto3" json:"default_limits,omitempty"`
+	// shared or family: whose image names a job writes
+	// (CachePolicy.image_names as the guest applies it).
+	ImageNames    string `protobuf:"bytes,8,opt,name=image_names,json=imageNames,proto3" json:"image_names,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -556,6 +559,13 @@ func (x *RigCachePolicySummary) GetDockerSocket() string {
 func (x *RigCachePolicySummary) GetDefaultLimits() string {
 	if x != nil {
 		return x.DefaultLimits
+	}
+	return ""
+}
+
+func (x *RigCachePolicySummary) GetImageNames() string {
+	if x != nil {
+		return x.ImageNames
 	}
 	return ""
 }
@@ -5004,7 +5014,7 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\x0eupdate_pending\x18\t \x01(\bR\rupdatePending\x12'\n" +
 	"\x0fpayload_version\x18\n" +
 	" \x01(\tR\x0epayloadVersion\x12\x1a\n" +
-	"\bdraining\x18\v \x01(\bR\bdraining\"\xf3\x01\n" +
+	"\bdraining\x18\v \x01(\bR\bdraining\"\x94\x02\n" +
 	"\x15RigCachePolicySummary\x12\x12\n" +
 	"\x04mode\x18\x01 \x01(\tR\x04mode\x12\x1b\n" +
 	"\tshared_l0\x18\x02 \x01(\bR\bsharedL0\x12#\n" +
@@ -5013,7 +5023,9 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\n" +
 	"tool_count\x18\x05 \x01(\x05R\ttoolCount\x12#\n" +
 	"\rdocker_socket\x18\x06 \x01(\tR\fdockerSocket\x12%\n" +
-	"\x0edefault_limits\x18\a \x01(\tR\rdefaultLimits\"9\n" +
+	"\x0edefault_limits\x18\a \x01(\tR\rdefaultLimits\x12\x1f\n" +
+	"\vimage_names\x18\b \x01(\tR\n" +
+	"imageNames\"9\n" +
 	"\vRigDepproxy\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12\x18\n" +
 	"\ahealthy\x18\x02 \x01(\bR\ahealthy\"\xab\x02\n" +

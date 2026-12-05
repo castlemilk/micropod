@@ -4,15 +4,24 @@ One hvf machine can run every job of a CI rig: Cuttlefish attempts, the containe
 
 ## What the opt-in is
 
-Settings in the machine's policy (`machine.json` `cache`, where `defaultTrust` lives). Only the machine's owner changes them: the `micropod` CLI, or `SetCachePolicy` / `PUT /v1/caches/policy` on the owner's private API socket (`~/.micropod/api.sock`). The same call over loopback TCP is refused with `permission_denied`, and nothing is written. The third, `imageNames`, has no CLI flag yet and is set in machine.json ([below](#imagenames-family-default-shared)).
+Settings in the machine's policy (`machine.json` `cache`, where `defaultTrust` lives). Only the machine's owner changes them: the `micropod` CLI, or `SetCachePolicy` / `PUT /v1/caches/policy` on the owner's private API socket (`~/.micropod/api.sock`). The same call over loopback TCP is refused with `permission_denied`, and nothing is written.
 
 ```
-micropod machine cache policy --docker-socket any --default-limits none
-micropod machine cache policy            # shows both, and what each relaxes
-micropod machine status                  # the `caches:` line names both
+micropod machine cache policy --docker-socket any --default-limits none --image-names family
+micropod machine cache policy            # shows all three, and what each relaxes or keeps apart
+micropod machine status                  # the `caches:` line names them
 ```
 
 The supervisor logs the same line at every start (`logs/supervisor.log`), and a running machine applies a change at once, without a restart.
+
+Cuttlefish's shared-engine mode also wants the GitHub Actions runtime port (7678) open to containers and the Mac's own addresses refused. Those are machine settings, not policy, and apply at the next machine start: [below](#the-macs-own-services).
+
+```
+micropod machine host-ports allow 7678   # machine.json allowHostPorts; says "restart pending" while the running machine differs
+micropod machine host-reach refuse       # machine.json hostReach (refuse is also the default)
+micropod machine restart                 # applies both; it stops every running container, so only while nothing runs
+micropod machine status --json | jq '{imageNames: .cachePolicy.imageNames, hostPorts, hostReach}'
+```
 
 ### `dockerSocket: any` (default `trusted`)
 
@@ -66,16 +75,14 @@ What it does not cover:
 - A tag of the machine's is as fresh as the machine's last pull of it: a tag the registry moved is picked up when the agent pulls it again (after its image prune).
 - A pull by digest is the machine's: an image a family pulled as `repo@sha256:…`, with its own registry credentials or not, is a machine's name, so every job lists it and runs it by that digest or by its ID. Pull private images by tag on a family's socket.
 
-The key lives in machine.json `cache` and the host passes it to the guest as a key it does not know (no CLI flag yet). Any `machine cache policy` edit renders the guest's copy again, which the guest reads within 2 s:
+The key lives in machine.json `cache`. `micropod machine cache policy --image-names family` sets it (or `SetCachePolicy` / `PUT /v1/caches/policy` with `imageNames` on the owner's private API socket; over loopback TCP the field is refused with `permission_denied`), and a running machine's guest reads it within 2 s:
 
 ```
-f=~/.micropod/hvf/machine.json
-jq '.cache.imageNames = "family"' "$f" > "$f.new" && mv "$f.new" "$f"
-micropod machine cache policy --docker-socket any                    # re-renders run/guest-config/cache-policy.json
+micropod machine cache policy --image-names family                   # "applied (…/run/guest-config/cache-policy.json)"
 jq .imageNames ~/.micropod/hvf/run/guest-config/cache-policy.json    # "family"
 ```
 
-`jq 'del(.cache.imageNames)'` and the same re-render turn it off. Records a family wrote while it was on stay until the family goes, and nothing resolves them meanwhile. An engine without this change ignores the key. A policy file the guest cannot parse fails closed, which includes `imageNames: family`; an unknown value of the key reads as `family`.
+`--image-names shared` turns it off, and says so as a warning. Records a family wrote while it was on stay until the family goes, and nothing resolves them meanwhile. An engine without this change ignores the key. A policy file the guest cannot parse fails closed, which includes `imageNames: family`; an unknown value of the key reads as `family` in the guest. The host refuses a value other than `shared` or `family` in machine.json (Micropod 0.14.6 and earlier passed the key through as one they did not know), so such a file keeps the machine from starting, as any machine.json that does not load does.
 
 Turning the key on leaves the machine's tags as they are, and until then any job could write them: the store keeps no record of who did. Once it is on, pull every tag the machine has again from the machine's own socket, so that each names what its registry publishes now. The docker CLI sends the operator's registry credentials:
 
@@ -970,7 +977,7 @@ A TCP connect gets a reset (`curl: (7)`) before any SYN leaves the Mac, and a da
 - **The Mac's public address reached back through the LAN router** (NAT hairpin) cannot be told apart from another host: a service the router forwards to the Mac is reachable from a container exactly as from the internet.
 - **DNS upstream**: the gateway's port 53 goes to the Mac's resolver (`/etc/resolv.conf`), whatever address that is, a VPN's resolver too.
 
-`machine.json` `hostReach: "allow"` turns the refusal off (micropod-vmm `--host-reach allow`), for a development machine whose containers must reach a service on the Mac by its LAN address; prefer `allowHostPorts`. A payload whose micropod-vmm predates the refusal reaches the Mac whatever `hostReach` says. `machine status` says which on its `host reach:` line, and the supervisor logs it at each start (a warning when the Mac is reachable).
+`micropod machine host-ports allow <port>…` and `deny <port>…` change `allowHostPorts`: a port below 1024 and Micropod's own control ports (45454, 45455) are refused, and every container in the machine, of any trust tier, reaches an allowed port as a local client of whatever listens there. `micropod machine host-reach allow` (machine.json `hostReach: "allow"`) turns the refusal off (micropod-vmm `--host-reach allow`), for a development machine whose containers must reach a service on the Mac by its LAN address; prefer `allowHostPorts`. `micropod machine host-reach refuse` writes the default out. Both settings apply when the supervisor next launches the VMM: each command says whether a restart is pending (`restartPending` in `--json`) and never restarts the machine. No API route writes either one. A payload whose micropod-vmm predates the refusal reaches the Mac whatever `hostReach` says. `machine status` says which on its `host reach:` line, and the supervisor logs it at each start (a warning when the Mac is reachable).
 
 Refusals are counted on the VMM's telemetry socket, `micropod_vmm_egress_refused_total{target="host_address"}` (the Mac's addresses), `{target="host_network"}` (a network only the Mac reaches) and `{target="gateway_port"}` (the gateway on a port it does not forward):
 

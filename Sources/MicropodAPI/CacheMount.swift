@@ -103,9 +103,11 @@ extension APIHandlers {
         // Who may be given a Docker socket is the machine owner's to say:
         // loopback TCP is open to every local process (and, through an
         // allowed host port, to a container), the owner's socket is not.
-        // So is what a container that names no limit may use.
+        // So is what a container that names no limit may use, and whose
+        // image names a job writes.
         for (field, flag) in [
             ("dockerSocket", "--docker-socket trusted|any"), ("defaultLimits", "--default-limits job|none"),
+            ("imageNames", "--image-names shared|family"),
         ] where patch.contains(field) && !RequestOrigin.ownerSocket {
             throw OwnerSocketOnly(
                 message: "cache policy: \(field) is changed only on the owner's private API socket "
@@ -163,6 +165,7 @@ extension APIHandlers {
         if req.hasProxyUntrusted { body["proxyUntrusted"] = req.proxyUntrusted }
         if req.hasDockerSocket { body["dockerSocket"] = req.dockerSocket }
         if req.hasDefaultLimits { body["defaultLimits"] = req.defaultLimits }
+        if req.hasImageNames { body["imageNames"] = req.imageNames }
         if req.hasGoProxy { body["goProxy"] = req.goProxy }
         if req.hasNpmRegistry { body["npmRegistry"] = req.npmRegistry }
         if req.hasMaxBytes { body["maxBytes"] = req.maxBytes }
@@ -378,6 +381,7 @@ enum CacheProto {
             $0.proxyUntrusted = p.proxyUntrusted
             if let socket = p.dockerSocket { $0.dockerSocket = socket.rawValue }
             if let limits = p.defaultLimits { $0.defaultLimits = limits.rawValue }
+            if let names = p.imageNames { $0.imageNames = names.rawValue }
             if let proxy = p.goProxy { $0.goProxy = proxy }
             if let registry = p.npmRegistry { $0.npmRegistry = registry }
             if let bytes = p.maxBytes { $0.maxBytes = bytes }

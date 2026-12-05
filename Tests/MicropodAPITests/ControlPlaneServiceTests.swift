@@ -297,6 +297,31 @@ final class ControlPlaneServiceTests: XCTestCase {
         XCTAssertEqual(shown.dockerSocket, "any")
     }
 
+    func testSetCachePolicyChangesImageNamesOnlyOnTheOwnersSocket() async throws {
+        let api = await makeHandlers()
+        let before = try Data(contentsOf: layout.config)
+        let request = Micropod_V1_SetCachePolicyRequest.with { $0.imageNames = "family" }
+        for binary in [true, false] {
+            let reply = try await rpc(api, "CacheService", "SetCachePolicy", request, binary: binary)
+            XCTAssertEqual(reply.status, 403)
+            XCTAssertEqual(reply.json["code"] as? String, "permission_denied")
+        }
+        XCTAssertEqual(try Data(contentsOf: layout.config), before, "machine.json is untouched")
+
+        let saved = try await RequestOrigin.$ownerSocket.withValue(true) {
+            try decoded(
+                Micropod_V1_SetCachePolicyResponse.self,
+                try await rpc(api, "CacheService", "SetCachePolicy", request))
+        }
+        XCTAssertEqual(saved.policy.imageNames, "family")
+        XCTAssertFalse(saved.policy.extra.fields.keys.contains("imageNames"), "a known field, not an extra one")
+        XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.imageNames, .family)
+        let shown = try decoded(
+            Micropod_V1_CachePolicy.self, try await rpc(api, "CacheService", "GetCachePolicy", Micropod_V1_Empty()))
+        XCTAssertEqual(shown.imageNames, "family")
+        XCTAssertEqual(ControlPlaneJSON.policy(shown)["imageNames"] as? String, "family")
+    }
+
     /// SetCachePolicy (and the MCP tool and app that send it) has no field
     /// for privileged containers, and a write of another field keeps them.
     func testSetCachePolicyKeepsPrivilegedContainers() async throws {

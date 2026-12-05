@@ -32,6 +32,7 @@ Read before you change a host:
 | --- | --- |
 | `micropod status [--json]` | the machine, engine, running containers, Docker endpoint, cache disk, update, autostart, API |
 | `micropod machine status [--json]` | phase, pids, restarts, capabilities, disk flush, host reach |
+| `micropod machine host-ports`, `micropod machine host-reach` (no action, or `show`) | the Mac's ports containers reach and whether they reach its own addresses: now, at the next start, restart pending |
 | `micropod machine resources`, `capacity`, `disk`, `top` | size and bounds, headroom, disk use, per-container use |
 | `micropod machine volume ls`, `explain` | host shares, grants, and what a container would get |
 | `micropod update status`, `micropod update hvf status` | app, CLI and engine payload versions; running vs current |
@@ -59,8 +60,10 @@ Read before you change a host:
 - Anything in the disruptive table, and any `--force` that gets past a deferral.
 - Deleting containers, images, volumes or caches: `micropod rm`, `prune`, `rmi`, `volume rm|prune`,
   `cache prune` without `--dry-run`, `docker system prune`.
-- Changes every container sees: `micropod cache policy …`, `micropod runtime use|enable|disable`,
-  `micropod machine volume share add|rm` (adding needs a restart; removing cuts access at once).
+- Changes every container sees: `micropod cache policy …` (`--image-names`, `--docker-socket` included),
+  `micropod runtime use|enable|disable`, `micropod machine volume share add|rm` (adding needs a restart; removing
+  cuts access at once), `micropod machine host-ports allow|deny <port>…` and `micropod machine host-reach
+  refuse|allow` (both at the next restart, which they never do themselves; no API route changes either).
 - Update settings: `micropod update policy`, `update channel`, `update auto`.
 - The MCP tools that make the same changes: `machine_control` (stop, restart), `rig_drain` (drain, release),
   `update_apply`, `update_hvf_apply`, `update_hvf_rollback`, `delete`, `cache_prune` with `apply`,

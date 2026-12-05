@@ -445,6 +445,7 @@ struct CacheView: View {
                 policyChip("Default trust", policy.hasDefaultTrust ? policy.defaultTrust : "trusted")
                 policyChip("Docker socket", policy.hasDockerSocket ? policy.dockerSocket : "trusted")
                 policyChip("Default limits", policy.hasDefaultLimits ? policy.defaultLimits : "job")
+                policyChip("Image names", policy.hasImageNames ? policy.imageNames : "shared")
                 if hvfCache.budgetMinFreeBytes > 0 {
                     policyChip("Min free floor", bytes(hvfCache.budgetMinFreeBytes))
                 }

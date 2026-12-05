@@ -517,6 +517,7 @@ extension APIHandlers {
                 "defaultTrust": policy.effectiveDefaultTrust.rawValue,
                 "dockerSocket": policy.effectiveDockerSocket.rawValue,
                 "defaultLimits": policy.effectiveDefaultLimits.rawValue,
+                "imageNames": policy.effectiveImageNames.rawValue,
                 "goProxy": policy.goProxy ?? "",
                 "toolCount": policy.tools.count,
             ],
@@ -585,6 +586,7 @@ enum RigProto {
                 $0.defaultTrust = policy.effectiveDefaultTrust.rawValue
                 $0.dockerSocket = policy.effectiveDockerSocket.rawValue
                 $0.defaultLimits = policy.effectiveDefaultLimits.rawValue
+                $0.imageNames = policy.effectiveImageNames.rawValue
                 $0.goProxy = policy.goProxy ?? ""
                 $0.toolCount = Int32(clamping: policy.tools.count)
             }

@@ -59,6 +59,22 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         case any
     }
 
+    /// Whose image names a job's `docker tag`, build, load and pull write, and
+    /// which names its references resolve to (guest/runner
+    /// `docker_image_scope_linux.go`).
+    public enum ImageNames: String, Codable, Sendable, Equatable, CaseIterable {
+        /// The machine's one set of names: a tag any job writes is what every
+        /// job, and this Mac's owner, then runs by that tag. The shipped
+        /// default.
+        case shared
+        /// A job family's names are its own: what it tags, builds, loads or
+        /// pulls is a record of its own, its references resolve to its own
+        /// records first and then to the machine's, and it never writes the
+        /// machine's. For a machine that gives jobs of any tier a Docker
+        /// socket (shared-engine mode).
+        case family
+    }
+
     /// What a container that names no CPU, memory or process limit gets.
     public enum DefaultLimits: String, Codable, Sendable, Equatable, CaseIterable {
         /// One CPU, 1 GiB and 512 processes: the shipped default.
@@ -372,6 +388,11 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     /// Who may create privileged containers (`PrivilegedContainers`). nil is
     /// not set: `off`. Host-owned like `dockerSocket`.
     public var privilegedContainers: PrivilegedContainers?
+    /// Whose image names a job writes (`ImageNames`). nil is not set:
+    /// `shared`. Host-owned like `dockerSocket`: the CLI writes it, and the
+    /// API changes it only on the owner's private socket. The guest reads it
+    /// from its policy file, so a running machine applies a change at once.
+    public var imageNames: ImageNames?
     /// Optional L0 rig Go proxy list, a `GOPROXY` value (e.g.
     /// `http://10.42.0.1:7677/go|direct`). A gateway URL opens a host port
     /// only as `HVFHostPortAllowlist` allows.
@@ -401,8 +422,8 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         maxBytes: UInt64? = nil, maxAgeDays: Int? = nil, minFreeBytes: UInt64? = nil,
         defaultTrust: Trust? = nil, proxyUntrusted: Bool = false, dockerSocket: DockerSocket? = nil,
         defaultLimits: DefaultLimits? = nil, privilegedContainers: PrivilegedContainers? = nil,
-        buildkit: BuildKit = BuildKit(), sealedGo: SealedGo? = nil, goViewTrimStamp: Bool? = nil,
-        extra: [String: JSONValue] = [:]
+        imageNames: ImageNames? = nil, buildkit: BuildKit = BuildKit(), sealedGo: SealedGo? = nil,
+        goViewTrimStamp: Bool? = nil, extra: [String: JSONValue] = [:]
     ) {
         self.version = version
         self.mode = mode
@@ -422,6 +443,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         self.dockerSocket = dockerSocket
         self.defaultLimits = defaultLimits
         self.privilegedContainers = privilegedContainers
+        self.imageNames = imageNames
         self.buildkit = buildkit
         self.sealedGo = sealedGo
         self.goViewTrimStamp = goViewTrimStamp
@@ -440,11 +462,14 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     /// `privilegedContainers` as the guest applies it.
     public var effectivePrivilegedContainers: PrivilegedContainers { privilegedContainers ?? .off }
 
+    /// `imageNames` as the guest applies it.
+    public var effectiveImageNames: ImageNames { imageNames ?? .shared }
+
     static let knownKeys: Set<String> = [
         "version", "mode", "defaultScope", "allowedScopes", "tools", "goTrimpath", "pnpmLegacyEnv",
         "sharedL0", "goProxy", "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "defaultTrust",
-        "proxyUntrusted", "dockerSocket", "defaultLimits", "privilegedContainers", "buildkit", "sealedGo",
-        "goViewTrimStamp",
+        "proxyUntrusted", "dockerSocket", "defaultLimits", "privilegedContainers", "imageNames", "buildkit",
+        "sealedGo", "goViewTrimStamp",
     ]
 
     /// Missing keys take their defaults, like the rest of machine.json.
@@ -514,6 +539,19 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         } else {
             privilegedContainers = nil
         }
+        // Before Micropod knew the key it passed it through as an unknown one,
+        // and the guest read any value but "shared" as family. A value the
+        // host does not know is now refused, like the other host-owned keys.
+        if let raw = try c.decodeIfPresent(String.self, forKey: key("imageNames")) {
+            guard let names = ImageNames(rawValue: raw) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: key("imageNames"), in: c,
+                    debugDescription: "cache imageNames must be shared or family, got '\(raw)'")
+            }
+            imageNames = names
+        } else {
+            imageNames = nil
+        }
         buildkit = try c.decodeIfPresent(BuildKit.self, forKey: key("buildkit")) ?? defaults.buildkit
         sealedGo = try c.decodeIfPresent(SealedGo.self, forKey: key("sealedGo"))
         goViewTrimStamp = try c.decodeIfPresent(Bool.self, forKey: key("goViewTrimStamp"))
@@ -547,6 +585,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         if let privilegedContainers {
             try c.encode(privilegedContainers.rawValue, forKey: HVFJSONKey("privilegedContainers"))
         }
+        if let imageNames { try c.encode(imageNames.rawValue, forKey: HVFJSONKey("imageNames")) }
         try c.encode(buildkit, forKey: HVFJSONKey("buildkit"))
         try c.encodeIfPresent(sealedGo, forKey: HVFJSONKey("sealedGo"))
         try c.encodeIfPresent(goViewTrimStamp, forKey: HVFJSONKey("goViewTrimStamp"))
@@ -692,6 +731,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     public var summary: String {
         let socket =
             (effectiveDockerSocket == .any ? "; \(Self.dockerSocketAnySummary)" : "")
+            + (effectiveImageNames == .family ? "; \(Self.imageNamesFamilySummary)" : "")
             + (effectiveDefaultLimits == .none ? "; \(Self.defaultLimitsNoneSummary)" : "")
             + (Self.privilegedContainersSummary(effectivePrivilegedContainers).map { "; \($0)" } ?? "")
         switch mode {
@@ -716,6 +756,16 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     public static let dockerSocketAnySummary =
         "docker socket for any container (shared engine: untrusted jobs get a family-scoped Docker socket and "
         + "share this machine's kernel, images and build cache; they still only read the dependency caches)"
+
+    /// What `imageNames: family` keeps apart, in one line.
+    public static let imageNamesFamilySummary =
+        "image names per job family (a job's tag, build, load and pull write names of its own, never the "
+        + "machine's)"
+
+    /// What `imageNames: shared` exposes, said when a change turns it on.
+    public static let imageNamesSharedExposure =
+        "image names shared: a job's docker tag, build, load or pull on its Docker socket writes the machine's "
+        + "own names, so an image this Mac's owner or another job later runs by tag can be one a job put there"
 
     /// What `privilegedContainers: host` relaxes, in one line.
     public static let privilegedContainersHostSummary =

@@ -417,6 +417,52 @@ final class MachineCommandsTests: XCTestCase {
         }
     }
 
+    func testImageNamesFlag() throws {
+        let rig = try policy(["--image-names", "family", "--docker-socket", "any"])
+        XCTAssertEqual(rig.imageNames, .family)
+        XCTAssertEqual(rig.dockerSocket, .any, "the names leave the socket policy alone")
+        XCTAssertEqual(try policy(["--image-names", "SHARED"], from: rig).imageNames, .shared, "shared is kept as set")
+        XCTAssertEqual(try policy(["--share-l0", "on"], from: rig).imageNames, .family, "other flags keep it")
+        XCTAssertNil(try policy(["--share-l0", "on"]).imageNames, "other flags leave it unset")
+        for bad in ["own", "on", "true", "families", ""] {
+            XCTAssertThrowsError(try policy(["--image-names", bad]), bad) { error in
+                XCTAssertTrue(error is UsageError, "\(bad): \(error)")
+                XCTAssertTrue(
+                    "\(error)".contains("--image-names wants shared or family, got '\(bad)'"), "\(bad): \(error)")
+            }
+        }
+    }
+
+    /// Turning image names back to shared says what it exposes; turning them
+    /// to family says what it leaves as it was; anything else says nothing.
+    func testImageNamesChangesSayWhatTheyExpose() {
+        let shared = HVFMachineCachePolicy()
+        let family = HVFMachineCachePolicy(imageNames: .family)
+        let loosened = MachineCommands.policyChangeNotices(from: family, to: shared)
+        XCTAssertEqual(loosened.warnings, [HVFMachineCachePolicy.imageNamesSharedExposure])
+        XCTAssertTrue(loosened.warnings[0].contains("a job put there"), loosened.warnings[0])
+        XCTAssertEqual(loosened.notes.count, 1)
+        let tightened = MachineCommands.policyChangeNotices(from: shared, to: family)
+        XCTAssertEqual(tightened.warnings, [])
+        XCTAssertTrue(tightened.notes.first?.contains("the machine's own tags stay as they are") == true)
+        var other = shared
+        other.sharedL0 = true
+        for (from, to) in [(family, family), (shared, other)] {
+            let none = MachineCommands.policyChangeNotices(from: from, to: to)
+            XCTAssertEqual(none.warnings, [])
+            XCTAssertEqual(none.notes, [])
+        }
+
+        XCTAssertEqual(
+            MachineCommands.imageNamesLine(shared),
+            "image names:     shared (not set) (one set of names: a job's tag, build, load or pull writes the names "
+                + "every job and this Mac's owner run by)")
+        XCTAssertEqual(
+            MachineCommands.imageNamesLine(family),
+            "image names:     family (a job family's tag, build, load and pull write names of its own, never the "
+                + "machine's)")
+    }
+
     func testDefaultTrustAndProxyUntrustedFlags() throws {
         let rig = try policy(["--default-trust", "untrusted", "--proxy-untrusted", "on"])
         XCTAssertEqual(rig.defaultTrust, .untrusted)

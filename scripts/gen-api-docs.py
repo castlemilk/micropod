@@ -39,7 +39,7 @@ REST_DESCRIPTIONS = {
     ("GET", "/v1/caches/dedupe"): "Content deduplication bucket summary (?buckets=16).",
     ("POST", "/v1/caches/prune"): "Prune persistent caches down to a target size budget.",
     ("GET", "/v1/caches/policy"): "Read the active shared cache retention and trust policy.",
-    ("PUT", "/v1/caches/policy"): "Update the shared cache retention and trust policy.",
+    ("PUT", "/v1/caches/policy"): "Update the shared cache retention and trust policy (dockerSocket, defaultLimits and imageNames on the owner API socket only).",
     ("GET", "/v1/caches/explain/{arg}"): "Explain exact cache mounts and trust mode injected into a container.",
     ("GET", "/v1/rig/mode"): "Inspect current rig default mode (container or sandbox) and available modes.",
     ("PUT", "/v1/rig/mode"): "Switch rig default mode ({mode: container|sandbox}).",

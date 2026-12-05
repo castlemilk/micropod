@@ -62,7 +62,7 @@
   {
     "method": "PUT",
     "path": "/v1/caches/policy",
-    "description": "Update the shared cache retention and trust policy."
+    "description": "Update the shared cache retention and trust policy (dockerSocket, defaultLimits and imageNames on the owner API socket only)."
   },
   {
     "method": "GET",

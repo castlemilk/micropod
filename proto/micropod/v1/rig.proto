@@ -213,6 +213,9 @@ message RigCachePolicySummary {
   // job or none: what a container naming no limit gets
   // (CachePolicy.default_limits as the guest applies it).
   string default_limits = 7;
+  // shared or family: whose image names a job writes
+  // (CachePolicy.image_names as the guest applies it).
+  string image_names = 8;
 }
 
 message RigDepproxy {

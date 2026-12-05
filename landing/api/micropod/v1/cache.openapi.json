@@ -1180,6 +1180,14 @@
             ],
             "title": "default_limits",
             "description": "What a container that names no CPU, memory or process limit gets: job\n (1 CPU, 1 GiB, 512 processes) or none (no CPU quota, the machine's\n memory, 65536 processes). Unset is job."
+          },
+          "imageNames": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "image_names",
+            "description": "Whose image names a job's tag, build, load and pull write: shared (the\n machine's one set of names) or family (a job family's names are its own,\n never the machine's). Unset is shared."
           }
         },
         "title": "CachePolicy",
@@ -2403,6 +2411,18 @@
               "none"
             ],
             "description": "job or none. Changed only on the owner's private socket, like\n docker_socket."
+          },
+          "imageNames": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "image_names",
+            "enum": [
+              "shared",
+              "family"
+            ],
+            "description": "shared or family. Changed only on the owner's private socket, like\n docker_socket."
           }
         },
         "title": "SetCachePolicyRequest",

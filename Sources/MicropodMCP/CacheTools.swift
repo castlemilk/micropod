@@ -261,6 +261,10 @@ enum CacheTools {
             patch.defaultLimits = limits
             named = true
         }
+        if let names = args.optionalString("image_names") {
+            patch.imageNames = names
+            named = true
+        }
         if let goProxy = args.optionalString("go_proxy") {
             patch.goProxy = url(goProxy)
             named = true
@@ -293,7 +297,8 @@ enum CacheTools {
         guard named else {
             throw MCPArgumentError(
                 message: "cache_policy_set: name at least one setting to change (mode, shared_l0, default_trust, "
-                    + "proxy_untrusted, docker_socket, default_limits, go_proxy, npm_registry, default_scope, max_bytes, max_age_days); "
+                    + "proxy_untrusted, docker_socket, default_limits, image_names, go_proxy, npm_registry, default_scope, "
+                    + "max_bytes, max_age_days); "
                     + "nothing was written")
         }
         return patch

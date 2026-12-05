@@ -294,6 +294,52 @@ final class CacheRoutesTests: XCTestCase {
         XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.dockerSocket, .trusted)
     }
 
+    /// Whose image names a job writes is the owner's to say, like the socket
+    /// policy: written only by a request on the owner's private socket, and
+    /// shown by GET as Cuttlefish's shared-engine check reads it.
+    func testPolicyPutChangesImageNamesOnlyOnTheOwnersSocket() async throws {
+        let saved = try writeConfig(HVFMachineConfig())
+        let api = await makeHandlers()
+        for body in [
+            #"{"imageNames": "family"}"#, #"{"imageNames": "shared"}"#, #"{"sharedL0": true, "imageNames": "x"}"#,
+        ] {
+            let reply = await send(api, .put, "/v1/caches/policy", body)
+            XCTAssertEqual(reply.status, 403, "\(body): \(reply.body)")
+            XCTAssertEqual(reply.body["code"] as? String, "permission_denied", "\(reply.body)")
+            XCTAssertTrue(
+                (reply.body["message"] as? String ?? "").contains("--image-names shared|family"), "\(reply.body)")
+        }
+        XCTAssertEqual(try Data(contentsOf: layout.config), saved, "a refused write leaves machine.json alone")
+
+        var reply = await send(api, .get, "/v1/caches/policy", "")
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        XCTAssertNil(reply.body["imageNames"], "unset is not shown: a reader takes it as shared")
+
+        reply = await RequestOrigin.$ownerSocket.withValue(true) {
+            await send(api, .put, "/v1/caches/policy", #"{"imageNames": "family"}"#)
+        }
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        XCTAssertEqual(reply.body["imageNames"] as? String, "family", "\(reply.body)")
+        XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.imageNames, .family)
+        let rendered = try String(contentsOf: layout.cachePolicyFile, encoding: .utf8)
+        XCTAssertTrue(rendered.contains(#""imageNames" : "family""#), rendered)
+
+        // Loopback TCP still changes every other field, and keeps this one.
+        reply = await send(api, .put, "/v1/caches/policy", #"{"sharedL0": true}"#)
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        reply = await send(api, .get, "/v1/caches/policy", "")
+        XCTAssertEqual(reply.body["imageNames"] as? String, "family", "\(reply.body)")
+
+        let before = try Data(contentsOf: layout.config)
+        reply = await RequestOrigin.$ownerSocket.withValue(true) {
+            await send(api, .put, "/v1/caches/policy", #"{"imageNames": "own"}"#)
+        }
+        XCTAssertEqual(reply.status, 400, "\(reply.body)")
+        XCTAssertTrue(
+            (reply.body["error"] as? String ?? "").contains("imageNames must be shared or family"), "\(reply.body)")
+        XCTAssertEqual(try Data(contentsOf: layout.config), before)
+    }
+
     /// Who may create privileged containers is set only with the CLI: the
     /// API neither names it nor drops it when it writes another field.
     func testPolicyPutKeepsPrivilegedContainersAndCannotSetThem() async throws {

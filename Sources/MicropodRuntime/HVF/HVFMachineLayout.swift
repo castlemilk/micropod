@@ -315,7 +315,8 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     /// Host loopback TCP ports reachable from inside the guest via `10.42.0.1:<port>`
     /// (`host.micropod.internal:<port>`). Passed as `--allow-host-port` to `micropod-vmm`;
     /// every container in the machine reaches them as a local client. Micropod's
-    /// control ports are refused (`HVFHostPortAllowlist.controlPorts`).
+    /// control ports are refused (`HVFHostPortAllowlist.controlPorts`). Edited by
+    /// `micropod machine host-ports`; applies at the next start.
     public var allowHostPorts: [UInt16]
     /// The rig dependency proxy's host port: opened to the guest when, and
     /// only when, the cache policy's `goProxy` or `npmRegistry` names it at
@@ -348,7 +349,8 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     /// Whether containers reach this Mac's own addresses
     /// (`HVFHostReachPlan`): "refuse", also when absent (nil), or "allow",
     /// the behaviour before micropod-vmm refused them (`--host-reach
-    /// allow`), for a development machine only. Applies at the next start.
+    /// allow`), for a development machine only. Edited by `micropod machine
+    /// host-reach`; applies at the next start.
     public var hostReach: String?
     /// Additional macOS host directories exposed via Virtio-FS (`--share mp-vol-<name>:<hostPath>`)
     /// beyond the primary `workspace` share. Access is governed per-project/per-runner by `volumes`.

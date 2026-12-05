@@ -9159,6 +9159,15 @@ container of any tier; a shared-engine rig). Unset is trusted. </p></td>
 memory, 65536 processes). Unset is job. </p></td>
                 </tr>
               
+                <tr>
+                  <td>image_names</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Whose image names a job&#39;s tag, build, load and pull write: shared (the
+machine&#39;s one set of names) or family (a job family&#39;s names are its own,
+never the machine&#39;s). Unset is shared. </p></td>
+                </tr>
+              
             </tbody>
           </table>
 
@@ -10660,6 +10669,14 @@ loopback TCP that names it is refused (permission_denied). </p></td>
                   <td><a href="#string">string</a></td>
                   <td>optional</td>
                   <td><p>job or none. Changed only on the owner&#39;s private socket, like
+docker_socket. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>image_names</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>shared or family. Changed only on the owner&#39;s private socket, like
 docker_socket. </p></td>
                 </tr>
               
@@ -16991,6 +17008,14 @@ Virtio-FS device detaches on the next machine restart). </p></td>
                   <td></td>
                   <td><p>job or none: what a container naming no limit gets
 (CachePolicy.default_limits as the guest applies it). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>image_names</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>shared or family: whose image names a job writes
+(CachePolicy.image_names as the guest applies it). </p></td>
                 </tr>
               
             </tbody>

@@ -220,6 +220,21 @@ final class CacheToolsTests: XCTestCase {
         XCTAssertEqual(try requests.first?.jsonString(), #"{"dockerSocket":"any"}"#)
     }
 
+    func testPolicySetSendsTheImageNames() async throws {
+        let fake = try FakeLocalAPI(unixSocket: socketPath)
+        defer { fake.stop() }
+        let server = makeServer()
+        let reply = try await call(server, "cache_policy_set", ["image_names": "family"])
+        XCTAssertFalse(reply.isError, reply.text)
+        let requests = try policyWrites(fake)
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(try requests.first?.jsonString(), #"{"imageNames":"family"}"#)
+
+        let refused = try await call(server, "cache_policy_set", ["image_names": "own"])
+        XCTAssertTrue(refused.isError, refused.text)
+        XCTAssertEqual(try policyWrites(fake).count, 1, "a value outside the choices sends nothing")
+    }
+
     func testPolicySetSendsTheDefaultTrustTier() async throws {
         let fake = try FakeLocalAPI(unixSocket: socketPath)
         defer { fake.stop() }

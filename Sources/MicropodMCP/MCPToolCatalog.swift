@@ -321,7 +321,7 @@ enum MCPToolCatalog {
         MCPTool(
             name: "cache_policy",
             description:
-                "Show the active HVF machine dependency cache policy (defaultTrust, dockerSocket, sharedL0, goProxy, npmRegistry, tools, budget)."
+                "Show the active HVF machine dependency cache policy (defaultTrust, dockerSocket, imageNames, sharedL0, goProxy, npmRegistry, tools, budget)."
         ),
         MCPTool(
             name: "cache_policy_set",
@@ -342,6 +342,11 @@ enum MCPToolCatalog {
                     "default_limits", ["job", "none"],
                     "What a container naming no limit gets: job (1 CPU, 1 GiB, 512 processes) or none (no CPU "
                         + "quota, the machine's memory). Accepted only over the owner's API socket."),
+                .choice(
+                    "image_names", ["shared", "family"],
+                    "Whose image names a job's tag, build, load and pull write: shared (the machine's one set, which "
+                        + "every job and the Mac's owner run by tag) or family (each job family's own). Accepted only "
+                        + "over the owner's API socket."),
                 .string(
                     "go_proxy", "GOPROXY for containers, e.g. http://10.42.0.1:7677/go|direct; off or \"\" clears it."),
                 .string("npm_registry", "npm registry URL for containers; off or \"\" clears it."),

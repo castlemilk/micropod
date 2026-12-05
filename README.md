@@ -443,9 +443,12 @@ Testcontainers dials a sibling's mapped port and its Ryuk reaper. A machine whos
 one engine can hand a container of any tier such a socket (`micropod cache policy --docker-socket any`; a container
 made on one that binds `docker.sock` in turn, as a GitHub Actions runner's `container:` job does, then shares its
 creator's), give containers that name no limit a Docker daemon's defaults instead of one CPU and 1 GiB
-(`--default-limits none`), and admit work by `micropod machine capacity` (`RigService/GetMachineCapacity`: CPUs,
+(`--default-limits none`), give each job family image names of its own so no job writes a tag the owner runs
+(`--image-names family`), and admit work by `micropod machine capacity` (`RigService/GetMachineCapacity`: CPUs,
 memory, containers by family, the guest's PSI, disk space, start latency and a recommended headroom, in one guest
-request); both settings are the owner's, refused over loopback TCP. What that relaxes and what it does not, the
+request); these settings are the owner's, refused over loopback TCP. The Mac's loopback ports containers reach
+(`micropod machine host-ports allow|deny <port>…`) and whether they reach the Mac's own addresses
+(`micropod machine host-reach refuse|allow`) change only from the CLI and apply at the next machine start. What that relaxes and what it does not, the
 headroom formula, job families (`io.micropod.family`, `X-Micropod-Family`, `POST /micropod/families/prune`) and the
 measurements are in [docs/shared-engine-rig.md](docs/shared-engine-rig.md). The gateway is the engine's own address, past the
 rules that keep networks apart, so it relays only a container that shares a network with the published one (and could

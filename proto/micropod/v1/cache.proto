@@ -228,6 +228,10 @@ message CachePolicy {
   // (1 CPU, 1 GiB, 512 processes) or none (no CPU quota, the machine's
   // memory, 65536 processes). Unset is job.
   optional string default_limits = 19;
+  // Whose image names a job's tag, build, load and pull write: shared (the
+  // machine's one set of names) or family (a job family's names are its own,
+  // never the machine's). Unset is shared.
+  optional string image_names = 20;
 }
 
 message CacheStatus {
@@ -357,6 +361,9 @@ message SetCachePolicyRequest {
   // job or none. Changed only on the owner's private socket, like
   // docker_socket.
   optional string default_limits = 16 [(buf.validate.field).string = {in: ["job", "none"]}];
+  // shared or family. Changed only on the owner's private socket, like
+  // docker_socket.
+  optional string image_names = 17 [(buf.validate.field).string = {in: ["shared", "family"]}];
 }
 
 message SetCachePolicyResponse {

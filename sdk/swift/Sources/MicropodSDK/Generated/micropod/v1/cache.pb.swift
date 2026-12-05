@@ -831,6 +831,18 @@ public nonisolated struct Micropod_V1_CachePolicy: @unchecked Sendable {
   /// Clears the value of `defaultLimits`. Subsequent reads from it will return its default value.
   public mutating func clearDefaultLimits() {_uniqueStorage()._defaultLimits = nil}
 
+  /// Whose image names a job's tag, build, load and pull write: shared (the
+  /// machine's one set of names) or family (a job family's names are its own,
+  /// never the machine's). Unset is shared.
+  public var imageNames: String {
+    get {_storage._imageNames ?? String()}
+    set {_uniqueStorage()._imageNames = newValue}
+  }
+  /// Returns true if `imageNames` has been explicitly set.
+  public var hasImageNames: Bool {_storage._imageNames != nil}
+  /// Clears the value of `imageNames`. Subsequent reads from it will return its default value.
+  public mutating func clearImageNames() {_uniqueStorage()._imageNames = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1231,179 +1243,175 @@ public nonisolated struct Micropod_V1_CacheStringList: Sendable {
 /// Every field is a change when set. "" clears go_proxy and npm_registry; 0
 /// clears max_bytes, max_age_days and min_free_bytes (as null does in PUT
 /// /v1/caches/policy).
-public nonisolated struct Micropod_V1_SetCachePolicyRequest: Sendable {
+public nonisolated struct Micropod_V1_SetCachePolicyRequest: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   public var mode: String {
-    get {_mode ?? String()}
-    set {_mode = newValue}
+    get {_storage._mode ?? String()}
+    set {_uniqueStorage()._mode = newValue}
   }
   /// Returns true if `mode` has been explicitly set.
-  public var hasMode: Bool {self._mode != nil}
+  public var hasMode: Bool {_storage._mode != nil}
   /// Clears the value of `mode`. Subsequent reads from it will return its default value.
-  public mutating func clearMode() {self._mode = nil}
+  public mutating func clearMode() {_uniqueStorage()._mode = nil}
 
   public var defaultScope: String {
-    get {_defaultScope ?? String()}
-    set {_defaultScope = newValue}
+    get {_storage._defaultScope ?? String()}
+    set {_uniqueStorage()._defaultScope = newValue}
   }
   /// Returns true if `defaultScope` has been explicitly set.
-  public var hasDefaultScope: Bool {self._defaultScope != nil}
+  public var hasDefaultScope: Bool {_storage._defaultScope != nil}
   /// Clears the value of `defaultScope`. Subsequent reads from it will return its default value.
-  public mutating func clearDefaultScope() {self._defaultScope = nil}
+  public mutating func clearDefaultScope() {_uniqueStorage()._defaultScope = nil}
 
   public var allowedScopes: Micropod_V1_CacheStringList {
-    get {_allowedScopes ?? Micropod_V1_CacheStringList()}
-    set {_allowedScopes = newValue}
+    get {_storage._allowedScopes ?? Micropod_V1_CacheStringList()}
+    set {_uniqueStorage()._allowedScopes = newValue}
   }
   /// Returns true if `allowedScopes` has been explicitly set.
-  public var hasAllowedScopes: Bool {self._allowedScopes != nil}
+  public var hasAllowedScopes: Bool {_storage._allowedScopes != nil}
   /// Clears the value of `allowedScopes`. Subsequent reads from it will return its default value.
-  public mutating func clearAllowedScopes() {self._allowedScopes = nil}
+  public mutating func clearAllowedScopes() {_uniqueStorage()._allowedScopes = nil}
 
   public var tools: Micropod_V1_CacheStringList {
-    get {_tools ?? Micropod_V1_CacheStringList()}
-    set {_tools = newValue}
+    get {_storage._tools ?? Micropod_V1_CacheStringList()}
+    set {_uniqueStorage()._tools = newValue}
   }
   /// Returns true if `tools` has been explicitly set.
-  public var hasTools: Bool {self._tools != nil}
+  public var hasTools: Bool {_storage._tools != nil}
   /// Clears the value of `tools`. Subsequent reads from it will return its default value.
-  public mutating func clearTools() {self._tools = nil}
+  public mutating func clearTools() {_uniqueStorage()._tools = nil}
 
   public var goTrimpath: Bool {
-    get {_goTrimpath ?? false}
-    set {_goTrimpath = newValue}
+    get {_storage._goTrimpath ?? false}
+    set {_uniqueStorage()._goTrimpath = newValue}
   }
   /// Returns true if `goTrimpath` has been explicitly set.
-  public var hasGoTrimpath: Bool {self._goTrimpath != nil}
+  public var hasGoTrimpath: Bool {_storage._goTrimpath != nil}
   /// Clears the value of `goTrimpath`. Subsequent reads from it will return its default value.
-  public mutating func clearGoTrimpath() {self._goTrimpath = nil}
+  public mutating func clearGoTrimpath() {_uniqueStorage()._goTrimpath = nil}
 
   public var pnpmLegacyEnv: Bool {
-    get {_pnpmLegacyEnv ?? false}
-    set {_pnpmLegacyEnv = newValue}
+    get {_storage._pnpmLegacyEnv ?? false}
+    set {_uniqueStorage()._pnpmLegacyEnv = newValue}
   }
   /// Returns true if `pnpmLegacyEnv` has been explicitly set.
-  public var hasPnpmLegacyEnv: Bool {self._pnpmLegacyEnv != nil}
+  public var hasPnpmLegacyEnv: Bool {_storage._pnpmLegacyEnv != nil}
   /// Clears the value of `pnpmLegacyEnv`. Subsequent reads from it will return its default value.
-  public mutating func clearPnpmLegacyEnv() {self._pnpmLegacyEnv = nil}
+  public mutating func clearPnpmLegacyEnv() {_uniqueStorage()._pnpmLegacyEnv = nil}
 
   public var sharedL0: Bool {
-    get {_sharedL0 ?? false}
-    set {_sharedL0 = newValue}
+    get {_storage._sharedL0 ?? false}
+    set {_uniqueStorage()._sharedL0 = newValue}
   }
   /// Returns true if `sharedL0` has been explicitly set.
-  public var hasSharedL0: Bool {self._sharedL0 != nil}
+  public var hasSharedL0: Bool {_storage._sharedL0 != nil}
   /// Clears the value of `sharedL0`. Subsequent reads from it will return its default value.
-  public mutating func clearSharedL0() {self._sharedL0 = nil}
+  public mutating func clearSharedL0() {_uniqueStorage()._sharedL0 = nil}
 
   public var defaultTrust: String {
-    get {_defaultTrust ?? String()}
-    set {_defaultTrust = newValue}
+    get {_storage._defaultTrust ?? String()}
+    set {_uniqueStorage()._defaultTrust = newValue}
   }
   /// Returns true if `defaultTrust` has been explicitly set.
-  public var hasDefaultTrust: Bool {self._defaultTrust != nil}
+  public var hasDefaultTrust: Bool {_storage._defaultTrust != nil}
   /// Clears the value of `defaultTrust`. Subsequent reads from it will return its default value.
-  public mutating func clearDefaultTrust() {self._defaultTrust = nil}
+  public mutating func clearDefaultTrust() {_uniqueStorage()._defaultTrust = nil}
 
   public var proxyUntrusted: Bool {
-    get {_proxyUntrusted ?? false}
-    set {_proxyUntrusted = newValue}
+    get {_storage._proxyUntrusted ?? false}
+    set {_uniqueStorage()._proxyUntrusted = newValue}
   }
   /// Returns true if `proxyUntrusted` has been explicitly set.
-  public var hasProxyUntrusted: Bool {self._proxyUntrusted != nil}
+  public var hasProxyUntrusted: Bool {_storage._proxyUntrusted != nil}
   /// Clears the value of `proxyUntrusted`. Subsequent reads from it will return its default value.
-  public mutating func clearProxyUntrusted() {self._proxyUntrusted = nil}
+  public mutating func clearProxyUntrusted() {_uniqueStorage()._proxyUntrusted = nil}
 
   public var goProxy: String {
-    get {_goProxy ?? String()}
-    set {_goProxy = newValue}
+    get {_storage._goProxy ?? String()}
+    set {_uniqueStorage()._goProxy = newValue}
   }
   /// Returns true if `goProxy` has been explicitly set.
-  public var hasGoProxy: Bool {self._goProxy != nil}
+  public var hasGoProxy: Bool {_storage._goProxy != nil}
   /// Clears the value of `goProxy`. Subsequent reads from it will return its default value.
-  public mutating func clearGoProxy() {self._goProxy = nil}
+  public mutating func clearGoProxy() {_uniqueStorage()._goProxy = nil}
 
   public var npmRegistry: String {
-    get {_npmRegistry ?? String()}
-    set {_npmRegistry = newValue}
+    get {_storage._npmRegistry ?? String()}
+    set {_uniqueStorage()._npmRegistry = newValue}
   }
   /// Returns true if `npmRegistry` has been explicitly set.
-  public var hasNpmRegistry: Bool {self._npmRegistry != nil}
+  public var hasNpmRegistry: Bool {_storage._npmRegistry != nil}
   /// Clears the value of `npmRegistry`. Subsequent reads from it will return its default value.
-  public mutating func clearNpmRegistry() {self._npmRegistry = nil}
+  public mutating func clearNpmRegistry() {_uniqueStorage()._npmRegistry = nil}
 
   public var maxBytes: UInt64 {
-    get {_maxBytes ?? 0}
-    set {_maxBytes = newValue}
+    get {_storage._maxBytes ?? 0}
+    set {_uniqueStorage()._maxBytes = newValue}
   }
   /// Returns true if `maxBytes` has been explicitly set.
-  public var hasMaxBytes: Bool {self._maxBytes != nil}
+  public var hasMaxBytes: Bool {_storage._maxBytes != nil}
   /// Clears the value of `maxBytes`. Subsequent reads from it will return its default value.
-  public mutating func clearMaxBytes() {self._maxBytes = nil}
+  public mutating func clearMaxBytes() {_uniqueStorage()._maxBytes = nil}
 
   public var maxAgeDays: UInt32 {
-    get {_maxAgeDays ?? 0}
-    set {_maxAgeDays = newValue}
+    get {_storage._maxAgeDays ?? 0}
+    set {_uniqueStorage()._maxAgeDays = newValue}
   }
   /// Returns true if `maxAgeDays` has been explicitly set.
-  public var hasMaxAgeDays: Bool {self._maxAgeDays != nil}
+  public var hasMaxAgeDays: Bool {_storage._maxAgeDays != nil}
   /// Clears the value of `maxAgeDays`. Subsequent reads from it will return its default value.
-  public mutating func clearMaxAgeDays() {self._maxAgeDays = nil}
+  public mutating func clearMaxAgeDays() {_uniqueStorage()._maxAgeDays = nil}
 
   public var minFreeBytes: UInt64 {
-    get {_minFreeBytes ?? 0}
-    set {_minFreeBytes = newValue}
+    get {_storage._minFreeBytes ?? 0}
+    set {_uniqueStorage()._minFreeBytes = newValue}
   }
   /// Returns true if `minFreeBytes` has been explicitly set.
-  public var hasMinFreeBytes: Bool {self._minFreeBytes != nil}
+  public var hasMinFreeBytes: Bool {_storage._minFreeBytes != nil}
   /// Clears the value of `minFreeBytes`. Subsequent reads from it will return its default value.
-  public mutating func clearMinFreeBytes() {self._minFreeBytes = nil}
+  public mutating func clearMinFreeBytes() {_uniqueStorage()._minFreeBytes = nil}
 
   /// trusted or any. Changed only on the owner's private socket: a call over
   /// loopback TCP that names it is refused (permission_denied).
   public var dockerSocket: String {
-    get {_dockerSocket ?? String()}
-    set {_dockerSocket = newValue}
+    get {_storage._dockerSocket ?? String()}
+    set {_uniqueStorage()._dockerSocket = newValue}
   }
   /// Returns true if `dockerSocket` has been explicitly set.
-  public var hasDockerSocket: Bool {self._dockerSocket != nil}
+  public var hasDockerSocket: Bool {_storage._dockerSocket != nil}
   /// Clears the value of `dockerSocket`. Subsequent reads from it will return its default value.
-  public mutating func clearDockerSocket() {self._dockerSocket = nil}
+  public mutating func clearDockerSocket() {_uniqueStorage()._dockerSocket = nil}
 
   /// job or none. Changed only on the owner's private socket, like
   /// docker_socket.
   public var defaultLimits: String {
-    get {_defaultLimits ?? String()}
-    set {_defaultLimits = newValue}
+    get {_storage._defaultLimits ?? String()}
+    set {_uniqueStorage()._defaultLimits = newValue}
   }
   /// Returns true if `defaultLimits` has been explicitly set.
-  public var hasDefaultLimits: Bool {self._defaultLimits != nil}
+  public var hasDefaultLimits: Bool {_storage._defaultLimits != nil}
   /// Clears the value of `defaultLimits`. Subsequent reads from it will return its default value.
-  public mutating func clearDefaultLimits() {self._defaultLimits = nil}
+  public mutating func clearDefaultLimits() {_uniqueStorage()._defaultLimits = nil}
+
+  /// shared or family. Changed only on the owner's private socket, like
+  /// docker_socket.
+  public var imageNames: String {
+    get {_storage._imageNames ?? String()}
+    set {_uniqueStorage()._imageNames = newValue}
+  }
+  /// Returns true if `imageNames` has been explicitly set.
+  public var hasImageNames: Bool {_storage._imageNames != nil}
+  /// Clears the value of `imageNames`. Subsequent reads from it will return its default value.
+  public mutating func clearImageNames() {_uniqueStorage()._imageNames = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _mode: String? = nil
-  fileprivate var _defaultScope: String? = nil
-  fileprivate var _allowedScopes: Micropod_V1_CacheStringList? = nil
-  fileprivate var _tools: Micropod_V1_CacheStringList? = nil
-  fileprivate var _goTrimpath: Bool? = nil
-  fileprivate var _pnpmLegacyEnv: Bool? = nil
-  fileprivate var _sharedL0: Bool? = nil
-  fileprivate var _defaultTrust: String? = nil
-  fileprivate var _proxyUntrusted: Bool? = nil
-  fileprivate var _goProxy: String? = nil
-  fileprivate var _npmRegistry: String? = nil
-  fileprivate var _maxBytes: UInt64? = nil
-  fileprivate var _maxAgeDays: UInt32? = nil
-  fileprivate var _minFreeBytes: UInt64? = nil
-  fileprivate var _dockerSocket: String? = nil
-  fileprivate var _defaultLimits: String? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 public nonisolated struct Micropod_V1_SetCachePolicyResponse: Sendable {
@@ -2520,7 +2528,7 @@ nonisolated extension Micropod_V1_CacheBuildKit: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CachePolicy"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{1}mode\0\u{3}default_scope\0\u{3}allowed_scopes\0\u{1}tools\0\u{3}go_trimpath\0\u{3}pnpm_legacy_env\0\u{3}shared_l0\0\u{3}default_trust\0\u{3}proxy_untrusted\0\u{3}go_proxy\0\u{3}npm_registry\0\u{3}max_bytes\0\u{3}max_age_days\0\u{3}min_free_bytes\0\u{1}buildkit\0\u{1}extra\0\u{3}docker_socket\0\u{3}default_limits\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{1}mode\0\u{3}default_scope\0\u{3}allowed_scopes\0\u{1}tools\0\u{3}go_trimpath\0\u{3}pnpm_legacy_env\0\u{3}shared_l0\0\u{3}default_trust\0\u{3}proxy_untrusted\0\u{3}go_proxy\0\u{3}npm_registry\0\u{3}max_bytes\0\u{3}max_age_days\0\u{3}min_free_bytes\0\u{1}buildkit\0\u{1}extra\0\u{3}docker_socket\0\u{3}default_limits\0\u{3}image_names\0")
 
   fileprivate class _StorageClass {
     var _version: Int32 = 0
@@ -2542,6 +2550,7 @@ nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProto
     var _extra: SwiftProtobuf.Google_Protobuf_Struct? = nil
     var _dockerSocket: String? = nil
     var _defaultLimits: String? = nil
+    var _imageNames: String? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -2571,6 +2580,7 @@ nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProto
       _extra = source._extra
       _dockerSocket = source._dockerSocket
       _defaultLimits = source._defaultLimits
+      _imageNames = source._imageNames
     }
   }
 
@@ -2608,6 +2618,7 @@ nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProto
         case 17: try { try decoder.decodeSingularMessageField(value: &_storage._extra) }()
         case 18: try { try decoder.decodeSingularStringField(value: &_storage._dockerSocket) }()
         case 19: try { try decoder.decodeSingularStringField(value: &_storage._defaultLimits) }()
+        case 20: try { try decoder.decodeSingularStringField(value: &_storage._imageNames) }()
         default: break
         }
       }
@@ -2677,6 +2688,9 @@ nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProto
       try { if let v = _storage._defaultLimits {
         try visitor.visitSingularStringField(value: v, fieldNumber: 19)
       } }()
+      try { if let v = _storage._imageNames {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 20)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2705,6 +2719,7 @@ nonisolated extension Micropod_V1_CachePolicy: SwiftProtobuf.Message, SwiftProto
         if _storage._extra != rhs_storage._extra {return false}
         if _storage._dockerSocket != rhs_storage._dockerSocket {return false}
         if _storage._defaultLimits != rhs_storage._defaultLimits {return false}
+        if _storage._imageNames != rhs_storage._imageNames {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -3298,108 +3313,181 @@ nonisolated extension Micropod_V1_CacheStringList: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Micropod_V1_SetCachePolicyRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SetCachePolicyRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}mode\0\u{3}default_scope\0\u{3}allowed_scopes\0\u{1}tools\0\u{3}go_trimpath\0\u{3}pnpm_legacy_env\0\u{3}shared_l0\0\u{3}default_trust\0\u{3}proxy_untrusted\0\u{3}go_proxy\0\u{3}npm_registry\0\u{3}max_bytes\0\u{3}max_age_days\0\u{3}min_free_bytes\0\u{3}docker_socket\0\u{3}default_limits\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}mode\0\u{3}default_scope\0\u{3}allowed_scopes\0\u{1}tools\0\u{3}go_trimpath\0\u{3}pnpm_legacy_env\0\u{3}shared_l0\0\u{3}default_trust\0\u{3}proxy_untrusted\0\u{3}go_proxy\0\u{3}npm_registry\0\u{3}max_bytes\0\u{3}max_age_days\0\u{3}min_free_bytes\0\u{3}docker_socket\0\u{3}default_limits\0\u{3}image_names\0")
+
+  fileprivate class _StorageClass {
+    var _mode: String? = nil
+    var _defaultScope: String? = nil
+    var _allowedScopes: Micropod_V1_CacheStringList? = nil
+    var _tools: Micropod_V1_CacheStringList? = nil
+    var _goTrimpath: Bool? = nil
+    var _pnpmLegacyEnv: Bool? = nil
+    var _sharedL0: Bool? = nil
+    var _defaultTrust: String? = nil
+    var _proxyUntrusted: Bool? = nil
+    var _goProxy: String? = nil
+    var _npmRegistry: String? = nil
+    var _maxBytes: UInt64? = nil
+    var _maxAgeDays: UInt32? = nil
+    var _minFreeBytes: UInt64? = nil
+    var _dockerSocket: String? = nil
+    var _defaultLimits: String? = nil
+    var _imageNames: String? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _mode = source._mode
+      _defaultScope = source._defaultScope
+      _allowedScopes = source._allowedScopes
+      _tools = source._tools
+      _goTrimpath = source._goTrimpath
+      _pnpmLegacyEnv = source._pnpmLegacyEnv
+      _sharedL0 = source._sharedL0
+      _defaultTrust = source._defaultTrust
+      _proxyUntrusted = source._proxyUntrusted
+      _goProxy = source._goProxy
+      _npmRegistry = source._npmRegistry
+      _maxBytes = source._maxBytes
+      _maxAgeDays = source._maxAgeDays
+      _minFreeBytes = source._minFreeBytes
+      _dockerSocket = source._dockerSocket
+      _defaultLimits = source._defaultLimits
+      _imageNames = source._imageNames
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self._mode) }()
-      case 2: try { try decoder.decodeSingularStringField(value: &self._defaultScope) }()
-      case 3: try { try decoder.decodeSingularMessageField(value: &self._allowedScopes) }()
-      case 4: try { try decoder.decodeSingularMessageField(value: &self._tools) }()
-      case 5: try { try decoder.decodeSingularBoolField(value: &self._goTrimpath) }()
-      case 6: try { try decoder.decodeSingularBoolField(value: &self._pnpmLegacyEnv) }()
-      case 7: try { try decoder.decodeSingularBoolField(value: &self._sharedL0) }()
-      case 8: try { try decoder.decodeSingularStringField(value: &self._defaultTrust) }()
-      case 9: try { try decoder.decodeSingularBoolField(value: &self._proxyUntrusted) }()
-      case 10: try { try decoder.decodeSingularStringField(value: &self._goProxy) }()
-      case 11: try { try decoder.decodeSingularStringField(value: &self._npmRegistry) }()
-      case 12: try { try decoder.decodeSingularUInt64Field(value: &self._maxBytes) }()
-      case 13: try { try decoder.decodeSingularUInt32Field(value: &self._maxAgeDays) }()
-      case 14: try { try decoder.decodeSingularUInt64Field(value: &self._minFreeBytes) }()
-      case 15: try { try decoder.decodeSingularStringField(value: &self._dockerSocket) }()
-      case 16: try { try decoder.decodeSingularStringField(value: &self._defaultLimits) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularStringField(value: &_storage._mode) }()
+        case 2: try { try decoder.decodeSingularStringField(value: &_storage._defaultScope) }()
+        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._allowedScopes) }()
+        case 4: try { try decoder.decodeSingularMessageField(value: &_storage._tools) }()
+        case 5: try { try decoder.decodeSingularBoolField(value: &_storage._goTrimpath) }()
+        case 6: try { try decoder.decodeSingularBoolField(value: &_storage._pnpmLegacyEnv) }()
+        case 7: try { try decoder.decodeSingularBoolField(value: &_storage._sharedL0) }()
+        case 8: try { try decoder.decodeSingularStringField(value: &_storage._defaultTrust) }()
+        case 9: try { try decoder.decodeSingularBoolField(value: &_storage._proxyUntrusted) }()
+        case 10: try { try decoder.decodeSingularStringField(value: &_storage._goProxy) }()
+        case 11: try { try decoder.decodeSingularStringField(value: &_storage._npmRegistry) }()
+        case 12: try { try decoder.decodeSingularUInt64Field(value: &_storage._maxBytes) }()
+        case 13: try { try decoder.decodeSingularUInt32Field(value: &_storage._maxAgeDays) }()
+        case 14: try { try decoder.decodeSingularUInt64Field(value: &_storage._minFreeBytes) }()
+        case 15: try { try decoder.decodeSingularStringField(value: &_storage._dockerSocket) }()
+        case 16: try { try decoder.decodeSingularStringField(value: &_storage._defaultLimits) }()
+        case 17: try { try decoder.decodeSingularStringField(value: &_storage._imageNames) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._mode {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 1)
-    } }()
-    try { if let v = self._defaultScope {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 2)
-    } }()
-    try { if let v = self._allowedScopes {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-    } }()
-    try { if let v = self._tools {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-    } }()
-    try { if let v = self._goTrimpath {
-      try visitor.visitSingularBoolField(value: v, fieldNumber: 5)
-    } }()
-    try { if let v = self._pnpmLegacyEnv {
-      try visitor.visitSingularBoolField(value: v, fieldNumber: 6)
-    } }()
-    try { if let v = self._sharedL0 {
-      try visitor.visitSingularBoolField(value: v, fieldNumber: 7)
-    } }()
-    try { if let v = self._defaultTrust {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 8)
-    } }()
-    try { if let v = self._proxyUntrusted {
-      try visitor.visitSingularBoolField(value: v, fieldNumber: 9)
-    } }()
-    try { if let v = self._goProxy {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 10)
-    } }()
-    try { if let v = self._npmRegistry {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 11)
-    } }()
-    try { if let v = self._maxBytes {
-      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 12)
-    } }()
-    try { if let v = self._maxAgeDays {
-      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 13)
-    } }()
-    try { if let v = self._minFreeBytes {
-      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 14)
-    } }()
-    try { if let v = self._dockerSocket {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 15)
-    } }()
-    try { if let v = self._defaultLimits {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 16)
-    } }()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._mode {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 1)
+      } }()
+      try { if let v = _storage._defaultScope {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 2)
+      } }()
+      try { if let v = _storage._allowedScopes {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      } }()
+      try { if let v = _storage._tools {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+      } }()
+      try { if let v = _storage._goTrimpath {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 5)
+      } }()
+      try { if let v = _storage._pnpmLegacyEnv {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 6)
+      } }()
+      try { if let v = _storage._sharedL0 {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 7)
+      } }()
+      try { if let v = _storage._defaultTrust {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 8)
+      } }()
+      try { if let v = _storage._proxyUntrusted {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 9)
+      } }()
+      try { if let v = _storage._goProxy {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 10)
+      } }()
+      try { if let v = _storage._npmRegistry {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 11)
+      } }()
+      try { if let v = _storage._maxBytes {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 12)
+      } }()
+      try { if let v = _storage._maxAgeDays {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 13)
+      } }()
+      try { if let v = _storage._minFreeBytes {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 14)
+      } }()
+      try { if let v = _storage._dockerSocket {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 15)
+      } }()
+      try { if let v = _storage._defaultLimits {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 16)
+      } }()
+      try { if let v = _storage._imageNames {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 17)
+      } }()
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Micropod_V1_SetCachePolicyRequest, rhs: Micropod_V1_SetCachePolicyRequest) -> Bool {
-    if lhs._mode != rhs._mode {return false}
-    if lhs._defaultScope != rhs._defaultScope {return false}
-    if lhs._allowedScopes != rhs._allowedScopes {return false}
-    if lhs._tools != rhs._tools {return false}
-    if lhs._goTrimpath != rhs._goTrimpath {return false}
-    if lhs._pnpmLegacyEnv != rhs._pnpmLegacyEnv {return false}
-    if lhs._sharedL0 != rhs._sharedL0 {return false}
-    if lhs._defaultTrust != rhs._defaultTrust {return false}
-    if lhs._proxyUntrusted != rhs._proxyUntrusted {return false}
-    if lhs._goProxy != rhs._goProxy {return false}
-    if lhs._npmRegistry != rhs._npmRegistry {return false}
-    if lhs._maxBytes != rhs._maxBytes {return false}
-    if lhs._maxAgeDays != rhs._maxAgeDays {return false}
-    if lhs._minFreeBytes != rhs._minFreeBytes {return false}
-    if lhs._dockerSocket != rhs._dockerSocket {return false}
-    if lhs._defaultLimits != rhs._defaultLimits {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._mode != rhs_storage._mode {return false}
+        if _storage._defaultScope != rhs_storage._defaultScope {return false}
+        if _storage._allowedScopes != rhs_storage._allowedScopes {return false}
+        if _storage._tools != rhs_storage._tools {return false}
+        if _storage._goTrimpath != rhs_storage._goTrimpath {return false}
+        if _storage._pnpmLegacyEnv != rhs_storage._pnpmLegacyEnv {return false}
+        if _storage._sharedL0 != rhs_storage._sharedL0 {return false}
+        if _storage._defaultTrust != rhs_storage._defaultTrust {return false}
+        if _storage._proxyUntrusted != rhs_storage._proxyUntrusted {return false}
+        if _storage._goProxy != rhs_storage._goProxy {return false}
+        if _storage._npmRegistry != rhs_storage._npmRegistry {return false}
+        if _storage._maxBytes != rhs_storage._maxBytes {return false}
+        if _storage._maxAgeDays != rhs_storage._maxAgeDays {return false}
+        if _storage._minFreeBytes != rhs_storage._minFreeBytes {return false}
+        if _storage._dockerSocket != rhs_storage._dockerSocket {return false}
+        if _storage._defaultLimits != rhs_storage._defaultLimits {return false}
+        if _storage._imageNames != rhs_storage._imageNames {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
