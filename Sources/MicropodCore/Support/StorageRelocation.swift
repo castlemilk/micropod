@@ -500,6 +500,10 @@ extension StorageLocation {
         var root: String
         var migrate: Bool
         var phases: [String: Phase] = [:]
+        /// For a tree moved from an earlier location: that location, recorded
+        /// before the link to it is dropped. A run cut short right after the
+        /// drop still knows where the complete data is.
+        var unlinking: [String: String]?
     }
 
     static func journalURL(_ paths: Paths) -> URL {
@@ -516,6 +520,30 @@ extension StorageLocation {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(journal).write(to: journalURL(paths), options: .atomic)
+    }
+
+    // MARK: - Trees restored by reset
+
+    /// Trees `reset --migrate` copied back, verified and put in place, so
+    /// `removeOldData` may delete the `.pre-relocate` the original move left.
+    static func restoredURL(_ paths: Paths) -> URL {
+        paths.micropodHome.appendingPathComponent("storage-restored.json")
+    }
+
+    static func loadRestored(_ paths: Paths) -> Set<String> {
+        guard let data = try? Data(contentsOf: restoredURL(paths)),
+            let names = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return Set(names)
+    }
+
+    static func saveRestored(_ names: Set<String>, _ paths: Paths) throws {
+        if names.isEmpty {
+            try? FileManager.default.removeItem(at: restoredURL(paths))
+            return
+        }
+        try FileManager.default.createDirectory(at: paths.micropodHome, withIntermediateDirectories: true)
+        try JSONEncoder().encode(names.sorted()).write(to: restoredURL(paths), options: .atomic)
     }
 
     static func isMissingOrEmptyDirectory(_ url: URL) -> Bool {

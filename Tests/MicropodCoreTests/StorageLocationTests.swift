@@ -655,6 +655,67 @@ final class StorageLocationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: outside.appendingPathComponent("keep"), encoding: .utf8), "keep")
     }
 
+    func testAMoveCutAfterDroppingTheEarlierLinkNeverDeletesItsCopy() async throws {
+        let hvf = try seedMachineTree()
+        let first = root.appendingPathComponent("ext/first")
+        try await StorageLocation.apply(root: first.path, migrate: true, paths: paths, control: { _ in })
+        let earlier = first.appendingPathComponent("micropod/hvf")
+        let second = root.appendingPathComponent("ext/second")
+        let copy = second.appendingPathComponent("micropod/hvf")
+        do {
+            try await StorageLocation.apply(
+                root: second.path, migrate: true, paths: paths, control: { _ in },
+                checkpoint: { tree, step in if tree == "hvf" && step == "link-removed" { throw Cut() } })
+            XCTFail("the cut did not happen")
+        } catch is Cut {}
+        XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: hvf.path), "the link to A is gone")
+        // An install recreates the default path before the retry.
+        try seed(hvf, file: "machine.json", contents: "{}")
+        do {
+            try await StorageLocation.apply(root: second.path, migrate: true, paths: paths, control: { _ in })
+            XCTFail("the move used the recreated directory as its source")
+        } catch {
+            XCTAssertTrue("\(error)".contains("holds data again"), "\(error)")
+        }
+        for tree in [copy, earlier] {
+            XCTAssertEqual(
+                try String(contentsOf: tree.appendingPathComponent("disk.ext4"), encoding: .utf8), "vm-disk")
+            XCTAssertEqual(
+                try String(contentsOf: tree.appendingPathComponent("versions/0.14.6/micropod-vmm"), encoding: .utf8),
+                "binary", "\(tree.path) is untouched")
+        }
+
+        // Moved away, the same command checks the copy against A and links it.
+        try FileManager.default.removeItem(at: hvf)
+        try await StorageLocation.apply(root: second.path, migrate: true, paths: paths, control: { _ in })
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: hvf.path), copy.path)
+        XCTAssertEqual(try String(contentsOf: copy.appendingPathComponent("disk.ext4"), encoding: .utf8), "vm-disk")
+        XCTAssertEqual(StorageLocation.loadConfig(paths).root, second.standardizedFileURL.path)
+    }
+
+    func testRemoveOldCleansTheOriginalAfterAVerifiedReset() async throws {
+        let hvf = try seedMachineTree()
+        let aside = hvf.path + StorageLocation.oldDataSuffix
+        try await StorageLocation.apply(
+            root: root.appendingPathComponent("ext/micropod").path, migrate: true, paths: paths, control: { _ in })
+        try await StorageLocation.reset(migrate: true, paths: paths, control: { _ in })
+        XCTAssertEqual(try StorageLocation.removeOldData(paths: paths), [aside], "read-only versions included")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: aside))
+        XCTAssertEqual(try String(contentsOf: hvf.appendingPathComponent("disk.ext4"), encoding: .utf8), "vm-disk")
+    }
+
+    func testRemoveOldKeepsTheOriginalAfterAResetThatStartedEmpty() async throws {
+        let hvf = try seedMachineTree()
+        let aside = hvf.path + StorageLocation.oldDataSuffix
+        try await StorageLocation.apply(
+            root: root.appendingPathComponent("ext/micropod").path, migrate: true, paths: paths, control: { _ in })
+        try await StorageLocation.reset(migrate: false, paths: paths, control: { _ in })
+        XCTAssertThrowsError(try StorageLocation.removeOldData(paths: paths)) { error in
+            XCTAssertTrue("\(error)".contains("was not copied back and verified"), "\(error)")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: aside), "it may hold data nothing else has")
+    }
+
     // MARK: - Drive discovery
 
     private func vol(

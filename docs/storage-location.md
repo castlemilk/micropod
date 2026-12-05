@@ -91,8 +91,13 @@ single volume.
   directory away. The same `storage set` then links the copy.
 - `set` records each tree's step in `~/.micropod/storage-move.json`. Running
   the same `set` again after a crash or a full disk continues from there.
-  `remove-old` deletes nothing while a moved-aside copy may be the only one,
-  that is, until its default path links to the moved data.
+  Before dropping the link to an earlier location, it records that
+  location. A run cut short right after the drop then checks its copy
+  against the earlier location, never deletes it, and finishes the link.
+  `remove-old` deletes nothing while a moved-aside copy may be the only one:
+  until its default path links to the moved data, or, after
+  `reset --migrate`, until that reset has copied the tree back, verified it
+  and put it in place.
 - `reset --migrate` first checks that the moved data is reachable and fits on
   the internal disk. It refuses, changing nothing, when the drive is locked
   or disconnected. Each tree is copied next to its default path, checked,

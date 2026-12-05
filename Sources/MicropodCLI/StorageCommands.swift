@@ -20,7 +20,8 @@ enum StorageCommands {
           micropod storage relink                 re-point the data at its drive after the
                                                   drive was renamed or remounted elsewhere
           micropod storage reset [--migrate]      back to the internal disk
-          micropod storage remove-old             delete the copies a finished move left behind
+          micropod storage remove-old             delete the copies a finished move (or a verified
+                                                  reset --migrate) left behind
 
         `set` stops the container runtime, copies the current data across
         with --migrate (or starts empty without it), links the default paths
