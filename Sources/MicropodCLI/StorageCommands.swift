@@ -70,6 +70,16 @@ enum StorageCommands {
             case "reset":
                 try await StorageLocation.reset(
                     migrate: args.contains("--migrate"), control: systemControl, progress: printStep)
+                if args.contains("--migrate") {
+                    // The original from before the first move is still aside, stale.
+                    for left in StorageLocation.leftoverOriginals() {
+                        let bytes = StorageLocation.estimateBytes(of: [URL(fileURLWithPath: left.aside)])
+                        print(
+                            "note: "
+                                + StorageLocation.leftoverOriginalNote(
+                                    aside: left.aside, source: left.source, bytes: bytes))
+                    }
+                }
                 print("data is back on the internal disk")
             case "remove-old":
                 let removed = try StorageLocation.removeOldData()
