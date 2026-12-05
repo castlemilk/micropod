@@ -123,7 +123,7 @@ func verifyRegistryLogin(ctx context.Context, transport http.RoundTripper, endpo
 	}
 	status, headers, err := probe("")
 	if err != nil || status != 401 {
-		return "", registryLoginStatus(status, err)
+		return "", registryLoginStatus(endpoint.Host, status, err)
 	}
 	var header, refresh string
 	for _, challenge := range registryauth.ParseAuthHeader(headers) {
@@ -151,7 +151,7 @@ func verifyRegistryLogin(ctx context.Context, transport http.RoundTripper, endpo
 		return "", fail(401, "registry requires credentials")
 	}
 	status, _, err = probe(header)
-	if err := registryLoginStatus(status, err); err != nil {
+	if err := registryLoginStatus(endpoint.Host, status, err); err != nil {
 		return "", err
 	}
 	return refresh, nil
@@ -189,7 +189,7 @@ func registryLoginToken(ctx context.Context, client *http.Client, host string, c
 		}
 		var remote remoteserrors.ErrUnexpectedStatus
 		if !errors.As(err, &remote) || (remote.StatusCode != 404 && remote.StatusCode != 405) {
-			return "", "", registryLoginStatus(remote.StatusCode, err)
+			return "", "", registryLoginStatus(realm.Host, remote.StatusCode, err)
 		}
 	} else {
 		opts.Username, opts.Secret = "", cfg.IdentityToken
@@ -198,12 +198,14 @@ func registryLoginToken(ctx context.Context, client *http.Client, host string, c
 	if err != nil {
 		var remote remoteserrors.ErrUnexpectedStatus
 		errors.As(err, &remote)
-		return "", "", registryLoginStatus(remote.StatusCode, err)
+		return "", "", registryLoginStatus(realm.Host, remote.StatusCode, err)
 	}
 	return t.AccessToken, t.RefreshToken, nil
 }
 
-func registryLoginStatus(status int, err error) error {
+// registryLoginStatus is the answer to a login whose exchange with host (the
+// registry, or its token issuer) ended with status and err.
+func registryLoginStatus(host string, status int, err error) error {
 	switch {
 	case err == nil && status == 200:
 		return nil
@@ -212,7 +214,14 @@ func registryLoginStatus(status int, err error) error {
 	case errors.Is(err, context.DeadlineExceeded):
 		return fail(504, "registry authentication timed out")
 	default:
-		// Do not include remote response bodies, token URLs or credentials.
+		// Do not include remote response bodies, token URLs or credentials:
+		// only the class of a connection or TLS failure, when it is one.
+		if err != nil {
+			line, _, _ := strings.Cut(err.Error(), "\n")
+			if reach := registryReachProblem(host, line); reach != "" {
+				return fail(502, "registry login failed: "+reach)
+			}
+		}
 		return fail(502, "registry authentication service unavailable")
 	}
 }
