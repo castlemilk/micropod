@@ -96,28 +96,50 @@ config hash. So:
 
 **Served:**
 - `config`, with every flag except `--resolve-image-digests` and `--lock-image-digests`, and `version`;
-- `up`, attached or `-d`, with `--wait` and `--wait-timeout`, `--build`, `--no-build`, `--pull`, `--force-recreate`,
-  `--no-recreate`, `--remove-orphans`, `--no-start`, `--no-deps`, `--scale`, `-t`, `--abort-on-container-exit`,
-  `--exit-code-from` and `--no-log-prefix`; `scale:` and `deploy.replicas` are honoured;
+- `up`, attached or `-d`, with `--wait` and `--wait-timeout`, `--build`, `--no-build`, `--pull`, `--quiet-pull`,
+  `--quiet-build`, `--force-recreate`, `--always-recreate-deps`, `--no-recreate`, `-V`, `--remove-orphans`,
+  `--no-start`, `--no-deps`, `--scale`, `-t`, `--abort-on-container-exit`, `--abort-on-container-failure`,
+  `--exit-code-from` and `--no-log-prefix`; `scale:` and `deploy.replicas` are honoured. Attached, a first Ctrl+C
+  stops the project, a second kills it, a third leaves at once;
 - `create`, `start` (with `--wait`), `stop`, `restart` (what depends on a service with `restart: true` restarts
   after it, once it meets the condition again; `--no-deps`), `kill`, `pause`, `unpause`;
 - `down`, with services, `-v`, `--rmi local|all`, `--remove-orphans` and `-t`, and with only `-p` and no compose
   file (the project's labels then say what it holds);
 - `rm`, with its confirmation (or `-f`), `-s` and `-v`;
 - `ps`, `ls`, `logs`, `exec`, `images`, `top`, `port`, `events`, `wait` (with `--down-project`), `cp` and `push`;
-- `run`, with `--rm`, `-d`, `-T`, `-e`, `-l`, `-u`, `-w`, `-p`, `-v`, `--service-ports`, `--entrypoint`, `--name`
+- `run`, with `--rm`, `-d`, `-T`, `-e`, `-l`, `-u`, `-w`, `-p`, `-v`, `--service-ports`, `--entrypoint`, `--name`,
+  `--cap-add`, `--cap-drop`, `--pull`, `-q`, `--quiet-pull`, `--quiet-build`, `--no-recreate`, `--remove-orphans`
   and `--no-deps`;
 - `build`, through the engine's BuildKit as `docker build` (see "Building"), with docker compose's image labels, the
-  image named `<project>-<service>`, `dockerfile_inline`, build args, targets and file secrets;
+  image named `<project>-<service>`, `dockerfile_inline`, build args (and `--build-arg`), targets and file secrets;
 - `pull`.
 
 Every command takes the project options (`-f`, several and `COMPOSE_FILE`, `-p`, `--project-directory`,
-`--env-file`, `--profile` and `COMPOSE_PROFILES`), `--ansi` and `--progress`. `extends`, `include` from files,
+`--env-file` and `COMPOSE_ENV_FILES`, `--profile` and `COMPOSE_PROFILES`), `--ansi` and `COMPOSE_ANSI`, and
+`--progress` and `COMPOSE_PROGRESS`. `COMPOSE_REMOVE_ORPHANS`, `COMPOSE_IGNORE_ORPHANS` and
+`COMPOSE_STATUS_STDOUT` work as in docker compose. `extends`, `include` from files,
 interpolation with defaults and required variables, YAML anchors and `x-` extensions come from compose-go.
 `depends_on` conditions (`service_started`, `service_healthy`, `service_completed_successfully`) are waited for,
 each once per `up`, as docker compose's plan waits. File secrets and configs are mounted read-only where docker
 compose mounts them. Pulls and builds send registry logins under the rule every pull follows (see "Registry
 logins").
+
+**Every flag is accounted for.** Each flag of each compose command is wired (the command does what docker compose
+does with it), honoured (what it asks for is what Micropod's compose always does: `--no-color`, `--parallel`), or
+refused: given, the command says it is not supported yet and does nothing. A declared flag is never silently
+ignored; `TestEveryComposeFlagIsWiredHonouredOrRefused` walks the commands and fails on one that is none of these.
+Refused today: `--dry-run`, `--ansi always`, `--progress json`; `up --watch`, `--attach`, `--no-attach`,
+`--attach-dependencies`, `--timestamps`, `--menu` and `-y`; `create -y`; `push --ignore-missing`;
+`run --env-from-file`; `build --builder`, `--check`, `--memory`, `--print`, `--provenance`, `--push`, `--sbom`,
+`--ssh` and `--with-dependencies`; `config --resolve-image-digests` and `--lock-image-digests`.
+
+**Data, as docker compose keeps it.**
+- `down -v` removes the project's own volumes only: a declared volume that is not labelled as the project's (made
+  by hand, by another tool, or another project's under the same name) is skipped (`Skipped Volume was not created
+  by Docker Compose`), and an external one is left alone. A network a container still uses stays.
+- A recreated container takes over its predecessor's anonymous volumes (the service's, and those of the image's
+  `VOLUME`s) at the same paths; `up -V` makes new ones instead, and the old ones are left, as docker compose leaves
+  them.
 
 **Not like docker compose:**
 - `compose version` names Micropod: `Micropod Compose version v5.8.1`. `--short` prints `5.8.1`, as docker compose
@@ -130,10 +152,20 @@ logins").
   `include` or `extends` from a git repository or an OCI registry. Each says it is not supported yet; a remote
   `include` is refused before anything is fetched.
 
-**Engine finding.** The Micropod engine's container list (`GET /containers/json`) answers `"Mounts": []` for a
-container with a named volume, and docker compose decides from those mounts whether a container is unchanged. So on a
-Micropod engine docker compose recreates such a container on every `up`, its own included. Micropod's compose does not
-read the list's mounts, so it does not do this.
+- Where the engine's container list carries no mounts (Micropod engines released before the engine change that
+  lists them), docker compose recreates a container without its anonymous volumes, and their data is lost.
+  Micropod's compose reads the old container's mounts from its inspection there (only where the service mounts an
+  anonymous volume or its image declares a `VOLUME`), so the data is kept.
+- Micropod's compose reads the `COMPOSE_*` variables from the environment; docker compose also takes them from the
+  project's `.env`.
+
+**Engine findings.**
+- Released Micropod engines answer `"Mounts": []` in the container list (`GET /containers/json`). docker compose
+  decides from those mounts whether a container is unchanged, so on such an engine it recreates a container with a
+  named volume on every `up`, its own included, and (above) loses anonymous volumes' data on a recreate. The engine
+  now lists the mounts; the rest holds until that engine is released.
+- The Micropod engine backs an image's `VOLUME` with a volume only for a privileged container. Otherwise the path is
+  in the container's layer, and a recreate, by either tool, starts it empty. dockerd makes an anonymous volume there.
 
 **Checks:**
 - **Conformance.** It compares Micropod's compose with docker compose v5.8.1, fetched by
@@ -147,7 +179,18 @@ read the list's mounts, so it does not do this.
   in concurrent order compare sorted lines, each with its reason; a config hash that covers a path under the
   case's home is compared when the case is recorded, Micropod's and docker compose's in the same home. docker
   compose's build needs BuildKit's gateway, which the fake engine has not got: `TestComposeBuildsTheRealWorldBuildStack`
-  checks what that project's build asks BuildKit for, and the live test compares a build.
+  checks what that project's build asks BuildKit for, and the live test compares a build. `compose-volumes` covers
+  `down -v` with the project's own, an external, a hand-made and another project's volume, the anonymous volumes a
+  recreate takes over (and `-V`), and `--remove-orphans` with a file and without one.
+- **Ctrl+C.** `TestComposeUpSecondCtrlCKillsAndThirdLeaves` sends attached `up` three interrupts while a stop is slow:
+  the second kills, the third leaves.
+- **Live parity.** `TestLiveComposeVolumesParity`, `TestLiveComposeRmiAndOrphansParity` and
+  `TestLiveComposeRealWorldHashParity` (opt-in, with the oracle) run each scenario with both tools on a real engine
+  and compare what they print and leave: `down -v` with labelled, hand-made and external volumes; data in anonymous
+  volumes across a recreate and `-V`; `--rmi local` and `all`; `--remove-orphans` with and without a file; and the
+  real-world web project (env files, secrets, configs, profiles) left as it is by the other tool's `up`. For an
+  engine on another machine, `MICROPOD_DOCKER_LIVE_DIR` names a directory with the same files at the same path
+  there (the project binds them).
 - **Live.** `TestLiveCompose` (opt-in) runs a project with a healthcheck, a completing service, a build and a named
   volume on a real engine with both tools, then makes each tool list, update and remove the other's project. It passes
   on a Micropod-only rig.

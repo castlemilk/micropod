@@ -23,10 +23,12 @@ import (
 )
 
 type attachOptions struct {
-	abortOnExit  bool
-	exitCodeFrom string
-	noPrefix     bool
-	timeout      *int
+	abortOnExit bool
+	// abortOnFailure stops all at the first exit with a failure.
+	abortOnFailure bool
+	exitCodeFrom   string
+	noPrefix       bool
+	timeout        *int
 }
 
 // composeAttached is `up` without -d, as docker compose runs it: every
@@ -135,14 +137,46 @@ func (c *CLI) composeAttached(ctx context.Context, s *compose.Service, client *e
 		running[ct.ID] = ct
 	}
 	exitCode := 0
+	// The stop (on an exit with --abort-on-container-exit, or a first
+	// Ctrl+C) runs in the background, so that a second Ctrl+C can kill
+	// what it is still stopping, and a third leave at once, as docker
+	// compose's up does.
+	signals := 0
+	stopping := false
+	stopDone := make(chan struct{})
 	stopAll := func() {
-		_ = s.Lifecycle(context.WithoutCancel(ctx), p, nil, "stop", timeoutQuery(a.timeout), false)
+		if stopping {
+			return
+		}
+		stopping = true
+		go func() {
+			defer close(stopDone)
+			_ = s.Lifecycle(context.WithoutCancel(ctx), p, nil, "stop", timeoutQuery(a.timeout), compose.LifecycleOptions{})
+		}()
 	}
+	interrupt := func() error {
+		signals++
+		switch signals {
+		case 1:
+			s.Progress.Event(compose.Event{ID: "Compose", Text: "Stopping",
+				Details: "Gracefully Stopping... press Ctrl+C again to force"})
+			stopAll()
+		case 2:
+			go func() {
+				_ = s.Lifecycle(context.WithoutCancel(ctx), p, nil, "kill", url.Values{"signal": {"SIGKILL"}},
+					compose.LifecycleOptions{})
+			}()
+		default:
+			return &StatusError{Code: 130}
+		}
+		return nil
+	}
+loop:
 	for len(running) > 0 {
 		select {
 		case id, ok := <-dies:
 			if !ok {
-				return nil
+				break loop
 			}
 			ct, mine := running[id]
 			if !mine {
@@ -159,22 +193,37 @@ func (c *CLI) composeAttached(ctx context.Context, s *compose.Service, client *e
 			if a.exitCodeFrom != "" && ct.Service() == a.exitCodeFrom {
 				exitCode = inspect.State.ExitCode
 			}
-			if a.abortOnExit {
+			if (a.abortOnExit || a.abortOnFailure && inspect.State.ExitCode != 0) && !stopping && signals == 0 {
 				if a.exitCodeFrom == "" {
 					exitCode = inspect.State.ExitCode
 				}
 				s.Progress.Event(compose.Event{ID: "Compose", Text: "Stopping", Details: "Aborting on container exit..."})
 				stopAll()
-				running = nil
 			}
+		case <-stopDone:
+			break loop
 		case <-interrupted:
-			fmt.Fprintln(c.streams.Err, "Gracefully Stopping... press Ctrl+C again to force")
-			stopAll()
-			streams.Wait()
-			return &StatusError{Code: 130}
+			if err := interrupt(); err != nil {
+				return err
+			}
+		}
+	}
+	// A stop still under way is waited for (a Ctrl+C still kills it, or
+	// leaves).
+	for stopping {
+		select {
+		case <-stopDone:
+			stopping = false
+		case <-interrupted:
+			if err := interrupt(); err != nil {
+				return err
+			}
 		}
 	}
 	streams.Wait()
+	if signals > 0 {
+		return &StatusError{Code: 130}
+	}
 	if exitCode != 0 {
 		return &StatusError{Code: exitCode}
 	}

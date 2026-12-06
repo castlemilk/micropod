@@ -27,17 +27,25 @@ import (
 
 // composeCreateCommand is `compose create`: up without starting.
 func (c *CLI) composeCreateCommand(o *composeFlags) *cobra.Command {
-	var forceRecreate, noRecreate, removeOrphans, build, noBuild bool
+	var forceRecreate, noRecreate, removeOrphans, build, noBuild, quietPull bool
 	var pull string
 	var scale []string
 	cmd := &cobra.Command{
 		Use:   "create [OPTIONS] [SERVICE...]",
 		Short: "Creates containers for a service",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if build && noBuild {
+				return errors.New("--build and --no-build are incompatible")
+			}
 			if forceRecreate && noRecreate {
 				return errors.New("--force-recreate and --no-recreate are incompatible")
 			}
+			removeOrphans = removeOrphansFromEnv(cmd, removeOrphans)
 			p, err := o.load(cmd, args)
+			if err != nil {
+				return err
+			}
+			ignoreOrphans, err := resolveIgnoreOrphans(p, removeOrphans)
 			if err != nil {
 				return err
 			}
@@ -48,6 +56,9 @@ func (c *CLI) composeCreateCommand(o *composeFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if quietPull {
+				s.Pull = c.composeQuietPull(cmd, o)
+			}
 			s.Build = func(_ context.Context, service string) error {
 				return c.composeBuild(cmd, o, p, []string{service}, false, false, false)
 			}
@@ -57,7 +68,7 @@ func (c *CLI) composeCreateCommand(o *composeFlags) *cobra.Command {
 				}
 			}
 			return s.Up(cmd.Context(), p, compose.UpOptions{Services: args, ForceRecreate: forceRecreate,
-				NoRecreate: noRecreate, RemoveOrphans: removeOrphans, NoStart: true, Pull: pull})
+				NoRecreate: noRecreate, RemoveOrphans: removeOrphans, IgnoreOrphans: ignoreOrphans, NoStart: true, Pull: pull})
 		},
 	}
 	f := cmd.Flags()
@@ -69,7 +80,7 @@ func (c *CLI) composeCreateCommand(o *composeFlags) *cobra.Command {
 	f.StringVar(&pull, "pull", "policy", `Pull image before running ("always"|"missing"|"never"|"build")`)
 	f.StringArrayVar(&scale, "scale", nil, "Scale SERVICE to NUM instances. Overrides the `scale` setting in the Compose file if present.")
 	f.BoolP("yes", "y", false, `Assume "yes" as answer to all prompts and run non-interactively`)
-	f.Bool("quiet-pull", false, "Pull without printing progress information")
+	f.BoolVar(&quietPull, "quiet-pull", false, "Pull without printing progress information")
 	return cmd
 }
 
@@ -217,6 +228,19 @@ func (c *CLI) composeImagesCommand(o *composeFlags) *cobra.Command {
 	return cmd
 }
 
+// selected says whether a command given services (and --include-deps)
+// acts on service name: every service when none is given; those given, and
+// with deps what they depend on.
+func selected(p *types.Project, services []string, deps bool, name string) bool {
+	if len(services) == 0 {
+		return true
+	}
+	if deps {
+		return slices.Contains(order(p, services), name)
+	}
+	return slices.Contains(services, name)
+}
+
 // composeLabels is a list query of containers with labels.
 func composeLabels(all bool, labels ...string) url.Values {
 	set := map[string]bool{}
@@ -319,30 +343,23 @@ func (c *CLI) composePortCommand(o *composeFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			list, err := s.List(cmd.Context(), p.Name, false, false, args[0])
+			ct, err := s.Specified(cmd.Context(), p.Name, args[0], true, false, index)
 			if err != nil {
 				return err
 			}
-			want := strconv.Itoa(max(index, 1))
-			for _, ct := range list {
-				if ct.Number() != want {
-					continue
+			for _, pp := range ct.Ports {
+				if pp.PrivatePort == port && pp.Type == protocol && pp.PublicPort != 0 {
+					fmt.Fprintf(c.streams.Out, "%s:%d\n", pp.IP, pp.PublicPort)
+					return nil
 				}
-				for _, pp := range ct.Ports {
-					if pp.PrivatePort == port && pp.Type == protocol && pp.PublicPort != 0 {
-						fmt.Fprintf(c.streams.Out, "%s:%d\n", pp.IP, pp.PublicPort)
-						return nil
-					}
-				}
-				var ports []string
-				for _, pp := range ct.Ports {
-					if spec := fmt.Sprintf("%d/%s", pp.PrivatePort, pp.Type); !slices.Contains(ports, spec) {
-						ports = append(ports, spec)
-					}
-				}
-				return fmt.Errorf("no port %d/%s for container %s: %s", port, protocol, ct.Name(), strings.Join(ports, ", "))
 			}
-			return fmt.Errorf("service %q is not running", args[0])
+			var ports []string
+			for _, pp := range ct.Ports {
+				if spec := fmt.Sprintf("%d/%s", pp.PrivatePort, pp.Type); !slices.Contains(ports, spec) {
+					ports = append(ports, spec)
+				}
+			}
+			return fmt.Errorf("no port %d/%s for container %s: %s", port, protocol, ct.Name(), strings.Join(ports, ", "))
 		},
 	}
 	cmd.Flags().StringVar(&protocol, "protocol", "tcp", "tcp or udp")
@@ -403,7 +420,7 @@ func (c *CLI) composeWaitCommand(o *composeFlags) *cobra.Command {
 }
 
 func (c *CLI) composePushCommand(o *composeFlags) *cobra.Command {
-	var ignoreFailures, quiet, includeDeps bool
+	var quiet, includeDeps bool
 	cmd := &cobra.Command{
 		Use:   "push [OPTIONS] [SERVICE...]",
 		Short: "Push service images",
@@ -416,14 +433,14 @@ func (c *CLI) composePushCommand(o *composeFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var progress compose.Progress = &compose.Plain{W: c.streams.Err}
+			var progress compose.Progress = &compose.Plain{W: c.composeStatus(o)}
 			if quiet || o.progress == "quiet" {
 				progress = compose.Quiet{}
 			}
 			var errs []error
 			for _, name := range slices.Sorted(maps.Keys(p.Services)) {
 				svc := p.Services[name]
-				if len(args) > 0 && !includeDeps && !slices.Contains(args, name) {
+				if !selected(p, args, includeDeps, name) {
 					continue
 				}
 				if svc.Build == nil || svc.Image == "" {
@@ -433,10 +450,6 @@ func (c *CLI) composePushCommand(o *composeFlags) *cobra.Command {
 				for _, tag := range append([]string{svc.Image}, svc.Build.Tags...) {
 					progress.Event(compose.Event{ID: tag, Text: "Pushing"})
 					if err := c.composePushImage(cmd, client, tag); err != nil {
-						if ignoreFailures {
-							progress.Event(compose.Event{ID: tag, Text: err.Error()})
-							continue
-						}
 						progress.Event(compose.Event{ID: tag, Text: err.Error()})
 						errs = append(errs, err)
 						continue
@@ -447,7 +460,7 @@ func (c *CLI) composePushCommand(o *composeFlags) *cobra.Command {
 			return errors.Join(errs...)
 		},
 	}
-	cmd.Flags().BoolVar(&ignoreFailures, "ignore-push-failures", false, "Push what it can and ignores images with push failures")
+	cmd.Flags().Bool("ignore-missing", false, "Skip images that are not available locally instead of failing to push them")
 	cmd.Flags().BoolVar(&includeDeps, "include-deps", false, "Also push images of services declared as dependencies")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Push without printing progress information")
 	return cmd
@@ -515,19 +528,28 @@ func (c *CLI) composeCpCommand(o *composeFlags) *cobra.Command {
 			if service == "" {
 				return errors.New("unknown copy direction")
 			}
-			list, err := s.List(cmd.Context(), p.Name, true, true, service)
-			if err != nil {
-				return err
-			}
-			want := strconv.Itoa(max(index, 1))
+			// As docker compose's cp: with --index that container; else
+			// every container of the service (one-offs too with --all),
+			// the first of them to copy from.
 			var targets []compose.Container
-			for _, ct := range list {
-				if all && dstSvc != "" || ct.Number() == want {
-					targets = append(targets, ct)
+			if index > 0 {
+				ct, err := s.Specified(cmd.Context(), p.Name, service, false, true, index)
+				if err != nil {
+					return err
 				}
-			}
-			if len(targets) == 0 {
-				return fmt.Errorf("no container found for service %q", service)
+				targets = []compose.Container{ct}
+			} else {
+				list, err := s.List(cmd.Context(), p.Name, true, !all, service)
+				if err != nil {
+					return err
+				}
+				if len(list) == 0 {
+					return fmt.Errorf("no container found for service %q", service)
+				}
+				targets = list
+				if srcSvc != "" {
+					targets = list[:1]
+				}
 			}
 			ctx := cmd.Context()
 			for _, ct := range targets {
@@ -565,7 +587,7 @@ func (c *CLI) composeEvent(o *composeFlags, e compose.Event) {
 	if o.progress == "quiet" {
 		return
 	}
-	(&compose.Plain{W: c.streams.Err}).Event(e)
+	(&compose.Plain{W: c.composeStatus(o)}).Event(e)
 }
 
 func (c *CLI) composeEventsCommand(o *composeFlags) *cobra.Command {

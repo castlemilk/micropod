@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,17 +35,26 @@ func (c *CLI) composeService(cmd *cobra.Command, o *composeFlags) (*compose.Serv
 	if err != nil {
 		return nil, nil, err
 	}
-	var progress compose.Progress = &compose.Plain{W: c.streams.Err}
+	var progress compose.Progress = &compose.Plain{W: c.composeStatus(o)}
 	if o.progress == "quiet" {
 		progress = compose.Quiet{}
 	}
-	s := &compose.Service{Engine: client, Progress: progress,
+	s := &compose.Service{Engine: client, Progress: progress, Info: c.composeStatus(o),
 		Warn: func(format string, args ...any) { c.composeWarn(format, args...) },
 		Pull: func(ctx context.Context, image, platform string) error {
 			return c.composePull(ctx, client, progress, image, platform)
 		},
 	}
 	return s, client, nil
+}
+
+// composeStatus is where docker compose shows its progress and notes:
+// stderr, or stdout with COMPOSE_STATUS_STDOUT.
+func (c *CLI) composeStatus(o *composeFlags) io.Writer {
+	if o.statusToStdout {
+		return c.streams.Out
+	}
+	return c.streams.Err
 }
 
 // composeConfirm asks as docker compose asks: on a terminal "msg [y/N]: "
@@ -177,6 +187,49 @@ func (o *composeFlags) projectOrName(cmd *cobra.Command, services []string) (*ty
 	return &types.Project{Name: fallback}, nil
 }
 
+// removeOrphansFromEnv is docker compose's: COMPOSE_REMOVE_ORPHANS when
+// --remove-orphans is not given.
+func removeOrphansFromEnv(cmd *cobra.Command, current bool) bool {
+	if cmd.Flags().Changed("remove-orphans") {
+		return current
+	}
+	for _, kv := range Environ() {
+		if v, ok := strings.CutPrefix(kv, "COMPOSE_REMOVE_ORPHANS="); ok {
+			return truthy(v)
+		}
+	}
+	return false
+}
+
+// resolveIgnoreOrphans is docker compose's: COMPOSE_IGNORE_ORPHANS (from
+// the project's environment) silences the orphan warning, and cannot go
+// with --remove-orphans.
+func resolveIgnoreOrphans(p *types.Project, removeOrphans bool) (bool, error) {
+	ignore := truthy(p.Environment["COMPOSE_IGNORE_ORPHANS"])
+	if ignore && removeOrphans {
+		return false, errors.New("cannot combine COMPOSE_IGNORE_ORPHANS and --remove-orphans")
+	}
+	return ignore, nil
+}
+
+// truthy is strconv.ParseBool's true, as docker compose reads its
+// variables.
+func truthy(v string) bool {
+	b, err := strconv.ParseBool(v)
+	return err == nil && b
+}
+
+// composeQuietPull pulls with no progress (up and create --quiet-pull).
+func (c *CLI) composeQuietPull(cmd *cobra.Command, o *composeFlags) func(ctx context.Context, image, platform string) error {
+	return func(ctx context.Context, image, platform string) error {
+		client, _, err := c.api(cmd)
+		if err != nil {
+			return err
+		}
+		return c.composePull(ctx, client, compose.Quiet{}, image, platform)
+	}
+}
+
 func timeoutFlag(cmd *cobra.Command, v int) *int {
 	if !cmd.Flags().Changed("timeout") {
 		return nil
@@ -186,7 +239,8 @@ func timeoutFlag(cmd *cobra.Command, v int) *int {
 
 func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 	var detach, forceRecreate, noRecreate, removeOrphans, noStart, build, noBuild bool
-	var abortOnExit, noLogPrefix, wait, noDeps, watch bool
+	var abortOnExit, abortOnFailure, noLogPrefix, wait, noDeps, watch bool
+	var recreateDeps, renewAnon, quietPull, quietBuild, menu bool
 	var pull, exitCodeFrom string
 	var timeout, waitTimeout int
 	var scale []string
@@ -194,22 +248,46 @@ func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 		Use:   "up [OPTIONS] [SERVICE...]",
 		Short: "Create and start containers",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if exitCodeFrom != "" {
+			// docker compose's checks, in its order.
+			if waitTimeout < 0 {
+				return errors.New("--wait-timeout must be a non-negative integer")
+			}
+			if exitCodeFrom != "" && !abortOnFailure {
 				abortOnExit = true
 			}
-			if detach && abortOnExit {
-				return errors.New("--abort-on-container-exit and --detach are incompatible")
+			if abortOnExit && abortOnFailure {
+				return errors.New("--abort-on-container-failure cannot be combined with --abort-on-container-exit")
+			}
+			if build && noBuild {
+				return errors.New("--build and --no-build are incompatible")
+			}
+			if (detach || wait) && (abortOnExit || abortOnFailure || watch) {
+				if wait {
+					return errors.New("--wait cannot be combined with --abort-on-container-exit, --abort-on-container-failure, --attach, --attach-dependencies or --watch")
+				}
+				return errors.New("--detach cannot be combined with --abort-on-container-exit, --abort-on-container-failure, --attach, --attach-dependencies or --watch")
+			}
+			if renewAnon && noRecreate {
+				return errors.New("--no-recreate and --renew-anon-volumes are incompatible")
 			}
 			if forceRecreate && noRecreate {
 				return errors.New("--force-recreate and --no-recreate are incompatible")
 			}
-			if watch {
-				return fmt.Errorf("`docker compose up --watch` is not supported yet (`compose watch` comes later)")
+			if recreateDeps && noRecreate {
+				return errors.New("--always-recreate-deps and --no-recreate are incompatible")
+			}
+			if menu {
+				return errors.New("`docker compose up --menu` is not supported yet")
 			}
 			if wait {
 				detach = true
 			}
+			removeOrphans = removeOrphansFromEnv(cmd, removeOrphans)
 			p, err := o.load(cmd, nil)
+			if err != nil {
+				return err
+			}
+			ignoreOrphans, err := resolveIgnoreOrphans(p, removeOrphans)
 			if err != nil {
 				return err
 			}
@@ -230,20 +308,23 @@ func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if quietPull {
+				s.Pull = c.composeQuietPull(cmd, o)
+			}
 			s.Build = func(_ context.Context, service string) error {
 				if noBuild {
 					return fmt.Errorf("service %q has no image to run, and --no-build forbids building it", service)
 				}
-				return c.composeBuild(cmd, o, p, []string{service}, false, false, false)
+				return c.composeBuild(cmd, o, p, []string{service}, false, false, quietBuild)
 			}
 			if build && !noBuild {
-				if err := c.composeBuild(cmd, o, p, args, false, false, false); err != nil {
+				if err := c.composeBuild(cmd, o, p, args, false, false, quietBuild); err != nil {
 					return err
 				}
 			}
-			uo := compose.UpOptions{Services: args, ForceRecreate: forceRecreate,
-				NoRecreate: noRecreate, RemoveOrphans: removeOrphans, NoStart: noStart,
-				Timeout: timeoutFlag(cmd, timeout), Pull: pull}
+			uo := compose.UpOptions{Services: args, ForceRecreate: forceRecreate, AlwaysRecreateDeps: recreateDeps,
+				NoRecreate: noRecreate, RenewAnonVolumes: renewAnon, RemoveOrphans: removeOrphans,
+				IgnoreOrphans: ignoreOrphans, NoStart: noStart, Timeout: timeoutFlag(cmd, timeout), Pull: pull}
 			if noDeps {
 				uo.Services = nil // the project holds only the named services
 			}
@@ -258,8 +339,8 @@ func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 				return s.Wait(cmd.Context(), p, order(p, names), time.Duration(waitTimeout)*time.Second)
 			}
 			return c.composeAttached(context.WithoutCancel(cmd.Context()), s, client, p, uo,
-				attachOptions{abortOnExit: abortOnExit, exitCodeFrom: exitCodeFrom, noPrefix: noLogPrefix,
-					timeout: timeoutFlag(cmd, timeout)})
+				attachOptions{abortOnExit: abortOnExit, abortOnFailure: abortOnFailure, exitCodeFrom: exitCodeFrom,
+					noPrefix: noLogPrefix, timeout: timeoutFlag(cmd, timeout)})
 		},
 	}
 	f := cmd.Flags()
@@ -273,6 +354,7 @@ func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 	f.StringVar(&pull, "pull", "policy", `Pull image before running ("always"|"missing"|"never")`)
 	f.IntVarP(&timeout, "timeout", "t", 0, "Use this timeout in seconds for container shutdown when attached or when containers are already running")
 	f.BoolVar(&abortOnExit, "abort-on-container-exit", false, "Stops all containers if any container was stopped. Incompatible with -d")
+	f.BoolVar(&abortOnFailure, "abort-on-container-failure", false, "Stops all containers if any container exited with failure. Incompatible with -d")
 	f.StringVar(&exitCodeFrom, "exit-code-from", "", "Return the exit code of the selected service container. Implies --abort-on-container-exit")
 	f.BoolVar(&noLogPrefix, "no-log-prefix", false, "Don't print prefix in logs")
 	f.BoolVar(&wait, "wait", false, "Wait for services to be running|healthy. Implies detached mode.")
@@ -280,17 +362,17 @@ func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 	f.BoolVar(&noDeps, "no-deps", false, "Don't start linked services")
 	f.StringArrayVar(&scale, "scale", nil, "Scale SERVICE to NUM instances. Overrides the `scale` setting in the Compose file if present.")
 	f.BoolVarP(&watch, "watch", "w", false, "Watch source code and rebuild/refresh containers when files are updated.")
-	f.Bool("quiet-pull", false, "Pull without printing progress information")
-	f.Bool("quiet-build", false, "Suppress the build output")
+	f.BoolVar(&quietPull, "quiet-pull", false, "Pull without printing progress information")
+	f.BoolVar(&quietBuild, "quiet-build", false, "Suppress the build output")
 	f.StringArray("attach", nil, "Restrict attaching to the specified services. Incompatible with --attach-dependencies.")
 	f.StringArray("no-attach", nil, "Do not attach (stream logs) to the specified services")
 	f.Bool("attach-dependencies", false, "Automatically attach to log output of dependent services")
-	f.Bool("always-recreate-deps", false, "Recreate dependent containers. Incompatible with --no-recreate.")
-	f.BoolP("renew-anon-volumes", "V", false, "Recreate anonymous volumes instead of retrieving data from the previous containers")
+	f.BoolVar(&recreateDeps, "always-recreate-deps", false, "Recreate dependent containers. Incompatible with --no-recreate.")
+	f.BoolVarP(&renewAnon, "renew-anon-volumes", "V", false, "Recreate anonymous volumes instead of retrieving data from the previous containers")
 	f.Bool("timestamps", false, "Show timestamps")
 	f.Bool("no-color", false, "Produce monochrome output")
 	f.BoolP("yes", "y", false, `Assume "yes" as answer to all prompts and run non-interactively`)
-	f.Bool("menu", false, "Enable interactive shortcuts when running attached. Incompatible with --detach.")
+	f.BoolVar(&menu, "menu", false, "Enable interactive shortcuts when running attached. Incompatible with --detach.")
 	return cmd
 }
 
@@ -334,6 +416,7 @@ func (c *CLI) composeDownCommand(o *composeFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			removeOrphans = removeOrphansFromEnv(cmd, removeOrphans)
 			return s.Down(cmd.Context(), p, compose.DownOptions{RemoveOrphans: removeOrphans, Volumes: volumes,
 				Timeout: timeoutFlag(cmd, timeout), Images: rmi, Services: args})
 		},
@@ -350,7 +433,7 @@ func (c *CLI) composeDownCommand(o *composeFlags) *cobra.Command {
 func (c *CLI) composeLifecycleCommand(o *composeFlags, name, short string) *cobra.Command {
 	var timeout, waitTimeout int
 	var signal string
-	var noDeps, wait bool
+	var noDeps, wait, removeOrphans bool
 	cmd := &cobra.Command{
 		Use:   name + " [SERVICE...]",
 		Short: short,
@@ -401,7 +484,11 @@ func (c *CLI) composeLifecycleCommand(o *composeFlags, name, short string) *cobr
 			if signal != "" {
 				q.Set("signal", signal)
 			}
-			return s.Lifecycle(cmd.Context(), p, args, name, q, noDeps)
+			if name == "kill" {
+				removeOrphans = removeOrphansFromEnv(cmd, removeOrphans)
+			}
+			return s.Lifecycle(cmd.Context(), p, args, name, q, compose.LifecycleOptions{NoDeps: noDeps,
+				RemoveOrphans: removeOrphans})
 		},
 	}
 	switch name {
@@ -415,7 +502,7 @@ func (c *CLI) composeLifecycleCommand(o *composeFlags, name, short string) *cobr
 		cmd.Flags().BoolVar(&noDeps, "no-deps", false, "Don't restart dependent services")
 	case "kill":
 		cmd.Flags().StringVarP(&signal, "signal", "s", "SIGKILL", "SIGNAL to send to the container")
-		cmd.Flags().Bool("remove-orphans", false, "Remove containers for services not defined in the Compose file")
+		cmd.Flags().BoolVar(&removeOrphans, "remove-orphans", false, "Remove containers for services not defined in the Compose file")
 	}
 	return cmd
 }
@@ -478,7 +565,12 @@ func (c *CLI) composePsCommand(o *composeFlags) *cobra.Command {
 				return err
 			}
 			every := all || len(status) > 0
-			list, err := s.List(cmd.Context(), p.Name, every, !every, args...)
+			// --orphans=false: only the services the file declares.
+			names := args
+			if len(p.Services) > 0 && len(names) == 0 && !orphans {
+				names = p.ServiceNames()
+			}
+			list, err := s.List(cmd.Context(), p.Name, every, !every, names...)
 			if err != nil {
 				return err
 			}
@@ -579,13 +671,15 @@ func (r composePsRow) json(project string) map[string]any {
 	for _, m := range r.c.Mounts {
 		if m.Type == "volume" {
 			volumes++
-			mounts = append(mounts, m.Name)
+			mounts = append(mounts, ellipsis(m.Name, 15))
 		} else {
-			mounts = append(mounts, m.Source)
+			mounts = append(mounts, ellipsis(m.Source, 15))
 		}
 	}
 	created := time.Unix(r.c.Created, 0).UTC()
-	return map[string]any{"Command": strconv.Quote(r.c.Command), "CreatedAt": created.Format("2006-01-02 15:04:05 -0700 MST"),
+	// Truncated as docker compose's formatter truncates them (no
+	// --no-trunc).
+	return map[string]any{"Command": strconv.Quote(ellipsis(r.c.Command, 20)), "CreatedAt": created.Format("2006-01-02 15:04:05 -0700 MST"),
 		"Engine": "", "ExitCode": r.exitCode, "Health": r.health, "ID": r.c.ID[:min(12, len(r.c.ID))], "Image": r.c.Image,
 		"Labels": strings.Join(labels, ","), "LocalVolumes": strconv.Itoa(volumes), "Mounts": strings.Join(mounts, ","),
 		"Name": r.c.Name(), "Names": r.c.Name(),
@@ -597,6 +691,7 @@ func (r composePsRow) json(project string) map[string]any {
 func (c *CLI) composeLsCommand() *cobra.Command {
 	var all, quiet bool
 	var format string
+	var filters []string
 	cmd := &cobra.Command{
 		Use:   "ls [OPTIONS]",
 		Short: "List running compose projects",
@@ -607,7 +702,29 @@ func (c *CLI) composeLsCommand() *cobra.Command {
 				return err
 			}
 			s := &compose.Service{Engine: client}
+			// --filter name=REGEXP, the one filter docker compose's ls takes.
+			var names []string
+			for _, f := range filters {
+				k, v, _ := strings.Cut(f, "=")
+				if k != "name" {
+					return errors.New("invalid filter '" + k + "'")
+				}
+				names = append(names, v)
+			}
 			projects, err := s.Projects(cmd.Context(), all)
+			if len(names) > 0 && err == nil {
+				projects = slices.DeleteFunc(projects, func(pr compose.ProjectSummary) bool {
+					for _, n := range names {
+						if n == pr.Name {
+							return false
+						}
+						if ok, err := regexp.MatchString(n, pr.Name); err == nil && ok {
+							return false
+						}
+					}
+					return true
+				})
+			}
 			if err != nil {
 				return err
 			}
@@ -639,6 +756,6 @@ func (c *CLI) composeLsCommand() *cobra.Command {
 	cmd.Flags().BoolVarP(&all, "all", "a", false, "Show all stopped Compose projects")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Only display project names")
 	cmd.Flags().StringVar(&format, "format", "table", `Format the output. Values: [table | json]`)
-	cmd.Flags().StringArray("filter", nil, "Filter output based on conditions provided")
+	cmd.Flags().StringArrayVar(&filters, "filter", nil, "Filter output based on conditions provided")
 	return cmd
 }

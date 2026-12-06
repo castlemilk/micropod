@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,8 +177,12 @@ type Case struct {
 	// BuildKit gives the fake engine a fake BuildKit (fakebuildkit) on its
 	// build upgrades.
 	BuildKit bool `json:"buildkit,omitempty"`
-	// Images are images the fake engine has before the case starts (names).
+	// Images are images the fake engine has before the case starts: a
+	// name, then the paths it declares VOLUMEs for ("name /data").
 	Images []string `json:"images,omitempty"`
+	// Volumes are volumes the fake engine has before the case starts, with
+	// their labels (made by hand, another tool, another project).
+	Volumes map[string]map[string]string `json:"volumes,omitempty"`
 	// SharedHome runs the oracle in Micropod's home directory (its own
 	// configuration and engine still): what hashes a path under the home
 	// (docker compose's config hash of a bind or a secret) is the same for
@@ -787,8 +792,12 @@ func newEnv(t *testing.T, c Case) runEnv {
 		}
 		t.Cleanup(fake.Close)
 		e.fake = fake
-		for _, name := range c.Images {
-			fake.AddImage([]string{name}, map[string]string{"com.example.seeded": "true"})
+		for _, image := range c.Images {
+			fields := strings.Fields(image)
+			fake.AddImage(fields[:1], map[string]string{"com.example.seeded": "true"}, fields[1:]...)
+		}
+		for _, name := range slices.Sorted(maps.Keys(c.Volumes)) {
+			fake.AddVolume(name, c.Volumes[name])
 		}
 		if c.BuildKit {
 			bk, err := fakebuildkit.New()

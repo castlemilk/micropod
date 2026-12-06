@@ -15,10 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/compose-spec/compose-go/v2/format"
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/mattn/go-shellwords"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/castlemilk/micropod/dockercli/internal/compose"
 	"github.com/castlemilk/micropod/dockercli/internal/stream"
@@ -82,16 +85,29 @@ func (c *CLI) composeLogsCommand(o *composeFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			services := args
-			if len(services) == 0 {
-				services = p.ServiceNames()
-			}
-			list, err := s.List(cmd.Context(), p.Name, true, true, services...)
-			if err != nil {
-				return err
-			}
+			// As docker compose's logs: one container with --index; else the
+			// services' (with a compose file and none named, only those it
+			// declares).
+			var list []compose.Container
 			if index > 0 {
-				list = slices.DeleteFunc(list, func(ct compose.Container) bool { return ct.Number() != strconv.Itoa(index) })
+				if len(args) == 0 {
+					return errors.New("--index requires a service")
+				}
+				ct, err := s.Specified(cmd.Context(), p.Name, args[0], false, true, index)
+				if err != nil {
+					return err
+				}
+				list = []compose.Container{ct}
+			} else {
+				if list, err = s.List(cmd.Context(), p.Name, true, true, args...); err != nil {
+					return err
+				}
+				if len(args) == 0 && len(p.Services) > 0 {
+					list = slices.DeleteFunc(list, func(ct compose.Container) bool {
+						_, ok := p.Services[ct.Service()]
+						return !ok
+					})
+				}
 			}
 			width := 0
 			for _, ct := range list {
@@ -111,11 +127,16 @@ func (c *CLI) composeLogsCommand(o *composeFlags) *cobra.Command {
 			if tail != "" && tail != "all" {
 				q.Set("tail", tail)
 			}
-			if since != "" {
-				q.Set("since", since)
-			}
-			if until != "" {
-				q.Set("until", until)
+			now := time.Now()
+			for key, value := range map[string]string{"since": since, "until": until} {
+				if value == "" {
+					continue
+				}
+				ts, err := timestamp(value, now)
+				if err != nil {
+					return err
+				}
+				q.Set(key, ts)
 			}
 			var mu sync.Mutex
 			var wg sync.WaitGroup
@@ -176,22 +197,10 @@ func (c *CLI) composeExecCommand(o *composeFlags) *cobra.Command {
 				return err
 			}
 			ctx := context.WithoutCancel(cmd.Context())
-			list, err := s.List(ctx, p.Name, false, false, args[0])
+			target, err := s.Specified(ctx, p.Name, args[0], true, false, index)
 			if err != nil {
 				return err
 			}
-			if index > 0 {
-				list = slices.DeleteFunc(list, func(ct compose.Container) bool { return ct.Number() != strconv.Itoa(index) })
-			}
-			if len(list) == 0 {
-				return fmt.Errorf("service %q is not running", args[0])
-			}
-			slices.SortFunc(list, func(a, b compose.Container) int {
-				x, _ := strconv.Atoi(a.Number())
-				y, _ := strconv.Atoi(b.Number())
-				return x - y
-			})
-			target := list[0]
 			var inspect json.RawMessage
 			if err := client.GetJSON(ctx, "/containers/"+target.ID+"/json", nil, &inspect); err != nil {
 				return err
@@ -267,7 +276,7 @@ func (c *CLI) composePullCommand(o *composeFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var progress compose.Progress = &compose.Plain{W: c.streams.Err}
+			var progress compose.Progress = &compose.Plain{W: c.composeStatus(o)}
 			if quiet || o.progress == "quiet" {
 				progress = compose.Quiet{}
 			}
@@ -275,7 +284,7 @@ func (c *CLI) composePullCommand(o *composeFlags) *cobra.Command {
 			var errs []error
 			for _, name := range p.ServiceNames() {
 				svc := p.Services[name]
-				if len(args) > 0 && !includeDeps && !slices.Contains(args, name) {
+				if !selected(p, args, includeDeps, name) {
 					continue
 				}
 				if svc.Image == "" || pulled[svc.Image] {
@@ -309,14 +318,33 @@ func (c *CLI) composePullCommand(o *composeFlags) *cobra.Command {
 }
 
 func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
-	var rm, detach, noTTY, interactive, noDeps, servicePorts, useAliases, build bool
-	var env, publish, volumes, labels []string
+	var rm, detach, noTTY, tty, interactive, noDeps, servicePorts, useAliases, build bool
+	var quiet, quietPull, quietBuild, noRecreate, removeOrphans bool
+	var pull string
+	var env, publish, volumes, labels, capAdd, capDrop []string
 	var entrypoint, user, workdir, name string
 	cmd := &cobra.Command{
 		Use:   "run [OPTIONS] SERVICE [COMMAND] [ARGS...]",
 		Short: "Run a one-off command on a service",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(publish) > 0 && servicePorts {
+				return errors.New("--service-ports and --publish are incompatible")
+			}
+			var entrypointCmd []string
+			if cmd.Flags().Changed("entrypoint") {
+				// As docker compose: split as a shell would, with nothing run.
+				var err error
+				if entrypointCmd, err = shellwords.Parse(entrypoint); err != nil {
+					return err
+				}
+			}
+			if cmd.Flags().Changed("tty") {
+				if cmd.Flags().Changed("no-tty") {
+					return errors.New("--tty and --no-tty can't be used together")
+				}
+				noTTY = !tty
+			}
 			p, err := o.load(cmd, nil)
 			if err != nil {
 				return err
@@ -336,11 +364,20 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 			if len(args) > 1 {
 				svc.Command = args[1:]
 			}
-			if cmd.Flags().Changed("entrypoint") {
-				svc.Entrypoint = types.ShellCommand{entrypoint}
-				if entrypoint == "" {
-					svc.Entrypoint = types.ShellCommand{}
+			if entrypointCmd != nil {
+				// A new entrypoint drops the service's command unless run
+				// gives one, as docker compose's run does.
+				svc.Entrypoint = types.ShellCommand(entrypointCmd)
+				if len(args) == 1 {
+					svc.Command = types.ShellCommand{}
 				}
+			}
+			if len(capAdd) > 0 {
+				svc.CapAdd = append(svc.CapAdd, capAdd...)
+			}
+			if len(capDrop) > 0 {
+				svc.CapDrop = append(svc.CapDrop, capDrop...)
+				svc.CapAdd = slices.DeleteFunc(svc.CapAdd, func(c string) bool { return slices.Contains(capDrop, c) })
 			}
 			if user != "" {
 				svc.User = user
@@ -412,18 +449,30 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 			}
 			ctx := context.WithoutCancel(cmd.Context())
 			s.Build = func(_ context.Context, service string) error {
-				return c.composeBuild(cmd, o, p, []string{service}, false, false, false)
+				return c.composeBuild(cmd, o, p, []string{service}, false, false, quietBuild)
 			}
-			if err := s.StartDependencies(ctx, p, args[0], noDeps); err != nil {
+			if quiet {
+				s.Progress = compose.Quiet{}
+			}
+			if quietPull {
+				s.Pull = c.composeQuietPull(cmd, o)
+			}
+			removeOrphans = removeOrphansFromEnv(cmd, removeOrphans)
+			ignoreOrphans, err := resolveIgnoreOrphans(p, removeOrphans)
+			if err != nil {
+				return err
+			}
+			if err := s.StartDependencies(ctx, p, args[0], noDeps, compose.UpOptions{NoRecreate: noRecreate,
+				RemoveOrphans: removeOrphans, IgnoreOrphans: ignoreOrphans, Pull: pull}); err != nil {
 				return err
 			}
 			if build && svc.Build != nil {
-				if err := c.composeBuild(cmd, o, p, args[:1], false, false, false); err != nil {
+				if err := c.composeBuild(cmd, o, p, args[:1], false, false, quietBuild); err != nil {
 					return err
 				}
 			}
 			id, _, err := s.CreateOneOff(ctx, p, svc, compose.RunOptions{Name: name, Remove: rm,
-				AttachStdin: interactive, UseAliases: useAliases, Labels: extra})
+				AttachStdin: interactive, UseAliases: useAliases, Labels: extra, Pull: pull})
 			if err != nil {
 				return err
 			}
@@ -486,7 +535,31 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 	f.SetInterspersed(false)
 	f.BoolVar(&rm, "rm", false, "Automatically remove the container when it exits")
 	f.BoolVarP(&detach, "detach", "d", false, "Run container in background and print container ID")
-	f.BoolVarP(&noTTY, "no-TTY", "T", false, "Disable pseudo-TTY allocation (default: auto-detected)")
+	f.BoolVarP(&noTTY, "no-tty", "T", false, "Disable pseudo-TTY allocation (default: auto-detected)")
+	f.BoolVarP(&tty, "tty", "t", true, "Allocate a pseudo-TTY")
+	_ = f.MarkHidden("tty")
+	f.StringArrayVar(&capAdd, "cap-add", nil, "Add Linux capabilities")
+	f.StringArrayVar(&capDrop, "cap-drop", nil, "Drop Linux capabilities")
+	f.StringArray("env-from-file", nil, "Set environment variables from file")
+	f.StringVar(&pull, "pull", "policy", `Pull image before running ("always"|"missing"|"never")`)
+	f.BoolVarP(&quiet, "quiet", "q", false, "Don't print anything to STDOUT")
+	f.BoolVar(&quietBuild, "quiet-build", false, "Suppress progress output from the build process")
+	f.BoolVar(&quietPull, "quiet-pull", false, "Pull without printing progress information")
+	f.BoolVar(&noRecreate, "no-recreate", false, "If dependent containers already exist, don't recreate them, even if their configuration diverged")
+	f.BoolVar(&removeOrphans, "remove-orphans", false, "Remove containers for services not defined in the Compose file")
+	// As docker compose: --volumes, --labels and --no-TTY are spellings of
+	// --volume, --label and --no-tty.
+	f.SetNormalizeFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+		switch name {
+		case "volumes":
+			name = "volume"
+		case "labels":
+			name = "label"
+		case "no-TTY":
+			name = "no-tty"
+		}
+		return pflag.NormalizedName(name)
+	})
 	f.BoolVarP(&interactive, "interactive", "i", true, "Keep STDIN open even if not attached")
 	f.BoolVar(&noDeps, "no-deps", false, "Don't start linked services")
 	f.BoolVarP(&servicePorts, "service-ports", "P", false, "Run command with all service's ports enabled and mapped to the host")
@@ -508,7 +581,7 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 // `docker build` does, tagged <project>-<service> (and its build tags) and
 // labelled as docker compose labels its images.
 func (c *CLI) composeBuild(cmd *cobra.Command, o *composeFlags, p *types.Project, services []string, noCache, pull, quiet bool) error {
-	progress := &compose.Plain{W: c.streams.Err}
+	progress := &compose.Plain{W: c.composeStatus(o)}
 	for _, name := range p.ServiceNames() {
 		svc := p.Services[name]
 		if svc.Build == nil || len(services) > 0 && !slices.Contains(services, name) {
@@ -601,6 +674,7 @@ func (c *CLI) composeBuild(cmd *cobra.Command, o *composeFlags, p *types.Project
 
 func (c *CLI) composeBuildCommand(o *composeFlags) *cobra.Command {
 	var noCache, pull, quiet bool
+	var buildArgs []string
 	cmd := &cobra.Command{
 		Use:   "build [OPTIONS] [SERVICE...]",
 		Short: "Build or rebuild services",
@@ -609,6 +683,36 @@ func (c *CLI) composeBuildCommand(o *composeFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// --build-arg overrides each service's args, a name alone
+			// taking its value from the project's environment, as docker
+			// compose's build does.
+			if len(buildArgs) > 0 {
+				for name, svc := range p.Services {
+					if svc.Build == nil {
+						continue
+					}
+					b := *svc.Build
+					b.Args = maps.Clone(b.Args)
+					if b.Args == nil {
+						b.Args = types.MappingWithEquals{}
+					}
+					for _, arg := range buildArgs {
+						k, v, ok := strings.Cut(arg, "=")
+						if !ok {
+							if env, found := p.Environment[k]; found {
+								v, ok = env, true
+							}
+						}
+						if ok {
+							b.Args[k] = &v
+						} else {
+							b.Args[k] = nil
+						}
+					}
+					svc.Build = &b
+					p.Services[name] = svc
+				}
+			}
 			return c.composeBuild(cmd, o, p, args, noCache, pull, quiet)
 		},
 	}
@@ -616,5 +720,15 @@ func (c *CLI) composeBuildCommand(o *composeFlags) *cobra.Command {
 	f.BoolVar(&noCache, "no-cache", false, "Do not use cache when building the image")
 	f.BoolVar(&pull, "pull", false, "Always attempt to pull a newer version of the image")
 	f.BoolVarP(&quiet, "quiet", "q", false, "Suppress the build output")
+	f.StringArrayVar(&buildArgs, "build-arg", nil, "Set build-time variables for services")
+	f.String("builder", "", "Set builder to use")
+	f.Bool("check", false, "Check build configuration")
+	f.StringP("memory", "m", "", "Set memory limit for the build container. Not supported by BuildKit.")
+	f.Bool("print", false, "Print equivalent bake file")
+	f.String("provenance", "", `Add a provenance attestation`)
+	f.Bool("push", false, "Push service images")
+	f.String("sbom", "", `Add a SBOM attestation`)
+	f.String("ssh", "", "Set SSH authentications used when building service images. (use 'default' for using your default SSH Agent)")
+	f.Bool("with-dependencies", false, "Also build dependencies (transitively)")
 	return cmd
 }

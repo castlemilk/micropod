@@ -39,6 +39,9 @@ type createOptions struct {
 	// aliases: the service's network aliases (not for a one-off run).
 	aliases bool
 	labels  map[string]string
+	// inherit are the anonymous volumes a recreated container takes over
+	// from the one it replaces (see Service.inherited).
+	inherit []mountOption
 }
 
 // createBody is the container create request for container number of
@@ -136,7 +139,7 @@ func createBody(p *types.Project, s types.ServiceConfig, o createOptions) (*crea
 		}
 	}
 	resources(s, h)
-	binds, mounts, err := volumesOf(p, s)
+	binds, mounts, err := volumesOf(p, s, o.inherit)
 	if err != nil {
 		return nil, err
 	}
@@ -312,10 +315,33 @@ func boolPtr(b bool) *bool {
 
 // volumesOf are the service's binds (a volume or a bind docker's short
 // syntax says) and mounts (what needs the long syntax).
-func volumesOf(p *types.Project, s types.ServiceConfig) ([]string, []mountOption, error) {
+func volumesOf(p *types.Project, s types.ServiceConfig, inherit []mountOption) ([]string, []mountOption, error) {
 	var binds []string
 	var mounts []mountOption
+	// As docker compose: an inherited volume takes the place of the
+	// service's anonymous volume at its target, and gives way to any other
+	// volume the service mounts there; a secret or config gives way to a
+	// volume at its target.
+	inherited := map[string]bool{}
+	for _, m := range inherit {
+		inherited[m.Target] = true
+	}
+	targets := map[string]bool{}
 	for _, v := range s.Volumes {
+		if v.Type == types.VolumeTypeVolume && v.Source == "" && inherited[v.Target] {
+			continue
+		}
+		targets[v.Target] = true
+	}
+	for _, m := range inherit {
+		if !targets[m.Target] {
+			mounts = append(mounts, m)
+		}
+	}
+	for _, v := range s.Volumes {
+		if v.Type == types.VolumeTypeVolume && v.Source == "" && inherited[v.Target] {
+			continue
+		}
 		switch v.Type {
 		case types.VolumeTypeBind:
 			if b := v.Bind; b != nil && (!bool(b.CreateHostPath) || b.Propagation != "" || b.Recursive != "") {
@@ -382,6 +408,9 @@ func volumesOf(p *types.Project, s types.ServiceConfig) ([]string, []mountOption
 		} else if !strings.HasPrefix(target, "/") {
 			target = "/run/secrets/" + target
 		}
+		if targets[target] {
+			continue
+		}
 		mounts = append(mounts, mountOption{Type: "bind", Source: def.File, Target: target, ReadOnly: true})
 	}
 	for _, cfg := range s.Configs {
@@ -392,6 +421,9 @@ func volumesOf(p *types.Project, s types.ServiceConfig) ([]string, []mountOption
 		target := cfg.Target
 		if target == "" {
 			target = "/" + cfg.Source
+		}
+		if targets[target] {
+			continue
 		}
 		mounts = append(mounts, mountOption{Type: "bind", Source: def.File, Target: target, ReadOnly: true})
 	}

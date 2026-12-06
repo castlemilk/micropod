@@ -28,6 +28,8 @@ type composeFlags struct {
 	dryRun         bool
 	// warn prints a warning as docker compose logs one.
 	warn func(format string, args ...any)
+	// statusToStdout is COMPOSE_STATUS_STDOUT: progress on stdout.
+	statusToStdout bool
 }
 
 // composeCommand is `docker compose`: Micropod's own orchestration of a
@@ -63,6 +65,8 @@ func (c *CLI) composeCommand() *cobra.Command {
 		c.composeLifecycleCommand(&o, "kill", "Force stop service containers"),
 		c.composeLifecycleCommand(&o, "pause", "Pause services"),
 		c.composeLifecycleCommand(&o, "unpause", "Unpause services"))
+	accountFlags(group)
+	guardCompose(group, &o)
 	served := map[string]bool{}
 	for _, sub := range group.Commands() {
 		served[sub.Name()] = true

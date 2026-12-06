@@ -22,6 +22,8 @@ type RunOptions struct {
 	UseAliases  bool
 	Labels      map[string]string
 	NoDeps      bool
+	// Pull is run's --pull, the policy for its image.
+	Pull string
 }
 
 // Slug is a one-off container's random slug: 64 hex digits.
@@ -33,7 +35,9 @@ func Slug() string {
 
 // StartDependencies brings up what service depends on (not the service),
 // as run does before its one-off container.
-func (s *Service) StartDependencies(ctx context.Context, p *types.Project, service string, noDeps bool) error {
+// up carries run's options for its dependencies: --no-recreate,
+// --remove-orphans, --pull.
+func (s *Service) StartDependencies(ctx context.Context, p *types.Project, service string, noDeps bool, up UpOptions) error {
 	svc := p.Services[service]
 	var deps []string
 	for _, name := range order(p, sortedKeys(svc.DependsOn)) {
@@ -41,7 +45,8 @@ func (s *Service) StartDependencies(ctx context.Context, p *types.Project, servi
 			deps = append(deps, name)
 		}
 	}
-	if err := s.Up(ctx, p, UpOptions{Services: deps, NetworksOnly: len(deps) == 0}); err != nil || len(deps) == 0 {
+	up.Services, up.NetworksOnly = deps, len(deps) == 0
+	if err := s.Up(ctx, p, up); err != nil || len(deps) == 0 {
 		return err
 	}
 	// As docker compose's run, the containers are read again once its
@@ -53,7 +58,7 @@ func (s *Service) StartDependencies(ctx context.Context, p *types.Project, servi
 // CreateOneOff creates service's one-off container (svc carries run's
 // overrides), named <project>-<service>-run-<slug> unless o.Name says.
 func (s *Service) CreateOneOff(ctx context.Context, p *types.Project, svc types.ServiceConfig, o RunOptions) (id, name string, err error) {
-	images, err := s.ensureImages(ctx, p, "")
+	images, err := s.ensureImages(ctx, p, o.Pull)
 	if err != nil {
 		return "", "", err
 	}

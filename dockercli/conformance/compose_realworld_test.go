@@ -197,7 +197,10 @@ var realWorldCases = []Case{
 		exact(shop("config")...),
 		concurrent(shop("up", "-d", "--wait")...),
 		exact(shop("ps")...),
-		Step{Args: shop("ps", "--format", "json"), Mode: Code, Why: "docker compose's JSON joins the labels in a map's order, which changes from run to run"},
+		// db and cache: web binds files under the case's home, a path that
+		// differs from machine to machine even cut short.
+		Step{Args: shop("ps", "--format", "json", "db", "cache"), Mode: Code,
+			Why: "docker compose's JSON joins the labels in a map's order, which changes from run to run"},
 		Step{Args: shop("logs"), Mode: Exact, SortLines: true, Loose: true, Why: whyComposeLogs},
 		exact(shop("port", "web", "8080")...),
 		exact(shop("port", "web", "9090")...),
@@ -290,6 +293,16 @@ func init() {
 		exact(cmds("ps", "-a")...),
 		concurrent(cmds("up", "-d", "--scale", "cache=2")...),
 		exact(cmds("ps", "-a")...),
+		exact(cmds("ps", "--orphans=false")...),
+		exact("compose", "ls", "--filter", "name=cm"),
+		exact(cmds("port", "--index", "1", "web", "80")...),
+		exact(cmds("port", "--index", "2", "web", "80")...),
+		exact(cmds("exec", "--index", "2", "-T", "cache", "echo", "two")...),
+		Step{Args: cmds("cp", "{HOME}/cmds/file.txt", "cache:/tmp/f.txt"), Mode: Exact, SortStderr: true,
+			Why: whyComposeConcurrent},
+		exact(cmds("logs", "--since", "2019-06-01T00:00:00Z", "--no-log-prefix", "job")...),
+		exact(cmds("run", "--rm", "-T", "--no-deps", "--entrypoint", "echo from entrypoint", "job")...),
+		exact(cmds("kill", "--remove-orphans", "-s", "SIGTERM", "job")...),
 		exact(cmds("port", "web", "80")...),
 		exact(cmds("port", "web", "9090")...),
 		exact(cmds("port", "web", "81")...),
@@ -330,5 +343,120 @@ func init() {
 		exact(cmds("images")...),
 		concurrent(cmds("pull", "web")...),
 		step(Divergent, "compose watch is not served yet (file sync comes later); it says so", cmds("watch")...),
+		// Last: docker compose's own runs of these change the project.
+		step(Divergent, "refused: Micropod's compose has no dry run", cmds("--dry-run", "down")...),
+		step(Divergent, "refused: Micropod's compose has no interactive menu", cmds("up", "-d", "--menu")...),
 	)), commandsStack))
+}
+
+// volumesStack has an anonymous volume, an image whose VOLUME no mount
+// covers, the project's own volume, an external one, and two declared
+// volumes that exist already: one made by hand (no labels), one another
+// project made.
+var volumesStack = map[string]string{
+	"vols/compose.yaml": `services:
+  db:
+    image: example.com/vols/db:1
+    command: ["sleep", "3600"]
+    environment:
+      GEN: ${GEN:-1}
+    volumes:
+      - /scratch
+      - own:/own
+      - shared:/shared
+      - handmade:/handmade
+      - other:/other
+volumes:
+  own: {}
+  shared:
+    external: true
+    name: shared-data
+  handmade:
+    name: handmade-data
+  other:
+    name: other-data
+`,
+	"vols/full.yaml": `services:
+  db:
+    image: example.com/vols/db:1
+    command: ["sleep", "3600"]
+    environment:
+      GEN: ${GEN:-1}
+    volumes:
+      - /scratch
+      - own:/own
+      - shared:/shared
+      - handmade:/handmade
+      - other:/other
+  extra:
+    image: busybox:1.36.1
+    command: ["sleep", "3600"]
+    # created after db, so that the containers' IDs do not depend on
+    # which of the two docker compose creates first
+    depends_on: [db]
+volumes:
+  own: {}
+  shared:
+    external: true
+    name: shared-data
+  handmade:
+    name: handmade-data
+  other:
+    name: other-data
+`,
+}
+
+func vols(args ...string) []string {
+	return append([]string{"compose", "--project-directory", "{HOME}/vols"}, args...)
+}
+
+func volsFull(args ...string) []string {
+	return append([]string{"compose", "--project-directory", "{HOME}/vols", "-f", "{HOME}/vols/full.yaml"}, args...)
+}
+
+func init() {
+	c := withFiles(Case{Name: "compose-volumes", Fake: true, SharedHome: true,
+		Images: []string{"example.com/vols/db:1 /var/lib/data"},
+		Volumes: map[string]map[string]string{
+			"shared-data":   {},
+			"handmade-data": {},
+			"other-data":    {"com.docker.compose.project": "elsewhere", "com.docker.compose.volume": "other"},
+		},
+		Steps: onEngine(
+			concurrent(vols("up", "-d")...),
+			// A changed configuration: the new container takes over the
+			// anonymous volumes (the service's and the image's).
+			Step{Args: vols("up", "-d"), Env: map[string]string{"GEN": "2"}, Mode: Exact, SortStderr: true,
+				Why: whyComposeConcurrent},
+			// -V: new anonymous volumes; the old ones are left.
+			Step{Args: vols("up", "-d", "-V"), Env: map[string]string{"GEN": "2"}, Mode: Exact, SortStderr: true,
+				Why: whyComposeConcurrent},
+			exact(vols("up", "-d", "--no-recreate", "-V")...),
+			Step{Args: []string{"volume", "ls", "--format", "{{.Name}}"}, Mode: Exact, SortLines: true,
+				Why: "the engine lists volumes in its own order"},
+			// Orphans: with the file that has extra, then without it.
+			Step{Args: volsFull("up", "-d"), Env: map[string]string{"GEN": "2"}, Mode: Exact, SortStderr: true,
+				Why: whyComposeConcurrent},
+			Step{Args: vols("up", "-d"), Env: map[string]string{"GEN": "2"}, Mode: Exact, SortStderr: true,
+				Why: whyComposeConcurrent},
+			exact(vols("kill", "-s", "SIGTERM")...),
+			concurrent(vols("up", "-d", "--remove-orphans")...),
+			Step{Args: volsFull("up", "-d"), Env: map[string]string{"GEN": "2"}, Mode: Exact, SortStderr: true,
+				Why: whyComposeConcurrent},
+			Step{Args: vols("up", "-d", "--remove-orphans"), Env: map[string]string{"GEN": "2"}, Mode: Exact,
+				SortStderr: true, Why: whyComposeConcurrent},
+			concurrent(vols("run", "-d", "--name", "vols-oneoff", "db")...),
+			concurrent(vols("down", "-v")...),
+			exact(vols("ps", "-a")...),
+			concurrent(vols("down", "-v", "--remove-orphans")...),
+			Step{Args: []string{"volume", "ls", "--format", "{{.Name}}"}, Mode: Exact, SortLines: true,
+				Why: "the engine lists volumes in its own order"},
+			// Without a file: the project's labels say what it holds.
+			Step{Args: volsFull("up", "-d"), Env: map[string]string{"GEN": "2"}, Mode: Exact, SortStderr: true,
+				Why: whyComposeConcurrent},
+			concurrent("compose", "-p", "vols", "down", "-v", "--remove-orphans"),
+			Step{Args: []string{"volume", "ls", "--format", "{{.Name}}"}, Mode: Exact, SortLines: true,
+				Why: "the engine lists volumes in its own order"},
+		)}, volumesStack)
+	cases = append(cases, c)
 }

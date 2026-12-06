@@ -78,6 +78,11 @@ type Engine struct {
 	requests   []Request
 	// subscribers are the open event streams, sent each new event.
 	subscribers []chan Event
+	// StopDelay is how long a stop takes (a test of what happens
+	// meanwhile); 0 stops at once.
+	StopDelay time.Duration
+	// anonymous counts the anonymous volumes made so far.
+	anonymous int
 	// ephemeral counts the host ports the engine chose.
 	ephemeral int
 }
@@ -144,6 +149,8 @@ type Image struct {
 	Labels      map[string]string
 	Cmd         []string
 	Entrypoint  []string
+	// Volumes are the paths its configuration declares a VOLUME for.
+	Volumes []string
 }
 
 // Volume is a volume.
@@ -302,17 +309,17 @@ func StartWith(moby bool) (*Engine, error) {
 // exports name as images of the engine.
 func (e *Engine) SetBuildKit(bk *fakebuildkit.Server) {
 	e.BuildKit = bk
-	bk.Loaded = e.AddImage
+	bk.Loaded = func(names []string, labels map[string]string) { e.AddImage(names, labels) }
 }
 
 // AddImage stores an image under names (a build's export, or a case's
 // image that is there before it starts), with labels.
-func (e *Engine) AddImage(names []string, labels map[string]string) {
+func (e *Engine) AddImage(names []string, labels map[string]string, volumes ...string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.seq++
 	img := &Image{ID: "sha256:" + ID("built", e.seq), Size: 4096, Created: Epoch.Add(time.Hour), Labels: labels,
-		Cmd: []string{"sh"}}
+		Cmd: []string{"sh"}, Volumes: volumes}
 	for _, n := range names {
 		n = strings.TrimPrefix(strings.TrimPrefix(n, "docker.io/"), "library/")
 		if !strings.Contains(n[strings.LastIndex(n, "/")+1:], ":") {
@@ -322,6 +329,14 @@ func (e *Engine) AddImage(names []string, labels map[string]string) {
 		img.RepoTags = append(img.RepoTags, n)
 	}
 	e.images = append(e.images, img)
+}
+
+// AddVolume makes a volume, with labels, as someone else would have before
+// a case runs (by hand, another tool, another project).
+func (e *Engine) AddVolume(name string, labels map[string]string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.volumes = append(e.volumes, &Volume{Name: name, Driver: "local", Labels: labels, Created: Epoch.Add(time.Hour)})
 }
 
 // Close stops the engine.
@@ -632,6 +647,16 @@ func (e *Engine) containersRoute(w http.ResponseWriter, r *http.Request, parts [
 			return &apiError{409, fmt.Sprintf("cannot remove container \"/%s\": container is running: stop the container before removing or force remove", c.Name)}
 		}
 		e.remove(c)
+		if truthy(q(r, "v")) {
+			// As dockerd: the container's anonymous volumes, not its
+			// named ones.
+			for _, m := range c.Mounts {
+				name, _ := m["Name"].(string)
+				if v := e.findVolume(name); v != nil && v.Anonymous {
+					e.volumes = slices.DeleteFunc(e.volumes, func(x *Volume) bool { return x == v })
+				}
+			}
+		}
 		w.WriteHeader(204)
 	case op == "json" && m == "GET":
 		body := e.inspect(c, truthy(q(r, "size")))
@@ -686,6 +711,13 @@ func (e *Engine) containersRoute(w http.ResponseWriter, r *http.Request, parts [
 		go e.runContainer(c)
 	case op == "stop" && m == "POST", op == "kill" && m == "POST":
 		defer e.mu.Unlock()
+		if op == "stop" && e.StopDelay > 0 {
+			// A container slow to stop (its process ignores SIGTERM until
+			// the timeout): a kill meanwhile ends it.
+			e.mu.Unlock()
+			time.Sleep(e.StopDelay)
+			e.mu.Lock()
+		}
 		if c.State != "running" && c.State != "paused" {
 			if op == "kill" {
 				return &apiError{409, fmt.Sprintf("cannot kill container: %s: container %s is not running", parts[1], c.ID)}
@@ -1125,19 +1157,77 @@ func (e *Engine) attachCreated(c *Container, req, hc map[string]any) {
 		}
 	}
 	binds, _ := hc["Binds"].([]any)
+	targets := map[string]bool{}
 	for _, b := range binds {
 		parts := strings.Split(fmt.Sprint(b), ":")
 		if len(parts) < 2 {
 			continue
 		}
+		targets[parts[1]] = true
 		for _, v := range e.volumes {
 			if v.Name == parts[0] {
-				c.Mounts = append(c.Mounts, map[string]any{"Type": "volume", "Name": v.Name,
-					"Source": "/var/lib/docker/volumes/" + v.Name + "/_data", "Destination": parts[1], "Driver": v.Driver,
-					"Mode": "", "RW": len(parts) < 3 || !strings.HasPrefix(parts[2], "ro"), "Propagation": ""})
+				c.Mounts = append(c.Mounts, e.volumeMount(v, parts[1], len(parts) < 3 || !strings.HasPrefix(parts[2], "ro")))
 			}
 		}
 	}
+	// The Mounts API, as dockerd: a volume with no source is a new
+	// anonymous one, a named one is made when missing; a bind is listed
+	// as the bind it is.
+	for _, item := range asList(hc["Mounts"]) {
+		m, _ := item.(map[string]any)
+		typ, _ := m["Type"].(string)
+		source, _ := m["Source"].(string)
+		target, _ := m["Target"].(string)
+		ro, _ := m["ReadOnly"].(bool)
+		targets[target] = true
+		switch typ {
+		case "volume":
+			v := e.findVolume(source)
+			if v == nil {
+				v = e.newVolume(source)
+			}
+			c.Mounts = append(c.Mounts, e.volumeMount(v, target, !ro))
+		case "bind":
+			c.Mounts = append(c.Mounts, map[string]any{"Type": "bind", "Source": source, "Destination": target,
+				"Mode": "", "RW": !ro, "Propagation": "rprivate"})
+		}
+	}
+	// The image's VOLUMEs no mount covers: anonymous volumes.
+	if img := e.findImage(c.Image); img != nil {
+		for _, path := range img.Volumes {
+			if !targets[path] {
+				c.Mounts = append(c.Mounts, e.volumeMount(e.newVolume(""), path, true))
+			}
+		}
+	}
+}
+
+func (e *Engine) findVolume(name string) *Volume {
+	for _, v := range e.volumes {
+		if name != "" && v.Name == name {
+			return v
+		}
+	}
+	return nil
+}
+
+// newVolume makes a volume: named, or (name "") anonymous, as dockerd
+// names and labels those.
+func (e *Engine) newVolume(name string) *Volume {
+	v := &Volume{Name: name, Driver: "local", Created: Epoch.Add(time.Hour)}
+	if name == "" {
+		// Counted apart: the other objects' IDs stay as they were.
+		e.anonymous++
+		v.Name, v.Anonymous = ID("anonymous", e.anonymous), true
+		v.Labels = map[string]string{"com.docker.volume.anonymous": ""}
+	}
+	e.volumes = append(e.volumes, v)
+	return v
+}
+
+func (e *Engine) volumeMount(v *Volume, target string, rw bool) map[string]any {
+	return map[string]any{"Type": "volume", "Name": v.Name, "Source": "/var/lib/docker/volumes/" + v.Name + "/_data",
+		"Destination": target, "Driver": v.Driver, "Mode": "", "RW": rw, "Propagation": ""}
 }
 
 // PrivilegedRefusal is the Micropod engine's answer to --privileged on a
@@ -1657,6 +1747,13 @@ func (e *Engine) imagesRoute(w http.ResponseWriter, r *http.Request, parts []str
 		if img.Labels != nil {
 			config["Labels"] = img.Labels
 		}
+		if len(img.Volumes) > 0 {
+			vols := map[string]any{}
+			for _, v := range img.Volumes {
+				vols[v] = map[string]any{}
+			}
+			config["Volumes"] = vols
+		}
 		if strings.Contains(strings.Join(img.RepoTags, ","), "alpine") {
 			config["ExposedPorts"] = map[string]any{"5432/tcp": map[string]any{}}
 			config["WorkingDir"] = "/srv"
@@ -1850,9 +1947,24 @@ func (e *Engine) volumesRoute(w http.ResponseWriter, r *http.Request, parts []st
 		case "GET":
 			writeJSON(w, 200, e.volumeJSON(v))
 		case "DELETE":
+			var users []string
+			for _, c := range e.containers {
+				for _, m := range c.Mounts {
+					if m["Name"] == v.Name {
+						users = append(users, c.ID)
+					}
+				}
+			}
+			if len(users) > 0 {
+				return &apiError{409, fmt.Sprintf("remove %s: volume is in use - [%s]", v.Name, strings.Join(users, ", "))}
+			}
 			e.volumes = append(e.volumes[:i], e.volumes[i+1:]...)
 			w.WriteHeader(204)
 		}
+		return nil
+	}
+	if m == "DELETE" && truthy(q(r, "force")) {
+		w.WriteHeader(204)
 		return nil
 	}
 	return &apiError{404, "get " + name + ": no such volume"}

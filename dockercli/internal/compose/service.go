@@ -59,6 +59,12 @@ type Service struct {
 	Pull func(ctx context.Context, image, platform string) error
 	// Build builds a service's image (the CLI's build), when up needs it.
 	Build func(ctx context.Context, service string) error
+	// Info is where docker compose prints its notes ("No container to
+	// kill"): stderr, or stdout with COMPOSE_STATUS_STDOUT.
+	Info io.Writer
+
+	// imageVolumes are the images up found to declare VOLUMEs.
+	imageVolumes map[string]bool
 }
 
 func (s *Service) event(id, text string) { s.Progress.Event(Event{ID: id, Text: text}) }
@@ -71,16 +77,63 @@ func (s *Service) warn(format string, args ...any) {
 
 // UpOptions are up's and create's.
 type UpOptions struct {
-	Services      []string
-	ForceRecreate bool
-	NoRecreate    bool
-	RemoveOrphans bool
+	Services []string
+	// ForceRecreate recreates the services named (all when none is);
+	// AlwaysRecreateDeps the services they depend on too.
+	ForceRecreate      bool
+	AlwaysRecreateDeps bool
+	NoRecreate         bool
+	// RenewAnonVolumes (-V) recreates the services named with new
+	// anonymous volumes, not the ones their containers had.
+	RenewAnonVolumes bool
+	RemoveOrphans    bool
+	// IgnoreOrphans (COMPOSE_IGNORE_ORPHANS) does not warn of orphans.
+	IgnoreOrphans bool
 	NoStart       bool
 	Timeout       *int
 	// Pull is the pull policy: "" (missing), "always", "never", "missing".
 	Pull string
 	// NetworksOnly makes the networks and volumes, and no container.
 	NetworksOnly bool
+}
+
+// Specified is docker compose's getSpecifiedContainer: the service's
+// container numbered index (the engine asked for that number), or with
+// index 0 its first by number, one-offs last.
+func (s *Service) Specified(ctx context.Context, project, service string, oneoffs, all bool, index int) (Container, error) {
+	labels := []string{projectFilter(project), ConfigHashLabel, ServiceLabel + "=" + service}
+	if !oneoffs {
+		labels = append(labels, OneoffLabel+"=False")
+	}
+	if index > 0 {
+		labels = append(labels, ContainerNumberLabel+"="+strconv.Itoa(index))
+	}
+	list, err := containers(ctx, s.Engine, all, labels...)
+	if err != nil {
+		return Container{}, err
+	}
+	if len(list) == 0 {
+		if index > 0 {
+			return Container{}, fmt.Errorf("service %q is not running container #%d", service, index)
+		}
+		return Container{}, fmt.Errorf("service %q is not running", service)
+	}
+	slices.SortStableFunc(list, func(a, b Container) int {
+		x, y := a.Labels[OneoffLabel] == "True", b.Labels[OneoffLabel] == "True"
+		if x || y {
+			switch {
+			case !x && y:
+				return -1
+			case x && !y:
+				return 1
+			}
+			return 0
+		}
+		n, _ := strconv.Atoi(a.Number())
+		m, _ := strconv.Atoi(b.Number())
+		return n - m
+	})
+	return list[0], nil
 }
 
 // List is list, for the commands that address a service's containers.
@@ -136,7 +189,7 @@ func (s *Service) Up(ctx context.Context, p *types.Project, o UpOptions) error {
 	if err := s.Engine.GetJSON(ctx, "/volumes", labelFilter(false, projectFilter(p.Name)), &vols); err != nil {
 		return err
 	}
-	if err := s.orphans(ctx, p, observed, o.RemoveOrphans); err != nil {
+	if err := s.orphans(ctx, p, observed, o.RemoveOrphans, o.IgnoreOrphans); err != nil {
 		return err
 	}
 	if !o.NetworksOnly {
@@ -171,8 +224,20 @@ func (s *Service) ensureImages(ctx context.Context, p *types.Project, policy str
 			pull = policy
 		}
 		var inspect struct {
-			ID string `json:"Id"`
+			ID     string `json:"Id"`
+			Config *struct {
+				Volumes map[string]json.RawMessage
+			}
 		}
+		// Noted once the image is known (pulled or built below, too).
+		defer func() {
+			if inspect.Config != nil && len(inspect.Config.Volumes) > 0 {
+				if s.imageVolumes == nil {
+					s.imageVolumes = map[string]bool{}
+				}
+				s.imageVolumes[image] = true
+			}
+		}()
 		err := s.Engine.GetJSON(ctx, "/images/"+image+"/json", nil, &inspect)
 		switch {
 		case err == nil && pull != types.PullPolicyAlways:
@@ -210,7 +275,7 @@ func (s *Service) ensureImages(ctx context.Context, p *types.Project, policy str
 	return ids, nil
 }
 
-func (s *Service) orphans(ctx context.Context, p *types.Project, observed []Container, remove bool) error {
+func (s *Service) orphans(ctx context.Context, p *types.Project, observed []Container, remove, ignore bool) error {
 	var orphans []Container
 	for _, c := range observed {
 		if orphaned(p, c) {
@@ -221,6 +286,9 @@ func (s *Service) orphans(ctx context.Context, p *types.Project, observed []Cont
 		return nil
 	}
 	if !remove {
+		if ignore {
+			return nil
+		}
 		var names []string
 		for _, c := range orphans {
 			names = append(names, c.Name())
@@ -233,6 +301,44 @@ func (s *Service) orphans(ctx context.Context, p *types.Project, observed []Cont
 			return err
 		}
 	}
+	return nil
+}
+
+// removeVolume is docker compose's: a volume not labelled as the project's
+// (made by hand, by another tool, or another project's under the same
+// name) is skipped, never removed.
+func (s *Service) removeVolume(ctx context.Context, name, project string) error {
+	id := "Volume " + name
+	var got volumeSummary
+	if err := s.Engine.GetJSON(ctx, "/volumes/"+name, nil, &got); err != nil {
+		if notFound(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to inspect volume %s: %w", name, err)
+	}
+	if owner := got.Labels[ProjectLabel]; owner != project {
+		reason := fmt.Sprintf("Volume belongs to project %q", owner)
+		if owner == "" {
+			reason = "Volume was not created by Docker Compose"
+		}
+		s.Progress.Event(Event{ID: id, Text: "Skipped", Details: reason})
+		return nil
+	}
+	s.event(id, "Removing")
+	// force=1 as docker compose sends it: the engine still refuses a
+	// volume a container uses, and answers a gone one as removed.
+	if err := s.Engine.JSON(ctx, "DELETE", "/volumes/"+name, url.Values{"force": {"1"}}, nil, nil); err != nil {
+		switch {
+		case conflict(err):
+			s.event(id, "Resource is still in use")
+			return nil
+		case notFound(err):
+			s.event(id, "Warning: No resource found to remove")
+			return nil
+		}
+		return err
+	}
+	s.event(id, "Removed")
 	return nil
 }
 
@@ -366,8 +472,12 @@ func (s *Service) ensureVolumes(ctx context.Context, p *types.Project, observed 
 			continue
 		}
 		if err == nil {
-			if got.Labels[ProjectLabel] != p.Name {
+			switch owner := got.Labels[ProjectLabel]; owner {
+			case p.Name:
+			case "":
 				s.warn("volume %q already exists but was not created by Docker Compose. Use `external: true` to use an existing volume", v.Name)
+			default:
+				s.warn("volume %q already exists but was created for project %q (expected %q). Use `external: true` to use an existing volume", v.Name, owner, p.Name)
 			}
 			continue
 		}
@@ -449,11 +559,19 @@ func replicas(observed []Container, service string) []Container {
 	return have
 }
 
-// recreates says whether up replaces c: its configuration (or image)
-// changed, or --force-recreate, unless --no-recreate.
+// recreates says whether up replaces c: as docker compose's strategies,
+// the services named (all, when none is) are recreated when changed, or
+// always with --force-recreate or -V; the services they depend on when
+// changed, or always with --always-recreate-deps; none with --no-recreate.
 func recreates(c Container, hash, image string, o UpOptions) bool {
-	changed := c.Labels[ConfigHashLabel] != hash || image != "" && c.Labels[ImageDigestLabel] != image
-	return (changed || o.ForceRecreate) && !o.NoRecreate
+	if o.NoRecreate {
+		return false
+	}
+	named := len(o.Services) == 0 || slices.Contains(o.Services, c.Service())
+	if named && (o.ForceRecreate || o.RenewAnonVolumes) || !named && o.AlwaysRecreateDeps {
+		return true
+	}
+	return c.Labels[ConfigHashLabel] != hash || image != "" && c.Labels[ImageDigestLabel] != image
 }
 
 // runningEvents shows Running for each running container up leaves as it
@@ -510,7 +628,7 @@ func (s *Service) ensureServices(ctx context.Context, p *types.Project, observed
 			id := "Container " + c.Name()
 			if recreates(c, hash, images[ImageName(svc, p.Name)], o) {
 				s.event(id, "Recreate")
-				newID, err := s.recreate(ctx, p, svc, c, images, o.Timeout)
+				newID, err := s.recreate(ctx, p, svc, c, images, o.Timeout, !o.RenewAnonVolumes)
 				if err != nil {
 					return err
 				}
@@ -697,11 +815,24 @@ func (s *Service) startIn(ctx context.Context, p *types.Project, services []stri
 // created under a temporary name (<old id>_<name>), the old one stopped and
 // removed, and the new one renamed.
 func (s *Service) recreate(ctx context.Context, p *types.Project, svc types.ServiceConfig, old Container,
-	images map[string]string, timeout *int) (string, error) {
+	images map[string]string, timeout *int, inherit bool) (string, error) {
 	n, _ := strconv.Atoi(old.Number())
 	name := old.Name()
+	var inherited []mountOption
+	if inherit {
+		var err error
+		if inherited, err = s.inherited(ctx, p, svc, old); err != nil {
+			return "", err
+		}
+	}
+	// docker compose labels the replacement with what it replaces only
+	// when it inherits from it (not with -V).
+	var labels map[string]string
+	if inherit {
+		labels = map[string]string{ReplaceLabel: strings.TrimPrefix(name, p.Name+Separator)}
+	}
 	body, err := createBody(p, svc, createOptions{number: n, imageID: images[ImageName(svc, p.Name)], aliases: true,
-		labels: map[string]string{ReplaceLabel: strings.TrimPrefix(name, p.Name+Separator)}})
+		labels: labels, inherit: inherited})
 	if err != nil {
 		return "", err
 	}
@@ -729,6 +860,67 @@ func (s *Service) recreate(ctx context.Context, p *types.Project, svc types.Serv
 		return "", err
 	}
 	return resp.ID, nil
+}
+
+// inherited are the anonymous volumes the replacement of old takes over,
+// as docker compose's recreate does: each of old's mounts (not a tmpfs) at
+// a path its image declares a VOLUME for, or where the service mounts an
+// anonymous volume, the same volume (or source) at the same path. The old
+// container is removed without its volumes, so their data stays.
+func (s *Service) inherited(ctx context.Context, p *types.Project, svc types.ServiceConfig, old Container) ([]mountOption, error) {
+	// An engine whose container list carries no mounts (Micropod engines
+	// before 0.15) would make docker compose drop the anonymous volumes'
+	// data on every recreate. Where there can be anonymous volumes (the
+	// service mounts one, or its image declares a VOLUME), Micropod's
+	// compose reads the mounts from the container's inspection instead.
+	if len(old.Mounts) == 0 && (s.imageVolumes[ImageName(svc, p.Name)] ||
+		slices.ContainsFunc(svc.Volumes, func(v types.ServiceVolumeConfig) bool {
+			return v.Type == types.VolumeTypeVolume && v.Source == ""
+		})) {
+		var inspect struct{ Mounts json.RawMessage }
+		if err := s.Engine.GetJSON(ctx, "/containers/"+old.ID+"/json", nil, &inspect); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(inspect.Mounts, &old.Mounts); err != nil {
+			return nil, err
+		}
+	}
+	byTarget := map[string]mountOption{}
+	for _, m := range old.Mounts {
+		if m.Type == "tmpfs" {
+			continue
+		}
+		source := m.Source
+		if m.Type == "volume" {
+			source = m.Name
+		}
+		// docker compose inspects the service's image for each mount.
+		var img struct {
+			Config *struct {
+				Volumes map[string]json.RawMessage
+			}
+		}
+		if err := s.Engine.GetJSON(ctx, "/images/"+ImageName(svc, p.Name)+"/json", nil, &img); err != nil {
+			return nil, err
+		}
+		keep := false
+		if img.Config != nil {
+			_, keep = img.Config.Volumes[m.Destination]
+		}
+		for _, v := range svc.Volumes {
+			if v.Target == m.Destination && v.Source == "" {
+				keep = true
+			}
+		}
+		if keep {
+			byTarget[m.Destination] = mountOption{Type: m.Type, Source: source, Target: m.Destination, ReadOnly: !m.RW}
+		}
+	}
+	var out []mountOption
+	for _, target := range sortedKeys(byTarget) {
+		out = append(out, byTarget[target])
+	}
+	return out, nil
 }
 
 func (s *Service) createContainer(ctx context.Context, p *types.Project, svc types.ServiceConfig, number int,
@@ -1173,54 +1365,40 @@ func (s *Service) Down(ctx context.Context, p *types.Project, o DownOptions) err
 			s.event(id, "No resource found to remove")
 		}
 	}
-	var vols struct{ Volumes []volumeSummary }
-	if known && o.Volumes {
-		// The project's volumes, by the names its file gives them (with
-		// services named, those no other service uses).
-		for _, key := range sortedKeys(p.Volumes) {
-			v := p.Volumes[key]
-			if bool(v.External) || len(o.Services) > 0 && usedByOthers(p, key, down) {
-				continue
-			}
-			var got volumeSummary
-			if err := s.Engine.GetJSON(ctx, "/volumes/"+v.Name, nil, &got); err != nil {
-				if notFound(err) {
+	// The volumes down -v removes: the project's (by the names its file
+	// gives them, with services named those no other service uses), or
+	// without a file those labelled for the project. Each is removed only
+	// when it is labelled as this project's, as docker compose does.
+	var volumes []string
+	if known {
+		if o.Volumes {
+			for _, key := range sortedKeys(p.Volumes) {
+				v := p.Volumes[key]
+				if bool(v.External) || len(o.Services) > 0 && usedByOthers(p, key, down) {
 					continue
 				}
-				return err
+				volumes = append(volumes, v.Name)
 			}
-			if got.Labels[ProjectLabel] != "" && got.Labels[ProjectLabel] != p.Name {
-				continue
-			}
-			id := "Volume " + v.Name
-			s.event(id, "Removing")
-			if err := s.Engine.JSON(ctx, "DELETE", "/volumes/"+v.Name, url.Values{"force": {"1"}}, nil, nil); err != nil && !notFound(err) {
-				return err
-			}
-			s.event(id, "Removed")
 		}
-	} else if !known {
+	} else {
+		var vols struct{ Volumes []volumeSummary }
 		if err := s.Engine.GetJSON(ctx, "/volumes", labelFilter(false, projectFilter(p.Name)), &vols); err != nil {
 			return err
 		}
-	}
-	if !known && len(remove) == 0 && len(keys) == 0 && (!o.Volumes || len(vols.Volumes) == 0) {
-		s.warn("Warning: No resource found to remove for project %q.", p.Name)
-	}
-	if o.Volumes && !known {
-		sort.Slice(vols.Volumes, func(i, j int) bool { return vols.Volumes[i].Name < vols.Volumes[j].Name })
 		for _, v := range vols.Volumes {
-			if key := v.Labels[VolumeLabel]; known {
-				if def, ok := p.Volumes[key]; ok && bool(def.External) {
-					continue
-				}
-			}
-			id := "Volume " + v.Name
-			s.event(id, "Removing")
-			if err := s.Engine.JSON(ctx, "DELETE", "/volumes/"+v.Name, nil, nil, nil); err != nil && !notFound(err) {
-				return err
-			}
-			s.event(id, "Removed")
+			volumes = append(volumes, v.Name)
+		}
+		sort.Strings(volumes)
+		if len(remove) == 0 && len(keys) == 0 && (!o.Volumes || len(volumes) == 0) {
+			s.warn("Warning: No resource found to remove for project %q.", p.Name)
+		}
+		if !o.Volumes {
+			volumes = nil
+		}
+	}
+	for _, name := range volumes {
+		if err := s.removeVolume(ctx, name, p.Name); err != nil {
+			return err
 		}
 	}
 	if o.Images != "" {
@@ -1238,7 +1416,12 @@ func (s *Service) Down(ctx context.Context, p *types.Project, o DownOptions) err
 // Lifecycle runs action (stop, start, restart, kill, pause, unpause) on the
 // project's containers of services (all when empty), with the listing and
 // order docker compose uses for each: stop and kill dependents first.
-func (s *Service) Lifecycle(ctx context.Context, p *types.Project, services []string, action string, q url.Values, noDeps bool) error {
+// LifecycleOptions are restart's --no-deps and kill's --remove-orphans.
+type LifecycleOptions struct {
+	NoDeps, RemoveOrphans bool
+}
+
+func (s *Service) Lifecycle(ctx context.Context, p *types.Project, services []string, action string, q url.Values, o LifecycleOptions) error {
 	var list []Container
 	var err error
 	switch action {
@@ -1255,7 +1438,20 @@ func (s *Service) Lifecycle(ctx context.Context, p *types.Project, services []st
 		return err
 	}
 	if action == "restart" {
-		return s.restart(ctx, p, services, list, q, noDeps)
+		return s.restart(ctx, p, services, list, q, o.NoDeps)
+	}
+	// kill, as docker compose's: the project's services' containers (one-offs
+	// of them included), orphans too only with --remove-orphans; with
+	// nothing to kill, it says so.
+	if action == "kill" {
+		known := len(p.Services) > 0
+		if known && !o.RemoveOrphans {
+			list = slices.DeleteFunc(list, func(c Container) bool { _, ok := p.Services[c.Service()]; return !ok })
+		}
+		if len(list) == 0 {
+			fmt.Fprintln(s.Info, "No container to kill")
+			return nil
+		}
 	}
 	rank := map[string]int{}
 	for i, name := range order(p, p.ServiceNames()) {
