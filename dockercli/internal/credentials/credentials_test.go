@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -116,9 +117,13 @@ func fakeAPI(t *testing.T, handler http.HandlerFunc) Sockets {
 }
 
 func TestTheStoreAsksMicropodsAPI(t *testing.T) {
+	var mu sync.Mutex
 	var seen []string
 	logins := map[string]string{}
 	sockets := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		// A socket is no happens-before edge the race detector sees.
+		mu.Lock()
+		defer mu.Unlock()
 		seen = append(seen, r.Method+" "+r.URL.EscapedPath())
 		server := strings.TrimPrefix(r.URL.Path, "/v1/registry/credentials/")
 		switch r.Method {
@@ -154,8 +159,11 @@ func TestTheStoreAsksMicropodsAPI(t *testing.T) {
 	if err := s.Put(ctx, Login{Server: "localhost:5000", Username: "u", IdentityToken: "tok"}); err != nil {
 		t.Fatal(err)
 	}
-	if logins["localhost:5000"] != `{"identityToken":"tok","username":"u"}` {
-		t.Errorf("an identity token stored as %s", logins["localhost:5000"])
+	mu.Lock()
+	stored := logins["localhost:5000"]
+	mu.Unlock()
+	if stored != `{"identityToken":"tok","username":"u"}` {
+		t.Errorf("an identity token stored as %s", stored)
 	}
 	if l, err := s.GetFor(ctx, "ghcr.io", nil); err != nil || l.Username != "octo" || l.Password != "pw" {
 		t.Fatalf("%+v %v", l, err)
@@ -166,6 +174,8 @@ func TestTheStoreAsksMicropodsAPI(t *testing.T) {
 	if removed, _ := s.Erase(ctx, "ghcr.io"); removed {
 		t.Fatal("erased twice")
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if seen[1] != "PUT /v1/registry/credentials/ghcr.io" || seen[2] != "PUT /v1/registry/credentials/localhost:5000" {
 		t.Errorf("asked %v", seen)
 	}

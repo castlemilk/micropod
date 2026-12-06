@@ -1,0 +1,201 @@
+{
+  "name": "artifacts-dockerd",
+  "fake": true,
+  "moby": true,
+  "steps": [
+    {
+      "args": [
+        "save",
+        "-o",
+        "{HOME}/busybox.tar",
+        "busybox:1.36.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/get?names=busybox:1.36.1"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/get?names=busybox:1.36.1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "import",
+        "{HOME}/busybox.tar",
+        "imported:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "sha256:5fc0d97963ef3ef322e999677f855eb5781688e647e45d3aa596bc5f54add4d7\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromSrc=-\u0026repo=imported:1 \u003c3072 bytes\u003e"
+        ]
+      },
+      "oracle": {
+        "stdout": "sha256:5fc0d97963ef3ef322e999677f855eb5781688e647e45d3aa596bc5f54add4d7\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromSrc=-\u0026repo=imported:1 \u003c3072 bytes\u003e"
+        ]
+      }
+    },
+    {
+      "args": [
+        "import",
+        "-m",
+        "msg",
+        "-c",
+        "CMD [\"sh\"]",
+        "{HOME}/busybox.tar"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "sha256:526568ea1633b53e301976c4047d2669534451a7cdacafafed3b6c7c47be4556\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?changes=CMD [\"sh\"]\u0026fromSrc=-\u0026message=msg \u003c3072 bytes\u003e"
+        ]
+      },
+      "oracle": {
+        "stdout": "sha256:526568ea1633b53e301976c4047d2669534451a7cdacafafed3b6c7c47be4556\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?changes=CMD [\"sh\"]\u0026fromSrc=-\u0026message=msg \u003c3072 bytes\u003e"
+        ]
+      }
+    },
+    {
+      "args": [
+        "import",
+        "https://example.invalid/rootfs.tar",
+        "fromurl"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: Get \"https://example.invalid/rootfs.tar\": dial tcp: lookup host: no such host\n",
+        "code": 1,
+        "requests": [
+          "POST /images/create?fromSrc=https://example.invalid/rootfs.tar\u0026repo=fromurl"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: Get \"https://example.invalid/rootfs.tar\": dial tcp: lookup host: no such host\n",
+        "code": 1,
+        "requests": [
+          "POST /images/create?fromSrc=https://example.invalid/rootfs.tar\u0026repo=fromurl"
+        ]
+      }
+    },
+    {
+      "args": [
+        "import",
+        "-",
+        "fromstdin:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "not a tar",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: archive/tar: invalid tar header\n",
+        "code": 1,
+        "requests": [
+          "POST /images/create?fromSrc=-\u0026repo=fromstdin:1 \u003c9 bytes\u003e"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: archive/tar: invalid tar header\n",
+        "code": 1,
+        "requests": [
+          "POST /images/create?fromSrc=-\u0026repo=fromstdin:1 \u003c9 bytes\u003e"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "import",
+        "{HOME}/busybox.tar",
+        "imported:2"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "sha256:f6b1f28d835c3cb80f47f08f214517806cdb7588dfec0651b4920143667082d5\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromSrc=-\u0026repo=imported:2 \u003c3072 bytes\u003e"
+        ]
+      },
+      "oracle": {
+        "stdout": "sha256:f6b1f28d835c3cb80f47f08f214517806cdb7588dfec0651b4920143667082d5\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromSrc=-\u0026repo=imported:2 \u003c3072 bytes\u003e"
+        ]
+      }
+    },
+    {
+      "args": [
+        "images",
+        "imported"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "IMAGE        ID             DISK USAGE   CONTENT SIZE   EXTRA\nimported:1   5fc0d97963ef       3.07kB         1.54kB        \nimported:2   f6b1f28d835c       3.07kB         1.54kB        \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json?filters={\"reference\":{\"imported\":true}}\u0026manifests=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "IMAGE        ID             DISK USAGE   CONTENT SIZE   EXTRA\nimported:1   5fc0d97963ef       3.07kB         1.54kB        \nimported:2   f6b1f28d835c       3.07kB         1.54kB        \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json?filters={\"reference\":{\"imported\":true}}\u0026manifests=1"
+        ]
+      }
+    }
+  ]
+}

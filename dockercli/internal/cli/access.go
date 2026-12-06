@@ -54,7 +54,11 @@ var readOnly = map[string]bool{
 	"system prune": false,
 
 	// Not served, or refused: classified as changing things.
-	"builder": false, "buildx": false, "compose": false, "checkpoint": false, "manifest": false,
+	"builder": true, "buildx": true,
+	"builder build": false, "builder prune": false,
+	"buildx build": false, "buildx prune": false, "buildx create": false, "buildx rm": false, "buildx stop": false,
+	"buildx bake": false, "buildx du": true, "buildx imagetools": false, "buildx history": true,
+	"buildx version": true, "buildx ls": true, "buildx inspect": true, "buildx use": true, "compose": false, "checkpoint": false, "manifest": false,
 	"plugin": false, "trust": false, "config": false, "node": false, "secret": false, "service": false,
 	"stack": false, "swarm": false,
 }

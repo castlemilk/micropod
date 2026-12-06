@@ -174,12 +174,11 @@ var cases = []Case{
 		step(Divergent, "the version string names Micropod", "--version"),
 	}},
 	{Name: "not-served", Engine: "micropod-engine", Steps: onEngine(
-		step(Code, whyNotYet, "load", "-i", "x.tar"),
-		step(Code, whyNotYet, "save", "alpine"),
-		step(Code, whyNotYet, "container", "commit", "x"),
-		step(Code, whyNotYet, "image", "history", "alpine"),
+		step(Code, whyNotYet, "update", "--memory", "1g", "x"),
+		step(Code, whyNotYet, "container", "update", "x"),
+		step(Code, whyNotYet, "manifest", "rm", "nothing"),
 		step(Code, "docker without plugins knows no compose; Micropod's will serve it", "compose", "up"),
-		step(Code, "docker without plugins knows no buildx; Micropod's will serve it", "buildx", "version"),
+		step(Code, "docker without plugins knows no buildx; Micropod's does not serve bake yet", "buildx", "bake"),
 	)},
 	{Name: "context-store", Steps: []Step{
 		{Args: []string{"context", "ls"}, Mode: Exact, Loose: true, Why: whyDefaultHost},

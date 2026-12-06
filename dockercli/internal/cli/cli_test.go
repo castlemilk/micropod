@@ -207,9 +207,10 @@ func TestContextsWithTLSMaterial(t *testing.T) {
 func TestServesListsTheCommandsThisBuildServes(t *testing.T) {
 	f := newFixture(t, "")
 	r := f.run(nil, ServesFlag)
-	want := `["attach","container","context","cp","create","diff","events","exec","image","images","info","inspect","kill",` +
-		`"login","logout","logs","network","pause","port","ps","pull","push","rename","restart","rm","rmi","run",` +
-		`"search","start","stats","stop","system","tag","top","unpause","version","volume","wait"]` + "\n"
+	want := `["attach","build","builder","buildx","commit","container","context","cp","create","diff","events","exec",` +
+		`"export","history","image","images","import","info","inspect","kill","load","login","logout","logs","network",` +
+		`"pause","port","ps","pull","push","rename","restart","rm","rmi","run","save","search","start","stats","stop",` +
+		`"system","tag","top","unpause","version","volume","wait"]` + "\n"
 	if r.code != 0 || r.out != want {
 		t.Fatalf("%+v", r)
 	}
@@ -251,7 +252,8 @@ func TestVersionAndHelpSayMicropod(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	r = f.run(nil, "--help")
-	for _, want := range []string{"  version      Show the Docker version information", "  run          Create and run", "  build      * Build an image",
+	for _, want := range []string{"  version      Show the Docker version information", "  run          Create and run", "  build        Build an image",
+		"  update     * Update configuration",
 		"  swarm      - Manage Swarm", "  context      Manage contexts", DocsURL} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("help lacks %q:\n%s", want, r.out)
@@ -268,12 +270,12 @@ func TestCommandsNotServedFailLoudly(t *testing.T) {
 		code int
 		want string
 	}{
-		{[]string{"build", "-t", "x", "."}, 1, "micropod docker: `docker build` is not supported yet"},
-		{[]string{"save", "-o", "x.tar", "alpine"}, 1, "micropod docker: `docker save` is not supported yet"},
-		{[]string{"image", "load", "-i", "x.tar"}, 1, "micropod docker: `docker image load` is not supported yet"},
-		{[]string{"container", "commit", "x"}, 1, "micropod docker: `docker container commit` is not supported yet"},
+		{[]string{"update", "--memory", "1g", "x"}, 1, "micropod docker: `docker update` is not supported yet"},
+		{[]string{"container", "update", "x"}, 1, "micropod docker: `docker container update` is not supported yet"},
+		{[]string{"manifest", "inspect", "x"}, 1, "micropod docker: `docker manifest inspect` is not supported yet"},
 		{[]string{"compose", "up", "-d"}, 1, "micropod docker: `docker compose up` is not supported yet"},
-		{[]string{"buildx", "build", "."}, 1, "micropod docker: `docker buildx build` is not supported yet"},
+		{[]string{"buildx", "bake"}, 1, "micropod docker: `docker buildx bake` is not supported yet"},
+		{[]string{"buildx", "create", "--name", "x"}, 1, "micropod docker: `docker buildx create` is not available: Micropod engines build with their own BuildKit"},
 		{[]string{"swarm", "init"}, 1, "micropod docker: `docker swarm init` is not available: Micropod engines run no swarm"},
 		{[]string{"context", "export", "x"}, 1, "micropod docker: `docker context export` is not supported yet"},
 	} {

@@ -1,0 +1,184 @@
+{
+  "name": "builder",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "builder",
+        "prune",
+        "-f"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker without its buildx plugin warns on stderr that its legacy builder is deprecated; Micropod's builds always go through the engine's BuildKit",
+      "micropod": {
+        "stdout": "Total reclaimed space: 0B\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /build/prune"
+        ]
+      },
+      "oracle": {
+        "stdout": "Total reclaimed space: 0B\n",
+        "stderr": "DEPRECATED: The legacy builder is deprecated and will be removed in a future release.\n            Install the buildx component to build images with BuildKit:\n            https://docs.docker.com/go/buildx/\n\n",
+        "code": 0,
+        "requests": [
+          "POST /build/prune"
+        ]
+      }
+    },
+    {
+      "args": [
+        "builder",
+        "prune"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker without its buildx plugin warns on stderr that its legacy builder is deprecated; Micropod's builds always go through the engine's BuildKit",
+      "stdin": "n\n",
+      "micropod": {
+        "stdout": "WARNING! This will remove all dangling build cache. Are you sure you want to continue? [y/N] ",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "WARNING! This will remove all dangling build cache. Are you sure you want to continue? [y/N] ",
+        "stderr": "DEPRECATED: The legacy builder is deprecated and will be removed in a future release.\n            Install the buildx component to build images with BuildKit:\n            https://docs.docker.com/go/buildx/\n\n",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "builder",
+        "prune",
+        "-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker without its buildx plugin warns on stderr that its legacy builder is deprecated; Micropod's builds always go through the engine's BuildKit",
+      "stdin": "y\n",
+      "micropod": {
+        "stdout": "WARNING! This will remove all build cache. Are you sure you want to continue? [y/N] Total reclaimed space: 0B\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /build/prune?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "WARNING! This will remove all build cache. Are you sure you want to continue? [y/N] Total reclaimed space: 0B\n",
+        "stderr": "DEPRECATED: The legacy builder is deprecated and will be removed in a future release.\n            Install the buildx component to build images with BuildKit:\n            https://docs.docker.com/go/buildx/\n\n",
+        "code": 0,
+        "requests": [
+          "POST /build/prune?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "builder",
+        "prune",
+        "-f",
+        "-a",
+        "--filter",
+        "until=24h",
+        "--keep-storage",
+        "1gb"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker without its buildx plugin warns on stderr that its legacy builder is deprecated; Micropod's builds always go through the engine's BuildKit",
+      "micropod": {
+        "stdout": "Total reclaimed space: 0B\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /build/prune?all=1\u0026filters={\"until\":{\"24h\":true}}\u0026keep-storage=1073741824"
+        ]
+      },
+      "oracle": {
+        "stdout": "Total reclaimed space: 0B\n",
+        "stderr": "DEPRECATED: The legacy builder is deprecated and will be removed in a future release.\n            Install the buildx component to build images with BuildKit:\n            https://docs.docker.com/go/buildx/\n\n",
+        "code": 0,
+        "requests": [
+          "POST /build/prune?all=1\u0026filters={\"until\":{\"24h\":true}}\u0026keep-storage=1073741824"
+        ]
+      }
+    },
+    {
+      "args": [
+        "builder",
+        "prune",
+        "-f",
+        "--filter",
+        "bogus"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker without its buildx plugin warns on stderr that its legacy builder is deprecated; Micropod's builds always go through the engine's BuildKit",
+      "micropod": {
+        "stdout": "",
+        "stderr": "invalid argument \"bogus\" for \"--filter\" flag: bad format of filter (expected name=value)\n\nUsage:  docker builder prune\n\nRun 'docker builder prune --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "DEPRECATED: The legacy builder is deprecated and will be removed in a future release.\n            Install the buildx component to build images with BuildKit:\n            https://docs.docker.com/go/buildx/\n\ninvalid argument \"bogus\" for \"--filter\" flag: bad format of filter (expected name=value)\n\nUsage:  docker builder prune\n\nRun 'docker builder prune --help' for more information\n",
+        "code": 125
+      }
+    },
+    {
+      "args": [
+        "builder",
+        "prune",
+        "extra"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker without its buildx plugin warns on stderr that its legacy builder is deprecated; Micropod's builds always go through the engine's BuildKit",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: 'docker builder prune' accepts no arguments\n\nUsage:  docker builder prune\n\nRun 'docker builder prune --help' for more information\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "DEPRECATED: The legacy builder is deprecated and will be removed in a future release.\n            Install the buildx component to build images with BuildKit:\n            https://docs.docker.com/go/buildx/\n\ndocker: 'docker builder prune' accepts no arguments\n\nUsage:  docker builder prune\n\nRun 'docker builder prune --help' for more information\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "builder"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker without its buildx plugin warns on stderr that its legacy builder is deprecated; Micropod's builds always go through the engine's BuildKit",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Manage builds\n\nUsage:  docker builder\n\nCommands:\n  build       Build an image from a Dockerfile\n  prune       Remove build cache\n\nRun 'docker builder COMMAND --help' for more information on a command.\n",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "DEPRECATED: The legacy builder is deprecated and will be removed in a future release.\n            Install the buildx component to build images with BuildKit:\n            https://docs.docker.com/go/buildx/\n\nUsage:  docker builder COMMAND\n\nManage builds\n\nCommands:\n  build       Build an image from a Dockerfile\n  prune       Remove build cache\n\nRun 'docker builder COMMAND --help' for more information on a command.\n",
+        "code": 0
+      }
+    }
+  ]
+}

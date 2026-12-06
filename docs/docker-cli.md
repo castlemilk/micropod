@@ -11,7 +11,7 @@ links point into the bundle. Nothing links it onto PATH by itself until it serve
 three: `DockerCommandInstall.defaultLinkCapabilities`, read from the binary's own `serves`): a `docker` on PATH would let
 tools that check `command -v docker`, `docker version` or `docker info` (test suites that skip without Docker, kind,
 devcontainers, Testcontainers' compose module, anything calling `docker-compose`) go on and then fail at the one that is
-missing. Stage 1 serves `run`; `build` and `compose` come with the next stages. Once a build serves all three,
+missing. Stage 1 serves `run` and `build`; `compose` comes with the next stage. Once a build serves all three,
 `micropod docker cli install` links `~/.local/bin` by default and `micropod setup --docker` installs it, with no code
 change.
 
@@ -25,7 +25,7 @@ It is being built in stages. Anything it does not serve yet fails loudly, with d
 | 0 | `version`, `info`, `context ls\|show\|inspect\|use\|create\|rm`, `--version`, `--help`, the global flags | served |
 | 1, PR 1 | containers: `run`, `create`, `start` (`-a`, `-i`), `attach`, `stop`, `restart`, `kill`, `rm`, `ps`, `logs`, `exec`, `inspect`, `wait`, `cp`, `stats` (streaming and `--no-stream`), `port`, `top`, `rename`, `pause`, `unpause`, `diff`, `container ls\|rm\|prune\|inspect\|attach\|…`; images: `pull`, `images` (tree and classic), `rmi`, `tag`, `image inspect\|ls\|rm\|prune\|pull\|tag`; `volume ls\|create\|rm\|inspect\|prune`; `network ls\|create\|rm\|inspect\|connect\|disconnect\|prune`; `system df [-v]\|prune\|events\|info`, `events`, `inspect` | served |
 | 1, PR 2 | `login`, `logout` (Micropod's own login store, in the login keychain), `push` (`-a`, `-q`, `--platform`), `image push`, the login a `pull`, `run`, `create`, `push` and `search` send, `search` | served |
-| 1, PR 3 | `build` through the engine's BuildKit, `buildx build\|ls\|inspect\|version\|use\|create\|rm`, `save`, `load`, `import`, `export`, `commit`, `history` | not yet |
+| 1, PR 3 | `build` and `image build` through the engine's BuildKit (see "Building"), `builder build\|prune`, `buildx build\|ls\|inspect\|version\|use\|prune` (`create`, `rm` and `stop` refused: there is one builder), `save`, `load`, `import`, `export`, `commit`, `history` | served |
 | 1, PR 4 | `compose` (the core of the spec), `docker-compose` | not yet |
 | later | `buildx bake`, `compose watch`, `manifest`, `context export\|import\|update`, `update` | not yet |
 | never | `swarm`, `stack`, `service`, `node`, `secret`, `config`, `plugin`, `trust`, `checkpoint` | refused by name: Micropod engines run no swarm or plugins |
@@ -326,6 +326,61 @@ It sends no stored login there, since those go only to Micropod's engine; only t
 `config.json`) is sent. That request is HTTPS only, redirects included, and a login never follows a redirect to another
 host, a subdomain included.
 
+## Building
+
+**Building links BuildKit's client library.** `docker build`, `image build`, `builder build` and `buildx build` run
+on the engine's BuildKit, as buildx's docker driver runs them:
+- BuildKit's control API goes over the Docker socket's `/grpc` upgrade, and the build's session (the context, secrets,
+  SSH, registry logins) over `/session`.
+- The engine's builder speaks only BuildKit's protocol. So `micropod-docker` links BuildKit's client library,
+  `github.com/moby/buildkit` v0.26.3 (Apache-2.0), with the modules it requires: gRPC, OpenTelemetry, containerd's API
+  types, `tonistiigi/fsutil`, and the others NOTICE lists.
+- Only `dockercli/internal/build` imports it, behind one small interface (`Builder`: `Solve`, `Info`). The commands use
+  that interface's types, and replacing BuildKit means replacing that package alone.
+- **Cost:** the program grows from 14.6 MB to 31.8 MB (darwin/arm64, `-trimpath`).
+- **Alternative:** the engine's classic `POST /build`, which the engine also serves through BuildKit. It takes a tar of
+  the context and streams text, but it has no session, so no `--secret`, `--ssh`, cache export, `-o`
+  local/tar/oci or attestations, and its progress is not buildx's. The other alternative is a BuildKit client written
+  for Micropod, which would be a large protocol re-implementation.
+- `dockercli/nodocker_test.go` allows `moby/buildkit` and, by name with the reason, the three moby modules it requires:
+  `moby/locker` (containerd's registry resolver), `moby/patternmatcher` (`.dockerignore`) and `moby/sys/signal`
+  (BuildKit's gateway client). It fails on any other `github.com/docker/*` or `github.com/moby/*` module, and on any
+  package outside `internal/build` that imports BuildKit.
+
+**What is buildx's.** The request is the one buildx sends. Against a Micropod engine (BuildKit v0.34.1, containerd's
+snapshotter) the plain progress matches buildx v0.39.1's (checked by hand on a quiet Micropod-only rig, timings and
+digests aside), including:
+- the `#0 building with "default" instance using docker driver` header and the `[auth] sharing credentials for …` step;
+- the moby exporter with `prefer-image-digest`, and a minimal provenance attestation by default
+  (`BUILDX_NO_DEFAULT_ATTESTATIONS` turns it off, as for buildx);
+- the image ID that `-q` and `--iidfile` print: the image's digest, which `docker images` does not show, as with buildx
+  on an engine using containerd's image store.
+
+Served: `-t`, `-f` (`-f -` too), a context directory with `.dockerignore` (or `<Dockerfile>.dockerignore`), a URL or git
+context, a context or Dockerfile on stdin, `--build-arg`, `--label`, `--target`, `--platform`, `--no-cache`,
+`--no-cache-filter`, `--pull`, `-q`, `--iidfile`, `--metadata-file`, `--progress`, `--load`, `--push`, `-o`
+(`local`, `tar`, `oci`, `docker`, `image`, `registry`), `--cache-from`, `--cache-to`, `--secret`, `--ssh`, `--network`,
+`--add-host`, `--shm-size`, `--ulimit`, `--build-context`, `--allow`, `--attest`, `--sbom`, `--provenance`,
+`--annotation`.
+
+Registry logins reach the build only as other requests do: Micropod's stored login only when the session's own
+connection is verified to be Micropod's signed engine (see "Registry logins").
+
+**Not like buildx:**
+- `--call` and `--check` are not served yet.
+- `buildx bake`, `du`, `imagetools` and `history` are not served yet.
+- `buildx create`, `rm` and `stop` are refused: Micropod engines build with their own BuildKit, so there is no other
+  builder.
+- `buildx version` names Micropod's command and its BuildKit client, never Docker's buildx.
+- `buildx ls` lists every platform where buildx groups variants (`linux/amd64 (+2)`).
+- `buildx inspect` has no `Last Activity`, because buildx keeps that in its own local state.
+- Docker Desktop's "View build details" link is never printed.
+- The `[auth]` step can appear in a different place in the order.
+
+**Engine finding.** Rebuilding the same image (with an attestation, so a new index) leaves an older tag targeting the
+older index. That tag cannot be removed while any container exists on the engine (`cannot verify this image's identity
+and retention while the worker holds containers`) until it is rebuilt or the engine has no containers.
+
 ## No Docker dependency
 
 The owner's condition, checked by `dockercli/nodocker_test.go` on every change and by
@@ -335,7 +390,14 @@ The owner's condition, checked by `dockercli/nodocker_test.go` on every change a
   `github.com/docker/docker`, `github.com/docker/compose`, `github.com/docker/buildx`,
   `github.com/docker/docker-credential-helpers`, `github.com/moby/moby`);
 - it starts no program: no `docker-credential-*` helper is ever run, whatever `config.json` names (see "Registry
-  logins");
+  logins"). Four packages BuildKit links import `os/exec`, and `nodocker_test.go` names each with why the program never
+  reaches it:
+  - containerd's layer decompression (`unpigz`), since BuildKit's client decompresses no layer;
+  - in-toto's command runner, since only in-toto's types are used;
+  - OpenTelemetry's host-ID detector (`ioreg`), since nothing calls it;
+  - BuildKit's git wrapper, since only its URL parser is used.
+
+  A new one fails that test;
 - neither the binary nor `micropod docker cli` names a download location of Docker's, and neither downloads anything.
 
 The program links these modules, listed with their licences in `dockercli/NOTICE`, which ships as
@@ -347,11 +409,11 @@ The program links these modules, listed with their licences in `dockercli/NOTICE
 | `github.com/docker/go-units` | Apache-2.0 | sizes and durations as docker prints them |
 | `github.com/distribution/reference`, `github.com/opencontainers/go-digest` | Apache-2.0 | image references as docker parses and prints them |
 | `golang.org/x/term`, `golang.org/x/sys` | BSD-3-Clause | terminal size, raw mode for `-it` |
+| `github.com/moby/buildkit` and what it requires (gRPC, OpenTelemetry, containerd's API types, `tonistiigi/fsutil`, `moby/locker`, `moby/patternmatcher`, `moby/sys/signal`, …: 63 modules in all, each in NOTICE) | Apache-2.0, BSD, MIT | building: the engine's builder speaks only BuildKit's protocol (see "Building") |
 
 `docker cp`'s tar handling, docker's `--format` functions, the attach stream demultiplexer and the pull progress display
-are Micropod's own code. Later stages add only protocol and format libraries: `moby/buildkit` (client, session,
-progress), `tonistiigi/fsutil`, `moby/patternmatcher`, `compose-spec/compose-go/v2`, `docker/go-connections`. Each goes
-into `nodocker_test.go`'s reviewed licences and the NOTICE.
+are Micropod's own code. The compose stage will add only `compose-spec/compose-go/v2` and what it requires, reviewed the
+same way.
 
 ## Conformance
 

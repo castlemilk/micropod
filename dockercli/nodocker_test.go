@@ -33,6 +33,21 @@ import (
 
 var updateNotice = flag.Bool("update-notice", false, "rewrite NOTICE from the linked modules' licences")
 
+// allowedDockerAndMoby are the only github.com/docker/* and github.com/moby/*
+// modules the program may link, each with why. Any other fails
+// TestOnlyTheAllowedDockerAndMobyModules, transitively included.
+var allowedDockerAndMoby = map[string]string{
+	"github.com/docker/go-units": "sizes and durations printed as docker prints them (formatting only)",
+	"github.com/moby/buildkit": "BuildKit's client library, used by internal/build alone: the engine's builder " +
+		"speaks only BuildKit's protocol (its control API over the Docker socket's /grpc and /session upgrades)",
+	"github.com/moby/locker": "required by containerd's registry resolver (core/remotes/docker), which BuildKit's " +
+		"client package links through util/contentutil; not avoidable without forking BuildKit",
+	"github.com/moby/patternmatcher": ".dockerignore patterns: BuildKit's file sync (tonistiigi/fsutil) and " +
+		"internal/build.Ignore read them",
+	"github.com/moby/sys/signal": "required by BuildKit's gateway client (frontend/gateway/grpcclient), which its " +
+		"client package links",
+}
+
 // Module path prefixes the shipped program must never link.
 var forbiddenModules = []string{
 	"github.com/docker/cli",
@@ -45,6 +60,20 @@ var forbiddenModules = []string{
 
 // execAllowed is the files that may start a program, with what for.
 var execAllowed = map[string]string{}
+
+// execInDependencies are the linked third-party packages that import
+// os/exec, each with why micropod-docker never reaches the program it
+// would start (none is Docker's). A new one fails
+// TestNoLinkedPackageStartsAProgramUnlisted.
+var execInDependencies = map[string]string{
+	"github.com/containerd/containerd/v2/pkg/archive/compression": "unpigz for gzip layers when a layer is " +
+		"decompressed on this machine; BuildKit's client decompresses no layer (the engine does)",
+	"github.com/in-toto/in-toto-golang/in_toto": "its runlib's command runner; BuildKit links only its attestation " +
+		"types (util/imageutil, util/contentutil)",
+	"go.opentelemetry.io/otel/sdk/resource": "ioreg for the host-ID detector, used only with resource.WithHostID, " +
+		"which nothing linked calls (BuildKit's tracing/detect is not linked)",
+	"github.com/moby/buildkit/util/gitutil": "git for its CLI wrapper; the client package uses only ParseURL",
+}
 
 // What no source file of the program may contain.
 var forbiddenText = []*regexp.Regexp{
@@ -97,6 +126,74 @@ func TestTheProgramLinksNothingOfDockers(t *testing.T) {
 	}
 }
 
+func TestOnlyTheAllowedDockerAndMobyModules(t *testing.T) {
+	var all []string
+	for _, line := range goList(t, "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}", ".") {
+		all = append(all, line)
+	}
+	sort.Strings(all)
+	seen := map[string]bool{}
+	var report []string
+	for _, line := range all {
+		path, _, _ := strings.Cut(line, " ")
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		report = append(report, line+" ("+licences[path]+")")
+		if strings.HasPrefix(path, "github.com/docker/") || strings.HasPrefix(path, "github.com/moby/") {
+			if _, ok := allowedDockerAndMoby[path]; !ok {
+				t.Errorf("the program links %s: not one of the allowed docker/moby modules (say why it is needed, "+
+					"or avoid it)", path)
+			}
+		}
+	}
+	t.Logf("linked modules and licences:\n%s", strings.Join(report, "\n"))
+	for path := range allowedDockerAndMoby {
+		if !seen[path] {
+			t.Errorf("%s is allowed but no longer linked: remove it from allowedDockerAndMoby", path)
+		}
+	}
+}
+
+// BuildKit stays behind internal/build: no other package of the program
+// imports it, so replacing it means replacing internal/build alone.
+func TestBuildKitStaysBehindInternalBuild(t *testing.T) {
+	for _, line := range goList(t, "-f", "{{.ImportPath}} {{join .Imports \" \"}}", "./...") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || strings.HasSuffix(fields[0], "/internal/build") {
+			continue
+		}
+		for _, imp := range fields[1:] {
+			if strings.HasPrefix(imp, "github.com/moby/buildkit") || strings.HasPrefix(imp, "github.com/tonistiigi/fsutil") {
+				t.Errorf("%s imports %s: BuildKit is internal/build's alone", fields[0], imp)
+			}
+		}
+	}
+}
+
+func TestNoLinkedPackageStartsAProgramUnlisted(t *testing.T) {
+	seen := map[string]bool{}
+	for _, line := range goList(t, "-deps", "-f",
+		"{{if not .Standard}}{{if .Module}}{{if not .Module.Main}}{{.ImportPath}} {{join .Imports \" \"}}{{end}}{{end}}{{end}}", ".") {
+		fields := strings.Fields(line)
+		for _, imp := range fields[1:] {
+			if imp != "os/exec" {
+				continue
+			}
+			seen[fields[0]] = true
+			if _, ok := execInDependencies[fields[0]]; !ok {
+				t.Errorf("%s (linked) imports os/exec: say in execInDependencies why the program never starts it", fields[0])
+			}
+		}
+	}
+	for path := range execInDependencies {
+		if !seen[path] {
+			t.Errorf("%s no longer imports os/exec (or is no longer linked): remove it from execInDependencies", path)
+		}
+	}
+}
+
 func TestTheProgramStartsAndFetchesNothingOfDockers(t *testing.T) {
 	dirs := goList(t, "-deps", "-f", "{{if not .Standard}}{{if .Module}}{{if .Module.Main}}{{.Dir}}{{end}}{{end}}{{end}}", ".")
 	if len(dirs) < 3 {
@@ -145,13 +242,69 @@ func TestTheProgramStartsAndFetchesNothingOfDockers(t *testing.T) {
 // licences are the SPDX identifiers of the modules the program links,
 // reviewed by hand: a new module fails TestNotice until it is added here.
 var licences = map[string]string{
-	"github.com/distribution/reference":   "Apache-2.0",
-	"github.com/docker/go-units":          "Apache-2.0",
-	"github.com/opencontainers/go-digest": "Apache-2.0",
-	"github.com/spf13/cobra":              "Apache-2.0",
-	"github.com/spf13/pflag":              "BSD-3-Clause",
-	"golang.org/x/sys":                    "BSD-3-Clause",
-	"golang.org/x/term":                   "BSD-3-Clause",
+	"github.com/containerd/console":                     "Apache-2.0",
+	"github.com/containerd/containerd/api":              "Apache-2.0",
+	"github.com/containerd/containerd/v2":               "Apache-2.0",
+	"github.com/containerd/continuity":                  "Apache-2.0",
+	"github.com/containerd/errdefs":                     "Apache-2.0",
+	"github.com/containerd/errdefs/pkg":                 "Apache-2.0",
+	"github.com/containerd/log":                         "Apache-2.0",
+	"github.com/containerd/platforms":                   "Apache-2.0",
+	"github.com/containerd/ttrpc":                       "Apache-2.0",
+	"github.com/containerd/typeurl/v2":                  "Apache-2.0",
+	"github.com/distribution/reference":                 "Apache-2.0",
+	"github.com/docker/go-units":                        "Apache-2.0",
+	"github.com/felixge/httpsnoop":                      "MIT",
+	"github.com/go-logr/logr":                           "Apache-2.0",
+	"github.com/go-logr/stdr":                           "Apache-2.0",
+	"github.com/gofrs/flock":                            "BSD-3-Clause",
+	"github.com/gogo/protobuf":                          "BSD-3-Clause",
+	"github.com/golang/protobuf":                        "BSD-3-Clause",
+	"github.com/google/go-cmp":                          "BSD-3-Clause",
+	"github.com/google/shlex":                           "Apache-2.0",
+	"github.com/google/uuid":                            "BSD-3-Clause",
+	"github.com/grpc-ecosystem/grpc-gateway/v2":         "BSD-3-Clause",
+	"github.com/in-toto/in-toto-golang":                 "Apache-2.0",
+	"github.com/klauspost/compress":                     "BSD-3-Clause AND Apache-2.0 AND MIT",
+	"github.com/moby/buildkit":                          "Apache-2.0",
+	"github.com/moby/locker":                            "Apache-2.0",
+	"github.com/moby/patternmatcher":                    "Apache-2.0",
+	"github.com/moby/sys/signal":                        "Apache-2.0",
+	"github.com/morikuni/aec":                           "MIT",
+	"github.com/opencontainers/go-digest":               "Apache-2.0",
+	"github.com/opencontainers/image-spec":              "Apache-2.0",
+	"github.com/pkg/errors":                             "BSD-2-Clause",
+	"github.com/planetscale/vtprotobuf":                 "BSD-3-Clause",
+	"github.com/secure-systems-lab/go-securesystemslib": "MIT",
+	"github.com/shibumi/go-pathspec":                    "Apache-2.0",
+	"github.com/sirupsen/logrus":                        "MIT",
+	"github.com/spf13/cobra":                            "Apache-2.0",
+	"github.com/spf13/pflag":                            "BSD-3-Clause",
+	"github.com/tonistiigi/fsutil":                      "MIT",
+	"github.com/tonistiigi/go-csvvalue":                 "MIT",
+	"github.com/tonistiigi/units":                       "MIT",
+	"github.com/tonistiigi/vt100":                       "MIT",
+	"go.opentelemetry.io/auto/sdk":                      "Apache-2.0",
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc":  "Apache-2.0",
+	"go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace": "Apache-2.0",
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp":                "Apache-2.0",
+	"go.opentelemetry.io/otel":                          "Apache-2.0",
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace": "Apache-2.0",
+	"go.opentelemetry.io/otel/metric":                   "Apache-2.0",
+	"go.opentelemetry.io/otel/sdk":                      "Apache-2.0",
+	"go.opentelemetry.io/otel/trace":                    "Apache-2.0",
+	"go.opentelemetry.io/proto/otlp":                    "Apache-2.0",
+	"golang.org/x/crypto":                               "BSD-3-Clause",
+	"golang.org/x/net":                                  "BSD-3-Clause",
+	"golang.org/x/sync":                                 "BSD-3-Clause",
+	"golang.org/x/sys":                                  "BSD-3-Clause",
+	"golang.org/x/term":                                 "BSD-3-Clause",
+	"golang.org/x/text":                                 "BSD-3-Clause",
+	"golang.org/x/time":                                 "BSD-3-Clause",
+	"google.golang.org/genproto/googleapis/api":         "Apache-2.0",
+	"google.golang.org/genproto/googleapis/rpc":         "Apache-2.0",
+	"google.golang.org/grpc":                            "Apache-2.0",
+	"google.golang.org/protobuf":                        "BSD-3-Clause",
 }
 
 // testOnly are modules only the tests use (not in the binary), reviewed
@@ -211,8 +364,10 @@ func writeNotice(t *testing.T, linked []string) {
 	var b strings.Builder
 	b.WriteString("Micropod's docker command (micropod-docker)\n\n" +
 		"Micropod's own program, built from github.com/castlemilk/micropod/dockercli. It contains no part of\n" +
-		"Docker's CLI, engine, Compose or Buildx. It is built with the Go toolchain and links these\n" +
-		"third-party modules, whose licences follow:\n\n")
+		"Docker's CLI, engine, Compose or Buildx. To build images it links BuildKit's client library\n" +
+		"(github.com/moby/buildkit, Apache-2.0, and the modules it requires), because the engine's builder\n" +
+		"speaks only BuildKit's protocol; only dockercli/internal/build uses it. It is built with the Go\n" +
+		"toolchain and links these third-party modules, whose licences follow:\n\n")
 	for _, m := range linked {
 		f := strings.Fields(m)
 		fmt.Fprintf(&b, "  %s %s (%s)\n", f[0], f[1], licences[f[0]])

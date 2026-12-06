@@ -398,6 +398,8 @@ func (e *Engine) route(w http.ResponseWriter, r *http.Request, p string, body []
 		e.df(w)
 	case p == "/events" && m == "GET":
 		e.eventsStream(w, r)
+	case p == "/commit" && m == "POST":
+		return e.commit(w, r)
 	case p == "/auth" && m == "POST":
 		return e.login(w, body)
 	case p == "/build/prune" && m == "POST":
@@ -691,6 +693,9 @@ func (e *Engine) containersRoute(w http.ResponseWriter, r *http.Request, parts [
 		}
 		writeJSON(w, 200, map[string]any{"Titles": []string{"UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"},
 			"Processes": [][]string{{"root", "4242", "4221", "0", "00:00", "?", "00:00:00", c.command()}}})
+	case op == "export" && m == "GET":
+		defer e.mu.Unlock()
+		e.exportContainer(w, c)
 	case op == "changes" && m == "GET":
 		defer e.mu.Unlock()
 		writeJSON(w, 200, []map[string]any{{"Path": "/tmp", "Kind": 0}, {"Path": "/tmp/cache", "Kind": 1},
@@ -1413,6 +1418,16 @@ func (e *Engine) imagesRoute(w http.ResponseWriter, r *http.Request, parts []str
 		return e.push(w, r, strings.Join(parts[1:len(parts)-1], "/"))
 	case len(parts) == 2 && parts[1] == "search" && m == "GET":
 		return e.search(w, r)
+	case len(parts) == 2 && parts[1] == "get" && m == "GET":
+		return e.save(w, r, r.URL.Query()["names"])
+	case len(parts) > 2 && parts[len(parts)-1] == "get" && m == "GET":
+		return e.save(w, r, []string{strings.Join(parts[1:len(parts)-1], "/")})
+	case len(parts) == 2 && parts[1] == "load" && m == "POST":
+		return e.load(w, r, body)
+	case len(parts) > 2 && parts[len(parts)-1] == "history" && m == "GET":
+		return e.history(w, strings.Join(parts[1:len(parts)-1], "/"))
+	case len(parts) == 2 && parts[1] == "create" && m == "POST" && q(r, "fromSrc") != "":
+		return e.importImage(w, r, body)
 	case len(parts) == 2 && parts[1] == "json" && m == "GET":
 		f := parseFilters(r)
 		out := []map[string]any{}
