@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MicropodCore
+import MicropodRuntime
 import Security
 
 /// The socket that serves registry logins' secrets
@@ -156,7 +157,10 @@ final class RegistryCredentialSocket: @unchecked Sendable {
                     if level == SOL_SOCKET, type == SCM_RIGHTS {
                         var at = offset + header
                         while at + 4 <= offset + length {
-                            descriptors.append(controlBytes.load(fromByteOffset: at, as: Int32.self))
+                            let received = controlBytes.load(fromByteOffset: at, as: Int32.self)
+                            // macOS has no MSG_CMSG_CLOEXEC: close-on-exec at once.
+                            _ = fcntl(received, F_SETFD, FD_CLOEXEC)
+                            descriptors.append(received)
                             at += 4
                         }
                     }
@@ -291,9 +295,43 @@ enum MicropodSignedPeer {
         trustsUnsigned || peerIs(fd, identifiers) ? nil : refusal
     }
 
+    static let notThisMachine =
+        "its listener is not this machine's VMM (the one Micropod's supervisor started and recorded), so no stored "
+        + "login is read out for it"
+
+    /// The VMM Micropod's supervisor started for this machine, as its state
+    /// records it (pid and start time): nil when there is no record.
+    static func machineVMM(environment: [String: String] = ProcessInfo.processInfo.environment) -> (Int32, Int64)? {
+        let layout = HVFMachineLayout(root: HVFMachineLayout.defaultRoot(environment: environment))
+        struct Record: Decodable {
+            var vmmPID: Int32?
+            var vmmStartSeconds: Int64?
+        }
+        guard let data = try? Data(contentsOf: layout.state),
+            let record = try? JSONDecoder().decode(Record.self, from: data), let pid = record.vmmPID,
+            let start = record.vmmStartSeconds
+        else { return nil }
+        return (pid, start)
+    }
+
+    /// nil when fd's listener is the recorded VMM: the same pid, started at
+    /// the recorded second. No record fails closed.
+    static func isMachineVMM(_ fd: Int32, record: (Int32, Int64)?) -> String? {
+        guard let (pid, start) = record else { return notThisMachine }
+        var peer: pid_t = 0
+        var length = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &length) == 0, peer == pid,
+            let birth = try? RuntimeProcessBirth.read(peer), birth.seconds == start
+        else { return notThisMachine }
+        return nil
+    }
+
     /// nil when fd (a connection to an engine) is to Micropod's signed
-    /// engine.
+    /// engine, and to this machine's own VMM: a genuine micropod-vmm some
+    /// other process started (with its own guest) is a different process.
     @Sendable static func checkEngine(_ fd: Int32) -> String? {
-        trustsUnsigned || peerIs(fd, engineIdentifiers) ? nil : engineRefusal
+        if trustsUnsigned { return nil }
+        guard peerIs(fd, engineIdentifiers) else { return engineRefusal }
+        return isMachineVMM(fd, record: machineVMM())
     }
 }

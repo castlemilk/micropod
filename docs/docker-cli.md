@@ -197,12 +197,17 @@ A CI job on a rig runs as the rig's user, and so do agent shells. It can replace
 headless bundle under `~/.micropod`. Nothing runs a `micropod-docker` whose code signature does not validate (above).
 `micropod docker cli status` reports a changed link or binary as `modified`, and `install` puts the links back.
 
-Such a process cannot read a stored registry login. The registry socket reads a secret out only to code signed by
-Micropod's team, with the hardened runtime, as its docker command, CLI or app, and only for an engine connection whose
-listener is Micropod's signed engine. The signed `micropod-docker` sends the login on that verified connection alone.
-The process can still use the logins indirectly, by running `micropod-docker` against the machine's socket to pull and
-push through the engine, as with docker. It can take a password typed at `docker login` by standing in for Micropod's
-sockets, as a fake `docker` on PATH could. See "Registry logins".
+Separate macOS user accounts are the only real boundary for registry logins. A process running as the same user can,
+with effort, obtain them. The registry socket's checks prevent the trivial read:
+- A secret is read out only to code signed by Micropod's team, with the hardened runtime, as its docker command, CLI or
+  app.
+- It is read out only for an engine connection whose listener is this machine's own signed VMM.
+- The signed `micropod-docker` sends it on that verified connection alone.
+
+Short of that, such a process can still use the logins by running `micropod-docker` against the machine's socket, as
+with docker. It can take a password typed at `docker login` by standing in for Micropod's sockets, as a fake `docker`
+on PATH could. With moderate effort it can obtain a login by running its own guest under the genuine VMM. See
+"Registry logins".
 
 ## Registry logins
 
@@ -213,10 +218,11 @@ the keychain items) and reached on its registry socket `~/.micropod/registry.soc
 `MICROPOD_REGISTRY_SOCK`. `micropod-docker` itself stays a static Go program with no cgo and links no keychain code. It
 never writes a login to `~/.docker/config.json` and never runs a `docker-credential-*` helper.
 
-**What holds, exactly:** a stored secret is only ever read out to Micropod's signed docker command, and that command only
-ever sends it to Micropod's signed engine. The one exception is what the engine then does with it: it presents it to the
-registry. Two checks, both by code signature (Micropod's Developer ID team, `WFTX6CN23F`, and the hardened runtime, so a
-team-signed build that can be debugged is no deputy), make this true:
+**What the checks give, and what they do not.** Separate macOS user accounts are the only real boundary. A process running
+as the same user can, with effort, obtain stored logins. What the checks prevent is the trivial read: one `curl` to a
+socket, or a fake listener that waits for `micropod-docker` to send it a login. Every check is by code signature:
+Micropod's Developer ID team, `WFTX6CN23F`, and the hardened runtime, so that a team-signed build that can be debugged is
+no deputy.
 
 - **Who asks.** The registry socket reads its peer's audit token (`LOCAL_PEERTOKEN`) and serves a secret, stores a login
   or removes one only for the docker command (`com.skunkworq.micropod.docker`), the CLI (`.cli`) or the app
@@ -226,8 +232,10 @@ team-signed build that can be debugged is no deputy), make this true:
 - **Where it goes.** `micropod-docker` opens its connection to the engine first and passes that connected descriptor to
   the registry socket with the request (`SCM_RIGHTS`). The service reads the listener's audit token from it and reads the
   secret out only when the listener is Micropod's signed engine: the VMM that serves the machine's Docker socket
-  (`com.skunkworq.micropod.vmm`). The request with the login then goes on that same connection, and on no other.
-  `login` asks the service to verify a connection the same way before it sends a password on it (`POST /auth`).
+  (`com.skunkworq.micropod.vmm`). The listener must also be this machine's own VMM, the one Micropod's supervisor
+  started and recorded (its pid and start time in `~/.micropod/hvf/run/state.json`); without a record the service
+  refuses. The request with the login then goes on that same connection, and on no other. `login` asks the service to
+  verify a connection the same way before it sends a password on it (`POST /auth`).
 
 The path in Micropod's layout (the machine's socket, or one under its run directory, owned by the user) is only a cheap
 first filter, and decides nothing.
@@ -247,6 +255,11 @@ headless rig, is the 503 that says to unlock the keychain. Development builds ha
 (`MICROPOD_REGISTRY_TRUST_UNSIGNED_PEERS=1`), compiled into debug builds only and never into a release.
 
 **What remains, stated plainly:**
+- **Running the VMM.** The listener check binds the VMM binary and its recorded process, not the guest behind it. A
+  process running as the user can start the genuine signed `micropod-vmm` with its own kernel, initrd and disk, write
+  its pid into the user's own `state.json` (a file of the user's), serve a socket under `hvf/run`, and so receive a
+  login in its own guest. This takes moderate effort, and it is the same class of exposure as
+  `docker-credential-osxkeychain` has.
 - **Using the logins.** A process that can run code as the user and reach the machine's socket can pull and push private
   images through Micropod's engine with the stored logins, by running the signed `micropod-docker`, as with docker and its
   credential helpers. It cannot read a secret.

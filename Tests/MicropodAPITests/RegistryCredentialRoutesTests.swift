@@ -478,4 +478,40 @@ final class MicropodSignedPeerTests: XCTestCase {
         XCTAssertNil(MicropodSignedPeer.checkEngine(fd), "the machine socket's listener is not admitted")
         XCTAssertNotNil(MicropodSignedPeer.check(fd), "the VMM is admitted as a docker command")
     }
+
+    /// The engine must be this machine's own VMM, as Micropod's supervisor
+    /// recorded it: the same pid, started at the recorded second. Another
+    /// process (another VMM, even the genuine binary) or no record fails.
+    func testTheEngineMustBeTheVMMTheSupervisorRecorded() throws {
+        let dir = URL(fileURLWithPath: "/tmp/mp-vm-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("engine.sock").path
+        let listening = try RuntimeUnixSocket.open()
+        var address = try RuntimeUnixSocket.address(path)
+        _ = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listening, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(listen(listening, 2), 0)
+        let connected = try RuntimeUnixSocket.connect(path, expectedUID: getuid())
+        defer {
+            close(connected)
+            close(listening)
+        }
+        let me = try XCTUnwrap(try RuntimeProcessBirth.read(getpid()))
+        XCTAssertNil(MicropodSignedPeer.isMachineVMM(connected, record: (getpid(), me.seconds)))
+        XCTAssertNotNil(MicropodSignedPeer.isMachineVMM(connected, record: (getpid() + 1, me.seconds)))
+        XCTAssertNotNil(MicropodSignedPeer.isMachineVMM(connected, record: (getpid(), me.seconds - 1)))
+        XCTAssertNotNil(MicropodSignedPeer.isMachineVMM(connected, record: nil))
+        let root = dir.appendingPathComponent("hvf")
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("run"), withIntermediateDirectories: true)
+        XCTAssertNil(MicropodSignedPeer.machineVMM(environment: ["MICROPOD_HVF_ROOT": root.path]))
+        try Data(#"{"vmmPID":42,"vmmStartSeconds":7}"#.utf8).write(to: root.appendingPathComponent("run/state.json"))
+        let record = try XCTUnwrap(MicropodSignedPeer.machineVMM(environment: ["MICROPOD_HVF_ROOT": root.path]))
+        XCTAssertEqual(record.0, 42)
+        XCTAssertEqual(record.1, 7)
+    }
 }
