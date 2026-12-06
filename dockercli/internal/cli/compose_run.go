@@ -126,9 +126,6 @@ func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 		Use:   "up [OPTIONS] [SERVICE...]",
 		Short: "Create and start containers",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if build {
-				return fmt.Errorf("`docker compose up --build` is not supported yet")
-			}
 			if exitCodeFrom != "" {
 				abortOnExit = true
 			}
@@ -145,6 +142,17 @@ func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 			s, client, err := c.composeService(cmd, o)
 			if err != nil {
 				return err
+			}
+			s.Build = func(_ context.Context, service string) error {
+				if noBuild {
+					return fmt.Errorf("service %q has no image to run, and --no-build forbids building it", service)
+				}
+				return c.composeBuild(cmd, o, p, []string{service}, false, false, false)
+			}
+			if build && !noBuild {
+				if err := c.composeBuild(cmd, o, p, args, false, false, false); err != nil {
+					return err
+				}
 			}
 			uo := compose.UpOptions{Services: args, ForceRecreate: forceRecreate,
 				NoRecreate: noRecreate, RemoveOrphans: removeOrphans, NoStart: noStart,

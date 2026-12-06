@@ -52,7 +52,7 @@ func (c *CLI) composeCommand() *cobra.Command {
 	group.AddCommand(c.composeConfigCommand(&o), c.composeVersionCommand(),
 		c.composeUpCommand(&o), c.composeDownCommand(&o), c.composePsCommand(&o), c.composeLsCommand(),
 		c.composeRmCommand(&o), c.composeLogsCommand(&o), c.composeExecCommand(&o), c.composePullCommand(&o),
-		c.composeRunCommand(&o),
+		c.composeRunCommand(&o), c.composeBuildCommand(&o),
 		c.composeLifecycleCommand(&o, "start", "Start services"),
 		c.composeLifecycleCommand(&o, "stop", "Stop services"),
 		c.composeLifecycleCommand(&o, "restart", "Restart service containers"),

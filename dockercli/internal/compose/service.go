@@ -54,6 +54,8 @@ type Service struct {
 	// Pull pulls an image for a service (the CLI's pull, with its registry
 	// login rule); Micropod's progress shows its steps.
 	Pull func(ctx context.Context, image, platform string) error
+	// Build builds a service's image (the CLI's build), when up needs it.
+	Build func(ctx context.Context, service string) error
 }
 
 func (s *Service) event(id, text string) { s.Progress.Event(Event{ID: id, Text: text}) }
@@ -171,7 +173,17 @@ func (s *Service) ensureImages(ctx context.Context, p *types.Project, policy str
 				return nil, fmt.Errorf("image %s not found and pull_policy is never", image)
 			}
 			if svc.Build != nil && pull != types.PullPolicyAlways {
-				return nil, fmt.Errorf("service %q needs a build: `docker compose up --build` is not supported yet", name)
+				if s.Build == nil {
+					return nil, fmt.Errorf("service %q has neither an image nor a build to make it", name)
+				}
+				if err := s.Build(ctx, name); err != nil {
+					return nil, err
+				}
+				if err := s.Engine.GetJSON(ctx, "/images/"+image+"/json", nil, &inspect); err != nil {
+					return nil, err
+				}
+				ids[image] = inspect.ID
+				continue
 			}
 			if s.Pull == nil {
 				return nil, fmt.Errorf("pull %s: no puller", image)

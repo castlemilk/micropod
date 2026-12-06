@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -313,9 +314,6 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 		Short: "Run a one-off command on a service",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if build {
-				return fmt.Errorf("`docker compose run --build` is not supported yet")
-			}
 			if len(publish) > 0 || len(volumes) > 0 {
 				return fmt.Errorf("`docker compose run -p` and `-v` are not supported yet")
 			}
@@ -394,8 +392,16 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 				return err
 			}
 			ctx := context.WithoutCancel(cmd.Context())
+			s.Build = func(_ context.Context, service string) error {
+				return c.composeBuild(cmd, o, p, []string{service}, false, false, false)
+			}
 			if err := s.StartDependencies(ctx, p, args[0], noDeps); err != nil {
 				return err
+			}
+			if build && svc.Build != nil {
+				if err := c.composeBuild(cmd, o, p, args[:1], false, false, false); err != nil {
+					return err
+				}
 			}
 			id, cname, err := s.CreateOneOff(ctx, p, svc, compose.RunOptions{Name: name, Remove: rm,
 				AttachStdin: interactive && !detach, UseAliases: useAliases, Labels: extra})
@@ -468,5 +474,112 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 	f.StringVarP(&user, "user", "u", "", "Run as specified username or uid")
 	f.StringVarP(&workdir, "workdir", "w", "", "Working directory inside the container")
 	f.StringVar(&name, "name", "", "Assign a name to the container")
+	return cmd
+}
+
+// composeBuild builds the project's services that have a build section
+// (of services, all when empty), each through the engine's BuildKit as
+// `docker build` does, tagged <project>-<service> (and its build tags) and
+// labelled as docker compose labels its images.
+func (c *CLI) composeBuild(cmd *cobra.Command, o *composeFlags, p *types.Project, services []string, noCache, pull, quiet bool) error {
+	progress := &compose.Plain{W: c.streams.Err}
+	for _, name := range p.ServiceNames() {
+		svc := p.Services[name]
+		if svc.Build == nil || len(services) > 0 && !slices.Contains(services, name) {
+			continue
+		}
+		b := svc.Build
+		if b.DockerfileInline != "" {
+			return fmt.Errorf("service %q: dockerfile_inline is not supported yet", name)
+		}
+		image := compose.ImageName(svc, p.Name)
+		bo := buildOptions{network: "default", call: "build", progress: o.progress, quiet: quiet}
+		if bo.progress == "" || bo.progress == "tty" {
+			bo.progress = "auto"
+		}
+		if b.Dockerfile != "" {
+			bo.file = b.Dockerfile
+			if !strings.HasPrefix(b.Dockerfile, "/") {
+				bo.file = b.Context + "/" + b.Dockerfile
+			}
+		}
+		bo.tags = append(append([]string(nil), b.Tags...), image)
+		for _, k := range slices.Sorted(maps.Keys(b.Args)) {
+			if v := b.Args[k]; v != nil {
+				bo.buildArgs = append(bo.buildArgs, k+"="+*v)
+			} else {
+				bo.buildArgs = append(bo.buildArgs, k)
+			}
+		}
+		labels := map[string]string{}
+		for k, v := range b.Labels {
+			labels[k] = v
+		}
+		labels[compose.VersionLabel] = compose.Version
+		labels[compose.ProjectLabel] = p.Name
+		labels[compose.ServiceLabel] = name
+		for _, k := range slices.Sorted(maps.Keys(labels)) {
+			bo.labels = append(bo.labels, k+"="+labels[k])
+		}
+		bo.target = b.Target
+		if b.Network != "" {
+			bo.network = b.Network
+		}
+		if b.ShmSize != 0 {
+			bo.shmSize = strconv.FormatInt(int64(b.ShmSize), 10)
+		}
+		bo.platforms = b.Platforms
+		bo.cacheFrom, bo.cacheTo = b.CacheFrom, b.CacheTo
+		for _, sec := range b.Secrets {
+			def, ok := p.Secrets[sec.Source]
+			switch {
+			case !ok:
+				return fmt.Errorf("service %q: secret %q is not defined", name, sec.Source)
+			case def.Environment != "":
+				bo.secrets = append(bo.secrets, "id="+sec.Source+",env="+def.Environment)
+			default:
+				bo.secrets = append(bo.secrets, "id="+sec.Source+",src="+def.File)
+			}
+		}
+		for _, k := range b.SSH {
+			if k.Path == "" {
+				bo.ssh = append(bo.ssh, k.ID)
+			} else {
+				bo.ssh = append(bo.ssh, k.ID+"="+k.Path)
+			}
+		}
+		for host, ips := range b.ExtraHosts {
+			for _, ip := range ips {
+				bo.addHosts = append(bo.addHosts, host+"="+ip)
+			}
+		}
+		bo.noCache = noCache || b.NoCache
+		bo.pull = pull || b.Pull
+		progress.Event(compose.Event{ID: "Image " + image, Text: "Building"})
+		if err := c.runBuild(cmd, bo, b.Context); err != nil {
+			return err
+		}
+		progress.Event(compose.Event{ID: "Image " + image, Text: "Built"})
+	}
+	return nil
+}
+
+func (c *CLI) composeBuildCommand(o *composeFlags) *cobra.Command {
+	var noCache, pull, quiet bool
+	cmd := &cobra.Command{
+		Use:   "build [OPTIONS] [SERVICE...]",
+		Short: "Build or rebuild services",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, err := o.load(cmd, args)
+			if err != nil {
+				return err
+			}
+			return c.composeBuild(cmd, o, p, args, noCache, pull, quiet)
+		},
+	}
+	f := cmd.Flags()
+	f.BoolVar(&noCache, "no-cache", false, "Do not use cache when building the image")
+	f.BoolVar(&pull, "pull", false, "Always attempt to pull a newer version of the image")
+	f.BoolVarP(&quiet, "quiet", "q", false, "Suppress the build output")
 	return cmd
 }
