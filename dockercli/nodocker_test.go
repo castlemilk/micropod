@@ -37,6 +37,8 @@ var updateNotice = flag.Bool("update-notice", false, "rewrite NOTICE from the li
 // modules the program may link, each with why. Any other fails
 // TestOnlyTheAllowedDockerAndMobyModules, transitively included.
 var allowedDockerAndMoby = map[string]string{
+	"github.com/docker/go-connections": "compose-go's parsing of Compose's ports: syntax (its nat package, " +
+		"parsing only: compose-go's types link it; no engine client, no network)",
 	"github.com/docker/go-units": "sizes and durations printed as docker prints them (formatting only)",
 	"github.com/moby/buildkit": "BuildKit's client library, used by internal/build alone: the engine's builder " +
 		"speaks only BuildKit's protocol (its control API over the Docker socket's /grpc and /session upgrades)",
@@ -73,6 +75,9 @@ var execInDependencies = map[string]string{
 	"go.opentelemetry.io/otel/sdk/resource": "ioreg for the host-ID detector, used only with resource.WithHostID, " +
 		"which nothing linked calls (BuildKit's tracing/detect is not linked)",
 	"github.com/moby/buildkit/util/gitutil": "git for its CLI wrapper; the client package uses only ParseURL",
+	"github.com/mattn/go-shellwords": "$SHELL -c for backtick evaluation, off unless ParseBacktick is set; " +
+		"compose-go splits command strings with shellwords.Parse, and nothing linked sets it " +
+		"(TestComposeBackticksNeverRunAnything)",
 }
 
 // What no source file of the program may contain.
@@ -250,6 +255,13 @@ func TestTheProgramStartsAndFetchesNothingOfDockers(t *testing.T) {
 // licences are the SPDX identifiers of the modules the program links,
 // reviewed by hand: a new module fails TestNotice until it is added here.
 var licences = map[string]string{
+	"github.com/compose-spec/compose-go/v2":             "Apache-2.0",
+	"github.com/docker/go-connections":                  "Apache-2.0",
+	"github.com/go-viper/mapstructure/v2":               "MIT",
+	"github.com/mattn/go-shellwords":                    "MIT",
+	"github.com/santhosh-tekuri/jsonschema/v6":          "Apache-2.0",
+	"github.com/xhit/go-str2duration/v2":                "BSD-3-Clause",
+	"go.yaml.in/yaml/v4":                                "Apache-2.0 AND MIT",
 	"github.com/containerd/console":                     "Apache-2.0",
 	"github.com/containerd/containerd/api":              "Apache-2.0",
 	"github.com/containerd/containerd/v2":               "Apache-2.0",

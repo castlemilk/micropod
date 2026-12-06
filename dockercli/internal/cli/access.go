@@ -61,6 +61,19 @@ var readOnly = map[string]bool{
 	"buildx version": true, "buildx ls": true, "buildx inspect": true, "buildx use": true, "compose": false, "checkpoint": false, "manifest": false,
 	"plugin": false, "trust": false, "config": false, "node": false, "secret": false, "service": false,
 	"stack": false, "swarm": false,
+
+	// docker compose: what reads a project's state, and what changes it
+	// (only the addressed project's containers, networks and volumes, but
+	// on whichever engine it reaches). bridge runs a container to convert.
+	"compose config": true, "compose version": true, "compose ls": true, "compose ps": true,
+	"compose logs": true, "compose images": true, "compose top": true, "compose port": true,
+	"compose events": true, "compose volumes": true, "compose stats": true, "compose wait": true,
+	"compose up": false, "compose down": false, "compose rm": false, "compose kill": false,
+	"compose stop": false, "compose start": false, "compose restart": false, "compose pause": false,
+	"compose unpause": false, "compose create": false, "compose run": false, "compose exec": false,
+	"compose build": false, "compose pull": false, "compose push": false, "compose cp": false,
+	"compose commit": false, "compose export": false, "compose scale": false, "compose watch": false,
+	"compose publish": false, "compose bridge": false, "compose attach": false,
 }
 
 // commandPath is cmd's path without "docker ".

@@ -1,0 +1,617 @@
+{
+  "name": "compose-config",
+  "files": {
+    "My_App.v2/.env": "DOTENV_VALUE=from-dotenv\nTAG=1.36.1\n",
+    "My_App.v2/alt.env": "DOTENV_VALUE=from-alt\n",
+    "My_App.v2/base.yaml": "services:\n  base:\n    image: busybox:1.36.1\n    command: [\"sleep\", \"3600\"]\n    labels:\n      com.example.base: \"true\"\n",
+    "My_App.v2/broken.yaml": "services:\n  web:\n    image: [\n",
+    "My_App.v2/compose.override.yaml": "services:\n  web:\n    environment:\n      OVERRIDDEN: \"yes\"\n",
+    "My_App.v2/compose.yaml": "services:\n  web:\n    image: busybox:${TAG:-1.36.1}\n    command: [\"sh\", \"-c\", \"echo $${GREETING} \u0026\u0026 sleep 3600\"]\n    environment:\n      GREETING: ${GREETING:-hello}\n      FROM_DOTENV: ${DOTENV_VALUE}\n    env_file: web.env\n    ports:\n      - \"127.0.0.1:18080:80\"\n      - \"9090\"\n    labels:\n      com.example.role: web\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n      interval: 2s\n      retries: 3\n    depends_on:\n      db:\n        condition: service_healthy\n      init:\n        condition: service_completed_successfully\n    volumes:\n      - data:/data\n      - /srv/site:/site:ro\n    networks: [front, back]\n  db:\n    extends:\n      file: base.yaml\n      service: base\n    healthcheck:\n      test: [\"CMD-SHELL\", \"test -e /tmp\"]\n      interval: 1s\n    networks: [back]\n  init:\n    image: busybox:1.36.1\n    command: [\"true\"]\n  debug:\n    image: busybox:1.36.1\n    profiles: [debug]\n    command: [\"sleep\", \"3600\"]\n    volumes:\n      - ./site:/site:ro\ninclude:\n  - inc/compose.yaml\nvolumes:\n  data: {}\nnetworks:\n  front: {}\n  back:\n    internal: true\n",
+    "My_App.v2/inc/compose.yaml": "services:\n  sidecar:\n    image: busybox:1.36.1\n    command: [\"sleep\", \"3600\"]\n",
+    "My_App.v2/invalid.yaml": "services:\n  web:\n    image: busybox\n    bogus_key: 1\n",
+    "My_App.v2/other.yaml": "name: renamed\nservices:\n  web:\n    environment:\n      FROM_OTHER: \"1\"\n  extra:\n    image: busybox:1.36.1\n",
+    "My_App.v2/required.yaml": "services:\n  r:\n    image: busybox:${MUST:?MUST is required}\n",
+    "My_App.v2/site/index.html": "hi\n",
+    "My_App.v2/web.env": "FROM_ENV_FILE=1\n# a comment\nQUOTED=\"a b\"\n"
+  },
+  "steps": [
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: my_appv2\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: my_appv2_back\n    internal: true\n  default:\n    name: my_appv2_default\n  front:\n    name: my_appv2_front\nvolumes:\n  data:\n    name: my_appv2_data\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: my_appv2\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: my_appv2_back\n    internal: true\n  default:\n    name: my_appv2_default\n  front:\n    name: my_appv2_front\nvolumes:\n  data:\n    name: my_appv2_data\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--format",
+        "json"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\n  \"name\": \"my_appv2\",\n  \"networks\": {\n    \"back\": {\n      \"name\": \"my_appv2_back\",\n      \"ipam\": {},\n      \"internal\": true\n    },\n    \"default\": {\n      \"name\": \"my_appv2_default\",\n      \"ipam\": {}\n    },\n    \"front\": {\n      \"name\": \"my_appv2_front\",\n      \"ipam\": {}\n    }\n  },\n  \"services\": {\n    \"db\": {\n      \"command\": [\n        \"sleep\",\n        \"3600\"\n      ],\n      \"entrypoint\": null,\n      \"image\": \"busybox:1.36.1\",\n      \"labels\": {\n        \"com.example.base\": \"true\"\n      },\n      \"networks\": {\n        \"back\": null\n      },\n      \"healthcheck\": {\n        \"test\": [\n          \"CMD-SHELL\",\n          \"test -e /tmp\"\n        ],\n        \"interval\": \"1s\"\n      }\n    },\n    \"init\": {\n      \"command\": [\n        \"true\"\n      ],\n      \"entrypoint\": null,\n      \"image\": \"busybox:1.36.1\",\n      \"networks\": {\n        \"default\": null\n      }\n    },\n    \"sidecar\": {\n      \"command\": [\n        \"sleep\",\n        \"3600\"\n      ],\n      \"entrypoint\": null,\n      \"image\": \"busybox:1.36.1\",\n      \"networks\": {\n        \"default\": null\n      }\n    },\n    \"web\": {\n      \"command\": [\n        \"sh\",\n        \"-c\",\n        \"echo $${GREETING} \\u0026\\u0026 sleep 3600\"\n      ],\n      \"entrypoint\": null,\n      \"environment\": {\n        \"FROM_DOTENV\": \"from-dotenv\",\n        \"FROM_ENV_FILE\": \"1\",\n        \"GREETING\": \"hello\",\n        \"OVERRIDDEN\": \"yes\",\n        \"QUOTED\": \"a b\"\n      },\n      \"image\": \"busybox:1.36.1\",\n      \"labels\": {\n        \"com.example.role\": \"web\"\n      },\n      \"networks\": {\n        \"back\": null,\n        \"front\": null\n      },\n      \"volumes\": [\n        {\n          \"type\": \"volume\",\n          \"source\": \"data\",\n          \"target\": \"/data\",\n          \"volume\": {}\n        },\n        {\n          \"type\": \"bind\",\n          \"source\": \"/srv/site\",\n          \"target\": \"/site\",\n          \"read_only\": true,\n          \"bind\": {}\n        }\n      ],\n      \"depends_on\": {\n        \"db\": {\n          \"condition\": \"service_healthy\",\n          \"required\": true\n        },\n        \"init\": {\n          \"condition\": \"service_completed_successfully\",\n          \"required\": true\n        }\n      },\n      \"healthcheck\": {\n        \"test\": [\n          \"CMD\",\n          \"true\"\n        ],\n        \"interval\": \"2s\",\n        \"retries\": 3\n      },\n      \"ports\": [\n        {\n          \"mode\": \"ingress\",\n          \"host_ip\": \"127.0.0.1\",\n          \"target\": 80,\n          \"published\": \"18080\",\n          \"protocol\": \"tcp\"\n        },\n        {\n          \"mode\": \"ingress\",\n          \"target\": 9090,\n          \"protocol\": \"tcp\"\n        }\n      ]\n    }\n  },\n  \"volumes\": {\n    \"data\": {\n      \"name\": \"my_appv2_data\"\n    }\n  }\n}",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "{\n  \"name\": \"my_appv2\",\n  \"networks\": {\n    \"back\": {\n      \"name\": \"my_appv2_back\",\n      \"ipam\": {},\n      \"internal\": true\n    },\n    \"default\": {\n      \"name\": \"my_appv2_default\",\n      \"ipam\": {}\n    },\n    \"front\": {\n      \"name\": \"my_appv2_front\",\n      \"ipam\": {}\n    }\n  },\n  \"services\": {\n    \"db\": {\n      \"command\": [\n        \"sleep\",\n        \"3600\"\n      ],\n      \"entrypoint\": null,\n      \"image\": \"busybox:1.36.1\",\n      \"labels\": {\n        \"com.example.base\": \"true\"\n      },\n      \"networks\": {\n        \"back\": null\n      },\n      \"healthcheck\": {\n        \"test\": [\n          \"CMD-SHELL\",\n          \"test -e /tmp\"\n        ],\n        \"interval\": \"1s\"\n      }\n    },\n    \"init\": {\n      \"command\": [\n        \"true\"\n      ],\n      \"entrypoint\": null,\n      \"image\": \"busybox:1.36.1\",\n      \"networks\": {\n        \"default\": null\n      }\n    },\n    \"sidecar\": {\n      \"command\": [\n        \"sleep\",\n        \"3600\"\n      ],\n      \"entrypoint\": null,\n      \"image\": \"busybox:1.36.1\",\n      \"networks\": {\n        \"default\": null\n      }\n    },\n    \"web\": {\n      \"command\": [\n        \"sh\",\n        \"-c\",\n        \"echo $${GREETING} \\u0026\\u0026 sleep 3600\"\n      ],\n      \"entrypoint\": null,\n      \"environment\": {\n        \"FROM_DOTENV\": \"from-dotenv\",\n        \"FROM_ENV_FILE\": \"1\",\n        \"GREETING\": \"hello\",\n        \"OVERRIDDEN\": \"yes\",\n        \"QUOTED\": \"a b\"\n      },\n      \"image\": \"busybox:1.36.1\",\n      \"labels\": {\n        \"com.example.role\": \"web\"\n      },\n      \"networks\": {\n        \"back\": null,\n        \"front\": null\n      },\n      \"volumes\": [\n        {\n          \"type\": \"volume\",\n          \"source\": \"data\",\n          \"target\": \"/data\",\n          \"volume\": {}\n        },\n        {\n          \"type\": \"bind\",\n          \"source\": \"/srv/site\",\n          \"target\": \"/site\",\n          \"read_only\": true,\n          \"bind\": {}\n        }\n      ],\n      \"depends_on\": {\n        \"db\": {\n          \"condition\": \"service_healthy\",\n          \"required\": true\n        },\n        \"init\": {\n          \"condition\": \"service_completed_successfully\",\n          \"required\": true\n        }\n      },\n      \"healthcheck\": {\n        \"test\": [\n          \"CMD\",\n          \"true\"\n        ],\n        \"interval\": \"2s\",\n        \"retries\": 3\n      },\n      \"ports\": [\n        {\n          \"mode\": \"ingress\",\n          \"host_ip\": \"127.0.0.1\",\n          \"target\": 80,\n          \"published\": \"18080\",\n          \"protocol\": \"tcp\"\n        },\n        {\n          \"mode\": \"ingress\",\n          \"target\": 9090,\n          \"protocol\": \"tcp\"\n        }\n      ]\n    }\n  },\n  \"volumes\": {\n    \"data\": {\n      \"name\": \"my_appv2_data\"\n    }\n  }\n}",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "web"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: my_appv2\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: my_appv2_back\n    internal: true\n  default:\n    name: my_appv2_default\n  front:\n    name: my_appv2_front\nvolumes:\n  data:\n    name: my_appv2_data\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: my_appv2\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: my_appv2_back\n    internal: true\n  default:\n    name: my_appv2_default\n  front:\n    name: my_appv2_front\nvolumes:\n  data:\n    name: my_appv2_data\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "--profile",
+        "debug",
+        "config"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: my_appv2\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  debug:\n    profiles:\n      - debug\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n    volumes:\n      - type: bind\n        source: \u003cHOME\u003e/My_App.v2/site\n        target: /site\n        read_only: true\n        bind: {}\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: my_appv2_back\n    internal: true\n  default:\n    name: my_appv2_default\n  front:\n    name: my_appv2_front\nvolumes:\n  data:\n    name: my_appv2_data\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: my_appv2\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  debug:\n    profiles:\n      - debug\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n    volumes:\n      - type: bind\n        source: \u003cHOME\u003e/My_App.v2/site\n        target: /site\n        read_only: true\n        bind: {}\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: my_appv2_back\n    internal: true\n  default:\n    name: my_appv2_default\n  front:\n    name: my_appv2_front\nvolumes:\n  data:\n    name: my_appv2_data\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "--env-file",
+        "{HOME}/My_App.v2/alt.env",
+        "config"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: my_appv2\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-alt\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: my_appv2_back\n    internal: true\n  default:\n    name: my_appv2_default\n  front:\n    name: my_appv2_front\nvolumes:\n  data:\n    name: my_appv2_data\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: my_appv2\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-alt\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: my_appv2_back\n    internal: true\n  default:\n    name: my_appv2_default\n  front:\n    name: my_appv2_front\nvolumes:\n  data:\n    name: my_appv2_data\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "-p",
+        "Chosen",
+        "config"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "invalid project name \"Chosen\": must consist only of lowercase alphanumeric characters, hyphens, and underscores as well as start with a letter or number\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "invalid project name \"Chosen\": must consist only of lowercase alphanumeric characters, hyphens, and underscores as well as start with a letter or number\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "-f",
+        "{HOME}/My_App.v2/compose.yaml",
+        "-f",
+        "{HOME}/My_App.v2/other.yaml",
+        "config"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: renamed\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  extra:\n    image: busybox:1.36.1\n    networks:\n      default: null\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      FROM_OTHER: \"1\"\n      GREETING: hello\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: renamed_back\n    internal: true\n  default:\n    name: renamed_default\n  front:\n    name: renamed_front\nvolumes:\n  data:\n    name: renamed_data\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: renamed\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  extra:\n    image: busybox:1.36.1\n    networks:\n      default: null\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      FROM_OTHER: \"1\"\n      GREETING: hello\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: renamed_back\n    internal: true\n  default:\n    name: renamed_default\n  front:\n    name: renamed_front\nvolumes:\n  data:\n    name: renamed_data\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--no-interpolate"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: my_appv2\nnetworks:\n  back:\n    internal: true\n    name: my_appv2_back\n  default:\n    name: my_appv2_default\n  front:\n    name: my_appv2_front\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    healthcheck:\n      interval: 1s\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n  debug:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n    profiles:\n      - debug\n    volumes:\n      - bind:\n          create_host_path: true\n        read_only: true\n        source: \u003cHOME\u003e/My_App.v2/site\n        target: /site\n        type: bind\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    env_file:\n      - path: \u003cHOME\u003e/My_App.v2/web.env\n        required: true\n    environment:\n      - FROM_DOTENV=${DOTENV_VALUE}\n      - GREETING=${GREETING:-hello}\n      - OVERRIDDEN=yes\n    healthcheck:\n      interval: 2s\n      retries: 3\n      test:\n        - CMD\n        - \"true\"\n    image: busybox:${TAG:-1.36.1}\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    ports:\n      - host_ip: 127.0.0.1\n        mode: ingress\n        protocol: tcp\n        published: \"18080\"\n        target: 80\n      - mode: ingress\n        protocol: tcp\n        target: 9090\n    volumes:\n      - source: data\n        target: /data\n        type: volume\n        volume: {}\n      - bind:\n          create_host_path: true\n        read_only: true\n        source: /srv/site\n        target: /site\n        type: bind\nvolumes:\n  data:\n    name: my_appv2_data\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: my_appv2\nnetworks:\n  back:\n    internal: true\n    name: my_appv2_back\n  default:\n    name: my_appv2_default\n  front:\n    name: my_appv2_front\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    healthcheck:\n      interval: 1s\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n  debug:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n    profiles:\n      - debug\n    volumes:\n      - bind:\n          create_host_path: true\n        read_only: true\n        source: \u003cHOME\u003e/My_App.v2/site\n        target: /site\n        type: bind\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    env_file:\n      - path: \u003cHOME\u003e/My_App.v2/web.env\n        required: true\n    environment:\n      - FROM_DOTENV=${DOTENV_VALUE}\n      - GREETING=${GREETING:-hello}\n      - OVERRIDDEN=yes\n    healthcheck:\n      interval: 2s\n      retries: 3\n      test:\n        - CMD\n        - \"true\"\n    image: busybox:${TAG:-1.36.1}\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    ports:\n      - host_ip: 127.0.0.1\n        mode: ingress\n        protocol: tcp\n        published: \"18080\"\n        target: 80\n      - mode: ingress\n        protocol: tcp\n        target: 9090\n    volumes:\n      - source: data\n        target: /data\n        type: volume\n        volume: {}\n      - bind:\n          create_host_path: true\n        read_only: true\n        source: /srv/site\n        target: /site\n        type: bind\nvolumes:\n  data:\n    name: my_appv2_data\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--no-normalize"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: my_appv2\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    internal: true\n  front: {}\nvolumes:\n  data: {}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: my_appv2\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:1.36.1\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    internal: true\n  front: {}\nvolumes:\n  data: {}\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--no-path-resolution"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "env file web.env not found: stat web.env: no such file or directory\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "env file web.env not found: stat web.env: no such file or directory\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "-q"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--services"
+      ],
+      "mode": "exact",
+      "why": "docker compose prints these from a map, in an order that changes from run to run",
+      "sortLines": true,
+      "micropod": {
+        "stdout": "db\ninit\nsidecar\nweb\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "db\ninit\nsidecar\nweb\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--volumes"
+      ],
+      "mode": "exact",
+      "why": "docker compose prints these from a map, in an order that changes from run to run",
+      "sortLines": true,
+      "micropod": {
+        "stdout": "data\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "data\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--networks"
+      ],
+      "mode": "exact",
+      "why": "docker compose prints these from a map, in an order that changes from run to run",
+      "sortLines": true,
+      "micropod": {
+        "stdout": "back\ndefault\nfront\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "back\ndefault\nfront\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--images"
+      ],
+      "mode": "exact",
+      "why": "docker compose prints these from a map, in an order that changes from run to run",
+      "sortLines": true,
+      "micropod": {
+        "stdout": "busybox:1.36.1\nbusybox:1.36.1\nbusybox:1.36.1\nbusybox:1.36.1\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "busybox:1.36.1\nbusybox:1.36.1\nbusybox:1.36.1\nbusybox:1.36.1\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--profiles"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "debug\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "debug\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--hash",
+        "*"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "db 4f5215c73bd8b93d71c4ebd5bfa1b7bc0452dfdea27950f2d99f803feda31c58\ninit d312d6dbaa5a77fce17d78b850f74f6150a38f09c488e18e7aa74c06bf40b6f4\nsidecar 21654ea3ecf6abb5ee1645e8a204dd17cff849c8728f7755430d42f84ac7e9fc\nweb d7abb20c30086aa79645032ec11cc0d6b01b8bb0bd3e4c7e8cf6651fd8f44142\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "db 4f5215c73bd8b93d71c4ebd5bfa1b7bc0452dfdea27950f2d99f803feda31c58\ninit d312d6dbaa5a77fce17d78b850f74f6150a38f09c488e18e7aa74c06bf40b6f4\nsidecar 21654ea3ecf6abb5ee1645e8a204dd17cff849c8728f7755430d42f84ac7e9fc\nweb d7abb20c30086aa79645032ec11cc0d6b01b8bb0bd3e4c7e8cf6651fd8f44142\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--hash",
+        "web,db"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "db 4f5215c73bd8b93d71c4ebd5bfa1b7bc0452dfdea27950f2d99f803feda31c58\nweb d7abb20c30086aa79645032ec11cc0d6b01b8bb0bd3e4c7e8cf6651fd8f44142\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "db 4f5215c73bd8b93d71c4ebd5bfa1b7bc0452dfdea27950f2d99f803feda31c58\nweb d7abb20c30086aa79645032ec11cc0d6b01b8bb0bd3e4c7e8cf6651fd8f44142\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--variables"
+      ],
+      "mode": "exact",
+      "why": "docker compose prints these from a map, in an order that changes from run to run",
+      "sortLines": true,
+      "micropod": {
+        "stdout": "DOTENV_VALUE        false                                   \nGREETING            false               hello               \nNAME                REQUIRED            DEFAULT VALUE       ALTERNATE VALUE\nTAG                 false               1.36.1              \n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "DOTENV_VALUE        false                                   \nGREETING            false               hello               \nNAME                REQUIRED            DEFAULT VALUE       ALTERNATE VALUE\nTAG                 false               1.36.1              \n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "nosuch"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "no such service: nosuch\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "no such service: nosuch\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "-f",
+        "{HOME}/My_App.v2/required.yaml",
+        "config"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "error while interpolating services.r.image: required variable MUST is missing a value: MUST is required\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "error while interpolating services.r.image: required variable MUST is missing a value: MUST is required\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "-f",
+        "{HOME}/My_App.v2/required.yaml",
+        "config"
+      ],
+      "env": {
+        "MUST": "1.36.1"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: my_appv2\nservices:\n  r:\n    image: busybox:1.36.1\n    networks:\n      default: null\nnetworks:\n  default:\n    name: my_appv2_default\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: my_appv2\nservices:\n  r:\n    image: busybox:1.36.1\n    networks:\n      default: null\nnetworks:\n  default:\n    name: my_appv2_default\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "-f",
+        "{HOME}/My_App.v2/broken.yaml",
+        "config"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "yaml: line 4: did not find expected node content\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "yaml: line 4: did not find expected node content\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "-f",
+        "{HOME}/My_App.v2/invalid.yaml",
+        "config"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "validating \u003cHOME\u003e/My_App.v2/invalid.yaml: services.web.bogus_key false schema\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "validating \u003cHOME\u003e/My_App.v2/invalid.yaml: services.web.bogus_key false schema\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "-f",
+        "{HOME}/My_App.v2/missing.yaml",
+        "config"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "compose file \"\u003cHOME\u003e/My_App.v2/missing.yaml\" is invalid: open \u003cHOME\u003e/My_App.v2/missing.yaml: no such file or directory\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "compose file \"\u003cHOME\u003e/My_App.v2/missing.yaml\" is invalid: open \u003cHOME\u003e/My_App.v2/missing.yaml: no such file or directory\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config"
+      ],
+      "env": {
+        "COMPOSE_PROJECT_NAME": "from_env",
+        "TAG": "latest"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: from_env\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:latest\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: from_env_back\n    internal: true\n  default:\n    name: from_env_default\n  front:\n    name: from_env_front\nvolumes:\n  data:\n    name: from_env_data\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: from_env\nservices:\n  db:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    labels:\n      com.example.base: \"true\"\n    networks:\n      back: null\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -e /tmp\n      interval: 1s\n  init:\n    command:\n      - \"true\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  sidecar:\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      default: null\n  web:\n    command:\n      - sh\n      - -c\n      - echo $${GREETING} \u0026\u0026 sleep 3600\n    environment:\n      FROM_DOTENV: from-dotenv\n      FROM_ENV_FILE: \"1\"\n      GREETING: hello\n      OVERRIDDEN: \"yes\"\n      QUOTED: a b\n    image: busybox:latest\n    labels:\n      com.example.role: web\n    networks:\n      back: null\n      front: null\n    volumes:\n      - type: volume\n        source: data\n        target: /data\n        volume: {}\n      - type: bind\n        source: /srv/site\n        target: /site\n        read_only: true\n        bind: {}\n    depends_on:\n      db:\n        condition: service_healthy\n        required: true\n      init:\n        condition: service_completed_successfully\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      retries: 3\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 80\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        target: 9090\n        protocol: tcp\nnetworks:\n  back:\n    name: from_env_back\n    internal: true\n  default:\n    name: from_env_default\n  front:\n    name: from_env_front\nvolumes:\n  data:\n    name: from_env_data\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/My_App.v2",
+        "config",
+        "--services"
+      ],
+      "env": {
+        "COMPOSE_PROFILES": "debug"
+      },
+      "mode": "exact",
+      "why": "docker compose prints these from a map, in an order that changes from run to run",
+      "sortLines": true,
+      "micropod": {
+        "stdout": "db\ndebug\ninit\nsidecar\nweb\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "db\ndebug\ninit\nsidecar\nweb\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "version",
+        "--short"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "5.8.1\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "5.8.1\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "version"
+      ],
+      "mode": "divergent",
+      "why": "Micropod's compose names Micropod, never Docker's Compose, with the Compose release it matches",
+      "micropod": {
+        "stdout": "Micropod Compose version v5.8.1\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Docker Compose version v5.8.1\n",
+        "stderr": "",
+        "code": 0
+      }
+    }
+  ]
+}

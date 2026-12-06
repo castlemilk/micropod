@@ -326,6 +326,16 @@ func runMicropod(e runEnv, st Step) Output {
 		credentials.TestSockets = &credentials.Sockets{Registry: e.creds.Registry, API: e.creds.API}
 		defer func() { credentials.TestSockets = nil }()
 	}
+	// Compose loads a project in the command's whole environment.
+	cli.Environ = func() []string {
+		list := make([]string, 0, len(env))
+		for k, v := range env {
+			list = append(list, k+"="+v)
+		}
+		sort.Strings(list)
+		return list
+	}
+	defer func() { cli.Environ = os.Environ }()
 	done := make(chan int, 1)
 	go func() {
 		done <- cli.Main(context.Background(), append([]string{"docker"}, args...),
@@ -424,6 +434,17 @@ func sortLists(v any) {
 }
 
 func runOracle(t *testing.T, oracle string, e runEnv, st Step) Output {
+	if plugin := os.Getenv("MICROPOD_DOCKER_COMPOSE_ORACLE"); plugin != "" {
+		// docker compose is the oracle docker's plugin, in the case's own
+		// configuration directory only (conformance/fetch-compose-oracle.sh).
+		dir := filepath.Join(e.config, "cli-plugins")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(plugin, filepath.Join(dir, "docker-compose")); err != nil && !os.IsExist(err) {
+			t.Fatal(err)
+		}
+	}
 	args := make([]string, len(st.Args))
 	for i, a := range st.Args {
 		args[i] = e.expand(a)

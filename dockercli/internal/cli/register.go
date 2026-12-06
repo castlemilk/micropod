@@ -72,6 +72,8 @@ func (c *CLI) topLevel(name string) *cobra.Command {
 		return c.buildCommand("build")
 	case "buildx":
 		return c.buildxCommand()
+	case "compose":
+		return c.composeCommand()
 	case "builder":
 		return c.group("builder", "Manage builds", c.buildCommand("build"), c.builderPruneCommand())
 	case "save":
