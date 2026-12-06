@@ -5,13 +5,13 @@
 // the engine left out, nil for absent optional objects, and prints whole
 // objects as Go structs.
 //
-// The shapes are the Engine API's (the published OpenAPI description,
-// https://docs.docker.com/reference/api/engine/, v1.52, the API of the
-// docker 29 CLI this command matches), with the Go names and value types
-// docker 29 gives them (IP addresses as net/netip values, ports as
-// "80/tcp" keys, durations, times), each checked against the docker 29.10.1
-// CLI in the conformance suite. They are Micropod's own declarations: no
-// Docker package is imported.
+// The types declare the Engine API's objects with the Go field names,
+// field order, value types and JSON tags of moby's api/types package
+// (Apache-2.0): docker's templates name those Go fields, so a command that
+// runs the same templates must present the same names. They were written
+// for Micropod (no moby source file was copied; the comments and code are
+// Micropod's own), no Docker or moby package is imported, and the
+// conformance suite checks them against the docker 29.10.1 CLI.
 package apitypes
 
 import (

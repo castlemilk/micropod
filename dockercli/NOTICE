@@ -13,10 +13,20 @@ third-party modules, whose licences follow:
   golang.org/x/term v0.48.0 (BSD-3-Clause)
   The Go standard library and runtime (BSD-3-Clause)
 
-The inspect types (internal/apitypes) are Micropod's own declarations of the Engine API's objects,
-written from the published OpenAPI description (https://docs.docker.com/reference/api/engine/, v1.52,
-Apache-2.0) with the Go field names and value types the docker 29 CLI gives them, checked against
-that CLI by the conformance suite. No Docker package is linked.
+Provenance of what follows docker's CLI and Engine API closely:
+
+- The inspect types (internal/apitypes) declare the Engine API's objects with the Go field names,
+  field order, value types and JSON tags of moby's api/types package (github.com/moby/moby/api,
+  Apache-2.0). That is deliberate: docker's --format templates name those Go fields
+  ({{.HostConfig.DNS}}, {{.ID}}), so a command that runs the same templates must present the same
+  names. The declarations were written for Micropod; no moby source file was copied, their comments
+  and code are Micropod's own, and no Docker or moby package is linked. The conformance suite checks
+  them against the docker 29.10.1 CLI.
+- The progress display (internal/stream/jsonmessage.go) re-implements the docker CLI's rendering of
+  the engine's JSON progress messages (github.com/docker/cli, Apache-2.0) so that the output is the
+  same; the code is Micropod's own.
+- Error, usage and prompt messages reproduce docker's wording (github.com/docker/cli and
+  github.com/moby/moby, Apache-2.0) so that scripts which match docker's output keep working.
 
 Only the tests (not the program) use:
 

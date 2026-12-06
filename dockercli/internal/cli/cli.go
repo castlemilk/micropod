@@ -80,6 +80,8 @@ type CLI struct {
 
 	decided *endpoint.Decision
 	client  *engine.Client
+	// readOnly: the command cannot change anything on an engine (access.go).
+	readOnly bool
 
 	// identify is replaced in tests.
 	identify endpoint.Identifier
@@ -180,7 +182,10 @@ func (c *CLI) rootCommand() *cobra.Command {
 			return cmd.Help()
 		},
 	}
-	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error { return c.flagsSupported(cmd) }
+	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		c.readOnly = isReadOnly(cmd)
+		return c.flagsSupported(cmd)
+	}
 	f := root.Flags()
 	f.StringVar(&c.configFlag, "config", "", "Location of client config files")
 	f.StringVarP(&c.contextFlag, "context", "c", "",
@@ -365,7 +370,7 @@ func (c *CLI) Decide(ctx context.Context) (endpoint.Decision, error) {
 	if err != nil {
 		return endpoint.Decision{}, err
 	}
-	d, err := endpoint.Decide(ctx, r, c.passthrough(), c.machineHost(), c.identify)
+	d, err := endpoint.Decide(ctx, r, c.passthrough(), c.readOnly, c.machineHost(), c.identify)
 	if err != nil {
 		return endpoint.Decision{}, err
 	}

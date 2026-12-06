@@ -12,8 +12,13 @@
 //     as a Cuttlefish runner's): used, silently.
 //   - An ambient choice (DOCKER_HOST, DOCKER_CONTEXT, the current context)
 //     that is a local unix socket which is missing or refuses connections
-//     (a dead runtime's socket, a stale context): replaced by the machine's
-//     socket, with one stderr line naming what was replaced.
+//     (a dead runtime's socket, a stale context): for a command that
+//     changes nothing (ps, images, inspect, logs, …), replaced by the
+//     machine's socket, with one stderr line naming what was replaced; for
+//     every other command, docker's own failure to connect, with one line
+//     saying how to address the Micropod engine. A command that can change
+//     or remove something never lands on an engine nobody addressed (on a
+//     rig, the shared CI engine).
 //   - Every other endpoint, explicit or ambient (any tcp://, any unix
 //     socket that answers, another runtime): used as configured, with one
 //     stderr line saying it is not the Micropod engine.
@@ -209,8 +214,10 @@ type Decision struct {
 // Identifier identifies the engine at a host.
 type Identifier func(ctx context.Context, host string) (engine.Identity, error)
 
-// Decide applies Micropod's rule to a resolved endpoint.
-func Decide(ctx context.Context, r Resolved, passthrough bool, machine string, identify Identifier) (Decision, error) {
+// Decide applies Micropod's rule to a resolved endpoint. readOnly says the
+// command cannot change or remove anything: only then may a configured
+// endpoint that is not answering be replaced by the machine's socket.
+func Decide(ctx context.Context, r Resolved, passthrough, readOnly bool, machine string, identify Identifier) (Decision, error) {
 	if passthrough {
 		if r.Err != nil {
 			return Decision{}, initError(r.Err)
@@ -236,6 +243,10 @@ func Decide(ctx context.Context, r Resolved, passthrough bool, machine string, i
 	case err == nil && id.Micropod:
 		d.Identity = &id
 		return d, nil
+	case !r.Source.Explicit() && strings.HasPrefix(r.Host, "unix://") && dead(err) != "" && !readOnly:
+		return Decision{}, &NotAnsweringError{Err: connectError(r.Host, err), Hint: fmt.Sprintf("micropod docker: "+
+			"%s is not answering (%s); this command can change what it acts on, so it is not sent to the Micropod "+
+			"engine instead (%s addresses the Micropod engine)", describe(r), dead(err), wayBack(r.Source))}
 	case !r.Source.Explicit() && strings.HasPrefix(r.Host, "unix://") && dead(err) != "":
 		return Decision{
 			Host: machine, Context: config.DefaultContext,
@@ -251,7 +262,7 @@ func Decide(ctx context.Context, r Resolved, passthrough bool, machine string, i
 		d.Notice = fmt.Sprintf("micropod docker: %s does not answer as a Micropod engine; using it because it was "+
 			"given explicitly", describe(r))
 	default:
-		hint := "unset " + string(r.Source) + " for the Micropod engine"
+		hint := wayBack(r.Source) + " for the Micropod engine"
 		if r.Source == SourceConfig {
 			hint = "`docker context use default` switches to the Micropod engine"
 		}
@@ -259,6 +270,35 @@ func Decide(ctx context.Context, r Resolved, passthrough bool, machine string, i
 			"(%s; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)", describe(r), hint)
 	}
 	return d, nil
+}
+
+// wayBack is how to address the Micropod engine instead of what source
+// chose.
+func wayBack(source Source) string {
+	if source == SourceConfig {
+		return "`docker context use micropod`"
+	}
+	return "unset " + string(source)
+}
+
+// NotAnsweringError is docker's failure to connect to a configured
+// endpoint that is not answering, and the line that says how to address
+// the Micropod engine.
+type NotAnsweringError struct {
+	Err  error
+	Hint string
+}
+
+func (e *NotAnsweringError) Error() string { return e.Err.Error() + "\n" + e.Hint }
+func (e *NotAnsweringError) Unwrap() error { return e.Err }
+
+// connectError is err as docker reports a failure to reach host.
+func connectError(host string, err error) error {
+	var connect *engine.ConnectError
+	if errors.As(err, &connect) {
+		return connect
+	}
+	return &engine.ConnectError{Host: host, Err: err}
 }
 
 // dead says why a unix socket cannot serve: missing, not a socket, or

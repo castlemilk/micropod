@@ -151,8 +151,14 @@ func (c *CLI) systemPruneCommand() *cobra.Command {
 			var msg bytes.Buffer
 			t := template.Must(template.New("confirmation message").Parse(systemPruneConfirmation))
 			_ = t.Execute(&msg, map[string][]string{"warnings": warnings, "filters": shown})
-			if !force && !c.confirm(msg.String()) {
-				return cancelled()
+			if !force {
+				ok, err := c.confirmOn(cmd, msg.String())
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return cancelled()
+				}
 			}
 			client, ctx, err := c.api(cmd)
 			if err != nil {

@@ -101,7 +101,9 @@ Either is refused while another working docker is installed, which it would hide
 Anything it does not serve fails with "not supported yet" and docker's exit code. A command reaches the machine's socket
 unless an endpoint was configured: one that answers as a Micropod engine (a Cuttlefish runner's socket, for example) is
 used silently; any other is used as configured with one stderr line saying it is not the Micropod engine; only a local
-socket that is gone or refuses connections is replaced by the machine's, with one stderr line.
+socket that is gone or refuses connections is replaced by the machine's, with one stderr line, and only for a command
+that changes nothing (`ps`, `images`, `inspect`, `logs`, …); any other command fails as docker fails, with a line naming
+`docker context use micropod`.
 `MICROPOD_DOCKER_PASSTHROUGH=1` keeps docker's choice, silently.
 
 ## Machine commands

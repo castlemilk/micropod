@@ -801,8 +801,14 @@ func (c *CLI) imagePruneCommand() *cobra.Command {
 			if all {
 				warning = "WARNING! This will remove all images without at least one container associated to them.\nAre you sure you want to continue?"
 			}
-			if !force && !c.confirm(warning) {
-				return cancelled()
+			if !force {
+				ok, err := c.confirmOn(cmd, warning)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return cancelled()
+				}
 			}
 			client, ctx, err := c.api(cmd)
 			if err != nil {

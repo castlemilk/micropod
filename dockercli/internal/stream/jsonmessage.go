@@ -9,6 +9,11 @@ import (
 	"github.com/docker/go-units"
 )
 
+// This file renders the engine's JSON progress messages as the docker CLI
+// (Apache-2.0) renders them, for the same output; the code is Micropod's
+// own re-implementation, checked against docker 29.10.1 by the
+// conformance suite.
+
 // Progress is a JSON message's progressDetail.
 type Progress struct {
 	Current int64  `json:"current,omitempty"`

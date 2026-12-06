@@ -160,11 +160,21 @@ var testOnly = map[string]string{
 	"github.com/creack/pty": "MIT",
 }
 
-// apiSchema says where the inspect types' shapes come from.
-const apiSchema = "The inspect types (internal/apitypes) are Micropod's own declarations of the Engine API's objects,\n" +
-	"written from the published OpenAPI description (https://docs.docker.com/reference/api/engine/, v1.52,\n" +
-	"Apache-2.0) with the Go field names and value types the docker 29 CLI gives them, checked against\n" +
-	"that CLI by the conformance suite. No Docker package is linked.\n"
+// apiSchema says where the inspect types' shapes, the progress display and
+// the messages come from.
+const apiSchema = "Provenance of what follows docker's CLI and Engine API closely:\n\n" +
+	"- The inspect types (internal/apitypes) declare the Engine API's objects with the Go field names,\n" +
+	"  field order, value types and JSON tags of moby's api/types package (github.com/moby/moby/api,\n" +
+	"  Apache-2.0). That is deliberate: docker's --format templates name those Go fields\n" +
+	"  ({{.HostConfig.DNS}}, {{.ID}}), so a command that runs the same templates must present the same\n" +
+	"  names. The declarations were written for Micropod; no moby source file was copied, their comments\n" +
+	"  and code are Micropod's own, and no Docker or moby package is linked. The conformance suite checks\n" +
+	"  them against the docker 29.10.1 CLI.\n" +
+	"- The progress display (internal/stream/jsonmessage.go) re-implements the docker CLI's rendering of\n" +
+	"  the engine's JSON progress messages (github.com/docker/cli, Apache-2.0) so that the output is the\n" +
+	"  same; the code is Micropod's own.\n" +
+	"- Error, usage and prompt messages reproduce docker's wording (github.com/docker/cli and\n" +
+	"  github.com/moby/moby, Apache-2.0) so that scripts which match docker's output keep working.\n"
 
 func TestNotice(t *testing.T) {
 	mods := goList(t, "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}", ".")

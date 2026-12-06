@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Errors, as docker words them.
@@ -307,13 +309,25 @@ func addFile(tw *tar.Writer, p, name string, fi os.FileInfo, seen map[uint64]str
 
 // Untar extracts a stream into dir: no entry leaves dir, a directory is
 // never replaced by a file nor a file by a directory, ownership is not
-// changed.
+// changed, and setuid and setgid bits are not kept. Every entry is made
+// relative to its parent directory's descriptor, reached from dir one
+// component at a time without following a symbolic link (O_NOFOLLOW): a
+// link the archive made, or one already under dir, is never written
+// through, so an entry `x -> /Users/me` followed by `x/.zshrc` is refused
+// rather than written to /Users/me. A file is created anew (O_EXCL), never
+// opened through a link; a hard link must name an entry inside dir,
+// reached the same way.
 func Untar(r io.Reader, dir string) error {
 	tr := tar.NewReader(r)
 	dir = filepath.Clean(dir)
+	root, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return &os.PathError{Op: "open", Path: dir, Err: err}
+	}
+	defer unix.Close(root)
 	type dirTime struct {
-		path string
-		t    time.Time
+		parts []string
+		t     time.Time
 	}
 	var dirs []dirTime
 	for {
@@ -329,88 +343,163 @@ func Untar(r io.Reader, dir string) error {
 			continue
 		}
 		p := filepath.Join(dir, name)
-		if !inside(dir, p) {
+		if !inside(dir, p) || p == dir {
 			return fmt.Errorf("invalid tar entry %q: it leaves the destination", hdr.Name)
 		}
-		if parent := filepath.Dir(p); parent != dir {
-			if _, err := os.Lstat(parent); os.IsNotExist(err) {
-				if err := os.MkdirAll(parent, 0o755); err != nil {
-					return err
-				}
-			}
+		if err := extract(root, dir, p, hdr, tr); err != nil {
+			return err
 		}
-		if fi, err := os.Lstat(p); err == nil {
-			switch {
-			case fi.IsDir() && hdr.Typeflag != tar.TypeDir:
-				return fmt.Errorf("cannot overwrite directory %q with non-directory %q", p, dir)
-			case !fi.IsDir() && hdr.Typeflag == tar.TypeDir:
-				return fmt.Errorf("cannot overwrite non-directory %q with directory %q", p, dir)
-			case !fi.IsDir():
-				if err := os.Remove(p); err != nil {
-					return err
-				}
-			}
-		}
-		mode := hdr.FileInfo().Mode()
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if fi, err := os.Lstat(p); err != nil || !fi.IsDir() {
-				if err := os.Mkdir(p, mode.Perm()); err != nil {
-					return err
-				}
-			}
-			dirs = append(dirs, dirTime{p, hdr.ModTime})
-		case tar.TypeReg, tar.TypeRegA:
-			f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
-			if err != nil {
-				return err
-			}
-			if _, err := io.Copy(f, tr); err != nil {
-				_ = f.Close()
-				return err
-			}
-			if err := f.Close(); err != nil {
-				return err
-			}
-		case tar.TypeSymlink:
-			target := filepath.Join(filepath.Dir(p), hdr.Linkname)
-			if filepath.IsAbs(hdr.Linkname) {
-				target = filepath.Join(dir, hdr.Linkname)
-			}
-			if !inside(dir, target) {
-				return fmt.Errorf("invalid symlink %q -> %q: it leaves the destination", p, hdr.Linkname)
-			}
-			if err := os.Symlink(hdr.Linkname, p); err != nil {
-				return err
-			}
-			continue
-		case tar.TypeLink:
-			target := filepath.Join(dir, filepath.Clean(filepath.FromSlash(hdr.Linkname)))
-			if !inside(dir, target) {
-				return fmt.Errorf("invalid hardlink %q -> %q: it leaves the destination", p, hdr.Linkname)
-			}
-			if err := os.Link(target, p); err != nil {
-				return err
-			}
-		case tar.TypeXGlobalHeader:
-			continue
-		default:
-			// Devices, FIFOs and the like are not made on the Mac.
-			continue
-		}
-		if hdr.Typeflag != tar.TypeLink {
-			if err := os.Chmod(p, mode.Perm()|mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky)); err != nil {
-				return err
-			}
-			if hdr.Typeflag != tar.TypeDir {
-				_ = os.Chtimes(p, hdr.ModTime, hdr.ModTime)
-			}
+		if hdr.Typeflag == tar.TypeDir {
+			dirs = append(dirs, dirTime{components(dir, p), hdr.ModTime})
 		}
 	}
 	for _, d := range dirs {
-		_ = os.Chtimes(d.path, d.t, d.t)
+		parent, err := openParent(root, d.parts[:len(d.parts)-1], false, "")
+		if err != nil {
+			continue
+		}
+		ts := []unix.Timespec{unix.NsecToTimespec(d.t.UnixNano()), unix.NsecToTimespec(d.t.UnixNano())}
+		_ = unix.UtimesNanoAt(parent, d.parts[len(d.parts)-1], ts, unix.AT_SYMLINK_NOFOLLOW)
+		unix.Close(parent)
 	}
 	return nil
+}
+
+// components is p's path below dir, one name each.
+func components(dir, p string) []string {
+	rel, _ := filepath.Rel(dir, p)
+	return strings.Split(rel, string(filepath.Separator))
+}
+
+// extract makes one entry at p (inside dir, whose descriptor is root).
+func extract(root int, dir, p string, hdr *tar.Header, content io.Reader) error {
+	parts := components(dir, p)
+	base := parts[len(parts)-1]
+	parent, err := openParent(root, parts[:len(parts)-1], true, hdr.Name)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(parent)
+	var st unix.Stat_t
+	exists := unix.Fstatat(parent, base, &st, unix.AT_SYMLINK_NOFOLLOW) == nil
+	isDir := exists && st.Mode&unix.S_IFMT == unix.S_IFDIR
+	switch {
+	case isDir && hdr.Typeflag != tar.TypeDir:
+		return fmt.Errorf("cannot overwrite directory %q with non-directory %q", p, dir)
+	case exists && !isDir && hdr.Typeflag == tar.TypeDir:
+		return fmt.Errorf("cannot overwrite non-directory %q with directory %q", p, dir)
+	case exists && !isDir:
+		if err := unix.Unlinkat(parent, base, 0); err != nil {
+			return &os.PathError{Op: "unlink", Path: p, Err: err}
+		}
+	}
+	mode := hdr.FileInfo().Mode()
+	// Permission bits, and a directory's sticky bit; never setuid or
+	// setgid (docker cp keeps them; a container's setuid file is not one
+	// on the Mac).
+	perm := uint32(mode.Perm())
+	if hdr.Typeflag == tar.TypeDir && mode&os.ModeSticky != 0 {
+		perm |= unix.S_ISVTX
+	}
+	switch hdr.Typeflag {
+	case tar.TypeDir:
+		if !isDir {
+			if err := unix.Mkdirat(parent, base, perm&0o777); err != nil {
+				return &os.PathError{Op: "mkdir", Path: p, Err: err}
+			}
+		}
+	case tar.TypeReg, tar.TypeRegA:
+		fd, err := unix.Openat(parent, base, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, perm&0o777)
+		if err != nil {
+			return &os.PathError{Op: "create", Path: p, Err: err}
+		}
+		f := os.NewFile(uintptr(fd), p)
+		if _, err := io.Copy(f, content); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if err := f.Chmod(os.FileMode(perm)); err != nil {
+			_ = f.Close()
+			return err
+		}
+		_ = unix.Futimes(fd, []unix.Timeval{unix.NsecToTimeval(hdr.ModTime.UnixNano()), unix.NsecToTimeval(hdr.ModTime.UnixNano())})
+		return f.Close()
+	case tar.TypeSymlink:
+		target := filepath.Join(filepath.Dir(p), hdr.Linkname)
+		if filepath.IsAbs(hdr.Linkname) {
+			target = filepath.Join(dir, hdr.Linkname)
+		}
+		if !inside(dir, target) {
+			return fmt.Errorf("invalid symlink %q -> %q: it leaves the destination", p, hdr.Linkname)
+		}
+		if err := unix.Symlinkat(hdr.Linkname, parent, base); err != nil {
+			return &os.PathError{Op: "symlink", Path: p, Err: err}
+		}
+		return nil
+	case tar.TypeLink:
+		target := filepath.Join(dir, filepath.Clean(filepath.FromSlash(hdr.Linkname)))
+		if !inside(dir, target) || target == dir {
+			return fmt.Errorf("invalid hardlink %q -> %q: it leaves the destination", p, hdr.Linkname)
+		}
+		tparts := components(dir, target)
+		tparent, err := openParent(root, tparts[:len(tparts)-1], false, hdr.Name)
+		if err != nil {
+			return err
+		}
+		defer unix.Close(tparent)
+		// Flags 0: a link to the entry itself, never through a symlink it
+		// may be.
+		if err := unix.Linkat(tparent, tparts[len(tparts)-1], parent, base, 0); err != nil {
+			return &os.PathError{Op: "link", Path: p, Err: err}
+		}
+		return nil
+	default:
+		// Devices, FIFOs, global headers and the like are not made on the
+		// Mac.
+		return nil
+	}
+	if err := unix.Fchmodat(parent, base, perm, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return &os.PathError{Op: "chmod", Path: p, Err: err}
+	}
+	return nil
+}
+
+// openParent opens the directory that parts name below root, one
+// component at a time and never through a symbolic link; with create, a
+// missing component is made (0755). entry names the archive entry an error
+// is about.
+func openParent(root int, parts []string, create bool, entry string) (int, error) {
+	fd, err := unix.Openat(root, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	for i, part := range parts {
+		next, err := unix.Openat(fd, part, flags, 0)
+		if err == unix.ENOENT && create {
+			if err := unix.Mkdirat(fd, part, 0o755); err != nil && err != unix.EEXIST {
+				unix.Close(fd)
+				return -1, &os.PathError{Op: "mkdir", Path: filepath.Join(parts[:i+1]...), Err: err}
+			}
+			next, err = unix.Openat(fd, part, flags, 0)
+		}
+		if err != nil {
+			var st unix.Stat_t
+			symlink := unix.Fstatat(fd, part, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFLNK
+			unix.Close(fd)
+			switch {
+			case symlink:
+				return -1, fmt.Errorf("invalid tar entry %q: %s is a symbolic link, which cp does not write through",
+					entry, filepath.Join(parts[:i+1]...))
+			case err == unix.ENOTDIR:
+				return -1, fmt.Errorf("invalid tar entry %q: %s is not a directory", entry, filepath.Join(parts[:i+1]...))
+			}
+			return -1, &os.PathError{Op: "open", Path: filepath.Join(parts[:i+1]...), Err: err}
+		}
+		unix.Close(fd)
+		fd = next
+	}
+	return fd, nil
 }
 
 func inside(dir, p string) bool {

@@ -714,8 +714,14 @@ func (c *CLI) containerPruneCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !force && !c.confirm("WARNING! This will remove all stopped containers.\nAre you sure you want to continue?") {
-				return cancelled()
+			if !force {
+				ok, err := c.confirmOn(cmd, "WARNING! This will remove all stopped containers.\nAre you sure you want to continue?")
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return cancelled()
+				}
 			}
 			client, ctx, err := c.api(cmd)
 			if err != nil {

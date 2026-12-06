@@ -67,6 +67,23 @@ func (c *CLI) confirm(message string) bool {
 	return sc.Scan() && strings.EqualFold(strings.TrimSpace(sc.Text()), "y")
 }
 
+// confirmOn is confirm for a command that changes the engine: the engine
+// is resolved first (a configured one that is not answering fails here,
+// before the question), and the question names it when it is not a
+// Micropod engine.
+func (c *CLI) confirmOn(cmd *cobra.Command, message string) (bool, error) {
+	d, err := c.Decide(cmd.Context())
+	if err != nil {
+		return false, err
+	}
+	if d.Host != c.machineHost() && (d.Identity == nil || !d.Identity.Micropod) {
+		question := "\nAre you sure you want to continue?"
+		message = strings.Replace(message, question,
+			"\nThis acts on the engine at "+d.Host+", which is not a Micropod engine."+question, 1)
+	}
+	return c.confirm(message), nil
+}
+
 // cancelled ends a command the user declined, as docker does: nothing
 // more printed, exit 0.
 func cancelled() error { return &StatusError{Code: exitOK} }

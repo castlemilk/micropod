@@ -226,8 +226,14 @@ func (c *CLI) volumePruneCommand() *cobra.Command {
 				flt.Add("all", "true")
 				warning = "WARNING! This will remove all local volumes not used by at least one container.\nAre you sure you want to continue?"
 			}
-			if !force && !c.confirm(warning) {
-				return cancelled()
+			if !force {
+				ok, err := c.confirmOn(cmd, warning)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return cancelled()
+				}
 			}
 			client, ctx, err := c.api(cmd)
 			if err != nil {
@@ -629,8 +635,14 @@ func (c *CLI) networkPruneCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !force && !c.confirm("WARNING! This will remove all custom networks not used by at least one container.\nAre you sure you want to continue?") {
-				return cancelled()
+			if !force {
+				ok, err := c.confirmOn(cmd, "WARNING! This will remove all custom networks not used by at least one container.\nAre you sure you want to continue?")
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return cancelled()
+				}
 			}
 			client, ctx, err := c.api(cmd)
 			if err != nil {

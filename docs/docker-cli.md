@@ -44,8 +44,11 @@ and `exec -it` as docker's do. A flag that needs a newer Engine API than the eng
 `--format` templates run as docker runs them: over the Engine API's objects as typed values first (docker's Go field
 names such as `ID` and `DNS`, zero values for what the engine leaves out, `<nil>` for an absent `State.Health`, a whole
 object printed as a Go struct), and over the engine's JSON only when that fails, so `{{.Id}}` and `{{.HostConfig.Dns}}`
-work too. The types are Micropod's own declarations of the API's schema (`dockercli/internal/apitypes`, from the
-published OpenAPI description, v1.52), checked against docker 29.10.1 by the conformance suite.
+work too. The types (`dockercli/internal/apitypes`) declare the API's objects with the Go field names, field order,
+value types and JSON tags of moby's `api/types` (Apache-2.0), because docker's templates name those Go fields. They were
+written for Micropod: no moby source file was copied, the comments and code are Micropod's own, no Docker or moby
+package is linked, and the conformance suite checks them against docker 29.10.1. `dockercli/NOTICE` says the same, and
+that the progress display re-implements the docker CLI's and the messages reproduce docker's wording.
 
 ### What does not match docker yet
 
@@ -59,6 +62,15 @@ Measured against docker 29.10.1 by the conformance suite (below); every step tha
   progress line while it copies (the final screen is the same).
 - `docker stats` without `--no-stream` follows containers that start and stop (the engine's events) and redraws as
   docker does; the suite checks `--no-stream` only, the stream by hand.
+- On purpose, `docker cp` from a container is stricter than docker:
+  - It never writes through a symbolic link, whether the archive made it or it was already in the destination. A
+    stream with `x -> /Users/me` and then `x/.zshrc` is refused instead of writing `/Users/me/.zshrc`.
+  - Each entry is created relative to its parent directory's descriptor, reached without following links.
+  - A hard link must name an entry inside the destination.
+  - Setuid and setgid bits are not kept. docker 29.10.1 keeps them (checked with its CLI); a directory's sticky bit is
+    kept.
+- A command that can change or remove something is never sent to the Micropod engine in place of a configured
+  endpoint that is not answering (see below). docker has no such fallback at all.
 
 ## Which engine a command reaches
 
@@ -70,7 +82,7 @@ rule, which never replaces an engine someone configured:
 | --- | --- |
 | nothing chose one (the default) | the machine's socket, `~/.micropod/hvf/run/docker.sock` (`MICROPOD_HVF_ROOT` moves it), silently |
 | it answers as a Micropod engine | used, silently |
-| `DOCKER_HOST`, `DOCKER_CONTEXT` or the current context names a local unix socket that is missing or refuses connections (a removed runtime, a stale context) | replaced by the machine's socket, with one stderr line: `micropod docker: DOCKER_HOST=… is not answering (no such socket); using the Micropod engine at … instead` |
+| `DOCKER_HOST`, `DOCKER_CONTEXT` or the current context names a local unix socket that is missing or refuses connections (a removed runtime, a stale context) | a command that changes nothing (`ps`, `images`, `inspect`, `logs`, `events`, `stats`, `version`, `info`, `system df`, the `ls` and `inspect` of each object): replaced by the machine's socket, with one stderr line, `micropod docker: DOCKER_HOST=… is not answering (no such socket); using the Micropod engine at … instead`. Every other command (`run`, `create`, `start`, `stop`, `rm`, `rmi`, `tag`, `pull`, `cp`, `exec`, every prune, every create and rm of a volume or network, …): docker's failure to connect, exit 1, and one line saying how to address the Micropod engine (`docker context use micropod`, or unset `DOCKER_HOST` or `DOCKER_CONTEXT`). A command that can change or remove something never lands on an engine nobody addressed; on a rig that would be the shared CI engine. `dockercli/internal/cli/access.go` classifies every command, and a command it does not classify counts as one that changes things |
 | any other endpoint, from the command line or the environment: every `tcp://`, any unix socket that answers (another runtime) | used as configured, with one stderr line saying it is not the Micropod engine and how to reach it |
 | an endpoint this command cannot reach: `ssh://`, `npipe://`, a context with TLS material, a `tcp://` host under `DOCKER_TLS_VERIFY` | an error that names it; nothing falls back to the local engine |
 | a context that does not exist | docker's error (`Failed to initialize: unable to resolve docker endpoint: …`) |
@@ -83,6 +95,10 @@ Cuttlefish runner's socket. So a runner whose Docker configuration selects its o
 points at a removed runtime's socket reaches the engine, and an engine someone chose on purpose (a build box over
 `tcp://`, another runtime) is used, with a line that says it is not Micropod's. The identity check is the ping that API
 version negotiation needs anyway, bounded by 3 s.
+
+A command that asks before it removes (each prune without `-f`) resolves the engine first: one that cannot be reached
+fails before the question, and the question names an engine that is not a Micropod engine (`This acts on the engine at
+unix://…, which is not a Micropod engine.`) before docker's `Are you sure you want to continue? [y/N]`.
 
 `docker context ls` and `inspect` show the default context's endpoint as the machine's socket, where docker shows
 `unix:///var/run/docker.sock`, because that is where this command goes. `inspect` reports a context's TLS material as
