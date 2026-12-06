@@ -40,11 +40,11 @@ enum DockerCommands {
                                     links Micropod's own docker command (micropod-docker, in the
                                     app bundle; no part of Docker's) as `docker` and
                                     `docker-compose` in ~/.micropod/bin (Micropod's links only).
-                                    It serves only version, info and context so far: nothing links
-                                    it by itself, and a `docker` on PATH would let tools that check
-                                    for one go on and fail. --on-path also links ~/.local/bin
-                                    (MICROPOD_DOCKER_LINK_DIR) where the name is free or already
-                                    Micropod's. Refused while another working docker is installed
+                                    Until it serves run, build and compose (`serves` in status),
+                                    nothing links it by itself, and --on-path also links
+                                    ~/.local/bin (MICROPOD_DOCKER_LINK_DIR) where the name is free
+                                    or already Micropod's; once it serves all three, that is the
+                                    default (and `setup --docker` installs it). Refused while another working docker is installed
                                     (it would be hidden), unless --force. Idempotent; downloads
                                     nothing.
           micropod docker cli status [--json]
@@ -149,7 +149,9 @@ enum DockerCommands {
         let command = dockerCommand(client, environment: environment)
         switch sub {
         case "install":
-            try emitCLI(try command.install(onPath: parsed.has("--on-path"), force: parsed.has("--force")), json: json)
+            try emitCLI(
+                try command.install(onPath: parsed.has("--on-path") ? true : nil, force: parsed.has("--force")),
+                json: json)
         case "uninstall", "rm", "remove":
             try emitCLI(try command.uninstall(), json: json)
         case "status":

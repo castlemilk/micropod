@@ -207,7 +207,10 @@ func TestContextsWithTLSMaterial(t *testing.T) {
 func TestServesListsTheCommandsThisBuildServes(t *testing.T) {
 	f := newFixture(t, "")
 	r := f.run(nil, ServesFlag)
-	if r.code != 0 || r.out != `["context","info","version"]`+"\n" {
+	want := `["attach","container","context","cp","create","diff","events","exec","image","images","info","inspect","kill",` +
+		`"logs","network","pause","port","ps","pull","rename","restart","rm","rmi","run","start","stats","stop",` +
+		`"system","tag","top","unpause","version","volume","wait"]` + "\n"
+	if r.code != 0 || r.out != want {
 		t.Fatalf("%+v", r)
 	}
 	if strings.Contains(f.run(nil, "--help").out, "micropod-serves") {
@@ -248,7 +251,7 @@ func TestVersionAndHelpSayMicropod(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	r = f.run(nil, "--help")
-	for _, want := range []string{"  version      Show the Docker version information", "  run        * Create and run",
+	for _, want := range []string{"  version      Show the Docker version information", "  run          Create and run", "  build      * Build an image",
 		"  swarm      - Manage Swarm", "  context      Manage contexts", DocsURL} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("help lacks %q:\n%s", want, r.out)
@@ -265,9 +268,10 @@ func TestCommandsNotServedFailLoudly(t *testing.T) {
 		code int
 		want string
 	}{
-		{[]string{"run", "--rm", "-it", "alpine", "sh"}, 125, "docker: `docker run` is not supported yet"},
-		{[]string{"ps", "-a"}, 1, "micropod docker: `docker ps` is not supported yet"},
-		{[]string{"image", "ls"}, 1, "micropod docker: `docker image ls` is not supported yet"},
+		{[]string{"build", "-t", "x", "."}, 1, "micropod docker: `docker build` is not supported yet"},
+		{[]string{"push", "alpine"}, 1, "micropod docker: `docker push` is not supported yet"},
+		{[]string{"image", "push", "alpine"}, 1, "micropod docker: `docker image push` is not supported yet"},
+		{[]string{"container", "commit", "x"}, 1, "micropod docker: `docker container commit` is not supported yet"},
 		{[]string{"compose", "up", "-d"}, 1, "micropod docker: `docker compose up` is not supported yet"},
 		{[]string{"buildx", "build", "."}, 1, "micropod docker: `docker buildx build` is not supported yet"},
 		{[]string{"swarm", "init"}, 1, "micropod docker: `docker swarm init` is not available: Micropod engines run no swarm"},

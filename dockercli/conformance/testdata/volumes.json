@@ -1,0 +1,414 @@
+{
+  "name": "volumes",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "volume",
+        "ls"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "DRIVER    VOLUME NAME\nlocal     d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\nlocal     data\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      },
+      "oracle": {
+        "stdout": "DRIVER    VOLUME NAME\nlocal     d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\nlocal     data\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "ls",
+        "-q"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\ndata\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      },
+      "oracle": {
+        "stdout": "d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\ndata\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "ls",
+        "--format",
+        "json"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.docker.volume.anonymous=\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/micropod/volumes/d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Name\":\"d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.example.team=infra\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/micropod/volumes/data\",\"Name\":\"data\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.docker.volume.anonymous=\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/micropod/volumes/d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Name\":\"d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.example.team=infra\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/micropod/volumes/data\",\"Name\":\"data\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "ls",
+        "--format",
+        "{{.Name}} {{.Labels}} {{.Size}} {{.Links}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0 com.docker.volume.anonymous= N/A N/A\ndata com.example.team=infra N/A N/A\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      },
+      "oracle": {
+        "stdout": "d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0 com.docker.volume.anonymous= N/A N/A\ndata com.example.team=infra N/A N/A\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "ls",
+        "--filter",
+        "label=com.example.team=infra"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "DRIVER    VOLUME NAME\nlocal     data\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes?filters={\"label\":{\"com.example.team=infra\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "DRIVER    VOLUME NAME\nlocal     data\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes?filters={\"label\":{\"com.example.team=infra\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "create",
+        "v1",
+        "--label",
+        "a=b",
+        "-o",
+        "type=tmpfs"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "v1\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /volumes/create {\"Driver\":\"local\",\"DriverOpts\":{\"type\":\"tmpfs\"},\"Labels\":{\"a\":\"b\"},\"Name\":\"v1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "v1\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /volumes/create {\"Driver\":\"local\",\"DriverOpts\":{\"type\":\"tmpfs\"},\"Labels\":{\"a\":\"b\"},\"Name\":\"v1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "create",
+        "--name",
+        "a",
+        "b"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "conflicting options: cannot specify a volume-name through both --name and as a positional arg\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "conflicting options: cannot specify a volume-name through both --name and as a positional arg\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "inspect",
+        "v1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[\n    {\n        \"CreatedAt\": \"2019-06-01T00:01:00Z\",\n        \"Driver\": \"local\",\n        \"Labels\": {\n            \"a\": \"b\"\n        },\n        \"Mountpoint\": \"/var/lib/micropod/volumes/v1\",\n        \"Name\": \"v1\",\n        \"Scope\": \"local\"\n    }\n]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes/v1"
+        ]
+      },
+      "oracle": {
+        "stdout": "[\n    {\n        \"CreatedAt\": \"2019-06-01T00:01:00Z\",\n        \"Driver\": \"local\",\n        \"Labels\": {\n            \"a\": \"b\"\n        },\n        \"Mountpoint\": \"/var/lib/micropod/volumes/v1\",\n        \"Name\": \"v1\",\n        \"Scope\": \"local\"\n    }\n]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes/v1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "inspect",
+        "-f",
+        "{{.Mountpoint}} {{.Driver}}",
+        "v1",
+        "data"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "/var/lib/micropod/volumes/v1 local\n/var/lib/micropod/volumes/data local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes/data",
+          "GET /volumes/v1"
+        ]
+      },
+      "oracle": {
+        "stdout": "/var/lib/micropod/volumes/v1 local\n/var/lib/micropod/volumes/data local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes/data",
+          "GET /volumes/v1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "inspect",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[]\n",
+        "stderr": "Error response from daemon: get nope: no such volume\n",
+        "code": 1,
+        "requests": [
+          "GET /volumes/nope"
+        ]
+      },
+      "oracle": {
+        "stdout": "[]\n",
+        "stderr": "Error response from daemon: get nope: no such volume\n",
+        "code": 1,
+        "requests": [
+          "GET /volumes/nope"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "rm",
+        "v1",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "v1\n",
+        "stderr": "Error response from daemon: get nope: no such volume\n",
+        "code": 1,
+        "requests": [
+          "DELETE /volumes/nope",
+          "DELETE /volumes/v1"
+        ]
+      },
+      "oracle": {
+        "stdout": "v1\n",
+        "stderr": "Error response from daemon: get nope: no such volume\n",
+        "code": 1,
+        "requests": [
+          "DELETE /volumes/nope",
+          "DELETE /volumes/v1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "prune"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "y\n",
+      "micropod": {
+        "stdout": "WARNING! This will remove anonymous local volumes not used by at least one container.\nAre you sure you want to continue? [y/N] Deleted Volumes:\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\n\nTotal reclaimed space: 4.096kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /volumes/prune"
+        ]
+      },
+      "oracle": {
+        "stdout": "WARNING! This will remove anonymous local volumes not used by at least one container.\nAre you sure you want to continue? [y/N] Deleted Volumes:\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\n\nTotal reclaimed space: 4.096kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /volumes/prune"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "prune",
+        "-f",
+        "-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Deleted Volumes:\ndata\n\nTotal reclaimed space: 4.096kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /volumes/prune?filters={\"all\":{\"true\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Deleted Volumes:\ndata\n\nTotal reclaimed space: 4.096kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /volumes/prune?filters={\"all\":{\"true\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "ls"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "DRIVER    VOLUME NAME\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      },
+      "oracle": {
+        "stdout": "DRIVER    VOLUME NAME\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "bogus"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: unknown command: docker volume bogus\n\nUsage:  docker volume COMMAND\n\nRun 'docker volume --help' for more information\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: unknown command: docker volume bogus\n\nUsage:  docker volume COMMAND\n\nRun 'docker volume --help' for more information\n",
+        "code": 1
+      }
+    }
+  ]
+}

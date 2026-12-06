@@ -165,12 +165,15 @@ func TestDecide(t *testing.T) {
 		name        string
 		r           Resolved
 		passthrough bool
+		readOnly    bool
 		host        string
 		notice      string // a substring; "" means no notice
 		err         string
 	}{
 		{name: "nothing chosen: the machine, silently", r: Resolved{Source: SourceDefault, Host: DockerDefaultHost, Context: "default"},
 			host: machine},
+		{name: "nothing chosen, a command that changes things: the machine, silently",
+			r: Resolved{Source: SourceDefault, Host: DockerDefaultHost, Context: "default"}, readOnly: false, host: machine},
 		{name: "ambient Micropod proxy: kept, silently", r: Resolved{Source: SourceEnvHost, Host: runner, Value: runner},
 			host: runner},
 		{name: "the current context on a Micropod proxy: kept, silently",
@@ -185,12 +188,21 @@ func TestDecide(t *testing.T) {
 			r: Resolved{Source: SourceEnvHost, Host: remote, Value: remote}, host: remote, notice: "using it as configured"},
 		{name: "ambient socket that answers slowly: used as configured",
 			r: Resolved{Source: SourceEnvHost, Host: slow, Value: slow}, host: slow, notice: "using it as configured"},
-		{name: "ambient socket that does not exist: replaced",
-			r: Resolved{Source: SourceEnvContext, Host: gone, Value: "desktop-linux"}, host: machine,
+		{name: "ambient socket that does not exist: replaced for a command that changes nothing",
+			r: Resolved{Source: SourceEnvContext, Host: gone, Value: "desktop-linux"}, readOnly: true, host: machine,
 			notice: "micropod docker: DOCKER_CONTEXT=desktop-linux (" + gone + ") is not answering (no such socket); using the Micropod engine at " + machine + " instead (MICROPOD_DOCKER_PASSTHROUGH=1 keeps it)"},
-		{name: "ambient socket that refuses connections: replaced",
-			r: Resolved{Source: SourceConfig, Host: refusing, Value: "colima"}, host: machine,
+		{name: "ambient socket that refuses connections: replaced for a command that changes nothing",
+			r: Resolved{Source: SourceConfig, Host: refusing, Value: "colima"}, readOnly: true, host: machine,
 			notice: "is not answering (it refuses connections)"},
+		{name: "a stale current context, a command that changes things: docker's failure, never the machine",
+			r: Resolved{Source: SourceConfig, Host: gone, Value: "desktop-linux"},
+			err: "failed to connect to the docker API at " + gone + "; check if the path is correct and if the daemon is running: " +
+				"dial unix: connect: no such file or directory\nmicropod docker: the current context \"desktop-linux\" (" + gone +
+				") is not answering (no such socket); this command can change what it acts on, so it is not sent to the " +
+				"Micropod engine instead (`docker context use micropod` addresses the Micropod engine)"},
+		{name: "a stopped runtime under DOCKER_HOST, a command that changes things: docker's failure",
+			r:   Resolved{Source: SourceEnvHost, Host: refusing, Value: refusing},
+			err: "Cannot connect to the Docker daemon at " + refusing + ". Is the docker daemon running?\nmicropod docker: DOCKER_HOST=" + refusing + " is not answering (it refuses connections); this command can change what it acts on, so it is not sent to the Micropod engine instead (unset DOCKER_HOST addresses the Micropod engine)"},
 		{name: "ambient ssh:// is refused by name, nothing else tried",
 			r:   Resolved{Source: SourceEnvHost, Host: "ssh://u@box", Value: "ssh://u@box"},
 			err: "micropod docker: DOCKER_HOST=ssh://u@box: the ssh:// docker host scheme is not supported yet"},
@@ -215,7 +227,7 @@ func TestDecide(t *testing.T) {
 		{name: "passthrough of nothing: docker's default", r: Resolved{Source: SourceDefault, Host: DockerDefaultHost},
 			passthrough: true, host: DockerDefaultHost},
 	} {
-		d, err := Decide(context.Background(), tc.r, tc.passthrough, machine, ids.identify)
+		d, err := Decide(context.Background(), tc.r, tc.passthrough, tc.readOnly, machine, ids.identify)
 		if tc.err != "" {
 			if err == nil || !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("%s: error %v, want %q", tc.name, err, tc.err)
@@ -237,8 +249,8 @@ func TestDecide(t *testing.T) {
 		}
 	}
 	ids.asked = nil
-	_, _ = Decide(context.Background(), Resolved{Source: SourceDefault}, false, machine, ids.identify)
-	_, _ = Decide(context.Background(), Resolved{Source: SourceEnvHost, Host: orb}, true, machine, ids.identify)
+	_, _ = Decide(context.Background(), Resolved{Source: SourceDefault}, false, false, machine, ids.identify)
+	_, _ = Decide(context.Background(), Resolved{Source: SourceEnvHost, Host: orb}, true, false, machine, ids.identify)
 	if len(ids.asked) != 0 {
 		t.Fatalf("the default and passthrough identify nothing: asked %v", ids.asked)
 	}

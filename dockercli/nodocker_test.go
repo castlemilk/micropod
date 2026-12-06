@@ -145,10 +145,36 @@ func TestTheProgramStartsAndFetchesNothingOfDockers(t *testing.T) {
 // licences are the SPDX identifiers of the modules the program links,
 // reviewed by hand: a new module fails TestNotice until it is added here.
 var licences = map[string]string{
-	"github.com/docker/go-units": "Apache-2.0",
-	"github.com/spf13/cobra":     "Apache-2.0",
-	"github.com/spf13/pflag":     "BSD-3-Clause",
+	"github.com/distribution/reference":   "Apache-2.0",
+	"github.com/docker/go-units":          "Apache-2.0",
+	"github.com/opencontainers/go-digest": "Apache-2.0",
+	"github.com/spf13/cobra":              "Apache-2.0",
+	"github.com/spf13/pflag":              "BSD-3-Clause",
+	"golang.org/x/sys":                    "BSD-3-Clause",
+	"golang.org/x/term":                   "BSD-3-Clause",
 }
+
+// testOnly are modules only the tests use (not in the binary), reviewed
+// the same way and named in the NOTICE.
+var testOnly = map[string]string{
+	"github.com/creack/pty": "MIT",
+}
+
+// apiSchema says where the inspect types' shapes, the progress display and
+// the messages come from.
+const apiSchema = "Provenance of what follows docker's CLI and Engine API closely:\n\n" +
+	"- The inspect types (internal/apitypes) declare the Engine API's objects with the Go field names,\n" +
+	"  field order, value types and JSON tags of moby's api/types package (github.com/moby/moby/api,\n" +
+	"  Apache-2.0). That is deliberate: docker's --format templates name those Go fields\n" +
+	"  ({{.HostConfig.DNS}}, {{.ID}}), so a command that runs the same templates must present the same\n" +
+	"  names. The declarations were written for Micropod; no moby source file was copied, their comments\n" +
+	"  and code are Micropod's own, and no Docker or moby package is linked. The conformance suite checks\n" +
+	"  them against the docker 29.10.1 CLI.\n" +
+	"- The progress display (internal/stream/jsonmessage.go) re-implements the docker CLI's rendering of\n" +
+	"  the engine's JSON progress messages (github.com/docker/cli, Apache-2.0) so that the output is the\n" +
+	"  same; the code is Micropod's own.\n" +
+	"- Error, usage and prompt messages reproduce docker's wording (github.com/docker/cli and\n" +
+	"  github.com/moby/moby, Apache-2.0) so that scripts which match docker's output keep working.\n"
 
 func TestNotice(t *testing.T) {
 	mods := goList(t, "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}", ".")
@@ -191,7 +217,18 @@ func writeNotice(t *testing.T, linked []string) {
 		f := strings.Fields(m)
 		fmt.Fprintf(&b, "  %s %s (%s)\n", f[0], f[1], licences[f[0]])
 	}
-	b.WriteString("  The Go standard library and runtime (BSD-3-Clause)\n")
+	b.WriteString("  The Go standard library and runtime (BSD-3-Clause)\n\n")
+	b.WriteString(apiSchema)
+	b.WriteString("\nOnly the tests (not the program) use:\n\n")
+	var tests []string
+	for m := range testOnly {
+		tests = append(tests, m)
+	}
+	sort.Strings(tests)
+	for _, m := range tests {
+		v := goList(t, "-m", "-f", "{{.Version}}", m)[0]
+		fmt.Fprintf(&b, "  %s %s (%s)\n", m, v, testOnly[m])
+	}
 	for _, m := range linked {
 		f := strings.Fields(m)
 		dir := goList(t, "-m", "-f", "{{.Dir}}", f[0])[0]

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/castlemilk/micropod/dockercli/internal/buildinfo"
 	"github.com/castlemilk/micropod/dockercli/internal/config"
@@ -79,6 +80,8 @@ type CLI struct {
 
 	decided *endpoint.Decision
 	client  *engine.Client
+	// readOnly: the command cannot change anything on an engine (access.go).
+	readOnly bool
 
 	// identify is replaced in tests.
 	identify endpoint.Identifier
@@ -125,12 +128,13 @@ func (c *CLI) run(ctx context.Context, args []string) int {
 	if err == nil {
 		return exitOK
 	}
+	err = typeNamed{err}
 	var status *StatusError
 	var parse *format.ParseError
 	switch {
 	case errors.As(err, &status):
 		if status.Status != "" {
-			fmt.Fprintln(c.streams.Err, status.Status)
+			fmt.Fprintln(c.streams.Err, goTypeNames.Replace(status.Status))
 		}
 		return status.Code
 	case errors.As(err, &parse):
@@ -140,6 +144,13 @@ func (c *CLI) run(ctx context.Context, args []string) int {
 	fmt.Fprintln(c.streams.Err, err.Error())
 	return exitFailure
 }
+
+// typeNamed is an error whose message names docker's Go types where it
+// would name Micropod's (template errors print the type).
+type typeNamed struct{ error }
+
+func (e typeNamed) Error() string { return goTypeNames.Replace(e.error.Error()) }
+func (e typeNamed) Unwrap() error { return e.error }
 
 func (c *CLI) rootCommand() *cobra.Command {
 	root := &cobra.Command{
@@ -171,6 +182,10 @@ func (c *CLI) rootCommand() *cobra.Command {
 			return cmd.Help()
 		},
 	}
+	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		c.readOnly = isReadOnly(cmd)
+		return c.flagsSupported(cmd)
+	}
 	f := root.Flags()
 	f.StringVar(&c.configFlag, "config", "", "Location of client config files")
 	f.StringVarP(&c.contextFlag, "context", "c", "",
@@ -185,6 +200,9 @@ func (c *CLI) rootCommand() *cobra.Command {
 	f.BoolVar(&c.tlsVerify, "tlsverify", false, "Use TLS and verify the remote")
 	f.BoolVarP(&c.version, "version", "v", false, "Print version information and quit")
 	f.BoolVar(&c.serves, ServesFlag[2:], false, "Print the docker commands this build serves, as JSON")
+	root.PersistentFlags().BoolP("help", "h", false, "Print usage")
+	_ = root.PersistentFlags().MarkShorthandDeprecated("help", "use --help")
+	root.PersistentFlags().Lookup("help").Hidden = true
 	_ = f.MarkHidden(ServesFlag[2:])
 	root.SetFlagErrorFunc(flagError)
 	root.SetHelpTemplate(helpTemplate)
@@ -192,18 +210,46 @@ func (c *CLI) rootCommand() *cobra.Command {
 	cobra.AddTemplateFunc("micropodGroups", groupedCommands)
 
 	for _, cmd := range commands {
-		switch {
-		case cmd.name == "version":
-			root.AddCommand(c.versionCommand())
-		case cmd.name == "info":
-			root.AddCommand(c.infoCommand())
-		case cmd.name == "context":
-			root.AddCommand(c.contextCommand())
-		default:
-			root.AddCommand(stub(cmd))
+		if served := c.topLevel(cmd.name); served != nil && cmd.served {
+			root.AddCommand(served)
+			continue
 		}
+		root.AddCommand(stub(cmd))
 	}
+	for _, sub := range root.Commands() {
+		sub.SetFlagErrorFunc(flagError)
+	}
+	noFlagsInUseLine(root)
 	return root
+}
+
+// flagsSupported is docker's check of flags that need a newer engine API
+// than the engine speaks: named, with both versions.
+func (c *CLI) flagsSupported(cmd *cobra.Command) error {
+	var errs []error
+	var current string
+	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		want := f.Annotations["version"]
+		if !f.Changed || len(want) == 0 {
+			return
+		}
+		if current == "" {
+			client, ctx, err := c.api(cmd)
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			if current, err = client.APIVersion(ctx); err != nil {
+				errs = append(errs, err)
+				return
+			}
+		}
+		if engine.Less(current, want[0]) {
+			errs = append(errs, fmt.Errorf(`"--%s" requires API version %s, but the Docker daemon API version is %s`,
+				f.Name, want[0], current))
+		}
+	})
+	return errors.Join(errs...)
 }
 
 // flagError is docker's answer to a flag it does not know: exit 125.
@@ -324,7 +370,7 @@ func (c *CLI) Decide(ctx context.Context) (endpoint.Decision, error) {
 	if err != nil {
 		return endpoint.Decision{}, err
 	}
-	d, err := endpoint.Decide(ctx, r, c.passthrough(), c.machineHost(), c.identify)
+	d, err := endpoint.Decide(ctx, r, c.passthrough(), c.readOnly, c.machineHost(), c.identify)
 	if err != nil {
 		return endpoint.Decision{}, err
 	}

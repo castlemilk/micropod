@@ -1,0 +1,559 @@
+{
+  "name": "networks",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "network",
+        "ls"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NETWORK ID     NAME      DRIVER    SCOPE\nb5b4a15a54be   bridge    bridge    local\nae38add8ff77   host      host      local\nfe1884ce64b9   none      null      local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      },
+      "oracle": {
+        "stdout": "NETWORK ID     NAME      DRIVER    SCOPE\nb5b4a15a54be   bridge    bridge    local\nae38add8ff77   host      host      local\nfe1884ce64b9   none      null      local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "ls",
+        "-q"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "b5b4a15a54be\nae38add8ff77\nfe1884ce64b9\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      },
+      "oracle": {
+        "stdout": "b5b4a15a54be\nae38add8ff77\nfe1884ce64b9\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "ls",
+        "--no-trunc"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NETWORK ID                                                         NAME      DRIVER    SCOPE\nb5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473   bridge    bridge    local\nae38add8ff774f6e1052bbc7354b3807231b7d82154fc7bdfeb9767547f154ce   host      host      local\nfe1884ce64b9d2646681ce0ba942a83694e294eb1a0713b42606a4166ac79711   none      null      local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      },
+      "oracle": {
+        "stdout": "NETWORK ID                                                         NAME      DRIVER    SCOPE\nb5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473   bridge    bridge    local\nae38add8ff774f6e1052bbc7354b3807231b7d82154fc7bdfeb9767547f154ce   host      host      local\nfe1884ce64b9d2646681ce0ba942a83694e294eb1a0713b42606a4166ac79711   none      null      local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "ls",
+        "--format",
+        "{{.Name}} {{.Driver}} {{.Scope}} {{.IPv4}} {{.IPv6}} {{.Internal}} {{.CreatedAt}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "bridge bridge local true false false 2019-06-01 00:00:01 +0000 UTC\nhost host local true false false 2019-06-01 00:00:01 +0000 UTC\nnone null local true false false 2019-06-01 00:00:01 +0000 UTC\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      },
+      "oracle": {
+        "stdout": "bridge bridge local true false false 2019-06-01 00:00:01 +0000 UTC\nhost host local true false false 2019-06-01 00:00:01 +0000 UTC\nnone null local true false false 2019-06-01 00:00:01 +0000 UTC\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "ls",
+        "--filter",
+        "driver=bridge"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NETWORK ID     NAME      DRIVER    SCOPE\nb5b4a15a54be   bridge    bridge    local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks?filters={\"driver\":{\"bridge\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NETWORK ID     NAME      DRIVER    SCOPE\nb5b4a15a54be   bridge    bridge    local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks?filters={\"driver\":{\"bridge\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "create",
+        "n1",
+        "--label",
+        "x=y",
+        "--subnet",
+        "10.9.0.0/24",
+        "--gateway",
+        "10.9.0.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /networks/create {\"Driver\":\"bridge\",\"IPAM\":{\"Config\":[{\"Gateway\":\"10.9.0.1\",\"Subnet\":\"10.9.0.0/24\"}],\"Driver\":\"default\"},\"Labels\":{\"x\":\"y\"},\"Name\":\"n1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /networks/create {\"Driver\":\"bridge\",\"IPAM\":{\"Config\":[{\"Gateway\":\"10.9.0.1\",\"Subnet\":\"10.9.0.0/24\"}],\"Driver\":\"default\"},\"Labels\":{\"x\":\"y\"},\"Name\":\"n1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "create",
+        "n1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: network with name n1 already exists\n",
+        "code": 1,
+        "requests": [
+          "POST /networks/create {\"Driver\":\"bridge\",\"IPAM\":{\"Driver\":\"default\"},\"Name\":\"n1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: network with name n1 already exists\n",
+        "code": 1,
+        "requests": [
+          "POST /networks/create {\"Driver\":\"bridge\",\"IPAM\":{\"Driver\":\"default\"},\"Name\":\"n1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "create",
+        "n2",
+        "--gateway",
+        "10.0.0.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "every ip-range or gateway must have a corresponding subnet\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "every ip-range or gateway must have a corresponding subnet\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "-f",
+        "{{.Name}} {{.Driver}} {{json .Labels}}",
+        "n1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "n1 bridge {\"x\":\"y\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/n1"
+        ]
+      },
+      "oracle": {
+        "stdout": "n1 bridge {\"x\":\"y\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/n1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[]\n",
+        "stderr": "Error response from daemon: network nope not found\n",
+        "code": 1,
+        "requests": [
+          "GET /networks/nope"
+        ]
+      },
+      "oracle": {
+        "stdout": "[]\n",
+        "stderr": "Error response from daemon: network nope not found\n",
+        "code": 1,
+        "requests": [
+          "GET /networks/nope"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "connect",
+        "n1",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /networks/n1/connect {\"Container\":\"web\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /networks/n1/connect {\"Container\":\"web\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "connect",
+        "n1",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "POST /networks/n1/connect {\"Container\":\"nope\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "POST /networks/n1/connect {\"Container\":\"nope\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "disconnect",
+        "n1",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /networks/n1/disconnect {\"Container\":\"web\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /networks/n1/disconnect {\"Container\":\"web\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "rm",
+        "n1",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "n1\n",
+        "stderr": "Error response from daemon: network nope not found\nexit status 1\n",
+        "code": 1,
+        "requests": [
+          "DELETE /networks/n1",
+          "DELETE /networks/nope",
+          "GET /networks/n1",
+          "GET /networks/nope"
+        ]
+      },
+      "oracle": {
+        "stdout": "n1\n",
+        "stderr": "Error response from daemon: network nope not found\nexit status 1\n",
+        "code": 1,
+        "requests": [
+          "DELETE /networks/n1",
+          "DELETE /networks/nope",
+          "GET /networks/n1",
+          "GET /networks/nope"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "rm",
+        "-f",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "DELETE /networks/nope",
+          "GET /networks/nope"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "DELETE /networks/nope",
+          "GET /networks/nope"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "rm",
+        "bridge"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: bridge is a pre-defined network and cannot be removed\nexit status 1\n",
+        "code": 1,
+        "requests": [
+          "DELETE /networks/bridge",
+          "GET /networks/bridge"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: bridge is a pre-defined network and cannot be removed\nexit status 1\n",
+        "code": 1,
+        "requests": [
+          "DELETE /networks/bridge",
+          "GET /networks/bridge"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "create",
+        "n3"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "f47a1c077a65cedc214dcc012e8e1c723358d77d3a5cf7d75a513438e06fbf8e\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /networks/create {\"Driver\":\"bridge\",\"IPAM\":{\"Driver\":\"default\"},\"Name\":\"n3\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "f47a1c077a65cedc214dcc012e8e1c723358d77d3a5cf7d75a513438e06fbf8e\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /networks/create {\"Driver\":\"bridge\",\"IPAM\":{\"Driver\":\"default\"},\"Name\":\"n3\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "prune"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "n\n",
+      "micropod": {
+        "stdout": "WARNING! This will remove all custom networks not used by at least one container.\nAre you sure you want to continue? [y/N] ",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "WARNING! This will remove all custom networks not used by at least one container.\nAre you sure you want to continue? [y/N] ",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "network",
+        "prune",
+        "-f"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Deleted Networks:\nn3\n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /networks/prune"
+        ]
+      },
+      "oracle": {
+        "stdout": "Deleted Networks:\nn3\n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /networks/prune"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "ls"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NETWORK ID     NAME      DRIVER    SCOPE\nb5b4a15a54be   bridge    bridge    local\nae38add8ff77   host      host      local\nfe1884ce64b9   none      null      local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      },
+      "oracle": {
+        "stdout": "NETWORK ID     NAME      DRIVER    SCOPE\nb5b4a15a54be   bridge    bridge    local\nae38add8ff77   host      host      local\nfe1884ce64b9   none      null      local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      }
+    }
+  ]
+}

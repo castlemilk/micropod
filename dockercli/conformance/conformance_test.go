@@ -28,10 +28,28 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/castlemilk/micropod/dockercli/conformance/fakeengine"
 	"github.com/castlemilk/micropod/dockercli/internal/cassette"
 	"github.com/castlemilk/micropod/dockercli/internal/cli"
 )
+
+// recordedAt is the clock Micropod's command reads in the suite ("7 years
+// ago"); the fake engine's world was made at fakeengine.Epoch.
+var pointer = regexp.MustCompile(`\b0x[0-9a-f]{8,}\b`)
+
+// stepTimeout bounds one command (nothing here should take a second).
+const stepTimeout = 20 * time.Second
+
+var recordedAt = time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+
+func TestMain(m *testing.M) {
+	cli.Now = func() time.Time { return recordedAt }
+	// Both commands print times in UTC here (the oracle runs with TZ=UTC).
+	time.Local = time.UTC
+	os.Exit(m.Run())
+}
 
 var update = flag.Bool("update", false, "rewrite the expected outputs (Micropod's always; the oracle's with MICROPOD_DOCKER_ORACLE)")
 
@@ -69,9 +87,16 @@ type Step struct {
 	Why string `json:"why,omitempty"`
 	// Loose compares tables by their cells, not their padding (for
 	// outputs whose paths differ in length between the two).
-	Loose    bool    `json:"loose,omitempty"`
-	Micropod *Output `json:"micropod,omitempty"`
-	Oracle   *Output `json:"oracle,omitempty"`
+	Loose bool `json:"loose,omitempty"`
+	// SortLines compares stdout's lines sorted: docker prints them in a
+	// map's order, which changes from run to run.
+	SortLines bool `json:"sortLines,omitempty"`
+	// Stdin is fed to both commands.
+	Stdin string `json:"stdin,omitempty"`
+	// AnyRequests says why the two may ask the engine different things.
+	AnyRequests string  `json:"anyRequests,omitempty"`
+	Micropod    *Output `json:"micropod,omitempty"`
+	Oracle      *Output `json:"oracle,omitempty"`
 }
 
 // Output is what a command printed.
@@ -79,6 +104,20 @@ type Output struct {
 	Stdout string `json:"stdout"`
 	Stderr string `json:"stderr"`
 	Code   int    `json:"code"`
+	// Requests are what the command asked the fake engine (pings,
+	// /version and /info left out), normalized and sorted.
+	Requests []string `json:"requests,omitempty"`
+}
+
+type printedOutput struct {
+	Stdout, Stderr string
+	Code           int
+}
+
+func (o Output) printed() printedOutput { return printedOutput{o.Stdout, o.Stderr, o.Code} }
+
+func sameOutput(a, b Output) bool {
+	return a.printed() == b.printed() && strings.Join(a.Requests, "\n") == strings.Join(b.Requests, "\n")
 }
 
 // Case is a sequence of steps sharing a configuration directory.
@@ -86,7 +125,18 @@ type Case struct {
 	Name string `json:"name"`
 	// Engine is a cassette under testdata/cassettes ("" for none).
 	Engine string `json:"engine,omitempty"`
-	Steps  []Step `json:"steps"`
+	// Fake runs the case against a fresh fake engine (fakeengine) per
+	// command line: the same world for both.
+	Fake bool `json:"fake,omitempty"`
+	// Moby makes the fake answer image lists as dockerd does (another
+	// engine a user points the command at), not as the Micropod engine.
+	Moby bool `json:"moby,omitempty"`
+	// Recorded: the engine is a cassette recorded from a real Micropod
+	// engine (TestRecordCassette).
+	Recorded bool `json:"recorded,omitempty"`
+	// Files are made in the case's home directory first.
+	Files map[string]string `json:"files,omitempty"`
+	Steps []Step            `json:"steps"`
 }
 
 func step(mode Mode, why string, args ...string) Step { return Step{Args: args, Mode: mode, Why: why} }
@@ -118,10 +168,10 @@ var cases = []Case{
 		step(Divergent, "the version string names Micropod", "--version"),
 	}},
 	{Name: "not-served", Engine: "micropod-engine", Steps: onEngine(
-		step(Code, whyNotYet, "run", "alpine"),
-		step(Code, whyNotYet, "ps"),
-		step(Code, whyNotYet, "exec", "x", "ls"),
-		step(Code, whyNotYet, "start", "x"),
+		step(Code, whyNotYet, "push", "alpine"),
+		step(Code, whyNotYet, "save", "alpine"),
+		step(Code, whyNotYet, "container", "commit", "x"),
+		step(Code, whyNotYet, "image", "history", "alpine"),
 		step(Code, "docker without plugins knows no compose; Micropod's will serve it", "compose", "up"),
 		step(Code, "docker without plugins knows no buildx; Micropod's will serve it", "buildx", "version"),
 	)},
@@ -188,12 +238,27 @@ var cases = []Case{
 type runEnv struct {
 	home, config, machine string
 	engine                *cassette.Server
+	fake                  *fakeengine.Engine
+	recordHost            string
+}
+
+func (e runEnv) host() string {
+	switch {
+	case e.recordHost != "":
+		return e.recordHost
+	case e.engine != nil:
+		return e.engine.Host
+	case e.fake != nil:
+		return e.fake.Host
+	}
+	return ""
 }
 
 func (e runEnv) expand(s string) string {
-	if e.engine != nil {
-		s = strings.ReplaceAll(s, "{ENGINE}", e.engine.Host)
+	if h := e.host(); h != "" {
+		s = strings.ReplaceAll(s, "{ENGINE}", h)
 	}
+	s = strings.ReplaceAll(s, "{HOME}", e.home)
 	s = strings.ReplaceAll(s, "{MACHINE_SOCKET}", "unix://"+filepath.Join(e.machine, "run", "docker.sock"))
 	return strings.ReplaceAll(s, "{CONFIG}", e.config)
 }
@@ -201,7 +266,7 @@ func (e runEnv) expand(s string) string {
 func (e runEnv) environ(st Step) map[string]string {
 	env := map[string]string{
 		"HOME": e.home, "DOCKER_CONFIG": e.config, "PATH": "/usr/bin:/bin",
-		"MICROPOD_HVF_ROOT": e.machine,
+		"MICROPOD_HVF_ROOT": e.machine, "TZ": "UTC", "CONF_FROM_ENV": "from-env",
 	}
 	for k, v := range st.Env {
 		env[k] = e.expand(v)
@@ -211,14 +276,18 @@ func (e runEnv) environ(st Step) map[string]string {
 
 // normalize replaces what changes from run to run.
 func (e runEnv) normalize(s string, loose bool) string {
-	if e.engine != nil {
-		s = strings.ReplaceAll(s, e.engine.Host, "unix://<ENGINE>")
+	if h := e.host(); h != "" {
+		s = strings.ReplaceAll(s, h, "unix://<ENGINE>")
 	}
 	s = strings.ReplaceAll(s, "unix://"+filepath.Join(e.machine, "run", "docker.sock"), "<DEFAULT-ENDPOINT>")
 	s = strings.ReplaceAll(s, "unix:///var/run/docker.sock", "<DEFAULT-ENDPOINT>")
 	s = strings.ReplaceAll(s, e.machine, "<MACHINE>")
 	s = strings.ReplaceAll(s, e.config, "<CONFIG>")
+	s = strings.ReplaceAll(s, "/private"+e.home, "<HOME>")
 	s = strings.ReplaceAll(s, e.home, "<HOME>")
+	// Go pointer values (a whole struct printed by a template) change
+	// from run to run, docker's as much as Micropod's.
+	s = pointer.ReplaceAllString(s, "0xPTR")
 	if loose {
 		lines := strings.Split(s, "\n")
 		spaces := regexp.MustCompile(` {2,}`)
@@ -237,12 +306,103 @@ func runMicropod(e runEnv, st Step) Output {
 	for i, a := range st.Args {
 		args[i] = e.expand(a)
 	}
-	code := cli.Main(context.Background(), append([]string{"docker"}, args...),
-		cli.Streams{In: strings.NewReader(""), Out: &out, Err: &errOut}, func(k string) string { return env[k] })
+	e.resetRequests()
+	restore := setenv(env)
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.Main(context.Background(), append([]string{"docker"}, args...),
+			cli.Streams{In: strings.NewReader(st.Stdin), Out: &out, Err: &errOut}, func(k string) string { return env[k] })
+	}()
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(stepTimeout):
+		panic(fmt.Sprintf("micropod %v did not finish in %s", st.Args, stepTimeout))
+	}
+	restore()
 	// The Go release that built the test binary is not part of the
 	// expectation (only Micropod's own output names it).
-	stdout := strings.ReplaceAll(out.String(), runtime.Version(), "<GO-VERSION>")
-	return Output{Stdout: e.normalize(stdout, st.Loose), Stderr: e.normalize(errOut.String(), st.Loose), Code: code}
+	stdout := sortLines(strings.ReplaceAll(out.String(), runtime.Version(), "<GO-VERSION>"), st.SortLines)
+	return Output{Stdout: e.normalize(stdout, st.Loose), Stderr: e.normalize(errOut.String(), st.Loose), Code: code,
+		Requests: e.requests()}
+}
+
+// setenv sets the process environment the command also reads directly
+// (-e NAME takes NAME's value from it, as docker's does); restore puts it
+// back.
+func setenv(env map[string]string) (restore func()) {
+	var undo []func()
+	for _, k := range []string{"CONF_FROM_ENV"} {
+		v, ok := env[k]
+		if !ok {
+			continue
+		}
+		old, had := os.LookupEnv(k)
+		_ = os.Setenv(k, v)
+		undo = append(undo, func() {
+			if had {
+				_ = os.Setenv(k, old)
+			} else {
+				_ = os.Unsetenv(k)
+			}
+		})
+	}
+	return func() {
+		for _, u := range undo {
+			u()
+		}
+	}
+}
+
+func (e runEnv) resetRequests() {
+	if e.fake != nil {
+		e.fake.Reset()
+	}
+}
+
+// requests are what the fake engine was asked, normalized: the same
+// question spelled the same way whichever client asked it.
+func (e runEnv) requests() []string {
+	if e.fake == nil {
+		return nil
+	}
+	var out []string
+	for _, r := range e.fake.Requests() {
+		if r.Method == "GET" && (r.Path == "/version" || r.Path == "/info") {
+			continue
+		}
+		out = append(out, e.normalize(r.Normalized(normalizeBody), false))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// normalizeBody is a request body with docker's unordered lists (Env and
+// Binds come from maps) sorted and empty members dropped.
+func normalizeBody(b []byte) string {
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return fmt.Sprintf("<%d bytes>", len(b))
+	}
+	sortLists(v)
+	data, _ := json.Marshal(v)
+	return cassette.Normalize(data)
+}
+
+func sortLists(v any) {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, x := range t {
+			if list, ok := x.([]any); ok && (k == "Env" || k == "Binds") {
+				sort.Slice(list, func(a, b int) bool { return fmt.Sprint(list[a]) < fmt.Sprint(list[b]) })
+			}
+			sortLists(x)
+		}
+	case []any:
+		for _, x := range t {
+			sortLists(x)
+		}
+	}
 }
 
 func runOracle(t *testing.T, oracle string, e runEnv, st Step) Output {
@@ -250,7 +410,9 @@ func runOracle(t *testing.T, oracle string, e runEnv, st Step) Output {
 	for i, a := range st.Args {
 		args[i] = e.expand(a)
 	}
-	cmd := exec.Command(oracle, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, oracle, args...)
 	env := e.environ(st)
 	_, contextSet := env["DOCKER_CONTEXT"]
 	if _, set := env["DOCKER_HOST"]; !set && !contextSet && !storeOnly(args) {
@@ -274,16 +436,30 @@ func runOracle(t *testing.T, oracle string, e runEnv, st Step) Output {
 		cmd.Env = append(cmd.Env, k+"="+env[k])
 	}
 	var out, errOut bytes.Buffer
-	cmd.Stdout, cmd.Stderr, cmd.Stdin = &out, &errOut, strings.NewReader("")
+	cmd.Stdout, cmd.Stderr, cmd.Stdin = &out, &errOut, strings.NewReader(st.Stdin)
+	e.resetRequests()
 	code := 0
 	if err := cmd.Run(); err != nil {
 		ee, ok := err.(*exec.ExitError)
+		if ctx.Err() != nil {
+			t.Fatalf("oracle %v did not finish in %s", st.Args, stepTimeout)
+		}
 		if !ok {
 			t.Fatalf("oracle %v: %v", st.Args, err)
 		}
 		code = ee.ExitCode()
 	}
-	return Output{Stdout: e.normalize(out.String(), st.Loose), Stderr: e.normalize(errOut.String(), st.Loose), Code: code}
+	return Output{Stdout: e.normalize(sortLines(out.String(), st.SortLines), st.Loose),
+		Stderr: e.normalize(errOut.String(), st.Loose), Code: code, Requests: e.requests()}
+}
+
+func sortLines(s string, sorted bool) string {
+	if !sorted {
+		return s
+	}
+	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	sort.Strings(lines)
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // storeOnly is a `docker context` command, which reads only the store.
@@ -320,8 +496,8 @@ func agree(t *testing.T, name string, st Step) {
 	}
 	switch st.Mode {
 	case Exact:
-		if *m != *o {
-			t.Errorf("%s %v: differs from docker\nmicropod: %+v\noracle:   %+v", name, st.Args, *m, *o)
+		if m.printed() != o.printed() {
+			t.Errorf("%s %v: differs from docker\nmicropod: %+v\noracle:   %+v", name, st.Args, m.printed(), o.printed())
 		}
 	case Server:
 		if fromServer(m.Stdout) != fromServer(o.Stdout) || m.Stderr != o.Stderr || m.Code != o.Code ||
@@ -347,9 +523,39 @@ func agree(t *testing.T, name string, st Step) {
 	default:
 		t.Errorf("%s %v: unknown mode %q", name, st.Args, st.Mode)
 	}
+	if st.Mode != Divergent && st.AnyRequests == "" &&
+		strings.Join(m.Requests, "\n") != strings.Join(o.Requests, "\n") {
+		t.Errorf("%s %v: asks the engine other things than docker\nmicropod: %q\noracle:   %q", name, st.Args,
+			m.Requests, o.Requests)
+	}
 }
 
 func casePath(name string) string { return filepath.Join("testdata", name+".json") }
+
+// TestRecordCassette drives the upstream CLI through a recorder for the
+// cases recorded from a real engine:
+//
+//	MICROPOD_DOCKER_RECORD=<recorder DOCKER_HOST> MICROPOD_DOCKER_ORACLE=… go test ./conformance -run TestRecordCassette
+//
+// (cassette-record prints the host). Nothing else runs; the cassette is
+// then sanitized (cassette-record sanitize) and the case recorded as usual.
+func TestRecordCassette(t *testing.T) {
+	host, oracle := os.Getenv("MICROPOD_DOCKER_RECORD"), os.Getenv("MICROPOD_DOCKER_ORACLE")
+	if host == "" || oracle == "" {
+		t.Skip("MICROPOD_DOCKER_RECORD and MICROPOD_DOCKER_ORACLE drive a recording")
+	}
+	for _, c := range cases {
+		if !c.Recorded {
+			continue
+		}
+		e := newEnv(t, Case{Name: c.Name, Files: c.Files})
+		e.recordHost = host
+		for _, st := range c.Steps {
+			o := runOracle(t, oracle, e, st)
+			t.Logf("%v -> %d", st.Args, o.Code)
+		}
+	}
+}
 
 func TestConformance(t *testing.T) {
 	oracle := os.Getenv("MICROPOD_DOCKER_ORACLE")
@@ -388,11 +594,11 @@ func TestConformance(t *testing.T) {
 				if strings.Join(want.Args, "\x00") != strings.Join(st.Args, "\x00") {
 					t.Fatalf("%s step %d: recorded %v, case has %v (run with -update)", c.Name, i, want.Args, st.Args)
 				}
-				if want.Micropod == nil || got != *want.Micropod {
+				if want.Micropod == nil || !sameOutput(got, *want.Micropod) {
 					t.Errorf("%s %v:\ngot:  %+v\nwant: %+v", c.Name, st.Args, got, want.Micropod)
 				}
 				if oracle != "" {
-					if o := runOracle(t, oracle, oracleEnv, st); want.Oracle == nil || o != *want.Oracle {
+					if o := runOracle(t, oracle, oracleEnv, st); want.Oracle == nil || !sameOutput(o, *want.Oracle) {
 						t.Errorf("%s %v: the oracle now prints\n%+v\nnot the recorded\n%+v", c.Name, st.Args, o, want.Oracle)
 					}
 				}
@@ -430,6 +636,23 @@ func newEnv(t *testing.T, c Case) runEnv {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for name, content := range c.Files {
+		p := filepath.Join(e.home, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c.Fake {
+		fake, err := fakeengine.StartWith(c.Moby)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(fake.Close)
+		e.fake = fake
 	}
 	if c.Engine != "" {
 		cas, err := cassette.Load(filepath.Join("..", "testdata", "cassettes", c.Engine+".json"))

@@ -61,6 +61,27 @@ final class DockerCommandInstallTests: XCTestCase {
 
     private func target(_ url: URL) -> String? { try? FileManager.default.destinationOfSymbolicLink(atPath: url.path) }
 
+    /// The PATH link becomes the default only when the binary serves run,
+    /// build and compose; serving run alone (stage 1) is not enough.
+    func testThePathLinkIsKeyedOnWhatTheBinaryServes() throws {
+        XCTAssertFalse(DockerCommandInstall.linksOnPathByDefault(serves: ["context", "info", "run", "version"]))
+        XCTAssertFalse(DockerCommandInstall.linksOnPathByDefault(serves: ["build", "run"]))
+        XCTAssertTrue(DockerCommandInstall.linksOnPathByDefault(serves: ["build", "compose", "ps", "run"]))
+        XCTAssertFalse(command().linksOnPathByDefault())
+        try script(
+            """
+            #!/bin/sh
+            case "$1" in
+            --version) echo 'Docker version 27.5.1+micropod.test, build abc1234' ;;
+            --micropod-serves) echo '["build","compose","context","info","run","version"]' ;;
+            esac
+
+            """, at: binary)
+        XCTAssertTrue(command().linksOnPathByDefault())
+        _ = try command().install()
+        XCTAssertEqual(target(localBin.appendingPathComponent("docker")), binary.path, "on PATH by default now")
+    }
+
     /// By default only ~/.micropod/bin; ~/.local/bin only when asked.
     func testInstallLinksMicropodBinAndThePathOnlyWhenAsked() throws {
         let first = try command().install()

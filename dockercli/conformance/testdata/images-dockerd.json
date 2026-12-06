@@ -1,0 +1,190 @@
+{
+  "name": "images-dockerd",
+  "fake": true,
+  "moby": true,
+  "steps": [
+    {
+      "args": [
+        "images"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json?manifests=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json?manifests=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "images",
+        "--tree"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "IMAGE                ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19          5a0717cb6596       7.38MB         3.69MB   U    \n└─ linux/arm64       7dfabf3efdd9       7.38MB         3.69MB   U    \n\nbusybox:1.36.1    \nbusybox:latest       0cf457e24a47       4.26MB         2.13MB   U    \n└─ linux/arm64       8ae5d14364c5       4.26MB         2.13MB   U    \n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json?manifests=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "IMAGE                ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19          5a0717cb6596       7.38MB         3.69MB   U    \n└─ linux/arm64       7dfabf3efdd9       7.38MB         3.69MB   U    \n\nbusybox:1.36.1    \nbusybox:latest       0cf457e24a47       4.26MB         2.13MB   U    \n└─ linux/arm64       8ae5d14364c5       4.26MB         2.13MB   U    \n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json?manifests=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "images",
+        "-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n\u003cuntagged\u003e       d9f313aef2d9       1.02kB           512B        \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json?all=1\u0026manifests=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n\u003cuntagged\u003e       d9f313aef2d9       1.02kB           512B        \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json?all=1\u0026manifests=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "images",
+        "--format",
+        "{{.Repository}}:{{.Tag}} {{.Containers}} {{.SharedSize}} {{.UniqueSize}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "busybox:1.36.1 1 N/A N/A\nbusybox:latest 1 N/A N/A\nalpine:3.19 2 N/A N/A\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "busybox:1.36.1 1 N/A N/A\nbusybox:latest 1 N/A N/A\nalpine:3.19 2 N/A N/A\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "images",
+        "--digests"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "REPOSITORY   TAG       DIGEST                                                                    IMAGE ID       CREATED       SIZE\nbusybox      1.36.1    sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a   0cf457e24a47   7 years ago   4.26MB\nbusybox      latest    sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a   0cf457e24a47   7 years ago   4.26MB\nalpine       3.19      sha256:b86ac96437b544d57673ec791a66679ab60d0acf1fff564c4fd1ce621f72cc28   5a0717cb6596   7 years ago   7.38MB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "REPOSITORY   TAG       DIGEST                                                                    IMAGE ID       CREATED       SIZE\nbusybox      1.36.1    sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a   0cf457e24a47   7 years ago   4.26MB\nbusybox      latest    sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a   0cf457e24a47   7 years ago   4.26MB\nalpine       3.19      sha256:b86ac96437b544d57673ec791a66679ab60d0acf1fff564c4fd1ce621f72cc28   5a0717cb6596   7 years ago   7.38MB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "df"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          3         2         11.64MB   1.024kB (0%)\nContainers      3         2         36.86kB   12.29kB (33%)\nLocal Volumes   2         1         16.38kB   8.192kB (50%)\nBuild Cache     2         1         524.3kB   524.3kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      },
+      "oracle": {
+        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          3         2         11.64MB   1.024kB (0%)\nContainers      3         2         36.86kB   12.29kB (33%)\nLocal Volumes   2         1         16.38kB   8.192kB (50%)\nBuild Cache     2         1         524.3kB   524.3kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "df",
+        "-v"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Images space usage:\n\nREPOSITORY   TAG       IMAGE ID       CREATED       SIZE      SHARED SIZE   UNIQUE SIZE   CONTAINERS\nbusybox      1.36.1    0cf457e24a47   7 years ago   4.26MB    0B            4.262MB       1\nalpine       3.19      5a0717cb6596   7 years ago   7.38MB    0B            7.377MB       2\n\u003cnone\u003e       \u003cnone\u003e    d9f313aef2d9   7 years ago   1.02kB    0B            1.024kB       0\n\nContainers space usage:\n\nCONTAINER ID   IMAGE            COMMAND             LOCAL VOLUMES   SIZE      CREATED       STATUS                   NAMES\n84ed8db46e7b   alpine:3.19      \"sleep infinity\"    1               12.3kB    7 years ago   Up 2 hours (healthy)     api\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"        0               12.3kB    7 years ago   Up 2 hours               web\n201255379175   alpine:3.19      \"sh -c echo done\"   0               12.3kB    7 years ago   Exited (0) 2 hours ago   old-job\n\nLocal Volumes space usage:\n\nVOLUME NAME                                                        LINKS     SIZE\ndata                                                               1         8.192kB\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0   0         8.192kB\n\nBuild cache usage: 524.3kB\n\nCACHE ID        CACHE TYPE     SIZE      CREATED       LAST USED     USAGE     SHARED\n957f3eedf3ac*   source.local   2.05kB    7 years ago                 1         true\n49955e06336c    regular        524kB     7 years ago   7 years ago   3         false\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df?verbose=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "Images space usage:\n\nREPOSITORY   TAG       IMAGE ID       CREATED       SIZE      SHARED SIZE   UNIQUE SIZE   CONTAINERS\nbusybox      1.36.1    0cf457e24a47   7 years ago   4.26MB    0B            4.262MB       1\nalpine       3.19      5a0717cb6596   7 years ago   7.38MB    0B            7.377MB       2\n\u003cnone\u003e       \u003cnone\u003e    d9f313aef2d9   7 years ago   1.02kB    0B            1.024kB       0\n\nContainers space usage:\n\nCONTAINER ID   IMAGE            COMMAND             LOCAL VOLUMES   SIZE      CREATED       STATUS                   NAMES\n84ed8db46e7b   alpine:3.19      \"sleep infinity\"    1               12.3kB    7 years ago   Up 2 hours (healthy)     api\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"        0               12.3kB    7 years ago   Up 2 hours               web\n201255379175   alpine:3.19      \"sh -c echo done\"   0               12.3kB    7 years ago   Exited (0) 2 hours ago   old-job\n\nLocal Volumes space usage:\n\nVOLUME NAME                                                        LINKS     SIZE\ndata                                                               1         8.192kB\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0   0         8.192kB\n\nBuild cache usage: 524.3kB\n\nCACHE ID        CACHE TYPE     SIZE      CREATED       LAST USED     USAGE     SHARED\n957f3eedf3ac*   source.local   2.05kB    7 years ago                 1         true\n49955e06336c    regular        524kB     7 years ago   7 years ago   3         false\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df?verbose=1"
+        ]
+      }
+    }
+  ]
+}

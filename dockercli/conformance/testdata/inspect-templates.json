@@ -1,0 +1,1805 @@
+{
+  "name": "inspect-templates",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.State.Health}}",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\u003cnil\u003e\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\u003cnil\u003e\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.State.Health.Status}}",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:8: executing \"\" at \u003c.State.Health.Status\u003e: map has no entry for key \"Health\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:8: executing \"\" at \u003c.State.Health.Status\u003e: map has no entry for key \"Health\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.State.Health.Status}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "healthy\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "healthy\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{json .State.Health}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Status\":\"healthy\",\"FailingStreak\":0,\"Log\":[{\"Start\":\"2019-06-01T01:00:00Z\",\"End\":\"2019-06-01T01:00:01Z\",\"ExitCode\":0,\"Output\":\"ok\\n\"}]}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Status\":\"healthy\",\"FailingStreak\":0,\"Log\":[{\"Start\":\"2019-06-01T01:00:00Z\",\"End\":\"2019-06-01T01:00:01Z\",\"ExitCode\":0,\"Output\":\"ok\\n\"}]}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{range .State.Health.Log}}{{.ExitCode}} {{.Output}}{{end}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "0 ok\n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "0 ok\n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Config.ExposedPorts}}",
+        "web",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "map[80/tcp:{} 443/tcp:{}]\nmap[5432/tcp:{}]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "map[80/tcp:{} 443/tcp:{}]\nmap[5432/tcp:{}]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{json .Config.ExposedPorts}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"5432/tcp\":{}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"5432/tcp\":{}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.ID}} {{.Id}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.ID\u003e: map has no entry for key \"ID\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.ID\u003e: map has no entry for key \"ID\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.HostConfig.DNS}} {{.HostConfig.Dns}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:13: executing \"\" at \u003c.HostConfig.DNS\u003e: map has no entry for key \"DNS\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:13: executing \"\" at \u003c.HostConfig.DNS\u003e: map has no entry for key \"DNS\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{json .HostConfig.DNS}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[\"1.1.1.1\",\"9.9.9.9\"]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[\"1.1.1.1\",\"9.9.9.9\"]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{json .NetworkSettings.Networks}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"bridge\":{\"IPAMConfig\":null,\"Links\":null,\"Aliases\":null,\"DriverOpts\":null,\"GwPriority\":0,\"NetworkID\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"Gateway\":\"172.17.0.1\",\"IPAddress\":\"172.17.0.2\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPPrefixLen\":16,\"IPv6Gateway\":\"\",\"GlobalIPv6Address\":\"\",\"GlobalIPv6PrefixLen\":0,\"DNSNames\":null}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"bridge\":{\"IPAMConfig\":null,\"Links\":null,\"Aliases\":null,\"DriverOpts\":null,\"GwPriority\":0,\"NetworkID\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"Gateway\":\"172.17.0.1\",\"IPAddress\":\"172.17.0.2\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPPrefixLen\":16,\"IPv6Gateway\":\"\",\"GlobalIPv6Address\":\"\",\"GlobalIPv6PrefixLen\":0,\"DNSNames\":null}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{range $k, $v := .NetworkSettings.Ports}}{{$k}} -\u003e {{(index $v 0).HostIP}}:{{(index $v 0).HostPort}}{{\"\\n\"}}{{end}}",
+        "api",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "5432/tcp -\u003e 127.0.0.1:15432\n\n",
+        "stderr": "template parsing error: template: :1:55: executing \"\" at \u003cindex $v 0\u003e: error calling index: index of untyped nil\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "5432/tcp -\u003e 127.0.0.1:15432\n\n",
+        "stderr": "template parsing error: template: :1:55: executing \"\" at \u003cindex $v 0\u003e: error calling index: index of untyped nil\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{range $p, $conf := .NetworkSettings.Ports}}{{$p}} {{$conf}};{{end}}",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "80/tcp [{0.0.0.0 8080} {:: 8080}];443/tcp [];\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "80/tcp [{0.0.0.0 8080} {:: 8080}];443/tcp [];\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.NetworkSettings.Ports}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "map[5432/tcp:[{127.0.0.1 15432}]]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "map[5432/tcp:[{127.0.0.1 15432}]]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.NetworkSettings.IPAddress}}",
+        "api",
+        "old-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "172.17.0.2\n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/old-job/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "172.17.0.2\n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/old-job/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{.Gateway}} {{.MacAddress}} {{.IPPrefixLen}}{{end}}",
+        "api",
+        "old-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "172.17.0.2 172.17.0.1 02:42:ac:11:00:02 16\ninvalid IP invalid IP  0\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/old-job/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "172.17.0.2 172.17.0.1 02:42:ac:11:00:02 16\ninvalid IP invalid IP  0\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/old-job/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.NetworkSettings.Networks.bridge.IPAddress}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "172.17.0.2\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "172.17.0.2\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.State}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{running true false false false false 0 0  2019-06-01T00:00:31Z 0001-01-01T00:00:00Z 0xPTR}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{running true false false false false 0 0  2019-06-01T00:00:31Z 0001-01-01T00:00:00Z 0xPTR}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.State.Pid}} {{.State.Running}} {{.State.Status}} {{.State.StartedAt}} {{.State.FinishedAt}}",
+        "api",
+        "old-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "0 true running 2019-06-01T00:00:31Z 0001-01-01T00:00:00Z\n0 false exited 2019-06-01T00:00:11Z 2019-06-01T00:00:12Z\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/old-job/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "0 true running 2019-06-01T00:00:31Z 0001-01-01T00:00:00Z\n0 false exited 2019-06-01T00:00:11Z 2019-06-01T00:00:12Z\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/old-job/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{if .State.Running}}up{{else}}down{{end}}",
+        "api",
+        "old-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "up\ndown\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/old-job/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "up\ndown\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/old-job/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Path}}|{{.Args}}|{{.LogPath}}|{{.RestartCount}}|{{.Driver}}|{{.Platform}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "|[]||0|overlayfs|linux\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "|[]||0|overlayfs|linux\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Name}} {{.Image}} {{.Config.Image}} {{.Created}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "/api sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642 alpine:3.19 2019-06-01T00:00:30Z\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "/api sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642 alpine:3.19 2019-06-01T00:00:30Z\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Config.Env}} {{join .Config.Env \",\"}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin MODE=prod PORT=5432] PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin,MODE=prod,PORT=5432\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin MODE=prod PORT=5432] PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin,MODE=prod,PORT=5432\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Config.Cmd}} {{.Config.Entrypoint}} {{.Config.WorkingDir}} {{.Config.User}} {{.Config.Hostname}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[sleep infinity] []   84ed8db46e7b\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[sleep infinity] []   84ed8db46e7b\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Config.Labels}} {{index .Config.Labels \"com.example.role\"}} {{len .Config.Labels}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "map[com.example.role:api] api 1\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "map[com.example.role:api] api 1\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{json .Config}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Hostname\":\"84ed8db46e7b\",\"Domainname\":\"\",\"User\":\"\",\"AttachStdin\":false,\"AttachStdout\":true,\"AttachStderr\":true,\"ExposedPorts\":{\"5432/tcp\":{}},\"Tty\":false,\"OpenStdin\":false,\"StdinOnce\":false,\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"MODE=prod\",\"PORT=5432\"],\"Cmd\":[\"sleep\",\"infinity\"],\"Healthcheck\":{\"Test\":[\"CMD-SHELL\",\"true\"],\"Interval\":5000000000,\"Retries\":3},\"Image\":\"alpine:3.19\",\"Volumes\":null,\"WorkingDir\":\"\",\"Entrypoint\":null,\"Labels\":{\"com.example.role\":\"api\"}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Hostname\":\"84ed8db46e7b\",\"Domainname\":\"\",\"User\":\"\",\"AttachStdin\":false,\"AttachStdout\":true,\"AttachStderr\":true,\"ExposedPorts\":{\"5432/tcp\":{}},\"Tty\":false,\"OpenStdin\":false,\"StdinOnce\":false,\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"MODE=prod\",\"PORT=5432\"],\"Cmd\":[\"sleep\",\"infinity\"],\"Healthcheck\":{\"Test\":[\"CMD-SHELL\",\"true\"],\"Interval\":5000000000,\"Retries\":3},\"Image\":\"alpine:3.19\",\"Volumes\":null,\"WorkingDir\":\"\",\"Entrypoint\":null,\"Labels\":{\"com.example.role\":\"api\"}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Config.Healthcheck}} {{json .Config.Healthcheck}}",
+        "api",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{[CMD-SHELL true] 5s 0s 0s 0s 3} {\"Test\":[\"CMD-SHELL\",\"true\"],\"Interval\":5000000000,\"Retries\":3}\n\u003cnil\u003e null\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{[CMD-SHELL true] 5s 0s 0s 0s 3} {\"Test\":[\"CMD-SHELL\",\"true\"],\"Interval\":5000000000,\"Retries\":3}\n\u003cnil\u003e null\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json",
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy}} {{.HostConfig.Memory}} {{.HostConfig.NanoCPUs}} {{.HostConfig.NetworkMode}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "unless-stopped {unless-stopped 0} 268435456 0 bridge\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "unless-stopped {unless-stopped 0} 268435456 0 bridge\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.HostConfig.PortBindings}} {{json .HostConfig.PortBindings}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "map[5432/tcp:[{127.0.0.1 15432}]] {\"5432/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"15432\"}]}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "map[5432/tcp:[{127.0.0.1 15432}]] {\"5432/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"15432\"}]}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.HostConfig.Binds}} {{.HostConfig.LogConfig.Type}} {{.HostConfig.ShmSize}} {{.HostConfig.PidsLimit}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[/srv/api:/data] json-file 67108864 \u003cnil\u003e\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[/srv/api:/data] json-file 67108864 \u003cnil\u003e\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.HostConfig}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{[/srv/api:/data]  {json-file map[]} bridge map[5432/tcp:[{127.0.0.1 15432}]] {unless-stopped 0} false  [] [0 0] map[] [] []  [1.1.1.1 9.9.9.9] [] [] [] []   [] 0  false false false [] map[] map[]   67108864 map[]  \u003cnil\u003e  {0 268435456 0  0 [] [] [] [] [] 0 0 0 0   [] [] [] 0 0 \u003cnil\u003e \u003cnil\u003e \u003cnil\u003e [] 0 0 0 0} [] [] [] \u003cnil\u003e}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{[/srv/api:/data]  {json-file map[]} bridge map[5432/tcp:[{127.0.0.1 15432}]] {unless-stopped 0} false  [] [0 0] map[] [] []  [1.1.1.1 9.9.9.9] [] [] [] []   [] 0  false false false [] map[] map[]   67108864 map[]  \u003cnil\u003e  {0 268435456 0  0 [] [] [] [] [] 0 0 0 0   [] [] [] 0 0 \u003cnil\u003e \u003cnil\u003e \u003cnil\u003e [] 0 0 0 0} [] [] [] \u003cnil\u003e}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{json .HostConfig}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Binds\":[\"/srv/api:/data\"],\"ContainerIDFile\":\"\",\"LogConfig\":{\"Type\":\"json-file\",\"Config\":{}},\"NetworkMode\":\"bridge\",\"PortBindings\":{\"5432/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"15432\"}]},\"RestartPolicy\":{\"Name\":\"unless-stopped\",\"MaximumRetryCount\":0},\"AutoRemove\":false,\"VolumeDriver\":\"\",\"VolumesFrom\":null,\"ConsoleSize\":[0,0],\"CapAdd\":null,\"CapDrop\":null,\"CgroupnsMode\":\"\",\"Dns\":[\"1.1.1.1\",\"9.9.9.9\"],\"DnsOptions\":null,\"DnsSearch\":null,\"ExtraHosts\":null,\"GroupAdd\":null,\"IpcMode\":\"\",\"Cgroup\":\"\",\"Links\":null,\"OomScoreAdj\":0,\"PidMode\":\"\",\"Privileged\":false,\"PublishAllPorts\":false,\"ReadonlyRootfs\":false,\"SecurityOpt\":null,\"UTSMode\":\"\",\"UsernsMode\":\"\",\"ShmSize\":67108864,\"Isolation\":\"\",\"CpuShares\":0,\"Memory\":268435456,\"NanoCpus\":0,\"CgroupParent\":\"\",\"BlkioWeight\":0,\"BlkioWeightDevice\":null,\"BlkioDeviceReadBps\":null,\"BlkioDeviceWriteBps\":null,\"BlkioDeviceReadIOps\":null,\"BlkioDeviceWriteIOps\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"CpuRealtimePeriod\":0,\"CpuRealtimeRuntime\":0,\"CpusetCpus\":\"\",\"CpusetMems\":\"\",\"Devices\":null,\"DeviceCgroupRules\":null,\"DeviceRequests\":null,\"MemoryReservation\":0,\"MemorySwap\":0,\"MemorySwappiness\":null,\"OomKillDisable\":null,\"PidsLimit\":null,\"Ulimits\":null,\"CpuCount\":0,\"CpuPercent\":0,\"IOMaximumIOps\":0,\"IOMaximumBandwidth\":0,\"MaskedPaths\":null,\"ReadonlyPaths\":null}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Binds\":[\"/srv/api:/data\"],\"ContainerIDFile\":\"\",\"LogConfig\":{\"Type\":\"json-file\",\"Config\":{}},\"NetworkMode\":\"bridge\",\"PortBindings\":{\"5432/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"15432\"}]},\"RestartPolicy\":{\"Name\":\"unless-stopped\",\"MaximumRetryCount\":0},\"AutoRemove\":false,\"VolumeDriver\":\"\",\"VolumesFrom\":null,\"ConsoleSize\":[0,0],\"CapAdd\":null,\"CapDrop\":null,\"CgroupnsMode\":\"\",\"Dns\":[\"1.1.1.1\",\"9.9.9.9\"],\"DnsOptions\":null,\"DnsSearch\":null,\"ExtraHosts\":null,\"GroupAdd\":null,\"IpcMode\":\"\",\"Cgroup\":\"\",\"Links\":null,\"OomScoreAdj\":0,\"PidMode\":\"\",\"Privileged\":false,\"PublishAllPorts\":false,\"ReadonlyRootfs\":false,\"SecurityOpt\":null,\"UTSMode\":\"\",\"UsernsMode\":\"\",\"ShmSize\":67108864,\"Isolation\":\"\",\"CpuShares\":0,\"Memory\":268435456,\"NanoCpus\":0,\"CgroupParent\":\"\",\"BlkioWeight\":0,\"BlkioWeightDevice\":null,\"BlkioDeviceReadBps\":null,\"BlkioDeviceWriteBps\":null,\"BlkioDeviceReadIOps\":null,\"BlkioDeviceWriteIOps\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"CpuRealtimePeriod\":0,\"CpuRealtimeRuntime\":0,\"CpusetCpus\":\"\",\"CpusetMems\":\"\",\"Devices\":null,\"DeviceCgroupRules\":null,\"DeviceRequests\":null,\"MemoryReservation\":0,\"MemorySwap\":0,\"MemorySwappiness\":null,\"OomKillDisable\":null,\"PidsLimit\":null,\"Ulimits\":null,\"CpuCount\":0,\"CpuPercent\":0,\"IOMaximumIOps\":0,\"IOMaximumBandwidth\":0,\"MaskedPaths\":null,\"ReadonlyPaths\":null}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Mounts}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[{bind  /srv/api /data   true rprivate} {volume data /var/lib/micropod/volumes/data /var/lib/data local  true rprivate}]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[{bind  /srv/api /data   true rprivate} {volume data /var/lib/micropod/volumes/data /var/lib/data local  true rprivate}]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{range .Mounts}}{{.Type}} {{.Source}}:{{.Destination}} {{.RW}} {{.Name}}{{\"\\n\"}}{{end}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "bind /srv/api:/data true \nvolume /var/lib/micropod/volumes/data:/var/lib/data true data\n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "bind /srv/api:/data true \nvolume /var/lib/micropod/volumes/data:/var/lib/data true data\n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{json .Mounts}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[{\"Type\":\"bind\",\"Source\":\"/srv/api\",\"Destination\":\"/data\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"rprivate\"},{\"Type\":\"volume\",\"Name\":\"data\",\"Source\":\"/var/lib/micropod/volumes/data\",\"Destination\":\"/var/lib/data\",\"Driver\":\"local\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"rprivate\"}]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[{\"Type\":\"bind\",\"Source\":\"/srv/api\",\"Destination\":\"/data\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"rprivate\"},{\"Type\":\"volume\",\"Name\":\"data\",\"Source\":\"/var/lib/micropod/volumes/data\",\"Destination\":\"/var/lib/data\",\"Driver\":\"local\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"rprivate\"}]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.SizeRw}} {{.SizeRootFs}} {{.GraphDriver}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\u003cnil\u003e \u003cnil\u003e \u003cnil\u003e\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\u003cnil\u003e \u003cnil\u003e \u003cnil\u003e\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-s",
+        "-f",
+        "{{.SizeRw}} {{.SizeRootFs}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "12288 4273838\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json?size=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "12288 4273838\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json?size=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{json .}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Id\":\"84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e\",\"Created\":\"2019-06-01T00:00:30Z\",\"Path\":\"\",\"Args\":null,\"State\":{\"Status\":\"running\",\"Running\":true,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":0,\"Error\":\"\",\"StartedAt\":\"2019-06-01T00:00:31Z\",\"FinishedAt\":\"0001-01-01T00:00:00Z\",\"Health\":{\"Status\":\"healthy\",\"FailingStreak\":0,\"Log\":[{\"Start\":\"2019-06-01T01:00:00Z\",\"End\":\"2019-06-01T01:00:01Z\",\"ExitCode\":0,\"Output\":\"ok\\n\"}]}},\"Image\":\"sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\",\"ResolvConfPath\":\"\",\"HostnamePath\":\"\",\"HostsPath\":\"\",\"LogPath\":\"\",\"Name\":\"/api\",\"RestartCount\":0,\"Driver\":\"overlayfs\",\"Platform\":\"linux\",\"MountLabel\":\"\",\"ProcessLabel\":\"\",\"AppArmorProfile\":\"\",\"ExecIDs\":null,\"HostConfig\":{\"Binds\":[\"/srv/api:/data\"],\"ContainerIDFile\":\"\",\"LogConfig\":{\"Type\":\"json-file\",\"Config\":{}},\"NetworkMode\":\"bridge\",\"PortBindings\":{\"5432/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"15432\"}]},\"RestartPolicy\":{\"Name\":\"unless-stopped\",\"MaximumRetryCount\":0},\"AutoRemove\":false,\"VolumeDriver\":\"\",\"VolumesFrom\":null,\"ConsoleSize\":[0,0],\"CapAdd\":null,\"CapDrop\":null,\"CgroupnsMode\":\"\",\"Dns\":[\"1.1.1.1\",\"9.9.9.9\"],\"DnsOptions\":null,\"DnsSearch\":null,\"ExtraHosts\":null,\"GroupAdd\":null,\"IpcMode\":\"\",\"Cgroup\":\"\",\"Links\":null,\"OomScoreAdj\":0,\"PidMode\":\"\",\"Privileged\":false,\"PublishAllPorts\":false,\"ReadonlyRootfs\":false,\"SecurityOpt\":null,\"UTSMode\":\"\",\"UsernsMode\":\"\",\"ShmSize\":67108864,\"Isolation\":\"\",\"CpuShares\":0,\"Memory\":268435456,\"NanoCpus\":0,\"CgroupParent\":\"\",\"BlkioWeight\":0,\"BlkioWeightDevice\":null,\"BlkioDeviceReadBps\":null,\"BlkioDeviceWriteBps\":null,\"BlkioDeviceReadIOps\":null,\"BlkioDeviceWriteIOps\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"CpuRealtimePeriod\":0,\"CpuRealtimeRuntime\":0,\"CpusetCpus\":\"\",\"CpusetMems\":\"\",\"Devices\":null,\"DeviceCgroupRules\":null,\"DeviceRequests\":null,\"MemoryReservation\":0,\"MemorySwap\":0,\"MemorySwappiness\":null,\"OomKillDisable\":null,\"PidsLimit\":null,\"Ulimits\":null,\"CpuCount\":0,\"CpuPercent\":0,\"IOMaximumIOps\":0,\"IOMaximumBandwidth\":0,\"MaskedPaths\":null,\"ReadonlyPaths\":null},\"Mounts\":[{\"Type\":\"bind\",\"Source\":\"/srv/api\",\"Destination\":\"/data\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"rprivate\"},{\"Type\":\"volume\",\"Name\":\"data\",\"Source\":\"/var/lib/micropod/volumes/data\",\"Destination\":\"/var/lib/data\",\"Driver\":\"local\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"rprivate\"}],\"Config\":{\"Hostname\":\"84ed8db46e7b\",\"Domainname\":\"\",\"User\":\"\",\"AttachStdin\":false,\"AttachStdout\":true,\"AttachStderr\":true,\"ExposedPorts\":{\"5432/tcp\":{}},\"Tty\":false,\"OpenStdin\":false,\"StdinOnce\":false,\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"MODE=prod\",\"PORT=5432\"],\"Cmd\":[\"sleep\",\"infinity\"],\"Healthcheck\":{\"Test\":[\"CMD-SHELL\",\"true\"],\"Interval\":5000000000,\"Retries\":3},\"Image\":\"alpine:3.19\",\"Volumes\":null,\"WorkingDir\":\"\",\"Entrypoint\":null,\"Labels\":{\"com.example.role\":\"api\"}},\"NetworkSettings\":{\"SandboxID\":\"\",\"SandboxKey\":\"\",\"Ports\":{\"5432/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"15432\"}]},\"Networks\":{\"bridge\":{\"IPAMConfig\":null,\"Links\":null,\"Aliases\":null,\"DriverOpts\":null,\"GwPriority\":0,\"NetworkID\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"Gateway\":\"172.17.0.1\",\"IPAddress\":\"172.17.0.2\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPPrefixLen\":16,\"IPv6Gateway\":\"\",\"GlobalIPv6Address\":\"\",\"GlobalIPv6PrefixLen\":0,\"DNSNames\":null}}}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Id\":\"84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e\",\"Created\":\"2019-06-01T00:00:30Z\",\"Path\":\"\",\"Args\":null,\"State\":{\"Status\":\"running\",\"Running\":true,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":0,\"Error\":\"\",\"StartedAt\":\"2019-06-01T00:00:31Z\",\"FinishedAt\":\"0001-01-01T00:00:00Z\",\"Health\":{\"Status\":\"healthy\",\"FailingStreak\":0,\"Log\":[{\"Start\":\"2019-06-01T01:00:00Z\",\"End\":\"2019-06-01T01:00:01Z\",\"ExitCode\":0,\"Output\":\"ok\\n\"}]}},\"Image\":\"sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\",\"ResolvConfPath\":\"\",\"HostnamePath\":\"\",\"HostsPath\":\"\",\"LogPath\":\"\",\"Name\":\"/api\",\"RestartCount\":0,\"Driver\":\"overlayfs\",\"Platform\":\"linux\",\"MountLabel\":\"\",\"ProcessLabel\":\"\",\"AppArmorProfile\":\"\",\"ExecIDs\":null,\"HostConfig\":{\"Binds\":[\"/srv/api:/data\"],\"ContainerIDFile\":\"\",\"LogConfig\":{\"Type\":\"json-file\",\"Config\":{}},\"NetworkMode\":\"bridge\",\"PortBindings\":{\"5432/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"15432\"}]},\"RestartPolicy\":{\"Name\":\"unless-stopped\",\"MaximumRetryCount\":0},\"AutoRemove\":false,\"VolumeDriver\":\"\",\"VolumesFrom\":null,\"ConsoleSize\":[0,0],\"CapAdd\":null,\"CapDrop\":null,\"CgroupnsMode\":\"\",\"Dns\":[\"1.1.1.1\",\"9.9.9.9\"],\"DnsOptions\":null,\"DnsSearch\":null,\"ExtraHosts\":null,\"GroupAdd\":null,\"IpcMode\":\"\",\"Cgroup\":\"\",\"Links\":null,\"OomScoreAdj\":0,\"PidMode\":\"\",\"Privileged\":false,\"PublishAllPorts\":false,\"ReadonlyRootfs\":false,\"SecurityOpt\":null,\"UTSMode\":\"\",\"UsernsMode\":\"\",\"ShmSize\":67108864,\"Isolation\":\"\",\"CpuShares\":0,\"Memory\":268435456,\"NanoCpus\":0,\"CgroupParent\":\"\",\"BlkioWeight\":0,\"BlkioWeightDevice\":null,\"BlkioDeviceReadBps\":null,\"BlkioDeviceWriteBps\":null,\"BlkioDeviceReadIOps\":null,\"BlkioDeviceWriteIOps\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"CpuRealtimePeriod\":0,\"CpuRealtimeRuntime\":0,\"CpusetCpus\":\"\",\"CpusetMems\":\"\",\"Devices\":null,\"DeviceCgroupRules\":null,\"DeviceRequests\":null,\"MemoryReservation\":0,\"MemorySwap\":0,\"MemorySwappiness\":null,\"OomKillDisable\":null,\"PidsLimit\":null,\"Ulimits\":null,\"CpuCount\":0,\"CpuPercent\":0,\"IOMaximumIOps\":0,\"IOMaximumBandwidth\":0,\"MaskedPaths\":null,\"ReadonlyPaths\":null},\"Mounts\":[{\"Type\":\"bind\",\"Source\":\"/srv/api\",\"Destination\":\"/data\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"rprivate\"},{\"Type\":\"volume\",\"Name\":\"data\",\"Source\":\"/var/lib/micropod/volumes/data\",\"Destination\":\"/var/lib/data\",\"Driver\":\"local\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"rprivate\"}],\"Config\":{\"Hostname\":\"84ed8db46e7b\",\"Domainname\":\"\",\"User\":\"\",\"AttachStdin\":false,\"AttachStdout\":true,\"AttachStderr\":true,\"ExposedPorts\":{\"5432/tcp\":{}},\"Tty\":false,\"OpenStdin\":false,\"StdinOnce\":false,\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"MODE=prod\",\"PORT=5432\"],\"Cmd\":[\"sleep\",\"infinity\"],\"Healthcheck\":{\"Test\":[\"CMD-SHELL\",\"true\"],\"Interval\":5000000000,\"Retries\":3},\"Image\":\"alpine:3.19\",\"Volumes\":null,\"WorkingDir\":\"\",\"Entrypoint\":null,\"Labels\":{\"com.example.role\":\"api\"}},\"NetworkSettings\":{\"SandboxID\":\"\",\"SandboxKey\":\"\",\"Ports\":{\"5432/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"15432\"}]},\"Networks\":{\"bridge\":{\"IPAMConfig\":null,\"Links\":null,\"Aliases\":null,\"DriverOpts\":null,\"GwPriority\":0,\"NetworkID\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"Gateway\":\"172.17.0.1\",\"IPAddress\":\"172.17.0.2\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPPrefixLen\":16,\"IPv6Gateway\":\"\",\"GlobalIPv6Address\":\"\",\"GlobalIPv6PrefixLen\":0,\"DNSNames\":null}}}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.}}",
+        "old-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 2019-06-01T00:00:10Z  [] 0xPTR sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642     /old-job 0 overlayfs linux    [] 0xPTR \u003cnil\u003e \u003cnil\u003e \u003cnil\u003e \u003cnil\u003e [] 0xPTR 0xPTR \u003cnil\u003e}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/old-job/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 2019-06-01T00:00:10Z  [] 0xPTR sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642     /old-job 0 overlayfs linux    [] 0xPTR \u003cnil\u003e \u003cnil\u003e \u003cnil\u003e \u003cnil\u003e [] 0xPTR 0xPTR \u003cnil\u003e}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/old-job/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Nope}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.Nope\u003e: map has no entry for key \"Nope\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.Nope\u003e: map has no entry for key \"Nope\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.State.Nope}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:8: executing \"\" at \u003c.State.Nope\u003e: map has no entry for key \"Nope\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:8: executing \"\" at \u003c.State.Nope\u003e: map has no entry for key \"Nope\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "container",
+        "inspect",
+        "-f",
+        "{{.State.Health.Status}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "healthy\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "healthy\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "-f",
+        "{{.ID}} {{.Id}} {{.Os}}/{{.Architecture}} {{.Size}} {{.Created}}",
+        "alpine:3.19"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.ID\u003e: map has no entry for key \"ID\"\n",
+        "code": 1,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.ID\u003e: map has no entry for key \"ID\"\n",
+        "code": 1,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "-f",
+        "{{.RepoTags}} {{index .RepoTags 0}} {{.RepoDigests}}",
+        "busybox:1.36.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[busybox:1.36.1 docker.io/library/busybox:latest] busybox:1.36.1 [docker.io/library/busybox@sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/busybox:1.36.1/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[busybox:1.36.1 docker.io/library/busybox:latest] busybox:1.36.1 [docker.io/library/busybox@sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/busybox:1.36.1/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "-f",
+        "{{.Config.Cmd}} {{.Config.Env}} {{.Config.ExposedPorts}} {{.Config.WorkingDir}} {{.Config.Labels}}",
+        "alpine:3.19"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[/bin/sh] [PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin] map[5432/tcp:{}] /srv map[org.example.flavour:small]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[/bin/sh] [PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin] map[5432/tcp:{}] /srv map[org.example.flavour:small]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "-f",
+        "{{json .Config}}",
+        "alpine:3.19"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"ExposedPorts\":{\"5432/tcp\":{}},\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"],\"Cmd\":[\"/bin/sh\"],\"WorkingDir\":\"/srv\",\"Labels\":{\"org.example.flavour\":\"small\"}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"ExposedPorts\":{\"5432/tcp\":{}},\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"],\"Cmd\":[\"/bin/sh\"],\"WorkingDir\":\"/srv\",\"Labels\":{\"org.example.flavour\":\"small\"}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "-f",
+        "{{.RootFS.Type}} {{len .RootFS.Layers}} {{.RootFS.Layers}}",
+        "alpine:3.19"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "layers 1 [sha256:911c2dd007480cb0537f030fbaba603bccc509b64a4cff1b066c098381ba3fee]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "layers 1 [sha256:911c2dd007480cb0537f030fbaba603bccc509b64a4cff1b066c098381ba3fee]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "-f",
+        "{{.Parent}}|{{.Comment}}|{{.Author}}|{{.Variant}}|{{.Metadata.LastTagTime}}",
+        "alpine:3.19"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.Parent\u003e: map has no entry for key \"Parent\"\n",
+        "code": 1,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.Parent\u003e: map has no entry for key \"Parent\"\n",
+        "code": 1,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "-f",
+        "{{.DockerVersion}}",
+        "alpine:3.19"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.DockerVersion\u003e: map has no entry for key \"DockerVersion\"\n",
+        "code": 1,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.DockerVersion\u003e: map has no entry for key \"DockerVersion\"\n",
+        "code": 1,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "-f",
+        "{{json .}}",
+        "alpine:3.19"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Id\":\"sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\",\"RepoTags\":[\"alpine:3.19\"],\"RepoDigests\":[\"docker.io/library/alpine@sha256:b86ac96437b544d57673ec791a66679ab60d0acf1fff564c4fd1ce621f72cc28\"],\"Created\":\"2019-06-01T00:00:02Z\",\"Config\":{\"ExposedPorts\":{\"5432/tcp\":{}},\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"],\"Cmd\":[\"/bin/sh\"],\"WorkingDir\":\"/srv\",\"Labels\":{\"org.example.flavour\":\"small\"}},\"Architecture\":\"arm64\",\"Os\":\"linux\",\"Size\":7377024,\"RootFS\":{\"Type\":\"layers\",\"Layers\":[\"sha256:911c2dd007480cb0537f030fbaba603bccc509b64a4cff1b066c098381ba3fee\"]},\"Metadata\":{\"LastTagTime\":\"0001-01-01T00:00:00Z\"}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Id\":\"sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\",\"RepoTags\":[\"alpine:3.19\"],\"RepoDigests\":[\"docker.io/library/alpine@sha256:b86ac96437b544d57673ec791a66679ab60d0acf1fff564c4fd1ce621f72cc28\"],\"Created\":\"2019-06-01T00:00:02Z\",\"Config\":{\"ExposedPorts\":{\"5432/tcp\":{}},\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"],\"Cmd\":[\"/bin/sh\"],\"WorkingDir\":\"/srv\",\"Labels\":{\"org.example.flavour\":\"small\"}},\"Architecture\":\"arm64\",\"Os\":\"linux\",\"Size\":7377024,\"RootFS\":{\"Type\":\"layers\",\"Layers\":[\"sha256:911c2dd007480cb0537f030fbaba603bccc509b64a4cff1b066c098381ba3fee\"]},\"Metadata\":{\"LastTagTime\":\"0001-01-01T00:00:00Z\"}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "-f",
+        "{{.}}",
+        "alpine:3.19"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{{sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642 [alpine:3.19] [docker.io/library/alpine@sha256:b86ac96437b544d57673ec791a66679ab60d0acf1fff564c4fd1ce621f72cc28]  2019-06-01T00:00:02Z  0xPTR arm64  linux  7377024 \u003cnil\u003e {layers [sha256:911c2dd007480cb0537f030fbaba603bccc509b64a4cff1b066c098381ba3fee]} {0001-01-01 00:00:00 +0000 UTC} \u003cnil\u003e [] \u003cnil\u003e}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{{sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642 [alpine:3.19] [docker.io/library/alpine@sha256:b86ac96437b544d57673ec791a66679ab60d0acf1fff564c4fd1ce621f72cc28]  2019-06-01T00:00:02Z  0xPTR arm64  linux  7377024 \u003cnil\u003e {layers [sha256:911c2dd007480cb0537f030fbaba603bccc509b64a4cff1b066c098381ba3fee]} {0001-01-01 00:00:00 +0000 UTC} \u003cnil\u003e [] \u003cnil\u003e}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "-f",
+        "{{.ID}} {{.Id}} {{.Name}} {{.Driver}} {{.Scope}} {{.Created}} {{.EnableIPv6}}",
+        "bridge"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.ID\u003e: map has no entry for key \"ID\"\n",
+        "code": 1,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.ID\u003e: map has no entry for key \"ID\"\n",
+        "code": 1,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "-f",
+        "{{range .IPAM.Config}}{{.Subnet}} {{.Gateway}}{{end}} {{.IPAM}}",
+        "bridge"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "172.17.0.0/16 172.17.0.1 {default map[] [{172.17.0.0/16 invalid Prefix 172.17.0.1 map[]}]}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      },
+      "oracle": {
+        "stdout": "172.17.0.0/16 172.17.0.1 {default map[] [{172.17.0.0/16 invalid Prefix 172.17.0.1 map[]}]}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "-f",
+        "{{json .Containers}}",
+        "bridge"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\":{\"Name\":\"web\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPv4Address\":\"172.17.0.2/16\",\"IPv6Address\":\"\"},\"84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e\":{\"Name\":\"api\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPv4Address\":\"172.17.0.2/16\",\"IPv6Address\":\"\"}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\":{\"Name\":\"web\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPv4Address\":\"172.17.0.2/16\",\"IPv6Address\":\"\"},\"84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e\":{\"Name\":\"api\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPv4Address\":\"172.17.0.2/16\",\"IPv6Address\":\"\"}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "-f",
+        "{{range $id, $c := .Containers}}{{$c.Name}} {{$c.IPv4Address}} {{$c.MacAddress}}{{\"\\n\"}}{{end}}",
+        "bridge"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web 172.17.0.2/16 02:42:ac:11:00:02\napi 172.17.0.2/16 02:42:ac:11:00:02\n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      },
+      "oracle": {
+        "stdout": "web 172.17.0.2/16 02:42:ac:11:00:02\napi 172.17.0.2/16 02:42:ac:11:00:02\n\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "-f",
+        "{{.Options}} {{.Labels}} {{.ConfigFrom}} {{.Internal}}",
+        "bridge"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "map[com.docker.network.bridge.name:mpci0] map[] {} false\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      },
+      "oracle": {
+        "stdout": "map[com.docker.network.bridge.name:mpci0] map[] {} false\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "-f",
+        "{{json .}}",
+        "bridge"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Name\":\"bridge\",\"Id\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\",\"Created\":\"2019-06-01T00:00:01Z\",\"Scope\":\"local\",\"Driver\":\"bridge\",\"EnableIPv4\":true,\"EnableIPv6\":false,\"IPAM\":{\"Driver\":\"default\",\"Options\":null,\"Config\":[{\"Subnet\":\"172.17.0.0/16\",\"Gateway\":\"172.17.0.1\"}]},\"Internal\":false,\"Attachable\":false,\"Ingress\":false,\"ConfigFrom\":{\"Network\":\"\"},\"ConfigOnly\":false,\"Options\":{\"com.docker.network.bridge.name\":\"mpci0\"},\"Labels\":{},\"Containers\":{\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\":{\"Name\":\"web\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPv4Address\":\"172.17.0.2/16\",\"IPv6Address\":\"\"},\"84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e\":{\"Name\":\"api\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPv4Address\":\"172.17.0.2/16\",\"IPv6Address\":\"\"}}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Name\":\"bridge\",\"Id\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\",\"Created\":\"2019-06-01T00:00:01Z\",\"Scope\":\"local\",\"Driver\":\"bridge\",\"EnableIPv4\":true,\"EnableIPv6\":false,\"IPAM\":{\"Driver\":\"default\",\"Options\":null,\"Config\":[{\"Subnet\":\"172.17.0.0/16\",\"Gateway\":\"172.17.0.1\"}]},\"Internal\":false,\"Attachable\":false,\"Ingress\":false,\"ConfigFrom\":{\"Network\":\"\"},\"ConfigOnly\":false,\"Options\":{\"com.docker.network.bridge.name\":\"mpci0\"},\"Labels\":{},\"Containers\":{\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\":{\"Name\":\"web\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPv4Address\":\"172.17.0.2/16\",\"IPv6Address\":\"\"},\"84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e\":{\"Name\":\"api\",\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"MacAddress\":\"02:42:ac:11:00:02\",\"IPv4Address\":\"172.17.0.2/16\",\"IPv6Address\":\"\"}}}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/bridge"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "-f",
+        "{{.}}",
+        "host"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{{host ae38add8ff774f6e1052bbc7354b3807231b7d82154fc7bdfeb9767547f154ce 2019-06-01 00:00:01 +0000 UTC local host true false {default map[] []} false false false {} false map[] map[] []} map[] map[] \u003cnil\u003e}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/host"
+        ]
+      },
+      "oracle": {
+        "stdout": "{{host ae38add8ff774f6e1052bbc7354b3807231b7d82154fc7bdfeb9767547f154ce 2019-06-01 00:00:01 +0000 UTC local host true false {default map[] []} false false false {} false map[] map[] []} map[] map[] \u003cnil\u003e}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks/host"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "inspect",
+        "-f",
+        "{{.Name}} {{.Driver}} {{.Mountpoint}} {{.CreatedAt}} {{.Labels}} {{.Options}} {{.UsageData}} {{.Scope}}",
+        "data"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "data local /var/lib/micropod/volumes/data 2019-06-01T00:00:04Z map[com.example.team:infra] map[] \u003cnil\u003e local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes/data"
+        ]
+      },
+      "oracle": {
+        "stdout": "data local /var/lib/micropod/volumes/data 2019-06-01T00:00:04Z map[com.example.team:infra] map[] \u003cnil\u003e local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes/data"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "inspect",
+        "-f",
+        "{{json .}}",
+        "data"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"CreatedAt\":\"2019-06-01T00:00:04Z\",\"Driver\":\"local\",\"Labels\":{\"com.example.team\":\"infra\"},\"Mountpoint\":\"/var/lib/micropod/volumes/data\",\"Name\":\"data\",\"Options\":null,\"Scope\":\"local\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes/data"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"CreatedAt\":\"2019-06-01T00:00:04Z\",\"Driver\":\"local\",\"Labels\":{\"com.example.team\":\"infra\"},\"Mountpoint\":\"/var/lib/micropod/volumes/data\",\"Name\":\"data\",\"Options\":null,\"Scope\":\"local\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes/data"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "inspect",
+        "-f",
+        "{{.}}",
+        "data"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\u003cnil\u003e 2019-06-01T00:00:04Z local map[com.example.team:infra] /var/lib/micropod/volumes/data data map[] local map[] \u003cnil\u003e}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes/data"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\u003cnil\u003e 2019-06-01T00:00:04Z local map[com.example.team:infra] /var/lib/micropod/volumes/data data map[] local map[] \u003cnil\u003e}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes/data"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Name}} {{.Driver}}",
+        "data",
+        "bridge",
+        "alpine:3.19",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "data local\nbridge bridge\n/api overlayfs\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.Name\u003e: map has no entry for key \"Name\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/alpine:3.19/json",
+          "GET /containers/api/json",
+          "GET /containers/bridge/json",
+          "GET /containers/data/json",
+          "GET /images/alpine:3.19/json",
+          "GET /images/bridge/json",
+          "GET /images/data/json",
+          "GET /networks/bridge",
+          "GET /networks/data",
+          "GET /volumes/data"
+        ]
+      },
+      "oracle": {
+        "stdout": "data local\nbridge bridge\n/api overlayfs\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.Name\u003e: map has no entry for key \"Name\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/alpine:3.19/json",
+          "GET /containers/api/json",
+          "GET /containers/bridge/json",
+          "GET /containers/data/json",
+          "GET /images/alpine:3.19/json",
+          "GET /images/bridge/json",
+          "GET /images/data/json",
+          "GET /networks/bridge",
+          "GET /networks/data",
+          "GET /volumes/data"
+        ]
+      }
+    }
+  ]
+}

@@ -83,9 +83,12 @@ Details: [shared-engine-rig.md, Sizing the machine](shared-engine-rig.md#sizing-
 ## docker on a Micropod Mac
 
 Micropod ships its own `docker` command, `micropod-docker`, inside the app ([docker-cli.md](docker-cli.md)). It is
-Micropod's program, not Docker's, so a Mac with nothing from Docker Inc. installed is served. It serves only `version`,
-`info` and `context` so far, so nothing puts it on PATH by itself: `micropod docker cli install` links it as `docker` and
-`docker-compose` in `~/.micropod/bin` (Micropod's links only), `--on-path` also in `~/.local/bin` where the name is free.
+Micropod's program, not Docker's, so a Mac with nothing from Docker Inc. installed is served. It serves the
+container, image, volume, network and system commands (`run`, `exec`, `ps`, `logs`, `pull`, `images`, … ;
+`serves` in `micropod docker cli status`), not yet `build`, `compose` or registry logins, so nothing puts it on PATH by
+itself: `micropod docker cli install` links it as `docker` and `docker-compose` in `~/.micropod/bin` (Micropod's links
+only), `--on-path` also in `~/.local/bin` where the name is free. Once it serves `run`, `build` and `compose`, `install`
+links `~/.local/bin` by default and `setup --docker` installs it.
 Either is refused while another working docker is installed, which it would hide, unless `--force`. `micropod setup
 --docker` uses it from the bundle, unlinked, to make the `micropod` context when no other docker command exists.
 
@@ -98,7 +101,9 @@ Either is refused while another working docker is installed, which it would hide
 Anything it does not serve fails with "not supported yet" and docker's exit code. A command reaches the machine's socket
 unless an endpoint was configured: one that answers as a Micropod engine (a Cuttlefish runner's socket, for example) is
 used silently; any other is used as configured with one stderr line saying it is not the Micropod engine; only a local
-socket that is gone or refuses connections is replaced by the machine's, with one stderr line.
+socket that is gone or refuses connections is replaced by the machine's, with one stderr line, and only for a command
+that changes nothing (`ps`, `images`, `inspect`, `logs`, …); any other command fails as docker fails, with a line naming
+`docker context use micropod`.
 `MICROPOD_DOCKER_PASSTHROUGH=1` keeps docker's choice, silently.
 
 ## Machine commands

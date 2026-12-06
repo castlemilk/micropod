@@ -1,0 +1,656 @@
+{
+  "name": "list-templates",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--format",
+        "table {{.ID}}\\t{{.Names}}\\t{{.Status}}\\t{{.Ports}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER ID   NAMES     STATUS                   PORTS\n84ed8db46e7b   api       Up 2 hours (healthy)     127.0.0.1:15432-\u003e5432/tcp\n36aa4512922f   web       Up 2 hours               443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp\n201255379175   old-job   Exited (0) 2 hours ago   \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER ID   NAMES     STATUS                   PORTS\n84ed8db46e7b   api       Up 2 hours (healthy)     127.0.0.1:15432-\u003e5432/tcp\n36aa4512922f   web       Up 2 hours               443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp\n201255379175   old-job   Exited (0) 2 hours ago   \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--format",
+        "{{.Names}}|{{.Image}}|{{.Command}}|{{.CreatedAt}}|{{.RunningFor}}|{{.State}}|{{.Status}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "api|alpine:3.19|\"sleep infinity\"|2019-06-01 00:00:30 +0000 UTC|7 years ago|running|Up 2 hours (healthy)\nweb|busybox:1.36.1|\"sleep 3600\"|2019-06-01 00:00:20 +0000 UTC|7 years ago|running|Up 2 hours\nold-job|alpine:3.19|\"sh -c echo done\"|2019-06-01 00:00:10 +0000 UTC|7 years ago|exited|Exited (0) 2 hours ago\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "api|alpine:3.19|\"sleep infinity\"|2019-06-01 00:00:30 +0000 UTC|7 years ago|running|Up 2 hours (healthy)\nweb|busybox:1.36.1|\"sleep 3600\"|2019-06-01 00:00:20 +0000 UTC|7 years ago|running|Up 2 hours\nold-job|alpine:3.19|\"sh -c echo done\"|2019-06-01 00:00:10 +0000 UTC|7 years ago|exited|Exited (0) 2 hours ago\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--format",
+        "{{.Names}}|{{.Mounts}}|{{.LocalVolumes}}|{{.Networks}}|{{.Labels}}|{{.Label \"com.example.role\"}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "api|/srv/api,data|1|bridge|com.example.role=api|api\nweb||0|bridge|com.example.role=web,com.example.tier=front|web\nold-job||0|bridge||\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "api|/srv/api,data|1|bridge|com.example.role=api|api\nweb||0|bridge|com.example.role=web,com.example.tier=front|web\nold-job||0|bridge||\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--format",
+        "table {{.Names}}\\t{{.Size}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAMES     SIZE\napi       12.3kB (virtual 4.27MB)\nweb       12.3kB (virtual 4.27MB)\nold-job   12.3kB (virtual 4.27MB)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026size=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAMES     SIZE\napi       12.3kB (virtual 4.27MB)\nweb       12.3kB (virtual 4.27MB)\nold-job   12.3kB (virtual 4.27MB)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026size=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "--format",
+        "{{.ID}}: {{.Names}} ({{.Status}})"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "84ed8db46e7b: api (Up 2 hours (healthy))\n36aa4512922f: web (Up 2 hours)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "84ed8db46e7b: api (Up 2 hours (healthy))\n36aa4512922f: web (Up 2 hours)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "--filter",
+        "status=running",
+        "--format",
+        "{{.Names}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "api\nweb\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?filters={\"status\":{\"running\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "api\nweb\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?filters={\"status\":{\"running\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "--filter",
+        "label=com.example.role=api",
+        "-q"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "84ed8db46e7b\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?filters={\"label\":{\"com.example.role=api\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "84ed8db46e7b\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?filters={\"label\":{\"com.example.role=api\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--no-trunc",
+        "--format",
+        "json"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Command\":\"\\\"sleep infinity\\\"\",\"CreatedAt\":\"2019-06-01 00:00:30 +0000 UTC\",\"HealthStatus\":\"healthy\",\"ID\":\"84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e\",\"Image\":\"alpine:3.19\",\"Labels\":\"com.example.role=api\",\"LocalVolumes\":\"1\",\"Mounts\":\"/srv/api,data\",\"Names\":\"api\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"127.0.0.1:15432-\\u003e5432/tcp\",\"RunningFor\":\"7 years ago\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 2 hours (healthy)\"}\n{\"Command\":\"\\\"sleep 3600\\\"\",\"CreatedAt\":\"2019-06-01 00:00:20 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"com.example.role=web,com.example.tier=front\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"web\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"443/tcp, 0.0.0.0:8080-\\u003e80/tcp, [::]:8080-\\u003e80/tcp\",\"RunningFor\":\"7 years ago\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 2 hours\"}\n{\"Command\":\"\\\"sh -c echo done\\\"\",\"CreatedAt\":\"2019-06-01 00:00:10 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\",\"Image\":\"alpine:3.19\",\"Labels\":\"\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"old-job\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"\",\"RunningFor\":\"7 years ago\",\"Size\":\"0B\",\"State\":\"exited\",\"Status\":\"Exited (0) 2 hours ago\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Command\":\"\\\"sleep infinity\\\"\",\"CreatedAt\":\"2019-06-01 00:00:30 +0000 UTC\",\"HealthStatus\":\"healthy\",\"ID\":\"84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e\",\"Image\":\"alpine:3.19\",\"Labels\":\"com.example.role=api\",\"LocalVolumes\":\"1\",\"Mounts\":\"/srv/api,data\",\"Names\":\"api\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"127.0.0.1:15432-\\u003e5432/tcp\",\"RunningFor\":\"7 years ago\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 2 hours (healthy)\"}\n{\"Command\":\"\\\"sleep 3600\\\"\",\"CreatedAt\":\"2019-06-01 00:00:20 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"com.example.role=web,com.example.tier=front\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"web\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"443/tcp, 0.0.0.0:8080-\\u003e80/tcp, [::]:8080-\\u003e80/tcp\",\"RunningFor\":\"7 years ago\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 2 hours\"}\n{\"Command\":\"\\\"sh -c echo done\\\"\",\"CreatedAt\":\"2019-06-01 00:00:10 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\",\"Image\":\"alpine:3.19\",\"Labels\":\"\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"old-job\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"\",\"RunningFor\":\"7 years ago\",\"Size\":\"0B\",\"State\":\"exited\",\"Status\":\"Exited (0) 2 hours ago\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "images",
+        "--format",
+        "{{.Repository}}:{{.Tag}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "busybox:1.36.1\nbusybox:latest\nalpine:3.19\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "busybox:1.36.1\nbusybox:latest\nalpine:3.19\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "images",
+        "--format",
+        "table {{.Repository}}\\t{{.Tag}}\\t{{.ID}}\\t{{.Size}}\\t{{.CreatedSince}}\\t{{.CreatedAt}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "REPOSITORY   TAG       IMAGE ID       SIZE      CREATED       CREATED AT\nbusybox      1.36.1    0cf457e24a47   4.26MB    7 years ago   2019-06-01 00:00:01 +0000 UTC\nbusybox      latest    0cf457e24a47   4.26MB    7 years ago   2019-06-01 00:00:01 +0000 UTC\nalpine       3.19      5a0717cb6596   7.38MB    7 years ago   2019-06-01 00:00:02 +0000 UTC\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "REPOSITORY   TAG       IMAGE ID       SIZE      CREATED       CREATED AT\nbusybox      1.36.1    0cf457e24a47   4.26MB    7 years ago   2019-06-01 00:00:01 +0000 UTC\nbusybox      latest    0cf457e24a47   4.26MB    7 years ago   2019-06-01 00:00:01 +0000 UTC\nalpine       3.19      5a0717cb6596   7.38MB    7 years ago   2019-06-01 00:00:02 +0000 UTC\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "images",
+        "--format",
+        "{{.ID}} {{.Digest}} {{.Containers}} {{.SharedSize}} {{.UniqueSize}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "0cf457e24a47 sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a 0 0B 4.262MB\n0cf457e24a47 sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a 0 0B 4.262MB\n5a0717cb6596 sha256:b86ac96437b544d57673ec791a66679ab60d0acf1fff564c4fd1ce621f72cc28 0 0B 7.377MB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "0cf457e24a47 sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a 0 0B 4.262MB\n0cf457e24a47 sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a 0 0B 4.262MB\n5a0717cb6596 sha256:b86ac96437b544d57673ec791a66679ab60d0acf1fff564c4fd1ce621f72cc28 0 0B 7.377MB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "images",
+        "--digests",
+        "--format",
+        "{{.Repository}}@{{.Digest}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "busybox@sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a\nbusybox@sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a\nalpine@sha256:b86ac96437b544d57673ec791a66679ab60d0acf1fff564c4fd1ce621f72cc28\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "busybox@sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a\nbusybox@sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a\nalpine@sha256:b86ac96437b544d57673ec791a66679ab60d0acf1fff564c4fd1ce621f72cc28\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "images",
+        "--no-trunc",
+        "--format",
+        "{{.ID}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\nsha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\nsha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\nsha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\nsha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "ls",
+        "--format",
+        "table {{.Name}}\\t{{.Driver}}\\t{{.Mountpoint}}\\t{{.Labels}}\\t{{.Scope}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "VOLUME NAME                                                        DRIVER    MOUNTPOINT                                                                                   LABELS                         SCOPE\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0   local     /var/lib/micropod/volumes/d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0   com.docker.volume.anonymous=   local\ndata                                                               local     /var/lib/micropod/volumes/data                                                               com.example.team=infra         local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      },
+      "oracle": {
+        "stdout": "VOLUME NAME                                                        DRIVER    MOUNTPOINT                                                                                   LABELS                         SCOPE\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0   local     /var/lib/micropod/volumes/d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0   com.docker.volume.anonymous=   local\ndata                                                               local     /var/lib/micropod/volumes/data                                                               com.example.team=infra         local\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "ls",
+        "--format",
+        "{{.Name}} {{.Label \"com.example.team\"}} {{.Links}} {{.Size}} {{.Group}} {{.Status}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0  N/A N/A N/A N/A\ndata infra N/A N/A N/A N/A\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      },
+      "oracle": {
+        "stdout": "d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0  N/A N/A N/A N/A\ndata infra N/A N/A N/A N/A\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /volumes"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "ls",
+        "--format",
+        "table {{.ID}}\\t{{.Name}}\\t{{.Driver}}\\t{{.Scope}}\\t{{.Internal}}\\t{{.Labels}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NETWORK ID     NAME      DRIVER    SCOPE     INTERNAL   LABELS\nb5b4a15a54be   bridge    bridge    local     false      \nae38add8ff77   host      host      local     false      \nfe1884ce64b9   none      null      local     false      \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      },
+      "oracle": {
+        "stdout": "NETWORK ID     NAME      DRIVER    SCOPE     INTERNAL   LABELS\nb5b4a15a54be   bridge    bridge    local     false      \nae38add8ff77   host      host      local     false      \nfe1884ce64b9   none      null      local     false      \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      }
+    },
+    {
+      "args": [
+        "network",
+        "ls",
+        "--no-trunc",
+        "--format",
+        "json"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"Driver\":\"bridge\",\"ID\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\",\"IPv4\":\"true\",\"IPv6\":\"false\",\"Internal\":\"false\",\"Labels\":\"\",\"Name\":\"bridge\",\"Scope\":\"local\"}\n{\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"Driver\":\"host\",\"ID\":\"ae38add8ff774f6e1052bbc7354b3807231b7d82154fc7bdfeb9767547f154ce\",\"IPv4\":\"true\",\"IPv6\":\"false\",\"Internal\":\"false\",\"Labels\":\"\",\"Name\":\"host\",\"Scope\":\"local\"}\n{\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"Driver\":\"null\",\"ID\":\"fe1884ce64b9d2646681ce0ba942a83694e294eb1a0713b42606a4166ac79711\",\"IPv4\":\"true\",\"IPv6\":\"false\",\"Internal\":\"false\",\"Labels\":\"\",\"Name\":\"none\",\"Scope\":\"local\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"Driver\":\"bridge\",\"ID\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\",\"IPv4\":\"true\",\"IPv6\":\"false\",\"Internal\":\"false\",\"Labels\":\"\",\"Name\":\"bridge\",\"Scope\":\"local\"}\n{\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"Driver\":\"host\",\"ID\":\"ae38add8ff774f6e1052bbc7354b3807231b7d82154fc7bdfeb9767547f154ce\",\"IPv4\":\"true\",\"IPv6\":\"false\",\"Internal\":\"false\",\"Labels\":\"\",\"Name\":\"host\",\"Scope\":\"local\"}\n{\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"Driver\":\"null\",\"ID\":\"fe1884ce64b9d2646681ce0ba942a83694e294eb1a0713b42606a4166ac79711\",\"IPv4\":\"true\",\"IPv6\":\"false\",\"Internal\":\"false\",\"Labels\":\"\",\"Name\":\"none\",\"Scope\":\"local\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /networks"
+        ]
+      }
+    },
+    {
+      "args": [
+        "stats",
+        "--no-stream",
+        "--format",
+        "table {{.Container}}\\t{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}",
+        "api",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER   NAME      CPU %     MEM USAGE / LIMIT\napi         api       40.00%    8MiB / 2GiB\nweb         web       40.00%    8MiB / 2GiB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/stats?stream=false",
+          "GET /containers/web/stats?stream=false"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER   NAME      CPU %     MEM USAGE / LIMIT\napi         api       40.00%    8MiB / 2GiB\nweb         web       40.00%    8MiB / 2GiB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/stats?stream=false",
+          "GET /containers/web/stats?stream=false"
+        ]
+      }
+    },
+    {
+      "args": [
+        "stats",
+        "--no-stream",
+        "--no-trunc",
+        "--format",
+        "{{.ID}} {{.Name}}",
+        "api"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e api\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/stats?stream=false"
+        ]
+      },
+      "oracle": {
+        "stdout": "84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e api\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/api/stats?stream=false"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "df",
+        "--format",
+        "{{json .}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Active\":\"0\",\"Reclaimable\":\"11.64MB (100%)\",\"Size\":\"11.64MB\",\"TotalCount\":\"3\",\"Type\":\"Images\"}\n{\"Active\":\"2\",\"Reclaimable\":\"12.29kB (33%)\",\"Size\":\"36.86kB\",\"TotalCount\":\"3\",\"Type\":\"Containers\"}\n{\"Active\":\"1\",\"Reclaimable\":\"8.192kB (50%)\",\"Size\":\"16.38kB\",\"TotalCount\":\"2\",\"Type\":\"Local Volumes\"}\n{\"Active\":\"1\",\"Reclaimable\":\"524.3kB\",\"Size\":\"524.3kB\",\"TotalCount\":\"2\",\"Type\":\"Build Cache\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Active\":\"0\",\"Reclaimable\":\"11.64MB (100%)\",\"Size\":\"11.64MB\",\"TotalCount\":\"3\",\"Type\":\"Images\"}\n{\"Active\":\"2\",\"Reclaimable\":\"12.29kB (33%)\",\"Size\":\"36.86kB\",\"TotalCount\":\"3\",\"Type\":\"Containers\"}\n{\"Active\":\"1\",\"Reclaimable\":\"8.192kB (50%)\",\"Size\":\"16.38kB\",\"TotalCount\":\"2\",\"Type\":\"Local Volumes\"}\n{\"Active\":\"1\",\"Reclaimable\":\"524.3kB\",\"Size\":\"524.3kB\",\"TotalCount\":\"2\",\"Type\":\"Build Cache\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "df",
+        "-v"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Images space usage:\n\nREPOSITORY   TAG       IMAGE ID       CREATED       SIZE      SHARED SIZE   UNIQUE SIZE   CONTAINERS\nbusybox      1.36.1    0cf457e24a47   7 years ago   4.26MB    0B            4.262MB       0\nalpine       3.19      5a0717cb6596   7 years ago   7.38MB    0B            7.377MB       0\n\u003cnone\u003e       \u003cnone\u003e    d9f313aef2d9   7 years ago   1.02kB    0B            1.024kB       0\n\nContainers space usage:\n\nCONTAINER ID   IMAGE            COMMAND             LOCAL VOLUMES   SIZE      CREATED       STATUS                   NAMES\n84ed8db46e7b   alpine:3.19      \"sleep infinity\"    1               12.3kB    7 years ago   Up 2 hours (healthy)     api\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"        0               12.3kB    7 years ago   Up 2 hours               web\n201255379175   alpine:3.19      \"sh -c echo done\"   0               12.3kB    7 years ago   Exited (0) 2 hours ago   old-job\n\nLocal Volumes space usage:\n\nVOLUME NAME                                                        LINKS     SIZE\ndata                                                               1         8.192kB\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0   0         8.192kB\n\nBuild cache usage: 524.3kB\n\nCACHE ID        CACHE TYPE     SIZE      CREATED       LAST USED     USAGE     SHARED\n957f3eedf3ac*   source.local   2.05kB    7 years ago                 1         true\n49955e06336c    regular        524kB     7 years ago   7 years ago   3         false\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df?verbose=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "Images space usage:\n\nREPOSITORY   TAG       IMAGE ID       CREATED       SIZE      SHARED SIZE   UNIQUE SIZE   CONTAINERS\nbusybox      1.36.1    0cf457e24a47   7 years ago   4.26MB    0B            4.262MB       0\nalpine       3.19      5a0717cb6596   7 years ago   7.38MB    0B            7.377MB       0\n\u003cnone\u003e       \u003cnone\u003e    d9f313aef2d9   7 years ago   1.02kB    0B            1.024kB       0\n\nContainers space usage:\n\nCONTAINER ID   IMAGE            COMMAND             LOCAL VOLUMES   SIZE      CREATED       STATUS                   NAMES\n84ed8db46e7b   alpine:3.19      \"sleep infinity\"    1               12.3kB    7 years ago   Up 2 hours (healthy)     api\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"        0               12.3kB    7 years ago   Up 2 hours               web\n201255379175   alpine:3.19      \"sh -c echo done\"   0               12.3kB    7 years ago   Exited (0) 2 hours ago   old-job\n\nLocal Volumes space usage:\n\nVOLUME NAME                                                        LINKS     SIZE\ndata                                                               1         8.192kB\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0   0         8.192kB\n\nBuild cache usage: 524.3kB\n\nCACHE ID        CACHE TYPE     SIZE      CREATED       LAST USED     USAGE     SHARED\n957f3eedf3ac*   source.local   2.05kB    7 years ago                 1         true\n49955e06336c    regular        524kB     7 years ago   7 years ago   3         false\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df?verbose=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "df",
+        "-v",
+        "--format",
+        "{{range .Images}}{{.Repository}}:{{.Tag}} {{.Containers}}{{\"\\n\"}}{{end}}{{range .BuildCache}}{{.ID}} {{.CacheType}} {{.Shared}} {{.LastUsedSince}}{{\"\\n\"}}{{end}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "template parsing error: template: :1: unterminated quoted string\n",
+        "code": 1,
+        "requests": [
+          "GET /system/df?verbose=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "template parsing error: template: :1: unterminated quoted string\n",
+        "code": 1,
+        "requests": [
+          "GET /system/df?verbose=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "df",
+        "-v",
+        "--format",
+        "json"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Images\":[{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\",\"ID\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"4.26MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"4.262MB\"},{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:02 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\",\"ID\":\"sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\",\"Repository\":\"alpine\",\"SharedSize\":\"0B\",\"Size\":\"7.38MB\",\"Tag\":\"3.19\",\"UniqueSize\":\"7.377MB\"},{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:03 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\",\"ID\":\"sha256:d9f313aef2d97e58def0511fdc17512d53e6b30d578860ae04b5288c6a239010\",\"Repository\":\"\\u003cnone\\u003e\",\"SharedSize\":\"0B\",\"Size\":\"1.02kB\",\"Tag\":\"\\u003cnone\\u003e\",\"UniqueSize\":\"1.024kB\"}],\"Containers\":[{\"Command\":\"\\\"sleep infinity\\\"\",\"CreatedAt\":\"2019-06-01 00:00:30 +0000 UTC\",\"HealthStatus\":\"healthy\",\"ID\":\"84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e\",\"Image\":\"alpine:3.19\",\"Labels\":\"com.example.role=api\",\"LocalVolumes\":\"1\",\"Mounts\":\"/srv/api,data\",\"Names\":\"api\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"127.0.0.1:15432-\\u003e5432/tcp\",\"RunningFor\":\"7 years ago\",\"Size\":\"12.3kB\",\"State\":\"running\",\"Status\":\"Up 2 hours (healthy)\"},{\"Command\":\"\\\"sleep 3600\\\"\",\"CreatedAt\":\"2019-06-01 00:00:20 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"com.example.role=web,com.example.tier=front\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"web\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"443/tcp, 0.0.0.0:8080-\\u003e80/tcp, [::]:8080-\\u003e80/tcp\",\"RunningFor\":\"7 years ago\",\"Size\":\"12.3kB\",\"State\":\"running\",\"Status\":\"Up 2 hours\"},{\"Command\":\"\\\"sh -c echo done\\\"\",\"CreatedAt\":\"2019-06-01 00:00:10 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\",\"Image\":\"alpine:3.19\",\"Labels\":\"\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"old-job\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"\",\"RunningFor\":\"7 years ago\",\"Size\":\"12.3kB\",\"State\":\"exited\",\"Status\":\"Exited (0) 2 hours ago\"}],\"Volumes\":[{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.example.team=infra\",\"Links\":\"1\",\"Mountpoint\":\"/var/lib/micropod/volumes/data\",\"Name\":\"data\",\"Scope\":\"local\",\"Size\":\"8.192kB\",\"Status\":\"N/A\"},{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.docker.volume.anonymous=\",\"Links\":\"0\",\"Mountpoint\":\"/var/lib/micropod/volumes/d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Name\":\"d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Scope\":\"local\",\"Size\":\"8.192kB\",\"Status\":\"N/A\"}],\"BuildCache\":[{\"CacheType\":\"source.local\",\"CreatedAt\":\"2019-06-01 01:00:00 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Description\":\"local source for context\",\"ID\":\"957f3eedf3ace84b6412875eebff3e3c36267641149b7d34b79de257e504c14a*\",\"InUse\":\"true\",\"LastUsedAt\":\"\",\"LastUsedSince\":\"\",\"Parent\":\"\",\"Shared\":\"true\",\"Size\":\"2.05kB\",\"UsageCount\":\"1\"},{\"CacheType\":\"regular\",\"CreatedAt\":\"2019-06-01 01:00:00 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Description\":\"mount / from exec /bin/sh -c apk add curl\",\"ID\":\"49955e06336c66558798bf2e47d7b11d8b8c11fe4af7a66a3efe295737b6d7e5\",\"InUse\":\"false\",\"LastUsedAt\":\"2019-06-01 02:00:00 +0000 UTC\",\"LastUsedSince\":\"7 years ago\",\"Parent\":\"\",\"Shared\":\"false\",\"Size\":\"524kB\",\"UsageCount\":\"3\"}]}",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df?verbose=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Images\":[{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\",\"ID\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"4.26MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"4.262MB\"},{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:02 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\",\"ID\":\"sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\",\"Repository\":\"alpine\",\"SharedSize\":\"0B\",\"Size\":\"7.38MB\",\"Tag\":\"3.19\",\"UniqueSize\":\"7.377MB\"},{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:03 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\",\"ID\":\"sha256:d9f313aef2d97e58def0511fdc17512d53e6b30d578860ae04b5288c6a239010\",\"Repository\":\"\\u003cnone\\u003e\",\"SharedSize\":\"0B\",\"Size\":\"1.02kB\",\"Tag\":\"\\u003cnone\\u003e\",\"UniqueSize\":\"1.024kB\"}],\"Containers\":[{\"Command\":\"\\\"sleep infinity\\\"\",\"CreatedAt\":\"2019-06-01 00:00:30 +0000 UTC\",\"HealthStatus\":\"healthy\",\"ID\":\"84ed8db46e7bedbc6d325e89e4ad6c7476a0a0560755a5c18cf0a9627644b55e\",\"Image\":\"alpine:3.19\",\"Labels\":\"com.example.role=api\",\"LocalVolumes\":\"1\",\"Mounts\":\"/srv/api,data\",\"Names\":\"api\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"127.0.0.1:15432-\\u003e5432/tcp\",\"RunningFor\":\"7 years ago\",\"Size\":\"12.3kB\",\"State\":\"running\",\"Status\":\"Up 2 hours (healthy)\"},{\"Command\":\"\\\"sleep 3600\\\"\",\"CreatedAt\":\"2019-06-01 00:00:20 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"com.example.role=web,com.example.tier=front\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"web\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"443/tcp, 0.0.0.0:8080-\\u003e80/tcp, [::]:8080-\\u003e80/tcp\",\"RunningFor\":\"7 years ago\",\"Size\":\"12.3kB\",\"State\":\"running\",\"Status\":\"Up 2 hours\"},{\"Command\":\"\\\"sh -c echo done\\\"\",\"CreatedAt\":\"2019-06-01 00:00:10 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\",\"Image\":\"alpine:3.19\",\"Labels\":\"\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"old-job\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"\",\"RunningFor\":\"7 years ago\",\"Size\":\"12.3kB\",\"State\":\"exited\",\"Status\":\"Exited (0) 2 hours ago\"}],\"Volumes\":[{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.example.team=infra\",\"Links\":\"1\",\"Mountpoint\":\"/var/lib/micropod/volumes/data\",\"Name\":\"data\",\"Scope\":\"local\",\"Size\":\"8.192kB\",\"Status\":\"N/A\"},{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.docker.volume.anonymous=\",\"Links\":\"0\",\"Mountpoint\":\"/var/lib/micropod/volumes/d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Name\":\"d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Scope\":\"local\",\"Size\":\"8.192kB\",\"Status\":\"N/A\"}],\"BuildCache\":[{\"CacheType\":\"source.local\",\"CreatedAt\":\"2019-06-01 01:00:00 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Description\":\"local source for context\",\"ID\":\"957f3eedf3ace84b6412875eebff3e3c36267641149b7d34b79de257e504c14a*\",\"InUse\":\"true\",\"LastUsedAt\":\"\",\"LastUsedSince\":\"\",\"Parent\":\"\",\"Shared\":\"true\",\"Size\":\"2.05kB\",\"UsageCount\":\"1\"},{\"CacheType\":\"regular\",\"CreatedAt\":\"2019-06-01 01:00:00 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Description\":\"mount / from exec /bin/sh -c apk add curl\",\"ID\":\"49955e06336c66558798bf2e47d7b11d8b8c11fe4af7a66a3efe295737b6d7e5\",\"InUse\":\"false\",\"LastUsedAt\":\"2019-06-01 02:00:00 +0000 UTC\",\"LastUsedSince\":\"7 years ago\",\"Parent\":\"\",\"Shared\":\"false\",\"Size\":\"524kB\",\"UsageCount\":\"3\"}]}",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df?verbose=1"
+        ]
+      }
+    }
+  ]
+}

@@ -412,8 +412,11 @@ enum SetupCommands {
 
     /// `micropod docker install [--use]` as a step. With no docker command
     /// on the Mac, the context is made through Micropod's own, by its path
-    /// in the app bundle: nothing is linked onto PATH (`micropod docker cli
-    /// install` does that, and only when asked).
+    /// in the app bundle. Nothing is linked onto PATH until Micropod's
+    /// docker serves run, build and compose
+    /// (`DockerCommandInstall.defaultLinkCapabilities`); then, with no other
+    /// working docker installed, it is linked as `micropod docker cli
+    /// install` links it.
     static func dockerStep(
         _ layout: HVFMachineLayout, use: Bool, force: Bool = false, environment: [String: String]
     ) async -> Extra {
@@ -422,10 +425,21 @@ enum SetupCommands {
         do {
             let outcome = try wiring.install(
                 use: use, builder: .auto, force: force, machine: await DockerCommands.machine(client))
-            let actions = outcome.actions
+            var actions = outcome.actions
+            var notes = outcome.notes
+            let command = DockerCommandInstall(environment: environment, engineSocket: layout.dockerSocket)
+            if command.linksOnPathByDefault() {
+                do {
+                    let linked = try command.install(onPath: nil, force: false)
+                    actions += linked.actions
+                    notes += linked.notes
+                } catch {
+                    notes.append("Micropod's docker command was not linked: \(HVFMachineBootstrap.errorText(error))")
+                }
+            }
             return Extra(
                 id: "docker", state: .done, detail: actions.first ?? "docker context micropod",
-                lines: Array(actions.dropFirst()) + outcome.notes.map { "note: \($0)" })
+                lines: Array(actions.dropFirst()) + notes.map { "note: \($0)" })
         } catch {
             return Extra(id: "docker", state: .failed, detail: HVFMachineBootstrap.errorText(error), lines: [])
         }

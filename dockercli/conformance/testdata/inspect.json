@@ -1,0 +1,506 @@
+{
+  "name": "inspect",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "inspect",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[\n    {\n        \"Config\": {\n            \"AttachStderr\": true,\n            \"AttachStdin\": false,\n            \"AttachStdout\": true,\n            \"Cmd\": [\n                \"sleep\",\n                \"3600\"\n            ],\n            \"Entrypoint\": null,\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n            ],\n            \"ExposedPorts\": {\n                \"443/tcp\": {},\n                \"80/tcp\": {}\n            },\n            \"HostConfig\": {\n                \"AutoRemove\": false,\n                \"Binds\": null,\n                \"CapDrop\": null,\n                \"CpuPeriod\": 0,\n                \"CpuQuota\": 0,\n                \"LogConfig\": {\n                    \"Config\": {},\n                    \"Type\": \"json-file\"\n                },\n                \"Memory\": 0,\n                \"Mounts\": null,\n                \"NanoCpus\": 0,\n                \"NetworkMode\": \"bridge\",\n                \"PidsLimit\": null,\n                \"PortBindings\": {\n                    \"80/tcp\": [\n                        {\n                            \"HostIp\": \"\",\n                            \"HostPort\": \"8080\"\n                        }\n                    ]\n                },\n                \"PublishAllPorts\": false,\n                \"ReadonlyRootfs\": false,\n                \"RestartPolicy\": {\n                    \"MaximumRetryCount\": 0,\n                    \"Name\": \"no\"\n                },\n                \"ShmSize\": 67108864\n            },\n            \"Hostname\": \"36aa4512922f\",\n            \"Image\": \"busybox:1.36.1\",\n            \"Labels\": {\n                \"com.example.role\": \"web\",\n                \"com.example.tier\": \"front\"\n            },\n            \"OpenStdin\": false,\n            \"StdinOnce\": false,\n            \"Tty\": false,\n            \"User\": \"\",\n            \"WorkingDir\": \"\"\n        },\n        \"Created\": \"2019-06-01T00:00:20Z\",\n        \"Driver\": \"overlayfs\",\n        \"HostConfig\": {\n            \"AutoRemove\": false,\n            \"Binds\": null,\n            \"CapDrop\": null,\n            \"CpuPeriod\": 0,\n            \"CpuQuota\": 0,\n            \"LogConfig\": {\n                \"Config\": {},\n                \"Type\": \"json-file\"\n            },\n            \"Memory\": 0,\n            \"Mounts\": null,\n            \"NanoCpus\": 0,\n            \"NetworkMode\": \"bridge\",\n            \"PidsLimit\": null,\n            \"PortBindings\": {\n                \"80/tcp\": [\n                    {\n                        \"HostIp\": \"\",\n                        \"HostPort\": \"8080\"\n                    }\n                ]\n            },\n            \"PublishAllPorts\": false,\n            \"ReadonlyRootfs\": false,\n            \"RestartPolicy\": {\n                \"MaximumRetryCount\": 0,\n                \"Name\": \"no\"\n            },\n            \"ShmSize\": 67108864\n        },\n        \"Id\": \"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\n        \"Image\": \"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\n        \"Mounts\": [],\n        \"Name\": \"/web\",\n        \"NetworkSettings\": {\n            \"IPAddress\": \"172.17.0.2\",\n            \"Networks\": {\n                \"bridge\": {\n                    \"Aliases\": null,\n                    \"EndpointID\": \"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\n                    \"Gateway\": \"172.17.0.1\",\n                    \"IPAddress\": \"172.17.0.2\",\n                    \"IPPrefixLen\": 16,\n                    \"MacAddress\": \"02:42:ac:11:00:02\",\n                    \"NetworkID\": \"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\"\n                }\n            },\n            \"Ports\": {\n                \"443/tcp\": null,\n                \"80/tcp\": [\n                    {\n                        \"HostIp\": \"0.0.0.0\",\n                        \"HostPort\": \"8080\"\n                    },\n                    {\n                        \"HostIp\": \"::\",\n                        \"HostPort\": \"8080\"\n                    }\n                ]\n            }\n        },\n        \"Platform\": \"linux\",\n        \"RestartCount\": 0,\n        \"State\": {\n            \"Dead\": false,\n            \"Error\": \"\",\n            \"ExitCode\": 0,\n            \"FinishedAt\": \"0001-01-01T00:00:00Z\",\n            \"LogError\": \"\",\n            \"OOMKilled\": false,\n            \"Paused\": false,\n            \"Restarting\": false,\n            \"Running\": true,\n            \"StartedAt\": \"2019-06-01T00:00:21Z\",\n            \"Status\": \"running\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[\n    {\n        \"Config\": {\n            \"AttachStderr\": true,\n            \"AttachStdin\": false,\n            \"AttachStdout\": true,\n            \"Cmd\": [\n                \"sleep\",\n                \"3600\"\n            ],\n            \"Entrypoint\": null,\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n            ],\n            \"ExposedPorts\": {\n                \"443/tcp\": {},\n                \"80/tcp\": {}\n            },\n            \"HostConfig\": {\n                \"AutoRemove\": false,\n                \"Binds\": null,\n                \"CapDrop\": null,\n                \"CpuPeriod\": 0,\n                \"CpuQuota\": 0,\n                \"LogConfig\": {\n                    \"Config\": {},\n                    \"Type\": \"json-file\"\n                },\n                \"Memory\": 0,\n                \"Mounts\": null,\n                \"NanoCpus\": 0,\n                \"NetworkMode\": \"bridge\",\n                \"PidsLimit\": null,\n                \"PortBindings\": {\n                    \"80/tcp\": [\n                        {\n                            \"HostIp\": \"\",\n                            \"HostPort\": \"8080\"\n                        }\n                    ]\n                },\n                \"PublishAllPorts\": false,\n                \"ReadonlyRootfs\": false,\n                \"RestartPolicy\": {\n                    \"MaximumRetryCount\": 0,\n                    \"Name\": \"no\"\n                },\n                \"ShmSize\": 67108864\n            },\n            \"Hostname\": \"36aa4512922f\",\n            \"Image\": \"busybox:1.36.1\",\n            \"Labels\": {\n                \"com.example.role\": \"web\",\n                \"com.example.tier\": \"front\"\n            },\n            \"OpenStdin\": false,\n            \"StdinOnce\": false,\n            \"Tty\": false,\n            \"User\": \"\",\n            \"WorkingDir\": \"\"\n        },\n        \"Created\": \"2019-06-01T00:00:20Z\",\n        \"Driver\": \"overlayfs\",\n        \"HostConfig\": {\n            \"AutoRemove\": false,\n            \"Binds\": null,\n            \"CapDrop\": null,\n            \"CpuPeriod\": 0,\n            \"CpuQuota\": 0,\n            \"LogConfig\": {\n                \"Config\": {},\n                \"Type\": \"json-file\"\n            },\n            \"Memory\": 0,\n            \"Mounts\": null,\n            \"NanoCpus\": 0,\n            \"NetworkMode\": \"bridge\",\n            \"PidsLimit\": null,\n            \"PortBindings\": {\n                \"80/tcp\": [\n                    {\n                        \"HostIp\": \"\",\n                        \"HostPort\": \"8080\"\n                    }\n                ]\n            },\n            \"PublishAllPorts\": false,\n            \"ReadonlyRootfs\": false,\n            \"RestartPolicy\": {\n                \"MaximumRetryCount\": 0,\n                \"Name\": \"no\"\n            },\n            \"ShmSize\": 67108864\n        },\n        \"Id\": \"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\n        \"Image\": \"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\n        \"Mounts\": [],\n        \"Name\": \"/web\",\n        \"NetworkSettings\": {\n            \"IPAddress\": \"172.17.0.2\",\n            \"Networks\": {\n                \"bridge\": {\n                    \"Aliases\": null,\n                    \"EndpointID\": \"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\n                    \"Gateway\": \"172.17.0.1\",\n                    \"IPAddress\": \"172.17.0.2\",\n                    \"IPPrefixLen\": 16,\n                    \"MacAddress\": \"02:42:ac:11:00:02\",\n                    \"NetworkID\": \"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\"\n                }\n            },\n            \"Ports\": {\n                \"443/tcp\": null,\n                \"80/tcp\": [\n                    {\n                        \"HostIp\": \"0.0.0.0\",\n                        \"HostPort\": \"8080\"\n                    },\n                    {\n                        \"HostIp\": \"::\",\n                        \"HostPort\": \"8080\"\n                    }\n                ]\n            }\n        },\n        \"Platform\": \"linux\",\n        \"RestartCount\": 0,\n        \"State\": {\n            \"Dead\": false,\n            \"Error\": \"\",\n            \"ExitCode\": 0,\n            \"FinishedAt\": \"0001-01-01T00:00:00Z\",\n            \"LogError\": \"\",\n            \"OOMKilled\": false,\n            \"Paused\": false,\n            \"Restarting\": false,\n            \"Running\": true,\n            \"StartedAt\": \"2019-06-01T00:00:21Z\",\n            \"Status\": \"running\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "--format",
+        "{{.State.Status}} {{.Name}} {{.State.ExitCode}}",
+        "web",
+        "old-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "running /web 0\nexited /old-job 0\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/old-job/json",
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "running /web 0\nexited /old-job 0\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/old-job/json",
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{json .Config.Labels}}",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"com.example.role\":\"web\",\"com.example.tier\":\"front\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"com.example.role\":\"web\",\"com.example.tier\":\"front\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Config.Labels}} {{index .Config.Labels \"com.example.role\"}}",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "map[com.example.role:web com.example.tier:front] web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "map[com.example.role:web com.example.tier:front] web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "--type",
+        "container",
+        "-f",
+        "{{.Id}}",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "--format",
+        "json",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[{\"Config\":{\"AttachStderr\":true,\"AttachStdin\":false,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"Entrypoint\":null,\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"],\"ExposedPorts\":{\"443/tcp\":{},\"80/tcp\":{}},\"HostConfig\":{\"AutoRemove\":false,\"Binds\":null,\"CapDrop\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"LogConfig\":{\"Config\":{},\"Type\":\"json-file\"},\"Memory\":0,\"Mounts\":null,\"NanoCpus\":0,\"NetworkMode\":\"bridge\",\"PidsLimit\":null,\"PortBindings\":{\"80/tcp\":[{\"HostIp\":\"\",\"HostPort\":\"8080\"}]},\"PublishAllPorts\":false,\"ReadonlyRootfs\":false,\"RestartPolicy\":{\"MaximumRetryCount\":0,\"Name\":\"no\"},\"ShmSize\":67108864},\"Hostname\":\"36aa4512922f\",\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.example.role\":\"web\",\"com.example.tier\":\"front\"},\"OpenStdin\":false,\"StdinOnce\":false,\"Tty\":false,\"User\":\"\",\"WorkingDir\":\"\"},\"Created\":\"2019-06-01T00:00:20Z\",\"Driver\":\"overlayfs\",\"HostConfig\":{\"AutoRemove\":false,\"Binds\":null,\"CapDrop\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"LogConfig\":{\"Config\":{},\"Type\":\"json-file\"},\"Memory\":0,\"Mounts\":null,\"NanoCpus\":0,\"NetworkMode\":\"bridge\",\"PidsLimit\":null,\"PortBindings\":{\"80/tcp\":[{\"HostIp\":\"\",\"HostPort\":\"8080\"}]},\"PublishAllPorts\":false,\"ReadonlyRootfs\":false,\"RestartPolicy\":{\"MaximumRetryCount\":0,\"Name\":\"no\"},\"ShmSize\":67108864},\"Id\":\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\"Image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"Mounts\":[],\"Name\":\"/web\",\"NetworkSettings\":{\"IPAddress\":\"172.17.0.2\",\"Networks\":{\"bridge\":{\"Aliases\":null,\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"Gateway\":\"172.17.0.1\",\"IPAddress\":\"172.17.0.2\",\"IPPrefixLen\":16,\"MacAddress\":\"02:42:ac:11:00:02\",\"NetworkID\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\"}},\"Ports\":{\"443/tcp\":null,\"80/tcp\":[{\"HostIp\":\"0.0.0.0\",\"HostPort\":\"8080\"},{\"HostIp\":\"::\",\"HostPort\":\"8080\"}]}},\"Platform\":\"linux\",\"RestartCount\":0,\"State\":{\"Dead\":false,\"Error\":\"\",\"ExitCode\":0,\"FinishedAt\":\"0001-01-01T00:00:00Z\",\"LogError\":\"\",\"OOMKilled\":false,\"Paused\":false,\"Restarting\":false,\"Running\":true,\"StartedAt\":\"2019-06-01T00:00:21Z\",\"Status\":\"running\"}}]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[{\"Config\":{\"AttachStderr\":true,\"AttachStdin\":false,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"Entrypoint\":null,\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"],\"ExposedPorts\":{\"443/tcp\":{},\"80/tcp\":{}},\"HostConfig\":{\"AutoRemove\":false,\"Binds\":null,\"CapDrop\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"LogConfig\":{\"Config\":{},\"Type\":\"json-file\"},\"Memory\":0,\"Mounts\":null,\"NanoCpus\":0,\"NetworkMode\":\"bridge\",\"PidsLimit\":null,\"PortBindings\":{\"80/tcp\":[{\"HostIp\":\"\",\"HostPort\":\"8080\"}]},\"PublishAllPorts\":false,\"ReadonlyRootfs\":false,\"RestartPolicy\":{\"MaximumRetryCount\":0,\"Name\":\"no\"},\"ShmSize\":67108864},\"Hostname\":\"36aa4512922f\",\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.example.role\":\"web\",\"com.example.tier\":\"front\"},\"OpenStdin\":false,\"StdinOnce\":false,\"Tty\":false,\"User\":\"\",\"WorkingDir\":\"\"},\"Created\":\"2019-06-01T00:00:20Z\",\"Driver\":\"overlayfs\",\"HostConfig\":{\"AutoRemove\":false,\"Binds\":null,\"CapDrop\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"LogConfig\":{\"Config\":{},\"Type\":\"json-file\"},\"Memory\":0,\"Mounts\":null,\"NanoCpus\":0,\"NetworkMode\":\"bridge\",\"PidsLimit\":null,\"PortBindings\":{\"80/tcp\":[{\"HostIp\":\"\",\"HostPort\":\"8080\"}]},\"PublishAllPorts\":false,\"ReadonlyRootfs\":false,\"RestartPolicy\":{\"MaximumRetryCount\":0,\"Name\":\"no\"},\"ShmSize\":67108864},\"Id\":\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\"Image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"Mounts\":[],\"Name\":\"/web\",\"NetworkSettings\":{\"IPAddress\":\"172.17.0.2\",\"Networks\":{\"bridge\":{\"Aliases\":null,\"EndpointID\":\"936e25ec7c9d1f21d7cd0af7efc892c00e068ffd027314fac964a4c304113311\",\"Gateway\":\"172.17.0.1\",\"IPAddress\":\"172.17.0.2\",\"IPPrefixLen\":16,\"MacAddress\":\"02:42:ac:11:00:02\",\"NetworkID\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\"}},\"Ports\":{\"443/tcp\":null,\"80/tcp\":[{\"HostIp\":\"0.0.0.0\",\"HostPort\":\"8080\"},{\"HostIp\":\"::\",\"HostPort\":\"8080\"}]}},\"Platform\":\"linux\",\"RestartCount\":0,\"State\":{\"Dead\":false,\"Error\":\"\",\"ExitCode\":0,\"FinishedAt\":\"0001-01-01T00:00:00Z\",\"LogError\":\"\",\"OOMKilled\":false,\"Paused\":false,\"Restarting\":false,\"Running\":true,\"StartedAt\":\"2019-06-01T00:00:21Z\",\"Status\":\"running\"}}]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "anyRequests": "docker also asks /info whether the engine is a swarm manager; Micropod engines run no swarm",
+      "micropod": {
+        "stdout": "[]\n",
+        "stderr": "error: no such object: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json",
+          "GET /images/nope/json",
+          "GET /networks/nope",
+          "GET /plugins/nope/json",
+          "GET /volumes/nope"
+        ]
+      },
+      "oracle": {
+        "stdout": "[]\n",
+        "stderr": "error: no such object: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json",
+          "GET /images/nope/json",
+          "GET /networks/nope",
+          "GET /plugins/nope/json",
+          "GET /volumes/nope"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Id}}",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "anyRequests": "docker also asks /info whether the engine is a swarm manager; Micropod engines run no swarm",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "error: no such object: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json",
+          "GET /images/nope/json",
+          "GET /networks/nope",
+          "GET /plugins/nope/json",
+          "GET /volumes/nope"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "error: no such object: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json",
+          "GET /images/nope/json",
+          "GET /networks/nope",
+          "GET /plugins/nope/json",
+          "GET /volumes/nope"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "--type",
+        "bogus",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "unknown type: \"bogus\": must be one of \"config\", \"container\", \"image\", \"network\", \"node\", \"plugin\", \"secret\", \"service\", \"task\", \"volume\"\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "unknown type: \"bogus\": must be one of \"config\", \"container\", \"image\", \"network\", \"node\", \"plugin\", \"secret\", \"service\", \"task\", \"volume\"\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Nope}}",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.Nope\u003e: map has no entry for key \"Nope\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.Nope\u003e: map has no entry for key \"Nope\"\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "template parsing error: template: :1: unclosed action\n",
+        "code": 64
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "template parsing error: template: :1: unclosed action\n",
+        "code": 64
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "--type",
+        "image",
+        "-f",
+        "{{.Os}}",
+        "busybox:1.36.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "linux\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/busybox:1.36.1/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "linux\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/busybox:1.36.1/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Name}} {{.Driver}}",
+        "bridge"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "bridge bridge\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bridge/json",
+          "GET /images/bridge/json",
+          "GET /networks/bridge"
+        ]
+      },
+      "oracle": {
+        "stdout": "bridge bridge\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bridge/json",
+          "GET /images/bridge/json",
+          "GET /networks/bridge"
+        ]
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.Name}} {{.Mountpoint}}",
+        "data"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "data /var/lib/micropod/volumes/data\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/data/json",
+          "GET /images/data/json",
+          "GET /networks/data",
+          "GET /volumes/data"
+        ]
+      },
+      "oracle": {
+        "stdout": "data /var/lib/micropod/volumes/data\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/data/json",
+          "GET /images/data/json",
+          "GET /networks/data",
+          "GET /volumes/data"
+        ]
+      }
+    },
+    {
+      "args": [
+        "container",
+        "inspect",
+        "--size",
+        "-f",
+        "{{.SizeRw}}",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "12288\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json?size=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "12288\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json?size=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "container",
+        "inspect",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[]\n",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "[]\n",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "container",
+        "inspect",
+        "nope",
+        "web",
+        "-f",
+        "{{.Name}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "/web\n",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json",
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "/web\n",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json",
+          "GET /containers/web/json"
+        ]
+      }
+    }
+  ]
+}

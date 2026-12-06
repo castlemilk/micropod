@@ -7,10 +7,13 @@ and needs nothing from Docker Inc. at run time: a Mac with Micropod and no Docke
 compose plugin and no `docker-credential-desktop` is fully served.
 
 `micropod docker cli install` links it as `docker` and `docker-compose`. Every update of the app updates it, because the
-links point into the bundle. Nothing installs it by itself while it serves only `version`, `info` and `context`: a
-`docker` on PATH would let tools that check `command -v docker`, `docker version` or `docker info` (test suites that skip
-without Docker, kind, devcontainers, Testcontainers' compose module, anything calling `docker-compose`) go on and then
-fail at `run`, `build` or `compose`. When a later stage serves those, `micropod setup --docker` may link it again.
+links point into the bundle. Nothing links it onto PATH by itself until it serves `run`, `build` and `compose` (all
+three: `DockerCommandInstall.defaultLinkCapabilities`, read from the binary's own `serves`): a `docker` on PATH would let
+tools that check `command -v docker`, `docker version` or `docker info` (test suites that skip without Docker, kind,
+devcontainers, Testcontainers' compose module, anything calling `docker-compose`) go on and then fail at the one that is
+missing. Stage 1 serves `run`; `build` and `compose` come with the next stages. Once a build serves all three,
+`micropod docker cli install` links `~/.local/bin` by default and `micropod setup --docker` installs it, with no code
+change.
 
 ## What it serves
 
@@ -20,12 +23,54 @@ It is being built in stages. Anything it does not serve yet fails loudly, with d
 | Stage | Commands | State |
 | --- | --- | --- |
 | 0 | `version`, `info`, `context ls\|show\|inspect\|use\|create\|rm`, `--version`, `--help`, the global flags | served |
-| 1 | containers (`run`, `create`, `start`, `stop`, `rm`, `exec`, `logs`, `ps`, `inspect`, `cp`, `attach`, `wait`, `port`, …), images (`pull`, `push`, `tag`, `images`, `rmi`, `save`, `load`, `history`), networks, volumes, `events`, `system df\|prune`, `login`/`logout` with Micropod's Keychain store, `build` | not yet |
-| 2 | `buildx` (build with every option, builders, `imagetools`), `compose` (the core of the spec), `docker-compose` | not yet |
-| 3 | `buildx bake`, `compose watch`, `manifest`, `export`/`import`/`diff`, `context export\|import\|update` | not yet |
+| 1, PR 1 | containers: `run`, `create`, `start` (`-a`, `-i`), `attach`, `stop`, `restart`, `kill`, `rm`, `ps`, `logs`, `exec`, `inspect`, `wait`, `cp`, `stats` (streaming and `--no-stream`), `port`, `top`, `rename`, `pause`, `unpause`, `diff`, `container ls\|rm\|prune\|inspect\|attach\|…`; images: `pull`, `images` (tree and classic), `rmi`, `tag`, `image inspect\|ls\|rm\|prune\|pull\|tag`; `volume ls\|create\|rm\|inspect\|prune`; `network ls\|create\|rm\|inspect\|connect\|disconnect\|prune`; `system df [-v]\|prune\|events\|info`, `events`, `inspect` | served |
+| 1, PR 2 | `login`/`logout` with Micropod's Keychain store, `push`, `pull` with credentials, `search` | not yet |
+| 1, PR 3 | `build` through the engine's BuildKit, `buildx build\|ls\|inspect\|version\|use\|create\|rm`, `save`, `load`, `import`, `export`, `commit`, `history` | not yet |
+| 1, PR 4 | `compose` (the core of the spec), `docker-compose` | not yet |
+| later | `buildx bake`, `compose watch`, `manifest`, `context export\|import\|update`, `update` | not yet |
 | never | `swarm`, `stack`, `service`, `node`, `secret`, `config`, `plugin`, `trust`, `checkpoint` | refused by name: Micropod engines run no swarm or plugins |
 
 `docker --help` marks what is not served yet with `*` and what is refused with `-`.
+
+`run` and `create` take every docker 29 flag and send it as docker does; the engine decides what a shared machine
+allows, and a refusal is the engine's own message with docker's exit code (125), for example
+`docker: Error response from daemon: --gpus is not available: this machine has no GPU to give a container`.
+`--network` takes docker's long form (`name=…,alias=…,ip=…,ip6=…,mac-address=…,link-local-ip=…,driver-opt=…,gw-priority=…`).
+Detach keys (`ctrl-p ctrl-q`, `--detach-keys`, `detachKeys` in `config.json`) detach `run -it`, `start -ai`, `attach`
+and `exec -it` as docker's do. A flag that needs a newer Engine API than the engine speaks says so in docker's words:
+`"--platform" requires API version 1.49, but the Docker daemon API version is 1.47` (`image inspect --platform`;
+`rmi --platform` needs 1.50, `run --umask` 1.56).
+
+`--format` templates run as docker runs them: over the Engine API's objects as typed values first (docker's Go field
+names such as `ID` and `DNS`, zero values for what the engine leaves out, `<nil>` for an absent `State.Health`, a whole
+object printed as a Go struct), and over the engine's JSON only when that fails, so `{{.Id}}` and `{{.HostConfig.Dns}}`
+work too. The types (`dockercli/internal/apitypes`) declare the API's objects with the Go field names, field order,
+value types and JSON tags of moby's `api/types` (Apache-2.0), because docker's templates name those Go fields. They were
+written for Micropod: no moby source file was copied, the comments and code are Micropod's own, no Docker or moby
+package is linked, and the conformance suite checks them against docker 29.10.1. `dockercli/NOTICE` says the same, and
+that the progress display re-implements the docker CLI's and the messages reproduce docker's wording.
+
+### What does not match docker yet
+
+Measured against docker 29.10.1 by the conformance suite (below); every step that differs says why there.
+
+- `docker run -a stdout` (or `-a stderr`) without a TTY when the container writes to the other stream: docker 29.10.1
+  crashes (a nil writer in its stream copy); Micropod drops that stream.
+- An image tagged in several repositories lists them sorted in the classic `images` formats; docker lists them in a
+  map's (random) order.
+- `docker cp` on a terminal ends with docker's `Successfully copied …` line, but does not draw docker's transient
+  progress line while it copies (the final screen is the same).
+- `docker stats` without `--no-stream` follows containers that start and stop (the engine's events) and redraws as
+  docker does; the suite checks `--no-stream` only, the stream by hand.
+- On purpose, `docker cp` from a container is stricter than docker:
+  - It never writes through a symbolic link, whether the archive made it or it was already in the destination. A
+    stream with `x -> /Users/me` and then `x/.zshrc` is refused instead of writing `/Users/me/.zshrc`.
+  - Each entry is created relative to its parent directory's descriptor, reached without following links.
+  - A hard link must name an entry inside the destination.
+  - Setuid and setgid bits are not kept. docker 29.10.1 keeps them (checked with its CLI); a directory's sticky bit is
+    kept.
+- A command that can change or remove something is never sent to the Micropod engine in place of a configured
+  endpoint that is not answering (see below). docker has no such fallback at all.
 
 ## Which engine a command reaches
 
@@ -37,7 +82,7 @@ rule, which never replaces an engine someone configured:
 | --- | --- |
 | nothing chose one (the default) | the machine's socket, `~/.micropod/hvf/run/docker.sock` (`MICROPOD_HVF_ROOT` moves it), silently |
 | it answers as a Micropod engine | used, silently |
-| `DOCKER_HOST`, `DOCKER_CONTEXT` or the current context names a local unix socket that is missing or refuses connections (a removed runtime, a stale context) | replaced by the machine's socket, with one stderr line: `micropod docker: DOCKER_HOST=… is not answering (no such socket); using the Micropod engine at … instead` |
+| `DOCKER_HOST`, `DOCKER_CONTEXT` or the current context names a local unix socket that is missing or refuses connections (a removed runtime, a stale context) | a command that changes nothing (`ps`, `images`, `inspect`, `logs`, `events`, `stats`, `version`, `info`, `system df`, the `ls` and `inspect` of each object): replaced by the machine's socket, with one stderr line, `micropod docker: DOCKER_HOST=… is not answering (no such socket); using the Micropod engine at … instead`. Every other command (`run`, `create`, `start`, `stop`, `rm`, `rmi`, `tag`, `pull`, `cp`, `exec`, every prune, every create and rm of a volume or network, …): docker's failure to connect, exit 1, and one line saying how to address the Micropod engine (`docker context use micropod`, or unset `DOCKER_HOST` or `DOCKER_CONTEXT`). A command that can change or remove something never lands on an engine nobody addressed; on a rig that would be the shared CI engine. `dockercli/internal/cli/access.go` classifies every command, and a command it does not classify counts as one that changes things |
 | any other endpoint, from the command line or the environment: every `tcp://`, any unix socket that answers (another runtime) | used as configured, with one stderr line saying it is not the Micropod engine and how to reach it |
 | an endpoint this command cannot reach: `ssh://`, `npipe://`, a context with TLS material, a `tcp://` host under `DOCKER_TLS_VERIFY` | an error that names it; nothing falls back to the local engine |
 | a context that does not exist | docker's error (`Failed to initialize: unable to resolve docker endpoint: …`) |
@@ -50,6 +95,10 @@ Cuttlefish runner's socket. So a runner whose Docker configuration selects its o
 points at a removed runtime's socket reaches the engine, and an engine someone chose on purpose (a build box over
 `tcp://`, another runtime) is used, with a line that says it is not Micropod's. The identity check is the ping that API
 version negotiation needs anyway, bounded by 3 s.
+
+A command that asks before it removes (each prune without `-f`) resolves the engine first: one that cannot be reached
+fails before the question, and the question names an engine that is not a Micropod engine (`This acts on the engine at
+unix://…, which is not a Micropod engine.`) before docker's `Are you sure you want to continue? [y/N]`.
 
 `docker context ls` and `inspect` show the default context's endpoint as the machine's socket, where docker shows
 `unix:///var/run/docker.sock`, because that is where this command goes. `inspect` reports a context's TLS material as
@@ -64,7 +113,7 @@ docker does; `context create` refuses to copy a context that has some (TLS is no
 | `{{.Client.Version}}` | `27.5.1+micropod.<release>` | semver build metadata, which version comparisons ignore |
 | `{{.Client.APIVersion}}` | the negotiated Engine API version, at most 1.47 | The engine speaks 1.44 to 1.47 |
 | `docker info` Client | `Client: Micropod`, no plugins | compose and buildx will be built in, not plugins |
-| `micropod-docker --micropod-serves` (hidden) | `["context","info","version"]` | what this build serves, for `micropod docker cli status` |
+| `micropod-docker --micropod-serves` (hidden) | the served commands, e.g. `["container","context","cp",…,"run",…,"wait"]` | what this build serves, for `micropod docker cli status` and the default-link switch |
 
 27.5.1 is the newest Docker release whose Engine API level this client speaks: its maximum is API 1.47, which Docker
 Engine 27.2 to 27.5 speak ([Docker's API version matrix](https://docs.docker.com/reference/api/engine/#api-version-matrix);
@@ -79,7 +128,7 @@ that version to decide which flags to pass. That stage's change will name the ex
 ## Installing it
 
 ```bash
-micropod docker cli install            # ~/.micropod/bin only; idempotent; downloads nothing
+micropod docker cli install            # ~/.micropod/bin (and ~/.local/bin once it serves run, build and compose)
 micropod docker cli install --on-path  # also ~/.local/bin (MICROPOD_DOCKER_LINK_DIR), where the name is free
 micropod docker cli status [--json]    # always exits 0
 micropod docker cli uninstall          # removes only Micropod's links
@@ -88,7 +137,7 @@ micropod docker cli uninstall          # removes only Micropod's links
 | Link | When | Why |
 | --- | --- | --- |
 | `~/.micropod/bin/docker`, `~/.micropod/bin/docker-compose` | `install`; something there that is not Micropod's is refused | the directory holds only Micropod's links |
-| `~/.local/bin/docker`, `~/.local/bin/docker-compose` (`MICROPOD_DOCKER_LINK_DIR`) | `install --on-path`, only where the name is free or already Micropod's | interactive shells; another program's `docker` is never replaced |
+| `~/.local/bin/docker`, `~/.local/bin/docker-compose` (`MICROPOD_DOCKER_LINK_DIR`) | `install --on-path`, or `install` once the binary serves `run`, `build` and `compose`; only where the name is free or already Micropod's | interactive shells; another program's `docker` is never replaced |
 
 `install` refuses, changing nothing, while another working docker is installed: anywhere on PATH, the login PATH
 (`/etc/paths`, `/etc/paths.d`, which launchd jobs do not get), `/usr/local/bin`, `/opt/homebrew/bin`, `~/.docker/bin`,
@@ -101,9 +150,11 @@ The links point at `Contents/MacOS/micropod-docker` in `/Applications/Micropod.a
 replace` repoint the links that are Micropod's. Links are made with `symlink(2)`, so a file that appeared since the check
 is never overwritten.
 
-Nothing else links it. `micropod setup --docker` (and `--headless`), `micropod docker install` (the `micropod` context)
-and `micropod machine builder` use the binary by its path in the bundle, unlinked, when no other docker command is found:
-the context commands are served, and the builder step finds no buildx and is skipped with a note.
+Nothing else links it until it serves `run`, `build` and `compose`. `micropod setup --docker` (and `--headless`),
+`micropod docker install` (the `micropod` context) and `micropod machine builder` use the binary by its path in the
+bundle, unlinked, when no other docker command is found: the context commands are served, and the builder step finds no
+buildx and is skipped with a note. Once the binary serves all three, `setup --docker` also links it as `install` does
+(refused, with a note, while another working docker is installed).
 `MICROPOD_DOCKER_CLI` still names the docker command they use.
 
 `status --json` prints one object with at least these fields:
@@ -113,7 +164,7 @@ the context commands are served, and the builder step finds no buildx and is ski
 | `installed` | `~/.micropod/bin/docker` is Micropod's and its binary runs |
 | `path` | the `docker` this PATH reaches when it is Micropod's, else `~/.micropod/bin/docker` |
 | `version` | `docker --version`'s version |
-| `serves` | the docker commands this build serves, e.g. `["context","info","version"]`; every other docker command fails with "not supported yet" |
+| `serves` | the docker commands this build serves, e.g. `["container","context","cp",…,"run",…]`; every other docker command fails with "not supported yet" |
 | `winsOnPath` | the first `docker` on PATH is Micropod's |
 | `otherDocker` | the `docker` that comes before Micropod's on PATH, or the only one when Micropod's is not on PATH (null when none) |
 | `shadowedDocker` | a working docker that Micropod's links hide from a caller whose PATH lists their directory first (null when none) |
@@ -165,10 +216,13 @@ The program links these modules, listed with their licences in `dockercli/NOTICE
 | --- | --- | --- |
 | `github.com/spf13/cobra`, `github.com/spf13/pflag` | Apache-2.0, BSD-3-Clause | docker's flag grammar |
 | `github.com/docker/go-units` | Apache-2.0 | sizes and durations as docker prints them |
+| `github.com/distribution/reference`, `github.com/opencontainers/go-digest` | Apache-2.0 | image references as docker parses and prints them |
+| `golang.org/x/term`, `golang.org/x/sys` | BSD-3-Clause | terminal size, raw mode for `-it` |
 
-Later stages add only protocol and format libraries: `moby/buildkit` (client, session, progress), `tonistiigi/fsutil`,
-`moby/patternmatcher`, `compose-spec/compose-go/v2`, `distribution/reference`, `moby/term` or `golang.org/x/term`,
-`docker/go-connections`. Each goes into `nodocker_test.go`'s reviewed licences and the NOTICE.
+`docker cp`'s tar handling, docker's `--format` functions, the attach stream demultiplexer and the pull progress display
+are Micropod's own code. Later stages add only protocol and format libraries: `moby/buildkit` (client, session,
+progress), `tonistiigi/fsutil`, `moby/patternmatcher`, `compose-spec/compose-go/v2`, `docker/go-connections`. Each goes
+into `nodocker_test.go`'s reviewed licences and the NOTICE.
 
 ## Conformance
 
@@ -190,8 +244,37 @@ MICROPOD_DOCKER_ORACLE="$scratch/docker" go test ./conformance           # check
 
 The recorded engines are `dockercli/testdata/cassettes/*.json`: the Micropod engine's `/_ping`, `/version` and `/info`
 (recorded read-only, IDs zeroed), the same engine from before the identity header, and a synthetic engine that is not
-Micropod. Tests replay them from a fake engine on a unix socket; none reaches a running engine. Runs against a live
-engine wait for a quiet rig and the owner's clearance.
+Micropod. Tests replay them from a fake engine on a unix socket; none reaches a running engine.
+
+Stage 1's cases (`conformance/stage1_test.go`) run against `conformance/fakeengine`: a small, deterministic Engine API
+1.47 in memory, answering in the Micropod engine's shapes (checked against a real one; one case answers as dockerd
+does, for an engine a user points the command at) (containers that run a tiny interpreter: `echo`, `exit N`, `cat`, `sleep`; images, volumes, networks,
+events, archives, hijacked attach and exec streams), started fresh for each client so both see the same world. Besides
+stdout, stderr and the exit code, every step records the requests each client sent (method, path, query and JSON body,
+empty members dropped, docker's map-ordered `Env` and `Binds` sorted) and they must be the same: a `docker run` that
+prints the same but creates a different container fails. Micropod's command reads a pinned clock (`cli.Now`) and the
+fake world was made in 2019, so "7 years ago" holds for both. A step whose docker output comes from a Go map's order
+compares sorted lines (`sortLines`). `cassette-record` (`go run ./conformance/cassette-record <engine socket> <out.json>`)
+records a real engine's exchanges, hijacked streams included, for a case that needs one.
+
+`TestTerminal` runs commands on a pseudo-terminal (24×100) for both clients: pull progress, the `images` tree (with
+docker's legend and colours, compared byte for byte), `run -t`, detach keys typed once the terminal is raw (`run -it`,
+`exec -it`), `cp`'s summary, `ps` and `stats`. It compares the final screen (a small terminal emulator replays the
+output), the exit code and the requests. `TestNoEscapesOnAPipe` checks that nothing prints a terminal escape on a
+pipe. The pseudo-terminal is `github.com/creack/pty` (MIT), used by the tests only.
+
+`micropod-engine-reads` replays a cassette recorded from a real Micropod engine (`testdata/cassettes/micropod-gamma64.json`):
+`ps`, `inspect` (raw and templates), `logs`, `images`, `image inspect`, `volume`, `network`, `top`, `port`, `diff` and
+`version` over labelled objects, recorded with the upstream CLI through `cassette-record` and sanitized with
+`cassette-record sanitize` (times moved to 2019, the home directory renamed); both clients replay it.
+`TestRecordCassette` drives such a recording.
+
+`TestLive` is the opt-in live suite: `MICROPOD_DOCKER_LIVE=1 go test ./conformance -run TestLive` runs the container
+lifecycle (58 steps: run with exit codes, stdin, `-t`, env, workdir, volumes and networks; exec; inspect; ps; top; port;
+cp both ways; pause; rename; restart; stats; logs; diff; kill and wait; create and `start -a`; attach; flags the
+engine's policy decides; images; system df; events) against `DOCKER_HOST` or the machine's socket, with `busybox:1.36.1` already on the engine (`--pull never`), one container at a time, labelled
+`io.micropod.conformance=1` and removed at the end; with `MICROPOD_DOCKER_ORACLE` set it runs docker's steps too and
+compares them. No CI lane runs it, because the only engines are production CI rigs: run it by hand on a quiet engine.
 
 ## Working on it
 

@@ -1,0 +1,328 @@
+[
+  {
+    "args": [
+      "pull",
+      "alpine"
+    ],
+    "micropod": {
+      "screen": "Using default tag: latest\nlatest: Pulling from library/alpine\na23185aeeaf7: Pull complete\nDigest: sha256:26c1d35e9d98cf9e26e92342f6517da377f5d794037f3d60746000e25d91d15f\nStatus: Downloaded newer image for alpine:latest\ndocker.io/library/alpine:latest",
+      "code": 0,
+      "requests": [
+        "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest"
+      ]
+    },
+    "oracle": {
+      "screen": "Using default tag: latest\nlatest: Pulling from library/alpine\na23185aeeaf7: Pull complete\nDigest: sha256:26c1d35e9d98cf9e26e92342f6517da377f5d794037f3d60746000e25d91d15f\nStatus: Downloaded newer image for alpine:latest\ndocker.io/library/alpine:latest",
+      "code": 0,
+      "requests": [
+        "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest"
+      ]
+    }
+  },
+  {
+    "args": [
+      "pull",
+      "busybox:1.36.1"
+    ],
+    "micropod": {
+      "screen": "1.36.1: Pulling from library/busybox\nDigest: sha256:1e4101a863f8746940a10d6d183c0cd3fed9bce54138237218d5a895129e3677\nStatus: Image is up to date for busybox:1.36.1\ndocker.io/library/busybox:1.36.1",
+      "code": 0,
+      "requests": [
+        "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1"
+      ]
+    },
+    "oracle": {
+      "screen": "1.36.1: Pulling from library/busybox\nDigest: sha256:1e4101a863f8746940a10d6d183c0cd3fed9bce54138237218d5a895129e3677\nStatus: Image is up to date for busybox:1.36.1\ndocker.io/library/busybox:1.36.1",
+      "code": 0,
+      "requests": [
+        "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1"
+      ]
+    }
+  },
+  {
+    "args": [
+      "images"
+    ],
+    "bytes": true,
+    "micropod": {
+      "screen": "                                                                                i Info →   U  In Use\nIMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B\nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B\ndocker.io/library/alpine:latest    cc5b34ab65a8        2.1MB             0B\ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B",
+      "raw": "                                                                                \u001b[1m\u001b[106m\u001b[30mi\u001b[0m\u001b[0m \u001b[96mInfo → \u001b[0m\u001b[0m \u001b[38;5;0m\u001b[48;5;14m U \u001b[0m In Use\r\n\u001b[39m\u001b[1mIMAGE\u001b[0m                              \u001b[39m\u001b[1mID\u001b[0m             \u001b[39m\u001b[1mDISK USAGE\u001b[0m   \u001b[39m\u001b[1mCONTENT SIZE\u001b[0m   \u001b[39m\u001b[1mEXTRA\u001b[0m\r\n\u001b[34m\u001b[1malpine:3.19\u001b[0m                        \u001b[39m5a0717cb6596\u001b[0m       \u001b[39m7.38MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mbusybox:1.36.1\u001b[0m                     \u001b[39m0cf457e24a47\u001b[0m       \u001b[39m4.26MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mdocker.io/library/alpine:latest\u001b[0m    \u001b[39mcc5b34ab65a8\u001b[0m        \u001b[39m2.1MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mdocker.io/library/busybox:latest\u001b[0m   \u001b[39m0cf457e24a47\u001b[0m       \u001b[39m4.26MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n",
+      "code": 0,
+      "requests": [
+        "GET /images/json?manifests=1"
+      ]
+    },
+    "oracle": {
+      "screen": "                                                                                i Info →   U  In Use\nIMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B\nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B\ndocker.io/library/alpine:latest    cc5b34ab65a8        2.1MB             0B\ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B",
+      "raw": "                                                                                \u001b[1m\u001b[106m\u001b[30mi\u001b[0m\u001b[0m \u001b[96mInfo → \u001b[0m\u001b[0m \u001b[38;5;0m\u001b[48;5;14m U \u001b[0m In Use\r\n\u001b[39m\u001b[1mIMAGE\u001b[0m                              \u001b[39m\u001b[1mID\u001b[0m             \u001b[39m\u001b[1mDISK USAGE\u001b[0m   \u001b[39m\u001b[1mCONTENT SIZE\u001b[0m   \u001b[39m\u001b[1mEXTRA\u001b[0m\r\n\u001b[34m\u001b[1malpine:3.19\u001b[0m                        \u001b[39m5a0717cb6596\u001b[0m       \u001b[39m7.38MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mbusybox:1.36.1\u001b[0m                     \u001b[39m0cf457e24a47\u001b[0m       \u001b[39m4.26MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mdocker.io/library/alpine:latest\u001b[0m    \u001b[39mcc5b34ab65a8\u001b[0m        \u001b[39m2.1MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mdocker.io/library/busybox:latest\u001b[0m   \u001b[39m0cf457e24a47\u001b[0m       \u001b[39m4.26MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n",
+      "code": 0,
+      "requests": [
+        "GET /images/json?manifests=1"
+      ]
+    }
+  },
+  {
+    "args": [
+      "images",
+      "--tree"
+    ],
+    "bytes": true,
+    "micropod": {
+      "screen": "                                                                                i Info →   U  In Use\nIMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B\nbusybox:1.36.1\ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B\ndocker.io/library/alpine:latest    cc5b34ab65a8        2.1MB             0B",
+      "raw": "                                                                                \u001b[1m\u001b[106m\u001b[30mi\u001b[0m\u001b[0m \u001b[96mInfo → \u001b[0m\u001b[0m \u001b[38;5;0m\u001b[48;5;14m U \u001b[0m In Use\r\n\u001b[39m\u001b[1mIMAGE\u001b[0m                              \u001b[39m\u001b[1mID\u001b[0m             \u001b[39m\u001b[1mDISK USAGE\u001b[0m   \u001b[39m\u001b[1mCONTENT SIZE\u001b[0m   \u001b[39m\u001b[1mEXTRA\u001b[0m\r\n\u001b[34m\u001b[1malpine:3.19\u001b[0m                        \u001b[39m5a0717cb6596\u001b[0m       \u001b[39m7.38MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mbusybox:1.36.1\u001b[0m                  \r\n\u001b[34m\u001b[1mdocker.io/library/busybox:latest\u001b[0m   \u001b[39m0cf457e24a47\u001b[0m       \u001b[39m4.26MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mdocker.io/library/alpine:latest\u001b[0m    \u001b[39mcc5b34ab65a8\u001b[0m        \u001b[39m2.1MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n",
+      "code": 0,
+      "requests": [
+        "GET /images/json?manifests=1"
+      ]
+    },
+    "oracle": {
+      "screen": "                                                                                i Info →   U  In Use\nIMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B\nbusybox:1.36.1\ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B\ndocker.io/library/alpine:latest    cc5b34ab65a8        2.1MB             0B",
+      "raw": "                                                                                \u001b[1m\u001b[106m\u001b[30mi\u001b[0m\u001b[0m \u001b[96mInfo → \u001b[0m\u001b[0m \u001b[38;5;0m\u001b[48;5;14m U \u001b[0m In Use\r\n\u001b[39m\u001b[1mIMAGE\u001b[0m                              \u001b[39m\u001b[1mID\u001b[0m             \u001b[39m\u001b[1mDISK USAGE\u001b[0m   \u001b[39m\u001b[1mCONTENT SIZE\u001b[0m   \u001b[39m\u001b[1mEXTRA\u001b[0m\r\n\u001b[34m\u001b[1malpine:3.19\u001b[0m                        \u001b[39m5a0717cb6596\u001b[0m       \u001b[39m7.38MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mbusybox:1.36.1\u001b[0m                  \r\n\u001b[34m\u001b[1mdocker.io/library/busybox:latest\u001b[0m   \u001b[39m0cf457e24a47\u001b[0m       \u001b[39m4.26MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mdocker.io/library/alpine:latest\u001b[0m    \u001b[39mcc5b34ab65a8\u001b[0m        \u001b[39m2.1MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n",
+      "code": 0,
+      "requests": [
+        "GET /images/json?manifests=1"
+      ]
+    }
+  },
+  {
+    "args": [
+      "images",
+      "-a"
+    ],
+    "bytes": true,
+    "micropod": {
+      "screen": "                                                                                i Info →   U  In Use\nIMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B\nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B\ndocker.io/library/alpine:latest    cc5b34ab65a8        2.1MB             0B\ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B\n\u003cuntagged\u003e                         d9f313aef2d9       1.02kB             0B",
+      "raw": "                                                                                \u001b[1m\u001b[106m\u001b[30mi\u001b[0m\u001b[0m \u001b[96mInfo → \u001b[0m\u001b[0m \u001b[38;5;0m\u001b[48;5;14m U \u001b[0m In Use\r\n\u001b[39m\u001b[1mIMAGE\u001b[0m                              \u001b[39m\u001b[1mID\u001b[0m             \u001b[39m\u001b[1mDISK USAGE\u001b[0m   \u001b[39m\u001b[1mCONTENT SIZE\u001b[0m   \u001b[39m\u001b[1mEXTRA\u001b[0m\r\n\u001b[34m\u001b[1malpine:3.19\u001b[0m                        \u001b[39m5a0717cb6596\u001b[0m       \u001b[39m7.38MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mbusybox:1.36.1\u001b[0m                     \u001b[39m0cf457e24a47\u001b[0m       \u001b[39m4.26MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mdocker.io/library/alpine:latest\u001b[0m    \u001b[39mcc5b34ab65a8\u001b[0m        \u001b[39m2.1MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mdocker.io/library/busybox:latest\u001b[0m   \u001b[39m0cf457e24a47\u001b[0m       \u001b[39m4.26MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[39m\u001b[2m\u003cuntagged\u003e\u001b[0m                         \u001b[39md9f313aef2d9\u001b[0m       \u001b[39m1.02kB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n",
+      "code": 0,
+      "requests": [
+        "GET /images/json?all=1\u0026manifests=1"
+      ]
+    },
+    "oracle": {
+      "screen": "                                                                                i Info →   U  In Use\nIMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B\nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B\ndocker.io/library/alpine:latest    cc5b34ab65a8        2.1MB             0B\ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B\n\u003cuntagged\u003e                         d9f313aef2d9       1.02kB             0B",
+      "raw": "                                                                                \u001b[1m\u001b[106m\u001b[30mi\u001b[0m\u001b[0m \u001b[96mInfo → \u001b[0m\u001b[0m \u001b[38;5;0m\u001b[48;5;14m U \u001b[0m In Use\r\n\u001b[39m\u001b[1mIMAGE\u001b[0m                              \u001b[39m\u001b[1mID\u001b[0m             \u001b[39m\u001b[1mDISK USAGE\u001b[0m   \u001b[39m\u001b[1mCONTENT SIZE\u001b[0m   \u001b[39m\u001b[1mEXTRA\u001b[0m\r\n\u001b[34m\u001b[1malpine:3.19\u001b[0m                        \u001b[39m5a0717cb6596\u001b[0m       \u001b[39m7.38MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mbusybox:1.36.1\u001b[0m                     \u001b[39m0cf457e24a47\u001b[0m       \u001b[39m4.26MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mdocker.io/library/alpine:latest\u001b[0m    \u001b[39mcc5b34ab65a8\u001b[0m        \u001b[39m2.1MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[34m\u001b[1mdocker.io/library/busybox:latest\u001b[0m   \u001b[39m0cf457e24a47\u001b[0m       \u001b[39m4.26MB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n\u001b[39m\u001b[2m\u003cuntagged\u003e\u001b[0m                         \u001b[39md9f313aef2d9\u001b[0m       \u001b[39m1.02kB\u001b[0m             \u001b[39m0B\u001b[0m        \r\n",
+      "code": 0,
+      "requests": [
+        "GET /images/json?all=1\u0026manifests=1"
+      ]
+    }
+  },
+  {
+    "args": [
+      "ps",
+      "-a"
+    ],
+    "bytes": true,
+    "micropod": {
+      "screen": "CONTAINER ID   IMAGE            COMMAND             CREATED       STATUS                   PORTS\n                                          NAMES\n84ed8db46e7b   alpine:3.19      \"sleep infinity\"    7 years ago   Up 2 hours (healthy)     127.0.0.1\n:15432-\u003e5432/tcp                          api\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"        7 years ago   Up 2 hours               443/tcp,\n0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp   web\n201255379175   alpine:3.19      \"sh -c echo done\"   7 years ago   Exited (0) 2 hours ago\n                                          old-job",
+      "raw": "CONTAINER ID   IMAGE            COMMAND             CREATED       STATUS                   PORTS                                              NAMES\r\n84ed8db46e7b   alpine:3.19      \"sleep infinity\"    7 years ago   Up 2 hours (healthy)     127.0.0.1:15432-\u003e5432/tcp                          api\r\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"        7 years ago   Up 2 hours               443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp   web\r\n201255379175   alpine:3.19      \"sh -c echo done\"   7 years ago   Exited (0) 2 hours ago                                                      old-job\r\n",
+      "code": 0,
+      "requests": [
+        "GET /containers/json?all=1"
+      ]
+    },
+    "oracle": {
+      "screen": "CONTAINER ID   IMAGE            COMMAND             CREATED       STATUS                   PORTS\n                                          NAMES\n84ed8db46e7b   alpine:3.19      \"sleep infinity\"    7 years ago   Up 2 hours (healthy)     127.0.0.1\n:15432-\u003e5432/tcp                          api\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"        7 years ago   Up 2 hours               443/tcp,\n0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp   web\n201255379175   alpine:3.19      \"sh -c echo done\"   7 years ago   Exited (0) 2 hours ago\n                                          old-job",
+      "raw": "CONTAINER ID   IMAGE            COMMAND             CREATED       STATUS                   PORTS                                              NAMES\r\n84ed8db46e7b   alpine:3.19      \"sleep infinity\"    7 years ago   Up 2 hours (healthy)     127.0.0.1:15432-\u003e5432/tcp                          api\r\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"        7 years ago   Up 2 hours               443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp   web\r\n201255379175   alpine:3.19      \"sh -c echo done\"   7 years ago   Exited (0) 2 hours ago                                                      old-job\r\n",
+      "code": 0,
+      "requests": [
+        "GET /containers/json?all=1"
+      ]
+    }
+  },
+  {
+    "args": [
+      "run",
+      "--rm",
+      "-t",
+      "busybox:1.36.1",
+      "echo",
+      "on a terminal"
+    ],
+    "micropod": {
+      "screen": "on a terminal",
+      "code": 0,
+      "requests": [
+        "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+        "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/resize?h=24\u0026w=100",
+        "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/start",
+        "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/wait?condition=removed",
+        "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"on a terminal\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[24,100],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"Tty\":true}"
+      ]
+    },
+    "oracle": {
+      "screen": "on a terminal",
+      "code": 0,
+      "requests": [
+        "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+        "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/resize?h=24\u0026w=100",
+        "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/start",
+        "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/wait?condition=removed",
+        "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"on a terminal\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[24,100],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"Tty\":true}"
+      ]
+    }
+  },
+  {
+    "args": [
+      "run",
+      "-it",
+      "--rm",
+      "busybox:1.36.1",
+      "cat"
+    ],
+    "input": "\u0010\u0011",
+    "micropod": {
+      "screen": "",
+      "code": 0,
+      "requests": [
+        "POST /containers/create {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"cat\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[24,100],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"OpenStdin\":true,\"StdinOnce\":true,\"Tty\":true}",
+        "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/attach?stderr=1\u0026stdin=1\u0026stdout=1\u0026stream=1",
+        "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/resize?h=24\u0026w=100",
+        "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
+        "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/wait?condition=removed"
+      ]
+    },
+    "oracle": {
+      "screen": "",
+      "code": 0,
+      "requests": [
+        "POST /containers/create {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"cat\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[24,100],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"OpenStdin\":true,\"StdinOnce\":true,\"Tty\":true}",
+        "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/attach?stderr=1\u0026stdin=1\u0026stdout=1\u0026stream=1",
+        "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/resize?h=24\u0026w=100",
+        "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
+        "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/wait?condition=removed"
+      ]
+    }
+  },
+  {
+    "args": [
+      "run",
+      "-it",
+      "--rm",
+      "--detach-keys",
+      "ctrl-x,x",
+      "busybox:1.36.1",
+      "cat"
+    ],
+    "input": "\u0018x",
+    "micropod": {
+      "screen": "",
+      "code": 0,
+      "requests": [
+        "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/attach?detachKeys=ctrl-x,x\u0026stderr=1\u0026stdin=1\u0026stdout=1\u0026stream=1",
+        "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/resize?h=24\u0026w=100",
+        "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+        "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/wait?condition=removed",
+        "POST /containers/create {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"cat\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[24,100],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"OpenStdin\":true,\"StdinOnce\":true,\"Tty\":true}"
+      ]
+    },
+    "oracle": {
+      "screen": "",
+      "code": 0,
+      "requests": [
+        "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/attach?detachKeys=ctrl-x,x\u0026stderr=1\u0026stdin=1\u0026stdout=1\u0026stream=1",
+        "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/resize?h=24\u0026w=100",
+        "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+        "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/wait?condition=removed",
+        "POST /containers/create {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"cat\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[24,100],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"OpenStdin\":true,\"StdinOnce\":true,\"Tty\":true}"
+      ]
+    }
+  },
+  {
+    "args": [
+      "exec",
+      "-it",
+      "web",
+      "cat"
+    ],
+    "input": "\u0010\u0011",
+    "micropod": {
+      "screen": "read escape sequence",
+      "code": 1,
+      "requests": [
+        "GET /containers/web/json",
+        "POST /containers/web/exec {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"cat\"],\"ConsoleSize\":[24,100],\"Tty\":true}",
+        "POST /exec/a52b5c08ccd844d7fdd91c4bfa3bf2a0c11f75a911fed6e2a9466547d4528e20/resize?h=24\u0026w=100",
+        "POST /exec/a52b5c08ccd844d7fdd91c4bfa3bf2a0c11f75a911fed6e2a9466547d4528e20/start {\"ConsoleSize\":[24,100],\"Tty\":true}"
+      ]
+    },
+    "oracle": {
+      "screen": "read escape sequence",
+      "code": 1,
+      "requests": [
+        "GET /containers/web/json",
+        "POST /containers/web/exec {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"cat\"],\"ConsoleSize\":[24,100],\"Tty\":true}",
+        "POST /exec/a52b5c08ccd844d7fdd91c4bfa3bf2a0c11f75a911fed6e2a9466547d4528e20/resize?h=24\u0026w=100",
+        "POST /exec/a52b5c08ccd844d7fdd91c4bfa3bf2a0c11f75a911fed6e2a9466547d4528e20/start {\"ConsoleSize\":[24,100],\"Tty\":true}"
+      ]
+    }
+  },
+  {
+    "args": [
+      "cp",
+      "web:/etc/motd",
+      "{HOME}/motd-tty"
+    ],
+    "micropod": {
+      "screen": "Successfully copied 8B (transferred 2.05kB) to \u003cHOME\u003e/motd-tty",
+      "code": 0,
+      "requests": [
+        "GET /containers/web/archive?path=/etc/motd"
+      ]
+    },
+    "oracle": {
+      "screen": "Successfully copied 8B (transferred 2.05kB) to \u003cHOME\u003e/motd-tty",
+      "code": 0,
+      "requests": [
+        "GET /containers/web/archive?path=/etc/motd"
+      ]
+    }
+  },
+  {
+    "args": [
+      "cp",
+      "{HOME}/motd",
+      "web:/tmp/"
+    ],
+    "micropod": {
+      "screen": "Successfully copied 11B (transferred 2.05kB) to web:/tmp/",
+      "code": 0,
+      "requests": [
+        "HEAD /containers/web/archive?path=/tmp/",
+        "PUT /containers/web/archive?noOverwriteDirNonDir=true\u0026path=/tmp/"
+      ]
+    },
+    "oracle": {
+      "screen": "Successfully copied 11B (transferred 2.05kB) to web:/tmp/",
+      "code": 0,
+      "requests": [
+        "HEAD /containers/web/archive?path=/tmp/",
+        "PUT /containers/web/archive?noOverwriteDirNonDir=true\u0026path=/tmp/"
+      ]
+    }
+  },
+  {
+    "args": [
+      "stats",
+      "--no-stream",
+      "web"
+    ],
+    "bytes": true,
+    "micropod": {
+      "screen": "CONTAINER ID   NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O           BLOCK I/O\nPIDS\n36aa4512922f   web       40.00%    8MiB / 2GiB         0.39%     1.54kB / 1.02kB   1.05MB / 4.1kB\n3",
+      "raw": "CONTAINER ID   NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O           BLOCK I/O        PIDS\r\n36aa4512922f   web       40.00%    8MiB / 2GiB         0.39%     1.54kB / 1.02kB   1.05MB / 4.1kB   3\r\n",
+      "code": 0,
+      "requests": [
+        "GET /containers/web/stats?stream=false"
+      ]
+    },
+    "oracle": {
+      "screen": "CONTAINER ID   NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O           BLOCK I/O\nPIDS\n36aa4512922f   web       40.00%    8MiB / 2GiB         0.39%     1.54kB / 1.02kB   1.05MB / 4.1kB\n3",
+      "raw": "CONTAINER ID   NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O           BLOCK I/O        PIDS\r\n36aa4512922f   web       40.00%    8MiB / 2GiB         0.39%     1.54kB / 1.02kB   1.05MB / 4.1kB   3\r\n",
+      "code": 0,
+      "requests": [
+        "GET /containers/web/stats?stream=false"
+      ]
+    }
+  }
+]

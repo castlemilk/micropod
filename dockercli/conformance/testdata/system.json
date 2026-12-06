@@ -1,0 +1,426 @@
+{
+  "name": "system",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "system",
+        "df"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          3         0         11.64MB   11.64MB (100%)\nContainers      3         2         36.86kB   12.29kB (33%)\nLocal Volumes   2         1         16.38kB   8.192kB (50%)\nBuild Cache     2         1         524.3kB   524.3kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      },
+      "oracle": {
+        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          3         0         11.64MB   11.64MB (100%)\nContainers      3         2         36.86kB   12.29kB (33%)\nLocal Volumes   2         1         16.38kB   8.192kB (50%)\nBuild Cache     2         1         524.3kB   524.3kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "df",
+        "--format",
+        "{{.Type}}: {{.TotalCount}} {{.Active}} {{.Size}} {{.Reclaimable}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Images: 3 0 11.64MB 11.64MB (100%)\nContainers: 3 2 36.86kB 12.29kB (33%)\nLocal Volumes: 2 1 16.38kB 8.192kB (50%)\nBuild Cache: 2 1 524.3kB 524.3kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      },
+      "oracle": {
+        "stdout": "Images: 3 0 11.64MB 11.64MB (100%)\nContainers: 3 2 36.86kB 12.29kB (33%)\nLocal Volumes: 2 1 16.38kB 8.192kB (50%)\nBuild Cache: 2 1 524.3kB 524.3kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "df",
+        "--format",
+        "json"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Active\":\"0\",\"Reclaimable\":\"11.64MB (100%)\",\"Size\":\"11.64MB\",\"TotalCount\":\"3\",\"Type\":\"Images\"}\n{\"Active\":\"2\",\"Reclaimable\":\"12.29kB (33%)\",\"Size\":\"36.86kB\",\"TotalCount\":\"3\",\"Type\":\"Containers\"}\n{\"Active\":\"1\",\"Reclaimable\":\"8.192kB (50%)\",\"Size\":\"16.38kB\",\"TotalCount\":\"2\",\"Type\":\"Local Volumes\"}\n{\"Active\":\"1\",\"Reclaimable\":\"524.3kB\",\"Size\":\"524.3kB\",\"TotalCount\":\"2\",\"Type\":\"Build Cache\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Active\":\"0\",\"Reclaimable\":\"11.64MB (100%)\",\"Size\":\"11.64MB\",\"TotalCount\":\"3\",\"Type\":\"Images\"}\n{\"Active\":\"2\",\"Reclaimable\":\"12.29kB (33%)\",\"Size\":\"36.86kB\",\"TotalCount\":\"3\",\"Type\":\"Containers\"}\n{\"Active\":\"1\",\"Reclaimable\":\"8.192kB (50%)\",\"Size\":\"16.38kB\",\"TotalCount\":\"2\",\"Type\":\"Local Volumes\"}\n{\"Active\":\"1\",\"Reclaimable\":\"524.3kB\",\"Size\":\"524.3kB\",\"TotalCount\":\"2\",\"Type\":\"Build Cache\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      }
+    },
+    {
+      "args": [
+        "events",
+        "--since",
+        "0",
+        "--until",
+        "1559347300"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "2019-06-01T00:00:10.000000000Z container create 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 (image=alpine:3.19, name=old-job)\n2019-06-01T00:00:10.000000000Z container start 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 (image=alpine:3.19, name=old-job)\n2019-06-01T00:00:11.000000000Z container die 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 (exitCode=0, image=alpine:3.19, name=old-job)\n2019-06-01T00:00:20.000000000Z network connect b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473 (container=36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac, name=bridge, type=bridge)\n2019-06-01T00:00:20.000000000Z container start 36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac (com.example.role=web, com.example.tier=front, image=busybox:1.36.1, name=web)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /events?since=0\u0026until=1559347300"
+        ]
+      },
+      "oracle": {
+        "stdout": "2019-06-01T00:00:10.000000000Z container create 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 (image=alpine:3.19, name=old-job)\n2019-06-01T00:00:10.000000000Z container start 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 (image=alpine:3.19, name=old-job)\n2019-06-01T00:00:11.000000000Z container die 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 (exitCode=0, image=alpine:3.19, name=old-job)\n2019-06-01T00:00:20.000000000Z network connect b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473 (container=36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac, name=bridge, type=bridge)\n2019-06-01T00:00:20.000000000Z container start 36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac (com.example.role=web, com.example.tier=front, image=busybox:1.36.1, name=web)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /events?since=0\u0026until=1559347300"
+        ]
+      }
+    },
+    {
+      "args": [
+        "events",
+        "--since",
+        "0",
+        "--until",
+        "1559347300",
+        "--format",
+        "{{.Type}} {{.Action}} {{.Actor.Attributes.name}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "container create old-job\ncontainer start old-job\ncontainer die old-job\nnetwork connect bridge\ncontainer start web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /events?since=0\u0026until=1559347300"
+        ]
+      },
+      "oracle": {
+        "stdout": "container create old-job\ncontainer start old-job\ncontainer die old-job\nnetwork connect bridge\ncontainer start web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /events?since=0\u0026until=1559347300"
+        ]
+      }
+    },
+    {
+      "args": [
+        "events",
+        "--since",
+        "0",
+        "--until",
+        "1559347300",
+        "--format",
+        "json"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Type\":\"container\",\"Action\":\"create\",\"Actor\":{\"ID\":\"201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\",\"Attributes\":{\"image\":\"alpine:3.19\",\"name\":\"old-job\"}},\"scope\":\"local\",\"time\":1559347210,\"timeNano\":1559347210000000000}\n{\"Type\":\"container\",\"Action\":\"start\",\"Actor\":{\"ID\":\"201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\",\"Attributes\":{\"image\":\"alpine:3.19\",\"name\":\"old-job\"}},\"scope\":\"local\",\"time\":1559347210,\"timeNano\":1559347210000000000}\n{\"Type\":\"container\",\"Action\":\"die\",\"Actor\":{\"ID\":\"201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\",\"Attributes\":{\"exitCode\":\"0\",\"image\":\"alpine:3.19\",\"name\":\"old-job\"}},\"scope\":\"local\",\"time\":1559347211,\"timeNano\":1559347211000000000}\n{\"Type\":\"network\",\"Action\":\"connect\",\"Actor\":{\"ID\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\",\"Attributes\":{\"container\":\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\"name\":\"bridge\",\"type\":\"bridge\"}},\"scope\":\"local\",\"time\":1559347220,\"timeNano\":1559347220000000000}\n{\"Type\":\"container\",\"Action\":\"start\",\"Actor\":{\"ID\":\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\"Attributes\":{\"com.example.role\":\"web\",\"com.example.tier\":\"front\",\"image\":\"busybox:1.36.1\",\"name\":\"web\"}},\"scope\":\"local\",\"time\":1559347220,\"timeNano\":1559347220000000000}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /events?since=0\u0026until=1559347300"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Type\":\"container\",\"Action\":\"create\",\"Actor\":{\"ID\":\"201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\",\"Attributes\":{\"image\":\"alpine:3.19\",\"name\":\"old-job\"}},\"scope\":\"local\",\"time\":1559347210,\"timeNano\":1559347210000000000}\n{\"Type\":\"container\",\"Action\":\"start\",\"Actor\":{\"ID\":\"201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\",\"Attributes\":{\"image\":\"alpine:3.19\",\"name\":\"old-job\"}},\"scope\":\"local\",\"time\":1559347210,\"timeNano\":1559347210000000000}\n{\"Type\":\"container\",\"Action\":\"die\",\"Actor\":{\"ID\":\"201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\",\"Attributes\":{\"exitCode\":\"0\",\"image\":\"alpine:3.19\",\"name\":\"old-job\"}},\"scope\":\"local\",\"time\":1559347211,\"timeNano\":1559347211000000000}\n{\"Type\":\"network\",\"Action\":\"connect\",\"Actor\":{\"ID\":\"b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473\",\"Attributes\":{\"container\":\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\"name\":\"bridge\",\"type\":\"bridge\"}},\"scope\":\"local\",\"time\":1559347220,\"timeNano\":1559347220000000000}\n{\"Type\":\"container\",\"Action\":\"start\",\"Actor\":{\"ID\":\"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\",\"Attributes\":{\"com.example.role\":\"web\",\"com.example.tier\":\"front\",\"image\":\"busybox:1.36.1\",\"name\":\"web\"}},\"scope\":\"local\",\"time\":1559347220,\"timeNano\":1559347220000000000}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /events?since=0\u0026until=1559347300"
+        ]
+      }
+    },
+    {
+      "args": [
+        "events",
+        "--since",
+        "0",
+        "--until",
+        "1559347300",
+        "--filter",
+        "type=network"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "2019-06-01T00:00:20.000000000Z network connect b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473 (container=36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac, name=bridge, type=bridge)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /events?filters={\"type\":{\"network\":true}}\u0026since=0\u0026until=1559347300"
+        ]
+      },
+      "oracle": {
+        "stdout": "2019-06-01T00:00:20.000000000Z network connect b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473 (container=36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac, name=bridge, type=bridge)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /events?filters={\"type\":{\"network\":true}}\u0026since=0\u0026until=1559347300"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "events",
+        "--since",
+        "2019-06-01T00:00:15Z",
+        "--until",
+        "1559347300"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "2019-06-01T00:00:20.000000000Z network connect b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473 (container=36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac, name=bridge, type=bridge)\n2019-06-01T00:00:20.000000000Z container start 36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac (com.example.role=web, com.example.tier=front, image=busybox:1.36.1, name=web)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /events?since=1559347215.000000000\u0026until=1559347300"
+        ]
+      },
+      "oracle": {
+        "stdout": "2019-06-01T00:00:20.000000000Z network connect b5b4a15a54beee4715eb39ebe355438ed0ee700960ce0fe160f28efaa147e473 (container=36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac, name=bridge, type=bridge)\n2019-06-01T00:00:20.000000000Z container start 36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac (com.example.role=web, com.example.tier=front, image=busybox:1.36.1, name=web)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /events?since=1559347215.000000000\u0026until=1559347300"
+        ]
+      }
+    },
+    {
+      "args": [
+        "events",
+        "--format",
+        "{{.Nope}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error parsing format: template: :1:2: executing \"\" at \u003c.Nope\u003e: can't evaluate field Nope in type *events.Message\n",
+        "code": 64
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error parsing format: template: :1:2: executing \"\" at \u003c.Nope\u003e: can't evaluate field Nope in type *events.Message\n",
+        "code": 64
+      }
+    },
+    {
+      "args": [
+        "system",
+        "prune"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "n\n",
+      "micropod": {
+        "stdout": "WARNING! This will remove:\n  - all stopped containers\n  - all networks not used by at least one container\n  - all dangling images\n  - unused build cache\n\nAre you sure you want to continue? [y/N] ",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "WARNING! This will remove:\n  - all stopped containers\n  - all networks not used by at least one container\n  - all dangling images\n  - unused build cache\n\nAre you sure you want to continue? [y/N] ",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "system",
+        "prune",
+        "-a",
+        "--volumes",
+        "--filter",
+        "label=x"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "n\n",
+      "micropod": {
+        "stdout": "WARNING! This will remove:\n  - all stopped containers\n  - all networks not used by at least one container\n  - all anonymous volumes not used by at least one container\n  - all images without at least one container associated to them\n  - all build cache\n\n  Items to be pruned will be filtered with:\n  - label=x\n\nAre you sure you want to continue? [y/N] ",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "WARNING! This will remove:\n  - all stopped containers\n  - all networks not used by at least one container\n  - all anonymous volumes not used by at least one container\n  - all images without at least one container associated to them\n  - all build cache\n\n  Items to be pruned will be filtered with:\n  - label=x\n\nAre you sure you want to continue? [y/N] ",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "system",
+        "prune",
+        "--volumes",
+        "--filter",
+        "until=1h"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "ERROR: The \"until\" filter is not supported with \"--volumes\"\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "ERROR: The \"until\" filter is not supported with \"--volumes\"\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "system",
+        "prune",
+        "-f"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Deleted Containers:\n201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\n\nDeleted Images:\ndeleted: sha256:d9f313aef2d97e58def0511fdc17512d53e6b30d578860ae04b5288c6a239010\n\nTotal reclaimed space: 13.31kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /build/prune",
+          "POST /containers/prune",
+          "POST /images/prune?filters={\"dangling\":{\"true\":true}}",
+          "POST /networks/prune"
+        ]
+      },
+      "oracle": {
+        "stdout": "Deleted Containers:\n201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\n\nDeleted Images:\ndeleted: sha256:d9f313aef2d97e58def0511fdc17512d53e6b30d578860ae04b5288c6a239010\n\nTotal reclaimed space: 13.31kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /build/prune",
+          "POST /containers/prune",
+          "POST /images/prune?filters={\"dangling\":{\"true\":true}}",
+          "POST /networks/prune"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "prune",
+        "-a",
+        "-f",
+        "--volumes"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Deleted Volumes:\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\n\nTotal reclaimed space: 4.096kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /build/prune?all=1",
+          "POST /containers/prune",
+          "POST /images/prune?filters={\"dangling\":{\"false\":true}}",
+          "POST /networks/prune",
+          "POST /volumes/prune"
+        ]
+      },
+      "oracle": {
+        "stdout": "Deleted Volumes:\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\n\nTotal reclaimed space: 4.096kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /build/prune?all=1",
+          "POST /containers/prune",
+          "POST /images/prune?filters={\"dangling\":{\"false\":true}}",
+          "POST /networks/prune",
+          "POST /volumes/prune"
+        ]
+      }
+    },
+    {
+      "args": [
+        "system",
+        "df"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          2         0         11.64MB   11.64MB (100%)\nContainers      2         2         24.58kB   0B (0%)\nLocal Volumes   1         1         8.192kB   0B (0%)\nBuild Cache     2         1         524.3kB   524.3kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      },
+      "oracle": {
+        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          2         0         11.64MB   11.64MB (100%)\nContainers      2         2         24.58kB   0B (0%)\nLocal Volumes   1         1         8.192kB   0B (0%)\nBuild Cache     2         1         524.3kB   524.3kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /system/df"
+        ]
+      }
+    }
+  ]
+}

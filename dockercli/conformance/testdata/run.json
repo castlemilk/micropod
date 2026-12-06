@@ -1,0 +1,1270 @@
+{
+  "name": "run",
+  "fake": true,
+  "files": {
+    "env": "# comment\nFROM_FILE=1\nCONF_FROM_ENV\n\nSPACED= x \n",
+    "labels": "lf=1\n"
+  },
+  "steps": [
+    {
+      "args": [
+        "run",
+        "busybox:1.36.1",
+        "echo",
+        "hello"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "hello\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/548f478bd3a17cf1dbb6bebc9c5885a29b750611a9881af831125a4db2739fb5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/548f478bd3a17cf1dbb6bebc9c5885a29b750611a9881af831125a4db2739fb5/start",
+          "POST /containers/548f478bd3a17cf1dbb6bebc9c5885a29b750611a9881af831125a4db2739fb5/wait?condition=next-exit",
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hello\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "hello\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/548f478bd3a17cf1dbb6bebc9c5885a29b750611a9881af831125a4db2739fb5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/548f478bd3a17cf1dbb6bebc9c5885a29b750611a9881af831125a4db2739fb5/start",
+          "POST /containers/548f478bd3a17cf1dbb6bebc9c5885a29b750611a9881af831125a4db2739fb5/wait?condition=next-exit",
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hello\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--rm",
+        "busybox:1.36.1",
+        "sh",
+        "-c",
+        "echo out; echo err \u003e\u00262; exit 3"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "out\n",
+        "stderr": "err\n",
+        "code": 3,
+        "requests": [
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/start",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/wait?condition=removed",
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sh\",\"-c\",\"echo out; echo err \\u003e\\u00262; exit 3\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "out\n",
+        "stderr": "err\n",
+        "code": 3,
+        "requests": [
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/start",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/wait?condition=removed",
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sh\",\"-c\",\"echo out; echo err \\u003e\\u00262; exit 3\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "-d",
+        "--name",
+        "bg",
+        "busybox:1.36.1",
+        "sleep",
+        "3600"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/create?name=bg {\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/wait?condition=next-exit"
+        ]
+      },
+      "oracle": {
+        "stdout": "dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/create?name=bg {\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/wait?condition=next-exit"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--name",
+        "bg",
+        "busybox:1.36.1",
+        "echo",
+        "x"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: Error response from daemon: Conflict. The container name \"/bg\" is already in use by container \"dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220\". You have to remove (or rename) that container to be able to reuse that name.\n\nRun 'docker run --help' for more information\n",
+        "code": 125,
+        "requests": [
+          "POST /containers/create?name=bg {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"x\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: Error response from daemon: Conflict. The container name \"/bg\" is already in use by container \"dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220\". You have to remove (or rename) that container to be able to reuse that name.\n\nRun 'docker run --help' for more information\n",
+        "code": 125,
+        "requests": [
+          "POST /containers/create?name=bg {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"x\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "busybox:1.36.1",
+        "cat"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "piped input\nsecond line\n",
+      "micropod": {
+        "stdout": "piped input\nsecond line\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/attach?stderr=1\u0026stdin=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/wait?condition=removed",
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"cat\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"OpenStdin\":true,\"StdinOnce\":true}"
+        ]
+      },
+      "oracle": {
+        "stdout": "piped input\nsecond line\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/attach?stderr=1\u0026stdin=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/wait?condition=removed",
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"cat\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"OpenStdin\":true,\"StdinOnce\":true}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "-t",
+        "--rm",
+        "busybox:1.36.1",
+        "echo",
+        "tty"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "tty\r\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"tty\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"Tty\":true}",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/start",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/wait?condition=removed"
+        ]
+      },
+      "oracle": {
+        "stdout": "tty\r\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"tty\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"Tty\":true}",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/start",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/wait?condition=removed"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "-it",
+        "busybox:1.36.1",
+        "sh"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "cannot attach stdin to a TTY-enabled container because stdin is not a terminal\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "cannot attach stdin to a TTY-enabled container because stdin is not a terminal\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--rm",
+        "busybox:1.36.1",
+        "nosuchcmd"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"nosuchcmd\": executable file not found in $PATH: unknown\n\nRun 'docker run --help' for more information\n",
+        "code": 127,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"nosuchcmd\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}",
+          "POST /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/start",
+          "POST /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/wait?condition=removed"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"nosuchcmd\": executable file not found in $PATH: unknown\n\nRun 'docker run --help' for more information\n",
+        "code": 127,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"nosuchcmd\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}",
+          "POST /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/start",
+          "POST /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/wait?condition=removed"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "nosuch"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Unable to find image 'nosuch:latest' locally\ndocker: Error response from daemon: pull access denied for nosuch, repository does not exist or may require 'docker login': denied: requested access to the resource is denied\n\nRun 'docker run --help' for more information\n",
+        "code": 125,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"nosuch\"}",
+          "POST /images/create?fromImage=docker.io/library/nosuch\u0026tag=latest"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Unable to find image 'nosuch:latest' locally\ndocker: Error response from daemon: pull access denied for nosuch, repository does not exist or may require 'docker login': denied: requested access to the resource is denied\n\nRun 'docker run --help' for more information\n",
+        "code": 125,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"nosuch\"}",
+          "POST /images/create?fromImage=docker.io/library/nosuch\u0026tag=latest"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--pull",
+        "bogus",
+        "busybox:1.36.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: invalid pull option: 'bogus': must be one of \"always\", \"missing\" or \"never\"\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: invalid pull option: 'bogus': must be one of \"always\", \"missing\" or \"never\"\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--privileged",
+        "busybox:1.36.1",
+        "true"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: Error response from daemon: --privileged is not available on a shared engine: a privileged container has every capability and device of the machine's kernel, which every job on the machine shares (build images with the default builder, or run the job on a machine of its own). The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket).\n\nRun 'docker run --help' for more information\n",
+        "code": 125,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"true\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"Privileged\":true,\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: Error response from daemon: --privileged is not available on a shared engine: a privileged container has every capability and device of the machine's kernel, which every job on the machine shares (build images with the default builder, or run the job on a machine of its own). The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket).\n\nRun 'docker run --help' for more information\n",
+        "code": 125,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"true\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"Privileged\":true,\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--memory",
+        "abc",
+        "busybox:1.36.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "invalid argument \"abc\" for \"-m, --memory\" flag: invalid size: 'abc'\n\nUsage:  docker run [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "invalid argument \"abc\" for \"-m, --memory\" flag: invalid size: 'abc'\n\nUsage:  docker run [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--cpus",
+        "x",
+        "busybox:1.36.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "invalid argument \"x\" for \"--cpus\" flag: failed to parse x as a rational number\n\nUsage:  docker run [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "invalid argument \"x\" for \"--cpus\" flag: failed to parse x as a rational number\n\nUsage:  docker run [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      }
+    },
+    {
+      "args": [
+        "run"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: 'docker run' requires at least 1 argument\n\nUsage:  docker run [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nSee 'docker run --help' for more information\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: 'docker run' requires at least 1 argument\n\nUsage:  docker run [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nSee 'docker run --help' for more information\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "run",
+        "-d",
+        "-a",
+        "stdout",
+        "busybox:1.36.1",
+        "true"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "conflicting options: cannot specify both --attach and --detach\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "conflicting options: cannot specify both --attach and --detach\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--rm",
+        "--restart",
+        "always",
+        "busybox:1.36.1",
+        "true"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: conflicting options: cannot specify both --restart and --rm\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: conflicting options: cannot specify both --restart and --rm\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      }
+    },
+    {
+      "args": [
+        "run",
+        "-a",
+        "stdout",
+        "--rm",
+        "busybox:1.36.1",
+        "sh",
+        "-c",
+        "echo shown; echo hidden \u003e\u00262"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "divergent",
+      "why": "docker 29.10.1 crashes (a nil stderr in StdCopy) when a container writes to a stream -a did not attach; Micropod drops that stream",
+      "micropod": {
+        "stdout": "shown\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/47526b77bdb85d1a05787a72a4e2a233c61dbb718e51cfb0bc1350dcf4fba786/attach?stdout=1\u0026stream=1",
+          "POST /containers/47526b77bdb85d1a05787a72a4e2a233c61dbb718e51cfb0bc1350dcf4fba786/start",
+          "POST /containers/47526b77bdb85d1a05787a72a4e2a233c61dbb718e51cfb0bc1350dcf4fba786/wait?condition=removed",
+          "POST /containers/create {\"AttachStdout\":true,\"Cmd\":[\"sh\",\"-c\",\"echo shown; echo hidden \\u003e\\u00262\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "shown\n",
+        "stderr": "panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x2 addr=0x18 pc=0xPTR]\n\ngoroutine 55 [running]:\ngithub.com/docker/cli/vendor/github.com/moby/moby/api/pkg/stdcopy.StdCopy({0xPTR, 0xPTR}, {0x0, 0x0}, {0xPTR, 0xPTR})\n\t/go/src/github.com/docker/cli/vendor/github.com/moby/moby/api/pkg/stdcopy/stdcopy.go:130 +0x344\ngithub.com/docker/cli/cli/command/container.(*hijackedIOStreamer).beginOutputStream.func1()\n\t/go/src/github.com/docker/cli/cli/command/container/hijack.go:152 +0x9c\ncreated by github.com/docker/cli/cli/command/container.(*hijackedIOStreamer).beginOutputStream in goroutine 54\n\t/go/src/github.com/docker/cli/cli/command/container/hijack.go:141 +0xa4\n",
+        "code": 2,
+        "requests": [
+          "POST /containers/47526b77bdb85d1a05787a72a4e2a233c61dbb718e51cfb0bc1350dcf4fba786/attach?stdout=1\u0026stream=1",
+          "POST /containers/47526b77bdb85d1a05787a72a4e2a233c61dbb718e51cfb0bc1350dcf4fba786/start",
+          "POST /containers/47526b77bdb85d1a05787a72a4e2a233c61dbb718e51cfb0bc1350dcf4fba786/wait?condition=removed",
+          "POST /containers/create {\"AttachStdout\":true,\"Cmd\":[\"sh\",\"-c\",\"echo shown; echo hidden \\u003e\\u00262\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "-a",
+        "stdout",
+        "--rm",
+        "busybox:1.36.1",
+        "echo",
+        "only-stdout"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "only-stdout\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/attach?stdout=1\u0026stream=1",
+          "POST /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/start",
+          "POST /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/wait?condition=removed",
+          "POST /containers/create {\"AttachStdout\":true,\"Cmd\":[\"echo\",\"only-stdout\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "only-stdout\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/attach?stdout=1\u0026stream=1",
+          "POST /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/start",
+          "POST /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/wait?condition=removed",
+          "POST /containers/create {\"AttachStdout\":true,\"Cmd\":[\"echo\",\"only-stdout\"],\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--network-alias",
+        "a1",
+        "busybox:1.36.1",
+        "true"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: network-scoped aliases are only supported for user-defined networks\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: network-scoped aliases are only supported for user-defined networks\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--network",
+        "n1",
+        "--network",
+        "bridge",
+        "busybox:1.36.1",
+        "true"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: conflicting options: cannot attach both user-defined and non-user-defined network-modes\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: conflicting options: cannot attach both user-defined and non-user-defined network-modes\n\nRun 'docker run --help' for more information\n",
+        "code": 125
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--rm",
+        "-e",
+        "A=1",
+        "-e",
+        "CONF_FROM_ENV",
+        "-e",
+        "UNSET_ONE",
+        "--env-file",
+        "{HOME}/env",
+        "--label",
+        "x=y",
+        "--label-file",
+        "{HOME}/labels",
+        "-w",
+        "/tmp",
+        "-u",
+        "1000:1000",
+        "--entrypoint",
+        "sh",
+        "--add-host",
+        "h:10.0.0.1",
+        "--hostname",
+        "box",
+        "--init",
+        "--read-only",
+        "--stop-signal",
+        "SIGINT",
+        "--stop-timeout",
+        "3",
+        "--tmpfs",
+        "/run:size=1m",
+        "--cap-add",
+        "NET_ADMIN",
+        "--cap-drop",
+        "ALL",
+        "--dns",
+        "1.1.1.1",
+        "--ulimit",
+        "nofile=1024:2048",
+        "--shm-size",
+        "64m",
+        "busybox:1.36.1",
+        "-c",
+        "true"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: Error response from daemon: --cap-add is not available on a shared engine: the added capabilities act on the machine's kernel, which every job on the machine shares. The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket).\n\nRun 'docker run --help' for more information\n",
+        "code": 125,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"-c\",\"true\"],\"Entrypoint\":[\"sh\"],\"Env\":[\"A=1\",\"CONF_FROM_ENV=from-env\",\"CONF_FROM_ENV=from-env\",\"FROM_FILE=1\",\"SPACED= x \",\"UNSET_ONE\"],\"HostConfig\":{\"AutoRemove\":true,\"CapAdd\":[\"CAP_NET_ADMIN\"],\"CapDrop\":[\"ALL\"],\"ConsoleSize\":[0,0],\"Dns\":[\"1.1.1.1\"],\"ExtraHosts\":[\"h:10.0.0.1\"],\"Init\":true,\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"ReadonlyRootfs\":true,\"RestartPolicy\":{\"Name\":\"no\"},\"ShmSize\":67108864,\"Tmpfs\":{\"/run\":\"size=1m\"},\"Ulimits\":[{\"Hard\":2048,\"Name\":\"nofile\",\"Soft\":1024}]},\"Hostname\":\"box\",\"Image\":\"busybox:1.36.1\",\"Labels\":{\"lf\":\"1\",\"x\":\"y\"},\"StopSignal\":\"SIGINT\",\"StopTimeout\":3,\"User\":\"1000:1000\",\"WorkingDir\":\"/tmp\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: Error response from daemon: --cap-add is not available on a shared engine: the added capabilities act on the machine's kernel, which every job on the machine shares. The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket).\n\nRun 'docker run --help' for more information\n",
+        "code": 125,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"-c\",\"true\"],\"Entrypoint\":[\"sh\"],\"Env\":[\"A=1\",\"CONF_FROM_ENV=from-env\",\"CONF_FROM_ENV=from-env\",\"FROM_FILE=1\",\"SPACED= x \",\"UNSET_ONE\"],\"HostConfig\":{\"AutoRemove\":true,\"CapAdd\":[\"CAP_NET_ADMIN\"],\"CapDrop\":[\"ALL\"],\"ConsoleSize\":[0,0],\"Dns\":[\"1.1.1.1\"],\"ExtraHosts\":[\"h:10.0.0.1\"],\"Init\":true,\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"ReadonlyRootfs\":true,\"RestartPolicy\":{\"Name\":\"no\"},\"ShmSize\":67108864,\"Tmpfs\":{\"/run\":\"size=1m\"},\"Ulimits\":[{\"Hard\":2048,\"Name\":\"nofile\",\"Soft\":1024}]},\"Hostname\":\"box\",\"Image\":\"busybox:1.36.1\",\"Labels\":{\"lf\":\"1\",\"x\":\"y\"},\"StopSignal\":\"SIGINT\",\"StopTimeout\":3,\"User\":\"1000:1000\",\"WorkingDir\":\"/tmp\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "run",
+        "--rm",
+        "-p",
+        "8080:80",
+        "-p",
+        "127.0.0.1::53/udp",
+        "--expose",
+        "9000-9001",
+        "-P",
+        "-v",
+        "/data",
+        "-v",
+        "named:/named:ro",
+        "-v",
+        "{HOME}:/host",
+        "--mount",
+        "type=volume,source=m,target=/m",
+        "--mount",
+        "type=tmpfs,target=/t",
+        "--network",
+        "bridge",
+        "--memory",
+        "64m",
+        "--memory-swap",
+        "-1",
+        "--cpus",
+        "1.5",
+        "--cpu-shares",
+        "512",
+        "--pids-limit",
+        "100",
+        "--platform",
+        "linux/arm64",
+        "--health-cmd",
+        "true",
+        "--health-interval",
+        "5s",
+        "--health-retries",
+        "2",
+        "busybox:1.36.1",
+        "true"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/start",
+          "POST /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/wait?condition=removed",
+          "POST /containers/create?platform=linux/arm64 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"true\"],\"Healthcheck\":{\"Interval\":5000000000,\"Retries\":2,\"Test\":[\"CMD-SHELL\",\"true\"]},\"HostConfig\":{\"AutoRemove\":true,\"Binds\":[\"\u003cHOME\u003e:/host\",\"named:/named:ro\"],\"ConsoleSize\":[0,0],\"CpuShares\":512,\"Memory\":67108864,\"MemorySwap\":-1,\"MemorySwappiness\":-1,\"Mounts\":[{\"Source\":\"m\",\"Target\":\"/m\",\"Type\":\"volume\"},{\"Target\":\"/t\",\"Type\":\"tmpfs\"}],\"NanoCpus\":1500000000,\"NetworkMode\":\"bridge\",\"PidsLimit\":100,\"PortBindings\":{\"53/udp\":[{\"HostIp\":\"127.0.0.1\"}],\"80/tcp\":[{\"HostPort\":\"8080\"}]},\"PublishAllPorts\":true,\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/start",
+          "POST /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/wait?condition=removed",
+          "POST /containers/create?platform=linux/arm64 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"true\"],\"Healthcheck\":{\"Interval\":5000000000,\"Retries\":2,\"Test\":[\"CMD-SHELL\",\"true\"]},\"HostConfig\":{\"AutoRemove\":true,\"Binds\":[\"\u003cHOME\u003e:/host\",\"named:/named:ro\"],\"ConsoleSize\":[0,0],\"CpuShares\":512,\"Memory\":67108864,\"MemorySwap\":-1,\"MemorySwappiness\":-1,\"Mounts\":[{\"Source\":\"m\",\"Target\":\"/m\",\"Type\":\"volume\"},{\"Target\":\"/t\",\"Type\":\"tmpfs\"}],\"NanoCpus\":1500000000,\"NetworkMode\":\"bridge\",\"PidsLimit\":100,\"PortBindings\":{\"53/udp\":[{\"HostIp\":\"127.0.0.1\"}],\"80/tcp\":[{\"HostPort\":\"8080\"}]},\"PublishAllPorts\":true,\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "create",
+        "--name",
+        "c1",
+        "busybox:1.36.1",
+        "echo",
+        "created"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "e1c7a2ca047a0bb9d5fad14eac68e260a3c1ea91e76107800976d2dd6ef58d03\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/create?name=c1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"created\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "e1c7a2ca047a0bb9d5fad14eac68e260a3c1ea91e76107800976d2dd6ef58d03\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/create?name=c1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"created\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "start",
+        "c1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "c1\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/c1/start"
+        ]
+      },
+      "oracle": {
+        "stdout": "c1\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/c1/start"
+        ]
+      }
+    },
+    {
+      "args": [
+        "wait",
+        "c1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "0\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/c1/wait"
+        ]
+      },
+      "oracle": {
+        "stdout": "0\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/c1/wait"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logs",
+        "c1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "created\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/c1/json",
+          "GET /containers/e1c7a2ca047a0bb9d5fad14eac68e260a3c1ea91e76107800976d2dd6ef58d03/logs?stderr=1\u0026stdout=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "created\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/c1/json",
+          "GET /containers/e1c7a2ca047a0bb9d5fad14eac68e260a3c1ea91e76107800976d2dd6ef58d03/logs?stderr=1\u0026stdout=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "create",
+        "--name",
+        "c1",
+        "busybox:1.36.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: Conflict. The container name \"/c1\" is already in use by container \"e1c7a2ca047a0bb9d5fad14eac68e260a3c1ea91e76107800976d2dd6ef58d03\". You have to remove (or rename) that container to be able to reuse that name.\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/create?name=c1 {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: Conflict. The container name \"/c1\" is already in use by container \"e1c7a2ca047a0bb9d5fad14eac68e260a3c1ea91e76107800976d2dd6ef58d03\". You have to remove (or rename) that container to be able to reuse that name.\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/create?name=c1 {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "create",
+        "nosuch"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Unable to find image 'nosuch:latest' locally\nError response from daemon: pull access denied for nosuch, repository does not exist or may require 'docker login': denied: requested access to the resource is denied\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"nosuch\"}",
+          "POST /images/create?fromImage=docker.io/library/nosuch\u0026tag=latest"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Unable to find image 'nosuch:latest' locally\nError response from daemon: pull access denied for nosuch, repository does not exist or may require 'docker login': denied: requested access to the resource is denied\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"nosuch\"}",
+          "POST /images/create?fromImage=docker.io/library/nosuch\u0026tag=latest"
+        ]
+      }
+    },
+    {
+      "args": [
+        "create",
+        "--pull",
+        "never",
+        "alpine:latest"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such image: alpine:latest\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"alpine:latest\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such image: alpine:latest\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"alpine:latest\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "bg",
+        "echo",
+        "hi"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "hi\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/13a57bf5b757ee2beec94ac0136c9bf095c2d1f1057a1b7f656b5bba7a6a4530/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hi\"]}",
+          "POST /exec/13a57bf5b757ee2beec94ac0136c9bf095c2d1f1057a1b7f656b5bba7a6a4530/start null"
+        ]
+      },
+      "oracle": {
+        "stdout": "hi\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/13a57bf5b757ee2beec94ac0136c9bf095c2d1f1057a1b7f656b5bba7a6a4530/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hi\"]}",
+          "POST /exec/13a57bf5b757ee2beec94ac0136c9bf095c2d1f1057a1b7f656b5bba7a6a4530/start null"
+        ]
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "bg",
+        "sh",
+        "-c",
+        "echo e \u003e\u00262; exit 4"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "e\n",
+        "code": 4,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/f852327f74e1557f69552722764d760d9ef571e4ed9bc092fe5831e4b7590629/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sh\",\"-c\",\"echo e \\u003e\\u00262; exit 4\"]}",
+          "POST /exec/f852327f74e1557f69552722764d760d9ef571e4ed9bc092fe5831e4b7590629/start null"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "e\n",
+        "code": 4,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/f852327f74e1557f69552722764d760d9ef571e4ed9bc092fe5831e4b7590629/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sh\",\"-c\",\"echo e \\u003e\\u00262; exit 4\"]}",
+          "POST /exec/f852327f74e1557f69552722764d760d9ef571e4ed9bc092fe5831e4b7590629/start null"
+        ]
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "-i",
+        "bg",
+        "cat"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "to exec\n",
+      "micropod": {
+        "stdout": "to exec\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/c245705fdc8f49fe253e1108555d137ef8b9ed7039ffbbffc461f41dadfaf1c0/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"cat\"]}",
+          "POST /exec/c245705fdc8f49fe253e1108555d137ef8b9ed7039ffbbffc461f41dadfaf1c0/start null"
+        ]
+      },
+      "oracle": {
+        "stdout": "to exec\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/c245705fdc8f49fe253e1108555d137ef8b9ed7039ffbbffc461f41dadfaf1c0/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"cat\"]}",
+          "POST /exec/c245705fdc8f49fe253e1108555d137ef8b9ed7039ffbbffc461f41dadfaf1c0/start null"
+        ]
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "-t",
+        "bg",
+        "echo",
+        "tty"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "tty\r\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/bbd0712f662bfc70c63db5cdbf8a336435f775eb95db140a60f449a04672ee66/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"tty\"],\"Tty\":true}",
+          "POST /exec/bbd0712f662bfc70c63db5cdbf8a336435f775eb95db140a60f449a04672ee66/start {\"Tty\":true}"
+        ]
+      },
+      "oracle": {
+        "stdout": "tty\r\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/bbd0712f662bfc70c63db5cdbf8a336435f775eb95db140a60f449a04672ee66/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"tty\"],\"Tty\":true}",
+          "POST /exec/bbd0712f662bfc70c63db5cdbf8a336435f775eb95db140a60f449a04672ee66/start {\"Tty\":true}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "-d",
+        "bg",
+        "echo",
+        "x"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bg/json",
+          "POST /containers/bg/exec {\"Cmd\":[\"echo\",\"x\"]}",
+          "POST /exec/a344da809f1769c26177267698f2551df793e0b1bdceff3dccbe0f63e58700d3/start {\"Detach\":true}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bg/json",
+          "POST /containers/bg/exec {\"Cmd\":[\"echo\",\"x\"]}",
+          "POST /exec/a344da809f1769c26177267698f2551df793e0b1bdceff3dccbe0f63e58700d3/start {\"Detach\":true}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "-e",
+        "A=1",
+        "-w",
+        "/tmp",
+        "-u",
+        "1000",
+        "bg",
+        "true"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/4bbbdd4b88bac11ebca5e3e4ab1febe361b66879f5cdd1b5db014ea6b1894f83/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"true\"],\"Env\":[\"A=1\"],\"User\":\"1000\",\"WorkingDir\":\"/tmp\"}",
+          "POST /exec/4bbbdd4b88bac11ebca5e3e4ab1febe361b66879f5cdd1b5db014ea6b1894f83/start null"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/4bbbdd4b88bac11ebca5e3e4ab1febe361b66879f5cdd1b5db014ea6b1894f83/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"true\"],\"Env\":[\"A=1\"],\"User\":\"1000\",\"WorkingDir\":\"/tmp\"}",
+          "POST /exec/4bbbdd4b88bac11ebca5e3e4ab1febe361b66879f5cdd1b5db014ea6b1894f83/start null"
+        ]
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "bg",
+        "nosuchcmd"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "OCI runtime exec failed: exec failed: unable to start container process: exec: \"nosuchcmd\": executable file not found in $PATH: unknown\r\n",
+        "stderr": "",
+        "code": 127,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/42c00f8f3e1041e64b459d5d4ba254aa7e4bc6a89e92d2ee6216ca9c0f9a8d17/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"nosuchcmd\"]}",
+          "POST /exec/42c00f8f3e1041e64b459d5d4ba254aa7e4bc6a89e92d2ee6216ca9c0f9a8d17/start null"
+        ]
+      },
+      "oracle": {
+        "stdout": "OCI runtime exec failed: exec failed: unable to start container process: exec: \"nosuchcmd\": executable file not found in $PATH: unknown\r\n",
+        "stderr": "",
+        "code": 127,
+        "requests": [
+          "GET /containers/bg/json",
+          "GET /exec/42c00f8f3e1041e64b459d5d4ba254aa7e4bc6a89e92d2ee6216ca9c0f9a8d17/json",
+          "POST /containers/bg/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"nosuchcmd\"]}",
+          "POST /exec/42c00f8f3e1041e64b459d5d4ba254aa7e4bc6a89e92d2ee6216ca9c0f9a8d17/start null"
+        ]
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "nope",
+        "ls"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "c1",
+        "ls"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: container e1c7a2ca047a0bb9d5fad14eac68e260a3c1ea91e76107800976d2dd6ef58d03 is not running\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/c1/json",
+          "POST /containers/c1/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"ls\"]}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: container e1c7a2ca047a0bb9d5fad14eac68e260a3c1ea91e76107800976d2dd6ef58d03 is not running\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/c1/json",
+          "POST /containers/c1/exec {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"ls\"]}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "exec",
+        "bg"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: 'docker exec' requires at least 2 arguments\n\nUsage:  docker exec [OPTIONS] CONTAINER COMMAND [ARG...]\n\nSee 'docker exec --help' for more information\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: 'docker exec' requires at least 2 arguments\n\nUsage:  docker exec [OPTIONS] CONTAINER COMMAND [ARG...]\n\nSee 'docker exec --help' for more information\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "rm",
+        "-f",
+        "bg",
+        "c1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "bg\nc1\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/bg?force=1",
+          "DELETE /containers/c1?force=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "bg\nc1\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/bg?force=1",
+          "DELETE /containers/c1?force=1"
+        ]
+      }
+    }
+  ]
+}
