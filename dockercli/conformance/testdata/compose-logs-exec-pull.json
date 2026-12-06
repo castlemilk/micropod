@@ -1,0 +1,464 @@
+{
+  "name": "compose-logs-exec-pull",
+  "fake": true,
+  "files": {
+    "logs/compose.yaml": "services:\n  web:\n    image: busybox:1.36.1\n    command: [\"echo\", \"hello from web\"]\n    depends_on: [longer-name]\n  longer-name:\n    image: busybox:1.36.1\n    command: [\"echo\", \"hi\"]\n    depends_on: [idle]\n  idle:\n    image: alpine:3.19\n    command: [\"sleep\", \"3600\"]\n"
+  },
+  "steps": [
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "up",
+        "-d"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container logs-idle-1 Created \n Container logs-idle-1 Creating \n Container logs-idle-1 Started \n Container logs-idle-1 Starting \n Container logs-longer-name-1 Created \n Container logs-longer-name-1 Creating \n Container logs-longer-name-1 Started \n Container logs-longer-name-1 Starting \n Container logs-web-1 Created \n Container logs-web-1 Creating \n Container logs-web-1 Started \n Container logs-web-1 Starting \n Network logs_default Created \n Network logs_default Creating \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=logs\":true}}",
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks/logs_default",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=logs\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=logs\":true}}",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/start",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+          "POST /containers/create?name=logs-idle-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"logs_default\"},\"Image\":\"alpine:3.19\",\"Labels\":{\"com.docker.compose.config-hash\":\"cbad0cf52640095ebf1011bd53e38ac98e447a7d2f6672388d3ad2e5d92ba313\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"logs\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/logs/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/logs\",\"com.docker.compose.service\":\"idle\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"logs_default\":{\"Aliases\":[\"logs-idle-1\",\"idle\"]}}}}",
+          "POST /containers/create?name=logs-longer-name-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hi\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"logs_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"702d531c1f64a847bfc643252c1f9d870fb690ed81734953e72c1d541190b00b\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"idle:service_started:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"logs\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/logs/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/logs\",\"com.docker.compose.service\":\"longer-name\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"logs_default\":{\"Aliases\":[\"logs-longer-name-1\",\"longer-name\"]}}}}",
+          "POST /containers/create?name=logs-web-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hello from web\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"logs_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"1e6090c4ee7e64e3385a76eb66a98e964d80e1ff06945debb897c07f9158c5f6\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"longer-name:service_started:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"logs\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/logs/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/logs\",\"com.docker.compose.service\":\"web\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"logs_default\":{\"Aliases\":[\"logs-web-1\",\"web\"]}}}}",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"26b44185ce07d0fc1189c2323f60dab3dd2c9166ee4c5725384cab63fed302f8\",\"com.docker.compose.network\":\"default\",\"com.docker.compose.project\":\"logs\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"logs_default\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container logs-idle-1 Created \n Container logs-idle-1 Creating \n Container logs-idle-1 Started \n Container logs-idle-1 Starting \n Container logs-longer-name-1 Created \n Container logs-longer-name-1 Creating \n Container logs-longer-name-1 Started \n Container logs-longer-name-1 Starting \n Container logs-web-1 Created \n Container logs-web-1 Creating \n Container logs-web-1 Started \n Container logs-web-1 Starting \n Network logs_default Created \n Network logs_default Creating \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=logs\":true}}",
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks/logs_default",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=logs\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=logs\":true}}",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/start",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+          "POST /containers/create?name=logs-idle-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"logs_default\"},\"Image\":\"alpine:3.19\",\"Labels\":{\"com.docker.compose.config-hash\":\"cbad0cf52640095ebf1011bd53e38ac98e447a7d2f6672388d3ad2e5d92ba313\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"logs\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/logs/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/logs\",\"com.docker.compose.service\":\"idle\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"logs_default\":{\"Aliases\":[\"logs-idle-1\",\"idle\"]}}}}",
+          "POST /containers/create?name=logs-longer-name-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hi\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"logs_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"702d531c1f64a847bfc643252c1f9d870fb690ed81734953e72c1d541190b00b\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"idle:service_started:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"logs\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/logs/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/logs\",\"com.docker.compose.service\":\"longer-name\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"logs_default\":{\"Aliases\":[\"logs-longer-name-1\",\"longer-name\"]}}}}",
+          "POST /containers/create?name=logs-web-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hello from web\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"logs_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"1e6090c4ee7e64e3385a76eb66a98e964d80e1ff06945debb897c07f9158c5f6\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"longer-name:service_started:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"logs\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/logs/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/logs\",\"com.docker.compose.service\":\"web\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"logs_default\":{\"Aliases\":[\"logs-web-1\",\"web\"]}}}}",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"26b44185ce07d0fc1189c2323f60dab3dd2c9166ee4c5725384cab63fed302f8\",\"com.docker.compose.network\":\"default\",\"com.docker.compose.project\":\"logs\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"logs_default\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "logs"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose reads each container's logs concurrently: lines come in the order they arrive, and a prefix is padded to the widest container name registered so far",
+      "loose": true,
+      "sortLines": true,
+      "micropod": {
+        "stdout": "longer-name-1  | hi\nweb-1  | hello from web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/logs?stderr=1\u0026stdout=1",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/logs?stderr=1\u0026stdout=1",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/logs?stderr=1\u0026stdout=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=logs\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "longer-name-1  | hi\nweb-1  | hello from web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/logs?stderr=1\u0026stdout=1",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/logs?stderr=1\u0026stdout=1",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/logs?stderr=1\u0026stdout=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=logs\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "logs",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web-1  | hello from web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/logs?stderr=1\u0026stdout=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=logs\":true,\"com.docker.compose.service=web\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "web-1  | hello from web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/logs?stderr=1\u0026stdout=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=logs\":true,\"com.docker.compose.service=web\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "logs",
+        "-t",
+        "--tail",
+        "1",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web-1  | 2019-06-01T01:00:00.000000000Z hello from web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/logs?stderr=1\u0026stdout=1\u0026tail=1\u0026timestamps=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=logs\":true,\"com.docker.compose.service=web\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "web-1  | 2019-06-01T01:00:00.000000000Z hello from web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/logs?stderr=1\u0026stdout=1\u0026tail=1\u0026timestamps=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=logs\":true,\"com.docker.compose.service=web\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "logs",
+        "--no-log-prefix"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortLines": true,
+      "micropod": {
+        "stdout": "hello from web\nhi\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/logs?stderr=1\u0026stdout=1",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/logs?stderr=1\u0026stdout=1",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/logs?stderr=1\u0026stdout=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=logs\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "hello from web\nhi\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/logs?stderr=1\u0026stdout=1",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/logs?stderr=1\u0026stdout=1",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/logs?stderr=1\u0026stdout=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=logs\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "exec",
+        "-T",
+        "idle",
+        "echo",
+        "hi"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "hi\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=logs\":true,\"com.docker.compose.service=idle\":true}}",
+          "GET /exec/a52b5c08ccd844d7fdd91c4bfa3bf2a0c11f75a911fed6e2a9466547d4528e20/json",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/exec {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hi\"]}",
+          "POST /exec/a52b5c08ccd844d7fdd91c4bfa3bf2a0c11f75a911fed6e2a9466547d4528e20/start null"
+        ]
+      },
+      "oracle": {
+        "stdout": "hi\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=logs\":true,\"com.docker.compose.service=idle\":true}}",
+          "GET /exec/a52b5c08ccd844d7fdd91c4bfa3bf2a0c11f75a911fed6e2a9466547d4528e20/json",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/exec {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hi\"]}",
+          "POST /exec/a52b5c08ccd844d7fdd91c4bfa3bf2a0c11f75a911fed6e2a9466547d4528e20/start null"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "exec",
+        "-T",
+        "-e",
+        "A=1",
+        "-u",
+        "nobody",
+        "-w",
+        "/tmp",
+        "idle",
+        "sh",
+        "-c",
+        "exit 3"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 3,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=logs\":true,\"com.docker.compose.service=idle\":true}}",
+          "GET /exec/80281c3aa391b083c16181f03a929fc9aa8d9d8bc427284fdd2ea9e17a111e71/json",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/exec {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"sh\",\"-c\",\"exit 3\"],\"Env\":[\"A=1\"],\"User\":\"nobody\",\"WorkingDir\":\"/tmp\"}",
+          "POST /exec/80281c3aa391b083c16181f03a929fc9aa8d9d8bc427284fdd2ea9e17a111e71/start null"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 3,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=logs\":true,\"com.docker.compose.service=idle\":true}}",
+          "GET /exec/80281c3aa391b083c16181f03a929fc9aa8d9d8bc427284fdd2ea9e17a111e71/json",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/exec {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"sh\",\"-c\",\"exit 3\"],\"Env\":[\"A=1\"],\"User\":\"nobody\",\"WorkingDir\":\"/tmp\"}",
+          "POST /exec/80281c3aa391b083c16181f03a929fc9aa8d9d8bc427284fdd2ea9e17a111e71/start null"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "exec",
+        "-T",
+        "nosuch",
+        "true"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "service \"nosuch\" is not running\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=logs\":true,\"com.docker.compose.service=nosuch\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "service \"nosuch\" is not running\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=logs\":true,\"com.docker.compose.service=nosuch\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "pull"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Image alpine:3.19 Pulled \n Image alpine:3.19 Pulling \n Image busybox:1.36.1 Pulled \n Image busybox:1.36.1 Pulling \n",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=3.19 X-Registry-Auth={}",
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1 X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Image alpine:3.19 Pulled \n Image alpine:3.19 Pulling \n Image busybox:1.36.1 Pulled \n Image busybox:1.36.1 Pulling \n",
+        "code": 0,
+        "requests": [
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=3.19 X-Registry-Auth={}",
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1 X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "pull",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Image busybox:1.36.1 Pulled \n Image busybox:1.36.1 Pulling \n",
+        "code": 0,
+        "requests": [
+          "GET /images/busybox:1.36.1/json",
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1 X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Image busybox:1.36.1 Pulled \n Image busybox:1.36.1 Pulling \n",
+        "code": 0,
+        "requests": [
+          "GET /images/busybox:1.36.1/json",
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1 X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/logs",
+        "down"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container logs-idle-1 Removed \n Container logs-idle-1 Removing \n Container logs-idle-1 Stopped \n Container logs-idle-1 Stopping \n Container logs-longer-name-1 Removed \n Container logs-longer-name-1 Removing \n Container logs-longer-name-1 Stopped \n Container logs-longer-name-1 Stopping \n Container logs-web-1 Removed \n Container logs-web-1 Removing \n Container logs-web-1 Stopped \n Container logs-web-1 Stopping \n Network logs_default Removed \n Network logs_default Removing \n",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5?force=1",
+          "DELETE /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13?force=1",
+          "DELETE /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220?force=1",
+          "DELETE /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=logs\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.hook=pre_start\":true,\"com.docker.compose.project=logs\":true}}",
+          "GET /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=default\":true,\"com.docker.compose.project=logs\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=logs\":true,\"com.docker.compose.relay-network\":true}}",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/stop",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/stop",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/stop"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container logs-idle-1 Removed \n Container logs-idle-1 Removing \n Container logs-idle-1 Stopped \n Container logs-idle-1 Stopping \n Container logs-longer-name-1 Removed \n Container logs-longer-name-1 Removing \n Container logs-longer-name-1 Stopped \n Container logs-longer-name-1 Stopping \n Container logs-web-1 Removed \n Container logs-web-1 Removing \n Container logs-web-1 Stopped \n Container logs-web-1 Stopping \n Network logs_default Removed \n Network logs_default Removing \n",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5?force=1",
+          "DELETE /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13?force=1",
+          "DELETE /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220?force=1",
+          "DELETE /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=logs\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.hook=pre_start\":true,\"com.docker.compose.project=logs\":true}}",
+          "GET /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=default\":true,\"com.docker.compose.project=logs\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=logs\":true,\"com.docker.compose.relay-network\":true}}",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/stop",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/stop",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/stop"
+        ]
+      }
+    }
+  ]
+}

@@ -375,7 +375,9 @@ func TestTerminal(t *testing.T) {
 }
 
 // On a pipe nothing prints a terminal escape (docker's streaming stats
-// aside, which redraws whatever its output is).
+// aside, which redraws whatever its output is), unless docker prints the
+// same one there: docker compose's attached up clears the line before a
+// container's exit ("\r\x1b[K"), on a pipe too.
 func TestNoEscapesOnAPipe(t *testing.T) {
 	for _, c := range cases {
 		data, err := os.ReadFile(casePath(c.Name))
@@ -390,7 +392,13 @@ func TestNoEscapesOnAPipe(t *testing.T) {
 			if st.Micropod == nil {
 				continue
 			}
-			if strings.Contains(st.Micropod.Stdout+st.Micropod.Stderr, "\x1b") {
+			escapes := func(o *Output) int {
+				if o == nil {
+					return 0
+				}
+				return strings.Count(o.Stdout+o.Stderr, "\x1b")
+			}
+			if n := escapes(st.Micropod); n > 0 && n != escapes(st.Oracle) {
 				t.Errorf("%s %v: a terminal escape on a pipe: %q", c.Name, st.Args, st.Micropod.Stdout+st.Micropod.Stderr)
 			}
 		}

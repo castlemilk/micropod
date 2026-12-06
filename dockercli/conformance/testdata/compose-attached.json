@@ -1,0 +1,190 @@
+{
+  "name": "compose-attached",
+  "fake": true,
+  "files": {
+    "attach/compose.yaml": "services:\n  web:\n    image: busybox:1.36.1\n    command: [\"echo\", \"hello from web\"]\n    depends_on: [other]\n  other:\n    image: busybox:1.36.1\n    command: [\"echo\", \"hi\"]\n"
+  },
+  "steps": [
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/attach",
+        "up"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose reads each container's logs concurrently: lines come in the order they arrive, and a prefix is padded to the widest container name registered so far",
+      "loose": true,
+      "sortLines": true,
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "\r\u001b[Kother-1 exited with code 0\n\r\u001b[Kweb-1 exited with code 0\nAttaching to other-1, web-1\nother-1  | hi\nweb-1  | hello from web\n",
+        "stderr": " Container attach-other-1 Created\n Container attach-other-1 Creating\n Container attach-other-1 Started\n Container attach-other-1 Starting\n Container attach-web-1 Created\n Container attach-web-1 Creating\n Container attach-web-1 Started\n Container attach-web-1 Starting\n Network attach_default Created\n Network attach_default Creating\n",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /events?filters={\"label\":{\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true},\"type\":{\"container\":true}}\u0026since=1559354400.000000000",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks/attach_default",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=attach\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=attach\":true}}",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/start",
+          "POST /containers/create?name=attach-other-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hi\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"attach_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"702d531c1f64a847bfc643252c1f9d870fb690ed81734953e72c1d541190b00b\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"attach\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/attach/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/attach\",\"com.docker.compose.service\":\"other\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"attach_default\":{\"Aliases\":[\"attach-other-1\",\"other\"]}}}}",
+          "POST /containers/create?name=attach-web-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hello from web\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"attach_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"1e6090c4ee7e64e3385a76eb66a98e964d80e1ff06945debb897c07f9158c5f6\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"other:service_started:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"attach\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/attach/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/attach\",\"com.docker.compose.service\":\"web\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"attach_default\":{\"Aliases\":[\"attach-web-1\",\"web\"]}}}}",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"06c2b6415704fe3aaf3528bce70a0ec55a49ff3284b2d2ecb1833919a8b15ef0\",\"com.docker.compose.network\":\"default\",\"com.docker.compose.project\":\"attach\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"attach_default\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "\r\u001b[Kother-1 exited with code 0\n\r\u001b[Kweb-1 exited with code 0\nAttaching to other-1, web-1\nother-1  | hi\nweb-1  | hello from web\n",
+        "stderr": " Container attach-other-1 Created\n Container attach-other-1 Creating\n Container attach-other-1 Started\n Container attach-other-1 Starting\n Container attach-web-1 Created\n Container attach-web-1 Creating\n Container attach-web-1 Started\n Container attach-web-1 Starting\n Network attach_default Created\n Network attach_default Creating\n",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /events?filters={\"label\":{\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true},\"type\":{\"container\":true}}\u0026since=1559354400.000000000",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks/attach_default",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=attach\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=attach\":true}}",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/start",
+          "POST /containers/create?name=attach-other-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hi\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"attach_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"702d531c1f64a847bfc643252c1f9d870fb690ed81734953e72c1d541190b00b\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"attach\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/attach/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/attach\",\"com.docker.compose.service\":\"other\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"attach_default\":{\"Aliases\":[\"attach-other-1\",\"other\"]}}}}",
+          "POST /containers/create?name=attach-web-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"hello from web\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"attach_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"1e6090c4ee7e64e3385a76eb66a98e964d80e1ff06945debb897c07f9158c5f6\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"other:service_started:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"attach\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/attach/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/attach\",\"com.docker.compose.service\":\"web\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"attach_default\":{\"Aliases\":[\"attach-web-1\",\"web\"]}}}}",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"06c2b6415704fe3aaf3528bce70a0ec55a49ff3284b2d2ecb1833919a8b15ef0\",\"com.docker.compose.network\":\"default\",\"com.docker.compose.project\":\"attach\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"attach_default\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/attach",
+        "up",
+        "--no-log-prefix"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose reads each container's logs concurrently: lines come in the order they arrive, and a prefix is padded to the widest container name registered so far",
+      "loose": true,
+      "sortLines": true,
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "\r\u001b[Kother-1 exited with code 0\n\r\u001b[Kweb-1 exited with code 0\nAttaching to other-1, web-1\nhello from web\nhi\n",
+        "stderr": " Container attach-other-1 Started\n Container attach-other-1 Starting\n Container attach-web-1 Started\n Container attach-web-1 Starting\n",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /events?filters={\"label\":{\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true},\"type\":{\"container\":true}}\u0026since=1559354400.000000000",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=attach\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=attach\":true}}",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/start",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start"
+        ]
+      },
+      "oracle": {
+        "stdout": "\r\u001b[Kother-1 exited with code 0\n\r\u001b[Kweb-1 exited with code 0\nAttaching to other-1, web-1\nhello from web\nhi\n",
+        "stderr": " Container attach-other-1 Started\n Container attach-other-1 Starting\n Container attach-web-1 Started\n Container attach-web-1 Starting\n",
+        "code": 0,
+        "requests": [
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /events?filters={\"label\":{\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true},\"type\":{\"container\":true}}\u0026since=1559354400.000000000",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=attach\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=attach\":true}}",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/start",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/attach",
+        "down"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container attach-other-1 Removed \n Container attach-other-1 Removing \n Container attach-other-1 Stopped \n Container attach-other-1 Stopping \n Container attach-web-1 Removed \n Container attach-web-1 Removing \n Container attach-web-1 Stopped \n Container attach-web-1 Stopping \n Network attach_default Removed \n Network attach_default Removing \n",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5?force=1",
+          "DELETE /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220?force=1",
+          "DELETE /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.hook=pre_start\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=default\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=attach\":true,\"com.docker.compose.relay-network\":true}}",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/stop",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/stop"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container attach-other-1 Removed \n Container attach-other-1 Removing \n Container attach-other-1 Stopped \n Container attach-other-1 Stopping \n Container attach-web-1 Removed \n Container attach-web-1 Removing \n Container attach-web-1 Stopped \n Container attach-web-1 Stopping \n Network attach_default Removed \n Network attach_default Removing \n",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5?force=1",
+          "DELETE /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220?force=1",
+          "DELETE /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.hook=pre_start\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=default\":true,\"com.docker.compose.project=attach\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=attach\":true,\"com.docker.compose.relay-network\":true}}",
+          "POST /containers/07ce2908b5ad9509c3b50283ea981942dddf28d46b560d39490dfd7048685bd5/stop",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/stop"
+        ]
+      }
+    }
+  ]
+}

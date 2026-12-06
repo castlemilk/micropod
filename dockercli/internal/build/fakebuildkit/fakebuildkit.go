@@ -53,6 +53,9 @@ type Server struct {
 	// Probe, when set, runs in each Solve with the build's session: a
 	// test's own requests of it.
 	Probe func(ctx context.Context, caller session.Caller) error
+	// Loaded, when set, is told the names an image export (moby, image)
+	// stores, with the image's labels (the fake engine adds the image).
+	Loaded func(names []string, labels map[string]string)
 
 	mu     sync.Mutex
 	solves []Solve
@@ -242,6 +245,15 @@ func (s *Server) Solve(ctx context.Context, req *controlapi.SolveRequest) (*cont
 	resp := map[string]string{}
 	for i, e := range req.GetExporters() {
 		seen.Exporters = append(seen.Exporters, e.GetType())
+		if name := e.GetAttrs()["name"]; name != "" && s.Loaded != nil && (e.GetType() == "moby" || e.GetType() == "image") {
+			labels := map[string]string{}
+			for k, v := range attrs {
+				if l, ok := strings.CutPrefix(k, "label:"); ok {
+					labels[l] = v
+				}
+			}
+			s.Loaded(strings.Split(name, ","), labels)
+		}
 		if err := export(ctx, caller, i, e, resp); err != nil {
 			seen.Errors = append(seen.Errors, "export "+e.GetType()+": "+err.Error())
 			return nil, err

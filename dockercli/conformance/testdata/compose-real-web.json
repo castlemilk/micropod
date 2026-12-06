@@ -1,0 +1,797 @@
+{
+  "name": "compose-real-web",
+  "fake": true,
+  "sharedHome": true,
+  "files": {
+    "shop/capadd.compose.yml": "name: capadd\nservices:\n  net:\n    image: busybox:1.36.1\n    command: [\"sleep\", \"3600\"]\n    cap_add: [NET_ADMIN]\n",
+    "shop/compose.yaml": "name: shop\nx-defaults: \u0026defaults\n  restart: unless-stopped\n  labels:\n    com.example.stack: shop\n  logging:\n    driver: json-file\n    options:\n      max-size: 10m\n\nservices:\n  web:\n    \u003c\u003c: *defaults\n    image: busybox:${WEB_TAG:-1.36.1}\n    command: [\"sleep\", \"3600\"]\n    environment:\n      PORT: ${PORT:-8080}\n      DATABASE_URL: postgres://app@db:5432/${DB_NAME:-shop}\n      REDIS_URL: redis://cache:6379\n    env_file:\n      - path: web.env\n        required: false\n    ports:\n      - \"127.0.0.1:18080:8080\"\n      - target: 9090\n        published: \"19090\"\n        protocol: tcp\n        host_ip: 127.0.0.1\n    depends_on:\n      db:\n        condition: service_healthy\n        restart: true\n      cache:\n        condition: service_started\n    networks:\n      frontend: {}\n      backend:\n        aliases: [shop-web, api]\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n      interval: 2s\n      timeout: 1s\n      retries: 3\n      start_period: 1s\n    cap_drop: [MKNOD]\n    secrets: [api_key]\n    configs:\n      - source: nginx\n        target: /etc/nginx.conf\n\n  db:\n    \u003c\u003c: *defaults\n    image: alpine:3.19\n    command: [\"sleep\", \"3600\"]\n    environment:\n      POSTGRES_DB: ${DB_NAME:-shop}\n    volumes:\n      - type: volume\n        source: dbdata\n        target: /var/lib/postgresql/data\n      - ./init:/docker-entrypoint-initdb.d:ro\n    tmpfs:\n      - /run\n      - /tmp:size=64m\n    ulimits:\n      nofile:\n        soft: 1024\n        hard: 2048\n      nproc: 512\n    healthcheck:\n      test: [\"CMD-SHELL\", \"test -d /tmp\"]\n      interval: 1s\n      retries: 5\n    networks: [backend]\n    shm_size: 128m\n    stop_grace_period: 20s\n\n  cache:\n    image: busybox:1.36.1\n    command: [\"sleep\", \"3600\"]\n    restart: always\n    # Not that a cache needs its database: docker compose creates\n    # independent services at once, in any order, and the fake engine's\n    # container IDs follow the order of creation.\n    depends_on: [db]\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n    networks:\n      backend:\n        aliases: [redis]\n    sysctls:\n      net.core.somaxconn: 1024\n\n  migrate:\n    image: busybox:1.36.1\n    command: [\"echo\", \"migrated\"]\n    restart: \"no\"\n    profiles: [ops]\n    depends_on:\n      db:\n        condition: service_healthy\n\nvolumes:\n  dbdata:\n    labels:\n      com.example.backup: daily\n\nnetworks:\n  frontend: {}\n  backend:\n    driver: bridge\n    internal: false\n\nsecrets:\n  api_key:\n    file: ./secrets/api_key.txt\n\nconfigs:\n  nginx:\n    file: ./nginx.conf\n",
+    "shop/init/01-schema.sql": "create table t (id int);\n",
+    "shop/nginx.conf": "events {}\n",
+    "shop/required.compose.yml": "services:\n  r:\n    image: busybox:1.36.1\n    environment:\n      TOKEN: ${TOKEN:?TOKEN must be set}\n",
+    "shop/secrets/api_key.txt": "s3cr3t\n",
+    "shop/web.env": "FEATURE_FLAG=on\n"
+  },
+  "steps": [
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "config"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: shop\nservices:\n  cache:\n    restart: always\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      backend:\n        aliases:\n          - redis\n    sysctls:\n      net.core.somaxconn: \"1024\"\n    depends_on:\n      db:\n        condition: service_started\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n  db:\n    restart: unless-stopped\n    command:\n      - sleep\n      - \"3600\"\n    environment:\n      POSTGRES_DB: shop\n    image: alpine:3.19\n    labels:\n      com.example.stack: shop\n    logging:\n      driver: json-file\n      options:\n        max-size: 10m\n    networks:\n      backend: null\n    shm_size: \"134217728\"\n    stop_grace_period: 20s\n    tmpfs:\n      - /run\n      - /tmp:size=64m\n    ulimits:\n      nofile:\n        soft: 1024\n        hard: 2048\n      nproc: 512\n    volumes:\n      - type: volume\n        source: dbdata\n        target: /var/lib/postgresql/data\n      - type: bind\n        source: \u003cHOME\u003e/shop/init\n        target: /docker-entrypoint-initdb.d\n        read_only: true\n        bind: {}\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -d /tmp\n      interval: 1s\n      retries: 5\n  web:\n    restart: unless-stopped\n    cap_drop:\n      - MKNOD\n    command:\n      - sleep\n      - \"3600\"\n    configs:\n      - source: nginx\n        target: /etc/nginx.conf\n    environment:\n      DATABASE_URL: postgres://app@db:5432/shop\n      FEATURE_FLAG: \"on\"\n      PORT: \"8080\"\n      REDIS_URL: redis://cache:6379\n    image: busybox:1.36.1\n    labels:\n      com.example.stack: shop\n    logging:\n      driver: json-file\n      options:\n        max-size: 10m\n    networks:\n      backend:\n        aliases:\n          - shop-web\n          - api\n      frontend: {}\n    secrets:\n      - source: api_key\n        target: /run/secrets/api_key\n    depends_on:\n      cache:\n        condition: service_started\n        required: true\n      db:\n        condition: service_healthy\n        restart: true\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      timeout: 1s\n      interval: 2s\n      retries: 3\n      start_period: 1s\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 8080\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 9090\n        published: \"19090\"\n        protocol: tcp\nnetworks:\n  backend:\n    name: shop_backend\n    driver: bridge\n  frontend:\n    name: shop_frontend\nvolumes:\n  dbdata:\n    name: shop_dbdata\n    labels:\n      com.example.backup: daily\nsecrets:\n  api_key:\n    name: shop_api_key\n    file: \u003cHOME\u003e/shop/secrets/api_key.txt\nconfigs:\n  nginx:\n    name: shop_nginx\n    file: \u003cHOME\u003e/shop/nginx.conf\nx-defaults:\n  labels:\n    com.example.stack: shop\n  logging:\n    driver: json-file\n    options:\n      max-size: 10m\n  restart: unless-stopped\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: shop\nservices:\n  cache:\n    restart: always\n    command:\n      - sleep\n      - \"3600\"\n    image: busybox:1.36.1\n    networks:\n      backend:\n        aliases:\n          - redis\n    sysctls:\n      net.core.somaxconn: \"1024\"\n    depends_on:\n      db:\n        condition: service_started\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n  db:\n    restart: unless-stopped\n    command:\n      - sleep\n      - \"3600\"\n    environment:\n      POSTGRES_DB: shop\n    image: alpine:3.19\n    labels:\n      com.example.stack: shop\n    logging:\n      driver: json-file\n      options:\n        max-size: 10m\n    networks:\n      backend: null\n    shm_size: \"134217728\"\n    stop_grace_period: 20s\n    tmpfs:\n      - /run\n      - /tmp:size=64m\n    ulimits:\n      nofile:\n        soft: 1024\n        hard: 2048\n      nproc: 512\n    volumes:\n      - type: volume\n        source: dbdata\n        target: /var/lib/postgresql/data\n      - type: bind\n        source: \u003cHOME\u003e/shop/init\n        target: /docker-entrypoint-initdb.d\n        read_only: true\n        bind: {}\n    healthcheck:\n      test:\n        - CMD-SHELL\n        - test -d /tmp\n      interval: 1s\n      retries: 5\n  web:\n    restart: unless-stopped\n    cap_drop:\n      - MKNOD\n    command:\n      - sleep\n      - \"3600\"\n    configs:\n      - source: nginx\n        target: /etc/nginx.conf\n    environment:\n      DATABASE_URL: postgres://app@db:5432/shop\n      FEATURE_FLAG: \"on\"\n      PORT: \"8080\"\n      REDIS_URL: redis://cache:6379\n    image: busybox:1.36.1\n    labels:\n      com.example.stack: shop\n    logging:\n      driver: json-file\n      options:\n        max-size: 10m\n    networks:\n      backend:\n        aliases:\n          - shop-web\n          - api\n      frontend: {}\n    secrets:\n      - source: api_key\n        target: /run/secrets/api_key\n    depends_on:\n      cache:\n        condition: service_started\n        required: true\n      db:\n        condition: service_healthy\n        restart: true\n        required: true\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      timeout: 1s\n      interval: 2s\n      retries: 3\n      start_period: 1s\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 8080\n        published: \"18080\"\n        protocol: tcp\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 9090\n        published: \"19090\"\n        protocol: tcp\nnetworks:\n  backend:\n    name: shop_backend\n    driver: bridge\n  frontend:\n    name: shop_frontend\nvolumes:\n  dbdata:\n    name: shop_dbdata\n    labels:\n      com.example.backup: daily\nsecrets:\n  api_key:\n    name: shop_api_key\n    file: \u003cHOME\u003e/shop/secrets/api_key.txt\nconfigs:\n  nginx:\n    name: shop_nginx\n    file: \u003cHOME\u003e/shop/nginx.conf\nx-defaults:\n  labels:\n    com.example.stack: shop\n  logging:\n    driver: json-file\n    options:\n      max-size: 10m\n  restart: unless-stopped\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "up",
+        "-d",
+        "--wait"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container shop-cache-1 Created \n Container shop-cache-1 Creating \n Container shop-cache-1 Healthy \n Container shop-cache-1 Started \n Container shop-cache-1 Starting \n Container shop-cache-1 Waiting \n Container shop-db-1 Created \n Container shop-db-1 Creating \n Container shop-db-1 Healthy \n Container shop-db-1 Healthy \n Container shop-db-1 Started \n Container shop-db-1 Starting \n Container shop-db-1 Waiting \n Container shop-db-1 Waiting \n Container shop-web-1 Created \n Container shop-web-1 Creating \n Container shop-web-1 Healthy \n Container shop-web-1 Started \n Container shop-web-1 Starting \n Container shop-web-1 Waiting \n Network shop_backend Created \n Network shop_backend Creating \n Network shop_frontend Created \n Network shop_frontend Creating \n Volume shop_dbdata Created \n Volume shop_dbdata Creating \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks/shop_backend",
+          "GET /networks/shop_frontend",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "GET /volumes/shop_dbdata",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+          "POST /containers/create?name=shop-cache-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"Healthcheck\":{\"Test\":[\"CMD\",\"true\"]},\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"shop_backend\",\"RestartPolicy\":{\"Name\":\"always\"},\"Sysctls\":{\"net.core.somaxconn\":\"1024\"}},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"a3961b09c1ad0829f57f8704fefb0fdc2e6d8646d24a0b19564ef2259dd162e1\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"db:service_started:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"cache\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"shop_backend\":{\"Aliases\":[\"shop-cache-1\",\"cache\",\"redis\"]}}}}",
+          "POST /containers/create?name=shop-db-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"Env\":[\"POSTGRES_DB=shop\"],\"Healthcheck\":{\"Interval\":1000000000,\"Retries\":5,\"Test\":[\"CMD-SHELL\",\"test -d /tmp\"]},\"HostConfig\":{\"Binds\":[\"\u003cHOME\u003e/shop/init:/docker-entrypoint-initdb.d:ro\",\"shop_dbdata:/var/lib/postgresql/data:rw\"],\"ConsoleSize\":[0,0],\"LogConfig\":{\"Config\":{\"max-size\":\"10m\"},\"Type\":\"json-file\"},\"NetworkMode\":\"shop_backend\",\"RestartPolicy\":{\"Name\":\"unless-stopped\"},\"ShmSize\":134217728,\"Tmpfs\":{\"/tmp\":\"size=64m\"},\"Ulimits\":[{\"Hard\":2048,\"Name\":\"nofile\",\"Soft\":1024},{\"Hard\":512,\"Name\":\"nproc\",\"Soft\":512}]},\"Image\":\"alpine:3.19\",\"Labels\":{\"com.docker.compose.config-hash\":\"f5ea8cbb737665aa334598df81ad7d09fbda60af528452edadc18488670cfb83\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"db\",\"com.docker.compose.version\":\"5.8.1\",\"com.example.stack\":\"shop\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"shop_backend\":{\"Aliases\":[\"shop-db-1\",\"db\"]}}},\"StopTimeout\":20}",
+          "POST /containers/create?name=shop-web-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"Env\":[\"DATABASE_URL=postgres://app@db:5432/shop\",\"FEATURE_FLAG=on\",\"PORT=8080\",\"REDIS_URL=redis://cache:6379\"],\"Healthcheck\":{\"Interval\":2000000000,\"Retries\":3,\"StartPeriod\":1000000000,\"Test\":[\"CMD\",\"true\"],\"Timeout\":1000000000},\"HostConfig\":{\"CapDrop\":[\"CAP_MKNOD\"],\"ConsoleSize\":[0,0],\"LogConfig\":{\"Config\":{\"max-size\":\"10m\"},\"Type\":\"json-file\"},\"Mounts\":[{\"ReadOnly\":true,\"Source\":\"\u003cHOME\u003e/shop/nginx.conf\",\"Target\":\"/etc/nginx.conf\",\"Type\":\"bind\"},{\"ReadOnly\":true,\"Source\":\"\u003cHOME\u003e/shop/secrets/api_key.txt\",\"Target\":\"/run/secrets/api_key\",\"Type\":\"bind\"}],\"NetworkMode\":\"shop_backend\",\"PortBindings\":{\"8080/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"18080\"}],\"9090/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"19090\"}]},\"RestartPolicy\":{\"Name\":\"unless-stopped\"}},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"5466cf92b11c0f848b1dce13ee8ac3506e31a1c322c7c8114b77f072c5815075\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"cache:service_started:false,db:service_healthy:true\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"web\",\"com.docker.compose.version\":\"5.8.1\",\"com.example.stack\":\"shop\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"shop_backend\":{\"Aliases\":[\"shop-web-1\",\"web\",\"shop-web\",\"api\"]},\"shop_frontend\":{\"Aliases\":[\"shop-web-1\",\"web\"]}}}}",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/start",
+          "POST /networks/create {\"Driver\":\"bridge\",\"Labels\":{\"com.docker.compose.config-hash\":\"55caf0b8f04b2c84b55ee129b2368797abab55f3aea3c9ab78aaf5c0d8060473\",\"com.docker.compose.network\":\"backend\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"shop_backend\"}",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"f27dee4cc01883eb39fc3aa191d21ed69cc03e3b7bd6295a44f6d5d712020643\",\"com.docker.compose.network\":\"frontend\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"shop_frontend\"}",
+          "POST /volumes/create {\"Labels\":{\"com.docker.compose.config-hash\":\"2c1c83a0069dcc445b8ae74ef98af935f2aa024441b7d653703ba6be1cdec39d\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.version\":\"5.8.1\",\"com.docker.compose.volume\":\"dbdata\",\"com.example.backup\":\"daily\"},\"Name\":\"shop_dbdata\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container shop-cache-1 Created \n Container shop-cache-1 Creating \n Container shop-cache-1 Healthy \n Container shop-cache-1 Started \n Container shop-cache-1 Starting \n Container shop-cache-1 Waiting \n Container shop-db-1 Created \n Container shop-db-1 Creating \n Container shop-db-1 Healthy \n Container shop-db-1 Healthy \n Container shop-db-1 Started \n Container shop-db-1 Starting \n Container shop-db-1 Waiting \n Container shop-db-1 Waiting \n Container shop-web-1 Created \n Container shop-web-1 Creating \n Container shop-web-1 Healthy \n Container shop-web-1 Started \n Container shop-web-1 Starting \n Container shop-web-1 Waiting \n Network shop_backend Created \n Network shop_backend Creating \n Network shop_frontend Created \n Network shop_frontend Creating \n Volume shop_dbdata Created \n Volume shop_dbdata Creating \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks/shop_backend",
+          "GET /networks/shop_frontend",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "GET /volumes/shop_dbdata",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+          "POST /containers/create?name=shop-cache-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"Healthcheck\":{\"Test\":[\"CMD\",\"true\"]},\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"shop_backend\",\"RestartPolicy\":{\"Name\":\"always\"},\"Sysctls\":{\"net.core.somaxconn\":\"1024\"}},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"a3961b09c1ad0829f57f8704fefb0fdc2e6d8646d24a0b19564ef2259dd162e1\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"db:service_started:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"cache\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"shop_backend\":{\"Aliases\":[\"shop-cache-1\",\"cache\",\"redis\"]}}}}",
+          "POST /containers/create?name=shop-db-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"Env\":[\"POSTGRES_DB=shop\"],\"Healthcheck\":{\"Interval\":1000000000,\"Retries\":5,\"Test\":[\"CMD-SHELL\",\"test -d /tmp\"]},\"HostConfig\":{\"Binds\":[\"\u003cHOME\u003e/shop/init:/docker-entrypoint-initdb.d:ro\",\"shop_dbdata:/var/lib/postgresql/data:rw\"],\"ConsoleSize\":[0,0],\"LogConfig\":{\"Config\":{\"max-size\":\"10m\"},\"Type\":\"json-file\"},\"NetworkMode\":\"shop_backend\",\"RestartPolicy\":{\"Name\":\"unless-stopped\"},\"ShmSize\":134217728,\"Tmpfs\":{\"/tmp\":\"size=64m\"},\"Ulimits\":[{\"Hard\":2048,\"Name\":\"nofile\",\"Soft\":1024},{\"Hard\":512,\"Name\":\"nproc\",\"Soft\":512}]},\"Image\":\"alpine:3.19\",\"Labels\":{\"com.docker.compose.config-hash\":\"f5ea8cbb737665aa334598df81ad7d09fbda60af528452edadc18488670cfb83\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"db\",\"com.docker.compose.version\":\"5.8.1\",\"com.example.stack\":\"shop\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"shop_backend\":{\"Aliases\":[\"shop-db-1\",\"db\"]}}},\"StopTimeout\":20}",
+          "POST /containers/create?name=shop-web-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"Env\":[\"DATABASE_URL=postgres://app@db:5432/shop\",\"FEATURE_FLAG=on\",\"PORT=8080\",\"REDIS_URL=redis://cache:6379\"],\"Healthcheck\":{\"Interval\":2000000000,\"Retries\":3,\"StartPeriod\":1000000000,\"Test\":[\"CMD\",\"true\"],\"Timeout\":1000000000},\"HostConfig\":{\"CapDrop\":[\"CAP_MKNOD\"],\"ConsoleSize\":[0,0],\"LogConfig\":{\"Config\":{\"max-size\":\"10m\"},\"Type\":\"json-file\"},\"Mounts\":[{\"ReadOnly\":true,\"Source\":\"\u003cHOME\u003e/shop/nginx.conf\",\"Target\":\"/etc/nginx.conf\",\"Type\":\"bind\"},{\"ReadOnly\":true,\"Source\":\"\u003cHOME\u003e/shop/secrets/api_key.txt\",\"Target\":\"/run/secrets/api_key\",\"Type\":\"bind\"}],\"NetworkMode\":\"shop_backend\",\"PortBindings\":{\"8080/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"18080\"}],\"9090/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"19090\"}]},\"RestartPolicy\":{\"Name\":\"unless-stopped\"}},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"5466cf92b11c0f848b1dce13ee8ac3506e31a1c322c7c8114b77f072c5815075\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"cache:service_started:false,db:service_healthy:true\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"web\",\"com.docker.compose.version\":\"5.8.1\",\"com.example.stack\":\"shop\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"shop_backend\":{\"Aliases\":[\"shop-web-1\",\"web\",\"shop-web\",\"api\"]},\"shop_frontend\":{\"Aliases\":[\"shop-web-1\",\"web\"]}}}}",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/start",
+          "POST /networks/create {\"Driver\":\"bridge\",\"Labels\":{\"com.docker.compose.config-hash\":\"55caf0b8f04b2c84b55ee129b2368797abab55f3aea3c9ab78aaf5c0d8060473\",\"com.docker.compose.network\":\"backend\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"shop_backend\"}",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"f27dee4cc01883eb39fc3aa191d21ed69cc03e3b7bd6295a44f6d5d712020643\",\"com.docker.compose.network\":\"frontend\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"shop_frontend\"}",
+          "POST /volumes/create {\"Labels\":{\"com.docker.compose.config-hash\":\"2c1c83a0069dcc445b8ae74ef98af935f2aa024441b7d653703ba6be1cdec39d\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.version\":\"5.8.1\",\"com.docker.compose.volume\":\"dbdata\",\"com.example.backup\":\"daily\"},\"Name\":\"shop_dbdata\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "ps"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME           IMAGE            COMMAND        SERVICE   CREATED       STATUS                 PORTS\nshop-cache-1   busybox:1.36.1   \"sleep 3600\"   cache     7 years ago   Up 2 hours (healthy)   \nshop-db-1      alpine:3.19      \"sleep 3600\"   db        7 years ago   Up 2 hours (healthy)   \nshop-web-1     busybox:1.36.1   \"sleep 3600\"   web       7 years ago   Up 2 hours (healthy)   127.0.0.1:18080-\u003e8080/tcp, 127.0.0.1:19090-\u003e9090/tcp\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME           IMAGE            COMMAND        SERVICE   CREATED       STATUS                 PORTS\nshop-cache-1   busybox:1.36.1   \"sleep 3600\"   cache     7 years ago   Up 2 hours (healthy)   \nshop-db-1      alpine:3.19      \"sleep 3600\"   db        7 years ago   Up 2 hours (healthy)   \nshop-web-1     busybox:1.36.1   \"sleep 3600\"   web       7 years ago   Up 2 hours (healthy)   127.0.0.1:18080-\u003e8080/tcp, 127.0.0.1:19090-\u003e9090/tcp\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "ps",
+        "--format",
+        "json",
+        "db",
+        "cache"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "code",
+      "why": "docker compose's JSON joins the labels in a map's order, which changes from run to run",
+      "micropod": {
+        "stdout": "{\"Command\":\"\\\"sleep 3600\\\"\",\"CreatedAt\":\"2019-06-01 00:00:37 +0000 UTC\",\"Engine\":\"\",\"ExitCode\":0,\"Health\":\"healthy\",\"ID\":\"72367768331b\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"com.docker.compose.config-hash=a3961b09c1ad0829f57f8704fefb0fdc2e6d8646d24a0b19564ef2259dd162e1,com.docker.compose.container-number=1,com.docker.compose.depends_on=db:service_started:false,com.docker.compose.image=sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f,com.docker.compose.oneoff=False,com.docker.compose.project=shop,com.docker.compose.project.config_files=\u003cHOME\u003e/shop/compose.yaml,com.docker.compose.project.working_dir=\u003cHOME\u003e/shop,com.docker.compose.service=cache,com.docker.compose.version=5.8.1\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Name\":\"shop-cache-1\",\"Names\":\"shop-cache-1\",\"Networks\":\"shop_backend\",\"Ports\":\"\",\"Project\":\"shop\",\"Publishers\":[],\"RunningFor\":\"7 years ago\",\"Service\":\"cache\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 2 hours (healthy)\"}\n{\"Command\":\"\\\"sleep 3600\\\"\",\"CreatedAt\":\"2019-06-01 00:00:36 +0000 UTC\",\"Engine\":\"\",\"ExitCode\":0,\"Health\":\"healthy\",\"ID\":\"dcaff08faaba\",\"Image\":\"alpine:3.19\",\"Labels\":\"com.docker.compose.config-hash=f5ea8cbb737665aa334598df81ad7d09fbda60af528452edadc18488670cfb83,com.docker.compose.container-number=1,com.docker.compose.depends_on=,com.docker.compose.image=sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642,com.docker.compose.oneoff=False,com.docker.compose.project=shop,com.docker.compose.project.config_files=\u003cHOME\u003e/shop/compose.yaml,com.docker.compose.project.working_dir=\u003cHOME\u003e/shop,com.docker.compose.service=db,com.docker.compose.version=5.8.1,com.example.stack=shop\",\"LocalVolumes\":\"1\",\"Mounts\":\"shop_dbdata\",\"Name\":\"shop-db-1\",\"Names\":\"shop-db-1\",\"Networks\":\"shop_backend\",\"Ports\":\"\",\"Project\":\"shop\",\"Publishers\":[],\"RunningFor\":\"7 years ago\",\"Service\":\"db\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 2 hours (healthy)\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Command\":\"\\\"sleep 3600\\\"\",\"CreatedAt\":\"2019-06-01 00:00:37 +0000 UTC\",\"Engine\":\"\",\"ExitCode\":0,\"Health\":\"healthy\",\"ID\":\"72367768331b\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"com.docker.compose.image=sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f,com.docker.compose.oneoff=False,com.docker.compose.project=shop,com.docker.compose.project.config_files=\u003cHOME\u003e/shop/compose.yaml,com.docker.compose.project.working_dir=\u003cHOME\u003e/shop,com.docker.compose.version=5.8.1,com.docker.compose.config-hash=a3961b09c1ad0829f57f8704fefb0fdc2e6d8646d24a0b19564ef2259dd162e1,com.docker.compose.container-number=1,com.docker.compose.depends_on=db:service_started:false,com.docker.compose.service=cache\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Name\":\"shop-cache-1\",\"Names\":\"shop-cache-1\",\"Networks\":\"shop_backend\",\"Ports\":\"\",\"Project\":\"shop\",\"Publishers\":[],\"RunningFor\":\"7 years ago\",\"Service\":\"cache\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 2 hours (healthy)\"}\n{\"Command\":\"\\\"sleep 3600\\\"\",\"CreatedAt\":\"2019-06-01 00:00:36 +0000 UTC\",\"Engine\":\"\",\"ExitCode\":0,\"Health\":\"healthy\",\"ID\":\"dcaff08faaba\",\"Image\":\"alpine:3.19\",\"Labels\":\"com.docker.compose.project=shop,com.docker.compose.version=5.8.1,com.docker.compose.container-number=1,com.docker.compose.project.config_files=\u003cHOME\u003e/shop/compose.yaml,com.docker.compose.project.working_dir=\u003cHOME\u003e/shop,com.docker.compose.service=db,com.example.stack=shop,com.docker.compose.config-hash=f5ea8cbb737665aa334598df81ad7d09fbda60af528452edadc18488670cfb83,com.docker.compose.depends_on=,com.docker.compose.image=sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642,com.docker.compose.oneoff=False\",\"LocalVolumes\":\"1\",\"Mounts\":\"shop_dbdata\",\"Name\":\"shop-db-1\",\"Names\":\"shop-db-1\",\"Networks\":\"shop_backend\",\"Ports\":\"\",\"Project\":\"shop\",\"Publishers\":[],\"RunningFor\":\"7 years ago\",\"Service\":\"db\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 2 hours (healthy)\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "logs"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose reads each container's logs concurrently: lines come in the order they arrive, and a prefix is padded to the widest container name registered so far",
+      "loose": true,
+      "sortLines": true,
+      "micropod": {
+        "stdout": "\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/logs?stderr=1\u0026stdout=1",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/logs?stderr=1\u0026stdout=1",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/logs?stderr=1\u0026stdout=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/logs?stderr=1\u0026stdout=1",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/logs?stderr=1\u0026stdout=1",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/logs?stderr=1\u0026stdout=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "port",
+        "web",
+        "8080"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "127.0.0.1:18080\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true,\"com.docker.compose.service=web\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "127.0.0.1:18080\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true,\"com.docker.compose.service=web\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "port",
+        "web",
+        "9090"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "127.0.0.1:19090\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true,\"com.docker.compose.service=web\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "127.0.0.1:19090\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true,\"com.docker.compose.service=web\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "images"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER           REPOSITORY          TAG                 PLATFORM            IMAGE ID            SIZE                CREATED\nshop-cache-1        busybox             1.36.1              linux/arm64         0cf457e24a47        4.26MB              7 years ago\nshop-db-1           alpine              3.19                linux/arm64         5a0717cb6596        7.38MB              7 years ago\nshop-web-1          busybox             1.36.1              linux/arm64         0cf457e24a47        4.26MB              7 years ago\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "GET /images/busybox:1.36.1/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER           REPOSITORY          TAG                 PLATFORM            IMAGE ID            SIZE                CREATED\nshop-cache-1        busybox             1.36.1              linux/arm64         0cf457e24a47        4.26MB              7 years ago\nshop-db-1           alpine              3.19                linux/arm64         5a0717cb6596        7.38MB              7 years ago\nshop-web-1          busybox             1.36.1              linux/arm64         0cf457e24a47        4.26MB              7 years ago\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "GET /images/busybox:1.36.1/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "top",
+        "cache"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "SERVICE  #   UID   PID   PPID  C   STIME  TTY  TIME      CMD\ncache    1   root  4242  4221  0   00:00  ?    00:00:00  sleep 3600\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/top",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "SERVICE  #   UID   PID   PPID  C   STIME  TTY  TIME      CMD\ncache    1   root  4242  4221  0   00:00  ?    00:00:00  sleep 3600\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/top",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "exec",
+        "-T",
+        "web",
+        "echo",
+        "from exec"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "from exec\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true,\"com.docker.compose.service=web\":true}}",
+          "GET /exec/80281c3aa391b083c16181f03a929fc9aa8d9d8bc427284fdd2ea9e17a111e71/json",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/exec {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"from exec\"]}",
+          "POST /exec/80281c3aa391b083c16181f03a929fc9aa8d9d8bc427284fdd2ea9e17a111e71/start null"
+        ]
+      },
+      "oracle": {
+        "stdout": "from exec\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true,\"com.docker.compose.service=web\":true}}",
+          "GET /exec/80281c3aa391b083c16181f03a929fc9aa8d9d8bc427284fdd2ea9e17a111e71/json",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/exec {\"AttachStderr\":true,\"AttachStdin\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"from exec\"]}",
+          "POST /exec/80281c3aa391b083c16181f03a929fc9aa8d9d8bc427284fdd2ea9e17a111e71/start null"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "--profile",
+        "ops",
+        "up",
+        "-d",
+        "--wait"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker compose checks every dependency condition and --wait concurrently: how often it inspects a container, and which progress lines it shows before the first failure, depend on timing; the outcome (exit code, and the steps that follow) is compared",
+      "anyRequests": "docker compose checks every dependency condition and --wait concurrently: how often it inspects a container, and which progress lines it shows before the first failure, depend on timing; the outcome (exit code, and the steps that follow) is compared",
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container shop-cache-1 Running \n Container shop-db-1 Running \n Container shop-web-1 Running \n Network shop_default Creating \n Network shop_default Created \n Container shop-migrate-1 Creating \n Container shop-migrate-1 Created \n Container shop-db-1 Waiting \n Container shop-db-1 Healthy \n Container shop-migrate-1 Starting \n Container shop-migrate-1 Started \n Container shop-db-1 Waiting \n Container shop-cache-1 Waiting \n Container shop-migrate-1 Waiting \n Container shop-web-1 Waiting \n Container shop-db-1 Healthy \n Container shop-cache-1 Healthy \ncontainer shop-migrate-1 exited (0)\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/json",
+          "GET /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks/shop_default",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "POST /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/start",
+          "POST /containers/create?name=shop-migrate-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"migrated\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"shop_default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"13ea2a022361876cdd9c8ddcb4c85c0c7ee0dbb91905a061b8e6ad42551df5bb\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"db:service_healthy:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"migrate\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"shop_default\":{\"Aliases\":[\"shop-migrate-1\",\"migrate\"]}}}}",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"cf68f29b281a26ea487d2f198485cc165808337181dfb0f69a28e1186000dcfa\",\"com.docker.compose.network\":\"default\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"shop_default\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container shop-web-1 Running \n Container shop-db-1 Running \n Container shop-cache-1 Running \n Network shop_default Creating \n Network shop_default Created \n Container shop-migrate-1 Creating \n Container shop-migrate-1 Created \n Container shop-db-1 Waiting \n Container shop-db-1 Healthy \n Container shop-migrate-1 Starting \n Container shop-migrate-1 Started \n Container shop-web-1 Waiting \n Container shop-db-1 Waiting \n Container shop-cache-1 Waiting \n Container shop-migrate-1 Waiting \n Container shop-web-1 Healthy \n Container shop-db-1 Healthy \n Container shop-cache-1 Healthy \ncontainer shop-migrate-1 exited (0)\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/json",
+          "GET /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks/shop_default",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "POST /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/start",
+          "POST /containers/create?name=shop-migrate-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"echo\",\"migrated\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"shop_default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"13ea2a022361876cdd9c8ddcb4c85c0c7ee0dbb91905a061b8e6ad42551df5bb\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.depends_on\":\"db:service_healthy:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"migrate\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"shop_default\":{\"Aliases\":[\"shop-migrate-1\",\"migrate\"]}}}}",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"cf68f29b281a26ea487d2f198485cc165808337181dfb0f69a28e1186000dcfa\",\"com.docker.compose.network\":\"default\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"shop_default\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "restart",
+        "db"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container shop-db-1 Healthy \n Container shop-db-1 Restarting \n Container shop-db-1 Started \n Container shop-db-1 Waiting \n Container shop-web-1 Restarting \n Container shop-web-1 Started \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/restart",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/restart"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container shop-db-1 Healthy \n Container shop-db-1 Restarting \n Container shop-db-1 Started \n Container shop-db-1 Waiting \n Container shop-web-1 Restarting \n Container shop-web-1 Started \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/restart",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/restart"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "up",
+        "-d",
+        "--scale",
+        "cache=2"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container shop-cache-1 Running \n Container shop-cache-2 Created \n Container shop-cache-2 Creating \n Container shop-cache-2 Started \n Container shop-cache-2 Starting \n Container shop-db-1 Healthy \n Container shop-db-1 Running \n Container shop-db-1 Waiting \n Container shop-web-1 Running \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "POST /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/start",
+          "POST /containers/create?name=shop-cache-2 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"Healthcheck\":{\"Test\":[\"CMD\",\"true\"]},\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"shop_backend\",\"RestartPolicy\":{\"Name\":\"always\"},\"Sysctls\":{\"net.core.somaxconn\":\"1024\"}},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"a3961b09c1ad0829f57f8704fefb0fdc2e6d8646d24a0b19564ef2259dd162e1\",\"com.docker.compose.container-number\":\"2\",\"com.docker.compose.depends_on\":\"db:service_started:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"cache\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"shop_backend\":{\"Aliases\":[\"shop-cache-2\",\"cache\",\"redis\"]}}}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container shop-cache-1 Running \n Container shop-cache-2 Created \n Container shop-cache-2 Creating \n Container shop-cache-2 Started \n Container shop-cache-2 Starting \n Container shop-db-1 Healthy \n Container shop-db-1 Running \n Container shop-db-1 Waiting \n Container shop-web-1 Running \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /images/alpine:3.19/json",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=shop\":true}}",
+          "POST /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/start",
+          "POST /containers/create?name=shop-cache-2 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"Healthcheck\":{\"Test\":[\"CMD\",\"true\"]},\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"shop_backend\",\"RestartPolicy\":{\"Name\":\"always\"},\"Sysctls\":{\"net.core.somaxconn\":\"1024\"}},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"a3961b09c1ad0829f57f8704fefb0fdc2e6d8646d24a0b19564ef2259dd162e1\",\"com.docker.compose.container-number\":\"2\",\"com.docker.compose.depends_on\":\"db:service_started:false\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"shop\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"cache\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"shop_backend\":{\"Aliases\":[\"shop-cache-2\",\"cache\",\"redis\"]}}}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "ps",
+        "--services"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "cache\ndb\nweb\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "cache\ndb\nweb\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "--profile",
+        "ops",
+        "down",
+        "-v"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container shop-cache-1 Removed \n Container shop-cache-1 Removing \n Container shop-cache-1 Stopped \n Container shop-cache-1 Stopping \n Container shop-cache-2 Removed \n Container shop-cache-2 Removing \n Container shop-cache-2 Stopped \n Container shop-cache-2 Stopping \n Container shop-db-1 Removed \n Container shop-db-1 Removing \n Container shop-db-1 Stopped \n Container shop-db-1 Stopping \n Container shop-migrate-1 Removed \n Container shop-migrate-1 Removing \n Container shop-migrate-1 Stopped \n Container shop-migrate-1 Stopping \n Container shop-web-1 Removed \n Container shop-web-1 Removing \n Container shop-web-1 Stopped \n Container shop-web-1 Stopping \n Network shop_backend Removed \n Network shop_backend Removing \n Network shop_default Removed \n Network shop_default Removing \n Network shop_frontend Removed \n Network shop_frontend Removing \n Volume shop_dbdata Removed \n Volume shop_dbdata Removing \n",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5?force=1\u0026v=1",
+          "DELETE /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13?force=1\u0026v=1",
+          "DELETE /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5?force=1\u0026v=1",
+          "DELETE /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220?force=1\u0026v=1",
+          "DELETE /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400?force=1\u0026v=1",
+          "DELETE /networks/c9a4874e051fece7f46b0ca8d687ca2919739abe350a6c4d8c11f05f4e87dd9a",
+          "DELETE /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "DELETE /networks/f47a1c077a65cedc214dcc012e8e1c723358d77d3a5cf7d75a513438e06fbf8e",
+          "DELETE /volumes/shop_dbdata?force=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.hook=pre_start\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /networks/c9a4874e051fece7f46b0ca8d687ca2919739abe350a6c4d8c11f05f4e87dd9a",
+          "GET /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "GET /networks/f47a1c077a65cedc214dcc012e8e1c723358d77d3a5cf7d75a513438e06fbf8e",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=backend\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=default\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=frontend\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=shop\":true,\"com.docker.compose.relay-network\":true}}",
+          "GET /volumes/shop_dbdata",
+          "POST /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/stop",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/stop",
+          "POST /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/stop",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/stop",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/stop"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container shop-cache-1 Removed \n Container shop-cache-1 Removing \n Container shop-cache-1 Stopped \n Container shop-cache-1 Stopping \n Container shop-cache-2 Removed \n Container shop-cache-2 Removing \n Container shop-cache-2 Stopped \n Container shop-cache-2 Stopping \n Container shop-db-1 Removed \n Container shop-db-1 Removing \n Container shop-db-1 Stopped \n Container shop-db-1 Stopping \n Container shop-migrate-1 Removed \n Container shop-migrate-1 Removing \n Container shop-migrate-1 Stopped \n Container shop-migrate-1 Stopping \n Container shop-web-1 Removed \n Container shop-web-1 Removing \n Container shop-web-1 Stopped \n Container shop-web-1 Stopping \n Network shop_backend Removed \n Network shop_backend Removing \n Network shop_default Removed \n Network shop_default Removing \n Network shop_frontend Removed \n Network shop_frontend Removing \n Volume shop_dbdata Removed \n Volume shop_dbdata Removing \n",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5?force=1\u0026v=1",
+          "DELETE /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13?force=1\u0026v=1",
+          "DELETE /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5?force=1\u0026v=1",
+          "DELETE /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220?force=1\u0026v=1",
+          "DELETE /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400?force=1\u0026v=1",
+          "DELETE /networks/c9a4874e051fece7f46b0ca8d687ca2919739abe350a6c4d8c11f05f4e87dd9a",
+          "DELETE /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "DELETE /networks/f47a1c077a65cedc214dcc012e8e1c723358d77d3a5cf7d75a513438e06fbf8e",
+          "DELETE /volumes/shop_dbdata?force=1",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.hook=pre_start\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /networks/c9a4874e051fece7f46b0ca8d687ca2919739abe350a6c4d8c11f05f4e87dd9a",
+          "GET /networks/e677662a79d6222db6324e93a13779cd870435880c3c924dfe6d7100ef874a2f",
+          "GET /networks/f47a1c077a65cedc214dcc012e8e1c723358d77d3a5cf7d75a513438e06fbf8e",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=backend\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=default\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=frontend\":true,\"com.docker.compose.project=shop\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=shop\":true,\"com.docker.compose.relay-network\":true}}",
+          "GET /volumes/shop_dbdata",
+          "POST /containers/2541597ac3314833fc9e7b82215569b3162190dec1f978f100d23f12d8ce67a5/stop",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/stop",
+          "POST /containers/c84d1cdf0064580b0abdb187345057a2c1e942f9f331ad8d54597161e7c0bca5/stop",
+          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/stop",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/stop"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/shop",
+        "ps",
+        "-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME      IMAGE     COMMAND   SERVICE   CREATED   STATUS    PORTS\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME      IMAGE     COMMAND   SERVICE   CREATED   STATUS    PORTS\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=shop\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "-f",
+        "{HOME}/shop/required.compose.yml",
+        "up",
+        "-d"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "error while interpolating services.r.environment.TOKEN: required variable TOKEN is missing a value: TOKEN must be set\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "error while interpolating services.r.environment.TOKEN: required variable TOKEN is missing a value: TOKEN must be set\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "-f",
+        "{HOME}/shop/capadd.compose.yml",
+        "up",
+        "-d"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container capadd-net-1 Creating \n Container capadd-net-1 Error response from daemon: --cap-add is not available on a shared engine: the added capabilities act on the machine's kernel, which every job on the machine shares. The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket). \n Network capadd_default Created \n Network capadd_default Creating \nError response from daemon: --cap-add is not available on a shared engine: the added capabilities act on the machine's kernel, which every job on the machine shares. The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket).\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=capadd\":true}}",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks/capadd_default",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=capadd\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=capadd\":true}}",
+          "POST /containers/create?name=capadd-net-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"CapAdd\":[\"CAP_NET_ADMIN\"],\"ConsoleSize\":[0,0],\"NetworkMode\":\"capadd_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"2d983958ce310832c52f7beb5263be5d63b44f7032f346eb6a32b888a05cbef3\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"capadd\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/capadd.compose.yml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"net\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"capadd_default\":{\"Aliases\":[\"capadd-net-1\",\"net\"]}}}}",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"94c2371cc84aeed931e6e9e7992a1db5b2a4deade80fe39244e8e8ed96b2ba9b\",\"com.docker.compose.network\":\"default\",\"com.docker.compose.project\":\"capadd\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"capadd_default\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container capadd-net-1 Creating \n Container capadd-net-1 Error response from daemon: --cap-add is not available on a shared engine: the added capabilities act on the machine's kernel, which every job on the machine shares. The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket). \n Network capadd_default Created \n Network capadd_default Creating \nError response from daemon: --cap-add is not available on a shared engine: the added capabilities act on the machine's kernel, which every job on the machine shares. The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket).\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=capadd\":true}}",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks/capadd_default",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=capadd\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=capadd\":true}}",
+          "POST /containers/create?name=capadd-net-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"CapAdd\":[\"CAP_NET_ADMIN\"],\"ConsoleSize\":[0,0],\"NetworkMode\":\"capadd_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"2d983958ce310832c52f7beb5263be5d63b44f7032f346eb6a32b888a05cbef3\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"capadd\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/shop/capadd.compose.yml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/shop\",\"com.docker.compose.service\":\"net\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"capadd_default\":{\"Aliases\":[\"capadd-net-1\",\"net\"]}}}}",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"94c2371cc84aeed931e6e9e7992a1db5b2a4deade80fe39244e8e8ed96b2ba9b\",\"com.docker.compose.network\":\"default\",\"com.docker.compose.project\":\"capadd\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"capadd_default\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "-f",
+        "{HOME}/shop/capadd.compose.yml",
+        "down"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Network capadd_default Removed \n Network capadd_default Removing \n",
+        "code": 0,
+        "requests": [
+          "DELETE /networks/0912fb85bc130a7b95508f174c0d86e457d74306502c945dfad12bf76ee4dfd5",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=capadd\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.hook=pre_start\":true,\"com.docker.compose.project=capadd\":true}}",
+          "GET /networks/0912fb85bc130a7b95508f174c0d86e457d74306502c945dfad12bf76ee4dfd5",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=default\":true,\"com.docker.compose.project=capadd\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=capadd\":true,\"com.docker.compose.relay-network\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Network capadd_default Removed \n Network capadd_default Removing \n",
+        "code": 0,
+        "requests": [
+          "DELETE /networks/0912fb85bc130a7b95508f174c0d86e457d74306502c945dfad12bf76ee4dfd5",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=capadd\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.hook=pre_start\":true,\"com.docker.compose.project=capadd\":true}}",
+          "GET /networks/0912fb85bc130a7b95508f174c0d86e457d74306502c945dfad12bf76ee4dfd5",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=default\":true,\"com.docker.compose.project=capadd\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=capadd\":true,\"com.docker.compose.relay-network\":true}}"
+        ]
+      }
+    }
+  ]
+}

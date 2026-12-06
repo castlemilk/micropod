@@ -624,6 +624,7 @@
         "DOCKER_HOST": "{ENGINE}"
       },
       "mode": "exact",
+      "why": "images made at the same moment are listed in an order that changes from run to run",
       "sortLines": true,
       "micropod": {
         "stdout": "alpine:3.19\nbusybox:1.36.1\nbusybox:latest\nexample.com/team/mine:latest\nmine:v1\n",

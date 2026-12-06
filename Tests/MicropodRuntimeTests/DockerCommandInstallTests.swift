@@ -82,6 +82,60 @@ final class DockerCommandInstallTests: XCTestCase {
         XCTAssertEqual(target(localBin.appendingPathComponent("docker")), binary.path, "on PATH by default now")
     }
 
+    /// End to end, with the real binary: Micropod's docker command, built
+    /// from dockercli/, says what it serves (--micropod-serves), and
+    /// `install` links it onto PATH by default exactly when that holds run,
+    /// build and compose: `docker` and `docker-compose` in ~/.local/bin, or
+    /// only in ~/.micropod/bin. (Skipped where no Go toolchain or no
+    /// dockercli source is at hand.)
+    func testTheRealBinaryIsLinkedOnPathByDefaultExactlyWhenItServesRunBuildAndCompose() throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("dockercli")
+        guard FileManager.default.fileExists(atPath: source.appendingPathComponent("go.mod").path) else {
+            throw XCTSkip("no dockercli source at \(source.path)")
+        }
+        let path = (ProcessInfo.processInfo.environment["PATH"] ?? "") + ":/usr/local/go/bin:/opt/homebrew/bin"
+        guard
+            let go = path.split(separator: ":").map({ URL(fileURLWithPath: String($0)).appendingPathComponent("go") })
+                .first(where: { FileManager.default.isExecutableFile(atPath: $0.path) })
+        else {
+            throw XCTSkip("no Go toolchain on PATH")
+        }
+        try FileManager.default.removeItem(at: binary)  // setUp's stand-in
+        let build = Process()
+        build.executableURL = go
+        build.arguments = ["build", "-trimpath", "-o", binary.path, "."]
+        build.currentDirectoryURL = source
+        var env = ProcessInfo.processInfo.environment
+        env["CGO_ENABLED"] = "0"
+        // Go's own caches are the user's, shared (a test may run with a
+        // temporary HOME, which must not fill with Go's module cache).
+        if let entry = getpwuid(getuid()), let dir = entry.pointee.pw_dir {
+            env["HOME"] = String(cString: dir)
+        }
+        build.environment = env
+        let errors = Pipe()
+        build.standardError = errors
+        try build.run()
+        build.waitUntilExit()
+        XCTAssertEqual(
+            build.terminationStatus, 0,
+            String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+
+        let serves = command().serves(binary)
+        XCTAssertTrue(serves.contains("run") && serves.contains("build"), "\(serves)")
+        let all = DockerCommandInstall.defaultLinkCapabilities.allSatisfy(serves.contains)
+        XCTAssertEqual(command().linksOnPathByDefault(), all, "serves \(serves)")
+        let result = try command().install()
+        for name in ["docker", "docker-compose"] {
+            XCTAssertEqual(target(micropodBin.appendingPathComponent(name)), binary.path)
+            XCTAssertEqual(
+                target(localBin.appendingPathComponent(name)), all ? binary.path : nil,
+                "\(name) on PATH by default exactly when run, build and compose are served")
+        }
+        XCTAssertEqual(result.serves, serves)
+    }
+
     /// By default only ~/.micropod/bin; ~/.local/bin only when asked.
     func testInstallLinksMicropodBinAndThePathOnlyWhenAsked() throws {
         let first = try command().install()

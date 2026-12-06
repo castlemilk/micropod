@@ -1,0 +1,372 @@
+{
+  "name": "compose-real-build",
+  "fake": true,
+  "images": [
+    "example.com/builds/api:1.0.0",
+    "builds-inline"
+  ],
+  "sharedHome": true,
+  "files": {
+    "builds/api/Dockerfile.prod": "FROM busybox:1.36.1 AS base\nARG VERSION\nRUN echo $VERSION \u003e /version\nFROM base AS runtime\nRUN --mount=type=secret,id=npm_token true\n",
+    "builds/compose.yaml": "services:\n  api:\n    build:\n      context: ./api\n      dockerfile: Dockerfile.prod\n      target: runtime\n      args:\n        VERSION: ${VERSION:-1.0.0}\n      secrets: [npm_token]\n      labels:\n        com.example.built-by: compose\n    image: example.com/builds/api:${VERSION:-1.0.0}\n    command: [\"sleep\", \"3600\"]\n  inline:\n    build:\n      context: .\n      dockerfile_inline: |\n        FROM busybox:1.36.1\n        RUN echo inline \u003e /built\n    command: [\"sleep\", \"3600\"]\n  docs:\n    image: busybox:1.36.1\n    command: [\"sleep\", \"3600\"]\n    profiles: [docs]\nsecrets:\n  npm_token:\n    file: ./npm_token.txt\n",
+    "builds/npm_token.txt": "tok\n"
+  },
+  "steps": [
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/builds",
+        "config"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "name: builds\nservices:\n  api:\n    command:\n      - sleep\n      - \"3600\"\n    image: example.com/builds/api:1.0.0\n    networks:\n      default: null\n    build:\n      context: \u003cHOME\u003e/builds/api\n      dockerfile: Dockerfile.prod\n      args:\n        VERSION: 1.0.0\n      labels:\n        com.example.built-by: compose\n      target: runtime\n      secrets:\n        - source: npm_token\n  inline:\n    command:\n      - sleep\n      - \"3600\"\n    networks:\n      default: null\n    build:\n      context: \u003cHOME\u003e/builds\n      dockerfile_inline: |\n        FROM busybox:1.36.1\n        RUN echo inline \u003e /built\nnetworks:\n  default:\n    name: builds_default\nsecrets:\n  npm_token:\n    name: builds_npm_token\n    file: \u003cHOME\u003e/builds/npm_token.txt\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "name: builds\nservices:\n  api:\n    command:\n      - sleep\n      - \"3600\"\n    image: example.com/builds/api:1.0.0\n    networks:\n      default: null\n    build:\n      context: \u003cHOME\u003e/builds/api\n      dockerfile: Dockerfile.prod\n      args:\n        VERSION: 1.0.0\n      labels:\n        com.example.built-by: compose\n      target: runtime\n      secrets:\n        - source: npm_token\n  inline:\n    command:\n      - sleep\n      - \"3600\"\n    networks:\n      default: null\n    build:\n      context: \u003cHOME\u003e/builds\n      dockerfile_inline: |\n        FROM busybox:1.36.1\n        RUN echo inline \u003e /built\nnetworks:\n  default:\n    name: builds_default\nsecrets:\n  npm_token:\n    name: builds_npm_token\n    file: \u003cHOME\u003e/builds/npm_token.txt\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/builds",
+        "config",
+        "--images"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose prints these from a map, in an order that changes from run to run",
+      "sortLines": true,
+      "micropod": {
+        "stdout": "builds-inline\nexample.com/builds/api:1.0.0\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "builds-inline\nexample.com/builds/api:1.0.0\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/builds",
+        "up",
+        "-d",
+        "--wait"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container builds-api-1 Created \n Container builds-api-1 Creating \n Container builds-api-1 Healthy \n Container builds-api-1 Started \n Container builds-api-1 Starting \n Container builds-api-1 Waiting \n Container builds-inline-1 Created \n Container builds-inline-1 Creating \n Container builds-inline-1 Healthy \n Container builds-inline-1 Started \n Container builds-inline-1 Starting \n Container builds-inline-1 Waiting \n Network builds_default Created \n Network builds_default Creating \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /images/builds-inline/json",
+          "GET /images/example.com/builds/api:1.0.0/json",
+          "GET /networks/builds_default",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+          "POST /containers/create?name=builds-api-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"builds_default\"},\"Image\":\"example.com/builds/api:1.0.0\",\"Labels\":{\"com.docker.compose.config-hash\":\"effd463893c6142ae04927745583e853e49994d407cad15fe247bb1364527e66\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:15122ad31341157b6e5b2a0d7fb8ad0cede539a1800ef4c0c16971812d03352c\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"builds\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/builds/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/builds\",\"com.docker.compose.service\":\"api\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"builds_default\":{\"Aliases\":[\"builds-api-1\",\"api\"]}}}}",
+          "POST /containers/create?name=builds-inline-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"builds_default\"},\"Image\":\"builds-inline\",\"Labels\":{\"com.docker.compose.config-hash\":\"92379ac34c5bfa95f18a2a4558fafa84b0001713625fd50d1d2c446bc77d1aea\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:e0f8499c6faf50f296960e22ae3b58786b991c974837733c192ba44b7cacb081\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"builds\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/builds/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/builds\",\"com.docker.compose.service\":\"inline\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"builds_default\":{\"Aliases\":[\"builds-inline-1\",\"inline\"]}}}}",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/start",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"3445bc72ed1dfd372adcdb9d0689eac7178f4f5c63209363e3a5eb1592188a7d\",\"com.docker.compose.network\":\"default\",\"com.docker.compose.project\":\"builds\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"builds_default\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container builds-api-1 Created \n Container builds-api-1 Creating \n Container builds-api-1 Healthy \n Container builds-api-1 Started \n Container builds-api-1 Starting \n Container builds-api-1 Waiting \n Container builds-inline-1 Created \n Container builds-inline-1 Creating \n Container builds-inline-1 Healthy \n Container builds-inline-1 Started \n Container builds-inline-1 Starting \n Container builds-inline-1 Waiting \n Network builds_default Created \n Network builds_default Creating \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /images/builds-inline/json",
+          "GET /images/example.com/builds/api:1.0.0/json",
+          "GET /networks/builds_default",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+          "POST /containers/create?name=builds-api-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"builds_default\"},\"Image\":\"example.com/builds/api:1.0.0\",\"Labels\":{\"com.docker.compose.config-hash\":\"effd463893c6142ae04927745583e853e49994d407cad15fe247bb1364527e66\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:15122ad31341157b6e5b2a0d7fb8ad0cede539a1800ef4c0c16971812d03352c\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"builds\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/builds/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/builds\",\"com.docker.compose.service\":\"api\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"builds_default\":{\"Aliases\":[\"builds-api-1\",\"api\"]}}}}",
+          "POST /containers/create?name=builds-inline-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"builds_default\"},\"Image\":\"builds-inline\",\"Labels\":{\"com.docker.compose.config-hash\":\"92379ac34c5bfa95f18a2a4558fafa84b0001713625fd50d1d2c446bc77d1aea\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:e0f8499c6faf50f296960e22ae3b58786b991c974837733c192ba44b7cacb081\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"builds\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/builds/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/builds\",\"com.docker.compose.service\":\"inline\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"builds_default\":{\"Aliases\":[\"builds-inline-1\",\"inline\"]}}}}",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/start",
+          "POST /networks/create {\"Labels\":{\"com.docker.compose.config-hash\":\"3445bc72ed1dfd372adcdb9d0689eac7178f4f5c63209363e3a5eb1592188a7d\",\"com.docker.compose.network\":\"default\",\"com.docker.compose.project\":\"builds\",\"com.docker.compose.version\":\"5.8.1\"},\"Name\":\"builds_default\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/builds",
+        "ps"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME              IMAGE                          COMMAND        SERVICE   CREATED       STATUS       PORTS\nbuilds-api-1      example.com/builds/api:1.0.0   \"sleep 3600\"   api       7 years ago   Up 2 hours   \nbuilds-inline-1   builds-inline                  \"sleep 3600\"   inline    7 years ago   Up 2 hours   \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=builds\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME              IMAGE                          COMMAND        SERVICE   CREATED       STATUS       PORTS\nbuilds-api-1      example.com/builds/api:1.0.0   \"sleep 3600\"   api       7 years ago   Up 2 hours   \nbuilds-inline-1   builds-inline                  \"sleep 3600\"   inline    7 years ago   Up 2 hours   \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=builds\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/builds",
+        "images"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER           REPOSITORY               TAG                 PLATFORM            IMAGE ID            SIZE                CREATED\nbuilds-api-1        example.com/builds/api   1.0.0               linux/arm64         15122ad31341        4.1kB               7 years ago\nbuilds-inline-1     builds-inline            latest              linux/arm64         e0f8499c6faf        4.1kB               7 years ago\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "GET /images/builds-inline/json",
+          "GET /images/example.com/builds/api:1.0.0/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER           REPOSITORY               TAG                 PLATFORM            IMAGE ID            SIZE                CREATED\nbuilds-api-1        example.com/builds/api   1.0.0               linux/arm64         15122ad31341        4.1kB               7 years ago\nbuilds-inline-1     builds-inline            latest              linux/arm64         e0f8499c6faf        4.1kB               7 years ago\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "GET /images/builds-inline/json",
+          "GET /images/example.com/builds/api:1.0.0/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/builds",
+        "--profile",
+        "docs",
+        "up",
+        "-d",
+        "--wait",
+        "docs"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container builds-docs-1 Created \n Container builds-docs-1 Creating \n Container builds-docs-1 Healthy \n Container builds-docs-1 Started \n Container builds-docs-1 Starting \n Container builds-docs-1 Waiting \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/json",
+          "GET /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "POST /containers/create?name=builds-docs-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"builds_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"21654ea3ecf6abb5ee1645e8a204dd17cff849c8728f7755430d42f84ac7e9fc\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"builds\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/builds/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/builds\",\"com.docker.compose.service\":\"docs\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"builds_default\":{\"Aliases\":[\"builds-docs-1\",\"docs\"]}}}}",
+          "POST /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/start"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container builds-docs-1 Created \n Container builds-docs-1 Creating \n Container builds-docs-1 Healthy \n Container builds-docs-1 Started \n Container builds-docs-1 Starting \n Container builds-docs-1 Waiting \n",
+        "code": 0,
+        "requests": [
+          "GET /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/json",
+          "GET /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/json",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /images/busybox:1.36.1/json",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "GET /volumes?filters={\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "POST /containers/create?name=builds-docs-1 {\"AttachStderr\":true,\"AttachStdout\":true,\"Cmd\":[\"sleep\",\"3600\"],\"HostConfig\":{\"ConsoleSize\":[0,0],\"NetworkMode\":\"builds_default\"},\"Image\":\"busybox:1.36.1\",\"Labels\":{\"com.docker.compose.config-hash\":\"21654ea3ecf6abb5ee1645e8a204dd17cff849c8728f7755430d42f84ac7e9fc\",\"com.docker.compose.container-number\":\"1\",\"com.docker.compose.image\":\"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\"com.docker.compose.oneoff\":\"False\",\"com.docker.compose.project\":\"builds\",\"com.docker.compose.project.config_files\":\"\u003cHOME\u003e/builds/compose.yaml\",\"com.docker.compose.project.working_dir\":\"\u003cHOME\u003e/builds\",\"com.docker.compose.service\":\"docs\",\"com.docker.compose.version\":\"5.8.1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"builds_default\":{\"Aliases\":[\"builds-docs-1\",\"docs\"]}}}}",
+          "POST /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/start"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/builds",
+        "--profile",
+        "docs",
+        "ps",
+        "--services"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose prints these from a map, in an order that changes from run to run",
+      "sortLines": true,
+      "micropod": {
+        "stdout": "api\ndocs\ninline\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=builds\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "api\ndocs\ninline\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/json",
+          "GET /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/json",
+          "GET /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/json",
+          "GET /containers/json?filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=builds\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/builds",
+        "--profile",
+        "docs",
+        "down",
+        "-v",
+        "--rmi",
+        "local"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "why": "docker compose works on a project's resources concurrently: its progress lines come in the order things happen",
+      "sortStderr": true,
+      "micropod": {
+        "stdout": "",
+        "stderr": " Container builds-api-1 Removed \n Container builds-api-1 Removing \n Container builds-api-1 Stopped \n Container builds-api-1 Stopping \n Container builds-docs-1 Removed \n Container builds-docs-1 Removing \n Container builds-docs-1 Stopped \n Container builds-docs-1 Stopping \n Container builds-inline-1 Removed \n Container builds-inline-1 Removing \n Container builds-inline-1 Stopped \n Container builds-inline-1 Stopping \n Image builds-inline:latest Removed \n Image builds-inline:latest Removing \n Network builds_default Removed \n Network builds_default Removing \n",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13?force=1\u0026v=1",
+          "DELETE /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8?force=1\u0026v=1",
+          "DELETE /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400?force=1\u0026v=1",
+          "DELETE /images/builds-inline:latest?noprune=1",
+          "DELETE /networks/f7a4bb14544793b3baea0c5a0676ddb37ecd6da4d5b0efa7372f9c3a9436360d",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.hook=pre_start\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /images/builds-inline/json",
+          "GET /images/json?filters={\"dangling\":{\"false\":true},\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "GET /images/json?filters={\"dangling\":{\"true\":true},\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "GET /networks/f7a4bb14544793b3baea0c5a0676ddb37ecd6da4d5b0efa7372f9c3a9436360d",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=default\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=builds\":true,\"com.docker.compose.relay-network\":true}}",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/stop",
+          "POST /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/stop",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/stop"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": " Container builds-api-1 Removed \n Container builds-api-1 Removing \n Container builds-api-1 Stopped \n Container builds-api-1 Stopping \n Container builds-docs-1 Removed \n Container builds-docs-1 Removing \n Container builds-docs-1 Stopped \n Container builds-docs-1 Stopping \n Container builds-inline-1 Removed \n Container builds-inline-1 Removing \n Container builds-inline-1 Stopped \n Container builds-inline-1 Stopping \n Image builds-inline:latest Removed \n Image builds-inline:latest Removing \n Network builds_default Removed \n Network builds_default Removing \n",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13?force=1\u0026v=1",
+          "DELETE /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8?force=1\u0026v=1",
+          "DELETE /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400?force=1\u0026v=1",
+          "DELETE /images/builds-inline:latest?noprune=1",
+          "DELETE /networks/f7a4bb14544793b3baea0c5a0676ddb37ecd6da4d5b0efa7372f9c3a9436360d",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.config-hash\":true,\"com.docker.compose.oneoff=False\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.hook=pre_start\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /images/builds-inline/json",
+          "GET /images/json?filters={\"dangling\":{\"false\":true},\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "GET /images/json?filters={\"dangling\":{\"true\":true},\"label\":{\"com.docker.compose.project=builds\":true}}",
+          "GET /networks/f7a4bb14544793b3baea0c5a0676ddb37ecd6da4d5b0efa7372f9c3a9436360d",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.network=default\":true,\"com.docker.compose.project=builds\":true}}",
+          "GET /networks?filters={\"label\":{\"com.docker.compose.project=builds\":true,\"com.docker.compose.relay-network\":true}}",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/stop",
+          "POST /containers/e4ccfc4bf4d295a46b805be64358fd5054b5fd45cd2d7fb913db9b32e05399f8/stop",
+          "POST /containers/eba9ec299e8a3b88ee8b9b56209d90af1cdcd63a5376bedc02cfd652428f1400/stop"
+        ]
+      }
+    },
+    {
+      "args": [
+        "compose",
+        "--project-directory",
+        "{HOME}/builds",
+        "images"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER           REPOSITORY          TAG                 PLATFORM            IMAGE ID            SIZE                CREATED\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.project=builds\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER           REPOSITORY          TAG                 PLATFORM            IMAGE ID            SIZE                CREATED\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"label\":{\"com.docker.compose.project=builds\":true}}"
+        ]
+      }
+    }
+  ]
+}

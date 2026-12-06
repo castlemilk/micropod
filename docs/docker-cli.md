@@ -11,7 +11,8 @@ links point into the bundle. Nothing links it onto PATH by itself until it serve
 three: `DockerCommandInstall.defaultLinkCapabilities`, read from the binary's own `serves`): a `docker` on PATH would let
 tools that check `command -v docker`, `docker version` or `docker info` (test suites that skip without Docker, kind,
 devcontainers, Testcontainers' compose module, anything calling `docker-compose`) go on and then fail at the one that is
-missing. Stage 1 serves `run` and `build`; `compose` comes with the next stage. Once a build serves all three,
+missing. Stage 1 serves `run` and `build`. `compose` runs (see "Compose") but is not yet among what the binary
+`serves`, so the link stays off until it is reviewed and switched on. Once a build serves all three,
 `micropod docker cli install` links `~/.local/bin` by default and `micropod setup --docker` installs it, with no code
 change.
 
@@ -26,8 +27,8 @@ It is being built in stages. Anything it does not serve yet fails loudly, with d
 | 1, PR 1 | containers: `run`, `create`, `start` (`-a`, `-i`), `attach`, `stop`, `restart`, `kill`, `rm`, `ps`, `logs`, `exec`, `inspect`, `wait`, `cp`, `stats` (streaming and `--no-stream`), `port`, `top`, `rename`, `pause`, `unpause`, `diff`, `container ls\|rm\|prune\|inspect\|attach\|…`; images: `pull`, `images` (tree and classic), `rmi`, `tag`, `image inspect\|ls\|rm\|prune\|pull\|tag`; `volume ls\|create\|rm\|inspect\|prune`; `network ls\|create\|rm\|inspect\|connect\|disconnect\|prune`; `system df [-v]\|prune\|events\|info`, `events`, `inspect` | served |
 | 1, PR 2 | `login`, `logout` (Micropod's own login store, in the login keychain), `push` (`-a`, `-q`, `--platform`), `image push`, the login a `pull`, `run`, `create`, `push` and `search` send, `search` | served |
 | 1, PR 3 | `build` and `image build` through the engine's BuildKit (see "Building"), `builder build\|prune`, `buildx build\|ls\|inspect\|version\|use\|prune` (`create`, `rm` and `stop` refused: there is one builder), `save`, `load`, `import`, `export`, `commit`, `history` | served |
-| 1, PR 4 | `compose` (the core of the spec), `docker-compose` | not yet |
-| later | `buildx bake`, `compose watch`, `manifest`, `context export\|import\|update`, `update` | not yet |
+| 1, PR 4 | `compose config\|version\|up\|down\|ps\|ls\|logs\|exec\|run\|build\|pull\|start\|stop\|restart\|kill\|pause\|unpause\|rm`, and `docker-compose` for each (see "Compose") | served |
+| later | `buildx bake`, `compose watch\|create\|images\|top\|port\|events\|cp\|wait\|push\|attach\|stats\|scale\|…`, `manifest`, `context export\|import\|update`, `update` | not yet |
 | never | `swarm`, `stack`, `service`, `node`, `secret`, `config`, `plugin`, `trust`, `checkpoint` | refused by name: Micropod engines run no swarm or plugins |
 
 `docker --help` marks what is not served yet with `*` and what is refused with `-`.
@@ -71,6 +72,132 @@ Measured against docker 29.10.1 by the conformance suite (below); every step tha
     kept.
 - A command that can change or remove something is never sent to the Micropod engine in place of a configured
   endpoint that is not answering (see below). docker has no such fallback at all.
+
+## Compose
+
+`docker compose` and `docker-compose` load a project with compose-go v2.17.0, the Compose specification's reference
+loader. It is the same version docker compose v5.8.1 links. Interpolation, `.env` and `env_file`, profiles,
+`extends`, `include` from files, the merging of several `-f` files, and the schema all come from there. The
+orchestration is Micropod's own, over the Engine API; no code of docker compose's is linked or ported. Until it is
+reviewed, `compose` is registered but left out of `--micropod-serves`: it runs when called, and it does not yet turn
+on the `docker` link onto PATH.
+
+**One project, labelled as docker compose labels it.** Containers carry `com.docker.compose.project`, `.service`,
+`.container-number`, `.oneoff`, `.config-hash`, `.depends_on`, `.image`, `.project.config_files`,
+`.project.working_dir` and `.version`. Networks and volumes carry `.network` or `.volume`, `.project` and their own
+config hash. So:
+- each tool lists, stops and removes the other's projects;
+- an unchanged project is not recreated by the other tool, because the config hash is computed in docker compose's
+  form (`compose config --hash` prints the same);
+- the project name resolves as docker compose resolves it: `-p`, then `COMPOSE_PROJECT_NAME`, then the top-level
+  `name:`, then the directory name, normalised;
+- a command acts only on the addressed project's containers, networks and volumes. `down -v`, `rm` and `kill` change
+  things, so under "Which engine a command reaches" they never fall back to another engine.
+
+**Served:**
+- `config`, with every flag except `--resolve-image-digests` and `--lock-image-digests`, and `version`;
+- `up`, attached or `-d`, with `--wait` and `--wait-timeout`, `--build`, `--no-build`, `--pull`, `--quiet-pull`,
+  `--quiet-build`, `--force-recreate`, `--always-recreate-deps`, `--no-recreate`, `-V`, `--remove-orphans`,
+  `--no-start`, `--no-deps`, `--scale`, `-t`, `--abort-on-container-exit`, `--abort-on-container-failure`,
+  `--exit-code-from` and `--no-log-prefix`; `scale:` and `deploy.replicas` are honoured. Attached, a first Ctrl+C
+  stops the project, a second kills it, a third leaves at once;
+- `create`, `start` (with `--wait`), `stop`, `restart` (what depends on a service with `restart: true` restarts
+  after it, once it meets the condition again; `--no-deps`), `kill`, `pause`, `unpause`;
+- `down`, with services, `-v`, `--rmi local|all`, `--remove-orphans` and `-t`, and with only `-p` and no compose
+  file (the project's labels then say what it holds);
+- `rm`, with its confirmation (or `-f`), `-s` and `-v`;
+- `ps`, `ls`, `logs`, `exec`, `images`, `top`, `port`, `events`, `wait` (with `--down-project`), `cp` and `push`;
+- `run`, with `--rm`, `-d`, `-T`, `-e`, `-l`, `-u`, `-w`, `-p`, `-v`, `--service-ports`, `--entrypoint`, `--name`,
+  `--cap-add`, `--cap-drop`, `--pull`, `-q`, `--quiet-pull`, `--quiet-build`, `--no-recreate`, `--remove-orphans`
+  and `--no-deps`;
+- `build`, through the engine's BuildKit as `docker build` (see "Building"), with docker compose's image labels, the
+  image named `<project>-<service>`, `dockerfile_inline`, build args (and `--build-arg`), targets and file secrets;
+- `pull`.
+
+Every command takes the project options (`-f`, several and `COMPOSE_FILE`, `-p`, `--project-directory`,
+`--env-file` and `COMPOSE_ENV_FILES`, `--profile` and `COMPOSE_PROFILES`), `--ansi` and `COMPOSE_ANSI`, and
+`--progress` and `COMPOSE_PROGRESS`. `COMPOSE_REMOVE_ORPHANS`, `COMPOSE_IGNORE_ORPHANS` and
+`COMPOSE_STATUS_STDOUT` work as in docker compose. `extends`, `include` from files,
+interpolation with defaults and required variables, YAML anchors and `x-` extensions come from compose-go.
+`depends_on` conditions (`service_started`, `service_healthy`, `service_completed_successfully`) are waited for,
+each once per `up`, as docker compose's plan waits. File secrets and configs are mounted read-only where docker
+compose mounts them. Pulls and builds send registry logins under the rule every pull follows (see "Registry
+logins").
+
+**Every flag is accounted for.** Each flag of each compose command is wired (the command does what docker compose
+does with it), honoured (what it asks for is what Micropod's compose always does: `--no-color`, `--parallel`), or
+refused: given, the command says it is not supported yet and does nothing. A declared flag is never silently
+ignored; `TestEveryComposeFlagIsWiredHonouredOrRefused` walks the commands and fails on one that is none of these.
+Refused today: `--dry-run`, `--ansi always`, `--progress json`; `up --watch`, `--attach`, `--no-attach`,
+`--attach-dependencies`, `--timestamps`, `--menu` and `-y`; `create -y`; `push --ignore-missing`;
+`run --env-from-file`; `build --builder`, `--check`, `--memory`, `--print`, `--provenance`, `--push`, `--sbom`,
+`--ssh` and `--with-dependencies`; `config --resolve-image-digests` and `--lock-image-digests`.
+
+**Data, as docker compose keeps it.**
+- `down -v` removes the project's own volumes only: a declared volume that is not labelled as the project's (made
+  by hand, by another tool, or another project's under the same name) is skipped (`Skipped Volume was not created
+  by Docker Compose`), and an external one is left alone. A network a container still uses stays.
+- A recreated container takes over its predecessor's anonymous volumes (the service's, and those of the image's
+  `VOLUME`s) at the same paths; `up -V` makes new ones instead, and the old ones are left, as docker compose leaves
+  them.
+
+**Not like docker compose:**
+- `compose version` names Micropod: `Micropod Compose version v5.8.1`. `--short` prints `5.8.1`, as docker compose
+  does.
+- docker compose builds through the buildx plugin (bake); Micropod's builds through BuildKit directly. The images,
+  their tags and their labels are the same; the build's progress is BuildKit's (`docker build`'s).
+- docker compose checks the conditions it waits for concurrently; Micropod's checks them in turn, every half second.
+  What comes out is the same; the order of `Waiting` and `Healthy` lines can differ.
+- Not served yet: `watch`, `attach`, `stats`, `scale`, `commit`, `export`, `volumes`, `publish`, `bridge`, and an
+  `include` or `extends` from a git repository or an OCI registry. Each says it is not supported yet; a remote
+  `include` is refused before anything is fetched.
+
+- Where the engine's container list carries no mounts (Micropod engines released before the engine change that
+  lists them), docker compose recreates a container without its anonymous volumes, and their data is lost.
+  Micropod's compose reads the old container's mounts from its inspection there (only where the service mounts an
+  anonymous volume or its image declares a `VOLUME`), so the data is kept.
+- Micropod's compose reads the `COMPOSE_*` variables from the environment; docker compose also takes them from the
+  project's `.env`.
+
+**Engine findings.**
+- Released Micropod engines answer `"Mounts": []` in the container list (`GET /containers/json`). docker compose
+  decides from those mounts whether a container is unchanged, so on such an engine it recreates a container with a
+  named volume on every `up`, its own included, and (above) loses anonymous volumes' data on a recreate. The engine
+  now lists the mounts; the rest holds until that engine is released.
+- The Micropod engine backs an image's `VOLUME` with a volume only for a privileged container. Otherwise the path is
+  in the container's layer, and a recreate, by either tool, starts it empty. dockerd makes an anonymous volume there.
+
+**Checks:**
+- **Conformance.** It compares Micropod's compose with docker compose v5.8.1, fetched by
+  `conformance/fetch-compose-oracle.sh` with its SHA-256 pinned and linked only into each case's own `DOCKER_CONFIG`.
+  The cases cover `config`, the lifecycle, logs, exec, pull, run, attached `up`, and every other served command
+  (`compose-commands`). Two real-world projects run `up -d --wait`, `ps`, `logs`, `down -v` and more:
+  `compose-real-web` (a web service, a database and a cache with healthchecks, `x-` anchors, interpolation with
+  defaults and a required variable, long and short ports and volumes, networks with aliases, tmpfs, ulimits,
+  `cap_add`, restart policies, a profile, file secrets and configs) and `compose-real-build` (build args, a target, a
+  file secret, `dockerfile_inline`, a profile). Every request is compared, bodies included. Steps whose output comes
+  in concurrent order compare sorted lines, each with its reason; a config hash that covers a path under the
+  case's home is compared when the case is recorded, Micropod's and docker compose's in the same home. docker
+  compose's build needs BuildKit's gateway, which the fake engine has not got: `TestComposeBuildsTheRealWorldBuildStack`
+  checks what that project's build asks BuildKit for, and the live test compares a build. `compose-volumes` covers
+  `down -v` with the project's own, an external, a hand-made and another project's volume, the anonymous volumes a
+  recreate takes over (and `-V`), and `--remove-orphans` with a file and without one.
+- **Ctrl+C.** `TestComposeUpSecondCtrlCKillsAndThirdLeaves` sends attached `up` three interrupts while a stop is slow:
+  the second kills, the third leaves.
+- **Live parity.** `TestLiveComposeVolumesParity`, `TestLiveComposeRmiAndOrphansParity` and
+  `TestLiveComposeRealWorldHashParity` (opt-in, with the oracle) run each scenario with both tools on a real engine
+  and compare what they print and leave: `down -v` with labelled, hand-made and external volumes; data in anonymous
+  volumes across a recreate and `-V`; `--rmi local` and `all`; `--remove-orphans` with and without a file; and the
+  real-world web project (env files, secrets, configs, profiles) left as it is by the other tool's `up`. For an
+  engine on another machine, `MICROPOD_DOCKER_LIVE_DIR` names a directory with the same files at the same path
+  there (the project binds them).
+- **Live.** `TestLiveCompose` (opt-in) runs a project with a healthcheck, a completing service, a build and a named
+  volume on a real engine with both tools, then makes each tool list, update and remove the other's project. It passes
+  on a Micropod-only rig.
+- **No program runs.** compose-go splits command strings with `mattn/go-shellwords`. That package can run a
+  backtick's text through `$SHELL -c`, but only when `ParseBacktick` is set, and nothing linked sets it.
+  `TestComposeBackticksNeverRunAnything` loads a file full of backticks with traps standing in for `$SHELL`, `sh`,
+  `bash` and `zsh`, and the run-time no-exec test runs compose commands on such a file.
 
 ## Which engine a command reaches
 
@@ -402,12 +529,13 @@ The owner's condition, checked by `dockercli/nodocker_test.go` on every change a
   `github.com/docker/docker`, `github.com/docker/compose`, `github.com/docker/buildx`,
   `github.com/docker/docker-credential-helpers`, `github.com/moby/moby`);
 - it starts no program: no `docker-credential-*` helper is ever run, whatever `config.json` names (see "Registry
-  logins"). Four packages BuildKit links import `os/exec`, and `nodocker_test.go` names each with why the program never
+  logins"). Five linked packages import `os/exec`, and `nodocker_test.go` names each with why the program never
   reaches it:
   - containerd's layer decompression (`unpigz`), since BuildKit's client decompresses no layer;
   - in-toto's command runner, since only in-toto's types are used;
   - OpenTelemetry's host-ID detector (`ioreg`), since nothing calls it;
-  - BuildKit's git wrapper, since only its URL parser is used.
+  - BuildKit's git wrapper, since only its URL parser is used;
+  - go-shellwords' backtick evaluation (`$SHELL -c`), since compose-go never turns it on (see "Compose").
 
   A new one fails that test;
 - neither the binary nor `micropod docker cli` names a download location of Docker's, and neither downloads anything.
@@ -436,11 +564,11 @@ The program links these modules, listed with their licences in `dockercli/NOTICE
 | `github.com/docker/go-units` | Apache-2.0 | sizes and durations as docker prints them |
 | `github.com/distribution/reference`, `github.com/opencontainers/go-digest` | Apache-2.0 | image references as docker parses and prints them |
 | `golang.org/x/term`, `golang.org/x/sys` | BSD-3-Clause | terminal size, raw mode for `-it` |
+| `github.com/compose-spec/compose-go/v2` and what it requires (`docker/go-connections`, allowed by name for its ports parsing; `go-viper/mapstructure/v2`, `mattn/go-shellwords`, whose backtick evaluation stays off; `santhosh-tekuri/jsonschema/v6`, `xhit/go-str2duration/v2`, `go.yaml.in/yaml/v4`) | Apache-2.0, MIT, BSD-3-Clause | loading Compose files (see "Compose") |
 | `github.com/moby/buildkit` and what it requires (gRPC, OpenTelemetry, containerd's API types, `tonistiigi/fsutil`, `moby/locker`, `moby/patternmatcher`, `moby/sys/signal`, …: 63 modules in all, each in NOTICE) | Apache-2.0, BSD, MIT | building: the engine's builder speaks only BuildKit's protocol (see "Building") |
 
 `docker cp`'s tar handling, docker's `--format` functions, the attach stream demultiplexer and the pull progress display
-are Micropod's own code. The compose stage will add only `compose-spec/compose-go/v2` and what it requires, reviewed the
-same way.
+are Micropod's own code.
 
 ## Conformance
 

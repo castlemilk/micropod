@@ -212,7 +212,7 @@ func (c *CLI) rootCommand() *cobra.Command {
 	cobra.AddTemplateFunc("micropodGroups", groupedCommands)
 
 	for _, cmd := range commands {
-		if served := c.topLevel(cmd.name); served != nil && cmd.served {
+		if served := c.topLevel(cmd.name); served != nil && (cmd.served || cmd.partial) {
 			root.AddCommand(served)
 			continue
 		}

@@ -273,7 +273,7 @@ func TestCommandsNotServedFailLoudly(t *testing.T) {
 		{[]string{"update", "--memory", "1g", "x"}, 1, "micropod docker: `docker update` is not supported yet"},
 		{[]string{"container", "update", "x"}, 1, "micropod docker: `docker container update` is not supported yet"},
 		{[]string{"manifest", "inspect", "x"}, 1, "micropod docker: `docker manifest inspect` is not supported yet"},
-		{[]string{"compose", "up", "-d"}, 1, "micropod docker: `docker compose up` is not supported yet"},
+		{[]string{"compose", "watch"}, 1, "micropod docker: `docker compose watch` is not supported yet"},
 		{[]string{"buildx", "bake"}, 1, "micropod docker: `docker buildx bake` is not supported yet"},
 		{[]string{"buildx", "create", "--name", "x"}, 1, "micropod docker: `docker buildx create` is not available: Micropod engines build with their own BuildKit"},
 		{[]string{"swarm", "init"}, 1, "micropod docker: `docker swarm init` is not available: Micropod engines run no swarm"},
@@ -289,9 +289,9 @@ func TestCommandsNotServedFailLoudly(t *testing.T) {
 func TestInvokedAsDockerComposeItIsDockerCompose(t *testing.T) {
 	f := newFixture(t, "")
 	var out, errOut bytes.Buffer
-	code := Main(context.Background(), []string{"/Users/u/.micropod/bin/docker-compose", "up", "-d"},
+	code := Main(context.Background(), []string{"/Users/u/.micropod/bin/docker-compose", "watch"},
 		Streams{In: strings.NewReader(""), Out: &out, Err: &errOut}, func(k string) string { return f.env[k] })
-	if code != 1 || !strings.HasPrefix(errOut.String(), "micropod docker: `docker compose up` is not supported yet") {
+	if code != 1 || !strings.HasPrefix(errOut.String(), "micropod docker: `docker compose watch` is not supported yet") {
 		t.Fatalf("%d %q", code, errOut.String())
 	}
 }

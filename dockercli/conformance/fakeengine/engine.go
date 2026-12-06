@@ -27,6 +27,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +76,15 @@ type Engine struct {
 	execs      map[string]*Exec
 	events     []Event
 	requests   []Request
+	// subscribers are the open event streams, sent each new event.
+	subscribers []chan Event
+	// StopDelay is how long a stop takes (a test of what happens
+	// meanwhile); 0 stops at once.
+	StopDelay time.Duration
+	// anonymous counts the anonymous volumes made so far.
+	anonymous int
+	// ephemeral counts the host ports the engine chose.
+	ephemeral int
 }
 
 // Container is a container.
@@ -139,6 +149,8 @@ type Image struct {
 	Labels      map[string]string
 	Cmd         []string
 	Entrypoint  []string
+	// Volumes are the paths its configuration declares a VOLUME for.
+	Volumes []string
 }
 
 // Volume is a volume.
@@ -293,6 +305,40 @@ func StartWith(moby bool) (*Engine, error) {
 	return e, nil
 }
 
+// SetBuildKit serves bk on the build upgrades, and stores what its image
+// exports name as images of the engine.
+func (e *Engine) SetBuildKit(bk *fakebuildkit.Server) {
+	e.BuildKit = bk
+	bk.Loaded = func(names []string, labels map[string]string) { e.AddImage(names, labels) }
+}
+
+// AddImage stores an image under names (a build's export, or a case's
+// image that is there before it starts), with labels.
+func (e *Engine) AddImage(names []string, labels map[string]string, volumes ...string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.seq++
+	img := &Image{ID: "sha256:" + ID("built", e.seq), Size: 4096, Created: Epoch.Add(time.Hour), Labels: labels,
+		Cmd: []string{"sh"}, Volumes: volumes}
+	for _, n := range names {
+		n = strings.TrimPrefix(strings.TrimPrefix(n, "docker.io/"), "library/")
+		if !strings.Contains(n[strings.LastIndex(n, "/")+1:], ":") {
+			n += ":latest"
+		}
+		e.untag(n)
+		img.RepoTags = append(img.RepoTags, n)
+	}
+	e.images = append(e.images, img)
+}
+
+// AddVolume makes a volume, with labels, as someone else would have before
+// a case runs (by hand, another tool, another project).
+func (e *Engine) AddVolume(name string, labels map[string]string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.volumes = append(e.volumes, &Volume{Name: name, Driver: "local", Labels: labels, Created: Epoch.Add(time.Hour)})
+}
+
 // Close stops the engine.
 func (e *Engine) Close() {
 	_ = e.srv.Close()
@@ -398,7 +444,8 @@ func (e *Engine) route(w http.ResponseWriter, r *http.Request, p string, body []
 			"GitCommit": "fake", "GoVersion": "go1.22", "BuildTime": "2019-06-01T00:00:00.000000000+00:00"})
 	case p == "/info" && m == "GET":
 		writeJSON(w, 200, map[string]any{"ID": "fake", "Name": "micropod", "ServerVersion": "27.5.1", "OSType": "linux",
-			"Architecture": "aarch64", "Swarm": map[string]any{"LocalNodeState": "inactive", "ControlAvailable": false}})
+			"Architecture": "aarch64", "Swarm": map[string]any{"LocalNodeState": "inactive", "ControlAvailable": false},
+			"SystemTime": Epoch.Add(2 * time.Hour).Format(time.RFC3339Nano)})
 	case parts[0] == "containers":
 		return e.containersRoute(w, r, parts, body)
 	case parts[0] == "exec" && len(parts) == 3:
@@ -600,6 +647,16 @@ func (e *Engine) containersRoute(w http.ResponseWriter, r *http.Request, parts [
 			return &apiError{409, fmt.Sprintf("cannot remove container \"/%s\": container is running: stop the container before removing or force remove", c.Name)}
 		}
 		e.remove(c)
+		if truthy(q(r, "v")) {
+			// As dockerd: the container's anonymous volumes, not its
+			// named ones.
+			for _, m := range c.Mounts {
+				name, _ := m["Name"].(string)
+				if v := e.findVolume(name); v != nil && v.Anonymous {
+					e.volumes = slices.DeleteFunc(e.volumes, func(x *Volume) bool { return x == v })
+				}
+			}
+		}
 		w.WriteHeader(204)
 	case op == "json" && m == "GET":
 		body := e.inspect(c, truthy(q(r, "size")))
@@ -631,11 +688,36 @@ func (e *Engine) containersRoute(w http.ResponseWriter, r *http.Request, parts [
 			return &apiError{400, fmt.Sprintf("failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: %q: executable file not found in $PATH: unknown", prog[0])}
 		}
 		c.State = "running"
+		if hc, ok := c.Config["Healthcheck"].(map[string]any); ok {
+			// A healthcheck answers at once: "false" or "exit 1" fails it;
+			// one that sleeps never answers (it stays starting).
+			var test []string
+			for _, v := range asList(hc["Test"]) {
+				test = append(test, fmt.Sprint(v))
+			}
+			if len(test) > 0 && test[0] != "NONE" {
+				status := "healthy"
+				if last := test[len(test)-1]; last == "false" || strings.Contains(last, "exit 1") {
+					status = "unhealthy"
+				} else if slices.Contains(test, "sleep") {
+					status = "starting"
+				}
+				c.Health = &struct{ Status string }{status}
+			}
+		}
+		e.emitLocked(c, "start", nil)
 		e.mu.Unlock()
 		w.WriteHeader(204)
 		go e.runContainer(c)
 	case op == "stop" && m == "POST", op == "kill" && m == "POST":
 		defer e.mu.Unlock()
+		if op == "stop" && e.StopDelay > 0 {
+			// A container slow to stop (its process ignores SIGTERM until
+			// the timeout): a kill meanwhile ends it.
+			e.mu.Unlock()
+			time.Sleep(e.StopDelay)
+			e.mu.Lock()
+		}
 		if c.State != "running" && c.State != "paused" {
 			if op == "kill" {
 				return &apiError{409, fmt.Sprintf("cannot kill container: %s: container %s is not running", parts[1], c.ID)}
@@ -880,7 +962,30 @@ func (e *Engine) remove(c *Container) {
 	c.removed = nil
 }
 
+// emitLocked records a container event and sends it to the open event
+// streams (the caller holds e.mu).
+func (e *Engine) emitLocked(c *Container, action string, extra map[string]string) {
+	attrs := map[string]string{"image": c.Image, "name": c.Name}
+	for k, v := range c.Labels {
+		attrs[k] = v
+	}
+	for k, v := range extra {
+		attrs[k] = v
+	}
+	ev := Event{Type: "container", Action: action, ID: c.ID, Attributes: attrs, Time: Epoch.Add(3 * time.Hour)}
+	e.events = append(e.events, ev)
+	for _, ch := range e.subscribers {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
 func (e *Engine) exit(c *Container, code int) {
+	if c.State == "running" || c.State == "paused" {
+		e.emitLocked(c, "die", map[string]string{"exitCode": strconv.Itoa(code)})
+	}
 	c.State, c.ExitCode = "exited", code
 	for _, ch := range c.waiters {
 		ch <- code
@@ -997,10 +1102,132 @@ func (e *Engine) create(w http.ResponseWriter, r *http.Request, body []byte) *ap
 	c.Config = req
 	if hc, ok := req["HostConfig"].(map[string]any); ok {
 		c.HostConfig = hc
+		e.attachCreated(c, req, hc)
 	}
 	e.containers = append([]*Container{c}, e.containers...)
 	writeJSON(w, 201, map[string]any{"Id": id, "Warnings": []string{}})
 	return nil
+}
+
+// attachCreated puts a new container on the user networks its create names
+// (NetworkMode and its endpoints), and mounts the named volumes its binds
+// name, as an engine does; a container on the default network stays on
+// bridge.
+func (e *Engine) attachCreated(c *Container, req, hc map[string]any) {
+	mode, _ := hc["NetworkMode"].(string)
+	if n := e.findNetwork(mode); n != nil && !n.Builtin {
+		nets := []string{n.Name}
+		if nc, ok := req["NetworkingConfig"].(map[string]any); ok {
+			if eps, ok := nc["EndpointsConfig"].(map[string]any); ok {
+				for name := range eps {
+					if other := e.findNetwork(name); other != nil && other.Name != n.Name {
+						nets = append(nets, other.Name)
+					}
+				}
+			}
+		}
+		sort.Strings(nets[1:])
+		c.Networks = nets
+	}
+	// Published ports, as the engine lists them: an ephemeral host port
+	// where none is named.
+	if pb, ok := hc["PortBindings"].(map[string]any); ok && len(pb) > 0 {
+		var keys []string
+		for k := range pb {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			port, proto, _ := strings.Cut(k, "/")
+			private, _ := strconv.Atoi(port)
+			for _, b := range asList(pb[k]) {
+				m, _ := b.(map[string]any)
+				ip, _ := m["HostIp"].(string)
+				host, _ := m["HostPort"].(string)
+				public, _ := strconv.Atoi(host)
+				if public == 0 {
+					e.ephemeral++
+					public = 32767 + e.ephemeral
+				}
+				if ip == "" {
+					ip = "0.0.0.0"
+				}
+				c.Ports = append(c.Ports, map[string]any{"IP": ip, "PrivatePort": private, "PublicPort": public, "Type": proto})
+			}
+		}
+	}
+	binds, _ := hc["Binds"].([]any)
+	targets := map[string]bool{}
+	for _, b := range binds {
+		parts := strings.Split(fmt.Sprint(b), ":")
+		if len(parts) < 2 {
+			continue
+		}
+		targets[parts[1]] = true
+		for _, v := range e.volumes {
+			if v.Name == parts[0] {
+				c.Mounts = append(c.Mounts, e.volumeMount(v, parts[1], len(parts) < 3 || !strings.HasPrefix(parts[2], "ro")))
+			}
+		}
+	}
+	// The Mounts API, as dockerd: a volume with no source is a new
+	// anonymous one, a named one is made when missing; a bind is listed
+	// as the bind it is.
+	for _, item := range asList(hc["Mounts"]) {
+		m, _ := item.(map[string]any)
+		typ, _ := m["Type"].(string)
+		source, _ := m["Source"].(string)
+		target, _ := m["Target"].(string)
+		ro, _ := m["ReadOnly"].(bool)
+		targets[target] = true
+		switch typ {
+		case "volume":
+			v := e.findVolume(source)
+			if v == nil {
+				v = e.newVolume(source)
+			}
+			c.Mounts = append(c.Mounts, e.volumeMount(v, target, !ro))
+		case "bind":
+			c.Mounts = append(c.Mounts, map[string]any{"Type": "bind", "Source": source, "Destination": target,
+				"Mode": "", "RW": !ro, "Propagation": "rprivate"})
+		}
+	}
+	// The image's VOLUMEs no mount covers: anonymous volumes.
+	if img := e.findImage(c.Image); img != nil {
+		for _, path := range img.Volumes {
+			if !targets[path] {
+				c.Mounts = append(c.Mounts, e.volumeMount(e.newVolume(""), path, true))
+			}
+		}
+	}
+}
+
+func (e *Engine) findVolume(name string) *Volume {
+	for _, v := range e.volumes {
+		if name != "" && v.Name == name {
+			return v
+		}
+	}
+	return nil
+}
+
+// newVolume makes a volume: named, or (name "") anonymous, as dockerd
+// names and labels those.
+func (e *Engine) newVolume(name string) *Volume {
+	v := &Volume{Name: name, Driver: "local", Created: Epoch.Add(time.Hour)}
+	if name == "" {
+		// Counted apart: the other objects' IDs stay as they were.
+		e.anonymous++
+		v.Name, v.Anonymous = ID("anonymous", e.anonymous), true
+		v.Labels = map[string]string{"com.docker.volume.anonymous": ""}
+	}
+	e.volumes = append(e.volumes, v)
+	return v
+}
+
+func (e *Engine) volumeMount(v *Volume, target string, rw bool) map[string]any {
+	return map[string]any{"Type": "volume", "Name": v.Name, "Source": "/var/lib/docker/volumes/" + v.Name + "/_data",
+		"Destination": target, "Driver": v.Driver, "Mode": "", "RW": rw, "Propagation": ""}
 }
 
 // PrivilegedRefusal is the Micropod engine's answer to --privileged on a
@@ -1520,6 +1747,13 @@ func (e *Engine) imagesRoute(w http.ResponseWriter, r *http.Request, parts []str
 		if img.Labels != nil {
 			config["Labels"] = img.Labels
 		}
+		if len(img.Volumes) > 0 {
+			vols := map[string]any{}
+			for _, v := range img.Volumes {
+				vols[v] = map[string]any{}
+			}
+			config["Volumes"] = vols
+		}
 		if strings.Contains(strings.Join(img.RepoTags, ","), "alpine") {
 			config["ExposedPorts"] = map[string]any{"5432/tcp": map[string]any{}}
 			config["WorkingDir"] = "/srv"
@@ -1713,9 +1947,24 @@ func (e *Engine) volumesRoute(w http.ResponseWriter, r *http.Request, parts []st
 		case "GET":
 			writeJSON(w, 200, e.volumeJSON(v))
 		case "DELETE":
+			var users []string
+			for _, c := range e.containers {
+				for _, m := range c.Mounts {
+					if m["Name"] == v.Name {
+						users = append(users, c.ID)
+					}
+				}
+			}
+			if len(users) > 0 {
+				return &apiError{409, fmt.Sprintf("remove %s: volume is in use - [%s]", v.Name, strings.Join(users, ", "))}
+			}
 			e.volumes = append(e.volumes[:i], e.volumes[i+1:]...)
 			w.WriteHeader(204)
 		}
+		return nil
+	}
+	if m == "DELETE" && truthy(q(r, "force")) {
+		w.WriteHeader(204)
 		return nil
 	}
 	return &apiError{404, "get " + name + ": no such volume"}
@@ -1903,27 +2152,55 @@ func (e *Engine) df(w http.ResponseWriter) {
 }
 
 func (e *Engine) eventsStream(w http.ResponseWriter, r *http.Request) {
-	e.mu.Lock()
-	events := append([]Event(nil), e.events...)
-	e.mu.Unlock()
 	f := parseFilters(r)
 	since, until := parseTime(q(r, "since")), parseTime(q(r, "until"))
+	live := make(chan Event, 64)
+	e.mu.Lock()
+	events := append([]Event(nil), e.events...)
+	if until.IsZero() {
+		e.subscribers = append(e.subscribers, live)
+	}
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.subscribers = slices.DeleteFunc(e.subscribers, func(ch chan Event) bool { return ch == live })
+		e.mu.Unlock()
+	}()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	// dockerd answers at once and streams: the headers go now.
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
 	enc := json.NewEncoder(w)
-	for _, ev := range events {
-		if !since.IsZero() && ev.Time.Before(since) || !until.IsZero() && ev.Time.After(until) {
-			continue
-		}
-		if len(f["type"]) > 0 && !f["type"][ev.Type] || len(f["event"]) > 0 && !f["event"][ev.Action] {
-			continue
+	send := func(ev Event) {
+		if len(f["type"]) > 0 && !f["type"][ev.Type] || len(f["event"]) > 0 && !f["event"][ev.Action] ||
+			len(f["label"]) > 0 && !labelMatch(ev.Attributes, f["label"]) {
+			return
 		}
 		_ = enc.Encode(map[string]any{"status": ev.Action, "id": ev.ID, "from": ev.Attributes["image"], "Type": ev.Type,
 			"Action": ev.Action, "Actor": map[string]any{"ID": ev.ID, "Attributes": ev.Attributes}, "scope": "local",
 			"time": ev.Time.Unix(), "timeNano": ev.Time.UnixNano()})
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
 	}
-	if until.IsZero() {
-		<-r.Context().Done()
+	for _, ev := range events {
+		if !since.IsZero() && ev.Time.Before(since) || !until.IsZero() && ev.Time.After(until) {
+			continue
+		}
+		send(ev)
+	}
+	if !until.IsZero() {
+		return
+	}
+	for {
+		select {
+		case ev := <-live:
+			send(ev)
+		case <-r.Context().Done():
+			return
+		}
 	}
 }
 
@@ -1989,4 +2266,9 @@ func StartAt(path string) (*Engine, error) {
 	e.srv = &http.Server{Handler: http.HandlerFunc(e.serve)}
 	go func() { _ = e.srv.Serve(l) }()
 	return e, nil
+}
+
+func asList(v any) []any {
+	l, _ := v.([]any)
+	return l
 }
