@@ -555,3 +555,60 @@ func (c *Client) RequestOn(ctx context.Context, conn net.Conn, method, path stri
 	}
 	return resp, nil
 }
+
+// DialHijack upgrades a POST to path (unversioned, as buildx asks /grpc
+// and /session) to proto, with meta as headers, and returns the raw
+// connection; unix is the socket underneath (nil on tcp://), whose
+// listener Micropod's service can verify.
+func (c *Client) DialHijack(ctx context.Context, path, proto string, meta map[string][]string) (net.Conn,
+	*net.UnixConn, error) {
+	v, err := c.APIVersion(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return nil, nil, c.connectError(ctx, err)
+	}
+	u := url.URL{Scheme: c.scheme, Host: c.addr, Path: "/v" + v + path}
+	req, err := http.NewRequest(http.MethodPost, u.String(), http.NoBody)
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	for k, vs := range meta {
+		for _, val := range vs {
+			req.Header.Add(k, val)
+		}
+	}
+	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", proto)
+	if err := req.Write(conn); err != nil {
+		conn.Close()
+		return nil, nil, c.connectError(ctx, err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		conn.Close()
+		return nil, nil, c.connectError(ctx, err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		defer conn.Close()
+		return nil, nil, readAPIError(resp)
+	}
+	unix, _ := conn.(*net.UnixConn)
+	if br.Buffered() > 0 {
+		return &bufferedConn{Conn: conn, r: br}, unix, nil
+	}
+	return conn, unix, nil
+}
+
+// bufferedConn is a connection whose first bytes were read ahead.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }

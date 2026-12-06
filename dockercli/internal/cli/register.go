@@ -68,6 +68,24 @@ func (c *CLI) topLevel(name string) *cobra.Command {
 		return c.diffCommand("diff")
 	case "attach":
 		return c.attachCommand("attach")
+	case "build":
+		return c.buildCommand("build")
+	case "buildx":
+		return c.buildxCommand()
+	case "builder":
+		return c.group("builder", "Manage builds", c.buildCommand("build"), c.builderPruneCommand())
+	case "save":
+		return c.saveCommand("save")
+	case "load":
+		return c.loadCommand("load")
+	case "import":
+		return c.importCommand("import")
+	case "export":
+		return c.exportCommand("export")
+	case "commit":
+		return c.commitCommand("commit")
+	case "history":
+		return c.historyCommand("history")
 	case "login":
 		return c.loginCommand()
 	case "logout":
@@ -79,9 +97,9 @@ func (c *CLI) topLevel(name string) *cobra.Command {
 	case "container":
 		return c.group("container", "Manage containers",
 			c.attachCommand("attach"),
-			c.subStub("container", "commit", "Create a new image from a container's changes"),
+			c.commitCommand("commit"),
 			c.cpCommand("cp"), c.createCommand("create"), c.diffCommand("diff"), c.execCommand("exec"),
-			c.subStub("container", "export", "Export a container's filesystem as a tar archive"),
+			c.exportCommand("export"),
 			c.killCommand("kill"), c.logsCommand("logs"),
 			c.pauseCommand("pause", "pause", "Pause all processes within one or more containers"),
 			c.portCommand("port"), c.renameCommand("rename"), c.stopCommand("restart", true),
@@ -93,15 +111,15 @@ func (c *CLI) topLevel(name string) *cobra.Command {
 			c.containerPruneCommand())
 	case "image":
 		return c.group("image", "Manage images",
-			c.subStub("image", "build", "Build an image from a Dockerfile"),
-			c.subStub("image", "history", "Show the history of an image"),
-			c.subStub("image", "import", "Import the contents from a tarball to create a filesystem image"),
+			c.buildCommand("build"),
+			c.historyCommand("history"),
+			c.importCommand("import"),
 			c.imageInspectCommand(),
-			c.subStub("image", "load", "Load an image from a tar archive or STDIN"),
+			c.loadCommand("load"),
 			alias(c.imagesCommand("ls"), "list"), c.imagePruneCommand(), c.pullCommand("pull"),
 			c.pushCommand("push"),
 			alias(c.rmiCommand("rm"), "remove", "rmi"),
-			c.subStub("image", "save", "Save one or more images to a tar archive (streamed to STDOUT by default)"),
+			c.saveCommand("save"),
 			c.tagCommand("tag"))
 	case "volume":
 		return c.group("volume", "Manage volumes",

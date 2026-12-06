@@ -12,7 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestKeysAgreeWithMicropodsAPI(t *testing.T) {
@@ -116,9 +119,13 @@ func fakeAPI(t *testing.T, handler http.HandlerFunc) Sockets {
 }
 
 func TestTheStoreAsksMicropodsAPI(t *testing.T) {
+	var mu sync.Mutex
 	var seen []string
 	logins := map[string]string{}
 	sockets := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		// A socket is no happens-before edge the race detector sees.
+		mu.Lock()
+		defer mu.Unlock()
 		seen = append(seen, r.Method+" "+r.URL.EscapedPath())
 		server := strings.TrimPrefix(r.URL.Path, "/v1/registry/credentials/")
 		switch r.Method {
@@ -154,8 +161,11 @@ func TestTheStoreAsksMicropodsAPI(t *testing.T) {
 	if err := s.Put(ctx, Login{Server: "localhost:5000", Username: "u", IdentityToken: "tok"}); err != nil {
 		t.Fatal(err)
 	}
-	if logins["localhost:5000"] != `{"identityToken":"tok","username":"u"}` {
-		t.Errorf("an identity token stored as %s", logins["localhost:5000"])
+	mu.Lock()
+	stored := logins["localhost:5000"]
+	mu.Unlock()
+	if stored != `{"identityToken":"tok","username":"u"}` {
+		t.Errorf("an identity token stored as %s", stored)
 	}
 	if l, err := s.GetFor(ctx, "ghcr.io", nil); err != nil || l.Username != "octo" || l.Password != "pw" {
 		t.Fatalf("%+v %v", l, err)
@@ -166,6 +176,8 @@ func TestTheStoreAsksMicropodsAPI(t *testing.T) {
 	if removed, _ := s.Erase(ctx, "ghcr.io"); removed {
 		t.Fatal("erased twice")
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if seen[1] != "PUT /v1/registry/credentials/ghcr.io" || seen[2] != "PUT /v1/registry/credentials/localhost:5000" {
 		t.Errorf("asked %v", seen)
 	}
@@ -239,5 +251,66 @@ s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); print("ready"
 	err := NewStore(Sockets{Registry: ok.Registry, API: other}).Put(ctx, Login{Server: "ghcr.io", Username: "u", Password: "p"})
 	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "is not served by Micropod's API") {
 		t.Fatalf("a registry socket another process serves: %v", err)
+	}
+}
+
+// A request that carries the engine connection (a build's session) leaves
+// that connection as it was: a read waiting on it still ends when it is
+// closed. (A copy's Fd turned the shared descriptor blocking, and a build
+// with a Micropod login waited for the engine's next health check.)
+func TestSendingTheEngineConnectionLeavesItAsItWas(t *testing.T) {
+	dir, err := os.MkdirTemp("", "mpc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	pair := func(name string) (*net.UnixConn, *net.UnixConn) {
+		l, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, name), Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		client, err := net.DialUnix("unix", nil, l.Addr().(*net.UnixAddr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, err := l.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client, server
+	}
+	engine, engineSide := pair("e")
+	defer engineSide.Close()
+	registry, registrySide := pair("r")
+	defer registry.Close()
+	defer registrySide.Close()
+	read := make(chan error, 1)
+	go func() {
+		_, err := engine.Read(make([]byte, 1))
+		read <- err
+	}()
+	if err := sendWith(registry, []byte("GET / HTTP/1.1\r\n\r\n"), engine); err != nil {
+		t.Fatal(err)
+	}
+	oob := make([]byte, 64)
+	_, oobn, _, _, err := registrySide.ReadMsgUnix(make([]byte, 64), oob)
+	if err != nil || oobn == 0 {
+		t.Fatalf("the request came without the engine's descriptor: %v", err)
+	}
+	if msgs, err := syscall.ParseSocketControlMessage(oob[:oobn]); err == nil && len(msgs) == 1 {
+		if fds, err := syscall.ParseUnixRights(&msgs[0]); err == nil {
+			for _, fd := range fds {
+				syscall.Close(fd)
+			}
+		}
+	}
+	time.Sleep(50 * time.Millisecond) // the read is waiting
+	// On a blocking descriptor Close itself waits for the read.
+	go engine.Close()
+	select {
+	case <-read:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a read waiting on the engine connection outlived its Close")
 	}
 }

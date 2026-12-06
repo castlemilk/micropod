@@ -160,16 +160,7 @@ func (s *Store) do(ctx context.Context, method, server string, in any, out any, 
 	} else {
 		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	}
-	var oob []byte
-	if engine != nil {
-		f, err := engine.File()
-		if err != nil {
-			return 0, err
-		}
-		defer f.Close()
-		oob = syscall.UnixRights(int(f.Fd()))
-	}
-	if _, _, err := conn.WriteMsgUnix(raw.Bytes(), oob, nil); err != nil {
+	if err := sendWith(conn, raw.Bytes(), engine); err != nil {
 		return 0, &UnavailableError{Socket: s.sockets.Registry}
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
@@ -249,6 +240,30 @@ func (s *Store) checkServer() error {
 			s.sockets.API + ")"}
 	}
 	return nil
+}
+
+// sendWith writes request to conn, with engine's descriptor (SCM_RIGHTS)
+// when engine is not nil. The descriptor is engine's own, sent while engine
+// holds it open: a copy (engine.File) shares its file status flags, and
+// taking the copy's number (Fd) turns them blocking, so a read already
+// waiting on engine (a build's session) would outlive engine.Close until
+// the engine next wrote.
+func sendWith(conn *net.UnixConn, request []byte, engine *net.UnixConn) error {
+	if engine == nil {
+		_, _, err := conn.WriteMsgUnix(request, nil, nil)
+		return err
+	}
+	rc, err := engine.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var werr error
+	if err := rc.Control(func(fd uintptr) {
+		_, _, werr = conn.WriteMsgUnix(request, syscall.UnixRights(int(fd)), nil)
+	}); err != nil {
+		return err
+	}
+	return werr
 }
 
 // apiMessage is an API error body's message.
