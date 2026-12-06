@@ -204,6 +204,7 @@ var goTypeNames = strings.NewReplacer(
 	"*cli.statsRow", "*container.statsContext",
 	"*cli.dfRow", "*formatter.diskUsageImagesContext",
 	"*cli.contextRow", "*formatter.ClientContext",
+	"*cli.searchRow", "*registry.searchContext",
 	"cli.eventMessage", "events.Message",
 )
 

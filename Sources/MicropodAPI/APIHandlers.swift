@@ -62,6 +62,8 @@ final class APIHandlers: Sendable {
     }
 
     let engineMetricsCache = EngineMetricsScrapeCache()
+    /// Micropod's docker command's registry logins (RegistryCredentials.swift).
+    let registryCredentialStore: RegistryCredentialBackend
     /// A machine root's autostart LaunchAgent (`SetMachineAutostart` and
     /// the machine status's `autostart`); tests give it a stand-in launchd.
     let machineAutostart: @Sendable (HVFMachineLayout) -> HVFMachineAutostartAgent
@@ -81,9 +83,11 @@ final class APIHandlers: Sendable {
         metricsDatabase: URL = MetricsStore.sharedURL,
         machineAutostart: @escaping @Sendable (HVFMachineLayout) -> HVFMachineAutostartAgent = {
             HVFMachineAutostartAgent(layout: $0, environment: ProcessInfo.processInfo.environment)
-        }
+        },
+        registryCredentialStore: RegistryCredentialBackend = KeychainRegistryCredentials()
     ) {
         self.client = client
+        self.registryCredentialStore = registryCredentialStore
         self.metricsDatabase = metricsDatabase
         self.machineAutostart = machineAutostart
         let versionEnvironment = versionEnvironment ?? .live(client: client)
@@ -202,6 +206,8 @@ final class APIHandlers: Sendable {
             request.path == "/health" || request.path == "/"
             || request.path == "/v1/system/update" || request.path == "/v1/system/update/apply"
             || request.path == "/v1/system/runtime" || request.path.hasPrefix("/v1/system/runtime/")
+            // This account's own keychain, never the dedicated runtime's.
+            || request.path == "/v1/registry/credentials" || request.path.hasPrefix("/v1/registry/credentials/")
             || ["CheckForUpdates", "GetUpdateStatus", "ApplyUpdate"].contains(
                 request.path.split(separator: "/").last.map(String.init) ?? "")
             // The version manifest and update state combine this account's
@@ -390,6 +396,10 @@ final class APIHandlers: Sendable {
 
         do {
             switch (resource, method) {
+            // MARK: Registry logins of Micropod's docker command (owner's socket only)
+            case ("registry", _) where segments.count >= 3 && segments[2] == "credentials":
+                return try registryCredentials(request, segments)
+
             // MARK: CI Worker Engine & Workload Health
             case ("ci", .get) where segments == ["v1", "ci", "health"]:
                 do {

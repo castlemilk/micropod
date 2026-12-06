@@ -208,8 +208,8 @@ func TestServesListsTheCommandsThisBuildServes(t *testing.T) {
 	f := newFixture(t, "")
 	r := f.run(nil, ServesFlag)
 	want := `["attach","container","context","cp","create","diff","events","exec","image","images","info","inspect","kill",` +
-		`"logs","network","pause","port","ps","pull","rename","restart","rm","rmi","run","start","stats","stop",` +
-		`"system","tag","top","unpause","version","volume","wait"]` + "\n"
+		`"login","logout","logs","network","pause","port","ps","pull","push","rename","restart","rm","rmi","run",` +
+		`"search","start","stats","stop","system","tag","top","unpause","version","volume","wait"]` + "\n"
 	if r.code != 0 || r.out != want {
 		t.Fatalf("%+v", r)
 	}
@@ -269,8 +269,8 @@ func TestCommandsNotServedFailLoudly(t *testing.T) {
 		want string
 	}{
 		{[]string{"build", "-t", "x", "."}, 1, "micropod docker: `docker build` is not supported yet"},
-		{[]string{"push", "alpine"}, 1, "micropod docker: `docker push` is not supported yet"},
-		{[]string{"image", "push", "alpine"}, 1, "micropod docker: `docker image push` is not supported yet"},
+		{[]string{"save", "-o", "x.tar", "alpine"}, 1, "micropod docker: `docker save` is not supported yet"},
+		{[]string{"image", "load", "-i", "x.tar"}, 1, "micropod docker: `docker image load` is not supported yet"},
 		{[]string{"container", "commit", "x"}, 1, "micropod docker: `docker container commit` is not supported yet"},
 		{[]string{"compose", "up", "-d"}, 1, "micropod docker: `docker compose up` is not supported yet"},
 		{[]string{"buildx", "build", "."}, 1, "micropod docker: `docker buildx build` is not supported yet"},

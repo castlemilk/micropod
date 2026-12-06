@@ -1,0 +1,547 @@
+{
+  "name": "registry-search",
+  "fake": true,
+  "moby": true,
+  "steps": [
+    {
+      "args": [
+        "search",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME                    DESCRIPTION                                     STARS     OFFICIAL\nbusybox                 Busybox base image.                             3420      [OK]\nradial/busyboxplus      Full-chain, Internet enabled, busybox made f…   42        \nsomeone/busybox-tools   Tools  on busybox                               7         \nnobody/busybox                                                          0         \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME                    DESCRIPTION                                     STARS     OFFICIAL\nbusybox                 Busybox base image.                             3420      [OK]\nradial/busyboxplus      Full-chain, Internet enabled, busybox made f…   42        \nsomeone/busybox-tools   Tools  on busybox                               7         \nnobody/busybox                                                          0         \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "--limit",
+        "2",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME                 DESCRIPTION                                     STARS     OFFICIAL\nbusybox              Busybox base image.                             3420      [OK]\nradial/busyboxplus   Full-chain, Internet enabled, busybox made f…   42        \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?limit=2\u0026term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME                 DESCRIPTION                                     STARS     OFFICIAL\nbusybox              Busybox base image.                             3420      [OK]\nradial/busyboxplus   Full-chain, Internet enabled, busybox made f…   42        \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?limit=2\u0026term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "--no-trunc",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME                    DESCRIPTION                                                                                           STARS     OFFICIAL\nbusybox                 Busybox base image.                                                                                   3420      [OK]\nradial/busyboxplus      Full-chain, Internet enabled, busybox made from scratch. Comes in git and cURL flavors. Second line   42        \nsomeone/busybox-tools   Tools  on busybox                                                                                     7         \nnobody/busybox                                                                                                                0         \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME                    DESCRIPTION                                                                                           STARS     OFFICIAL\nbusybox                 Busybox base image.                                                                                   3420      [OK]\nradial/busyboxplus      Full-chain, Internet enabled, busybox made from scratch. Comes in git and cURL flavors. Second line   42        \nsomeone/busybox-tools   Tools  on busybox                                                                                     7         \nnobody/busybox                                                                                                                0         \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "--format",
+        "{{.Name}}: {{.StarCount}} {{.IsOfficial}}",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "busybox: 3420 [OK]\nradial/busyboxplus: 42 \nsomeone/busybox-tools: 7 \nnobody/busybox: 0 \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "busybox: 3420 [OK]\nradial/busyboxplus: 42 \nsomeone/busybox-tools: 7 \nnobody/busybox: 0 \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "--format",
+        "json",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Description\":\"Busybox base image.\",\"IsOfficial\":\"true\",\"Name\":\"busybox\",\"StarCount\":\"3420\"}\n{\"Description\":\"Full-chain, Internet enabled, busybox made f…\",\"IsOfficial\":\"false\",\"Name\":\"radial/busyboxplus\",\"StarCount\":\"42\"}\n{\"Description\":\"Tools  on busybox\",\"IsOfficial\":\"false\",\"Name\":\"someone/busybox-tools\",\"StarCount\":\"7\"}\n{\"Description\":\"\",\"IsOfficial\":\"false\",\"Name\":\"nobody/busybox\",\"StarCount\":\"0\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Description\":\"Busybox base image.\",\"IsOfficial\":\"true\",\"Name\":\"busybox\",\"StarCount\":\"3420\"}\n{\"Description\":\"Full-chain, Internet enabled, busybox made f…\",\"IsOfficial\":\"false\",\"Name\":\"radial/busyboxplus\",\"StarCount\":\"42\"}\n{\"Description\":\"Tools  on busybox\",\"IsOfficial\":\"false\",\"Name\":\"someone/busybox-tools\",\"StarCount\":\"7\"}\n{\"Description\":\"\",\"IsOfficial\":\"false\",\"Name\":\"nobody/busybox\",\"StarCount\":\"0\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "--format",
+        "{{json .}}",
+        "--no-trunc",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Description\":\"Busybox base image.\",\"IsOfficial\":\"true\",\"Name\":\"busybox\",\"StarCount\":\"3420\"}\n{\"Description\":\"Full-chain, Internet enabled, busybox made from scratch. Comes in git and cURL flavors. Second line\",\"IsOfficial\":\"false\",\"Name\":\"radial/busyboxplus\",\"StarCount\":\"42\"}\n{\"Description\":\"Tools  on busybox\",\"IsOfficial\":\"false\",\"Name\":\"someone/busybox-tools\",\"StarCount\":\"7\"}\n{\"Description\":\"\",\"IsOfficial\":\"false\",\"Name\":\"nobody/busybox\",\"StarCount\":\"0\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Description\":\"Busybox base image.\",\"IsOfficial\":\"true\",\"Name\":\"busybox\",\"StarCount\":\"3420\"}\n{\"Description\":\"Full-chain, Internet enabled, busybox made from scratch. Comes in git and cURL flavors. Second line\",\"IsOfficial\":\"false\",\"Name\":\"radial/busyboxplus\",\"StarCount\":\"42\"}\n{\"Description\":\"Tools  on busybox\",\"IsOfficial\":\"false\",\"Name\":\"someone/busybox-tools\",\"StarCount\":\"7\"}\n{\"Description\":\"\",\"IsOfficial\":\"false\",\"Name\":\"nobody/busybox\",\"StarCount\":\"0\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "--format",
+        "table {{.Name}}\t{{.IsOfficial}}",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME                    OFFICIAL\nbusybox                 [OK]\nradial/busyboxplus      \nsomeone/busybox-tools   \nnobody/busybox          \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME                    OFFICIAL\nbusybox                 [OK]\nradial/busyboxplus      \nsomeone/busybox-tools   \nnobody/busybox          \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "-f",
+        "is-official=true",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME      DESCRIPTION           STARS     OFFICIAL\nbusybox   Busybox base image.   3420      [OK]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?filters={\"is-official\":{\"true\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME      DESCRIPTION           STARS     OFFICIAL\nbusybox   Busybox base image.   3420      [OK]\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?filters={\"is-official\":{\"true\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "-f",
+        "stars=10",
+        "-f",
+        "stars=5",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME                 DESCRIPTION                                     STARS     OFFICIAL\nbusybox              Busybox base image.                             3420      [OK]\nradial/busyboxplus   Full-chain, Internet enabled, busybox made f…   42        \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?filters={\"stars\":{\"10\":true,\"5\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME                 DESCRIPTION                                     STARS     OFFICIAL\nbusybox              Busybox base image.                             3420      [OK]\nradial/busyboxplus   Full-chain, Internet enabled, busybox made f…   42        \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?filters={\"stars\":{\"10\":true,\"5\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "-f",
+        "is-automated=true",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME      DESCRIPTION   STARS     OFFICIAL\n",
+        "stderr": "WARNING: the \"is-automated\" filter is deprecated, and searching for \"is-automated=true\" will not yield any results in future.\n",
+        "code": 0,
+        "requests": [
+          "GET /images/search?filters={\"is-automated\":{\"true\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME      DESCRIPTION   STARS     OFFICIAL\n",
+        "stderr": "WARNING: the \"is-automated\" filter is deprecated, and searching for \"is-automated=true\" will not yield any results in future.\n",
+        "code": 0,
+        "requests": [
+          "GET /images/search?filters={\"is-automated\":{\"true\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "-f",
+        "is-official=maybe",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: invalid filter 'is-official=[maybe]'\n",
+        "code": 1,
+        "requests": [
+          "GET /images/search?filters={\"is-official\":{\"maybe\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: invalid filter 'is-official=[maybe]'\n",
+        "code": 1,
+        "requests": [
+          "GET /images/search?filters={\"is-official\":{\"maybe\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "-f",
+        "stars=lots",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: invalid filter 'stars=lots': strconv.Atoi: parsing \"lots\": invalid syntax\n",
+        "code": 1,
+        "requests": [
+          "GET /images/search?filters={\"stars\":{\"lots\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: invalid filter 'stars=lots': strconv.Atoi: parsing \"lots\": invalid syntax\n",
+        "code": 1,
+        "requests": [
+          "GET /images/search?filters={\"stars\":{\"lots\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "-f",
+        "bogus=1",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: invalid filter 'bogus'\n",
+        "code": 1,
+        "requests": [
+          "GET /images/search?filters={\"bogus\":{\"1\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: invalid filter 'bogus'\n",
+        "code": 1,
+        "requests": [
+          "GET /images/search?filters={\"bogus\":{\"1\":true}}\u0026term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "--limit",
+        "101",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: limit 101 is outside the range of [1, 100]\n",
+        "code": 1,
+        "requests": [
+          "GET /images/search?limit=101\u0026term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: limit 101 is outside the range of [1, 100]\n",
+        "code": 1,
+        "requests": [
+          "GET /images/search?limit=101\u0026term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "--format",
+        "{{.Nope}}",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.Nope\u003e: can't evaluate field Nope in type *registry.searchContext\n",
+        "code": 1,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "template parsing error: template: :1:2: executing \"\" at \u003c.Nope\u003e: can't evaluate field Nope in type *registry.searchContext\n",
+        "code": 1,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: 'docker search' requires 1 argument\n\nUsage:  docker search [OPTIONS] TERM\n\nRun 'docker search --help' for more information\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: 'docker search' requires 1 argument\n\nUsage:  docker search [OPTIONS] TERM\n\nRun 'docker search --help' for more information\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "search",
+        "registry.example/team/app"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME                    DESCRIPTION                                     STARS     OFFICIAL\nbusybox                 Busybox base image.                             3420      [OK]\nradial/busyboxplus      Full-chain, Internet enabled, busybox made f…   42        \nsomeone/busybox-tools   Tools  on busybox                               7         \nnobody/busybox                                                          0         \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=registry.example/team/app X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME                    DESCRIPTION                                     STARS     OFFICIAL\nbusybox                 Busybox base image.                             3420      [OK]\nradial/busyboxplus      Full-chain, Internet enabled, busybox made f…   42        \nsomeone/busybox-tools   Tools  on busybox                               7         \nnobody/busybox                                                          0         \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=registry.example/team/app X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "ok-user",
+        "--password-stdin"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "stdout",
+      "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
+      "stdin": "ok-pass\n",
+      "micropod": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "\nWARNING! Your credentials are stored unencrypted in '\u003cCONFIG\u003e/config.json'.\nConfigure a credential helper to remove this warning. See\nhttps://docs.docker.com/go/credential-store/\n\n",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "search",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAME                    DESCRIPTION                                     STARS     OFFICIAL\nbusybox                 Busybox base image.                             3420      [OK]\nradial/busyboxplus      Full-chain, Internet enabled, busybox made f…   42        \nsomeone/busybox-tools   Tools  on busybox                               7         \nnobody/busybox                                                          0         \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAME                    DESCRIPTION                                     STARS     OFFICIAL\nbusybox                 Busybox base image.                             3420      [OK]\nradial/busyboxplus      Full-chain, Internet enabled, busybox made f…   42        \nsomeone/busybox-tools   Tools  on busybox                               7         \nnobody/busybox                                                          0         \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /images/search?term=busybox X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logout"
+      ],
+      "env": {
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Removing login credentials for https://index.docker.io/v1/\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Removing login credentials for https://index.docker.io/v1/\n",
+        "stderr": "",
+        "code": 0
+      }
+    }
+  ]
+}

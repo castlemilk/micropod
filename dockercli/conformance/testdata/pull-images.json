@@ -836,7 +836,7 @@
         "stderr": "",
         "code": 0,
         "requests": [
-          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1"
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1 X-Registry-Auth={}"
         ]
       },
       "oracle": {
@@ -844,7 +844,7 @@
         "stderr": "",
         "code": 0,
         "requests": [
-          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1"
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1 X-Registry-Auth={}"
         ]
       }
     },
@@ -862,7 +862,7 @@
         "stderr": "",
         "code": 0,
         "requests": [
-          "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest"
+          "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest X-Registry-Auth={}"
         ]
       },
       "oracle": {
@@ -870,7 +870,7 @@
         "stderr": "",
         "code": 0,
         "requests": [
-          "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest"
+          "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest X-Registry-Auth={}"
         ]
       }
     },
@@ -889,7 +889,7 @@
         "stderr": "",
         "code": 0,
         "requests": [
-          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1"
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1 X-Registry-Auth={}"
         ]
       },
       "oracle": {
@@ -897,7 +897,7 @@
         "stderr": "",
         "code": 0,
         "requests": [
-          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1"
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1 X-Registry-Auth={}"
         ]
       }
     },
@@ -915,7 +915,7 @@
         "stderr": "Error response from daemon: pull access denied for nosuch, repository does not exist or may require 'docker login': denied: requested access to the resource is denied\n",
         "code": 1,
         "requests": [
-          "POST /images/create?fromImage=docker.io/library/nosuch\u0026tag=latest"
+          "POST /images/create?fromImage=docker.io/library/nosuch\u0026tag=latest X-Registry-Auth={}"
         ]
       },
       "oracle": {
@@ -923,7 +923,7 @@
         "stderr": "Error response from daemon: pull access denied for nosuch, repository does not exist or may require 'docker login': denied: requested access to the resource is denied\n",
         "code": 1,
         "requests": [
-          "POST /images/create?fromImage=docker.io/library/nosuch\u0026tag=latest"
+          "POST /images/create?fromImage=docker.io/library/nosuch\u0026tag=latest X-Registry-Auth={}"
         ]
       }
     },
@@ -964,7 +964,7 @@
         "stderr": "",
         "code": 0,
         "requests": [
-          "POST /images/create?fromImage=docker.io/library/hello-world\u0026platform=linux/arm64\u0026tag=latest"
+          "POST /images/create?fromImage=docker.io/library/hello-world\u0026platform=linux/arm64\u0026tag=latest X-Registry-Auth={}"
         ]
       },
       "oracle": {
@@ -972,7 +972,7 @@
         "stderr": "",
         "code": 0,
         "requests": [
-          "POST /images/create?fromImage=docker.io/library/hello-world\u0026platform=linux/arm64\u0026tag=latest"
+          "POST /images/create?fromImage=docker.io/library/hello-world\u0026platform=linux/arm64\u0026tag=latest X-Registry-Auth={}"
         ]
       }
     },

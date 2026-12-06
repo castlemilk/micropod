@@ -44,6 +44,8 @@ type Request struct {
 	Path   string
 	Query  string
 	Body   []byte
+	// Auth is the X-Registry-Auth header, decoded ("" when not sent).
+	Auth []byte
 }
 
 // Engine is the fake.
@@ -289,7 +291,11 @@ func StartWith(moby bool) (*Engine, error) {
 // Close stops the engine.
 func (e *Engine) Close() {
 	_ = e.srv.Close()
-	_ = os.RemoveAll(e.dir)
+	if e.dir != "" {
+		_ = os.RemoveAll(e.dir)
+	} else {
+		_ = os.Remove(e.Socket)
+	}
 }
 
 // Requests are the requests answered so far (pings left out).
@@ -337,8 +343,15 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request) {
 	if !isArchivePut(r, p) {
 		body, _ = io.ReadAll(r.Body)
 	}
+	var auth []byte
+	if v := r.Header.Get("X-Registry-Auth"); v != "" {
+		auth, _ = base64.URLEncoding.DecodeString(v)
+		if auth == nil {
+			auth = []byte("<undecodable " + v + ">")
+		}
+	}
 	e.mu.Lock()
-	e.requests = append(e.requests, Request{Method: r.Method, Path: p, Query: r.URL.RawQuery, Body: body})
+	e.requests = append(e.requests, Request{Method: r.Method, Path: p, Query: r.URL.RawQuery, Body: body, Auth: auth})
 	e.mu.Unlock()
 	if err := e.route(w, r, p, body); err != nil {
 		writeJSON(w, err.status, map[string]string{"message": err.msg})
@@ -385,6 +398,8 @@ func (e *Engine) route(w http.ResponseWriter, r *http.Request, p string, body []
 		e.df(w)
 	case p == "/events" && m == "GET":
 		e.eventsStream(w, r)
+	case p == "/auth" && m == "POST":
+		return e.login(w, body)
 	case p == "/build/prune" && m == "POST":
 		writeJSON(w, 200, map[string]any{"CachesDeleted": nil, "SpaceReclaimed": 0})
 	case parts[0] == "plugins":
@@ -1394,6 +1409,10 @@ func (e *Engine) imagesRoute(w http.ResponseWriter, r *http.Request, parts []str
 	defer e.mu.Unlock()
 	m := r.Method
 	switch {
+	case len(parts) > 2 && parts[len(parts)-1] == "push" && m == "POST":
+		return e.push(w, r, strings.Join(parts[1:len(parts)-1], "/"))
+	case len(parts) == 2 && parts[1] == "search" && m == "GET":
+		return e.search(w, r)
 	case len(parts) == 2 && parts[1] == "json" && m == "GET":
 		f := parseFilters(r)
 		out := []map[string]any{}
@@ -1535,19 +1554,28 @@ func (e *Engine) pull(w http.ResponseWriter, r *http.Request) *apiError {
 	from := q(r, "fromImage")
 	tag := q(r, "tag")
 	repo := strings.TrimPrefix(strings.TrimPrefix(from, "docker.io/"), "library/")
-	if repo != "busybox" && repo != "alpine" && repo != "hello-world" {
+	if path, private := strings.CutPrefix(repo, privateRegistry+"/"); private {
+		if !authorized(r) {
+			return &apiError{500, fmt.Sprintf("Head \"https://%s/v2/%s/manifests/%s\": unauthorized: authentication required",
+				privateRegistry, path, tag)}
+		}
+	} else if repo != "busybox" && repo != "alpine" && repo != "hello-world" {
 		return &apiError{404, fmt.Sprintf("pull access denied for %s, repository does not exist or may require 'docker login': denied: requested access to the resource is denied", repo)}
 	}
 	if tag == "" {
 		tag = "latest"
 	}
 	ref := repo + ":" + tag
+	from = "library/" + repo
+	if path, private := strings.CutPrefix(repo, privateRegistry+"/"); private {
+		from = path
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
 	enc := json.NewEncoder(w)
 	layer := ID("layer", len(ref))[:12]
 	msgs := []map[string]any{
-		{"status": "Pulling from library/" + repo, "id": tag},
+		{"status": "Pulling from " + from, "id": tag},
 		{"status": "Pulling fs layer", "progressDetail": map[string]any{}, "id": layer},
 		{"status": "Downloading", "progressDetail": map[string]any{"current": 1048576, "total": 2097152}, "progress": "[=========================>                         ]  1.049MB/2.097MB", "id": layer},
 		{"status": "Verifying Checksum", "progressDetail": map[string]any{}, "id": layer},
@@ -1558,7 +1586,7 @@ func (e *Engine) pull(w http.ResponseWriter, r *http.Request) *apiError {
 	}
 	existing := e.findImage(ref)
 	if existing != nil {
-		msgs = []map[string]any{{"status": "Pulling from library/" + repo, "id": tag},
+		msgs = []map[string]any{{"status": "Pulling from " + from, "id": tag},
 			{"status": "Digest: sha256:" + ID("digest", len(ref))},
 			{"status": "Status: Image is up to date for " + ref}}
 	} else {
@@ -1909,5 +1937,26 @@ func (r Request) Normalized(normalizeBody func([]byte) string) string {
 	if len(bytes.TrimSpace(r.Body)) > 0 {
 		s += " " + normalizeBody(r.Body)
 	}
+	switch {
+	case r.Auth == nil:
+	case string(bytes.TrimSpace(r.Auth)) == "{}":
+		s += " X-Registry-Auth={}"
+	default:
+		s += " X-Registry-Auth=" + normalizeBody(r.Auth)
+	}
 	return s
+}
+
+// StartAt serves a new world (as the Micropod engine) on a socket at path,
+// which Close removes.
+func StartAt(path string) (*Engine, error) {
+	e := New()
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	e.Socket, e.listener, e.Host = path, l, "unix://"+path
+	e.srv = &http.Server{Handler: http.HandlerFunc(e.serve)}
+	go func() { _ = e.srv.Serve(l) }()
+	return e, nil
 }

@@ -82,6 +82,8 @@ type CLI struct {
 	client  *engine.Client
 	// readOnly: the command cannot change anything on an engine (access.go).
 	readOnly bool
+	// withheld: registries whose Micropod login was not sent, and said so.
+	withheld map[string]bool
 
 	// identify is replaced in tests.
 	identify endpoint.Identifier

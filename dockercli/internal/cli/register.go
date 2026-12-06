@@ -68,6 +68,14 @@ func (c *CLI) topLevel(name string) *cobra.Command {
 		return c.diffCommand("diff")
 	case "attach":
 		return c.attachCommand("attach")
+	case "login":
+		return c.loginCommand()
+	case "logout":
+		return c.logoutCommand()
+	case "push":
+		return c.pushCommand("push")
+	case "search":
+		return c.searchCommand()
 	case "container":
 		return c.group("container", "Manage containers",
 			c.attachCommand("attach"),
@@ -91,7 +99,7 @@ func (c *CLI) topLevel(name string) *cobra.Command {
 			c.imageInspectCommand(),
 			c.subStub("image", "load", "Load an image from a tar archive or STDIN"),
 			alias(c.imagesCommand("ls"), "list"), c.imagePruneCommand(), c.pullCommand("pull"),
-			c.subStub("image", "push", "Upload an image to a registry"),
+			c.pushCommand("push"),
 			alias(c.rmiCommand("rm"), "remove", "rmi"),
 			c.subStub("image", "save", "Save one or more images to a tar archive (streamed to STDOUT by default)"),
 			c.tagCommand("tag"))

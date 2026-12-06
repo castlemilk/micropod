@@ -84,8 +84,9 @@ Details: [shared-engine-rig.md, Sizing the machine](shared-engine-rig.md#sizing-
 
 Micropod ships its own `docker` command, `micropod-docker`, inside the app ([docker-cli.md](docker-cli.md)). It is
 Micropod's program, not Docker's, so a Mac with nothing from Docker Inc. installed is served. It serves the
-container, image, volume, network and system commands (`run`, `exec`, `ps`, `logs`, `pull`, `images`, … ;
-`serves` in `micropod docker cli status`), not yet `build`, `compose` or registry logins, so nothing puts it on PATH by
+container, image, volume, network and system commands and registry logins (`run`, `exec`, `ps`, `logs`, `pull`,
+`push`, `login`, `images`, … ; `serves` in `micropod docker cli status`; logins are kept in the login keychain through
+Micropod's API, never in `config.json`), not yet `build` or `compose`, so nothing puts it on PATH by
 itself: `micropod docker cli install` links it as `docker` and `docker-compose` in `~/.micropod/bin` (Micropod's links
 only), `--on-path` also in `~/.local/bin` where the name is free. Once it serves `run`, `build` and `compose`, `install`
 links `~/.local/bin` by default and `setup --docker` installs it.

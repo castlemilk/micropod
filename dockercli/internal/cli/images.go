@@ -59,12 +59,12 @@ func (c *CLI) pullImage(ctx context.Context, client *engine.Client, image, platf
 	if platform != "" {
 		q.Set("platform", platform)
 	}
-	resp, err := client.Request(ctx, "POST", "/images/create", q, nil, nil)
+	resp, hint, err := c.registryRequest(ctx, client, domainOf(image), "POST", "/images/create", q, nil, nil)
 	if err != nil {
-		return err
+		return withAuthHint(err, hint)
 	}
 	defer resp.Body.Close()
-	return stream.DisplayMessages(resp.Body, out, stream.IsTerminal(out), stream.Width(out), nil)
+	return withAuthHint(stream.DisplayMessages(resp.Body, out, stream.IsTerminal(out), stream.Width(out), nil), hint)
 }
 
 // apiTag is the tag (or digest) query value of a reference, "latest" for
@@ -111,9 +111,9 @@ func (c *CLI) pullCommand(name string) *cobra.Command {
 			if platform != "" {
 				q.Set("platform", platform)
 			}
-			resp, err := client.Request(ctx, "POST", "/images/create", q, nil, nil)
+			resp, hint, err := c.registryRequest(ctx, client, reference.Domain(ref), "POST", "/images/create", q, nil, nil)
 			if err != nil {
-				return err
+				return withAuthHint(err, hint)
 			}
 			defer resp.Body.Close()
 			var out io.Writer = c.streams.Out
@@ -121,7 +121,7 @@ func (c *CLI) pullCommand(name string) *cobra.Command {
 				out = io.Discard
 			}
 			if err := stream.DisplayMessages(resp.Body, out, stream.IsTerminal(out), stream.Width(out), nil); err != nil {
-				return err
+				return withAuthHint(err, hint)
 			}
 			fmt.Fprintln(c.streams.Out, ref.String())
 			return nil

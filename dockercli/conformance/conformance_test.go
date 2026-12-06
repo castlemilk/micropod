@@ -33,11 +33,14 @@ import (
 	"github.com/castlemilk/micropod/dockercli/conformance/fakeengine"
 	"github.com/castlemilk/micropod/dockercli/internal/cassette"
 	"github.com/castlemilk/micropod/dockercli/internal/cli"
+	"github.com/castlemilk/micropod/dockercli/internal/credentials"
 )
 
 // recordedAt is the clock Micropod's command reads in the suite ("7 years
 // ago"); the fake engine's world was made at fakeengine.Epoch.
 var pointer = regexp.MustCompile(`\b0x[0-9a-f]{8,}\b`)
+
+var goroutine = regexp.MustCompile(`goroutine [0-9]+`)
 
 // stepTimeout bounds one command (nothing here should take a second).
 const stepTimeout = 20 * time.Second
@@ -146,7 +149,10 @@ func exact(args ...string) Step { return step(Exact, "", args...) }
 // onEngine points every step at the case's cassette engine.
 func onEngine(steps ...Step) []Step {
 	for i := range steps {
-		steps[i].Env = map[string]string{"DOCKER_HOST": "{ENGINE}"}
+		if steps[i].Env == nil {
+			steps[i].Env = map[string]string{}
+		}
+		steps[i].Env["DOCKER_HOST"] = "{ENGINE}"
 	}
 	return steps
 }
@@ -168,7 +174,7 @@ var cases = []Case{
 		step(Divergent, "the version string names Micropod", "--version"),
 	}},
 	{Name: "not-served", Engine: "micropod-engine", Steps: onEngine(
-		step(Code, whyNotYet, "push", "alpine"),
+		step(Code, whyNotYet, "load", "-i", "x.tar"),
 		step(Code, whyNotYet, "save", "alpine"),
 		step(Code, whyNotYet, "container", "commit", "x"),
 		step(Code, whyNotYet, "image", "history", "alpine"),
@@ -240,6 +246,9 @@ type runEnv struct {
 	engine                *cassette.Server
 	fake                  *fakeengine.Engine
 	recordHost            string
+	// creds is Micropod's API's registry logins (micropod-docker's, through
+	// credentials.TestSockets; the oracle keeps its own in config.json).
+	creds *fakeengine.Credentials
 }
 
 func (e runEnv) host() string {
@@ -268,6 +277,7 @@ func (e runEnv) environ(st Step) map[string]string {
 		"HOME": e.home, "DOCKER_CONFIG": e.config, "PATH": "/usr/bin:/bin",
 		"MICROPOD_HVF_ROOT": e.machine, "TZ": "UTC", "CONF_FROM_ENV": "from-env",
 	}
+
 	for k, v := range st.Env {
 		env[k] = e.expand(v)
 	}
@@ -283,11 +293,16 @@ func (e runEnv) normalize(s string, loose bool) string {
 	s = strings.ReplaceAll(s, "unix:///var/run/docker.sock", "<DEFAULT-ENDPOINT>")
 	s = strings.ReplaceAll(s, e.machine, "<MACHINE>")
 	s = strings.ReplaceAll(s, e.config, "<CONFIG>")
+	if e.creds != nil {
+		s = strings.ReplaceAll(s, e.creds.Registry, "<REGISTRY-SOCKET>")
+	}
 	s = strings.ReplaceAll(s, "/private"+e.home, "<HOME>")
 	s = strings.ReplaceAll(s, e.home, "<HOME>")
 	// Go pointer values (a whole struct printed by a template) change
 	// from run to run, docker's as much as Micropod's.
 	s = pointer.ReplaceAllString(s, "0xPTR")
+	// So do the goroutine numbers in docker's own crash (the divergent step).
+	s = goroutine.ReplaceAllString(s, "goroutine N")
 	if loose {
 		lines := strings.Split(s, "\n")
 		spaces := regexp.MustCompile(` {2,}`)
@@ -308,6 +323,10 @@ func runMicropod(e runEnv, st Step) Output {
 	}
 	e.resetRequests()
 	restore := setenv(env)
+	if e.creds != nil {
+		credentials.TestSockets = &credentials.Sockets{Registry: e.creds.Registry, API: e.creds.API}
+		defer func() { credentials.TestSockets = nil }()
+	}
 	done := make(chan int, 1)
 	go func() {
 		done <- cli.Main(context.Background(), append([]string{"docker"}, args...),
@@ -646,6 +665,12 @@ func newEnv(t *testing.T, c Case) runEnv {
 			t.Fatal(err)
 		}
 	}
+	creds, err := fakeengine.StartCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(creds.Close)
+	e.creds = creds
 	if c.Fake {
 		fake, err := fakeengine.StartWith(c.Moby)
 		if err != nil {
@@ -653,6 +678,16 @@ func newEnv(t *testing.T, c Case) runEnv {
 		}
 		t.Cleanup(fake.Close)
 		e.fake = fake
+		// The machine's socket is a link to the fake's, as
+		// ~/.micropod/docker.sock links to the machine's: a step may reach
+		// the fake as this Mac's own engine ({MACHINE_SOCKET}).
+		if err := os.MkdirAll(filepath.Join(e.machine, "run"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(fake.Socket, filepath.Join(e.machine, "run", "docker.sock")); err != nil {
+			t.Fatal(err)
+		}
+		e.creds.TrustEngine(fake.Socket)
 	}
 	if c.Engine != "" {
 		cas, err := cassette.Load(filepath.Join("..", "testdata", "cassettes", c.Engine+".json"))
