@@ -48,7 +48,12 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
 	bin := filepath.Join(root, "micropod-docker")
-	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-trimpath", "-o", bin, "..")
+	// The go that runs the test (runtime.GOROOT is "" under -trimpath).
+	goTool := "go"
+	if p := filepath.Join(runtime.GOROOT(), "bin", "go"); runtime.GOROOT() != "" {
+		goTool = p
+	}
+	build := exec.Command(goTool, "build", "-trimpath", "-o", bin, "..")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
