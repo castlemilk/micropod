@@ -97,7 +97,6 @@ func (c *CLI) searchCommand() *cobra.Command {
 				fmt.Fprintln(c.streams.Err, `WARNING: the "is-automated" filter is deprecated, and searching for "is-automated=true" will not yield any results in future.`)
 			}
 			index, _ := splitSearchTerm(term)
-			auth, hint := c.registryAuth(cmd.Context(), index, true)
 			client, ctx, err := c.api(cmd)
 			if err != nil {
 				return err
@@ -110,14 +109,18 @@ func (c *CLI) searchCommand() *cobra.Command {
 				q.Set("filters", enc)
 			}
 			var results []searchResult
-			resp, err := client.Request(ctx, http.MethodGet, "/images/search", q, nil,
-				http.Header{"X-Registry-Auth": {auth.Encode()}})
+			resp, hint, err := c.registryRequest(ctx, client, index, http.MethodGet, "/images/search", q, nil, nil)
 			var api *engine.APIError
 			switch {
 			case errors.As(err, &api) && (api.Status == http.StatusNotImplemented || api.Status == http.StatusNotFound):
-				// An engine that does not search: as dockerd would, the
-				// login sent to the registry itself only.
-				direct, _ := c.registryAuth(ctx, index, false)
+				// An engine that does not search: as dockerd would. A
+				// stored login goes only to Micropod's engine, so the
+				// registry gets the user's own (DOCKER_AUTH_CONFIG,
+				// config.json) or none.
+				direct, ok := c.dockerLogin(index, true)
+				if !ok {
+					direct, _ = c.dockerLogin(index, false)
+				}
 				results, err = searchRegistry(ctx, term, limit, flt, direct)
 				if err != nil {
 					return withAuthHint(err, hint)

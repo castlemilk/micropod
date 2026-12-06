@@ -23,6 +23,8 @@ type registryFixture struct {
 	creds  *fakeengine.Credentials
 	config string
 	env    map[string]string
+	// registry is the registry socket the command asks ("" for creds').
+	registry string
 }
 
 func newRegistryFixture(t *testing.T) *registryFixture {
@@ -52,12 +54,18 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 	if err := os.Symlink(engine.Socket, filepath.Join(machine, "run", "docker.sock")); err != nil {
 		t.Fatal(err)
 	}
+	creds.TrustEngine(engine.Socket)
 	return &registryFixture{t: t, engine: engine, creds: creds, config: config, env: map[string]string{
-		"HOME": home, "DOCKER_CONFIG": config, "MICROPOD_HVF_ROOT": machine, "MICROPOD_REGISTRY_SOCK": creds.Socket,
+		"HOME": home, "DOCKER_CONFIG": config, "MICROPOD_HVF_ROOT": machine,
 	}}
 }
 
 func (f *registryFixture) run(stdin string, args ...string) result {
+	if f.registry == "" {
+		f.registry = f.creds.Registry
+	}
+	credentials.TestSockets = &credentials.Sockets{Registry: f.registry, API: f.creds.API}
+	defer func() { credentials.TestSockets = nil }()
 	var out, errOut bytes.Buffer
 	code := Main(context.Background(), append([]string{"docker"}, args...),
 		Streams{In: strings.NewReader(stdin), Out: &out, Err: &errOut}, func(k string) string { return f.env[k] })
@@ -88,9 +96,9 @@ func TestALoginIsKeptByMicropodNeverInConfigJSON(t *testing.T) {
 	}
 	// With Micropod's API unreachable, a login fails rather than fall back
 	// to plaintext.
-	f.env["MICROPOD_REGISTRY_SOCK"] = filepath.Join(t.TempDir(), "gone.sock")
+	f.registry = filepath.Join(t.TempDir(), "gone.sock")
 	r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.example")
-	if r.code != 1 || !strings.HasPrefix(r.err, "error saving credentials: Micropod's registry logins are unavailable: its API is not serving ") {
+	if r.code != 1 || !strings.HasPrefix(r.err, "micropod docker: Micropod's registry logins are unavailable: its API is not serving ") {
 		t.Fatalf("%+v", r)
 	}
 	if _, err := os.Stat(filepath.Join(f.config, "config.json")); !os.IsNotExist(err) {
@@ -170,7 +178,9 @@ func TestSearchAsksTheRegistryWhenTheEngineDoesNot(t *testing.T) {
 		"/docker.io/v1/search?q=busybox&n=25 token=true auth=:",
 		"/docker.io/v1/search?q=busybox&n=3 token=true auth=:",
 		"/registry.example/v1/search?q=team%2Fapp&n=25 token=true auth=:",
-		"/docker.io/v1/search?q=busybox&n=25 token=true auth=ok-user:ok-pass",
+		// A stored login goes only to Micropod's engine: the registry's own
+		// search API gets none.
+		"/docker.io/v1/search?q=busybox&n=25 token=true auth=:",
 	}
 	if strings.Join(asked, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("asked the registry\n%s\nwant\n%s", strings.Join(asked, "\n"), strings.Join(want, "\n"))
@@ -221,7 +231,7 @@ func TestStoredLoginsGoOnlyToThisMacsEngine(t *testing.T) {
 	f.env["DOCKER_HOST"] = elsewhere.Host
 	r := f.run("", "pull", "registry.example/team/app:1")
 	line := "micropod docker: Micropod's login for registry.example is not sent to " + elsewhere.Host +
-		": it is not this Mac's Micropod engine\n"
+		": it is not this Mac's Micropod engine; this engine gets DOCKER_AUTH_CONFIG's or config.json's logins only\n"
 	if r.code != 1 || !strings.HasPrefix(r.err, line) || !strings.Contains(r.err, "unauthorized") {
 		t.Fatalf("%+v", r)
 	}
@@ -245,7 +255,35 @@ func TestStoredLoginsGoOnlyToThisMacsEngine(t *testing.T) {
 	if reqs := elsewhere.Requests(); len(reqs) != 1 || !strings.Contains(string(reqs[0].Auth), `"username":"ok-user"`) {
 		t.Fatalf("config.json's login was not sent: %+v", reqs)
 	}
-	// A socket of the machine's run directory is this Mac's engine.
+	// A listener under the machine's run directory that is not Micropod's
+	// engine (a Cuttlefish runner's socket, or one anybody bound there):
+	// the service sees the connection's descriptor and refuses, the engine
+	// gets {}, and stderr says why.
+	if err := os.Remove(filepath.Join(f.config, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	impostor, err := fakeengine.StartAt(filepath.Join(f.env["MICROPOD_HVF_ROOT"], "run", "x.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer impostor.Close()
+	f.env["DOCKER_HOST"] = impostor.Host
+	f.creds.ResetSeen()
+	r = f.run("", "pull", "registry.example/team/app:1")
+	if r.code != 1 || !strings.Contains(r.err, "its listener is not Micropod's signed engine") {
+		t.Fatalf("an impostor under the run directory: %+v", r)
+	}
+	if reqs := impostor.Requests(); len(reqs) != 1 || string(reqs[0].Auth) != "{}" {
+		t.Fatalf("the impostor received %+v", reqs)
+	}
+	if seen := f.creds.Seen(); len(seen) != 1 || !strings.HasPrefix(seen[0], "refused ") {
+		t.Fatalf("the service saw %v", seen)
+	}
+	if r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.example"); r.code != 1 ||
+		!strings.Contains(r.err, "no login is sent to "+impostor.Host) {
+		t.Fatalf("login through the impostor: %+v", r)
+	}
+	// The machine's own socket (Micropod's engine): the login goes.
 	delete(f.env, "DOCKER_HOST")
 	if r := f.run("", "pull", "registry.example/team/app:1"); r.code != 0 || r.err != "" {
 		t.Fatalf("%+v", r)
@@ -283,11 +321,10 @@ func TestSearchNeverSendsALoginToAnotherHost(t *testing.T) {
 	searchIndexURL = func(index string) string { return "https://" + index + "/v1/" }
 
 	f := newRegistryFixture(t)
-	if r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.test"); r.code != 1 {
-		// The fake engine's /auth knows only its own registry; store directly.
-		t.Logf("%+v", r)
-	}
-	if err := credentialsPut(f, "registry.test", "ok-user", "ok-pass"); err != nil {
+	// The user's own login for registry.test (a stored one never goes to a
+	// registry directly).
+	if err := os.WriteFile(filepath.Join(f.config, "config.json"),
+		[]byte(`{"auths":{"registry.test":{"auth":"b2stdXNlcjpvay1wYXNz"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.run("", "search", "registry.test/busybox"); r.code != 0 || !strings.Contains(r.out, "busybox") {
@@ -304,6 +341,6 @@ func TestSearchNeverSendsALoginToAnotherHost(t *testing.T) {
 
 // credentialsPut stores a login in the fixture's store, as login would.
 func credentialsPut(f *registryFixture, server, user, password string) error {
-	return credentials.NewStore(f.creds.Socket).Put(context.Background(),
+	return credentials.NewStore(credentials.Sockets{Registry: f.creds.Registry, API: f.creds.API}).Put(context.Background(),
 		credentials.Login{Server: server, Username: user, Password: password})
 }

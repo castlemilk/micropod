@@ -8,6 +8,8 @@
 package credentials
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -17,10 +19,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // IndexServer is Docker Hub's address as docker names it in config.json
@@ -65,42 +71,32 @@ type Login struct {
 	IdentityToken string `json:"identityToken,omitempty"`
 }
 
-// SocketEnv names the registry socket, as for Micropod's API server; "off"
-// is none.
-const SocketEnv = "MICROPOD_REGISTRY_SOCK"
+// Sockets are Micropod's registry socket and the owner's API socket. Their
+// places are fixed (~/.micropod/registry.sock, ~/.micropod/api.sock): no
+// environment variable moves them, so no environment can point
+// micropod-docker's logins at another server. Tests set TestSockets.
+type Sockets struct{ Registry, API string }
 
-// Socket is Micropod's registry socket: MICROPOD_REGISTRY_SOCK, else
-// ~/.micropod/registry.sock; "" when MICROPOD_REGISTRY_SOCK is "off".
-func Socket(getenv func(string) string, home string) string {
-	switch v := getenv(SocketEnv); {
-	case v == "off":
-		return ""
-	case v != "":
-		if rest, ok := strings.CutPrefix(v, "~/"); ok {
-			return filepath.Join(home, rest)
-		}
-		return v
+// TestSockets, when set, replaces the fixed places (tests only: the
+// conformance suite and unit tests run the command in-process).
+var TestSockets *Sockets
+
+// Socket is Micropod's registry socket.
+func Socket(home string) Sockets {
+	if TestSockets != nil {
+		return *TestSockets
 	}
-	return filepath.Join(home, ".micropod", "registry.sock")
+	return Sockets{Registry: filepath.Join(home, ".micropod", "registry.sock"),
+		API: filepath.Join(home, ".micropod", "api.sock")}
 }
 
-// Store is Micropod's store, through its API.
+// Store is Micropod's store, through its registry socket.
 type Store struct {
-	socket string
-	http   *http.Client
+	sockets Sockets
 }
 
-// NewStore is the store behind the API socket socket.
-func NewStore(socket string) *Store {
-	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", socket)
-	}
-	return &Store{socket: socket, http: &http.Client{
-		Transport: &http.Transport{DialContext: dial, DisableKeepAlives: true},
-		Timeout:   30 * time.Second,
-	}}
-}
+// NewStore is the store behind sockets.
+func NewStore(sockets Sockets) *Store { return &Store{sockets: sockets} }
 
 // UnavailableError is a store that could not be asked: no API socket, an
 // API that is not running, or one that cannot use the keychain.
@@ -110,9 +106,6 @@ type UnavailableError struct {
 }
 
 func (e *UnavailableError) Error() string {
-	if e.Socket == "" {
-		return "Micropod's registry logins are off (MICROPOD_REGISTRY_SOCK=off)"
-	}
 	if e.Reason != "" {
 		return "Micropod's registry logins are unavailable: " + e.Reason
 	}
@@ -120,58 +113,86 @@ func (e *UnavailableError) Error() string {
 		" (open Micropod, or start its API, and try again)"
 }
 
-func (s *Store) do(ctx context.Context, method, server string, in any, out any) (int, error) {
-	if s == nil || s.socket == "" {
-		return 0, &UnavailableError{}
-	}
+// RefusedError is the store refusing a request on identity: this program's
+// (it is not Micropod's signed docker command) or the engine's (the
+// connection it would send a login on is not Micropod's signed engine).
+type RefusedError struct{ Reason string }
+
+func (e *RefusedError) Error() string { return e.Reason }
+
+// do sends one request on a connection of its own to the registry socket,
+// with engine's descriptor attached (SCM_RIGHTS) when engine is not nil:
+// the service reads that connection's listener's code identity.
+func (s *Store) do(ctx context.Context, method, server string, in any, out any, engine *net.UnixConn) (int, error) {
 	path := "/v1/registry/credentials"
 	if server != "" {
 		path += "/" + url.PathEscape(server)
 	}
-	var body io.Reader
+	var body []byte
 	if in != nil {
-		data, err := json.Marshal(in)
-		if err != nil {
+		var err error
+		if body, err = json.Marshal(in); err != nil {
 			return 0, err
 		}
-		body = strings.NewReader(string(data))
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://micropod"+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, "http://micropod"+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Close = true
+	var raw bytes.Buffer
+	if err := req.Write(&raw); err != nil {
+		return 0, err
 	}
-	resp, err := s.http.Do(req)
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", s.sockets.Registry)
 	if err != nil {
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		return 0, &UnavailableError{Socket: s.socket}
+		return 0, &UnavailableError{Socket: s.sockets.Registry}
+	}
+	conn := c.(*net.UnixConn)
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	}
+	var oob []byte
+	if engine != nil {
+		f, err := engine.File()
+		if err != nil {
+			return 0, err
+		}
+		defer f.Close()
+		oob = syscall.UnixRights(int(f.Fd()))
+	}
+	if _, _, err := conn.WriteMsgUnix(raw.Bytes(), oob, nil); err != nil {
+		return 0, &UnavailableError{Socket: s.sockets.Registry}
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	if err != nil {
+		return 0, &UnavailableError{Socket: s.sockets.Registry}
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusNotFound && !strings.HasPrefix(apiMessage(data), "no Micropod login") {
 		// An API from before the store: no such route.
-		return resp.StatusCode, &UnavailableError{Socket: s.socket,
+		return resp.StatusCode, &UnavailableError{Socket: s.sockets.Registry,
 			Reason: "this Micropod's API does not keep registry logins (update Micropod)"}
 	}
 	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusNotFound {
-		var e struct {
-			Error   string `json:"error"`
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(data, &e)
-		msg := e.Error
-		if msg == "" {
-			msg = e.Message
-		}
+		msg := apiMessage(data)
 		if msg == "" {
 			msg = http.StatusText(resp.StatusCode)
 		}
-		if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusForbidden {
-			return resp.StatusCode, &UnavailableError{Socket: s.socket, Reason: msg}
+		switch resp.StatusCode {
+		case http.StatusForbidden:
+			return resp.StatusCode, &RefusedError{Reason: msg}
+		case http.StatusServiceUnavailable:
+			return resp.StatusCode, &UnavailableError{Socket: s.sockets.Registry, Reason: msg}
 		}
 		return resp.StatusCode, errors.New(msg)
 	}
@@ -181,6 +202,53 @@ func (s *Store) do(ctx context.Context, method, server string, in any, out any) 
 		}
 	}
 	return resp.StatusCode, nil
+}
+
+// peerPID is the pid of the process that accepts connections on a unix
+// socket (LOCAL_PEERPID).
+func peerPID(path string) (int, error) {
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		return 0, err
+	}
+	defer c.Close()
+	raw, err := c.(*net.UnixConn).SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var pid int
+	var sockErr error
+	if err := raw.Control(func(fd uintptr) {
+		pid, sockErr = unix.GetsockoptInt(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERPID)
+	}); err != nil {
+		return 0, err
+	}
+	return pid, sockErr
+}
+
+// checkServer is what a program without code-signing checks can know of
+// the registry socket before it hands it a password: a socket of this
+// user's, mode 0600, served by the same process that serves the owner's
+// API socket (Micropod's API). A process of the user's own could still
+// stand in for both; see docs/docker-cli.md, "Registry logins".
+func (s *Store) checkServer() error {
+	var st syscall.Stat_t
+	if err := syscall.Stat(s.sockets.Registry, &st); err != nil {
+		return &UnavailableError{Socket: s.sockets.Registry}
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFSOCK || int(st.Uid) != os.Getuid() || st.Mode&0o077 != 0 {
+		return &RefusedError{Reason: s.sockets.Registry + " is not Micropod's: not a socket of this user's with mode 0600"}
+	}
+	registry, err := peerPID(s.sockets.Registry)
+	if err != nil {
+		return &UnavailableError{Socket: s.sockets.Registry}
+	}
+	api, err := peerPID(s.sockets.API)
+	if err != nil || api != registry {
+		return &RefusedError{Reason: s.sockets.Registry + " is not served by Micropod's API (the process serving " +
+			s.sockets.API + ")"}
+	}
+	return nil
 }
 
 // apiMessage is an API error body's message.
@@ -204,7 +272,7 @@ func (s *Store) Has(ctx context.Context, key string) (bool, error) {
 			Server string `json:"server"`
 		} `json:"credentials"`
 	}
-	if _, err := s.do(ctx, http.MethodGet, "", nil, &out); err != nil {
+	if _, err := s.do(ctx, http.MethodGet, "", nil, &out, nil); err != nil {
 		return false, err
 	}
 	for _, c := range out.Credentials {
@@ -215,25 +283,39 @@ func (s *Store) Has(ctx context.Context, key string) (bool, error) {
 	return false, nil
 }
 
-// Get is the login for the server key; nil when there is none.
-func (s *Store) Get(ctx context.Context, key string) (*Login, error) {
+// GetFor is the login for the server key, to be sent on engine: the service
+// reads it out only to Micropod's signed docker command, and only for a
+// connection whose listener is Micropod's signed engine (a *RefusedError
+// otherwise). nil when there is none.
+func (s *Store) GetFor(ctx context.Context, key string, engine *net.UnixConn) (*Login, error) {
 	var login Login
-	status, err := s.do(ctx, http.MethodGet, key, nil, &login)
+	status, err := s.do(ctx, http.MethodGet, key, nil, &login, engine)
 	if err != nil || status == http.StatusNotFound {
 		return nil, err
 	}
 	return &login, nil
 }
 
-// Put stores a login under its server key.
+// VerifyEngine asks the service whether engine's listener is Micropod's
+// signed engine, before a password is sent on it (`login`'s POST /auth).
+func (s *Store) VerifyEngine(ctx context.Context, engine *net.UnixConn) error {
+	_, err := s.do(ctx, http.MethodPost, "engine", nil, nil, engine)
+	return err
+}
+
+// Put stores a login under its server key, once the registry socket shows
+// it is Micropod's API's (checkServer).
 func (s *Store) Put(ctx context.Context, login Login) error {
+	if err := s.checkServer(); err != nil {
+		return err
+	}
 	body := map[string]string{"username": login.Username}
 	if login.IdentityToken != "" {
 		body["identityToken"] = login.IdentityToken
 	} else {
 		body["password"] = login.Password
 	}
-	_, err := s.do(ctx, http.MethodPut, login.Server, body, nil)
+	_, err := s.do(ctx, http.MethodPut, login.Server, body, nil, nil)
 	return err
 }
 
@@ -242,7 +324,7 @@ func (s *Store) Erase(ctx context.Context, key string) (bool, error) {
 	var out struct {
 		Removed bool `json:"removed"`
 	}
-	_, err := s.do(ctx, http.MethodDelete, key, nil, &out)
+	_, err := s.do(ctx, http.MethodDelete, key, nil, &out, nil)
 	return out.Removed, err
 }
 

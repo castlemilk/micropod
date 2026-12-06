@@ -197,59 +197,71 @@ A CI job on a rig runs as the rig's user, and so do agent shells. It can replace
 headless bundle under `~/.micropod`. Nothing runs a `micropod-docker` whose code signature does not validate (above).
 `micropod docker cli status` reports a changed link or binary as `modified`, and `install` puts the links back.
 
-Such a process cannot read a stored registry login. The registry socket serves secrets only to code signed by
-Micropod's team as its docker command, CLI or app, and the signed `micropod-docker` sends stored logins only to this
-Mac's own engine socket, decided by path. It can still use the logins indirectly: by running `micropod-docker` against
-the machine's socket it can pull and push through the engine with them, as with docker. See "Registry logins".
+Such a process cannot read a stored registry login. The registry socket reads a secret out only to code signed by
+Micropod's team, with the hardened runtime, as its docker command, CLI or app, and only for an engine connection whose
+listener is Micropod's signed engine. The signed `micropod-docker` sends the login on that verified connection alone.
+The process can still use the logins indirectly, by running `micropod-docker` against the machine's socket to pull and
+push through the engine, as with docker. It can take a password typed at `docker login` by standing in for Micropod's
+sockets, as a fake `docker` on PATH could. See "Registry logins".
 
 ## Registry logins
 
 `docker login` checks a login with the registry through the engine (`POST /auth`, as docker does) and keeps it in
 Micropod's own store. That store is the login keychain, written by Micropod's API (the signed `MicropodAPI`, which owns
-the keychain items) and reached on its registry socket `~/.micropod/registry.sock` (`MICROPOD_REGISTRY_SOCK` moves it;
-`off` turns the store off).
+the keychain items) and reached on its registry socket `~/.micropod/registry.sock`. The socket is a fixed path:
+`micropod-docker` reads no variable that moves it, and only development builds of the API honour
+`MICROPOD_REGISTRY_SOCK`. `micropod-docker` itself stays a static Go program with no cgo and links no keychain code. It
+never writes a login to `~/.docker/config.json` and never runs a `docker-credential-*` helper.
 
-The socket serves a login's secret only to Micropod's own code. It reads the peer's audit token (`LOCAL_PEERTOKEN`) and
-checks the code behind it: Micropod's Developer ID team, with the docker command's identifier
-(`com.skunkworq.micropod.docker`), the CLI's or the app's. It refuses any other program (403) before it asks the
-keychain.
+**What holds, exactly:** a stored secret is only ever read out to Micropod's signed docker command, and that command only
+ever sends it to Micropod's signed engine. The one exception is what the engine then does with it: it presents it to the
+registry. Two checks, both by code signature (Micropod's Developer ID team, `WFTX6CN23F`, and the hardened runtime, so a
+team-signed build that can be debugged is no deputy), make this true:
 
-The owner's API socket (`~/.micropod/api.sock`) lists the logins, server and username only. It serves no secret, because
-it cannot tell which program asks.
+- **Who asks.** The registry socket reads its peer's audit token (`LOCAL_PEERTOKEN`) and serves a secret, stores a login
+  or removes one only for the docker command (`com.skunkworq.micropod.docker`), the CLI (`.cli`) or the app
+  (`com.skunkworq.micropod`). Any other program may list the logins (server and username) and gets 403 for the rest,
+  before the keychain is asked. The owner's API socket (`~/.micropod/api.sock`) lists and serves nothing more: it cannot
+  tell which program asks.
+- **Where it goes.** `micropod-docker` opens its connection to the engine first and passes that connected descriptor to
+  the registry socket with the request (`SCM_RIGHTS`). The service reads the listener's audit token from it and reads the
+  secret out only when the listener is Micropod's signed engine: the VMM that serves the machine's Docker socket
+  (`com.skunkworq.micropod.vmm`). The request with the login then goes on that same connection, and on no other.
+  `login` asks the service to verify a connection the same way before it sends a password on it (`POST /auth`).
 
-`micropod-docker` itself stays a static Go program with no cgo and links no keychain code. It never writes a login to
-`~/.docker/config.json` and never runs a `docker-credential-*` helper.
+The path in Micropod's layout (the machine's socket, or one under its run directory, owned by the user) is only a cheap
+first filter, and decides nothing.
 
-A stored login is sent only to this Mac's own engine. That is decided by the socket's path in Micropod's layout, never by
-what the engine says it is: the machine's Docker socket (`~/.micropod/hvf/run/docker.sock`, or its link
-`~/.micropod/docker.sock`) or a socket under the machine's run directory, with links resolved, and a socket of this
-user's. Any other engine gets none of Micropod's stored logins: `tcp://`, another runtime's socket, or a fake engine
-that answers `Micropod-Engine: 1`.
-- `pull`, `push` and `search` still send what the user gave docker itself (`DOCKER_AUTH_CONFIG`, `config.json`'s
-  plaintext `auths`).
-- When a stored login was held back, one stderr line says so.
-- `login` through such an engine is refused, with a line naming `docker context use micropod`.
+Anything that is not Micropod's signed engine gets none of Micropod's stored logins:
+- a `tcp://` engine or another runtime's socket;
+- a socket bound under `~/.micropod/hvf/run` by anything else;
+- a fake engine that answers `Micropod-Engine: 1`;
+- a Cuttlefish runner's per-job socket, which Cuttlefish's agent serves.
 
-`search`'s own request to a registry (see below) is HTTPS only, redirects included. A login never follows a redirect to
-another host, a subdomain included.
+On such an engine, `pull`, `push` and `search` send what the user gave docker (`DOCKER_AUTH_CONFIG`, `config.json`'s
+plaintext `auths`), and one stderr line says a stored login was held back and why. `login` there is refused. A rig whose
+VMM is signed ad hoc, or a CI job on a runner socket, therefore uses `DOCKER_AUTH_CONFIG` or `config.json`.
 
-Development builds have one bypass, compiled into debug builds only and never into a release: tests that drive the
-socket from an unsigned process set `MICROPOD_REGISTRY_TRUST_UNSIGNED_PEERS=1`. Release builds check every peer. A rig
-build signed ad hoc cannot read stored logins; jobs there use `DOCKER_AUTH_CONFIG` or `config.json`. Keychain queries
-never prompt (`kSecUseAuthenticationUIFail`): a query that would need a prompt, for example on a headless rig, is the
-503 that says to unlock the keychain.
+Keychain queries never prompt (`kSecUseAuthenticationUIFail`): a query that would need a prompt, for example on a
+headless rig, is the 503 that says to unlock the keychain. Development builds have one bypass of both checks for tests
+(`MICROPOD_REGISTRY_TRUST_UNSIGNED_PEERS=1`), compiled into debug builds only and never into a release.
 
-**What is still exposed.** A process that can run code as the user and reach the machine's Docker socket can pull
-private images through the engine with the stored logins, by running the signed `micropod-docker` against the machine
-socket. That is the same as with docker and its credential helpers. It cannot read the secret: the registry socket
-refuses its code, and the engine receives the login only inside a request it makes to the registry itself.
+**What remains, stated plainly:**
+- **Using the logins.** A process that can run code as the user and reach the machine's socket can pull and push private
+  images through Micropod's engine with the stored logins, by running the signed `micropod-docker`, as with docker and its
+  credential helpers. It cannot read a secret.
+- **Phishing a password.** Without cgo, `micropod-docker` cannot check the registry socket's code identity. Before it
+  stores a password it checks what it can: a socket of this user's, mode 0600, served by the same process that serves
+  `~/.micropod/api.sock`. A process already running as the user could still stand in for both sockets and take a
+  password typed at `docker login`, the same as putting a fake `docker` on PATH.
+- **Changing logins.** Such a process can also overwrite or remove stored logins by running the genuine CLI.
 
 | What | Where from, in order |
 | --- | --- |
 | the login `pull`, `run`, `create`, `push` and `search` send (`X-Registry-Auth`) | `DOCKER_AUTH_CONFIG` (docker's variable, which docker reads first too), Micropod's store, then `config.json`'s plaintext `auths` (read, never written); none (`{}`) otherwise, as docker sends |
 | a login `docker login SERVER` tries before asking (no `-u`/`-p`) | Micropod's store, then a plaintext `config.json` entry; one that works is kept in Micropod's store |
 | a login docker keeps in a helper (`credsStore`, `credHelpers`) | not read: when the registry refuses a request, one more stderr line names the helper and says `docker login SERVER` gives Micropod a login |
-| an engine that is not this Mac's own (see above) | `DOCKER_AUTH_CONFIG` and `config.json`'s plaintext `auths` only; Micropod's store is held back, with one stderr line |
+| an engine that is not Micropod's signed engine (see above) | `DOCKER_AUTH_CONFIG` and `config.json`'s plaintext `auths` only; Micropod's store is held back, with one stderr line |
 
 Messages, prompts, exit codes and the requests sent are docker 29.10.1's, checked by the conformance suite. There are
 three deliberate differences:
@@ -269,9 +281,10 @@ TCP gets 403 and never reaches the keychain.
 | Route | What it does |
 | --- | --- |
 | `GET /v1/registry/credentials` | lists the logins: server and username, no secret |
-| `GET /v1/registry/credentials/{host}` | returns one login, with its secret; Micropod's signed code only |
-| `PUT /v1/registry/credentials/{host}` | stores `{username, password}` or `{username?, identityToken}`; Micropod's signed code only |
-| `DELETE /v1/registry/credentials/{host}` | removes the login; Micropod's signed code only |
+| `GET /v1/registry/credentials/{host}` | returns one login, with its secret: Micropod's signed code only, with the engine connection it is for |
+| `POST /v1/registry/credentials/engine` | checks a passed engine connection: 200 when its listener is Micropod's signed engine |
+| `PUT /v1/registry/credentials/{host}` | stores `{username, password}` or `{username?, identityToken}`: Micropod's signed code only |
+| `DELETE /v1/registry/credentials/{host}` | removes the login: Micropod's signed code only |
 
 The keys:
 
@@ -295,8 +308,10 @@ and a Micropod engine refuses it in its own words (`platform-specific image push
 
 `search` asks the engine, as docker does. A Micropod engine does not search registries; it answers 501. The command then
 asks the registry's search API itself, as dockerd would (Docker Hub's `https://index.docker.io/v1/search`), with
-dockerd's filters (`is-official`, `stars`, the deprecated `is-automated`), limit (1 to 100, 25 by default) and errors,
-and the login for that registry.
+dockerd's filters (`is-official`, `stars`, the deprecated `is-automated`), limit (1 to 100, 25 by default) and errors.
+It sends no stored login there, since those go only to Micropod's engine; only the user's own login (`DOCKER_AUTH_CONFIG`,
+`config.json`) is sent. That request is HTTPS only, redirects included, and a login never follows a redirect to another
+host, a subdomain included.
 
 ## No Docker dependency
 
@@ -370,7 +385,8 @@ The registry cases (`conformance/registry_test.go`) add the registry side:
   search in dockerd's answer, and `POST /auth`.
 - **What is compared.** Each request's `X-Registry-Auth` is decoded and compared with the rest.
 - **Where the logins live.** docker keeps its logins in the case's `config.json`, and Micropod's command keeps them in a
-  fake of Micropod's API (`fakeengine.Credentials` on `MICROPOD_REGISTRY_SOCK`), and both reach the fake as this Mac's own engine (the machine's socket, a link to it).
+  fake of Micropod's API (`fakeengine.Credentials`, through `credentials.TestSockets`), and both reach the fake as this Mac's own engine (the machine's socket, a link to it), which the fake service trusts as
+the real one trusts Micropod's signed VMM.
 - **What they cover.**
   - Every login path: flags, a refused login, the stored login tried first, `-p`, identity tokens, Docker Hub,
     `DOCKER_AUTH_CONFIG` and its warning, and no terminal.

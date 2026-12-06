@@ -190,7 +190,10 @@ struct RegistryCredentialService: Sendable {
     /// (status, JSON body). `secretPeer` is asked only for a request that
     /// reads, stores or removes a secret, before the store is: nil admits the
     /// peer, a string is why not (403).
-    func handle(method: HTTPMethod, segments: [String], body: Data, secretPeer: () -> String?) -> (Int, Data) {
+    func handle(
+        method: HTTPMethod, segments: [String], body: Data, secretPeer: () -> String?,
+        engine: () -> String? = { MicropodSignedPeer.noEngine }
+    ) -> (Int, Data) {
         func json(_ status: Int, _ object: [String: Any]) -> (Int, Data) {
             (status, (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data())
         }
@@ -211,13 +214,25 @@ struct RegistryCredentialService: Sendable {
             else {
                 return json(400, ["error": "registry credentials: expected /v1/registry/credentials/{host[:port]}"])
             }
-            guard [.get, .put, .delete].contains(method) else {
+            guard [.get, .put, .delete, .post].contains(method) else {
                 return json(405, ["error": "registry credentials: \(method.rawValue) is not served"])
             }
             if let refused = secretPeer() {
                 return json(403, ["code": "permission_denied", "error": refused])
             }
+            // A secret is read out only with the engine connection it is
+            // for, and only when that connection's listener is Micropod's
+            // signed engine; POST …/engine asks that alone (before `login`
+            // sends a password on it).
+            if method == .get || method == .post, let refused = engine() {
+                return json(403, ["code": "permission_denied", "error": refused])
+            }
             switch method {
+            case .post:
+                guard segments[3] == "engine" else {
+                    return json(405, ["error": "registry credentials: POST is served on …/engine only"])
+                }
+                return json(200, ["engine": "micropod"])
             case .get:
                 guard let credential = try store.get(server) else {
                     return json(404, ["error": "no Micropod login for \(server)"])

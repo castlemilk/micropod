@@ -4,9 +4,10 @@ import MicropodCore
 import Security
 
 /// The socket that serves registry logins' secrets
-/// (`~/.micropod/registry.sock`, `MICROPOD_REGISTRY_SOCK` moves it, `off`
-/// turns it off): 0600, the owner's, one request per connection, and a
-/// secret only to a peer whose code is Micropod's. The owner's API socket
+/// (`~/.micropod/registry.sock`): 0600, the owner's, one request per
+/// connection, and a secret only to a peer whose code is Micropod's, for an
+/// engine connection (passed with the request) whose listener is Micropod's
+/// signed engine. The owner's API socket
 /// cannot tell which program asks (Network.framework gives no peer), and any
 /// process of the owner's, a CI job's or an agent's shell among them, can
 /// open it; this one reads the peer's audit token (LOCAL_PEERTOKEN) and
@@ -17,32 +18,40 @@ import Security
 final class RegistryCredentialSocket: @unchecked Sendable {
     static let environment = "MICROPOD_REGISTRY_SOCK"
 
-    /// The socket's path: MICROPOD_REGISTRY_SOCK, else
-    /// ~/.micropod/registry.sock; nil when it is "off".
+    /// The socket's path: ~/.micropod/registry.sock, where Micropod's
+    /// docker command looks for it (it honours no variable that would move
+    /// it). Development builds only (never a release) read
+    /// MICROPOD_REGISTRY_SOCK, "off" for none.
     static func path(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
-        switch environment[Self.environment] {
-        case "off": return nil
-        case let value? where !value.isEmpty: return (value as NSString).expandingTildeInPath
-        default:
-            return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".micropod/registry.sock")
-                .path
-        }
+        #if DEBUG
+            switch environment[Self.environment] {
+            case "off": return nil
+            case let value? where !value.isEmpty: return (value as NSString).expandingTildeInPath
+            default: break
+            }
+        #endif
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".micropod/registry.sock").path
     }
 
     let path: String
     let service: RegistryCredentialService
     /// nil admits the peer on the connection fd; a string is why not.
     let secretPeer: @Sendable (Int32) -> String?
+    /// nil admits an engine connection passed with a request (its listener
+    /// is Micropod's signed engine); a string is why not.
+    let engine: @Sendable (Int32) -> String?
     private var source: DispatchSourceRead?
     private let slots = DispatchSemaphore(value: 16)
 
     init(
         path: String, store: RegistryCredentialBackend,
-        secretPeer: @escaping @Sendable (Int32) -> String? = MicropodSignedPeer.check
+        secretPeer: @escaping @Sendable (Int32) -> String? = MicropodSignedPeer.check,
+        engine: @escaping @Sendable (Int32) -> String? = MicropodSignedPeer.checkEngine
     ) {
         self.path = path
         self.service = RegistryCredentialService(store: store)
         self.secretPeer = secretPeer
+        self.engine = engine
     }
 
     func stop() {
@@ -111,6 +120,53 @@ final class RegistryCredentialSocket: @unchecked Sendable {
 
     private struct Refused: Error {}
 
+    /// One recvmsg: the bytes read into buffer and any descriptors passed
+    /// with them (SCM_RIGHTS).
+    static func receive(_ fd: Int32, _ buffer: inout [UInt8]) throws -> (Int, [Int32]) {
+        var control = [UInt8](repeating: 0, count: 64)
+        var received = 0
+        var descriptors: [Int32] = []
+        try buffer.withUnsafeMutableBytes { bytes in
+            try control.withUnsafeMutableBytes { controlBytes in
+                var vector = iovec(iov_base: bytes.baseAddress, iov_len: bytes.count)
+                var message = msghdr()
+                withUnsafeMutablePointer(to: &vector) { message.msg_iov = $0 }
+                message.msg_iovlen = 1
+                message.msg_control = controlBytes.baseAddress
+                message.msg_controllen = socklen_t(controlBytes.count)
+                var count = -1
+                repeat {
+                    count = withUnsafeMutablePointer(to: &vector) { pointer in
+                        message.msg_iov = pointer
+                        return recvmsg(fd, &message, 0)
+                    }
+                } while count < 0 && errno == EINTR
+                guard count > 0 else { throw Refused() }
+                received = count
+                // struct cmsghdr { u32 len; i32 level; i32 type; } then the
+                // data, 4-byte aligned on Darwin.
+                let header = 12
+                var offset = 0
+                let total = Int(message.msg_controllen)
+                while offset + header <= total {
+                    let length = Int(controlBytes.load(fromByteOffset: offset, as: UInt32.self))
+                    let level = controlBytes.load(fromByteOffset: offset + 4, as: Int32.self)
+                    let type = controlBytes.load(fromByteOffset: offset + 8, as: Int32.self)
+                    guard length >= header, offset + length <= total else { break }
+                    if level == SOL_SOCKET, type == SCM_RIGHTS {
+                        var at = offset + header
+                        while at + 4 <= offset + length {
+                            descriptors.append(controlBytes.load(fromByteOffset: at, as: Int32.self))
+                            at += 4
+                        }
+                    }
+                    offset += (length + 3) & ~3
+                }
+            }
+        }
+        return (received, descriptors)
+    }
+
     /// One request: its head (to a blank line, at most 64 KiB), a body of
     /// its Content-Length (at most 64 KiB), one answer, and the end.
     private func serve(_ client: Int32) throws {
@@ -119,6 +175,11 @@ final class RegistryCredentialSocket: @unchecked Sendable {
         try RuntimeUnixSocket.timeout(client, seconds: 10)
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
+        // The first bytes may carry the engine connection the request is
+        // for (SCM_RIGHTS): it is checked, never used, and closed.
+        let (first, passed) = try Self.receive(client, &buffer)
+        defer { for fd in passed { close(fd) } }
+        data.append(contentsOf: buffer.prefix(first))
         func readMore() throws {
             let count = Darwin.read(client, &buffer, buffer.count)
             if count < 0, errno == EINTR { return }
@@ -151,7 +212,8 @@ final class RegistryCredentialSocket: @unchecked Sendable {
         let (status, answer): (Int, Data)
         if segments.count >= 3, segments[0] == "v1", segments[1] == "registry", segments[2] == "credentials" {
             (status, answer) = service.handle(
-                method: method, segments: segments, body: Data(body), secretPeer: { self.secretPeer(client) })
+                method: method, segments: segments, body: Data(body), secretPeer: { self.secretPeer(client) },
+                engine: { passed.first.map { self.engine($0) } ?? MicropodSignedPeer.noEngine })
         } else {
             (status, answer) = (404, Data(#"{"error":"not found"}"#.utf8))
         }
@@ -164,39 +226,74 @@ final class RegistryCredentialSocket: @unchecked Sendable {
     }
 }
 
-/// Whether the peer on a unix socket is Micropod's own code: its audit
-/// token's code satisfies Micropod's Developer ID team and the docker
-/// command's, the CLI's or the app's identifier.
+/// Whether the peer on a unix socket is Micropod's own code, signed with
+/// Micropod's Developer ID team and the hardened runtime (a team-signed build
+/// without it could be debugged into a deputy).
 enum MicropodSignedPeer {
+    /// Who may read, store or remove a login: the docker command, the CLI,
+    /// the app.
     static let identifiers = ["com.skunkworq.micropod.docker", "com.skunkworq.micropod.cli", "com.skunkworq.micropod"]
+    /// Who may receive one: the engine's host side, the VMM that serves the
+    /// machine's Docker socket (~/.micropod/hvf/run/docker.sock).
+    static let engineIdentifiers = ["com.skunkworq.micropod.vmm"]
 
-    static let requirement =
+    static func requirement(_ identifiers: [String]) -> String {
         RuntimeCodeIdentity.developerID(IsolatedRuntimePolicy.teamIdentifier) + " and ("
-        + identifiers.map { "identifier \"" + $0 + "\"" }.joined(separator: " or ") + ")"
+            + identifiers.map { "identifier \"" + $0 + "\"" }.joined(separator: " or ") + ")"
+    }
 
     static let refusal =
         "only Micropod's signed docker command reads, stores or removes a registry login; the program asking "
         + "is not signed by Micropod (it may list the logins: server and username)"
+    static let engineRefusal =
+        "its listener is not Micropod's signed engine (a Cuttlefish runner's socket, or another program's), so no "
+        + "stored login is read out for it"
+    static let noEngine =
+        "a login is read out only with the connection to Micropod's engine it is for"
 
-    /// nil when the peer on fd is Micropod's code; why not otherwise.
-    @Sendable static func check(_ fd: Int32) -> String? {
-        #if DEBUG
-            // Development builds only (never compiled into a release): tests
-            // that drive the socket from an unsigned process.
-            if ProcessInfo.processInfo.environment["MICROPOD_REGISTRY_TRUST_UNSIGNED_PEERS"] == "1" { return nil }
-        #endif
+    /// The code behind fd's peer satisfies requirement, signed with the
+    /// hardened runtime.
+    static func peerIs(_ fd: Int32, _ identifiers: [String]) -> Bool {
         var token = audit_token_t()
         var length = socklen_t(MemoryLayout<audit_token_t>.size)
-        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0 else { return refusal }
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0 else { return false }
         let tokenData = withUnsafeBytes(of: &token) { Data($0) }
         var code: SecCode?
         var rule: SecRequirement?
+        var staticCode: SecStaticCode?
+        var information: CFDictionary?
         guard
             SecCodeCopyGuestWithAttributes(
                 nil, [kSecGuestAttributeAudit as String: tokenData] as CFDictionary, [], &code) == errSecSuccess,
-            let code, SecRequirementCreateWithString(requirement as CFString, [], &rule) == errSecSuccess, let rule,
-            SecCodeCheckValidity(code, [], rule) == errSecSuccess
-        else { return refusal }
-        return nil
+            let code,
+            SecRequirementCreateWithString(requirement(identifiers) as CFString, [], &rule) == errSecSuccess,
+            let rule, SecCodeCheckValidity(code, [], rule) == errSecSuccess,
+            SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+            SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information)
+                == errSecSuccess,
+            let flags = (information as? [String: Any])?[kSecCodeInfoFlags as String] as? UInt32
+        else { return false }
+        return flags & UInt32(SecCodeSignatureFlags.runtime.rawValue) != 0
+    }
+
+    /// The test bypass: development builds only, never compiled into a
+    /// release.
+    static var trustsUnsigned: Bool {
+        #if DEBUG
+            return ProcessInfo.processInfo.environment["MICROPOD_REGISTRY_TRUST_UNSIGNED_PEERS"] == "1"
+        #else
+            return false
+        #endif
+    }
+
+    /// nil when the peer on fd is Micropod's docker command, CLI or app.
+    @Sendable static func check(_ fd: Int32) -> String? {
+        trustsUnsigned || peerIs(fd, identifiers) ? nil : refusal
+    }
+
+    /// nil when fd (a connection to an engine) is to Micropod's signed
+    /// engine.
+    @Sendable static func checkEngine(_ fd: Int32) -> String? {
+        trustsUnsigned || peerIs(fd, engineIdentifiers) ? nil : engineRefusal
     }
 }

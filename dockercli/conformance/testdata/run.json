@@ -487,7 +487,7 @@
       },
       "oracle": {
         "stdout": "shown\n",
-        "stderr": "panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x2 addr=0x18 pc=0xPTR]\n\ngoroutine 99 [running]:\ngithub.com/docker/cli/vendor/github.com/moby/moby/api/pkg/stdcopy.StdCopy({0xPTR, 0xPTR}, {0x0, 0x0}, {0xPTR, 0xPTR})\n\t/go/src/github.com/docker/cli/vendor/github.com/moby/moby/api/pkg/stdcopy/stdcopy.go:130 +0x344\ngithub.com/docker/cli/cli/command/container.(*hijackedIOStreamer).beginOutputStream.func1()\n\t/go/src/github.com/docker/cli/cli/command/container/hijack.go:152 +0x9c\ncreated by github.com/docker/cli/cli/command/container.(*hijackedIOStreamer).beginOutputStream in goroutine 98\n\t/go/src/github.com/docker/cli/cli/command/container/hijack.go:141 +0xa4\n",
+        "stderr": "panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x2 addr=0x18 pc=0xPTR]\n\ngoroutine N [running]:\ngithub.com/docker/cli/vendor/github.com/moby/moby/api/pkg/stdcopy.StdCopy({0xPTR, 0xPTR}, {0x0, 0x0}, {0xPTR, 0xPTR})\n\t/go/src/github.com/docker/cli/vendor/github.com/moby/moby/api/pkg/stdcopy/stdcopy.go:130 +0x344\ngithub.com/docker/cli/cli/command/container.(*hijackedIOStreamer).beginOutputStream.func1()\n\t/go/src/github.com/docker/cli/cli/command/container/hijack.go:152 +0x9c\ncreated by github.com/docker/cli/cli/command/container.(*hijackedIOStreamer).beginOutputStream in goroutine N\n\t/go/src/github.com/docker/cli/cli/command/container/hijack.go:141 +0xa4\n",
         "code": 2,
         "requests": [
           "POST /containers/47526b77bdb85d1a05787a72a4e2a233c61dbb718e51cfb0bc1350dcf4fba786/attach?stdout=1\u0026stream=1",

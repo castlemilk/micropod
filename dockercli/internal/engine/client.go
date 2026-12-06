@@ -483,3 +483,75 @@ func (c *Client) Identify(ctx context.Context) (Identity, error) {
 	}
 	return Identity{Ping: p, Micropod: v.Platform.Name == PlatformName, Via: "version"}, nil
 }
+
+// DialUnix is a new connection to a unix socket engine; nil, nil for an
+// engine reached another way. A request that carries a registry login is
+// sent on such a connection once Micropod's service has verified its
+// listener (RequestOn), never on one the pool may open later.
+func (c *Client) DialUnix(ctx context.Context) (*net.UnixConn, error) {
+	if !strings.HasPrefix(c.host, "unix://") {
+		return nil, nil
+	}
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return nil, c.connectError(ctx, err)
+	}
+	unix, ok := conn.(*net.UnixConn)
+	if !ok {
+		conn.Close()
+		return nil, nil
+	}
+	return unix, nil
+}
+
+// RequestOn is Request on conn alone: that connection, and no other, carries
+// it (and is closed with the response's body). A status of 400 or more is an
+// *APIError.
+func (c *Client) RequestOn(ctx context.Context, conn net.Conn, method, path string, query url.Values,
+	body io.Reader, header http.Header) (*http.Response, error) {
+	v, err := c.APIVersion(ctx)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	used := false
+	var mu sync.Mutex
+	transport := &http.Transport{
+		DisableCompression: true,
+		DisableKeepAlives:  true,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if used {
+				return nil, errors.New("the verified connection was already used")
+			}
+			used = true
+			return conn, nil
+		},
+	}
+	u := url.URL{Scheme: c.scheme, Host: c.addr, Path: "/v" + v + path}
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	for k, vs := range header {
+		for _, val := range vs {
+			req.Header.Add(k, val)
+		}
+	}
+	req.Header.Set("User-Agent", c.userAgent)
+	resp, err := (&http.Client{Transport: transport}).Do(req)
+	if err != nil {
+		conn.Close()
+		return nil, c.connectError(ctx, err)
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		return nil, readAPIError(resp)
+	}
+	return resp, nil
+}

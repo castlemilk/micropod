@@ -103,12 +103,13 @@ final class RegistryCredentialRoutesTests: XCTestCase {
 
     /// The service as the registry socket runs it, with the peer admitted.
     private func serve(
-        _ store: MemoryStore, _ method: HTTPMethod, _ path: String, _ body: String = "", admit: Bool = true
+        _ store: MemoryStore, _ method: HTTPMethod, _ path: String, _ body: String = "", admit: Bool = true,
+        engine: Bool = true
     ) -> (status: Int, body: [String: Any], text: String) {
         let service = RegistryCredentialService(store: store)
         let (status, data) = service.handle(
             method: method, segments: path.split(separator: "/").map(String.init), body: Data(body.utf8),
-            secretPeer: { admit ? nil : "not Micropod's" })
+            secretPeer: { admit ? nil : "not Micropod's" }, engine: { engine ? nil : "not Micropod's engine" })
         return (
             status, (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:],
             String(decoding: data, as: UTF8.self)
@@ -170,6 +171,21 @@ final class RegistryCredentialRoutesTests: XCTestCase {
         XCTAssertEqual(serve(store, .get, "/v1/registry/credentials", admit: false).status, 200)
     }
 
+    /// A secret is read out only for an engine connection whose listener is
+    /// Micropod's signed engine: 403 otherwise, and the store is never asked
+    /// for it. Storing and removing need no engine.
+    func testASecretIsReadOutOnlyForMicropodsEngine() {
+        let store = MemoryStore()
+        try? store.store(RegistryCredential(server: "ghcr.io", username: "octo", password: "pw"))
+        let reply = serve(store, .get, "/v1/registry/credentials/ghcr.io", engine: false)
+        XCTAssertEqual(reply.status, 403)
+        XCTAssertFalse(reply.text.contains("pw"))
+        XCTAssertEqual(serve(store, .post, "/v1/registry/credentials/engine", engine: false).status, 403)
+        XCTAssertEqual(serve(store, .post, "/v1/registry/credentials/engine").status, 200)
+        XCTAssertEqual(store.calls, ["store ghcr.io"], "the store was asked for a secret: \(store.calls)")
+        XCTAssertEqual(serve(store, .delete, "/v1/registry/credentials/ghcr.io", engine: false).status, 200)
+    }
+
     /// The owner's API socket lists and nothing more: it cannot tell which
     /// program asks.
     func testTheAPISocketListsAndServesNoSecret() async {
@@ -213,12 +229,41 @@ final class RegistryCredentialRoutesTests: XCTestCase {
         XCTAssertEqual(reply.body["error"] as? String, "the login keychain is locked")
     }
 
-    /// One request over a unix socket, as micropod-docker sends it.
-    private func request(_ path: String, _ head: String, body: String = "") throws -> (Int, String) {
+    /// One request over a unix socket, as micropod-docker sends it: with
+    /// `passing`'s descriptor attached (SCM_RIGHTS) when given.
+    private func request(_ path: String, _ head: String, body: String = "", passing: Int32? = nil) throws -> (
+        Int, String
+    ) {
         let fd = try RuntimeUnixSocket.connect(path, expectedUID: getuid())
         defer { close(fd) }
-        try RuntimeUnixSocket.write(
-            Data((head + "\r\nHost: micropod\r\nContent-Length: \(body.utf8.count)\r\n\r\n" + body).utf8), to: fd)
+        let bytes = Array((head + "\r\nHost: micropod\r\nContent-Length: \(body.utf8.count)\r\n\r\n" + body).utf8)
+        if let passing {
+            // struct cmsghdr { u32 len; i32 level; i32 type; } and one int.
+            var control = [UInt8](repeating: 0, count: 16)
+            control.withUnsafeMutableBytes { raw in
+                raw.storeBytes(of: UInt32(16), toByteOffset: 0, as: UInt32.self)
+                raw.storeBytes(of: SOL_SOCKET, toByteOffset: 4, as: Int32.self)
+                raw.storeBytes(of: SCM_RIGHTS, toByteOffset: 8, as: Int32.self)
+                raw.storeBytes(of: passing, toByteOffset: 12, as: Int32.self)
+            }
+            var data = bytes
+            let sent = data.withUnsafeMutableBytes { dataBytes in
+                control.withUnsafeMutableBytes { controlBytes -> Int in
+                    var vector = iovec(iov_base: dataBytes.baseAddress, iov_len: dataBytes.count)
+                    return withUnsafeMutablePointer(to: &vector) { pointer in
+                        var message = msghdr()
+                        message.msg_iov = pointer
+                        message.msg_iovlen = 1
+                        message.msg_control = controlBytes.baseAddress
+                        message.msg_controllen = socklen_t(controlBytes.count)
+                        return sendmsg(fd, &message, 0)
+                    }
+                }
+            }
+            XCTAssertEqual(sent, bytes.count)
+        } else {
+            try RuntimeUnixSocket.write(Data(bytes), to: fd)
+        }
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
@@ -229,6 +274,81 @@ final class RegistryCredentialRoutesTests: XCTestCase {
         let text = String(decoding: data, as: UTF8.self)
         let status = Int(text.split(separator: " ").dropFirst().first ?? "") ?? -1
         return (status, text.components(separatedBy: "\r\n\r\n").last ?? "")
+    }
+
+    /// A listener on a path of its own, and a connection to it: an engine
+    /// connection to pass.
+    private func listener(_ path: String) throws -> (listening: Int32, connected: Int32) {
+        let listening = try RuntimeUnixSocket.open()
+        var address = try RuntimeUnixSocket.address(path)
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listening, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(bound, 0)
+        XCTAssertEqual(listen(listening, 4), 0)
+        let connected = try RuntimeUnixSocket.connect(path, expectedUID: getuid())
+        return (listening, connected)
+    }
+
+    /// The listener path a passed descriptor is connected to.
+    private static func peerPath(_ fd: Int32) -> String? {
+        var address = sockaddr_un()
+        var length = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let result = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &length) }
+        }
+        guard result == 0 else { return nil }
+        return withUnsafeBytes(of: address.sun_path) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+    }
+
+    /// The engine connection travels with the request (SCM_RIGHTS) and is
+    /// what the engine check is asked about: a connection to the genuine
+    /// listener gets the secret, one to another listener, or none, does not.
+    func testTheEngineConnectionTravelsWithTheRequest() throws {
+        let dir = URL(fileURLWithPath: "/tmp/mp-rs-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let genuine = dir.appendingPathComponent("engine.sock").path
+        let impostor = dir.appendingPathComponent("x.sock").path
+        let seen = Seen()
+        let store = MemoryStore()
+        try store.store(RegistryCredential(server: "ghcr.io", username: "octo", password: "pw"))
+        let socket = RegistryCredentialSocket(
+            path: dir.appendingPathComponent("registry.sock").path, store: store, secretPeer: { _ in nil },
+            engine: { fd in
+                let path = Self.peerPath(fd)
+                seen.append(path ?? "?")
+                return path == genuine ? nil : "its listener is not Micropod's signed engine"
+            })
+        try socket.start()
+        defer { socket.stop() }
+        let good = try listener(genuine)
+        let bad = try listener(impostor)
+        defer { [good.listening, good.connected, bad.listening, bad.connected].forEach { close($0) } }
+        var (status, body) = try request(
+            socket.path, "GET /v1/registry/credentials/ghcr.io HTTP/1.1", passing: good.connected)
+        XCTAssertEqual(status, 200, body)
+        XCTAssertTrue(body.contains(#""password":"pw""#), body)
+        (status, body) = try request(
+            socket.path, "GET /v1/registry/credentials/ghcr.io HTTP/1.1", passing: bad.connected)
+        XCTAssertEqual(status, 403, body)
+        XCTAssertFalse(body.contains("pw"), body)
+        (status, body) = try request(socket.path, "GET /v1/registry/credentials/ghcr.io HTTP/1.1")
+        XCTAssertEqual(status, 403, body)
+        XCTAssertEqual(seen.values, [genuine, impostor], "the engine check was asked about \(seen.values)")
+        XCTAssertEqual(
+            store.calls.filter { $0.hasPrefix("get") }, ["get ghcr.io"], "the store was asked for a refused secret")
+    }
+
+    final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [String] = []
+        func append(_ value: String) { lock.withLock { list.append(value) } }
+        var values: [String] { lock.withLock { list } }
     }
 
     /// The real socket and the real code check: this test process is not
@@ -262,13 +382,18 @@ final class RegistryCredentialRoutesTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("registry.sock").path
         let store = MemoryStore()
-        let socket = RegistryCredentialSocket(path: path, store: store, secretPeer: { _ in nil })
+        let socket = RegistryCredentialSocket(path: path, store: store, secretPeer: { _ in nil }, engine: { _ in nil })
         try socket.start()
         defer { socket.stop() }
         var (status, body) = try request(
             path, "PUT /v1/registry/credentials/ghcr.io HTTP/1.1", body: #"{"username":"u","password":"p"}"#)
         XCTAssertEqual(status, 200, body)
-        (status, body) = try request(path, "GET /v1/registry/credentials/ghcr.io HTTP/1.1")
+        let engine = try listener(dir.appendingPathComponent("engine.sock").path)
+        defer {
+            close(engine.listening)
+            close(engine.connected)
+        }
+        (status, body) = try request(path, "GET /v1/registry/credentials/ghcr.io HTTP/1.1", passing: engine.connected)
         XCTAssertEqual(status, 200, body)
         XCTAssertTrue(body.contains(#""password":"p""#), body)
         (status, _) = try request(path, "GET /elsewhere HTTP/1.1")
@@ -320,7 +445,8 @@ final class MicropodSignedPeerTests: XCTestCase {
         var code: SecStaticCode?
         var rule: SecRequirement?
         guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code,
-            SecRequirementCreateWithString(MicropodSignedPeer.requirement as CFString, [], &rule) == errSecSuccess,
+            SecRequirementCreateWithString(
+                MicropodSignedPeer.requirement(MicropodSignedPeer.identifiers) as CFString, [], &rule) == errSecSuccess,
             let rule
         else { return false }
         return SecStaticCodeCheckValidity(code, [], rule) == errSecSuccess
@@ -335,5 +461,21 @@ final class MicropodSignedPeerTests: XCTestCase {
         XCTAssertTrue(admits(macOS + "micropod-cli"), "the signed CLI is not admitted")
         XCTAssertFalse(admits(macOS + "MicropodAPI"), "the API's identifier is admitted")
         XCTAssertFalse(admits(CommandLine.arguments[0]), "this unsigned test process is admitted")
+    }
+
+    /// The real engine check against this Mac's machine socket: its listener
+    /// here is the installed release's micropod-vmm (Developer ID, hardened
+    /// runtime), so it is admitted; a listener of this test process is not.
+    func testTheMachineSocketsListenerIsMicropodsSignedEngine() throws {
+        guard ProcessInfo.processInfo.environment["MICROPOD_PEER_TESTS"] == "1" else {
+            throw XCTSkip("set MICROPOD_PEER_TESTS=1 with Micropod's machine running")
+        }
+        let machine = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+            ".micropod/hvf/run/docker.sock"
+        ).path
+        let fd = try RuntimeUnixSocket.connect(machine, expectedUID: getuid())
+        defer { close(fd) }
+        XCTAssertNil(MicropodSignedPeer.checkEngine(fd), "the machine socket's listener is not admitted")
+        XCTAssertNotNil(MicropodSignedPeer.check(fd), "the VMM is admitted as a docker command")
     }
 }

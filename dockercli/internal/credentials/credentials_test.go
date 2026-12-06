@@ -1,6 +1,7 @@
 package credentials
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -90,30 +92,33 @@ func TestEncodeIsDockers(t *testing.T) {
 	}
 }
 
-// fakeAPI serves handler on a unix socket, as Micropod's API serves
-// api.sock.
-func fakeAPI(t *testing.T, handler http.HandlerFunc) string {
+// fakeAPI serves handler on a registry socket (0600) and an API socket of
+// this one process, as Micropod's API serves both.
+func fakeAPI(t *testing.T, handler http.HandlerFunc) Sockets {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "cred")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	socket := filepath.Join(dir, "api.sock")
-	l, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
+	sockets := Sockets{Registry: filepath.Join(dir, "registry.sock"), API: filepath.Join(dir, "api.sock")}
+	for _, socket := range []string{sockets.Registry, sockets.API} {
+		l, err := net.Listen("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(socket, 0o600)
+		srv := &http.Server{Handler: handler}
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(func() { srv.Close() })
 	}
-	srv := &http.Server{Handler: handler}
-	go func() { _ = srv.Serve(l) }()
-	t.Cleanup(func() { srv.Close() })
-	return socket
+	return sockets
 }
 
 func TestTheStoreAsksMicropodsAPI(t *testing.T) {
 	var seen []string
 	logins := map[string]string{}
-	socket := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+	sockets := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.URL.EscapedPath())
 		server := strings.TrimPrefix(r.URL.Path, "/v1/registry/credentials/")
 		switch r.Method {
@@ -138,9 +143,9 @@ func TestTheStoreAsksMicropodsAPI(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]bool{"removed": had})
 		}
 	})
-	s := NewStore(socket)
+	s := NewStore(sockets)
 	ctx := context.Background()
-	if l, err := s.Get(ctx, "ghcr.io"); l != nil || err != nil {
+	if l, err := s.GetFor(ctx, "ghcr.io", nil); l != nil || err != nil {
 		t.Fatalf("no login: %v %v", l, err)
 	}
 	if err := s.Put(ctx, Login{Server: "ghcr.io", Username: "octo", Password: "pw"}); err != nil {
@@ -152,7 +157,7 @@ func TestTheStoreAsksMicropodsAPI(t *testing.T) {
 	if logins["localhost:5000"] != `{"identityToken":"tok","username":"u"}` {
 		t.Errorf("an identity token stored as %s", logins["localhost:5000"])
 	}
-	if l, err := s.Get(ctx, "ghcr.io"); err != nil || l.Username != "octo" || l.Password != "pw" {
+	if l, err := s.GetFor(ctx, "ghcr.io", nil); err != nil || l.Username != "octo" || l.Password != "pw" {
 		t.Fatalf("%+v %v", l, err)
 	}
 	if removed, err := s.Erase(ctx, "ghcr.io"); !removed || err != nil {
@@ -169,7 +174,10 @@ func TestTheStoreAsksMicropodsAPI(t *testing.T) {
 func TestAStoreThatCannotBeAskedSaysWhy(t *testing.T) {
 	ctx := context.Background()
 	var unavailable *UnavailableError
-	_, err := NewStore(filepath.Join(t.TempDir(), "api.sock")).Get(ctx, "ghcr.io")
+	var refused *RefusedError
+	dir := t.TempDir()
+	_, err := NewStore(Sockets{Registry: filepath.Join(dir, "registry.sock"), API: filepath.Join(dir, "api.sock")}).
+		GetFor(ctx, "ghcr.io", nil)
 	if !errors.As(err, &unavailable) || !strings.Contains(err.Error(), "its API is not serving ") {
 		t.Errorf("no API: %v", err)
 	}
@@ -177,25 +185,59 @@ func TestAStoreThatCannotBeAskedSaysWhy(t *testing.T) {
 		w.WriteHeader(503)
 		_, _ = w.Write([]byte(`{"error":"the login keychain is not available to Micropod (locked)"}`))
 	})
-	_, err = NewStore(locked).Get(ctx, "ghcr.io")
+	_, err = NewStore(locked).GetFor(ctx, "ghcr.io", nil)
 	if !errors.As(err, &unavailable) || err.Error() != "Micropod's registry logins are unavailable: the login keychain is not available to Micropod (locked)" {
 		t.Errorf("a locked keychain: %v", err)
+	}
+	forbidden := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(403)
+		_, _ = w.Write([]byte(`{"error":"its listener is not Micropod's signed engine"}`))
+	})
+	if _, err := NewStore(forbidden).GetFor(ctx, "ghcr.io", nil); !errors.As(err, &refused) ||
+		err.Error() != "its listener is not Micropod's signed engine" {
+		t.Errorf("refused: %v", err)
 	}
 	old := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(404)
 		_, _ = w.Write([]byte(`{"error":"not found: GET /v1/registry/credentials/ghcr.io"}`))
 	})
-	_, err = NewStore(old).Get(ctx, "ghcr.io")
+	_, err = NewStore(old).GetFor(ctx, "ghcr.io", nil)
 	if !errors.As(err, &unavailable) || !strings.Contains(err.Error(), "does not keep registry logins (update Micropod)") {
 		t.Errorf("an API from before the store: %v", err)
 	}
-	if _, err := NewStore("").Get(ctx, "ghcr.io"); !errors.As(err, &unavailable) {
-		t.Errorf("MICROPOD_API_SOCK=off: %v", err)
+	if got := Socket("/h"); got.Registry != "/h/.micropod/registry.sock" || got.API != "/h/.micropod/api.sock" {
+		t.Errorf("default: %+v", got)
 	}
-	if got := Socket(func(k string) string { return map[string]string{SocketEnv: "off"}[k] }, "/h"); got != "" {
-		t.Errorf("off: %q", got)
+}
+
+// Before a PUT (a password) the registry socket must be a 0600 socket of
+// this user's served by the process that serves the API socket.
+func TestAPasswordGoesOnlyToTheAPIsOwnRegistrySocket(t *testing.T) {
+	ctx := context.Background()
+	ok := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{}`)) })
+	if err := NewStore(ok).Put(ctx, Login{Server: "ghcr.io", Username: "u", Password: "p"}); err != nil {
+		t.Fatalf("the API's own sockets: %v", err)
 	}
-	if got := Socket(func(string) string { return "" }, "/h"); got != "/h/.micropod/registry.sock" {
-		t.Errorf("default: %q", got)
+	if err := os.Chmod(ok.Registry, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	var refused *RefusedError
+	if err := NewStore(ok).Put(ctx, Login{Server: "ghcr.io", Username: "u", Password: "p"}); !errors.As(err, &refused) {
+		t.Fatalf("a socket others may open: %v", err)
+	}
+	_ = os.Chmod(ok.Registry, 0o600)
+	// An API socket served by another process: a stand-in registry socket.
+	other := filepath.Join(t.TempDir(), "x")
+	cmd := exec.Command("/usr/bin/python3", "-c", `import socket,sys,time
+s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); print("ready", flush=True); time.sleep(30)`, other)
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Skip("no python3 to stand in another process")
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	_, _ = bufio.NewReader(out).ReadString('\n')
+	err := NewStore(Sockets{Registry: ok.Registry, API: other}).Put(ctx, Login{Server: "ghcr.io", Username: "u", Password: "p"})
+	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "is not served by Micropod's API") {
+		t.Fatalf("a registry socket another process serves: %v", err)
 	}
 }

@@ -291,7 +291,11 @@ func StartWith(moby bool) (*Engine, error) {
 // Close stops the engine.
 func (e *Engine) Close() {
 	_ = e.srv.Close()
-	_ = os.RemoveAll(e.dir)
+	if e.dir != "" {
+		_ = os.RemoveAll(e.dir)
+	} else {
+		_ = os.Remove(e.Socket)
+	}
 }
 
 // Requests are the requests answered so far (pings left out).
@@ -1941,4 +1945,18 @@ func (r Request) Normalized(normalizeBody func([]byte) string) string {
 		s += " X-Registry-Auth=" + normalizeBody(r.Auth)
 	}
 	return s
+}
+
+// StartAt serves a new world (as the Micropod engine) on a socket at path,
+// which Close removes.
+func StartAt(path string) (*Engine, error) {
+	e := New()
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	e.Socket, e.listener, e.Host = path, l, "unix://"+path
+	e.srv = &http.Server{Handler: http.HandlerFunc(e.serve)}
+	go func() { _ = e.srv.Serve(l) }()
+	return e, nil
 }

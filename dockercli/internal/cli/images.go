@@ -59,8 +59,7 @@ func (c *CLI) pullImage(ctx context.Context, client *engine.Client, image, platf
 	if platform != "" {
 		q.Set("platform", platform)
 	}
-	header, hint := c.authHeader(ctx, image)
-	resp, err := client.Request(ctx, "POST", "/images/create", q, nil, header)
+	resp, hint, err := c.registryRequest(ctx, client, domainOf(image), "POST", "/images/create", q, nil, nil)
 	if err != nil {
 		return withAuthHint(err, hint)
 	}
@@ -112,8 +111,7 @@ func (c *CLI) pullCommand(name string) *cobra.Command {
 			if platform != "" {
 				q.Set("platform", platform)
 			}
-			header, hint := c.authHeader(ctx, ref.String())
-			resp, err := client.Request(ctx, "POST", "/images/create", q, nil, header)
+			resp, hint, err := c.registryRequest(ctx, client, reference.Domain(ref), "POST", "/images/create", q, nil, nil)
 			if err != nil {
 				return withAuthHint(err, hint)
 			}

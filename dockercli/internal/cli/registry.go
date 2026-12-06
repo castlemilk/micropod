@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -45,7 +46,7 @@ const (
 
 // credentialStore is Micropod's store of registry logins.
 func (c *CLI) credentialStore() *credentials.Store {
-	return credentials.NewStore(credentials.Socket(c.getenv, c.home))
+	return credentials.NewStore(credentials.Socket(c.home))
 }
 
 // dockerAuth is what docker's own configuration holds.
@@ -60,13 +61,13 @@ func (c *CLI) dockerAuth() *credentials.Docker {
 	return d
 }
 
-// machineEngine reports whether the engine this command talks to is this
-// Mac's own Micropod engine, decided by the socket's path in Micropod's
-// layout, never by what the engine says it is: a unix socket that, its
+// machineEngine is a cheap first check of whether the engine this command
+// talks to may be this Mac's own Micropod engine: a unix socket that, its
 // links resolved, is the machine's Docker socket or lies under the
-// machine's run directory, and is a socket of this user's. Anything else
-// (tcp://, another socket, a fake engine that answers Micropod-Engine: 1)
-// is not: Micropod's stored logins are not sent to it.
+// machine's run directory, and is a socket of this user's. It decides
+// nothing alone: a stored login is read out only once Micropod's service
+// has verified the listener on the very connection it will be sent on
+// (registryRequest). host is the engine's address.
 func (c *CLI) machineEngine(ctx context.Context) (bool, string) {
 	d, err := c.Decide(ctx)
 	if err != nil {
@@ -97,71 +98,122 @@ func (c *CLI) machineEngine(ctx context.Context) (bool, string) {
 	return true, d.Host
 }
 
-// registryAuth is the login docker would send for a registry domain
-// ("docker.io", "ghcr.io"): DOCKER_AUTH_CONFIG's, else Micropod's, else
-// config.json's; none ({}) otherwise. Micropod's goes only to this Mac's
-// own engine (toEngine with machineEngine) or straight to the registry
-// itself (!toEngine, search's own request); for any other engine it is
-// withheld, with one stderr line saying so. hint, when not "", says why a
-// refusal by the registry may be for want of a login this command could
-// not read.
-func (c *CLI) registryAuth(ctx context.Context, domain string, toEngine bool) (auth credentials.AuthConfig, hint string) {
-	key := credentials.ConfigKey(domain)
-	d := c.dockerAuth()
-	if a, ok := credentials.LookupIn(d.Env, key); ok {
-		return a, ""
+// withhold says, once per registry, that Micropod's login for it was not
+// sent, and why.
+func (c *CLI) withhold(domain, host, why string) {
+	if c.withheld[domain] {
+		return
 	}
-	storeKey, _ := credentials.Key(domain)
-	store := c.credentialStore()
-	var err error
-	if mine, host := c.machineEngine(ctx); !toEngine || mine {
-		var login *credentials.Login
-		login, err = store.Get(ctx, storeKey)
-		if login != nil {
-			return credentials.AuthConfig{Username: login.Username, Password: login.Password,
-				IdentityToken: login.IdentityToken, ServerAddress: key}, ""
-		}
-	} else if has, _ := store.Has(ctx, storeKey); has && !c.withheld[storeKey] {
-		if c.withheld == nil {
-			c.withheld = map[string]bool{}
-		}
-		c.withheld[storeKey] = true
-		fmt.Fprintf(c.streams.Err, "micropod docker: Micropod's login for %s is not sent to %s: it is not this Mac's "+
-			"Micropod engine\n", domain, host)
+	if c.withheld == nil {
+		c.withheld = map[string]bool{}
 	}
-	if a, ok := credentials.LookupIn(d.Auths, key); ok {
-		return a, ""
+	c.withheld[domain] = true
+	fmt.Fprintf(c.streams.Err, "micropod docker: Micropod's login for %s is not sent to %s: %s; this engine gets "+
+		"DOCKER_AUTH_CONFIG's or config.json's logins only\n", domain, host, why)
+}
+
+// helperHint is why a registry may refuse for want of a login this command
+// could not read: one docker keeps in a credential helper.
+func (c *CLI) helperHint(d *credentials.Docker, domain, key string) string {
+	helper := d.Helper(key)
+	if helper == "" {
+		return ""
 	}
 	arg := domain
 	if key == credentials.IndexServer {
 		arg = ""
 	}
-	if helper := d.Helper(key); helper != "" {
-		cfg, _ := c.Config()
-		path := "config.json"
-		if cfg != nil {
-			path = cfg.Path()
-		}
-		return credentials.AuthConfig{}, fmt.Sprintf("micropod docker: %s keeps the login for %s in "+
-			"docker-credential-%s, which Micropod's docker command does not run; `docker login%s` stores one for "+
-			"Micropod", path, domain, helper, strings.TrimRight(" "+arg, " "))
+	path := "config.json"
+	if cfg, _ := c.Config(); cfg != nil {
+		path = cfg.Path()
 	}
-	var unavailable *credentials.UnavailableError
-	if errors.As(err, &unavailable) {
-		return credentials.AuthConfig{}, "micropod docker: " + unavailable.Error()
-	}
-	return credentials.AuthConfig{}, ""
+	return fmt.Sprintf("micropod docker: %s keeps the login for %s in docker-credential-%s, which Micropod's "+
+		"docker command does not run; `docker login%s` stores one for Micropod", path, domain, helper,
+		strings.TrimRight(" "+arg, " "))
 }
 
-// authHeader is the X-Registry-Auth header for image's registry, sent to
-// the engine.
-func (c *CLI) authHeader(ctx context.Context, image string) (http.Header, string) {
-	domain := "docker.io"
-	if named, err := reference.ParseNormalizedNamed(image); err == nil {
-		domain = reference.Domain(named)
+// dockerLogin is the login the user gave docker itself for domain:
+// DOCKER_AUTH_CONFIG's, else config.json's plaintext auths (read, never
+// written): theirs to send wherever they point the command.
+func (c *CLI) dockerLogin(domain string, fromEnv bool) (credentials.AuthConfig, bool) {
+	key := credentials.ConfigKey(domain)
+	d := c.dockerAuth()
+	if fromEnv {
+		return credentials.LookupIn(d.Env, key)
 	}
-	auth, hint := c.registryAuth(ctx, domain, true)
-	return http.Header{"X-Registry-Auth": {auth.Encode()}}, hint
+	return credentials.LookupIn(d.Auths, key)
+}
+
+// registryRequest sends one request to the engine with the registry login
+// docker would send for domain:
+//   - DOCKER_AUTH_CONFIG's, the user's own;
+//   - else Micropod's stored login, which Micropod's service reads out only
+//     to Micropod's signed docker command and only for a connection to this
+//     engine whose listener it has verified to be Micropod's signed engine
+//     (the descriptor travels with the request, SCM_RIGHTS); the request
+//     then goes on that connection alone;
+//   - else config.json's plaintext login;
+//   - else none ({}), as docker sends.
+//
+// A stored login held back is said once on stderr. hint is why a refusal
+// by the registry may be for want of a login this command could not read.
+func (c *CLI) registryRequest(ctx context.Context, client *engine.Client, domain, method, path string,
+	q url.Values, body io.Reader, header http.Header) (*http.Response, string, error) {
+	if header == nil {
+		header = http.Header{}
+	}
+	if a, ok := c.dockerLogin(domain, true); ok {
+		header.Set("X-Registry-Auth", a.Encode())
+		resp, err := client.Request(ctx, method, path, q, body, header)
+		return resp, "", err
+	}
+	key := credentials.ConfigKey(domain)
+	storeKey, _ := credentials.Key(domain)
+	store := c.credentialStore()
+	var hint string
+	if mine, host := c.machineEngine(ctx); mine {
+		conn, err := client.DialUnix(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		if conn != nil {
+			login, err := store.GetFor(ctx, storeKey, conn)
+			var refused *credentials.RefusedError
+			var unavailable *credentials.UnavailableError
+			switch {
+			case login != nil:
+				a := credentials.AuthConfig{Username: login.Username, Password: login.Password,
+					IdentityToken: login.IdentityToken, ServerAddress: key}
+				header.Set("X-Registry-Auth", a.Encode())
+				resp, err := client.RequestOn(ctx, conn, method, path, q, body, header)
+				return resp, "", err
+			case errors.As(err, &refused):
+				c.withhold(domain, host, refused.Reason)
+			case errors.As(err, &unavailable):
+				hint = "micropod docker: " + unavailable.Error()
+			}
+			conn.Close()
+		}
+	} else if has, _ := store.Has(ctx, storeKey); has {
+		c.withhold(domain, host, "it is not this Mac's Micropod engine")
+	}
+	a, _ := c.dockerLogin(domain, false)
+	header.Set("X-Registry-Auth", a.Encode())
+	if a.Empty() && a.Username == "" {
+		if h := c.helperHint(c.dockerAuth(), domain, key); h != "" {
+			hint = h
+		}
+	}
+	resp, err := client.Request(ctx, method, path, q, body, header)
+	return resp, hint, err
+}
+
+// domainOf is an image reference's registry ("docker.io" for Docker Hub).
+func domainOf(image string) string {
+	if named, err := reference.ParseNormalizedNamed(image); err == nil {
+		return reference.Domain(named)
+	}
+	return "docker.io"
 }
 
 // withAuthHint adds hint to err when err is the registry refusing a
@@ -329,30 +381,50 @@ func (c *CLI) runLogin(cmd *cobra.Command, o loginOptions) error {
 	if err != nil {
 		return err
 	}
-	if mine, host := c.machineEngine(ctx); !mine {
+	mine, host := c.machineEngine(ctx)
+	if !mine {
 		return fmt.Errorf("micropod docker: %s is not this Mac's Micropod engine; Micropod logs in only through its "+
 			"own engine, and does not send its stored logins to another (`docker context use micropod`, or unset "+
 			"DOCKER_HOST, addresses it)", host)
 	}
 	store := c.credentialStore()
 	var stored credentials.AuthConfig
+	var storedConn *net.UnixConn
 	if o.user == "" && o.password == "" {
-		if login, err := store.Get(ctx, key); err == nil && login != nil && login.Password != "" {
+		conn, err := client.DialUnix(ctx)
+		if err != nil {
+			return err
+		}
+		login, err := store.GetFor(ctx, key, conn)
+		var refused *credentials.RefusedError
+		switch {
+		case errors.As(err, &refused):
+			conn.Close()
+			return loginRefused(host, refused)
+		case login != nil && login.Password != "":
 			stored = credentials.AuthConfig{Username: login.Username, Password: login.Password, ServerAddress: address}
-		} else if a, ok := credentials.LookupIn(c.dockerAuth().Auths, address); ok && a.Username != "" && a.Password != "" {
-			// A plaintext login docker left in config.json: tried, and
-			// kept in Micropod's store when it works.
-			a.ServerAddress = address
-			stored = a
+			storedConn = conn
+		default:
+			conn.Close()
+			if a, ok := credentials.LookupIn(c.dockerAuth().Auths, address); ok && a.Username != "" && a.Password != "" {
+				// A plaintext login docker left in config.json: tried, and
+				// kept in Micropod's store when it works.
+				a.ServerAddress = address
+				stored = a
+			}
 		}
 	}
 	var status string
 	err = errors.New("no stored login")
 	if stored.Username != "" && stored.Password != "" {
-		status, err = c.loginWithStored(ctx, client, store, key, stored)
+		status, err = c.loginWithStored(ctx, client, storedConn, host, store, key, stored)
 	}
 	if err != nil {
-		status, err = c.loginUser(ctx, client, store, key, o, stored.Username, address, hub)
+		var refused *credentials.RefusedError
+		if errors.As(err, &refused) {
+			return err
+		}
+		status, err = c.loginUser(ctx, client, host, store, key, o, stored.Username, address, hub)
 		if err != nil {
 			return err
 		}
@@ -363,8 +435,44 @@ func (c *CLI) runLogin(cmd *cobra.Command, o loginOptions) error {
 	return nil
 }
 
-func (c *CLI) loginWithStored(ctx context.Context, client *engine.Client, store *credentials.Store, key string,
-	auth credentials.AuthConfig) (string, error) {
+// loginRefused is a login refused because the connection it would go on is
+// not to Micropod's signed engine (or this program is not Micropod's).
+func loginRefused(host string, refused *credentials.RefusedError) error {
+	return &credentials.RefusedError{Reason: fmt.Sprintf("micropod docker: no login is sent to %s: %s", host,
+		refused.Reason)}
+}
+
+// verifiedConn is a new connection to the engine whose listener Micropod's
+// service has verified to be Micropod's signed engine: the only kind a
+// password is sent on.
+func (c *CLI) verifiedConn(ctx context.Context, client *engine.Client, host string,
+	store *credentials.Store) (*net.UnixConn, error) {
+	conn, err := client.DialUnix(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, loginRefused(host, &credentials.RefusedError{Reason: "it is not a unix socket"})
+	}
+	if err := store.VerifyEngine(ctx, conn); err != nil {
+		conn.Close()
+		var refused *credentials.RefusedError
+		if errors.As(err, &refused) {
+			return nil, loginRefused(host, refused)
+		}
+		return nil, fmt.Errorf("micropod docker: %w", err)
+	}
+	return conn, nil
+}
+
+func (c *CLI) loginWithStored(ctx context.Context, client *engine.Client, conn *net.UnixConn, host string,
+	store *credentials.Store, key string, auth credentials.AuthConfig) (string, error) {
+	if conn == nil {
+		var err error
+		if conn, err = c.verifiedConn(ctx, client, host, store); err != nil {
+			return "", err
+		}
+	}
 	fmt.Fprint(c.streams.Err, "Authenticating with existing credentials...")
 	if auth.Username != "" {
 		fmt.Fprintf(c.streams.Err, " [Username: %s]", auth.Username)
@@ -373,7 +481,7 @@ func (c *CLI) loginWithStored(ctx context.Context, client *engine.Client, store 
 	printNote(c.streams.Err, stream.IsTerminal(c.streams.Err), false,
 		"To login with a different account, run 'docker logout' followed by 'docker login'")
 	fmt.Fprint(c.streams.Err, "\n\n")
-	status, token, err := registryLogin(ctx, client, auth)
+	status, token, err := registryLogin(ctx, client, conn, auth)
 	if err != nil {
 		var api *engine.APIError
 		if errors.As(err, &api) && api.Status == http.StatusUnauthorized {
@@ -389,7 +497,7 @@ func (c *CLI) loginWithStored(ctx context.Context, client *engine.Client, store 
 	return status, nil
 }
 
-func (c *CLI) loginUser(ctx context.Context, client *engine.Client, store *credentials.Store, key string,
+func (c *CLI) loginUser(ctx context.Context, client *engine.Client, host string, store *credentials.Store, key string,
 	o loginOptions, defaultUser, address string, hub bool) (string, error) {
 	in := c.stdinFile()
 	terminal := in != nil && term.IsTerminal(int(in.Fd()))
@@ -441,7 +549,11 @@ func (c *CLI) loginUser(ctx context.Context, client *engine.Client, store *crede
 		}
 	}
 	auth := credentials.AuthConfig{Username: user, Password: password, ServerAddress: address}
-	status, token, err := registryLogin(ctx, client, auth)
+	conn, err := c.verifiedConn(ctx, client, host, store)
+	if err != nil {
+		return "", err
+	}
+	status, token, err := registryLogin(ctx, client, conn, auth)
 	if err != nil {
 		return "", err
 	}
@@ -451,16 +563,29 @@ func (c *CLI) loginUser(ctx context.Context, client *engine.Client, store *crede
 	return status, nil
 }
 
-// registryLogin is POST /auth: the engine checks the login with the
-// registry and answers its status and, from some registries, an identity
-// token to keep in place of the password.
-func registryLogin(ctx context.Context, client *engine.Client, auth credentials.AuthConfig) (status, token string, _ error) {
+// registryLogin is POST /auth on conn (a verified connection to Micropod's
+// engine): the engine checks the login with the registry and answers its
+// status and, from some registries, an identity token to keep in place of
+// the password.
+func registryLogin(ctx context.Context, client *engine.Client, conn *net.UnixConn,
+	auth credentials.AuthConfig) (status, token string, _ error) {
+	data, err := json.Marshal(auth)
+	if err != nil {
+		conn.Close()
+		return "", "", err
+	}
+	resp, err := client.RequestOn(ctx, conn, http.MethodPost, "/auth", nil, bytes.NewReader(data),
+		http.Header{"Content-Type": {"application/json"}})
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
 	var out struct {
 		Status        string
 		IdentityToken string
 	}
-	if err := client.JSON(ctx, http.MethodPost, "/auth", nil, auth, &out); err != nil {
-		return "", "", err
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", "", fmt.Errorf("error reading the engine's answer to POST /auth: %w", err)
 	}
 	return out.Status, out.IdentityToken, nil
 }
@@ -618,7 +743,6 @@ func (c *CLI) runPush(cmd *cobra.Command, remote string, all, quiet bool, platfo
 	if err != nil {
 		return err
 	}
-	header, hint := c.authHeader(ctx, ref.String())
 	q := url.Values{}
 	if !all {
 		if t, ok := reference.TagNameOnly(ref).(reference.Tagged); ok {
@@ -628,7 +752,8 @@ func (c *CLI) runPush(cmd *cobra.Command, remote string, all, quiet bool, platfo
 	if platformJSON != "" {
 		q.Set("platform", platformJSON)
 	}
-	resp, err := client.Request(ctx, http.MethodPost, "/images/"+ref.Name()+"/push", q, http.NoBody, header)
+	resp, hint, err := c.registryRequest(ctx, client, reference.Domain(ref), http.MethodPost, "/images/"+ref.Name()+"/push",
+		q, http.NoBody, nil)
 	if err != nil {
 		return withAuthHint(err, hint)
 	}
