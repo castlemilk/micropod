@@ -13,7 +13,9 @@ func init() {
 const (
 	whyComposeConcurrent = "docker compose works on a project's resources concurrently: its progress lines come in the order things happen"
 	whyComposeMapOrder   = "docker compose prints these from a map, in an order that changes from run to run"
-	whyComposeVersion    = "Micropod's compose names Micropod, never Docker's Compose, with the Compose release it matches"
+	whyComposeLogs       = "docker compose reads each container's logs concurrently: lines come in the order they arrive, " +
+		"and a prefix is padded to the widest container name registered so far"
+	whyComposeVersion = "Micropod's compose names Micropod, never Docker's Compose, with the Compose release it matches"
 )
 
 // composeProject is a project in a directory whose name is normalised
@@ -160,6 +162,46 @@ var composeCases = []Case{
 		exact(composeDemo("ps", "-a")...),
 		exact("compose", "-p", "demo", "down"),
 	), composeDemoFiles),
+	withFiles(fake("compose-logs-exec-pull",
+		concurrent(composeLogs("up", "-d")...),
+		Step{Args: composeLogs("logs"), Mode: Exact, SortLines: true, Loose: true, Why: whyComposeLogs},
+		exact(composeLogs("logs", "web")...),
+		exact(composeLogs("logs", "-t", "--tail", "1", "web")...),
+		Step{Args: composeLogs("logs", "--no-log-prefix"), Mode: Exact, SortLines: true, Why: whyComposeConcurrent},
+		exact(composeLogs("exec", "-T", "idle", "echo", "hi")...),
+		exact(composeLogs("exec", "-T", "-e", "A=1", "-u", "nobody", "-w", "/tmp", "idle", "sh", "-c", "exit 3")...),
+		exact(composeLogs("exec", "-T", "nosuch", "true")...),
+		concurrent(composeLogs("pull")...),
+		concurrent(composeLogs("pull", "web")...),
+		concurrent(composeLogs("down")...),
+	), composeLogsFiles),
+	withFiles(fake("compose-run",
+		concurrent(composeDemo("run", "--rm", "-T", "web", "echo", "hi")...),
+		concurrent(composeDemo("run", "-T", "-e", "X=1", "--entrypoint", "sh", "web", "-c", "exit 2")...),
+		concurrent(composeDemo("run", "--no-deps", "-T", "--name", "named", "cache", "echo", "named")...),
+		exact(composeDemo("ps", "-a")...),
+		concurrent(composeDemo("down")...),
+	), composeDemoFiles),
+}
+
+var composeLogsFiles = map[string]string{
+	"logs/compose.yaml": `services:
+  web:
+    image: busybox:1.36.1
+    command: ["echo", "hello from web"]
+    depends_on: [longer-name]
+  longer-name:
+    image: busybox:1.36.1
+    command: ["echo", "hi"]
+    depends_on: [idle]
+  idle:
+    image: alpine:3.19
+    command: ["sleep", "3600"]
+`,
+}
+
+func composeLogs(args ...string) []string {
+	return append([]string{"compose", "--project-directory", "{HOME}/logs"}, args...)
 }
 
 var composeDemoFiles = map[string]string{

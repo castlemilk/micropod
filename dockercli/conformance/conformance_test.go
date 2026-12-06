@@ -45,6 +45,12 @@ var goroutine = regexp.MustCompile(`goroutine [0-9]+`)
 // logTime is the time docker compose's warnings (logrus) carry.
 var logTime = regexp.MustCompile(`time="[0-9T:.Z+-]+"`)
 
+var oneoffHash = regexp.MustCompile(`"com\.docker\.compose\.config-hash":"[0-9a-f]{64}"`)
+
+// composeSlug is a compose one-off container's random slug, in its name
+// and its label.
+var composeSlug = regexp.MustCompile(`(run-[0-9a-f]{12}\b|"com\.docker\.compose\.slug":"[0-9a-f]{64}")`)
+
 // stepTimeout bounds one command (nothing here should take a second).
 const stepTimeout = 20 * time.Second
 
@@ -309,6 +315,16 @@ func (e runEnv) normalize(s string, loose bool) string {
 	// So do the goroutine numbers in docker's own crash (the divergent step).
 	s = goroutine.ReplaceAllString(s, "goroutine N")
 	s = logTime.ReplaceAllString(s, `time="<TIME>"`)
+	// A one-off's config hash covers its name, which holds the slug.
+	if strings.Contains(s, `"com.docker.compose.oneoff":"True"`) {
+		s = oneoffHash.ReplaceAllString(s, `"com.docker.compose.config-hash":"<ONE-OFF>"`)
+	}
+	s = composeSlug.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.HasPrefix(m, "run-") {
+			return "run-<SLUG>"
+		}
+		return `"com.docker.compose.slug":"<SLUG>"`
+	})
 	if loose {
 		lines := strings.Split(s, "\n")
 		spaces := regexp.MustCompile(` {2,}`)

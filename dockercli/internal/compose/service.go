@@ -74,6 +74,13 @@ type UpOptions struct {
 	Timeout       *int
 	// Pull is the pull policy: "" (missing), "always", "never", "missing".
 	Pull string
+	// NetworksOnly makes the networks and volumes, and no container.
+	NetworksOnly bool
+}
+
+// List is list, for the commands that address a service's containers.
+func (s *Service) List(ctx context.Context, project string, all, exclude bool, services ...string) ([]Container, error) {
+	return s.list(ctx, project, all, exclude, services...)
 }
 
 // list is the project's containers as docker compose asks for them: with a
@@ -98,7 +105,17 @@ func (s *Service) list(ctx context.Context, project string, all, exclude bool, s
 // missing or changed, and starts them, each service after those it depends
 // on are as its depends_on asks.
 func (s *Service) Up(ctx context.Context, p *types.Project, o UpOptions) error {
-	images, err := s.ensureImages(ctx, p, o.Pull)
+	only := p
+	if len(o.Services) > 0 || o.NetworksOnly {
+		var err error
+		if only, err = p.WithSelectedServices(o.Services); err != nil {
+			return err
+		}
+		if o.NetworksOnly {
+			only.Services = types.Services{}
+		}
+	}
+	images, err := s.ensureImages(ctx, only, o.Pull)
 	if err != nil {
 		return err
 	}
@@ -122,6 +139,9 @@ func (s *Service) Up(ctx context.Context, p *types.Project, o UpOptions) error {
 	}
 	if err := s.ensureVolumes(ctx, p, vols.Volumes); err != nil {
 		return err
+	}
+	if o.NetworksOnly {
+		return nil
 	}
 	return s.ensureServices(ctx, p, observed, images, o)
 }
@@ -173,13 +193,7 @@ func (s *Service) ensureImages(ctx context.Context, p *types.Project, policy str
 func (s *Service) orphans(ctx context.Context, p *types.Project, observed []Container, remove bool) error {
 	var orphans []Container
 	for _, c := range observed {
-		if c.Labels[OneoffLabel] == "True" {
-			continue
-		}
 		if _, ok := p.Services[c.Service()]; ok {
-			continue
-		}
-		if slices.Contains(p.DisabledServiceNames(), c.Service()) {
 			continue
 		}
 		orphans = append(orphans, c)
@@ -192,7 +206,7 @@ func (s *Service) orphans(ctx context.Context, p *types.Project, observed []Cont
 		for _, c := range orphans {
 			names = append(names, c.Name())
 		}
-		s.warn("Found orphan containers (%v) for this project. If you removed or renamed this service in your compose file, you can run this command with the --remove-orphans flag to clean it up.", names)
+		s.warn("Found orphan containers (%s) for this project. If you removed or renamed this service in your compose file, you can run this command with the --remove-orphans flag to clean it up.", strings.Join(names, ", "))
 		return nil
 	}
 	for _, c := range orphans {

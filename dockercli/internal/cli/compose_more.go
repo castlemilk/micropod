@@ -1,0 +1,472 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/spf13/cobra"
+
+	"github.com/castlemilk/micropod/dockercli/internal/compose"
+	"github.com/castlemilk/micropod/dockercli/internal/stream"
+)
+
+// shortName is a service container's name without its project:
+// web-1 for demo-web-1 (a container_name stays as it is).
+func shortName(c compose.Container) string {
+	project := c.Labels[compose.ProjectLabel]
+	if want := project + compose.Separator + c.Service() + compose.Separator + c.Number(); c.Name() == want {
+		return c.Name()[len(project)+1:]
+	}
+	return c.Name()
+}
+
+// prefixWriter writes each line with prefix, under one lock for every
+// container's writer.
+type prefixWriter struct {
+	mu     *sync.Mutex
+	out    io.Writer
+	prefix string
+	buf    []byte
+}
+
+func (w *prefixWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	for {
+		i := strings.IndexByte(string(w.buf), '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		w.mu.Lock()
+		fmt.Fprintf(w.out, "%s%s\n", w.prefix, w.buf[:i])
+		w.mu.Unlock()
+		w.buf = w.buf[i+1:]
+	}
+}
+
+func (w *prefixWriter) flush() {
+	if len(w.buf) > 0 {
+		w.mu.Lock()
+		fmt.Fprintf(w.out, "%s%s\n", w.prefix, w.buf)
+		w.mu.Unlock()
+		w.buf = nil
+	}
+}
+
+func (c *CLI) composeLogsCommand(o *composeFlags) *cobra.Command {
+	var follow, timestamps, noPrefix, noColor bool
+	var tail, since, until string
+	var index int
+	cmd := &cobra.Command{
+		Use:   "logs [OPTIONS] [SERVICE...]",
+		Short: "View output from containers",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, err := o.projectOrName(cmd, nil)
+			if err != nil {
+				return err
+			}
+			s, client, err := c.composeService(cmd, o)
+			if err != nil {
+				return err
+			}
+			services := args
+			if len(services) == 0 {
+				services = p.ServiceNames()
+			}
+			list, err := s.List(cmd.Context(), p.Name, true, true, services...)
+			if err != nil {
+				return err
+			}
+			if index > 0 {
+				list = slices.DeleteFunc(list, func(ct compose.Container) bool { return ct.Number() != strconv.Itoa(index) })
+			}
+			width := 0
+			for _, ct := range list {
+				var inspect json.RawMessage
+				if err := client.GetJSON(cmd.Context(), "/containers/"+ct.ID+"/json", nil, &inspect); err != nil {
+					return err
+				}
+				width = max(width, len(shortName(ct)))
+			}
+			q := url.Values{"stdout": {"1"}, "stderr": {"1"}}
+			if follow {
+				q.Set("follow", "1")
+			}
+			if timestamps {
+				q.Set("timestamps", "1")
+			}
+			if tail != "" && tail != "all" {
+				q.Set("tail", tail)
+			}
+			if since != "" {
+				q.Set("since", since)
+			}
+			if until != "" {
+				q.Set("until", until)
+			}
+			var mu sync.Mutex
+			var wg sync.WaitGroup
+			errs := make([]error, len(list))
+			for i, ct := range list {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					prefix := ""
+					if !noPrefix {
+						prefix = fmt.Sprintf("%-*s| ", width+2, shortName(ct))
+					}
+					out := &prefixWriter{mu: &mu, out: c.streams.Out, prefix: prefix}
+					errW := &prefixWriter{mu: &mu, out: c.streams.Err, prefix: prefix}
+					resp, err := client.Get(cmd.Context(), "/containers/"+ct.ID+"/logs", q)
+					if err != nil {
+						errs[i] = err
+						return
+					}
+					defer resp.Body.Close()
+					errs[i] = stream.Demux(out, errW, bufio.NewReader(resp.Body))
+					out.flush()
+					errW.flush()
+				}()
+			}
+			wg.Wait()
+			return errors.Join(errs...)
+		},
+	}
+	f := cmd.Flags()
+	f.BoolVarP(&follow, "follow", "f", false, "Follow log output")
+	f.BoolVarP(&timestamps, "timestamps", "t", false, "Show timestamps")
+	f.BoolVar(&noPrefix, "no-log-prefix", false, "Don't print prefix in logs")
+	f.BoolVar(&noColor, "no-color", false, "Produce monochrome output")
+	f.StringVarP(&tail, "tail", "n", "all", "Number of lines to show from the end of the logs for each container")
+	f.StringVar(&since, "since", "", "Show logs since timestamp (e.g. 2013-01-02T13:23:37Z) or relative (e.g. 42m for 42 minutes)")
+	f.StringVar(&until, "until", "", "Show logs before a timestamp (e.g. 2013-01-02T13:23:37Z) or relative (e.g. 42m for 42 minutes)")
+	f.IntVar(&index, "index", 0, "index of the container if service has multiple replicas")
+	return cmd
+}
+
+func (c *CLI) composeExecCommand(o *composeFlags) *cobra.Command {
+	var detach, noTTY, privileged, interactive bool
+	var env []string
+	var user, workdir string
+	var index int
+	cmd := &cobra.Command{
+		Use:   "exec [OPTIONS] SERVICE COMMAND [ARGS...]",
+		Short: "Execute a command in a running container",
+		Args:  cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, err := o.projectOrName(cmd, nil)
+			if err != nil {
+				return err
+			}
+			s, client, err := c.composeService(cmd, o)
+			if err != nil {
+				return err
+			}
+			ctx := context.WithoutCancel(cmd.Context())
+			list, err := s.List(ctx, p.Name, false, false, args[0])
+			if err != nil {
+				return err
+			}
+			if index > 0 {
+				list = slices.DeleteFunc(list, func(ct compose.Container) bool { return ct.Number() != strconv.Itoa(index) })
+			}
+			if len(list) == 0 {
+				return fmt.Errorf("service %q is not running", args[0])
+			}
+			slices.SortFunc(list, func(a, b compose.Container) int {
+				x, _ := strconv.Atoi(a.Number())
+				y, _ := strconv.Atoi(b.Number())
+				return x - y
+			})
+			target := list[0]
+			var inspect json.RawMessage
+			if err := client.GetJSON(ctx, "/containers/"+target.ID+"/json", nil, &inspect); err != nil {
+				return err
+			}
+			tty := !noTTY && stream.IsTerminal(c.streams.In)
+			var envs []string
+			for _, e := range env {
+				envs = append(envs, e)
+			}
+			create := map[string]any{"User": user, "Privileged": privileged, "Tty": tty, "AttachStdin": interactive && !detach,
+				"AttachStderr": !detach, "AttachStdout": !detach, "DetachKeys": "", "Env": envs, "WorkingDir": workdir,
+				"Cmd": args[1:]}
+			var created struct {
+				ID string `json:"Id"`
+			}
+			if err := client.JSON(ctx, "POST", "/containers/"+target.ID+"/exec", nil, create, &created); err != nil {
+				return err
+			}
+			start := map[string]any{"Detach": detach, "Tty": tty}
+			if detach {
+				return client.JSON(ctx, "POST", "/exec/"+created.ID+"/start", nil, start, nil)
+			}
+			conn, br, err := client.Hijack(ctx, "POST", "/exec/"+created.ID+"/start", nil, start)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			st := streamer{conn: conn, br: br, tty: tty, out: c.streams.Out, errW: c.streams.Err}
+			if tty {
+				st.errW = c.streams.Out
+			}
+			if interactive {
+				st.in = c.streams.In
+			}
+			if err := c.streamHijacked(ctx, st); err != nil {
+				return err
+			}
+			var exited struct{ ExitCode int }
+			if err := client.GetJSON(ctx, "/exec/"+created.ID+"/json", nil, &exited); err != nil {
+				return err
+			}
+			if exited.ExitCode != 0 {
+				return &StatusError{Code: exited.ExitCode}
+			}
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.SetInterspersed(false)
+	f.BoolVarP(&detach, "detach", "d", false, "Detached mode: Run command in the background")
+	f.BoolVarP(&noTTY, "no-tty", "T", false, "Disable pseudo-TTY allocation. By default 'docker compose exec' allocates a TTY.")
+	f.BoolVarP(&interactive, "interactive", "i", true, "Keep STDIN open even if not attached")
+	f.BoolVar(&privileged, "privileged", false, "Give extended privileges to the process")
+	f.StringArrayVarP(&env, "env", "e", nil, "Set environment variables")
+	f.StringVarP(&user, "user", "u", "", "Run the command as this user")
+	f.StringVarP(&workdir, "workdir", "w", "", "Path to workdir directory for this command")
+	f.IntVar(&index, "index", 0, "Index of the container if service has multiple replicas")
+	return cmd
+}
+
+func (c *CLI) composePullCommand(o *composeFlags) *cobra.Command {
+	var quiet, ignoreFailures, ignoreBuildable, includeDeps bool
+	var policy string
+	cmd := &cobra.Command{
+		Use:   "pull [OPTIONS] [SERVICE...]",
+		Short: "Pull service images",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, err := o.load(cmd, args)
+			if err != nil {
+				return err
+			}
+			_, client, err := c.composeService(cmd, o)
+			if err != nil {
+				return err
+			}
+			var progress compose.Progress = &compose.Plain{W: c.streams.Err}
+			if quiet || o.progress == "quiet" {
+				progress = compose.Quiet{}
+			}
+			pulled := map[string]bool{}
+			var errs []error
+			for _, name := range p.ServiceNames() {
+				svc := p.Services[name]
+				if len(args) > 0 && !includeDeps && !slices.Contains(args, name) {
+					continue
+				}
+				if svc.Image == "" || pulled[svc.Image] {
+					continue
+				}
+				if svc.Build != nil && ignoreBuildable {
+					continue
+				}
+				pulled[svc.Image] = true
+				var inspect json.RawMessage
+				if err := client.GetJSON(cmd.Context(), "/images/"+svc.Image+"/json", nil, &inspect); err == nil && policy == "missing" {
+					continue
+				}
+				if err := c.composePull(cmd.Context(), client, progress, svc.Image, svc.Platform); err != nil {
+					if ignoreFailures {
+						continue
+					}
+					errs = append(errs, err)
+				}
+			}
+			return errors.Join(errs...)
+		},
+	}
+	f := cmd.Flags()
+	f.BoolVarP(&quiet, "quiet", "q", false, "Pull without printing progress information")
+	f.BoolVar(&ignoreFailures, "ignore-pull-failures", false, "Pull what it can and ignores images with pull failures")
+	f.BoolVar(&ignoreBuildable, "ignore-buildable", false, "Ignore images that can be built")
+	f.StringVar(&policy, "policy", "", `Apply pull policy ("missing"|"always")`)
+	f.BoolVar(&includeDeps, "include-deps", false, "Also pull services declared as dependencies")
+	return cmd
+}
+
+func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
+	var rm, detach, noTTY, interactive, noDeps, servicePorts, useAliases, build bool
+	var env, publish, volumes, labels []string
+	var entrypoint, user, workdir, name string
+	cmd := &cobra.Command{
+		Use:   "run [OPTIONS] SERVICE [COMMAND] [ARGS...]",
+		Short: "Run a one-off command on a service",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if build {
+				return fmt.Errorf("`docker compose run --build` is not supported yet")
+			}
+			if len(publish) > 0 || len(volumes) > 0 {
+				return fmt.Errorf("`docker compose run -p` and `-v` are not supported yet")
+			}
+			p, err := o.load(cmd, nil)
+			if err != nil {
+				return err
+			}
+			if noDeps {
+				p, err = p.WithSelectedServices(args[:1], types.IgnoreDependencies)
+			} else {
+				p, err = p.WithSelectedServices(args[:1])
+			}
+			if err != nil {
+				return err
+			}
+			svc, err := p.GetService(args[0])
+			if err != nil {
+				return err
+			}
+			if len(args) > 1 {
+				svc.Command = args[1:]
+			}
+			if cmd.Flags().Changed("entrypoint") {
+				svc.Entrypoint = types.ShellCommand{entrypoint}
+				if entrypoint == "" {
+					svc.Entrypoint = types.ShellCommand{}
+				}
+			}
+			if user != "" {
+				svc.User = user
+			}
+			if workdir != "" {
+				svc.WorkingDir = workdir
+			}
+			if len(env) > 0 {
+				if svc.Environment == nil {
+					svc.Environment = types.MappingWithEquals{}
+				}
+				for _, kv := range env {
+					k, v, ok := strings.Cut(kv, "=")
+					if !ok {
+						for _, e := range Environ() {
+							if ek, ev, _ := strings.Cut(e, "="); ek == k {
+								v, ok = ev, true
+							}
+						}
+					}
+					if ok {
+						svc.Environment[k] = &v
+					} else {
+						svc.Environment[k] = nil
+					}
+				}
+			}
+			if !servicePorts {
+				svc.Ports = nil
+			}
+			svc.Tty = !noTTY && stream.IsTerminal(c.streams.In)
+			svc.StdinOpen = interactive
+			// A one-off runs once: no scale, no restart policy.
+			one := 1
+			svc.Scale = &one
+			svc.Restart = ""
+			if svc.Deploy != nil {
+				deploy := *svc.Deploy
+				deploy.RestartPolicy = nil
+				svc.Deploy = &deploy
+			}
+			extra := map[string]string{}
+			for _, l := range labels {
+				k, v, _ := strings.Cut(l, "=")
+				extra[k] = v
+			}
+			s, client, err := c.composeService(cmd, o)
+			if err != nil {
+				return err
+			}
+			ctx := context.WithoutCancel(cmd.Context())
+			if err := s.StartDependencies(ctx, p, args[0], noDeps); err != nil {
+				return err
+			}
+			id, cname, err := s.CreateOneOff(ctx, p, svc, compose.RunOptions{Name: name, Remove: rm,
+				AttachStdin: interactive && !detach, UseAliases: useAliases, Labels: extra})
+			if err != nil {
+				return err
+			}
+			if detach {
+				if err := client.JSON(ctx, "POST", "/containers/"+id+"/start", nil, nil, nil); err != nil {
+					return err
+				}
+				fmt.Fprintln(c.streams.Out, cname)
+				return nil
+			}
+			for range 2 {
+				var inspect json.RawMessage
+				if err := client.GetJSON(ctx, "/containers/"+id+"/json", nil, &inspect); err != nil {
+					return err
+				}
+			}
+			q := url.Values{"stream": {"1"}, "stdout": {"1"}, "stderr": {"1"}}
+			if interactive {
+				q.Set("stdin", "1")
+			}
+			conn, br, err := client.Hijack(ctx, "POST", "/containers/"+id+"/attach", q, nil)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			st := streamer{conn: conn, br: br, tty: svc.Tty, out: c.streams.Out, errW: c.streams.Err}
+			if svc.Tty {
+				st.errW = c.streams.Out
+			}
+			if interactive {
+				st.in = c.streams.In
+			}
+			streamDone := make(chan error, 1)
+			go func() { streamDone <- c.streamHijacked(ctx, st) }()
+			condition := "next-exit"
+			if rm {
+				condition = "removed"
+			}
+			status := c.waitStatus(ctx, client, id, condition)
+			if err := client.JSON(ctx, "POST", "/containers/"+id+"/start", nil, nil, nil); err != nil {
+				return runStatusError(err)
+			}
+			if err := <-streamDone; err != nil && !errors.Is(err, errDetached) {
+				return err
+			}
+			if code := <-status; code != 0 {
+				return &StatusError{Code: code}
+			}
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.SetInterspersed(false)
+	f.BoolVar(&rm, "rm", false, "Automatically remove the container when it exits")
+	f.BoolVarP(&detach, "detach", "d", false, "Run container in background and print container ID")
+	f.BoolVarP(&noTTY, "no-TTY", "T", false, "Disable pseudo-TTY allocation (default: auto-detected)")
+	f.BoolVarP(&interactive, "interactive", "i", true, "Keep STDIN open even if not attached")
+	f.BoolVar(&noDeps, "no-deps", false, "Don't start linked services")
+	f.BoolVarP(&servicePorts, "service-ports", "P", false, "Run command with all service's ports enabled and mapped to the host")
+	f.BoolVar(&useAliases, "use-aliases", false, "Use the service's network useAliases in the network(s) the container connects to")
+	f.BoolVar(&build, "build", false, "Build image before starting container")
+	f.StringArrayVarP(&env, "env", "e", nil, "Set environment variables")
+	f.StringArrayVarP(&publish, "publish", "p", nil, "Publish a container's port(s) to the host")
+	f.StringArrayVarP(&volumes, "volume", "v", nil, "Bind mount a volume")
+	f.StringArrayVarP(&labels, "label", "l", nil, "Add or override a label")
+	f.StringVar(&entrypoint, "entrypoint", "", "Override the entrypoint of the image")
+	f.StringVarP(&user, "user", "u", "", "Run as specified username or uid")
+	f.StringVarP(&workdir, "workdir", "w", "", "Working directory inside the container")
+	f.StringVar(&name, "name", "", "Assign a name to the container")
+	return cmd
+}
