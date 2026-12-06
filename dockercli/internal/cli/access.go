@@ -20,11 +20,11 @@ var readOnly = map[string]bool{
 	// Talk to no engine, or only read it.
 	"version": true, "info": true, "events": true, "inspect": true, "search": true,
 	"ps": true, "logs": true, "stats": true, "top": true, "port": true, "diff": true, "wait": true,
-	"images": true, "history": true, "save": true, "export": true,
+	"images": true, "history": true,
 	"container": true, "container ls": true, "container inspect": true, "container logs": true,
 	"container stats": true, "container top": true, "container port": true, "container diff": true,
-	"container wait": true, "container export": true,
-	"image": true, "image ls": true, "image inspect": true, "image history": true, "image save": true,
+	"container wait": true,
+	"image":          true, "image ls": true, "image inspect": true, "image history": true,
 	"volume": true, "volume ls": true, "volume inspect": true,
 	"network": true, "network ls": true, "network inspect": true,
 	"system": true, "system df": true, "system events": true, "system info": true,
@@ -34,7 +34,10 @@ var readOnly = map[string]bool{
 	"logout": true,
 
 	// Change or remove what they act on (attach forwards input and signals;
-	// login sends a password to the engine).
+	// login sends a password to the engine), or write an artifact from it:
+	// save and export from an engine nobody addressed would write the wrong
+	// image's or container's contents, which is worse than an error.
+	"save": false, "export": false, "image save": false, "container export": false,
 	"run": false, "create": false, "start": false, "stop": false, "restart": false, "kill": false,
 	"rm": false, "pause": false, "unpause": false, "rename": false, "update": false, "attach": false,
 	"exec": false, "cp": false, "commit": false, "pull": false, "push": false, "rmi": false, "tag": false,

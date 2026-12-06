@@ -1,0 +1,1063 @@
+{
+  "name": "registry-login",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "login",
+        "--password-stdin"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "the --password-stdin option requires --username to be set\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "the --password-stdin option requires --username to be set\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "a",
+        "-p",
+        "x",
+        "--password-stdin"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "conflicting options: cannot specify both --password and --password-stdin\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "conflicting options: cannot specify both --password and --password-stdin\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        ""
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "username is empty\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "username is empty\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "a",
+        "-p",
+        ""
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "password is empty\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "password is empty\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "a",
+        "--password-stdin"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "password is empty\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "password is empty\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "login",
+        "a",
+        "b"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: 'docker login' requires at most 1 argument\n\nUsage:  docker login [OPTIONS] [SERVER]\n\nRun 'docker login --help' for more information\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: 'docker login' requires at most 1 argument\n\nUsage:  docker login [OPTIONS] [SERVER]\n\nRun 'docker login --help' for more information\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "ok-user",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "error: cannot perform an interactive login from a non-TTY device\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "error: cannot perform an interactive login from a non-TTY device\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "login",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "error: cannot perform an interactive login from a non-TTY device\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "error: cannot perform an interactive login from a non-TTY device\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "bad",
+        "--password-stdin",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "nope\n",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: login attempt to https://registry.example/v2/ failed with status: 401 Unauthorized\n",
+        "code": 1,
+        "requests": [
+          "POST /auth {\"password\":\"nope\",\"serveraddress\":\"registry.example\",\"username\":\"bad\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: login attempt to https://registry.example/v2/ failed with status: 401 Unauthorized\n",
+        "code": 1,
+        "requests": [
+          "POST /auth {\"password\":\"nope\",\"serveraddress\":\"registry.example\",\"username\":\"bad\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "pull",
+        "registry.example/team/app:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: Head \"https://registry.example/v2/team/app/manifests/1\": unauthorized: authentication required\n",
+        "code": 1,
+        "requests": [
+          "POST /images/create?fromImage=registry.example/team/app\u0026tag=1 X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: Head \"https://registry.example/v2/team/app/manifests/1\": unauthorized: authentication required\n",
+        "code": 1,
+        "requests": [
+          "POST /images/create?fromImage=registry.example/team/app\u0026tag=1 X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "ok-user",
+        "--password-stdin",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
+      "stdin": "ok-pass\n",
+      "micropod": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "\nWARNING! Your credentials are stored unencrypted in '\u003cCONFIG\u003e/config.json'.\nConfigure a credential helper to remove this warning. See\nhttps://docs.docker.com/go/credential-store/\n\n",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "pull",
+        "registry.example/team/app:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "1: Pulling from team/app\na0ef862a370f: Pulling fs layer\na0ef862a370f: Verifying Checksum\na0ef862a370f: Download complete\na0ef862a370f: Pull complete\nDigest: sha256:f9ebebccfb607ddb7bc630cfadc2fc14245ab3aee2cf984129c1ef939463e73c\nStatus: Downloaded newer image for registry.example/team/app:1\nregistry.example/team/app:1\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromImage=registry.example/team/app\u0026tag=1 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "1: Pulling from team/app\na0ef862a370f: Pulling fs layer\na0ef862a370f: Verifying Checksum\na0ef862a370f: Download complete\na0ef862a370f: Pull complete\nDigest: sha256:f9ebebccfb607ddb7bc630cfadc2fc14245ab3aee2cf984129c1ef939463e73c\nStatus: Downloaded newer image for registry.example/team/app:1\nregistry.example/team/app:1\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromImage=registry.example/team/app\u0026tag=1 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "tag",
+        "registry.example/team/app:1",
+        "registry.example/team/app:2"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app:1/tag?repo=registry.example/team/app\u0026tag=2"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app:1/tag?repo=registry.example/team/app\u0026tag=2"
+        ]
+      }
+    },
+    {
+      "args": [
+        "push",
+        "registry.example/team/app:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "The push refers to repository [registry.example/team/app]\n4415ab66abd5: Preparing\n4415ab66abd5: Pushed\n1: digest: sha256:427ad14c8c7d0258f806e998aed35902afe7c0def26d9ba46030a65b14c1267d size: 528\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=1 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "The push refers to repository [registry.example/team/app]\n4415ab66abd5: Preparing\n4415ab66abd5: Pushed\n1: digest: sha256:427ad14c8c7d0258f806e998aed35902afe7c0def26d9ba46030a65b14c1267d size: 528\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=1 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "push",
+        "-q",
+        "registry.example/team/app:2"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "registry.example/team/app:2\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=2 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "registry.example/team/app:2\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=2 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "push",
+        "-a",
+        "registry.example/team/app"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "The push refers to repository [registry.example/team/app]\n4415ab66abd5: Preparing\n4415ab66abd5: Pushed\n1: digest: sha256:427ad14c8c7d0258f806e998aed35902afe7c0def26d9ba46030a65b14c1267d size: 528\n4415ab66abd5: Preparing\n4415ab66abd5: Pushed\n2: digest: sha256:f127e8c9b1b3beb6e49f9f7a3d06755668bfd2118fea7ee1334b88f040f741f3 size: 528\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app/push X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "The push refers to repository [registry.example/team/app]\n4415ab66abd5: Preparing\n4415ab66abd5: Pushed\n1: digest: sha256:427ad14c8c7d0258f806e998aed35902afe7c0def26d9ba46030a65b14c1267d size: 528\n4415ab66abd5: Preparing\n4415ab66abd5: Pushed\n2: digest: sha256:f127e8c9b1b3beb6e49f9f7a3d06755668bfd2118fea7ee1334b88f040f741f3 size: 528\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app/push X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "push",
+        "registry.example/team/app"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Using default tag: latest\n",
+        "stderr": "Error response from daemon: An image does not exist locally with the tag: registry.example/team/app:latest\n",
+        "code": 1,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=latest X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Using default tag: latest\n",
+        "stderr": "Error response from daemon: An image does not exist locally with the tag: registry.example/team/app:latest\n",
+        "code": 1,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=latest X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "push",
+        "--platform",
+        "linux/amd64",
+        "registry.example/team/app:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "\n Info -\u003e Using --platform pushes only the specified platform manifest of a multi-platform image index.\n         Other components, like attestations, will not be included.\n         To push the complete multi-platform image, remove the --platform flag.\n         \n",
+        "stderr": "Error response from daemon: platform-specific image push is unavailable\n",
+        "code": 1,
+        "requests": [
+          "POST /images/registry.example/team/app/push?platform={\"architecture\":\"amd64\",\"os\":\"linux\"}\u0026tag=1 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "\n Info -\u003e Using --platform pushes only the specified platform manifest of a multi-platform image index.\n         Other components, like attestations, will not be included.\n         To push the complete multi-platform image, remove the --platform flag.\n         \n",
+        "stderr": "Error response from daemon: platform-specific image push is unavailable\n",
+        "code": 1,
+        "requests": [
+          "POST /images/registry.example/team/app/push?platform={\"architecture\":\"amd64\",\"os\":\"linux\"}\u0026tag=1 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "push",
+        "-a",
+        "registry.example/team/app:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "tag can't be used with --all-tags/-a\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "tag can't be used with --all-tags/-a\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "push",
+        "registry.example/team/app@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "cannot push a digest reference\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "cannot push a digest reference\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "push",
+        "registry.example/team/nothing:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: An image does not exist locally with the tag: registry.example/team/nothing:1\n",
+        "code": 1,
+        "requests": [
+          "POST /images/registry.example/team/nothing/push?tag=1 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: An image does not exist locally with the tag: registry.example/team/nothing:1\n",
+        "code": 1,
+        "requests": [
+          "POST /images/registry.example/team/nothing/push?tag=1 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "image",
+        "push",
+        "registry.example/team/app:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "The push refers to repository [registry.example/team/app]\n4415ab66abd5: Preparing\n4415ab66abd5: Pushed\n1: digest: sha256:427ad14c8c7d0258f806e998aed35902afe7c0def26d9ba46030a65b14c1267d size: 528\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=1 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "The push refers to repository [registry.example/team/app]\n4415ab66abd5: Preparing\n4415ab66abd5: Pushed\n1: digest: sha256:427ad14c8c7d0258f806e998aed35902afe7c0def26d9ba46030a65b14c1267d size: 528\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=1 X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "login",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "Authenticating with existing credentials... [Username: ok-user]\n\n Info -\u003e To login with a different account, run 'docker logout' followed by 'docker login'\n\n\n",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "Authenticating with existing credentials... [Username: ok-user]\n\n Info -\u003e To login with a different account, run 'docker logout' followed by 'docker login'\n\n\n",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logout",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Removing login credentials for registry.example\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Removing login credentials for registry.example\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "pull",
+        "registry.example/team/app:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: Head \"https://registry.example/v2/team/app/manifests/1\": unauthorized: authentication required\n",
+        "code": 1,
+        "requests": [
+          "POST /images/create?fromImage=registry.example/team/app\u0026tag=1 X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: Head \"https://registry.example/v2/team/app/manifests/1\": unauthorized: authentication required\n",
+        "code": 1,
+        "requests": [
+          "POST /images/create?fromImage=registry.example/team/app\u0026tag=1 X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "push",
+        "registry.example/team/app:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "The push refers to repository [registry.example/team/app]\n",
+        "stderr": "unauthorized: authentication required\n",
+        "code": 1,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=1 X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "The push refers to repository [registry.example/team/app]\n",
+        "stderr": "unauthorized: authentication required\n",
+        "code": 1,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=1 X-Registry-Auth={}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logout",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Removing login credentials for registry.example\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Removing login credentials for registry.example\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "ok-user",
+        "-p",
+        "ok-pass",
+        "https://registry.example/v2/"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
+      "micropod": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "WARNING! Using --password via the CLI is insecure. Use --password-stdin.\n",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "WARNING! Using --password via the CLI is insecure. Use --password-stdin.\n\nWARNING! Your credentials are stored unencrypted in '\u003cCONFIG\u003e/config.json'.\nConfigure a credential helper to remove this warning. See\nhttps://docs.docker.com/go/credential-store/\n\n",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logout",
+        "https://registry.example/v2/"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Removing login credentials for registry.example\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Removing login credentials for registry.example\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "token-user",
+        "--password-stdin",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "token-pass\n",
+      "micropod": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"token-pass\",\"serveraddress\":\"registry.example\",\"username\":\"token-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"token-pass\",\"serveraddress\":\"registry.example\",\"username\":\"token-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "push",
+        "registry.example/team/app:1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "The push refers to repository [registry.example/team/app]\n4415ab66abd5: Preparing\n4415ab66abd5: Pushed\n1: digest: sha256:427ad14c8c7d0258f806e998aed35902afe7c0def26d9ba46030a65b14c1267d size: 528\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=1 X-Registry-Auth={\"identitytoken\":\"tok-abc\",\"serveraddress\":\"registry.example\",\"username\":\"token-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "The push refers to repository [registry.example/team/app]\n4415ab66abd5: Preparing\n4415ab66abd5: Pushed\n1: digest: sha256:427ad14c8c7d0258f806e998aed35902afe7c0def26d9ba46030a65b14c1267d size: 528\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/registry.example/team/app/push?tag=1 X-Registry-Auth={\"identitytoken\":\"tok-abc\",\"serveraddress\":\"registry.example\",\"username\":\"token-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logout",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Removing login credentials for registry.example\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Removing login credentials for registry.example\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "ok-user",
+        "--password-stdin"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
+      "stdin": "ok-pass\n",
+      "micropod": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "\nWARNING! Your credentials are stored unencrypted in '\u003cCONFIG\u003e/config.json'.\nConfigure a credential helper to remove this warning. See\nhttps://docs.docker.com/go/credential-store/\n\n",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "pull",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Using default tag: latest\nlatest: Pulling from library/busybox\nDigest: sha256:1e4101a863f8746940a10d6d183c0cd3fed9bce54138237218d5a895129e3677\nStatus: Image is up to date for busybox:latest\ndocker.io/library/busybox:latest\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=latest X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Using default tag: latest\nlatest: Pulling from library/busybox\nDigest: sha256:1e4101a863f8746940a10d6d183c0cd3fed9bce54138237218d5a895129e3677\nStatus: Image is up to date for busybox:latest\ndocker.io/library/busybox:latest\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=latest X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logout"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Removing login credentials for https://index.docker.io/v1/\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Removing login credentials for https://index.docker.io/v1/\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "ok-user",
+        "--password-stdin",
+        "docker.io"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
+      "stdin": "ok-pass\n",
+      "micropod": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "\nWARNING! Your credentials are stored unencrypted in '\u003cCONFIG\u003e/config.json'.\nConfigure a credential helper to remove this warning. See\nhttps://docs.docker.com/go/credential-store/\n\n",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logout",
+        "docker.io"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Removing login credentials for docker.io\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Removing login credentials for docker.io\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "pull",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "anyRequests": "`docker logout docker.io` leaves docker's own Docker Hub login (its key is https://index.docker.io/v1/), so docker still sends it; Micropod's command removed its Docker Hub login",
+      "micropod": {
+        "stdout": "Using default tag: latest\nlatest: Pulling from library/busybox\nDigest: sha256:1e4101a863f8746940a10d6d183c0cd3fed9bce54138237218d5a895129e3677\nStatus: Image is up to date for busybox:latest\ndocker.io/library/busybox:latest\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=latest X-Registry-Auth={}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Using default tag: latest\nlatest: Pulling from library/busybox\nDigest: sha256:1e4101a863f8746940a10d6d183c0cd3fed9bce54138237218d5a895129e3677\nStatus: Image is up to date for busybox:latest\ndocker.io/library/busybox:latest\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=latest X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logout"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Removing login credentials for https://index.docker.io/v1/\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Removing login credentials for https://index.docker.io/v1/\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "pull",
+        "alpine"
+      ],
+      "env": {
+        "DOCKER_AUTH_CONFIG": "{\"auths\":{\"https://index.docker.io/v1/\":{\"auth\":\"b2stdXNlcjpvay1wYXNz\"}}}",
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Using default tag: latest\nlatest: Pulling from library/alpine\na23185aeeaf7: Pulling fs layer\na23185aeeaf7: Verifying Checksum\na23185aeeaf7: Download complete\na23185aeeaf7: Pull complete\nDigest: sha256:26c1d35e9d98cf9e26e92342f6517da377f5d794037f3d60746000e25d91d15f\nStatus: Downloaded newer image for alpine:latest\ndocker.io/library/alpine:latest\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Using default tag: latest\nlatest: Pulling from library/alpine\na23185aeeaf7: Pulling fs layer\na23185aeeaf7: Verifying Checksum\na23185aeeaf7: Download complete\na23185aeeaf7: Pull complete\nDigest: sha256:26c1d35e9d98cf9e26e92342f6517da377f5d794037f3d60746000e25d91d15f\nStatus: Downloaded newer image for alpine:latest\ndocker.io/library/alpine:latest\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest X-Registry-Auth={\"password\":\"ok-pass\",\"serveraddress\":\"https://index.docker.io/v1/\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logout"
+      ],
+      "env": {
+        "DOCKER_AUTH_CONFIG": "{\"auths\":{\"https://index.docker.io/v1/\":{\"auth\":\"b2stdXNlcjpvay1wYXNz\"}}}",
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Removing login credentials for https://index.docker.io/v1/\n",
+        "stderr": "\n Warn -\u003e DOCKER_AUTH_CONFIG is set and takes precedence.\n         Unset DOCKER_AUTH_CONFIG to restore the CLI auth behaviour.\n         \n",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Removing login credentials for https://index.docker.io/v1/\n",
+        "stderr": "\n Warn -\u003e DOCKER_AUTH_CONFIG is set and takes precedence.\n         Unset DOCKER_AUTH_CONFIG to restore the CLI auth behaviour.\n         \n",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "login",
+        "-u",
+        "ok-user",
+        "--password-stdin",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_AUTH_CONFIG": "{\"auths\":{\"https://index.docker.io/v1/\":{\"auth\":\"b2stdXNlcjpvay1wYXNz\"}}}",
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "stdout",
+      "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
+      "stdin": "ok-pass\n",
+      "micropod": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "\n Warn -\u003e DOCKER_AUTH_CONFIG is set and takes precedence.\n         Unset DOCKER_AUTH_CONFIG to restore the CLI auth behaviour.\n         \n",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      },
+      "oracle": {
+        "stdout": "Login Succeeded\n",
+        "stderr": "\n Warn -\u003e DOCKER_AUTH_CONFIG is set and takes precedence.\n         Unset DOCKER_AUTH_CONFIG to restore the CLI auth behaviour.\n         \n\nWARNING! Your credentials are stored unencrypted in '\u003cCONFIG\u003e/config.json'.\nConfigure a credential helper to remove this warning. See\nhttps://docs.docker.com/go/credential-store/\n\n",
+        "code": 0,
+        "requests": [
+          "POST /auth {\"password\":\"ok-pass\",\"serveraddress\":\"registry.example\",\"username\":\"ok-user\"}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logout",
+        "registry.example"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Removing login credentials for registry.example\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "Removing login credentials for registry.example\n",
+        "stderr": "",
+        "code": 0
+      }
+    }
+  ]
+}

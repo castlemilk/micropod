@@ -146,7 +146,10 @@ func exact(args ...string) Step { return step(Exact, "", args...) }
 // onEngine points every step at the case's cassette engine.
 func onEngine(steps ...Step) []Step {
 	for i := range steps {
-		steps[i].Env = map[string]string{"DOCKER_HOST": "{ENGINE}"}
+		if steps[i].Env == nil {
+			steps[i].Env = map[string]string{}
+		}
+		steps[i].Env["DOCKER_HOST"] = "{ENGINE}"
 	}
 	return steps
 }
@@ -168,7 +171,7 @@ var cases = []Case{
 		step(Divergent, "the version string names Micropod", "--version"),
 	}},
 	{Name: "not-served", Engine: "micropod-engine", Steps: onEngine(
-		step(Code, whyNotYet, "push", "alpine"),
+		step(Code, whyNotYet, "load", "-i", "x.tar"),
 		step(Code, whyNotYet, "save", "alpine"),
 		step(Code, whyNotYet, "container", "commit", "x"),
 		step(Code, whyNotYet, "image", "history", "alpine"),
@@ -240,6 +243,9 @@ type runEnv struct {
 	engine                *cassette.Server
 	fake                  *fakeengine.Engine
 	recordHost            string
+	// creds is Micropod's API's registry logins (micropod-docker's
+	// MICROPOD_API_SOCK; the oracle keeps its own in config.json).
+	creds *fakeengine.Credentials
 }
 
 func (e runEnv) host() string {
@@ -268,6 +274,9 @@ func (e runEnv) environ(st Step) map[string]string {
 		"HOME": e.home, "DOCKER_CONFIG": e.config, "PATH": "/usr/bin:/bin",
 		"MICROPOD_HVF_ROOT": e.machine, "TZ": "UTC", "CONF_FROM_ENV": "from-env",
 	}
+	if e.creds != nil {
+		env["MICROPOD_API_SOCK"] = e.creds.Socket
+	}
 	for k, v := range st.Env {
 		env[k] = e.expand(v)
 	}
@@ -283,6 +292,9 @@ func (e runEnv) normalize(s string, loose bool) string {
 	s = strings.ReplaceAll(s, "unix:///var/run/docker.sock", "<DEFAULT-ENDPOINT>")
 	s = strings.ReplaceAll(s, e.machine, "<MACHINE>")
 	s = strings.ReplaceAll(s, e.config, "<CONFIG>")
+	if e.creds != nil {
+		s = strings.ReplaceAll(s, e.creds.Socket, "<API-SOCKET>")
+	}
 	s = strings.ReplaceAll(s, "/private"+e.home, "<HOME>")
 	s = strings.ReplaceAll(s, e.home, "<HOME>")
 	// Go pointer values (a whole struct printed by a template) change
@@ -646,6 +658,12 @@ func newEnv(t *testing.T, c Case) runEnv {
 			t.Fatal(err)
 		}
 	}
+	creds, err := fakeengine.StartCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(creds.Close)
+	e.creds = creds
 	if c.Fake {
 		fake, err := fakeengine.StartWith(c.Moby)
 		if err != nil {

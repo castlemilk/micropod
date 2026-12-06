@@ -24,7 +24,7 @@ It is being built in stages. Anything it does not serve yet fails loudly, with d
 | --- | --- | --- |
 | 0 | `version`, `info`, `context ls\|show\|inspect\|use\|create\|rm`, `--version`, `--help`, the global flags | served |
 | 1, PR 1 | containers: `run`, `create`, `start` (`-a`, `-i`), `attach`, `stop`, `restart`, `kill`, `rm`, `ps`, `logs`, `exec`, `inspect`, `wait`, `cp`, `stats` (streaming and `--no-stream`), `port`, `top`, `rename`, `pause`, `unpause`, `diff`, `container ls\|rm\|prune\|inspect\|attach\|…`; images: `pull`, `images` (tree and classic), `rmi`, `tag`, `image inspect\|ls\|rm\|prune\|pull\|tag`; `volume ls\|create\|rm\|inspect\|prune`; `network ls\|create\|rm\|inspect\|connect\|disconnect\|prune`; `system df [-v]\|prune\|events\|info`, `events`, `inspect` | served |
-| 1, PR 2 | `login`/`logout` with Micropod's Keychain store, `push`, `pull` with credentials, `search` | not yet |
+| 1, PR 2 | `login`, `logout` (Micropod's own login store, in the login keychain), `push` (`-a`, `-q`, `--platform`), `image push`, the login a `pull`, `run`, `create`, `push` and `search` send, `search` | served |
 | 1, PR 3 | `build` through the engine's BuildKit, `buildx build\|ls\|inspect\|version\|use\|create\|rm`, `save`, `load`, `import`, `export`, `commit`, `history` | not yet |
 | 1, PR 4 | `compose` (the core of the spec), `docker-compose` | not yet |
 | later | `buildx bake`, `compose watch`, `manifest`, `context export\|import\|update`, `update` | not yet |
@@ -197,6 +197,66 @@ A CI job on a rig runs as the rig's user and can replace these links, the user's
 `~/.micropod`. Nothing runs a `micropod-docker` whose code signature does not validate (above). `micropod docker cli
 status` reports a changed link or binary as `modified`, and `install` puts the links back.
 
+## Registry logins
+
+`docker login` checks a login with the registry through the engine (`POST /auth`, as docker does) and keeps it in
+Micropod's own store: the login keychain, written by Micropod's API (the signed `MicropodAPI`, which owns the keychain
+items) and asked for on the owner's private socket `~/.micropod/api.sock` (`MICROPOD_API_SOCK` moves it; `off` turns
+the store off). `micropod-docker` itself stays a static Go program with no cgo and links no keychain code. It never
+writes a login to `~/.docker/config.json` and never runs a `docker-credential-*` helper.
+
+| What | Where from, in order |
+| --- | --- |
+| the login `pull`, `run`, `create`, `push` and `search` send (`X-Registry-Auth`) | `DOCKER_AUTH_CONFIG` (docker's variable, which docker reads first too), Micropod's store, then `config.json`'s plaintext `auths` (read, never written); none (`{}`) otherwise, as docker sends |
+| a login `docker login SERVER` tries before asking (no `-u`/`-p`) | Micropod's store, then a plaintext `config.json` entry; one that works is kept in Micropod's store |
+| a login docker keeps in a helper (`credsStore`, `credHelpers`) | not read: when the registry refuses a request, one more stderr line names the helper and says `docker login SERVER` gives Micropod a login |
+
+Messages, prompts, exit codes and the requests sent are docker 29.10.1's, checked by the conformance suite. There are
+three deliberate differences:
+
+- docker warns that it stored a password unencrypted in `config.json`; Micropod's command has nothing to warn about.
+- Docker Hub logs in with a username and a password or personal access token. There is no web (device code) login:
+  that flow is Docker's own service.
+- `docker logout docker.io` removes Micropod's Docker Hub login. docker 29.10.1 leaves its own entry
+  (`https://index.docker.io/v1/`) in place.
+
+A login stays with Micropod. Neither `logout` nor anything else edits `config.json`; when it still holds a plaintext
+login for the server, `logout` says so.
+
+The API answers the store's requests only on that socket. Loopback TCP gets 403 and never reaches the keychain.
+
+| Route | What it does |
+| --- | --- |
+| `GET /v1/registry/credentials` | lists the logins: server and username, no secret |
+| `GET /v1/registry/credentials/{host}` | returns one login, with its secret |
+| `PUT /v1/registry/credentials/{host}` | stores `{username, password}` or `{username?, identityToken}` |
+| `DELETE /v1/registry/credentials/{host}` | removes the login |
+
+The keys:
+
+- Registry hosts are lowercased, with any port, path or scheme handled.
+- Docker Hub's names are all `docker.io`.
+- An identity token the registry answers a login with is kept in place of the password.
+- A locked login keychain, as in a session nobody logged in to, is a 503 that says to unlock it. The command then
+  fails with `error saving credentials: …`, and nothing falls back to plaintext.
+
+Registries that log in with a token on stdin work as with docker:
+
+```sh
+echo "$GITHUB_TOKEN" | docker login ghcr.io -u USER --password-stdin
+aws ecr get-login-password | docker login -u AWS --password-stdin 123456789012.dkr.ecr.us-east-1.amazonaws.com
+gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin us-docker.pkg.dev
+docker login -u _json_key --password-stdin us-docker.pkg.dev < key.json
+```
+
+`push` sends the image through the engine (`-a` every tag, `-q` only the reference). `--platform` is passed to the engine,
+and a Micropod engine refuses it in its own words (`platform-specific image push is unavailable`).
+
+`search` asks the engine, as docker does. A Micropod engine does not search registries; it answers 501. The command then
+asks the registry's search API itself, as dockerd would (Docker Hub's `https://index.docker.io/v1/search`), with
+dockerd's filters (`is-official`, `stars`, the deprecated `is-automated`), limit (1 to 100, 25 by default) and errors,
+and the login for that registry.
+
 ## No Docker dependency
 
 The owner's condition, checked by `dockercli/nodocker_test.go` on every change and by
@@ -205,8 +265,8 @@ The owner's condition, checked by `dockercli/nodocker_test.go` on every change a
 - the shipped binary links no package of Docker's client, engine, Compose or Buildx (`github.com/docker/cli`,
   `github.com/docker/docker`, `github.com/docker/compose`, `github.com/docker/buildx`,
   `github.com/docker/docker-credential-helpers`, `github.com/moby/moby`);
-- it starts no program. When `login` lands, a credential helper the user's own `config.json` names will be honoured if it
-  is installed, never required: Micropod's Keychain store is the default, and `docker-credential-desktop` is never run;
+- it starts no program: no `docker-credential-*` helper is ever run, whatever `config.json` names (see "Registry
+  logins");
 - neither the binary nor `micropod docker cli` names a download location of Docker's, and neither downloads anything.
 
 The program links these modules, listed with their licences in `dockercli/NOTICE`, which ships as
@@ -262,6 +322,24 @@ docker's legend and colours, compared byte for byte), `run -t`, detach keys type
 `exec -it`), `cp`'s summary, `ps` and `stats`. It compares the final screen (a small terminal emulator replays the
 output), the exit code and the requests. `TestNoEscapesOnAPipe` checks that nothing prints a terminal escape on a
 pipe. The pseudo-terminal is `github.com/creack/pty` (MIT), used by the tests only.
+
+The registry cases (`conformance/registry_test.go`) add the registry side:
+- **The fake.** It serves one private registry (`registry.example`, whose login is `ok-user`/`ok-pass`, or
+  `token-user`/`token-pass`, answered with an identity token), `push` with dockerd's progress messages, Docker Hub's
+  search in dockerd's answer, and `POST /auth`.
+- **What is compared.** Each request's `X-Registry-Auth` is decoded and compared with the rest.
+- **Where the logins live.** docker keeps its logins in the case's `config.json`, and Micropod's command keeps them in a
+  fake of Micropod's API (`fakeengine.Credentials` on `MICROPOD_API_SOCK`).
+- **What they cover.**
+  - Every login path: flags, a refused login, the stored login tried first, `-p`, identity tokens, Docker Hub,
+    `DOCKER_AUTH_CONFIG` and its warning, and no terminal.
+  - `push`: tags, `-a`, `-q`, `--platform`, digests, a missing image, and a refused push.
+  - The login sent by a later pull and push.
+  - `logout`.
+  - `search`: formats, filters, limits and errors.
+
+All 508 recorded steps agree with docker as their modes say: 481 exact, 9 stdout, 2 stderr, 2 server, 7 exit code
+only, and 7 divergent, each with its reason.
 
 `micropod-engine-reads` replays a cassette recorded from a real Micropod engine (`testdata/cassettes/micropod-gamma64.json`):
 `ps`, `inspect` (raw and templates), `logs`, `images`, `image inspect`, `volume`, `network`, `top`, `port`, `diff` and

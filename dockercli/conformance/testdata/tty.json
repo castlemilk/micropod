@@ -8,14 +8,14 @@
       "screen": "Using default tag: latest\nlatest: Pulling from library/alpine\na23185aeeaf7: Pull complete\nDigest: sha256:26c1d35e9d98cf9e26e92342f6517da377f5d794037f3d60746000e25d91d15f\nStatus: Downloaded newer image for alpine:latest\ndocker.io/library/alpine:latest",
       "code": 0,
       "requests": [
-        "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest"
+        "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest X-Registry-Auth={}"
       ]
     },
     "oracle": {
       "screen": "Using default tag: latest\nlatest: Pulling from library/alpine\na23185aeeaf7: Pull complete\nDigest: sha256:26c1d35e9d98cf9e26e92342f6517da377f5d794037f3d60746000e25d91d15f\nStatus: Downloaded newer image for alpine:latest\ndocker.io/library/alpine:latest",
       "code": 0,
       "requests": [
-        "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest"
+        "POST /images/create?fromImage=docker.io/library/alpine\u0026tag=latest X-Registry-Auth={}"
       ]
     }
   },
@@ -28,14 +28,14 @@
       "screen": "1.36.1: Pulling from library/busybox\nDigest: sha256:1e4101a863f8746940a10d6d183c0cd3fed9bce54138237218d5a895129e3677\nStatus: Image is up to date for busybox:1.36.1\ndocker.io/library/busybox:1.36.1",
       "code": 0,
       "requests": [
-        "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1"
+        "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1 X-Registry-Auth={}"
       ]
     },
     "oracle": {
       "screen": "1.36.1: Pulling from library/busybox\nDigest: sha256:1e4101a863f8746940a10d6d183c0cd3fed9bce54138237218d5a895129e3677\nStatus: Image is up to date for busybox:1.36.1\ndocker.io/library/busybox:1.36.1",
       "code": 0,
       "requests": [
-        "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1"
+        "POST /images/create?fromImage=docker.io/library/busybox\u0026tag=1.36.1 X-Registry-Auth={}"
       ]
     }
   },
