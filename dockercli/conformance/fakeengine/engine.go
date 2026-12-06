@@ -997,10 +997,47 @@ func (e *Engine) create(w http.ResponseWriter, r *http.Request, body []byte) *ap
 	c.Config = req
 	if hc, ok := req["HostConfig"].(map[string]any); ok {
 		c.HostConfig = hc
+		e.attachCreated(c, req, hc)
 	}
 	e.containers = append([]*Container{c}, e.containers...)
 	writeJSON(w, 201, map[string]any{"Id": id, "Warnings": []string{}})
 	return nil
+}
+
+// attachCreated puts a new container on the user networks its create names
+// (NetworkMode and its endpoints), and mounts the named volumes its binds
+// name, as an engine does; a container on the default network stays on
+// bridge.
+func (e *Engine) attachCreated(c *Container, req, hc map[string]any) {
+	mode, _ := hc["NetworkMode"].(string)
+	if n := e.findNetwork(mode); n != nil && !n.Builtin {
+		nets := []string{n.Name}
+		if nc, ok := req["NetworkingConfig"].(map[string]any); ok {
+			if eps, ok := nc["EndpointsConfig"].(map[string]any); ok {
+				for name := range eps {
+					if other := e.findNetwork(name); other != nil && other.Name != n.Name {
+						nets = append(nets, other.Name)
+					}
+				}
+			}
+		}
+		sort.Strings(nets[1:])
+		c.Networks = nets
+	}
+	binds, _ := hc["Binds"].([]any)
+	for _, b := range binds {
+		parts := strings.Split(fmt.Sprint(b), ":")
+		if len(parts) < 2 {
+			continue
+		}
+		for _, v := range e.volumes {
+			if v.Name == parts[0] {
+				c.Mounts = append(c.Mounts, map[string]any{"Type": "volume", "Name": v.Name,
+					"Source": "/var/lib/docker/volumes/" + v.Name + "/_data", "Destination": parts[1], "Driver": v.Driver,
+					"Mode": "", "RW": len(parts) < 3 || !strings.HasPrefix(parts[2], "ro"), "Propagation": ""})
+			}
+		}
+	}
 }
 
 // PrivilegedRefusal is the Micropod engine's answer to --privileged on a

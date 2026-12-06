@@ -42,6 +42,9 @@ var pointer = regexp.MustCompile(`\b0x[0-9a-f]{8,}\b`)
 
 var goroutine = regexp.MustCompile(`goroutine [0-9]+`)
 
+// logTime is the time docker compose's warnings (logrus) carry.
+var logTime = regexp.MustCompile(`time="[0-9T:.Z+-]+"`)
+
 // stepTimeout bounds one command (nothing here should take a second).
 const stepTimeout = 20 * time.Second
 
@@ -94,6 +97,9 @@ type Step struct {
 	// SortLines compares stdout's lines sorted: docker prints them in a
 	// map's order, which changes from run to run.
 	SortLines bool `json:"sortLines,omitempty"`
+	// SortStderr compares stderr's lines sorted: docker compose shows the
+	// progress of what it does concurrently in the order it happens.
+	SortStderr bool `json:"sortStderr,omitempty"`
 	// Stdin is fed to both commands.
 	Stdin string `json:"stdin,omitempty"`
 	// AnyRequests says why the two may ask the engine different things.
@@ -177,7 +183,7 @@ var cases = []Case{
 		step(Code, whyNotYet, "update", "--memory", "1g", "x"),
 		step(Code, whyNotYet, "container", "update", "x"),
 		step(Code, whyNotYet, "manifest", "rm", "nothing"),
-		step(Code, "docker without plugins knows no compose; Micropod's will serve it", "compose", "up"),
+		step(Code, "docker without plugins knows no compose; Micropod's does not serve compose watch yet", "compose", "watch"),
 		step(Code, "docker without plugins knows no buildx; Micropod's does not serve bake yet", "buildx", "bake"),
 	)},
 	{Name: "context-store", Steps: []Step{
@@ -302,6 +308,7 @@ func (e runEnv) normalize(s string, loose bool) string {
 	s = pointer.ReplaceAllString(s, "0xPTR")
 	// So do the goroutine numbers in docker's own crash (the divergent step).
 	s = goroutine.ReplaceAllString(s, "goroutine N")
+	s = logTime.ReplaceAllString(s, `time="<TIME>"`)
 	if loose {
 		lines := strings.Split(s, "\n")
 		spaces := regexp.MustCompile(` {2,}`)
@@ -351,7 +358,7 @@ func runMicropod(e runEnv, st Step) Output {
 	// The Go release that built the test binary is not part of the
 	// expectation (only Micropod's own output names it).
 	stdout := sortLines(strings.ReplaceAll(out.String(), runtime.Version(), "<GO-VERSION>"), st.SortLines)
-	return Output{Stdout: e.normalize(stdout, st.Loose), Stderr: e.normalize(errOut.String(), st.Loose), Code: code,
+	return Output{Stdout: e.normalize(stdout, st.Loose), Stderr: e.normalize(sortLines(errOut.String(), st.SortStderr), st.Loose), Code: code,
 		Requests: e.requests()}
 }
 
@@ -489,7 +496,7 @@ func runOracle(t *testing.T, oracle string, e runEnv, st Step) Output {
 		code = ee.ExitCode()
 	}
 	return Output{Stdout: e.normalize(sortLines(out.String(), st.SortLines), st.Loose),
-		Stderr: e.normalize(errOut.String(), st.Loose), Code: code, Requests: e.requests()}
+		Stderr: e.normalize(sortLines(errOut.String(), st.SortStderr), st.Loose), Code: code, Requests: e.requests()}
 }
 
 func sortLines(s string, sorted bool) string {
@@ -727,8 +734,8 @@ func newEnv(t *testing.T, c Case) runEnv {
 func TestEveryNonExactStepSaysWhy(t *testing.T) {
 	for _, c := range cases {
 		for _, st := range c.Steps {
-			if st.Mode != Exact && st.Why == "" {
-				t.Errorf("%s %v: mode %s without a reason", c.Name, st.Args, st.Mode)
+			if (st.Mode != Exact || st.SortLines || st.SortStderr || st.AnyRequests != "") && st.Why == "" && st.AnyRequests == "" {
+				t.Errorf("%s %v: mode %s (or sorted output) without a reason", c.Name, st.Args, st.Mode)
 			}
 		}
 	}

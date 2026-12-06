@@ -11,8 +11,9 @@ func init() {
 }
 
 const (
-	whyComposeMapOrder = "docker compose prints these from a map, in an order that changes from run to run"
-	whyComposeVersion  = "Micropod's compose names Micropod, never Docker's Compose, with the Compose release it matches"
+	whyComposeConcurrent = "docker compose works on a project's resources concurrently: its progress lines come in the order things happen"
+	whyComposeMapOrder   = "docker compose prints these from a map, in an order that changes from run to run"
+	whyComposeVersion    = "Micropod's compose names Micropod, never Docker's Compose, with the Compose release it matches"
 )
 
 // composeProject is a project in a directory whose name is normalised
@@ -138,4 +139,54 @@ var composeCases = []Case{
 		exact("compose", "version", "--short"),
 		step(Divergent, whyComposeVersion, "compose", "version"),
 	}}, composeProject),
+	withFiles(fake("compose-lifecycle",
+		concurrent(composeDemo("up", "-d")...),
+		exact(composeDemo("ps")...),
+		exact(composeDemo("ps", "-a", "-q")...),
+		exact(composeDemo("ps", "--services")...),
+		exact("compose", "ls"),
+		exact("compose", "ls", "-a", "--format", "json"),
+		concurrent(composeDemo("up", "-d")...),
+		exact(composeDemo("stop")...),
+		exact(composeDemo("ps", "-a")...),
+		exact(composeDemo("start")...),
+		exact(composeDemo("restart", "web")...),
+		concurrent(composeDemo("pause")...),
+		concurrent(composeDemo("unpause")...),
+		exact(composeDemo("kill", "web")...),
+		exact(composeDemo("rm", "-f")...),
+		concurrent(composeDemo("up", "-d", "--force-recreate")...),
+		exact(composeDemo("down")...),
+		exact(composeDemo("ps", "-a")...),
+		exact("compose", "-p", "demo", "down"),
+	), composeDemoFiles),
+}
+
+var composeDemoFiles = map[string]string{
+	"demo/compose.yaml": `services:
+  web:
+    image: busybox:1.36.1
+    command: ["sleep", "3600"]
+    labels:
+      com.example.role: web
+    ports:
+      - "127.0.0.1:18080:80"
+    depends_on: [cache]
+    volumes:
+      - data:/data
+  cache:
+    image: alpine:3.19
+    command: ["sleep", "3600"]
+volumes:
+  data: {}
+`,
+}
+
+// concurrent is a step whose progress lines are compared in sorted order.
+func concurrent(args ...string) Step {
+	return Step{Args: args, Mode: Exact, SortStderr: true, Why: whyComposeConcurrent}
+}
+
+func composeDemo(args ...string) []string {
+	return append([]string{"compose", "--project-directory", "{HOME}/demo"}, args...)
 }

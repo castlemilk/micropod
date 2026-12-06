@@ -49,7 +49,15 @@ func (c *CLI) composeCommand() *cobra.Command {
 	f.StringVar(&o.ansi, "ansi", "auto", `Control when to print ANSI control characters ("never"|"always"|"auto")`)
 	f.IntVar(&o.parallel, "parallel", -1, "Control max parallelism, -1 for unlimited")
 	group.PersistentFlags().BoolVar(&o.dryRun, "dry-run", false, "Execute command in dry run mode")
-	group.AddCommand(c.composeConfigCommand(&o), c.composeVersionCommand())
+	group.AddCommand(c.composeConfigCommand(&o), c.composeVersionCommand(),
+		c.composeUpCommand(&o), c.composeDownCommand(&o), c.composePsCommand(&o), c.composeLsCommand(),
+		c.composeRmCommand(&o),
+		c.composeLifecycleCommand(&o, "start", "Start services"),
+		c.composeLifecycleCommand(&o, "stop", "Stop services"),
+		c.composeLifecycleCommand(&o, "restart", "Restart service containers"),
+		c.composeLifecycleCommand(&o, "kill", "Force stop service containers"),
+		c.composeLifecycleCommand(&o, "pause", "Pause services"),
+		c.composeLifecycleCommand(&o, "unpause", "Unpause services"))
 	served := map[string]bool{}
 	for _, sub := range group.Commands() {
 		served[sub.Name()] = true

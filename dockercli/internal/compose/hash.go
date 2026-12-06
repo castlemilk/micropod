@@ -83,3 +83,13 @@ var hashKeyOrder = []string{
 	"volume_driver", "volumes", "volumes_from", "working_dir", "pre_start", "post_start", "pre_stop",
 	"pull_refresh_after", "umask",
 }
+
+// jsonHash is the SHA-256 (hex) of v's JSON.
+func jsonHash(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
