@@ -133,6 +133,7 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		metrics["network"] = network
+		metrics["anonymous_volumes"] = s.anonymous.report(time.Now())
 		apiSnap, recentIssues := s.metrics.api.snapshot()
 		metrics["api"] = apiSnap
 		metrics["reaper"] = s.metrics.reaper.snapshot()
@@ -174,6 +175,8 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		block := uint64(st.Bsize)
 		writeJSON(w, 200, map[string]uint64{"total_bytes": st.Blocks * block, "used_bytes": (st.Blocks - st.Bfree) * block, "available_bytes": st.Bavail * block})
 		return nil
+	case path == "micropod/volumes/anonymous" && method == "GET":
+		return s.anonymousVolumesRoute(w, r)
 	case path == "micropod/capacity" && method == "GET":
 		writeJSON(w, 200, s.capacityReport())
 		return nil

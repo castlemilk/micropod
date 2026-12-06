@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -375,6 +376,92 @@ func (c *dockerConfig) normalizeDockerMounts(body []byte) error {
 		}
 	}
 	return nil
+}
+
+// imageVolumes are the VOLUME paths an image's config declares, from the
+// image status's verbose info; nil when it declares none or the info cannot
+// be read.
+func imageVolumes(info string) []string {
+	if info == "" {
+		return nil
+	}
+	var details struct {
+		ImageSpec struct {
+			Config struct {
+				Volumes map[string]struct{}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(info), &details); err != nil {
+		return nil
+	}
+	var out []string
+	for p := range details.ImageSpec.Config.Volumes {
+		if path.IsAbs(p) {
+			out = append(out, path.Clean(p))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// withImageVolumes gives the container an anonymous volume at each of its
+// image's VOLUME paths, as dockerd gives every container (and as
+// normalizeDockerMounts gives the request's own -v PATH): named with 64 hex
+// digits, labelled com.docker.volume.anonymous, filled at the container's
+// first start with what the image has at the path (copyUpVolumes), and
+// removed with the container by `rm -v` or an AutoRemove exit; `rm` alone
+// leaves it, as dockerd does. Without it the path is in the container's
+// layer, and a recreated container (compose up after a change) starts
+// without what the old one wrote there.
+//
+// A path the request already mounts something at (a bind, a volume, a
+// tmpfs, its own -v PATH) is left as it is, as on dockerd; so is a path at,
+// inside or above one of the engine's own mounts (avoid: the dependency
+// caches the container's cache plan mounts, /micropod), so that an image
+// that declares VOLUME /root/.m2 keeps the shared Maven cache there.
+func (c *dockerConfig) withImageVolumes(volumes, avoid []string) {
+	if len(volumes) == 0 {
+		return
+	}
+	mounts, err := c.mounts()
+	if err != nil {
+		return // the create's own checks report it
+	}
+	for _, p := range volumes {
+		if slices.ContainsFunc(mounts, func(m dockerMount) bool { return path.Clean(m.Target) == p }) {
+			continue
+		}
+		if _, ok := c.HostConfig.Tmpfs[p]; ok {
+			continue
+		}
+		if slices.ContainsFunc(avoid, func(a string) bool { return pathsOverlap(a, p) }) {
+			continue
+		}
+		if c.Volumes == nil {
+			c.Volumes = map[string]struct{}{}
+		}
+		c.Volumes[p] = struct{}{}
+		name := engineID()
+		c.AnonymousVolumes = append(c.AnonymousVolumes, name)
+		c.HostConfig.Mounts = append(c.HostConfig.Mounts, dockerMount{Type: "volume", Source: name, Target: p})
+	}
+}
+
+// engineMountTargets are the paths the engine mounts into a container of
+// its own accord (its cache plan's dependency caches, and the cache root
+// under /micropod): an image VOLUME there gets no volume.
+func engineMountTargets(plan *cachePlan) []string {
+	targets := []string{cacheMountRoot}
+	if plan == nil {
+		return targets
+	}
+	for _, m := range plan.Mounts {
+		if m.Target != "" {
+			targets = append(targets, path.Clean(m.Target))
+		}
+	}
+	return targets
 }
 
 // dockerAnonymousVolumeLabel marks a volume dockerd made for a container

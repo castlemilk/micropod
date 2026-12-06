@@ -1,12 +1,17 @@
 package main
 
-// A privileged container's new anonymous volumes start with what its image
-// has at their paths, as dockerd fills a new, empty volume at its first
-// mount. kind's node runs with `--volume /var`, and its image's /var (the
-// package database, the preloaded Kubernetes images in containerd's store)
-// must be there: on an empty /var the node's entrypoint stops at its first
-// `update-alternatives`. Other containers' anonymous volumes still start
-// empty (docs/docker-api-coverage.md).
+// A container's new anonymous volumes start with what its image has at their
+// paths, as dockerd fills a new, empty volume: the files with their owners,
+// modes, times, links and extended attributes, and the volume's own
+// directory with the owner and mode of the image's. An image's VOLUMEs get
+// such volumes (withImageVolumes), and so does a container's own -v PATH.
+// kind's node runs with `--volume /var`, and its image's /var (the package
+// database, the preloaded Kubernetes images in containerd's store) must be
+// there: on an empty /var the node's entrypoint stops at its first
+// `update-alternatives`; postgres keeps its data directory's owner. dockerd
+// fills them at the create; the engine at the container's first start,
+// before its process runs (a volume nothing has mounted yet in between).
+// A named volume still starts empty (docs/docker-api-coverage.md).
 
 import (
 	"context"
@@ -48,15 +53,15 @@ func copyUpSlots() chan struct{} {
 	return copyUpFileSlots
 }
 
-// copyUpVolumes fills each of privileged container c's own anonymous volumes
-// that is still empty with what c's image has at the volume's path. A path
-// the image does not have, or has as anything but a directory, leaves the
-// volume empty, as dockerd does.
+// copyUpVolumes fills each of container c's own anonymous volumes that is
+// still empty with what c's image has at the volume's path. A path the image
+// does not have, or has as anything but a directory, leaves the volume
+// empty, as dockerd does.
 func (s *dockerEngine) copyUpVolumes(c *dockerContainer) error {
 	s.mu.Lock()
 	spec, image, platform := c.Config, c.ImageID, c.ImagePlatform
 	s.mu.Unlock()
-	if !spec.HostConfig.Privileged || len(spec.AnonymousVolumes) == 0 || image == "" {
+	if len(spec.AnonymousVolumes) == 0 || image == "" {
 		return nil
 	}
 	lock, _ := copyUpLocks.LoadOrStore(c.ID, &sync.Mutex{})
@@ -275,7 +280,7 @@ func copyImagePathFD(rootFD int, target, dst string) (files int, size int64, err
 			if err := os.Symlink(link, to); err != nil {
 				return err
 			}
-			if err := unix.Lchown(to, int(st.Uid), int(st.Gid)); err != nil {
+			if err := copiedOwner(unix.Lchown(to, int(st.Uid), int(st.Gid))); err != nil {
 				return err
 			}
 			copyXattrs(p, to)
@@ -285,7 +290,7 @@ func copyImagePathFD(rootFD int, target, dst string) (files int, size int64, err
 				return err
 			}
 			files++
-			if err := unix.Lchown(to, int(st.Uid), int(st.Gid)); err != nil {
+			if err := copiedOwner(unix.Lchown(to, int(st.Uid), int(st.Gid))); err != nil {
 				return err
 			}
 			if err := os.Chmod(to, os.FileMode(st.Mode&0o7777)|fileModeBits(st.Mode)); err != nil {
@@ -315,7 +320,7 @@ func copyImagePathFD(rootFD int, target, dst string) (files int, size int64, err
 
 	for i := len(dirs) - 1; i >= 0; i-- {
 		d := dirs[i]
-		if err := unix.Lchown(d.dst, int(d.st.Uid), int(d.st.Gid)); err != nil {
+		if err := copiedOwner(unix.Lchown(d.dst, int(d.st.Uid), int(d.st.Gid))); err != nil {
 			return files, size, err
 		}
 		if err := os.Chmod(d.dst, os.FileMode(d.st.Mode&0o7777)|fileModeBits(d.st.Mode)); err != nil {
@@ -397,7 +402,7 @@ func copyRegularFileJob(j copyFileJob, buf []byte) (int64, error) {
 		return n, err
 	}
 	// Ownership first: chown clears setuid/setgid bits on Linux.
-	if err := unix.Fchown(int(out.Fd()), int(j.st.Uid), int(j.st.Gid)); err != nil {
+	if err := copiedOwner(unix.Fchown(int(out.Fd()), int(j.st.Uid), int(j.st.Gid))); err != nil {
 		_ = out.Close()
 		return n, err
 	}
@@ -466,6 +471,17 @@ func copyFileBytes(out, in *os.File, expected int64, buf []byte) (int64, error) 
 		}
 		return written, err
 	}
+}
+
+// copiedOwner is a copy's chown error, except where an engine in its own
+// user namespace (MICROPOD_ENGINE_ROOTLESS: one uid maps, its own) cannot
+// give a file the image's owner: the file then stays the engine's, which is
+// the container's root there.
+func copiedOwner(err error) error {
+	if err != nil && privateRootless() && (errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EPERM)) {
+		return nil
+	}
+	return err
 }
 
 // fileModeBits are the setuid, setgid and sticky bits of a stat mode as

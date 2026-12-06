@@ -173,6 +173,9 @@ type dockerContainer struct {
 	dropVolumes bool
 }
 type dockerEngine struct {
+	// anonymous is what the engine knows of the anonymous volumes no
+	// container references (docker_anonymous_volumes_linux.go).
+	anonymous      danglingAnonymous
 	lifecycle      trace.Tracer
 	buildkitSocket string
 	// sysctls is the kernel settings' baseline privileged containers'
@@ -729,6 +732,9 @@ func serveEngine(ctx context.Context, n node) error {
 	if !privateRootless() {
 		go s.node.runPulledPressure(ctx)
 	}
+	// Anonymous volumes nothing references go after a grace period
+	// (docker_anonymous_volumes_linux.go): a rig runs no volume prune.
+	go s.runAnonymousVolumeSweep(ctx)
 	// Per-container and machine resource series (stats_sampler_linux.go):
 	// it reads the engine's table and the cgroups, never a start or stop.
 	s.statsSeries = newContainerStats(s)
@@ -889,7 +895,9 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		imagePlatformName = platforms.Format(p)
 	}
 	spec.ExposedPorts = mergeImageExposedPorts(spec.ExposedPorts, img.GetInfo()["info"])
-	spec.withImageVolumes(imageVolumes(img.GetInfo()["info"]))
+	// The image's VOLUMEs get their anonymous volumes once the cache plan
+	// and the project's volumes are known: they keep their paths.
+	imageVolumePaths := imageVolumes(img.GetInfo()["info"])
 	if err := s.configureDockerHealth(ctx, &spec, img.GetImage().GetId()); err != nil {
 		return nil, err
 	}
@@ -945,6 +953,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 			return nil, err
 		}
 	}
+	spec.withImageVolumes(imageVolumePaths, engineMountTargets(plan))
 	anonymous, err := s.makeAnonymousVolumesLocked(ctx, spec)
 	created := false
 	defer func() {

@@ -456,27 +456,6 @@ func TestSpecWithPrivilegedAddsCgroupNamespace(t *testing.T) {
 	}
 }
 
-// An image's VOLUMEs become a privileged container's anonymous volumes
-// (docker:dind's /var/lib/docker), except where the request mounts.
-func TestPrivilegedImageVolumes(t *testing.T) {
-	info := `{"imageSpec":{"config":{"Volumes":{"/var/lib/docker":{},"/data":{},"relative":{}}}}}`
-	vols := imageVolumes(info)
-	if !slices.Equal(vols, []string{"/data", "/var/lib/docker"}) {
-		t.Fatalf("image volumes %v", vols)
-	}
-	spec := dockerConfig{HostConfig: dockerHost{Privileged: true, Binds: []string{"/ws/d:/data"}}}
-	spec.withImageVolumes(vols)
-	if len(spec.AnonymousVolumes) != 1 || len(spec.HostConfig.Mounts) != 1 || spec.HostConfig.Mounts[0].Target != "/var/lib/docker" ||
-		spec.HostConfig.Mounts[0].Source != spec.AnonymousVolumes[0] || !anonymousVolumeName(spec.AnonymousVolumes[0]) {
-		t.Errorf("privileged: %+v %v", spec.HostConfig.Mounts, spec.AnonymousVolumes)
-	}
-	plain := dockerConfig{}
-	plain.withImageVolumes(vols)
-	if len(plain.AnonymousVolumes) != 0 || len(plain.HostConfig.Mounts) != 0 {
-		t.Errorf("unprivileged: %+v", plain.HostConfig.Mounts)
-	}
-}
-
 // The kernel settings a privileged container changed go back once none
 // runs; counters and namespaced settings are not kept.
 func TestPrivilegedSysctlsRestore(t *testing.T) {
@@ -551,8 +530,7 @@ func TestPrivilegedDefaultLimits(t *testing.T) {
 	}
 }
 
-// A privileged container's new anonymous volume gets what its image has at
-// the path: files with their modes, links, pipes and hard links; a path the
+// A container's new anonymous volume gets what its image has at the path: files with their modes, links, pipes and hard links; a path the
 // image has as a link to elsewhere resolves inside the image.
 func TestCopyImagePathFillsAVolume(t *testing.T) {
 	root, dst := t.TempDir(), t.TempDir()

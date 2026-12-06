@@ -392,6 +392,9 @@ enum MachineCommands {
         var diskSizes: [String: HVFMachineDisks.Sizes]
         /// Micropod's docker command (`micropod docker cli status`).
         var dockerCommand: DockerCommandInstall.Status
+        /// The engine's unreferenced anonymous volumes; nil while the machine
+        /// is not running or from an engine that predates the report.
+        var anonymousVolumes: HVFAnonymousVolumes?
     }
 
     static func status(_ client: HVFMachineClient, json: Bool) async throws -> Int32 {
@@ -413,6 +416,7 @@ enum MachineCommands {
         let diskFlush = HVFDiskFlushStatus.current(
             layout: client.layout, state: status.state, supervisorAlive: status.supervisorAlive)
         let cacheDisk = await client.cacheDiskObservation()
+        let anonymousVolumes = await client.anonymousVolumes()
         var diskSizes: [String: HVFMachineDisks.Sizes] = [:]
         for disk in HVFMachineDisks.Disk.allCases {
             if let sizes = HVFMachineDisks.sizes(disk, layout: client.layout) { diskSizes[disk.rawValue] = sizes }
@@ -430,7 +434,7 @@ enum MachineCommands {
                 imageNamesApplied: HVFMachineCachePolicy.appliedImageNames(layout: client.layout), caches: cachesLine,
                 dockerBuild: buildLine,
                 hostPorts: hostPorts, hostReach: hostReach, diskFlush: diskFlush, cacheDisk: cacheDisk,
-                diskSizes: diskSizes, dockerCommand: dockerCommand)
+                diskSizes: diskSizes, dockerCommand: dockerCommand, anonymousVolumes: anonymousVolumes)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
@@ -458,6 +462,7 @@ enum MachineCommands {
             print("host reach: \(hostReach)")
             print("disk flush: \(diskFlush.summary)")
             print("disks:      \(diskSizesLine(diskSizes))")
+            if let anonymousVolumes { print("volumes:    \(anonymousVolumes.summary)") }
         }
         print(
             "docker cmd: \(UpdateCommands.dockerCommandLine(dockerCommand).replacingOccurrences(of: "Docker command — ", with: ""))"
