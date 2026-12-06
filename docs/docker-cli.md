@@ -366,6 +366,18 @@ context, a context or Dockerfile on stdin, `--build-arg`, `--label`, `--target`,
 Registry logins reach the build only as other requests do: Micropod's stored login only when the session's own
 connection is verified to be Micropod's signed engine (see "Registry logins").
 
+**What a build sends.** BuildKit asks the session for files, and it asks for what the frontend asks for. A Dockerfile
+can name its own frontend (`# syntax=`), and that frontend can ask for anything in a directory the client offers.
+buildx offers its directories whole, so with `-f ~/Dockerfile` a frontend can read the whole home directory, and it can
+read files that `.dockerignore` excludes. `micropod-docker` offers no more than BuildKit's Dockerfile frontend reads:
+- the `dockerfile` local holds only the Dockerfile, `<Dockerfile>.dockerignore`, and `dockerfile` when the name is
+  `Dockerfile`. A symlink among them is followed inside that directory. The frontend reads `.dockerignore` from the
+  context, never from the Dockerfile's directory (BuildKit v0.26.3, `frontend/dockerui`);
+- the context, and each `--build-context` directory, are sent without what their ignore file excludes. The frontend
+  applies the same patterns, so the build is unchanged and an excluded file never leaves the Mac.
+
+`dockercli/internal/build/mounts_test.go` asks for other files and paths the way a frontend would, and gets nothing.
+
 **Not like buildx:**
 - `--call` and `--check` are not served yet.
 - `buildx bake`, `du`, `imagetools` and `history` are not served yet.
@@ -399,6 +411,21 @@ The owner's condition, checked by `dockercli/nodocker_test.go` on every change a
 
   A new one fails that test;
 - neither the binary nor `micropod docker cli` names a download location of Docker's, and neither downloads anything.
+
+The no-program claim is also checked at run time on the shipped program, by
+`TestNothingStartsAndNothingIsReachedButTheEngine` (`dockercli/conformance/noexec_test.go`, in the docker-cli CI job):
+- **Traps.** A trap named `git`, `unpigz`, `pigz`, `ioreg`, `ssh`, `docker`, `docker-buildx`,
+  `docker-credential-osxkeychain` and `docker-credential-desktop` goes first on `PATH`, and `docker-buildx` also goes in
+  docker's two plugin directories. Each trap leaves a marker when started.
+- **Temptations.** `config.json` names a credential store and a credential helper. OpenTelemetry's exporter variables
+  and every proxy variable point at a local listener.
+- **Commands.** It runs `build` in its forms: a context with a `.git` directory, a git URL context, `--secret`,
+  `--ssh default`, `-o type=local`, `-o type=tar` and `--push`. It also runs `login`, `pull`, `push`, `save`, `load`,
+  `import` (gzip), `export`, `commit`, `history`, `run`, `cp` both ways, `system prune -f`, `buildx ls` and
+  `buildx inspect`. Every command runs against the fake engine and a fake BuildKit, once through this Mac's machine socket
+  and once through `DOCKER_HOST`. The fake BuildKit asks each build's session for its files, secrets, SSH agent,
+  logins and outputs, as BuildKit would.
+- **Checks.** No marker may exist, and the listener must receive no connection.
 
 The program links these modules, listed with their licences in `dockercli/NOTICE`, which ships as
 `Contents/Resources/micropod-docker-NOTICE.txt`:

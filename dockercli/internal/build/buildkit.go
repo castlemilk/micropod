@@ -73,17 +73,14 @@ func (b *BuildKit) Info(ctx context.Context) (Info, error) {
 func (b *BuildKit) Solve(ctx context.Context, req Request, progress Progress) (Result, error) {
 	mounts := map[string]fsutil.FS{}
 	if req.ContextDir != "" {
-		fs, err := fsutil.NewFS(req.ContextDir)
+		fs, err := contextMount(req.ContextDir, req.Excludes)
 		if err != nil {
-			return Result{}, err
-		}
-		if fs, err = fsutil.NewFilterFS(fs, &fsutil.FilterOpt{ExcludePatterns: req.Excludes}); err != nil {
 			return Result{}, err
 		}
 		mounts["context"] = fs
 	}
 	if req.DockerfileDir != "" {
-		fs, err := fsutil.NewFS(req.DockerfileDir)
+		fs, err := dockerfileMount(req.DockerfileDir, req.DockerfileName)
 		if err != nil {
 			return Result{}, err
 		}
@@ -101,7 +98,13 @@ func (b *BuildKit) Solve(ctx context.Context, req Request, progress Progress) (R
 	}
 	for name, value := range req.Contexts {
 		if fi, err := os.Stat(value); err == nil && fi.IsDir() {
-			fs, err := fsutil.NewFS(value)
+			// The frontend reads a named context's own .dockerignore
+			// (dockerui namedcontext.go).
+			excludes, err := Ignore(filepath.Join(value, ".dockerignore"))
+			if err != nil {
+				return Result{}, err
+			}
+			fs, err := contextMount(value, excludes)
 			if err != nil {
 				return Result{}, err
 			}

@@ -158,10 +158,18 @@ func TestOnlyTheAllowedDockerAndMobyModules(t *testing.T) {
 
 // BuildKit stays behind internal/build: no other package of the program
 // imports it, so replacing it means replacing internal/build alone.
+// fakebuildkit, the tests' stand-in for an engine's BuildKit, serves
+// BuildKit's API with BuildKit's packages; the program never links it.
 func TestBuildKitStaysBehindInternalBuild(t *testing.T) {
+	for _, pkg := range goList(t, "-deps", "-f", "{{.ImportPath}}", ".") {
+		if strings.HasSuffix(pkg, "/internal/build/fakebuildkit") {
+			t.Errorf("the program links %s, which is for tests", pkg)
+		}
+	}
 	for _, line := range goList(t, "-f", "{{.ImportPath}} {{join .Imports \" \"}}", "./...") {
 		fields := strings.Fields(line)
-		if len(fields) == 0 || strings.HasSuffix(fields[0], "/internal/build") {
+		if len(fields) == 0 || strings.HasSuffix(fields[0], "/internal/build") ||
+			strings.HasSuffix(fields[0], "/internal/build/fakebuildkit") {
 			continue
 		}
 		for _, imp := range fields[1:] {

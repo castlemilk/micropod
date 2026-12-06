@@ -3,6 +3,7 @@ package fakeengine
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -126,7 +127,12 @@ func (e *Engine) importImage(w http.ResponseWriter, r *http.Request, body []byte
 	if q(r, "fromSrc") != "-" {
 		return &apiError{500, "Get \"" + q(r, "fromSrc") + "\": dial tcp: lookup host: no such host"}
 	}
-	if _, err := tar.NewReader(bytes.NewReader(body)).Next(); err != nil {
+	// dockerd takes the tarball compressed, as it takes it plain.
+	var archive io.Reader = bytes.NewReader(body)
+	if zr, err := gzip.NewReader(bytes.NewReader(body)); err == nil {
+		archive = zr
+	}
+	if _, err := tar.NewReader(archive).Next(); err != nil {
 		return &apiError{500, "archive/tar: invalid tar header"}
 	}
 	e.seq++

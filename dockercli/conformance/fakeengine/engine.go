@@ -32,6 +32,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/castlemilk/micropod/dockercli/internal/build/fakebuildkit"
 )
 
 // Epoch is when the fake world was made: every object was created then
@@ -56,6 +58,9 @@ type Engine struct {
 	// container counts); by default as the Micropod engine does (names in
 	// full, no manifests or counts).
 	Moby bool
+	// BuildKit, when set, answers the /grpc and /session upgrades (a
+	// build's); without it they are not found.
+	BuildKit *fakebuildkit.Server
 
 	dir      string
 	listener net.Listener
@@ -338,6 +343,16 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte("OK"))
 		}
 		return
+	}
+	if e.BuildKit != nil && r.Method == http.MethodPost {
+		switch p {
+		case "/grpc":
+			e.BuildKit.ServeGRPC(w, r)
+			return
+		case "/session":
+			e.BuildKit.ServeSession(w, r)
+			return
+		}
 	}
 	var body []byte
 	if !isArchivePut(r, p) {

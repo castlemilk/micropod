@@ -62,7 +62,17 @@ func StartCredentials() (*Credentials, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Credentials{dir: dir, Registry: filepath.Join(dir, "registry.sock"), API: filepath.Join(dir, "api.sock"),
+	c, err := StartCredentialsIn(dir)
+	if c != nil {
+		c.dir = dir
+	}
+	return c, err
+}
+
+// StartCredentialsIn serves an empty store on dir's registry.sock and
+// api.sock (a home's .micropod, for a command run as its own process).
+func StartCredentialsIn(dir string) (*Credentials, error) {
+	c := &Credentials{Registry: filepath.Join(dir, "registry.sock"), API: filepath.Join(dir, "api.sock"),
 		logins: map[string]map[string]string{}, trusted: map[string]bool{}}
 	for _, path := range []string{c.Registry, c.API} {
 		l, err := net.Listen("unix", path)
@@ -93,7 +103,9 @@ func (c *Credentials) Close() {
 	for _, l := range c.listeners {
 		_ = l.Close()
 	}
-	_ = os.RemoveAll(c.dir)
+	if c.dir != "" {
+		_ = os.RemoveAll(c.dir)
+	}
 }
 
 func (c *Credentials) accept(l *net.UnixListener) {
