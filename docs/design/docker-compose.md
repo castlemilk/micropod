@@ -1,6 +1,8 @@
 # `docker compose` in Micropod's docker command: design note
 
-Status: proposal, waiting for the owner's go-ahead. Nothing here is implemented yet.
+Status: the owner gave the go-ahead (compose-go v2 with the two guard additions, and this PR 4 scope). PR 4 implements
+it; `docs/docker-cli.md`, "Compose", says what is served, what is checked and what differs. The oracle turned out to be
+docker compose v5.8.1: Docker's Compose v2 line is released as v5 now, and v5.8.1 links compose-go v2.17.0.
 
 ## Goal
 
