@@ -141,17 +141,25 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 	}
 	// A family's own name: when it was the image's last, the image goes with
 	// it, as Docker's rmi of an image's last tag deletes the image
-	// (dropUnnamedImageID).
-	var own *images.Image
-	var ownID string
-	if sc.family() && imageRecordKey(name) == sc.key {
+	// (dropUnnamedImageID). The machine's tag (a record of no family's):
+	// when it was the last of its repository, its repository's digest names
+	// go too, and the image with them when nothing else names or holds it
+	// (releaseMachineTag).
+	var own, machineTag *images.Image
+	var ownID, machineID string
+	if key := imageRecordKey(name); sc.family() && key == sc.key || key == "" {
 		if tag, err := namedImageTag(name); err == nil {
 			if got, err := s.node.imageStore.Get(imageMetadataContext(r.Context()), &images.GetImageRequest{Name: tag.String()}); err == nil {
-				own, ownID = got.GetImage(), s.node.imageIDOfRecord(r.Context(), tag.String())
+				id := s.node.imageIDOfRecord(r.Context(), tag.String())
+				if key == "" {
+					machineTag, machineID = got.GetImage(), id
+				} else {
+					own, ownID = got.GetImage(), id
+				}
 			}
 		}
 	}
-	untagged, err := s.removeImageTag(r.Context(), name, force)
+	untagged, err := s.removeImageTagAs(r.Context(), name, sc.familiarImageName(name), force)
 	var problem apiError
 	if possibleImageID.MatchString(name) && errors.As(err, &problem) && problem.code == http.StatusNotImplemented {
 		if err := s.refuseForeignImageIDRemoval(r.Context(), sc, name); err != nil {
@@ -175,8 +183,92 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 			removed = append(removed, map[string]string{"Deleted": ownID})
 		}
 	}
+	if machineTag != nil && machineID != "" {
+		removed = append(removed, s.releaseMachineTag(r.Context(), machineTag, machineID)...)
+	}
 	writeJSON(w, 200, removed)
 	return nil
+}
+
+// releaseMachineTag finishes the rmi of tag, the machine's, as dockerd's
+// does (docker 29.10.1, either image store; checked with its CLI): when no
+// other tag of tag's repository names the image, the repository's digest
+// names go too (CRI writes repo@digest beside each tag it pulls), and when
+// no other name is left the image goes: its config-ID record id, which is
+// all that kept it. A digest name, as more than one tag, never kept an
+// image from dockerd's rmi of its last tag. Answered as dockerd answers: an
+// Untagged for each digest name and Deleted for the image, except under
+// --force while a container holds the image, which dockerd answers with the
+// tag's Untagged alone and the image stays, untagged (dropUnnamedImageID
+// keeps it). Another repository's name, a family's, or one that cannot be
+// checked keeps the image, as anything held by a retention label or pinned.
+func (s *dockerEngine) releaseMachineTag(ctx context.Context, tag *images.Image, id string) []map[string]string {
+	named, err := reference.ParseNormalizedNamed(tag.GetName())
+	if err != nil {
+		return nil
+	}
+	target := tag.GetTarget()
+	storeCtx := imageMetadataContext(ctx)
+	refs, err := s.node.imageIDTargetRecords(storeCtx, target.GetDigest())
+	if err != nil {
+		log.Printf("rmi %s: keep its digest names and image %s: %v", reference.FamiliarString(named), id, err)
+		return nil
+	}
+	var digests []*images.Image
+	others, recorded := false, false
+	for _, ref := range refs {
+		name := ref.GetName()
+		if name == id {
+			recorded = true
+			continue
+		}
+		if tagged, err := namedImageTag(name); err == nil && tagged.String() == name {
+			if tagged.Name() == named.Name() {
+				return nil // another tag of the repository: dockerd untags only
+			}
+			others = true
+			continue
+		}
+		if alias, ok := immutableImageIDAlias(name, target.GetDigest()); ok && alias.Name() == named.Name() {
+			digests = append(digests, ref)
+			continue
+		}
+		others = true
+	}
+	if !recorded {
+		// Without its config-ID record, the digest names may be all that
+		// keeps the image a container holds: they stay.
+		return nil
+	}
+	s.mu.Lock()
+	held := false
+	for _, c := range s.containers {
+		held = held || c.ImageID == id
+	}
+	s.mu.Unlock()
+	slices.SortFunc(digests, func(a, b *images.Image) int { return strings.Compare(a.GetName(), b.GetName()) })
+	var removed []map[string]string
+	gone := goneImageNames(tag)
+	for _, ref := range digests {
+		if err := s.node.deleteImageIDRecord(storeCtx, ref.GetName(), ref.GetTarget()); err != nil {
+			log.Printf("rmi %s: keep %s and image %s: %v", reference.FamiliarString(named), ref.GetName(), id, err)
+			return removed
+		}
+		gone = append(gone, ref.GetName())
+		if !held {
+			alias, _ := immutableImageIDAlias(ref.GetName(), target.GetDigest())
+			removed = append(removed, map[string]string{"Untagged": reference.FamiliarString(alias)})
+		}
+	}
+	if others || held {
+		return removed
+	}
+	if dropped, err := s.dropUnnamedImageID(ctx, id, gone); err != nil {
+		log.Printf("rmi %s: keep image %s: %v", reference.FamiliarString(named), id, err)
+	} else if dropped {
+		removed = append(removed, map[string]string{"Deleted": id})
+	}
+	return removed
 }
 
 // A job family whose names are its own removes only the names it gave
@@ -248,6 +340,12 @@ func (s *dockerEngine) refuseForeignImageIDRemoval(ctx context.Context, sc image
 
 // The caller holds imageMu while selecting between a named tag and an ID.
 func (s *dockerEngine) removeImageTag(ctx context.Context, raw string, force bool) (string, error) {
+	return s.removeImageTagAs(ctx, raw, "", force)
+}
+
+// removeImageTagAs is removeImageTag with the name the request gave for raw
+// (shown), which a refusal names; "" for raw's own familiar name.
+func (s *dockerEngine) removeImageTagAs(ctx context.Context, raw, shown string, force bool) (string, error) {
 	tag := bareHexImageTag(raw)
 	bareHex := tag != nil
 	if !bareHex {
@@ -277,7 +375,10 @@ func (s *dockerEngine) removeImageTag(ctx context.Context, raw string, force boo
 	if img.GetLabels()["io.cri-containerd.pinned"] == "pinned" {
 		return "", fail(409, "image is pinned by the worker")
 	}
-	if err := s.checkImageTagRemoval(ctx, name, target.GetDigest(), force); err != nil {
+	if shown == "" {
+		shown = reference.FamiliarString(tag)
+	}
+	if err := s.checkImageTagRemoval(ctx, name, target.GetDigest(), shown, force); err != nil {
 		return "", err
 	}
 	// Delete only this name. Other image records and content leases are left to containerd.
@@ -291,7 +392,7 @@ func (s *dockerEngine) removeImageTag(ctx context.Context, raw string, force boo
 	return reference.FamiliarString(tag), nil
 }
 
-func (s *dockerEngine) checkImageTagRemoval(ctx context.Context, name, digest string, force bool) error {
+func (s *dockerEngine) checkImageTagRemoval(ctx context.Context, name, digest, shown string, force bool) error {
 	s.mu.Lock()
 	retained := make(map[string]string, len(s.containers))
 	for _, c := range s.containers {
@@ -329,7 +430,19 @@ func (s *dockerEngine) checkImageTagRemoval(ctx context.Context, name, digest st
 		return fail(409, "cannot verify this image's identity and retention while the worker holds containers")
 	}
 	if c, ok := retained[id]; ok && !force {
-		return fail(409, "image is used by retained container "+c+" (use --force to remove only its tag)")
+		return imageInUseConflict(shown, c, id)
 	}
 	return nil
+}
+
+// imageInUseConflict is dockerd's refusal (its containerd image store's, as
+// docker 29 answers) of an rmi of the last tag of an image container holds:
+// 409, the forced rmi untags only.
+func imageInUseConflict(shown, container, image string) error {
+	short := func(id string) string {
+		id = strings.TrimPrefix(id, "sha256:")
+		return id[:min(len(id), 12)]
+	}
+	return fail(http.StatusConflict, fmt.Sprintf("conflict: unable to delete %s (must be forced) - container %s is using its referenced image %s",
+		shown, short(container), short(image)))
 }

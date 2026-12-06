@@ -51,7 +51,7 @@ func TestAContainersImageOnlyItsFamilyPulledIsFoundByItsID(t *testing.T) {
 	// The job removes its own tag while the container holds the image: refused
 	// as Docker refuses it, and with --force only the tag goes; the container
 	// keeps its image.
-	if code, body := imageCall(t, s, f, http.MethodDelete, "moby/buildkit:v0.25.2", nil); code != http.StatusConflict || !strings.Contains(body, "retained container c1") {
+	if code, body := imageCall(t, s, f, http.MethodDelete, "moby/buildkit:v0.25.2", nil); code != http.StatusConflict || body != "conflict: unable to delete moby/buildkit:v0.25.2 (must be forced) - container c1 is using its referenced image "+strings.TrimPrefix(id, "sha256:")[:12] {
 		t.Errorf("rmi of the held image: %d %s, want 409 naming the container that holds it", code, body)
 	}
 	if code, body := imageCall(t, s, f, http.MethodDelete, "moby/buildkit:v0.25.2?force=1", nil); code != http.StatusOK {
