@@ -466,6 +466,35 @@ func (s *Service) ensureServices(ctx context.Context, p *types.Project, observed
 	return nil
 }
 
+// StartCreated starts the project's created containers of services, in
+// dependency order, each service once what it depends on is ready.
+func (s *Service) StartCreated(ctx context.Context, p *types.Project, services []string) error {
+	list, err := s.list(ctx, p.Name, true, true)
+	if err != nil {
+		return err
+	}
+	for _, name := range order(p, services) {
+		var mine []Container
+		for _, c := range list {
+			if c.Service() == name && c.State != "running" {
+				mine = append(mine, c)
+			}
+		}
+		if len(mine) == 0 {
+			continue
+		}
+		if err := s.waitDependencies(ctx, p, p.Services[name]); err != nil {
+			return err
+		}
+		for _, c := range mine {
+			if err := s.startContainer(ctx, c.ID, c.Name()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // recreate replaces old as docker compose does: the new container is
 // created under a temporary name (<old id>_<name>), the old one stopped and
 // removed, and the new one renamed.

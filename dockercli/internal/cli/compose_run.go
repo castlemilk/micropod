@@ -119,7 +119,8 @@ func timeoutFlag(cmd *cobra.Command, v int) *int {
 
 func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 	var detach, forceRecreate, noRecreate, removeOrphans, noStart, build, noBuild bool
-	var pull string
+	var abortOnExit, noLogPrefix bool
+	var pull, exitCodeFrom string
 	var timeout int
 	cmd := &cobra.Command{
 		Use:   "up [OPTIONS] [SERVICE...]",
@@ -128,8 +129,11 @@ func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 			if build {
 				return fmt.Errorf("`docker compose up --build` is not supported yet")
 			}
-			if !detach {
-				return fmt.Errorf("`docker compose up` without -d is not supported yet")
+			if exitCodeFrom != "" {
+				abortOnExit = true
+			}
+			if detach && abortOnExit {
+				return errors.New("--abort-on-container-exit and --detach are incompatible")
 			}
 			if forceRecreate && noRecreate {
 				return errors.New("--force-recreate and --no-recreate are incompatible")
@@ -138,13 +142,19 @@ func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s, _, err := c.composeService(cmd, o)
+			s, client, err := c.composeService(cmd, o)
 			if err != nil {
 				return err
 			}
-			return s.Up(cmd.Context(), p, compose.UpOptions{Services: args, ForceRecreate: forceRecreate,
+			uo := compose.UpOptions{Services: args, ForceRecreate: forceRecreate,
 				NoRecreate: noRecreate, RemoveOrphans: removeOrphans, NoStart: noStart,
-				Timeout: timeoutFlag(cmd, timeout), Pull: pull})
+				Timeout: timeoutFlag(cmd, timeout), Pull: pull}
+			if detach || noStart {
+				return s.Up(cmd.Context(), p, uo)
+			}
+			return c.composeAttached(context.WithoutCancel(cmd.Context()), s, client, p, uo,
+				attachOptions{abortOnExit: abortOnExit, exitCodeFrom: exitCodeFrom, noPrefix: noLogPrefix,
+					timeout: timeoutFlag(cmd, timeout)})
 		},
 	}
 	f := cmd.Flags()
@@ -157,6 +167,9 @@ func (c *CLI) composeUpCommand(o *composeFlags) *cobra.Command {
 	f.BoolVar(&noBuild, "no-build", false, "Don't build an image, even if it's policy")
 	f.StringVar(&pull, "pull", "policy", `Pull image before running ("always"|"missing"|"never")`)
 	f.IntVarP(&timeout, "timeout", "t", 0, "Use this timeout in seconds for container shutdown when attached or when containers are already running")
+	f.BoolVar(&abortOnExit, "abort-on-container-exit", false, "Stops all containers if any container was stopped. Incompatible with -d")
+	f.StringVar(&exitCodeFrom, "exit-code-from", "", "Return the exit code of the selected service container. Implies --abort-on-container-exit")
+	f.BoolVar(&noLogPrefix, "no-log-prefix", false, "Don't print prefix in logs")
 	return cmd
 }
 

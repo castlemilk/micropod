@@ -27,6 +27,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +76,8 @@ type Engine struct {
 	execs      map[string]*Exec
 	events     []Event
 	requests   []Request
+	// subscribers are the open event streams, sent each new event.
+	subscribers []chan Event
 }
 
 // Container is a container.
@@ -398,7 +401,8 @@ func (e *Engine) route(w http.ResponseWriter, r *http.Request, p string, body []
 			"GitCommit": "fake", "GoVersion": "go1.22", "BuildTime": "2019-06-01T00:00:00.000000000+00:00"})
 	case p == "/info" && m == "GET":
 		writeJSON(w, 200, map[string]any{"ID": "fake", "Name": "micropod", "ServerVersion": "27.5.1", "OSType": "linux",
-			"Architecture": "aarch64", "Swarm": map[string]any{"LocalNodeState": "inactive", "ControlAvailable": false}})
+			"Architecture": "aarch64", "Swarm": map[string]any{"LocalNodeState": "inactive", "ControlAvailable": false},
+			"SystemTime": Epoch.Add(2 * time.Hour).Format(time.RFC3339Nano)})
 	case parts[0] == "containers":
 		return e.containersRoute(w, r, parts, body)
 	case parts[0] == "exec" && len(parts) == 3:
@@ -631,6 +635,7 @@ func (e *Engine) containersRoute(w http.ResponseWriter, r *http.Request, parts [
 			return &apiError{400, fmt.Sprintf("failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: %q: executable file not found in $PATH: unknown", prog[0])}
 		}
 		c.State = "running"
+		e.emitLocked(c, "start", nil)
 		e.mu.Unlock()
 		w.WriteHeader(204)
 		go e.runContainer(c)
@@ -880,7 +885,30 @@ func (e *Engine) remove(c *Container) {
 	c.removed = nil
 }
 
+// emitLocked records a container event and sends it to the open event
+// streams (the caller holds e.mu).
+func (e *Engine) emitLocked(c *Container, action string, extra map[string]string) {
+	attrs := map[string]string{"image": c.Image, "name": c.Name}
+	for k, v := range c.Labels {
+		attrs[k] = v
+	}
+	for k, v := range extra {
+		attrs[k] = v
+	}
+	ev := Event{Type: "container", Action: action, ID: c.ID, Attributes: attrs, Time: Epoch.Add(3 * time.Hour)}
+	e.events = append(e.events, ev)
+	for _, ch := range e.subscribers {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
 func (e *Engine) exit(c *Container, code int) {
+	if c.State == "running" || c.State == "paused" {
+		e.emitLocked(c, "die", map[string]string{"exitCode": strconv.Itoa(code)})
+	}
 	c.State, c.ExitCode = "exited", code
 	for _, ch := range c.waiters {
 		ch <- code
@@ -1940,27 +1968,55 @@ func (e *Engine) df(w http.ResponseWriter) {
 }
 
 func (e *Engine) eventsStream(w http.ResponseWriter, r *http.Request) {
-	e.mu.Lock()
-	events := append([]Event(nil), e.events...)
-	e.mu.Unlock()
 	f := parseFilters(r)
 	since, until := parseTime(q(r, "since")), parseTime(q(r, "until"))
+	live := make(chan Event, 64)
+	e.mu.Lock()
+	events := append([]Event(nil), e.events...)
+	if until.IsZero() {
+		e.subscribers = append(e.subscribers, live)
+	}
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.subscribers = slices.DeleteFunc(e.subscribers, func(ch chan Event) bool { return ch == live })
+		e.mu.Unlock()
+	}()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	// dockerd answers at once and streams: the headers go now.
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
 	enc := json.NewEncoder(w)
-	for _, ev := range events {
-		if !since.IsZero() && ev.Time.Before(since) || !until.IsZero() && ev.Time.After(until) {
-			continue
-		}
-		if len(f["type"]) > 0 && !f["type"][ev.Type] || len(f["event"]) > 0 && !f["event"][ev.Action] {
-			continue
+	send := func(ev Event) {
+		if len(f["type"]) > 0 && !f["type"][ev.Type] || len(f["event"]) > 0 && !f["event"][ev.Action] ||
+			len(f["label"]) > 0 && !labelMatch(ev.Attributes, f["label"]) {
+			return
 		}
 		_ = enc.Encode(map[string]any{"status": ev.Action, "id": ev.ID, "from": ev.Attributes["image"], "Type": ev.Type,
 			"Action": ev.Action, "Actor": map[string]any{"ID": ev.ID, "Attributes": ev.Attributes}, "scope": "local",
 			"time": ev.Time.Unix(), "timeNano": ev.Time.UnixNano()})
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
 	}
-	if until.IsZero() {
-		<-r.Context().Done()
+	for _, ev := range events {
+		if !since.IsZero() && ev.Time.Before(since) || !until.IsZero() && ev.Time.After(until) {
+			continue
+		}
+		send(ev)
+	}
+	if !until.IsZero() {
+		return
+	}
+	for {
+		select {
+		case ev := <-live:
+			send(ev)
+		case <-r.Context().Done():
+			return
+		}
 	}
 }
 

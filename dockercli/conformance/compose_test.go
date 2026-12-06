@@ -175,6 +175,11 @@ var composeCases = []Case{
 		concurrent(composeLogs("pull", "web")...),
 		concurrent(composeLogs("down")...),
 	), composeLogsFiles),
+	withFiles(fake("compose-attached",
+		attachedStep(composeAttach("up")...),
+		attachedStep(composeAttach("up", "--no-log-prefix")...),
+		concurrent(composeAttach("down")...),
+	), composeAttachFiles),
 	withFiles(fake("compose-run",
 		concurrent(composeDemo("run", "--rm", "-T", "web", "echo", "hi")...),
 		concurrent(composeDemo("run", "-T", "-e", "X=1", "--entrypoint", "sh", "web", "-c", "exit 2")...),
@@ -202,6 +207,28 @@ var composeLogsFiles = map[string]string{
 
 func composeLogs(args ...string) []string {
 	return append([]string{"compose", "--project-directory", "{HOME}/logs"}, args...)
+}
+
+var composeAttachFiles = map[string]string{
+	"attach/compose.yaml": `services:
+  web:
+    image: busybox:1.36.1
+    command: ["echo", "hello from web"]
+    depends_on: [other]
+  other:
+    image: busybox:1.36.1
+    command: ["echo", "hi"]
+`,
+}
+
+func composeAttach(args ...string) []string {
+	return append([]string{"compose", "--project-directory", "{HOME}/attach"}, args...)
+}
+
+// attachedStep is an attached up: its output and progress come in the
+// order things happen, and its prefixes are padded as names register.
+func attachedStep(args ...string) Step {
+	return Step{Args: args, Mode: Exact, SortLines: true, SortStderr: true, Loose: true, Why: whyComposeLogs}
 }
 
 var composeDemoFiles = map[string]string{
