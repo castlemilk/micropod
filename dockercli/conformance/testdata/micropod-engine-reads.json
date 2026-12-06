@@ -1,0 +1,523 @@
+{
+  "name": "micropod-engine-reads",
+  "engine": "micropod-gamma64",
+  "recorded": true,
+  "steps": [
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--filter",
+        "label=io.micropod.conformance=1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER ID   IMAGE            COMMAND                  CREATED       STATUS                      PORTS     NAMES\n0433d8560c2e   busybox:1.36.1   \"sh -c echo done; ec…\"   3 years ago   Exited (0) 45 seconds ago             mpd-conf-rec-b\nd449846a806b   busybox:1.36.1   \"sleep 600\"              3 years ago   Up 46 seconds (healthy)               mpd-conf-rec-a\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "CONTAINER ID   IMAGE            COMMAND                  CREATED       STATUS                      PORTS     NAMES\n0433d8560c2e   busybox:1.36.1   \"sh -c echo done; ec…\"   3 years ago   Exited (0) 45 seconds ago             mpd-conf-rec-b\nd449846a806b   busybox:1.36.1   \"sleep 600\"              3 years ago   Up 46 seconds (healthy)               mpd-conf-rec-a\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--filter",
+        "label=io.micropod.conformance=1",
+        "--format",
+        "json"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Command\":\"\\\"sh -c echo done; ec…\\\"\",\"CreatedAt\":\"2022-12-20 04:21:51 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"0433d8560c2e\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"io.micropod.conformance=1\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"mpd-conf-rec-b\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"\",\"RunningFor\":\"3 years ago\",\"Size\":\"0B\",\"State\":\"exited\",\"Status\":\"Exited (0) 45 seconds ago\"}\n{\"Command\":\"\\\"sleep 600\\\"\",\"CreatedAt\":\"2022-12-20 04:21:50 +0000 UTC\",\"HealthStatus\":\"healthy\",\"ID\":\"d449846a806b\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"io.micropod.conformance=1\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"mpd-conf-rec-a\",\"Networks\":\"mpd-conf-rec-net\",\"Platform\":null,\"Ports\":\"\",\"RunningFor\":\"3 years ago\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 46 seconds (healthy)\"}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "{\"Command\":\"\\\"sh -c echo done; ec…\\\"\",\"CreatedAt\":\"2022-12-20 04:21:51 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"0433d8560c2e\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"io.micropod.conformance=1\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"mpd-conf-rec-b\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"\",\"RunningFor\":\"3 years ago\",\"Size\":\"0B\",\"State\":\"exited\",\"Status\":\"Exited (0) 45 seconds ago\"}\n{\"Command\":\"\\\"sleep 600\\\"\",\"CreatedAt\":\"2022-12-20 04:21:50 +0000 UTC\",\"HealthStatus\":\"healthy\",\"ID\":\"d449846a806b\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"io.micropod.conformance=1\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"mpd-conf-rec-a\",\"Networks\":\"mpd-conf-rec-net\",\"Platform\":null,\"Ports\":\"\",\"RunningFor\":\"3 years ago\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 46 seconds (healthy)\"}\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--filter",
+        "label=io.micropod.conformance=1",
+        "--format",
+        "{{.Names}}|{{.Image}}|{{.Command}}|{{.State}}|{{.Status}}|{{.Ports}}|{{.Mounts}}|{{.Networks}}|{{.Labels}}|{{.LocalVolumes}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "mpd-conf-rec-b|busybox:1.36.1|\"sh -c echo done; ec…\"|exited|Exited (0) 45 seconds ago|||bridge|io.micropod.conformance=1|0\nmpd-conf-rec-a|busybox:1.36.1|\"sleep 600\"|running|Up 46 seconds (healthy)|||mpd-conf-rec-net|io.micropod.conformance=1|0\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "mpd-conf-rec-b|busybox:1.36.1|\"sh -c echo done; ec…\"|exited|Exited (0) 45 seconds ago|||bridge|io.micropod.conformance=1|0\nmpd-conf-rec-a|busybox:1.36.1|\"sleep 600\"|running|Up 46 seconds (healthy)|||mpd-conf-rec-net|io.micropod.conformance=1|0\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "mpd-conf-rec-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[\n    {\n        \"Config\": {\n            \"MicropodAliases\": [\n                \"svc\"\n            ],\n            \"ExposedPorts\": null,\n            \"Image\": \"busybox:1.36.1\",\n            \"WorkingDir\": \"\",\n            \"User\": \"\",\n            \"Hostname\": \"d449846a806b\",\n            \"Entrypoint\": null,\n            \"Cmd\": [\n                \"sleep\",\n                \"600\"\n            ],\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\n                \"MODE=rec\",\n                \"GOMODCACHE=/micropod/cache/gomod\",\n                \"GOCACHE=/micropod/cache/gobuild\",\n                \"GOFLAGS=-trimpath\",\n                \"npm_config_cache=/micropod/cache/npm\",\n                \"pnpm_config_store_dir=/micropod/cache/pnpm\",\n                \"npm_config_store_dir=/micropod/cache/pnpm\",\n                \"PIP_CACHE_DIR=/micropod/cache/pip/u0\",\n                \"UV_CACHE_DIR=/micropod/cache/uv\",\n                \"UV_LINK_MODE=copy\",\n                \"COREPACK_HOME=/micropod/cache/corepack\"\n            ],\n            \"Healthcheck\": {\n                \"Test\": [\n                    \"CMD-SHELL\",\n                    \"true\"\n                ],\n                \"Interval\": 1000000000\n            },\n            \"Labels\": {\n                \"io.micropod.conformance\": \"1\"\n            },\n            \"HostConfig\": {\n                \"PortBindings\": {},\n                \"PublishAllPorts\": false,\n                \"Binds\": [\n                    \"mpd-conf-rec-vol:/data\"\n                ],\n                \"Mounts\": null,\n                \"AutoRemove\": false,\n                \"ReadonlyRootfs\": false,\n                \"Memory\": 0,\n                \"NanoCpus\": 0,\n                \"CpuQuota\": 0,\n                \"CpuPeriod\": 0,\n                \"PidsLimit\": 0,\n                \"NetworkMode\": \"mpd-conf-rec-net\",\n                \"LogConfig\": {\n                    \"Type\": \"json-file\",\n                    \"Config\": {}\n                },\n                \"CapDrop\": null,\n                \"RestartPolicy\": {\n                    \"Name\": \"unless-stopped\",\n                    \"MaximumRetryCount\": 0\n                },\n                \"ShmSize\": 67108864\n            },\n            \"AttachStdin\": false,\n            \"AttachStdout\": false,\n            \"AttachStderr\": false,\n            \"Tty\": false,\n            \"OpenStdin\": false,\n            \"StdinOnce\": false\n        },\n        \"Created\": \"2022-12-20T04:21:50.960373836Z\",\n        \"Driver\": \"overlayfs\",\n        \"HostConfig\": {\n            \"PortBindings\": {},\n            \"PublishAllPorts\": false,\n            \"Binds\": [\n                \"mpd-conf-rec-vol:/data\"\n            ],\n            \"Mounts\": null,\n            \"AutoRemove\": false,\n            \"ReadonlyRootfs\": false,\n            \"Memory\": 0,\n            \"NanoCpus\": 0,\n            \"CpuQuota\": 0,\n            \"CpuPeriod\": 0,\n            \"PidsLimit\": 0,\n            \"NetworkMode\": \"mpd-conf-rec-net\",\n            \"LogConfig\": {\n                \"Type\": \"json-file\",\n                \"Config\": {}\n            },\n            \"CapDrop\": null,\n            \"RestartPolicy\": {\n                \"Name\": \"unless-stopped\",\n                \"MaximumRetryCount\": 0\n            },\n            \"ShmSize\": 67108864\n        },\n        \"Id\": \"d449846a806b5be95930ef3f1c1635abd263e14a97fbb8405eee060be1be2604\",\n        \"Image\": \"sha256:b7c873bd97bdc9046fc894e0b216c8aef31e0db4c5b761fb53022e40577ab6c0\",\n        \"MicropodCache\": {\n            \"policyDigest\": \"7e1b4d9a832649fb\",\n            \"scope\": \"default\",\n            \"tools\": {\n                \"bun\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.bun/install/cache\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"cargo\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cargo\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"corepack\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/corepack\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"gobuild\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/gobuild\",\n                    \"layer\": \"L1\",\n                    \"scope\": \"default\",\n                    \"view\": {\n                        \"sealedReason\": \"off\"\n                    }\n                },\n                \"gomod\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/gomod\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"gradle\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.gradle/caches/modules-2\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"maven\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.m2/repository\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"npm\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/npm\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"pip\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/pip/u0\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"playwright\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cache/ms-playwright\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"pnpm\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/pnpm\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"sccache\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cache/sccache\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L1\"\n                },\n                \"uv\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/uv\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"yarn\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/usr/local/share/.cache/yarn\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"yarnberry\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.yarn/berry\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                }\n            },\n            \"trustFrom\": \"policy-default\",\n            \"uid\": 0\n        },\n        \"Mounts\": [\n            {\n                \"Destination\": \"/data\",\n                \"Driver\": \"local\",\n                \"Mode\": \"\",\n                \"Name\": \"mpd-conf-rec-vol\",\n                \"Propagation\": \"rprivate\",\n                \"RW\": true,\n                \"Source\": \"/var/lib/micropod/engine/volumes/mpd-conf-rec-vol\",\n                \"Type\": \"volume\"\n            },\n            {\n                \"Destination\": \"/micropod/cache\",\n                \"Driver\": \"local\",\n                \"Mode\": \"\",\n                \"Name\": \"micropod-cache-default\",\n                \"Propagation\": \"rprivate\",\n                \"RW\": false,\n                \"Source\": \"/var/lib/micropod/caches/scopes/default\",\n                \"Type\": \"volume\"\n            }\n        ],\n        \"Name\": \"/mpd-conf-rec-a\",\n        \"NetworkSettings\": {\n            \"IPAddress\": \"10.90.1.2\",\n            \"Networks\": {\n                \"mpd-conf-rec-net\": {\n                    \"NetworkID\": \"eb90fdf168d02f3ce0b82769fe72d9e236d9967a85c12fa637ff033683295b5d\",\n                    \"EndpointID\": \"\",\n                    \"Gateway\": \"10.90.1.1\",\n                    \"IPAddress\": \"10.90.1.2\",\n                    \"MacAddress\": \"02:42:0a:5a:01:02\",\n                    \"IPPrefixLen\": 24,\n                    \"Aliases\": [\n                        \"svc\"\n                    ]\n                }\n            },\n            \"Ports\": {}\n        },\n        \"Platform\": \"linux\",\n        \"RestartCount\": 0,\n        \"State\": {\n            \"Dead\": false,\n            \"Error\": \"\",\n            \"ExitCode\": 0,\n            \"FinishedAt\": \"0001-01-01T00:00:00Z\",\n            \"Health\": {\n                \"Status\": \"healthy\",\n                \"FailingStreak\": 0,\n                \"Log\": [\n                    {\n                        \"Start\": \"2022-12-20T04:22:32.607427314Z\",\n                        \"End\": \"2022-12-20T04:22:32.614681398Z\",\n                        \"ExitCode\": 0,\n                        \"Output\": \"\"\n                    },\n                    {\n                        \"Start\": \"2022-12-20T04:22:33.615952357Z\",\n                        \"End\": \"2022-12-20T04:22:33.624240065Z\",\n                        \"ExitCode\": 0,\n                        \"Output\": \"\"\n                    },\n                    {\n                        \"Start\": \"2022-12-20T04:22:34.62532769Z\",\n                        \"End\": \"2022-12-20T04:22:34.634569024Z\",\n                        \"ExitCode\": 0,\n                        \"Output\": \"\"\n                    },\n                    {\n                        \"Start\": \"2022-12-20T04:22:35.639689816Z\",\n                        \"End\": \"2022-12-20T04:22:35.647114816Z\",\n                        \"ExitCode\": 0,\n                        \"Output\": \"\"\n                    },\n                    {\n                        \"Start\": \"2022-12-20T04:22:36.648299691Z\",\n                        \"End\": \"2022-12-20T04:22:36.656007525Z\",\n                        \"ExitCode\": 0,\n                        \"Output\": \"\"\n                    }\n                ]\n            },\n            \"LogError\": \"\",\n            \"OOMKilled\": false,\n            \"Paused\": false,\n            \"Restarting\": false,\n            \"Running\": true,\n            \"StartedAt\": \"2022-12-20T04:21:51.071435795Z\",\n            \"Status\": \"running\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "[\n    {\n        \"Config\": {\n            \"MicropodAliases\": [\n                \"svc\"\n            ],\n            \"ExposedPorts\": null,\n            \"Image\": \"busybox:1.36.1\",\n            \"WorkingDir\": \"\",\n            \"User\": \"\",\n            \"Hostname\": \"d449846a806b\",\n            \"Entrypoint\": null,\n            \"Cmd\": [\n                \"sleep\",\n                \"600\"\n            ],\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\n                \"MODE=rec\",\n                \"GOMODCACHE=/micropod/cache/gomod\",\n                \"GOCACHE=/micropod/cache/gobuild\",\n                \"GOFLAGS=-trimpath\",\n                \"npm_config_cache=/micropod/cache/npm\",\n                \"pnpm_config_store_dir=/micropod/cache/pnpm\",\n                \"npm_config_store_dir=/micropod/cache/pnpm\",\n                \"PIP_CACHE_DIR=/micropod/cache/pip/u0\",\n                \"UV_CACHE_DIR=/micropod/cache/uv\",\n                \"UV_LINK_MODE=copy\",\n                \"COREPACK_HOME=/micropod/cache/corepack\"\n            ],\n            \"Healthcheck\": {\n                \"Test\": [\n                    \"CMD-SHELL\",\n                    \"true\"\n                ],\n                \"Interval\": 1000000000\n            },\n            \"Labels\": {\n                \"io.micropod.conformance\": \"1\"\n            },\n            \"HostConfig\": {\n                \"PortBindings\": {},\n                \"PublishAllPorts\": false,\n                \"Binds\": [\n                    \"mpd-conf-rec-vol:/data\"\n                ],\n                \"Mounts\": null,\n                \"AutoRemove\": false,\n                \"ReadonlyRootfs\": false,\n                \"Memory\": 0,\n                \"NanoCpus\": 0,\n                \"CpuQuota\": 0,\n                \"CpuPeriod\": 0,\n                \"PidsLimit\": 0,\n                \"NetworkMode\": \"mpd-conf-rec-net\",\n                \"LogConfig\": {\n                    \"Type\": \"json-file\",\n                    \"Config\": {}\n                },\n                \"CapDrop\": null,\n                \"RestartPolicy\": {\n                    \"Name\": \"unless-stopped\",\n                    \"MaximumRetryCount\": 0\n                },\n                \"ShmSize\": 67108864\n            },\n            \"AttachStdin\": false,\n            \"AttachStdout\": false,\n            \"AttachStderr\": false,\n            \"Tty\": false,\n            \"OpenStdin\": false,\n            \"StdinOnce\": false\n        },\n        \"Created\": \"2022-12-20T04:21:50.960373836Z\",\n        \"Driver\": \"overlayfs\",\n        \"HostConfig\": {\n            \"PortBindings\": {},\n            \"PublishAllPorts\": false,\n            \"Binds\": [\n                \"mpd-conf-rec-vol:/data\"\n            ],\n            \"Mounts\": null,\n            \"AutoRemove\": false,\n            \"ReadonlyRootfs\": false,\n            \"Memory\": 0,\n            \"NanoCpus\": 0,\n            \"CpuQuota\": 0,\n            \"CpuPeriod\": 0,\n            \"PidsLimit\": 0,\n            \"NetworkMode\": \"mpd-conf-rec-net\",\n            \"LogConfig\": {\n                \"Type\": \"json-file\",\n                \"Config\": {}\n            },\n            \"CapDrop\": null,\n            \"RestartPolicy\": {\n                \"Name\": \"unless-stopped\",\n                \"MaximumRetryCount\": 0\n            },\n            \"ShmSize\": 67108864\n        },\n        \"Id\": \"d449846a806b5be95930ef3f1c1635abd263e14a97fbb8405eee060be1be2604\",\n        \"Image\": \"sha256:b7c873bd97bdc9046fc894e0b216c8aef31e0db4c5b761fb53022e40577ab6c0\",\n        \"MicropodCache\": {\n            \"policyDigest\": \"7e1b4d9a832649fb\",\n            \"scope\": \"default\",\n            \"tools\": {\n                \"bun\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.bun/install/cache\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"cargo\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cargo\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"corepack\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/corepack\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"gobuild\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/gobuild\",\n                    \"layer\": \"L1\",\n                    \"scope\": \"default\",\n                    \"view\": {\n                        \"sealedReason\": \"off\"\n                    }\n                },\n                \"gomod\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/gomod\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"gradle\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.gradle/caches/modules-2\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"maven\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.m2/repository\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"npm\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/npm\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"pip\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/pip/u0\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"playwright\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cache/ms-playwright\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"pnpm\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/pnpm\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"sccache\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cache/sccache\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L1\"\n                },\n                \"uv\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/uv\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"yarn\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/usr/local/share/.cache/yarn\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"yarnberry\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.yarn/berry\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                }\n            },\n            \"trustFrom\": \"policy-default\",\n            \"uid\": 0\n        },\n        \"Mounts\": [\n            {\n                \"Destination\": \"/data\",\n                \"Driver\": \"local\",\n                \"Mode\": \"\",\n                \"Name\": \"mpd-conf-rec-vol\",\n                \"Propagation\": \"rprivate\",\n                \"RW\": true,\n                \"Source\": \"/var/lib/micropod/engine/volumes/mpd-conf-rec-vol\",\n                \"Type\": \"volume\"\n            },\n            {\n                \"Destination\": \"/micropod/cache\",\n                \"Driver\": \"local\",\n                \"Mode\": \"\",\n                \"Name\": \"micropod-cache-default\",\n                \"Propagation\": \"rprivate\",\n                \"RW\": false,\n                \"Source\": \"/var/lib/micropod/caches/scopes/default\",\n                \"Type\": \"volume\"\n            }\n        ],\n        \"Name\": \"/mpd-conf-rec-a\",\n        \"NetworkSettings\": {\n            \"IPAddress\": \"10.90.1.2\",\n            \"Networks\": {\n                \"mpd-conf-rec-net\": {\n                    \"NetworkID\": \"eb90fdf168d02f3ce0b82769fe72d9e236d9967a85c12fa637ff033683295b5d\",\n                    \"EndpointID\": \"\",\n                    \"Gateway\": \"10.90.1.1\",\n                    \"IPAddress\": \"10.90.1.2\",\n                    \"MacAddress\": \"02:42:0a:5a:01:02\",\n                    \"IPPrefixLen\": 24,\n                    \"Aliases\": [\n                        \"svc\"\n                    ]\n                }\n            },\n            \"Ports\": {}\n        },\n        \"Platform\": \"linux\",\n        \"RestartCount\": 0,\n        \"State\": {\n            \"Dead\": false,\n            \"Error\": \"\",\n            \"ExitCode\": 0,\n            \"FinishedAt\": \"0001-01-01T00:00:00Z\",\n            \"Health\": {\n                \"Status\": \"healthy\",\n                \"FailingStreak\": 0,\n                \"Log\": [\n                    {\n                        \"Start\": \"2022-12-20T04:22:32.607427314Z\",\n                        \"End\": \"2022-12-20T04:22:32.614681398Z\",\n                        \"ExitCode\": 0,\n                        \"Output\": \"\"\n                    },\n                    {\n                        \"Start\": \"2022-12-20T04:22:33.615952357Z\",\n                        \"End\": \"2022-12-20T04:22:33.624240065Z\",\n                        \"ExitCode\": 0,\n                        \"Output\": \"\"\n                    },\n                    {\n                        \"Start\": \"2022-12-20T04:22:34.62532769Z\",\n                        \"End\": \"2022-12-20T04:22:34.634569024Z\",\n                        \"ExitCode\": 0,\n                        \"Output\": \"\"\n                    },\n                    {\n                        \"Start\": \"2022-12-20T04:22:35.639689816Z\",\n                        \"End\": \"2022-12-20T04:22:35.647114816Z\",\n                        \"ExitCode\": 0,\n                        \"Output\": \"\"\n                    },\n                    {\n                        \"Start\": \"2022-12-20T04:22:36.648299691Z\",\n                        \"End\": \"2022-12-20T04:22:36.656007525Z\",\n                        \"ExitCode\": 0,\n                        \"Output\": \"\"\n                    }\n                ]\n            },\n            \"LogError\": \"\",\n            \"OOMKilled\": false,\n            \"Paused\": false,\n            \"Restarting\": false,\n            \"Running\": true,\n            \"StartedAt\": \"2022-12-20T04:21:51.071435795Z\",\n            \"Status\": \"running\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.State.Status}} {{.State.Health.Status}} {{.HostConfig.RestartPolicy.Name}} {{json .Config.Env}} {{json .Config.Healthcheck}}",
+        "mpd-conf-rec-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "running healthy unless-stopped [\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"MODE=rec\",\"GOMODCACHE=/micropod/cache/gomod\",\"GOCACHE=/micropod/cache/gobuild\",\"GOFLAGS=-trimpath\",\"npm_config_cache=/micropod/cache/npm\",\"pnpm_config_store_dir=/micropod/cache/pnpm\",\"npm_config_store_dir=/micropod/cache/pnpm\",\"PIP_CACHE_DIR=/micropod/cache/pip/u0\",\"UV_CACHE_DIR=/micropod/cache/uv\",\"UV_LINK_MODE=copy\",\"COREPACK_HOME=/micropod/cache/corepack\"] {\"Test\":[\"CMD-SHELL\",\"true\"],\"Interval\":1000000000}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "running healthy unless-stopped [\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"MODE=rec\",\"GOMODCACHE=/micropod/cache/gomod\",\"GOCACHE=/micropod/cache/gobuild\",\"GOFLAGS=-trimpath\",\"npm_config_cache=/micropod/cache/npm\",\"pnpm_config_store_dir=/micropod/cache/pnpm\",\"npm_config_store_dir=/micropod/cache/pnpm\",\"PIP_CACHE_DIR=/micropod/cache/pip/u0\",\"UV_CACHE_DIR=/micropod/cache/uv\",\"UV_LINK_MODE=copy\",\"COREPACK_HOME=/micropod/cache/corepack\"] {\"Test\":[\"CMD-SHELL\",\"true\"],\"Interval\":1000000000}\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{range .Mounts}}{{.Type}}:{{.Name}}:{{.Destination}}:{{.RW}} {{end}}{{json .NetworkSettings.Networks}}",
+        "mpd-conf-rec-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "volume:mpd-conf-rec-vol:/data:true volume:micropod-cache-default:/micropod/cache:false {\"mpd-conf-rec-net\":{\"IPAMConfig\":null,\"Links\":null,\"Aliases\":[\"svc\"],\"DriverOpts\":null,\"GwPriority\":0,\"NetworkID\":\"eb90fdf168d02f3ce0b82769fe72d9e236d9967a85c12fa637ff033683295b5d\",\"EndpointID\":\"\",\"Gateway\":\"10.90.1.1\",\"IPAddress\":\"10.90.1.2\",\"MacAddress\":\"02:42:0a:5a:01:02\",\"IPPrefixLen\":24,\"IPv6Gateway\":\"\",\"GlobalIPv6Address\":\"\",\"GlobalIPv6PrefixLen\":0,\"DNSNames\":null}}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "volume:mpd-conf-rec-vol:/data:true volume:micropod-cache-default:/micropod/cache:false {\"mpd-conf-rec-net\":{\"IPAMConfig\":null,\"Links\":null,\"Aliases\":[\"svc\"],\"DriverOpts\":null,\"GwPriority\":0,\"NetworkID\":\"eb90fdf168d02f3ce0b82769fe72d9e236d9967a85c12fa637ff033683295b5d\",\"EndpointID\":\"\",\"Gateway\":\"10.90.1.1\",\"IPAddress\":\"10.90.1.2\",\"MacAddress\":\"02:42:0a:5a:01:02\",\"IPPrefixLen\":24,\"IPv6Gateway\":\"\",\"GlobalIPv6Address\":\"\",\"GlobalIPv6PrefixLen\":0,\"DNSNames\":null}}\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{.State}}|{{.Config.ExposedPorts}}|{{.HostConfig.DNS}}|{{.HostConfig.NetworkMode}}|{{.NetworkSettings.Ports}}",
+        "mpd-conf-rec-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{running true false false false false 0 0  2022-12-20T04:21:51.071435795Z 0001-01-01T00:00:00Z 0xPTR}|map[]|[]|mpd-conf-rec-net|map[]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "{running true false false false false 0 0  2022-12-20T04:21:51.071435795Z 0001-01-01T00:00:00Z 0xPTR}|map[]|[]|mpd-conf-rec-net|map[]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "-f",
+        "{{json .}}",
+        "mpd-conf-rec-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Id\":\"d449846a806b5be95930ef3f1c1635abd263e14a97fbb8405eee060be1be2604\",\"Created\":\"2022-12-20T04:21:50.960373836Z\",\"Path\":\"\",\"Args\":null,\"State\":{\"Status\":\"running\",\"Running\":true,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":0,\"Error\":\"\",\"StartedAt\":\"2022-12-20T04:21:51.071435795Z\",\"FinishedAt\":\"0001-01-01T00:00:00Z\",\"Health\":{\"Status\":\"healthy\",\"FailingStreak\":0,\"Log\":[{\"Start\":\"2022-12-20T04:22:32.607427314Z\",\"End\":\"2022-12-20T04:22:32.614681398Z\",\"ExitCode\":0,\"Output\":\"\"},{\"Start\":\"2022-12-20T04:22:33.615952357Z\",\"End\":\"2022-12-20T04:22:33.624240065Z\",\"ExitCode\":0,\"Output\":\"\"},{\"Start\":\"2022-12-20T04:22:34.62532769Z\",\"End\":\"2022-12-20T04:22:34.634569024Z\",\"ExitCode\":0,\"Output\":\"\"},{\"Start\":\"2022-12-20T04:22:35.639689816Z\",\"End\":\"2022-12-20T04:22:35.647114816Z\",\"ExitCode\":0,\"Output\":\"\"},{\"Start\":\"2022-12-20T04:22:36.648299691Z\",\"End\":\"2022-12-20T04:22:36.656007525Z\",\"ExitCode\":0,\"Output\":\"\"}]}},\"Image\":\"sha256:b7c873bd97bdc9046fc894e0b216c8aef31e0db4c5b761fb53022e40577ab6c0\",\"ResolvConfPath\":\"\",\"HostnamePath\":\"\",\"HostsPath\":\"\",\"LogPath\":\"\",\"Name\":\"/mpd-conf-rec-a\",\"RestartCount\":0,\"Driver\":\"overlayfs\",\"Platform\":\"linux\",\"MountLabel\":\"\",\"ProcessLabel\":\"\",\"AppArmorProfile\":\"\",\"ExecIDs\":null,\"HostConfig\":{\"Binds\":[\"mpd-conf-rec-vol:/data\"],\"ContainerIDFile\":\"\",\"LogConfig\":{\"Type\":\"json-file\",\"Config\":{}},\"NetworkMode\":\"mpd-conf-rec-net\",\"PortBindings\":{},\"RestartPolicy\":{\"Name\":\"unless-stopped\",\"MaximumRetryCount\":0},\"AutoRemove\":false,\"VolumeDriver\":\"\",\"VolumesFrom\":null,\"ConsoleSize\":[0,0],\"CapAdd\":null,\"CapDrop\":null,\"CgroupnsMode\":\"\",\"Dns\":null,\"DnsOptions\":null,\"DnsSearch\":null,\"ExtraHosts\":null,\"GroupAdd\":null,\"IpcMode\":\"\",\"Cgroup\":\"\",\"Links\":null,\"OomScoreAdj\":0,\"PidMode\":\"\",\"Privileged\":false,\"PublishAllPorts\":false,\"ReadonlyRootfs\":false,\"SecurityOpt\":null,\"UTSMode\":\"\",\"UsernsMode\":\"\",\"ShmSize\":67108864,\"Isolation\":\"\",\"CpuShares\":0,\"Memory\":0,\"NanoCpus\":0,\"CgroupParent\":\"\",\"BlkioWeight\":0,\"BlkioWeightDevice\":null,\"BlkioDeviceReadBps\":null,\"BlkioDeviceWriteBps\":null,\"BlkioDeviceReadIOps\":null,\"BlkioDeviceWriteIOps\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"CpuRealtimePeriod\":0,\"CpuRealtimeRuntime\":0,\"CpusetCpus\":\"\",\"CpusetMems\":\"\",\"Devices\":null,\"DeviceCgroupRules\":null,\"DeviceRequests\":null,\"MemoryReservation\":0,\"MemorySwap\":0,\"MemorySwappiness\":null,\"OomKillDisable\":null,\"PidsLimit\":0,\"Ulimits\":null,\"CpuCount\":0,\"CpuPercent\":0,\"IOMaximumIOps\":0,\"IOMaximumBandwidth\":0,\"MaskedPaths\":null,\"ReadonlyPaths\":null},\"Mounts\":[{\"Type\":\"volume\",\"Name\":\"mpd-conf-rec-vol\",\"Source\":\"/var/lib/micropod/engine/volumes/mpd-conf-rec-vol\",\"Destination\":\"/data\",\"Driver\":\"local\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"rprivate\"},{\"Type\":\"volume\",\"Name\":\"micropod-cache-default\",\"Source\":\"/var/lib/micropod/caches/scopes/default\",\"Destination\":\"/micropod/cache\",\"Driver\":\"local\",\"Mode\":\"\",\"RW\":false,\"Propagation\":\"rprivate\"}],\"Config\":{\"Hostname\":\"d449846a806b\",\"Domainname\":\"\",\"User\":\"\",\"AttachStdin\":false,\"AttachStdout\":false,\"AttachStderr\":false,\"Tty\":false,\"OpenStdin\":false,\"StdinOnce\":false,\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"MODE=rec\",\"GOMODCACHE=/micropod/cache/gomod\",\"GOCACHE=/micropod/cache/gobuild\",\"GOFLAGS=-trimpath\",\"npm_config_cache=/micropod/cache/npm\",\"pnpm_config_store_dir=/micropod/cache/pnpm\",\"npm_config_store_dir=/micropod/cache/pnpm\",\"PIP_CACHE_DIR=/micropod/cache/pip/u0\",\"UV_CACHE_DIR=/micropod/cache/uv\",\"UV_LINK_MODE=copy\",\"COREPACK_HOME=/micropod/cache/corepack\"],\"Cmd\":[\"sleep\",\"600\"],\"Healthcheck\":{\"Test\":[\"CMD-SHELL\",\"true\"],\"Interval\":1000000000},\"Image\":\"busybox:1.36.1\",\"Volumes\":null,\"WorkingDir\":\"\",\"Entrypoint\":null,\"Labels\":{\"io.micropod.conformance\":\"1\"}},\"NetworkSettings\":{\"SandboxID\":\"\",\"SandboxKey\":\"\",\"Ports\":{},\"Networks\":{\"mpd-conf-rec-net\":{\"IPAMConfig\":null,\"Links\":null,\"Aliases\":[\"svc\"],\"DriverOpts\":null,\"GwPriority\":0,\"NetworkID\":\"eb90fdf168d02f3ce0b82769fe72d9e236d9967a85c12fa637ff033683295b5d\",\"EndpointID\":\"\",\"Gateway\":\"10.90.1.1\",\"IPAddress\":\"10.90.1.2\",\"MacAddress\":\"02:42:0a:5a:01:02\",\"IPPrefixLen\":24,\"IPv6Gateway\":\"\",\"GlobalIPv6Address\":\"\",\"GlobalIPv6PrefixLen\":0,\"DNSNames\":null}}}}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "{\"Id\":\"d449846a806b5be95930ef3f1c1635abd263e14a97fbb8405eee060be1be2604\",\"Created\":\"2022-12-20T04:21:50.960373836Z\",\"Path\":\"\",\"Args\":null,\"State\":{\"Status\":\"running\",\"Running\":true,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":0,\"Error\":\"\",\"StartedAt\":\"2022-12-20T04:21:51.071435795Z\",\"FinishedAt\":\"0001-01-01T00:00:00Z\",\"Health\":{\"Status\":\"healthy\",\"FailingStreak\":0,\"Log\":[{\"Start\":\"2022-12-20T04:22:32.607427314Z\",\"End\":\"2022-12-20T04:22:32.614681398Z\",\"ExitCode\":0,\"Output\":\"\"},{\"Start\":\"2022-12-20T04:22:33.615952357Z\",\"End\":\"2022-12-20T04:22:33.624240065Z\",\"ExitCode\":0,\"Output\":\"\"},{\"Start\":\"2022-12-20T04:22:34.62532769Z\",\"End\":\"2022-12-20T04:22:34.634569024Z\",\"ExitCode\":0,\"Output\":\"\"},{\"Start\":\"2022-12-20T04:22:35.639689816Z\",\"End\":\"2022-12-20T04:22:35.647114816Z\",\"ExitCode\":0,\"Output\":\"\"},{\"Start\":\"2022-12-20T04:22:36.648299691Z\",\"End\":\"2022-12-20T04:22:36.656007525Z\",\"ExitCode\":0,\"Output\":\"\"}]}},\"Image\":\"sha256:b7c873bd97bdc9046fc894e0b216c8aef31e0db4c5b761fb53022e40577ab6c0\",\"ResolvConfPath\":\"\",\"HostnamePath\":\"\",\"HostsPath\":\"\",\"LogPath\":\"\",\"Name\":\"/mpd-conf-rec-a\",\"RestartCount\":0,\"Driver\":\"overlayfs\",\"Platform\":\"linux\",\"MountLabel\":\"\",\"ProcessLabel\":\"\",\"AppArmorProfile\":\"\",\"ExecIDs\":null,\"HostConfig\":{\"Binds\":[\"mpd-conf-rec-vol:/data\"],\"ContainerIDFile\":\"\",\"LogConfig\":{\"Type\":\"json-file\",\"Config\":{}},\"NetworkMode\":\"mpd-conf-rec-net\",\"PortBindings\":{},\"RestartPolicy\":{\"Name\":\"unless-stopped\",\"MaximumRetryCount\":0},\"AutoRemove\":false,\"VolumeDriver\":\"\",\"VolumesFrom\":null,\"ConsoleSize\":[0,0],\"CapAdd\":null,\"CapDrop\":null,\"CgroupnsMode\":\"\",\"Dns\":null,\"DnsOptions\":null,\"DnsSearch\":null,\"ExtraHosts\":null,\"GroupAdd\":null,\"IpcMode\":\"\",\"Cgroup\":\"\",\"Links\":null,\"OomScoreAdj\":0,\"PidMode\":\"\",\"Privileged\":false,\"PublishAllPorts\":false,\"ReadonlyRootfs\":false,\"SecurityOpt\":null,\"UTSMode\":\"\",\"UsernsMode\":\"\",\"ShmSize\":67108864,\"Isolation\":\"\",\"CpuShares\":0,\"Memory\":0,\"NanoCpus\":0,\"CgroupParent\":\"\",\"BlkioWeight\":0,\"BlkioWeightDevice\":null,\"BlkioDeviceReadBps\":null,\"BlkioDeviceWriteBps\":null,\"BlkioDeviceReadIOps\":null,\"BlkioDeviceWriteIOps\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"CpuRealtimePeriod\":0,\"CpuRealtimeRuntime\":0,\"CpusetCpus\":\"\",\"CpusetMems\":\"\",\"Devices\":null,\"DeviceCgroupRules\":null,\"DeviceRequests\":null,\"MemoryReservation\":0,\"MemorySwap\":0,\"MemorySwappiness\":null,\"OomKillDisable\":null,\"PidsLimit\":0,\"Ulimits\":null,\"CpuCount\":0,\"CpuPercent\":0,\"IOMaximumIOps\":0,\"IOMaximumBandwidth\":0,\"MaskedPaths\":null,\"ReadonlyPaths\":null},\"Mounts\":[{\"Type\":\"volume\",\"Name\":\"mpd-conf-rec-vol\",\"Source\":\"/var/lib/micropod/engine/volumes/mpd-conf-rec-vol\",\"Destination\":\"/data\",\"Driver\":\"local\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"rprivate\"},{\"Type\":\"volume\",\"Name\":\"micropod-cache-default\",\"Source\":\"/var/lib/micropod/caches/scopes/default\",\"Destination\":\"/micropod/cache\",\"Driver\":\"local\",\"Mode\":\"\",\"RW\":false,\"Propagation\":\"rprivate\"}],\"Config\":{\"Hostname\":\"d449846a806b\",\"Domainname\":\"\",\"User\":\"\",\"AttachStdin\":false,\"AttachStdout\":false,\"AttachStderr\":false,\"Tty\":false,\"OpenStdin\":false,\"StdinOnce\":false,\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"MODE=rec\",\"GOMODCACHE=/micropod/cache/gomod\",\"GOCACHE=/micropod/cache/gobuild\",\"GOFLAGS=-trimpath\",\"npm_config_cache=/micropod/cache/npm\",\"pnpm_config_store_dir=/micropod/cache/pnpm\",\"npm_config_store_dir=/micropod/cache/pnpm\",\"PIP_CACHE_DIR=/micropod/cache/pip/u0\",\"UV_CACHE_DIR=/micropod/cache/uv\",\"UV_LINK_MODE=copy\",\"COREPACK_HOME=/micropod/cache/corepack\"],\"Cmd\":[\"sleep\",\"600\"],\"Healthcheck\":{\"Test\":[\"CMD-SHELL\",\"true\"],\"Interval\":1000000000},\"Image\":\"busybox:1.36.1\",\"Volumes\":null,\"WorkingDir\":\"\",\"Entrypoint\":null,\"Labels\":{\"io.micropod.conformance\":\"1\"}},\"NetworkSettings\":{\"SandboxID\":\"\",\"SandboxKey\":\"\",\"Ports\":{},\"Networks\":{\"mpd-conf-rec-net\":{\"IPAMConfig\":null,\"Links\":null,\"Aliases\":[\"svc\"],\"DriverOpts\":null,\"GwPriority\":0,\"NetworkID\":\"eb90fdf168d02f3ce0b82769fe72d9e236d9967a85c12fa637ff033683295b5d\",\"EndpointID\":\"\",\"Gateway\":\"10.90.1.1\",\"IPAddress\":\"10.90.1.2\",\"MacAddress\":\"02:42:0a:5a:01:02\",\"IPPrefixLen\":24,\"IPv6Gateway\":\"\",\"GlobalIPv6Address\":\"\",\"GlobalIPv6PrefixLen\":0,\"DNSNames\":null}}}}\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "container",
+        "inspect",
+        "mpd-conf-rec-b"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[\n    {\n        \"Config\": {\n            \"ExposedPorts\": null,\n            \"Image\": \"busybox:1.36.1\",\n            \"WorkingDir\": \"\",\n            \"User\": \"\",\n            \"Hostname\": \"0433d8560c2e\",\n            \"Entrypoint\": null,\n            \"Cmd\": [\n                \"sh\",\n                \"-c\",\n                \"echo done; echo warn \\u003e\\u00262\"\n            ],\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\n                \"GOMODCACHE=/micropod/cache/gomod\",\n                \"GOCACHE=/micropod/cache/gobuild\",\n                \"GOFLAGS=-trimpath\",\n                \"npm_config_cache=/micropod/cache/npm\",\n                \"pnpm_config_store_dir=/micropod/cache/pnpm\",\n                \"npm_config_store_dir=/micropod/cache/pnpm\",\n                \"PIP_CACHE_DIR=/micropod/cache/pip/u0\",\n                \"UV_CACHE_DIR=/micropod/cache/uv\",\n                \"UV_LINK_MODE=copy\",\n                \"COREPACK_HOME=/micropod/cache/corepack\"\n            ],\n            \"Labels\": {\n                \"io.micropod.conformance\": \"1\"\n            },\n            \"HostConfig\": {\n                \"PortBindings\": {},\n                \"PublishAllPorts\": false,\n                \"Binds\": null,\n                \"Mounts\": null,\n                \"AutoRemove\": false,\n                \"ReadonlyRootfs\": false,\n                \"Memory\": 0,\n                \"NanoCpus\": 0,\n                \"CpuQuota\": 0,\n                \"CpuPeriod\": 0,\n                \"PidsLimit\": 0,\n                \"NetworkMode\": \"default\",\n                \"LogConfig\": {\n                    \"Type\": \"json-file\",\n                    \"Config\": {}\n                },\n                \"CapDrop\": null,\n                \"RestartPolicy\": {\n                    \"Name\": \"no\",\n                    \"MaximumRetryCount\": 0\n                },\n                \"ShmSize\": 67108864\n            },\n            \"AttachStdin\": false,\n            \"AttachStdout\": true,\n            \"AttachStderr\": true,\n            \"Tty\": false,\n            \"OpenStdin\": false,\n            \"StdinOnce\": false\n        },\n        \"Created\": \"2022-12-20T04:21:51.121351336Z\",\n        \"Driver\": \"overlayfs\",\n        \"HostConfig\": {\n            \"PortBindings\": {},\n            \"PublishAllPorts\": false,\n            \"Binds\": null,\n            \"Mounts\": null,\n            \"AutoRemove\": false,\n            \"ReadonlyRootfs\": false,\n            \"Memory\": 0,\n            \"NanoCpus\": 0,\n            \"CpuQuota\": 0,\n            \"CpuPeriod\": 0,\n            \"PidsLimit\": 0,\n            \"NetworkMode\": \"default\",\n            \"LogConfig\": {\n                \"Type\": \"json-file\",\n                \"Config\": {}\n            },\n            \"CapDrop\": null,\n            \"RestartPolicy\": {\n                \"Name\": \"no\",\n                \"MaximumRetryCount\": 0\n            },\n            \"ShmSize\": 67108864\n        },\n        \"Id\": \"0433d8560c2ec3e7c13e9ad523851e0e91f0f8566b1e043df6f39c0493416324\",\n        \"Image\": \"sha256:b7c873bd97bdc9046fc894e0b216c8aef31e0db4c5b761fb53022e40577ab6c0\",\n        \"MicropodCache\": {\n            \"policyDigest\": \"7e1b4d9a832649fb\",\n            \"scope\": \"default\",\n            \"tools\": {\n                \"bun\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.bun/install/cache\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"cargo\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cargo\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"corepack\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/corepack\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"gobuild\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/gobuild\",\n                    \"layer\": \"L1\",\n                    \"scope\": \"default\",\n                    \"view\": {\n                        \"sealedReason\": \"off\"\n                    }\n                },\n                \"gomod\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/gomod\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"gradle\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.gradle/caches/modules-2\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"maven\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.m2/repository\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"npm\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/npm\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"pip\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/pip/u0\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"playwright\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cache/ms-playwright\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"pnpm\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/pnpm\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"sccache\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cache/sccache\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L1\"\n                },\n                \"uv\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/uv\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"yarn\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/usr/local/share/.cache/yarn\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"yarnberry\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.yarn/berry\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                }\n            },\n            \"trustFrom\": \"policy-default\",\n            \"uid\": 0\n        },\n        \"Mounts\": [\n            {\n                \"Destination\": \"/micropod/cache\",\n                \"Driver\": \"local\",\n                \"Mode\": \"\",\n                \"Name\": \"micropod-cache-default\",\n                \"Propagation\": \"rprivate\",\n                \"RW\": false,\n                \"Source\": \"/var/lib/micropod/caches/scopes/default\",\n                \"Type\": \"volume\"\n            }\n        ],\n        \"Name\": \"/mpd-conf-rec-b\",\n        \"NetworkSettings\": {\n            \"IPAddress\": \"\",\n            \"Networks\": {\n                \"bridge\": {\n                    \"NetworkID\": \"\",\n                    \"EndpointID\": \"\",\n                    \"Gateway\": \"\",\n                    \"IPAddress\": \"\",\n                    \"MacAddress\": \"\",\n                    \"IPPrefixLen\": 0,\n                    \"Aliases\": null\n                }\n            },\n            \"Ports\": {}\n        },\n        \"Platform\": \"linux\",\n        \"RestartCount\": 0,\n        \"State\": {\n            \"Dead\": false,\n            \"Error\": \"\",\n            \"ExitCode\": 0,\n            \"FinishedAt\": \"2022-12-20T04:21:51.296828336Z\",\n            \"LogError\": \"\",\n            \"OOMKilled\": false,\n            \"Paused\": false,\n            \"Restarting\": false,\n            \"Running\": false,\n            \"StartedAt\": \"2022-12-20T04:21:51.234949586Z\",\n            \"Status\": \"exited\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "[\n    {\n        \"Config\": {\n            \"ExposedPorts\": null,\n            \"Image\": \"busybox:1.36.1\",\n            \"WorkingDir\": \"\",\n            \"User\": \"\",\n            \"Hostname\": \"0433d8560c2e\",\n            \"Entrypoint\": null,\n            \"Cmd\": [\n                \"sh\",\n                \"-c\",\n                \"echo done; echo warn \\u003e\\u00262\"\n            ],\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\n                \"GOMODCACHE=/micropod/cache/gomod\",\n                \"GOCACHE=/micropod/cache/gobuild\",\n                \"GOFLAGS=-trimpath\",\n                \"npm_config_cache=/micropod/cache/npm\",\n                \"pnpm_config_store_dir=/micropod/cache/pnpm\",\n                \"npm_config_store_dir=/micropod/cache/pnpm\",\n                \"PIP_CACHE_DIR=/micropod/cache/pip/u0\",\n                \"UV_CACHE_DIR=/micropod/cache/uv\",\n                \"UV_LINK_MODE=copy\",\n                \"COREPACK_HOME=/micropod/cache/corepack\"\n            ],\n            \"Labels\": {\n                \"io.micropod.conformance\": \"1\"\n            },\n            \"HostConfig\": {\n                \"PortBindings\": {},\n                \"PublishAllPorts\": false,\n                \"Binds\": null,\n                \"Mounts\": null,\n                \"AutoRemove\": false,\n                \"ReadonlyRootfs\": false,\n                \"Memory\": 0,\n                \"NanoCpus\": 0,\n                \"CpuQuota\": 0,\n                \"CpuPeriod\": 0,\n                \"PidsLimit\": 0,\n                \"NetworkMode\": \"default\",\n                \"LogConfig\": {\n                    \"Type\": \"json-file\",\n                    \"Config\": {}\n                },\n                \"CapDrop\": null,\n                \"RestartPolicy\": {\n                    \"Name\": \"no\",\n                    \"MaximumRetryCount\": 0\n                },\n                \"ShmSize\": 67108864\n            },\n            \"AttachStdin\": false,\n            \"AttachStdout\": true,\n            \"AttachStderr\": true,\n            \"Tty\": false,\n            \"OpenStdin\": false,\n            \"StdinOnce\": false\n        },\n        \"Created\": \"2022-12-20T04:21:51.121351336Z\",\n        \"Driver\": \"overlayfs\",\n        \"HostConfig\": {\n            \"PortBindings\": {},\n            \"PublishAllPorts\": false,\n            \"Binds\": null,\n            \"Mounts\": null,\n            \"AutoRemove\": false,\n            \"ReadonlyRootfs\": false,\n            \"Memory\": 0,\n            \"NanoCpus\": 0,\n            \"CpuQuota\": 0,\n            \"CpuPeriod\": 0,\n            \"PidsLimit\": 0,\n            \"NetworkMode\": \"default\",\n            \"LogConfig\": {\n                \"Type\": \"json-file\",\n                \"Config\": {}\n            },\n            \"CapDrop\": null,\n            \"RestartPolicy\": {\n                \"Name\": \"no\",\n                \"MaximumRetryCount\": 0\n            },\n            \"ShmSize\": 67108864\n        },\n        \"Id\": \"0433d8560c2ec3e7c13e9ad523851e0e91f0f8566b1e043df6f39c0493416324\",\n        \"Image\": \"sha256:b7c873bd97bdc9046fc894e0b216c8aef31e0db4c5b761fb53022e40577ab6c0\",\n        \"MicropodCache\": {\n            \"policyDigest\": \"7e1b4d9a832649fb\",\n            \"scope\": \"default\",\n            \"tools\": {\n                \"bun\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.bun/install/cache\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"cargo\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cargo\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"corepack\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/corepack\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"gobuild\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/gobuild\",\n                    \"layer\": \"L1\",\n                    \"scope\": \"default\",\n                    \"view\": {\n                        \"sealedReason\": \"off\"\n                    }\n                },\n                \"gomod\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/gomod\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"gradle\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.gradle/caches/modules-2\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"maven\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.m2/repository\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"npm\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/npm\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"pip\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/pip/u0\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"playwright\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cache/ms-playwright\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"pnpm\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/pnpm\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"sccache\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.cache/sccache\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L1\"\n                },\n                \"uv\": {\n                    \"mode\": \"env\",\n                    \"path\": \"/micropod/cache/uv\",\n                    \"layer\": \"L0\",\n                    \"scope\": \"default\"\n                },\n                \"yarn\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/usr/local/share/.cache/yarn\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                },\n                \"yarnberry\": {\n                    \"mode\": \"skipped\",\n                    \"path\": \"/root/.yarn/berry\",\n                    \"reason\": \"not-installed\",\n                    \"layer\": \"L0\"\n                }\n            },\n            \"trustFrom\": \"policy-default\",\n            \"uid\": 0\n        },\n        \"Mounts\": [\n            {\n                \"Destination\": \"/micropod/cache\",\n                \"Driver\": \"local\",\n                \"Mode\": \"\",\n                \"Name\": \"micropod-cache-default\",\n                \"Propagation\": \"rprivate\",\n                \"RW\": false,\n                \"Source\": \"/var/lib/micropod/caches/scopes/default\",\n                \"Type\": \"volume\"\n            }\n        ],\n        \"Name\": \"/mpd-conf-rec-b\",\n        \"NetworkSettings\": {\n            \"IPAddress\": \"\",\n            \"Networks\": {\n                \"bridge\": {\n                    \"NetworkID\": \"\",\n                    \"EndpointID\": \"\",\n                    \"Gateway\": \"\",\n                    \"IPAddress\": \"\",\n                    \"MacAddress\": \"\",\n                    \"IPPrefixLen\": 0,\n                    \"Aliases\": null\n                }\n            },\n            \"Ports\": {}\n        },\n        \"Platform\": \"linux\",\n        \"RestartCount\": 0,\n        \"State\": {\n            \"Dead\": false,\n            \"Error\": \"\",\n            \"ExitCode\": 0,\n            \"FinishedAt\": \"2022-12-20T04:21:51.296828336Z\",\n            \"LogError\": \"\",\n            \"OOMKilled\": false,\n            \"Paused\": false,\n            \"Restarting\": false,\n            \"Running\": false,\n            \"StartedAt\": \"2022-12-20T04:21:51.234949586Z\",\n            \"Status\": \"exited\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "logs",
+        "mpd-conf-rec-b"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "done\n",
+        "stderr": "warn\n",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "done\n",
+        "stderr": "warn\n",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "images",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\ndocker.io/library/busybox:1.36.1   b7c873bd97bd       1.91MB             0B        \n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\ndocker.io/library/busybox:1.36.1   b7c873bd97bd       1.91MB             0B        \n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "images",
+        "busybox",
+        "--format",
+        "json"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 22:34:17 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"b7c873bd97bd\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"1.91MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"1.907MB\"}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 22:34:17 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"b7c873bd97bd\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"1.91MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"1.907MB\"}\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "images",
+        "-q",
+        "busybox"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "b7c873bd97bd\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "b7c873bd97bd\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "busybox:1.36.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[\n    {\n        \"Architecture\": \"arm64\",\n        \"Config\": {\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n            ],\n            \"Cmd\": [\n                \"sh\"\n            ]\n        },\n        \"Created\": \"2019-06-01T22:34:17Z\",\n        \"Id\": \"sha256:b7c873bd97bdc9046fc894e0b216c8aef31e0db4c5b761fb53022e40577ab6c0\",\n        \"Os\": \"linux\",\n        \"RepoDigests\": [\n            \"docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662\"\n        ],\n        \"RepoTags\": [\n            \"docker.io/library/busybox:1.36.1\"\n        ],\n        \"RootFS\": {\n            \"Type\": \"layers\",\n            \"Layers\": [\n                \"sha256:6d0cc19a6875e48bdb50fd93fbd8c4ba85d1024d1a35552a1f61e1e286c39afd\"\n            ]\n        },\n        \"Size\": 1906887\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "[\n    {\n        \"Architecture\": \"arm64\",\n        \"Config\": {\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n            ],\n            \"Cmd\": [\n                \"sh\"\n            ]\n        },\n        \"Created\": \"2019-06-01T22:34:17Z\",\n        \"Id\": \"sha256:b7c873bd97bdc9046fc894e0b216c8aef31e0db4c5b761fb53022e40577ab6c0\",\n        \"Os\": \"linux\",\n        \"RepoDigests\": [\n            \"docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662\"\n        ],\n        \"RepoTags\": [\n            \"docker.io/library/busybox:1.36.1\"\n        ],\n        \"RootFS\": {\n            \"Type\": \"layers\",\n            \"Layers\": [\n                \"sha256:6d0cc19a6875e48bdb50fd93fbd8c4ba85d1024d1a35552a1f61e1e286c39afd\"\n            ]\n        },\n        \"Size\": 1906887\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "image",
+        "inspect",
+        "-f",
+        "{{.Os}}/{{.Architecture}} {{.Size}} {{json .Config}} {{.RootFS.Layers}} {{.RepoTags}}",
+        "busybox:1.36.1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "linux/arm64 1906887 {\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"],\"Cmd\":[\"sh\"]} [sha256:6d0cc19a6875e48bdb50fd93fbd8c4ba85d1024d1a35552a1f61e1e286c39afd] [docker.io/library/busybox:1.36.1]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "linux/arm64 1906887 {\"Env\":[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"],\"Cmd\":[\"sh\"]} [sha256:6d0cc19a6875e48bdb50fd93fbd8c4ba85d1024d1a35552a1f61e1e286c39afd] [docker.io/library/busybox:1.36.1]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "ls",
+        "--filter",
+        "label=io.micropod.conformance=1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "DRIVER    VOLUME NAME\nlocal     mpd-conf-rec-vol\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "DRIVER    VOLUME NAME\nlocal     mpd-conf-rec-vol\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "inspect",
+        "mpd-conf-rec-vol"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[\n    {\n        \"Name\": \"mpd-conf-rec-vol\",\n        \"Driver\": \"local\",\n        \"Scope\": \"local\",\n        \"Mountpoint\": \"/var/lib/micropod/engine/volumes/mpd-conf-rec-vol\",\n        \"CreatedAt\": \"2022-12-20T04:21:50.814190128Z\",\n        \"Labels\": {\n            \"io.micropod.conformance\": \"1\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "[\n    {\n        \"Name\": \"mpd-conf-rec-vol\",\n        \"Driver\": \"local\",\n        \"Scope\": \"local\",\n        \"Mountpoint\": \"/var/lib/micropod/engine/volumes/mpd-conf-rec-vol\",\n        \"CreatedAt\": \"2022-12-20T04:21:50.814190128Z\",\n        \"Labels\": {\n            \"io.micropod.conformance\": \"1\"\n        }\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "network",
+        "ls",
+        "--filter",
+        "label=io.micropod.conformance=1"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NETWORK ID     NAME               DRIVER    SCOPE\neb90fdf168d0   mpd-conf-rec-net   bridge    local\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "NETWORK ID     NAME               DRIVER    SCOPE\neb90fdf168d0   mpd-conf-rec-net   bridge    local\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "mpd-conf-rec-net"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[\n    {\n        \"Attachable\": false,\n        \"Containers\": {\n            \"d449846a806b5be95930ef3f1c1635abd263e14a97fbb8405eee060be1be2604\": {\n                \"EndpointID\": \"\",\n                \"IPv4Address\": \"10.90.1.2/24\",\n                \"IPv6Address\": \"\",\n                \"MacAddress\": \"02:42:0a:5a:01:02\",\n                \"Name\": \"mpd-conf-rec-a\"\n            }\n        },\n        \"Created\": \"2022-12-20T04:21:50.884163878Z\",\n        \"Driver\": \"bridge\",\n        \"EnableIPv4\": true,\n        \"EnableIPv6\": false,\n        \"IPAM\": {\n            \"Config\": [\n                {\n                    \"Gateway\": \"10.90.1.1\",\n                    \"Subnet\": \"10.90.1.0/24\"\n                }\n            ],\n            \"Driver\": \"default\"\n        },\n        \"Id\": \"eb90fdf168d02f3ce0b82769fe72d9e236d9967a85c12fa637ff033683295b5d\",\n        \"Internal\": false,\n        \"Labels\": {\n            \"io.micropod.conformance\": \"1\"\n        },\n        \"Name\": \"mpd-conf-rec-net\",\n        \"Options\": {\n            \"com.docker.network.bridge.name\": \"mpbeb90fdf168\"\n        },\n        \"Scope\": \"local\"\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "[\n    {\n        \"Attachable\": false,\n        \"Containers\": {\n            \"d449846a806b5be95930ef3f1c1635abd263e14a97fbb8405eee060be1be2604\": {\n                \"EndpointID\": \"\",\n                \"IPv4Address\": \"10.90.1.2/24\",\n                \"IPv6Address\": \"\",\n                \"MacAddress\": \"02:42:0a:5a:01:02\",\n                \"Name\": \"mpd-conf-rec-a\"\n            }\n        },\n        \"Created\": \"2022-12-20T04:21:50.884163878Z\",\n        \"Driver\": \"bridge\",\n        \"EnableIPv4\": true,\n        \"EnableIPv6\": false,\n        \"IPAM\": {\n            \"Config\": [\n                {\n                    \"Gateway\": \"10.90.1.1\",\n                    \"Subnet\": \"10.90.1.0/24\"\n                }\n            ],\n            \"Driver\": \"default\"\n        },\n        \"Id\": \"eb90fdf168d02f3ce0b82769fe72d9e236d9967a85c12fa637ff033683295b5d\",\n        \"Internal\": false,\n        \"Labels\": {\n            \"io.micropod.conformance\": \"1\"\n        },\n        \"Name\": \"mpd-conf-rec-net\",\n        \"Options\": {\n            \"com.docker.network.bridge.name\": \"mpbeb90fdf168\"\n        },\n        \"Scope\": \"local\"\n    }\n]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "network",
+        "inspect",
+        "-f",
+        "{{.Name}} {{.Driver}} {{range .IPAM.Config}}{{.Subnet}} {{.Gateway}}{{end}} {{json .Containers}}",
+        "mpd-conf-rec-net"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "mpd-conf-rec-net bridge 10.90.1.0/24 10.90.1.1 {\"d449846a806b5be95930ef3f1c1635abd263e14a97fbb8405eee060be1be2604\":{\"Name\":\"mpd-conf-rec-a\",\"EndpointID\":\"\",\"MacAddress\":\"02:42:0a:5a:01:02\",\"IPv4Address\":\"10.90.1.2/24\",\"IPv6Address\":\"\"}}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "mpd-conf-rec-net bridge 10.90.1.0/24 10.90.1.1 {\"d449846a806b5be95930ef3f1c1635abd263e14a97fbb8405eee060be1be2604\":{\"Name\":\"mpd-conf-rec-a\",\"EndpointID\":\"\",\"MacAddress\":\"02:42:0a:5a:01:02\",\"IPv4Address\":\"10.90.1.2/24\",\"IPv6Address\":\"\"}}\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "top",
+        "mpd-conf-rec-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "UID                 PID                 PPID                C                   STIME               TTY                 TIME                CMD\n0                   256472              256455              0                   04:21               ?                   00:00:00            sleep 600\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "UID                 PID                 PPID                C                   STIME               TTY                 TIME                CMD\n0                   256472              256455              0                   04:21               ?                   00:00:00            sleep 600\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "port",
+        "mpd-conf-rec-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "diff",
+        "mpd-conf-rec-b"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "C /etc\nA /micropod\nA /micropod/cache\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "C /etc\nA /micropod\nA /micropod/cache\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "version",
+        "--format",
+        "{{json .Server}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Platform\":{\"Name\":\"Micropod\"},\"Version\":\"micropod\",\"ApiVersion\":\"1.47\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"micropod\",\"Details\":{\"ApiVersion\":\"1.47\",\"Arch\":\"arm64\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\"}}]}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "{\"Platform\":{\"Name\":\"Micropod\"},\"Version\":\"micropod\",\"ApiVersion\":\"1.47\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"micropod\",\"Details\":{\"ApiVersion\":\"1.47\",\"Arch\":\"arm64\",\"MinAPIVersion\":\"1.44\",\"Os\":\"linux\"}}]}\n",
+        "stderr": "",
+        "code": 0
+      }
+    }
+  ]
+}

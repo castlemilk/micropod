@@ -12,7 +12,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          3         2         11.64MB   1.024kB (0%)\nContainers      2         1         24.58kB   12.29kB (50%)\nLocal Volumes   2         1         16.38kB   8.192kB (50%)\nBuild Cache     1         0         524.3kB   524.3kB\n",
+        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          3         0         11.64MB   11.64MB (100%)\nContainers      3         2         36.86kB   12.29kB (33%)\nLocal Volumes   2         1         16.38kB   8.192kB (50%)\nBuild Cache     2         1         524.3kB   524.3kB\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -20,7 +20,7 @@
         ]
       },
       "oracle": {
-        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          3         2         11.64MB   1.024kB (0%)\nContainers      2         1         24.58kB   12.29kB (50%)\nLocal Volumes   2         1         16.38kB   8.192kB (50%)\nBuild Cache     1         0         524.3kB   524.3kB\n",
+        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          3         0         11.64MB   11.64MB (100%)\nContainers      3         2         36.86kB   12.29kB (33%)\nLocal Volumes   2         1         16.38kB   8.192kB (50%)\nBuild Cache     2         1         524.3kB   524.3kB\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -40,7 +40,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "Images: 3 2 11.64MB 1.024kB (0%)\nContainers: 2 1 24.58kB 12.29kB (50%)\nLocal Volumes: 2 1 16.38kB 8.192kB (50%)\nBuild Cache: 1 0 524.3kB 524.3kB\n",
+        "stdout": "Images: 3 0 11.64MB 11.64MB (100%)\nContainers: 3 2 36.86kB 12.29kB (33%)\nLocal Volumes: 2 1 16.38kB 8.192kB (50%)\nBuild Cache: 2 1 524.3kB 524.3kB\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -48,7 +48,7 @@
         ]
       },
       "oracle": {
-        "stdout": "Images: 3 2 11.64MB 1.024kB (0%)\nContainers: 2 1 24.58kB 12.29kB (50%)\nLocal Volumes: 2 1 16.38kB 8.192kB (50%)\nBuild Cache: 1 0 524.3kB 524.3kB\n",
+        "stdout": "Images: 3 0 11.64MB 11.64MB (100%)\nContainers: 3 2 36.86kB 12.29kB (33%)\nLocal Volumes: 2 1 16.38kB 8.192kB (50%)\nBuild Cache: 2 1 524.3kB 524.3kB\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -68,7 +68,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "{\"Active\":\"2\",\"Reclaimable\":\"1.024kB (0%)\",\"Size\":\"11.64MB\",\"TotalCount\":\"3\",\"Type\":\"Images\"}\n{\"Active\":\"1\",\"Reclaimable\":\"12.29kB (50%)\",\"Size\":\"24.58kB\",\"TotalCount\":\"2\",\"Type\":\"Containers\"}\n{\"Active\":\"1\",\"Reclaimable\":\"8.192kB (50%)\",\"Size\":\"16.38kB\",\"TotalCount\":\"2\",\"Type\":\"Local Volumes\"}\n{\"Active\":\"0\",\"Reclaimable\":\"524.3kB\",\"Size\":\"524.3kB\",\"TotalCount\":\"1\",\"Type\":\"Build Cache\"}\n",
+        "stdout": "{\"Active\":\"0\",\"Reclaimable\":\"11.64MB (100%)\",\"Size\":\"11.64MB\",\"TotalCount\":\"3\",\"Type\":\"Images\"}\n{\"Active\":\"2\",\"Reclaimable\":\"12.29kB (33%)\",\"Size\":\"36.86kB\",\"TotalCount\":\"3\",\"Type\":\"Containers\"}\n{\"Active\":\"1\",\"Reclaimable\":\"8.192kB (50%)\",\"Size\":\"16.38kB\",\"TotalCount\":\"2\",\"Type\":\"Local Volumes\"}\n{\"Active\":\"1\",\"Reclaimable\":\"524.3kB\",\"Size\":\"524.3kB\",\"TotalCount\":\"2\",\"Type\":\"Build Cache\"}\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -76,7 +76,7 @@
         ]
       },
       "oracle": {
-        "stdout": "{\"Active\":\"2\",\"Reclaimable\":\"1.024kB (0%)\",\"Size\":\"11.64MB\",\"TotalCount\":\"3\",\"Type\":\"Images\"}\n{\"Active\":\"1\",\"Reclaimable\":\"12.29kB (50%)\",\"Size\":\"24.58kB\",\"TotalCount\":\"2\",\"Type\":\"Containers\"}\n{\"Active\":\"1\",\"Reclaimable\":\"8.192kB (50%)\",\"Size\":\"16.38kB\",\"TotalCount\":\"2\",\"Type\":\"Local Volumes\"}\n{\"Active\":\"0\",\"Reclaimable\":\"524.3kB\",\"Size\":\"524.3kB\",\"TotalCount\":\"1\",\"Type\":\"Build Cache\"}\n",
+        "stdout": "{\"Active\":\"0\",\"Reclaimable\":\"11.64MB (100%)\",\"Size\":\"11.64MB\",\"TotalCount\":\"3\",\"Type\":\"Images\"}\n{\"Active\":\"2\",\"Reclaimable\":\"12.29kB (33%)\",\"Size\":\"36.86kB\",\"TotalCount\":\"3\",\"Type\":\"Containers\"}\n{\"Active\":\"1\",\"Reclaimable\":\"8.192kB (50%)\",\"Size\":\"16.38kB\",\"TotalCount\":\"2\",\"Type\":\"Local Volumes\"}\n{\"Active\":\"1\",\"Reclaimable\":\"524.3kB\",\"Size\":\"524.3kB\",\"TotalCount\":\"2\",\"Type\":\"Build Cache\"}\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -372,7 +372,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "Deleted Volumes:\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\n\nDeleted Images:\nuntagged: alpine:3.19\ndeleted: sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\n\nTotal reclaimed space: 7.381MB\n",
+        "stdout": "Deleted Volumes:\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\n\nTotal reclaimed space: 4.096kB\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -384,7 +384,7 @@
         ]
       },
       "oracle": {
-        "stdout": "Deleted Volumes:\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\n\nDeleted Images:\nuntagged: alpine:3.19\ndeleted: sha256:5a0717cb6596468ea1dffa86011f9b0f497348d80421835b51799f9aeb455642\n\nTotal reclaimed space: 7.381MB\n",
+        "stdout": "Deleted Volumes:\nd134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\n\nTotal reclaimed space: 4.096kB\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -406,7 +406,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          1         1         4.262MB   0B (0%)\nContainers      1         1         12.29kB   0B (0%)\nLocal Volumes   1         1         8.192kB   0B (0%)\nBuild Cache     1         0         524.3kB   524.3kB\n",
+        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          2         0         11.64MB   11.64MB (100%)\nContainers      2         2         24.58kB   0B (0%)\nLocal Volumes   1         1         8.192kB   0B (0%)\nBuild Cache     2         1         524.3kB   524.3kB\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -414,7 +414,7 @@
         ]
       },
       "oracle": {
-        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          1         1         4.262MB   0B (0%)\nContainers      1         1         12.29kB   0B (0%)\nLocal Volumes   1         1         8.192kB   0B (0%)\nBuild Cache     1         0         524.3kB   524.3kB\n",
+        "stdout": "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          2         0         11.64MB   11.64MB (100%)\nContainers      2         2         24.58kB   0B (0%)\nLocal Volumes   1         1         8.192kB   0B (0%)\nBuild Cache     2         1         524.3kB   524.3kB\n",
         "stderr": "",
         "code": 0,
         "requests": [

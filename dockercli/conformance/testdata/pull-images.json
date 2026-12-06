@@ -11,7 +11,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B        \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -19,7 +19,7 @@
         ]
       },
       "oracle": {
-        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B        \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -37,7 +37,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n\u003cuntagged\u003e       d9f313aef2d9       1.02kB           512B        \n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B        \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n\u003cuntagged\u003e                         d9f313aef2d9       1.02kB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -45,7 +45,7 @@
         ]
       },
       "oracle": {
-        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n\u003cuntagged\u003e       d9f313aef2d9       1.02kB           512B        \n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B        \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n\u003cuntagged\u003e                         d9f313aef2d9       1.02kB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -142,7 +142,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "busybox:1.36.1 4.26MB 7 years ago 1\nbusybox:latest 4.26MB 7 years ago 1\nalpine:3.19 7.38MB 7 years ago 1\n",
+        "stdout": "busybox:1.36.1 4.26MB 7 years ago 0\nbusybox:latest 4.26MB 7 years ago 0\nalpine:3.19 7.38MB 7 years ago 0\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -150,7 +150,7 @@
         ]
       },
       "oracle": {
-        "stdout": "busybox:1.36.1 4.26MB 7 years ago 1\nbusybox:latest 4.26MB 7 years ago 1\nalpine:3.19 7.38MB 7 years ago 1\n",
+        "stdout": "busybox:1.36.1 4.26MB 7 years ago 0\nbusybox:latest 4.26MB 7 years ago 0\nalpine:3.19 7.38MB 7 years ago 0\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -169,7 +169,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"N/A\",\"Size\":\"4.26MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"N/A\"}\n{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"N/A\",\"Size\":\"4.26MB\",\"Tag\":\"latest\",\"UniqueSize\":\"N/A\"}\n{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:02 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"5a0717cb6596\",\"Repository\":\"alpine\",\"SharedSize\":\"N/A\",\"Size\":\"7.38MB\",\"Tag\":\"3.19\",\"UniqueSize\":\"N/A\"}\n",
+        "stdout": "{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"4.26MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"4.262MB\"}\n{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"4.26MB\",\"Tag\":\"latest\",\"UniqueSize\":\"4.262MB\"}\n{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:02 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"5a0717cb6596\",\"Repository\":\"alpine\",\"SharedSize\":\"0B\",\"Size\":\"7.38MB\",\"Tag\":\"3.19\",\"UniqueSize\":\"7.377MB\"}\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -177,7 +177,7 @@
         ]
       },
       "oracle": {
-        "stdout": "{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"N/A\",\"Size\":\"4.26MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"N/A\"}\n{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"N/A\",\"Size\":\"4.26MB\",\"Tag\":\"latest\",\"UniqueSize\":\"N/A\"}\n{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:02 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"5a0717cb6596\",\"Repository\":\"alpine\",\"SharedSize\":\"N/A\",\"Size\":\"7.38MB\",\"Tag\":\"3.19\",\"UniqueSize\":\"N/A\"}\n",
+        "stdout": "{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"4.26MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"4.262MB\"}\n{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"4.26MB\",\"Tag\":\"latest\",\"UniqueSize\":\"4.262MB\"}\n{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:02 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"5a0717cb6596\",\"Repository\":\"alpine\",\"SharedSize\":\"0B\",\"Size\":\"7.38MB\",\"Tag\":\"3.19\",\"UniqueSize\":\"7.377MB\"}\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -197,7 +197,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"N/A\",\"Size\":\"4.26MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"N/A\"}\n{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"N/A\",\"Size\":\"4.26MB\",\"Tag\":\"latest\",\"UniqueSize\":\"N/A\"}\n{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:02 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"5a0717cb6596\",\"Repository\":\"alpine\",\"SharedSize\":\"N/A\",\"Size\":\"7.38MB\",\"Tag\":\"3.19\",\"UniqueSize\":\"N/A\"}\n",
+        "stdout": "{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"4.26MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"4.262MB\"}\n{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"4.26MB\",\"Tag\":\"latest\",\"UniqueSize\":\"4.262MB\"}\n{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:02 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"5a0717cb6596\",\"Repository\":\"alpine\",\"SharedSize\":\"0B\",\"Size\":\"7.38MB\",\"Tag\":\"3.19\",\"UniqueSize\":\"7.377MB\"}\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -205,7 +205,7 @@
         ]
       },
       "oracle": {
-        "stdout": "{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"N/A\",\"Size\":\"4.26MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"N/A\"}\n{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"N/A\",\"Size\":\"4.26MB\",\"Tag\":\"latest\",\"UniqueSize\":\"N/A\"}\n{\"Containers\":\"1\",\"CreatedAt\":\"2019-06-01 00:00:02 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"5a0717cb6596\",\"Repository\":\"alpine\",\"SharedSize\":\"N/A\",\"Size\":\"7.38MB\",\"Tag\":\"3.19\",\"UniqueSize\":\"N/A\"}\n",
+        "stdout": "{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"4.26MB\",\"Tag\":\"1.36.1\",\"UniqueSize\":\"4.262MB\"}\n{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:01 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"0cf457e24a47\",\"Repository\":\"busybox\",\"SharedSize\":\"0B\",\"Size\":\"4.26MB\",\"Tag\":\"latest\",\"UniqueSize\":\"4.262MB\"}\n{\"Containers\":\"0\",\"CreatedAt\":\"2019-06-01 00:00:02 +0000 UTC\",\"CreatedSince\":\"7 years ago\",\"Digest\":\"\\u003cnone\\u003e\",\"ID\":\"5a0717cb6596\",\"Repository\":\"alpine\",\"SharedSize\":\"0B\",\"Size\":\"7.38MB\",\"Tag\":\"3.19\",\"UniqueSize\":\"7.377MB\"}\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -251,7 +251,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B        \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -259,7 +259,7 @@
         ]
       },
       "oracle": {
-        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B        \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -304,7 +304,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "IMAGE        ID             DISK USAGE   CONTENT SIZE   EXTRA\n\u003cuntagged\u003e   d9f313aef2d9       1.02kB           512B        \n",
+        "stdout": "IMAGE        ID             DISK USAGE   CONTENT SIZE   EXTRA\n\u003cuntagged\u003e   d9f313aef2d9       1.02kB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -312,7 +312,7 @@
         ]
       },
       "oracle": {
-        "stdout": "IMAGE        ID             DISK USAGE   CONTENT SIZE   EXTRA\n\u003cuntagged\u003e   d9f313aef2d9       1.02kB           512B        \n",
+        "stdout": "IMAGE        ID             DISK USAGE   CONTENT SIZE   EXTRA\n\u003cuntagged\u003e   d9f313aef2d9       1.02kB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -330,7 +330,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "IMAGE                ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19          5a0717cb6596       7.38MB         3.69MB   U    \n└─ linux/arm64       7dfabf3efdd9       7.38MB         3.69MB   U    \n\nbusybox:1.36.1    \nbusybox:latest       0cf457e24a47       4.26MB         2.13MB   U    \n└─ linux/arm64       8ae5d14364c5       4.26MB         2.13MB   U    \n\n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \nbusybox:1.36.1                  \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -338,7 +338,7 @@
         ]
       },
       "oracle": {
-        "stdout": "IMAGE                ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19          5a0717cb6596       7.38MB         3.69MB   U    \n└─ linux/arm64       7dfabf3efdd9       7.38MB         3.69MB   U    \n\nbusybox:1.36.1    \nbusybox:latest       0cf457e24a47       4.26MB         2.13MB   U    \n└─ linux/arm64       8ae5d14364c5       4.26MB         2.13MB   U    \n\n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \nbusybox:1.36.1                  \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -378,7 +378,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "IMAGE                ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19          5a0717cb6596       7.38MB         3.69MB   U    \n└─ linux/arm64       7dfabf3efdd9       7.38MB         3.69MB   U    \n\nbusybox:1.36.1    \nbusybox:latest       0cf457e24a47       4.26MB         2.13MB   U    \n└─ linux/arm64       8ae5d14364c5       4.26MB         2.13MB   U    \n\n\u003cuntagged\u003e           d9f313aef2d9       1.02kB           512B        \n└─ linux/arm64       f728b32fbb25       1.02kB           512B        \n\n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \nbusybox:1.36.1                  \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n\u003cuntagged\u003e                         d9f313aef2d9       1.02kB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -386,7 +386,7 @@
         ]
       },
       "oracle": {
-        "stdout": "IMAGE                ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19          5a0717cb6596       7.38MB         3.69MB   U    \n└─ linux/arm64       7dfabf3efdd9       7.38MB         3.69MB   U    \n\nbusybox:1.36.1    \nbusybox:latest       0cf457e24a47       4.26MB         2.13MB   U    \n└─ linux/arm64       8ae5d14364c5       4.26MB         2.13MB   U    \n\n\u003cuntagged\u003e           d9f313aef2d9       1.02kB           512B        \n└─ linux/arm64       f728b32fbb25       1.02kB           512B        \n\n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \nbusybox:1.36.1                  \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n\u003cuntagged\u003e                         d9f313aef2d9       1.02kB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -404,7 +404,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B        \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -412,7 +412,7 @@
         ]
       },
       "oracle": {
-        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:1.36.1   0cf457e24a47       4.26MB         2.13MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \nbusybox:1.36.1                     0cf457e24a47       4.26MB             0B        \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -485,7 +485,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "[\n    {\n        \"Architecture\": \"arm64\",\n        \"Author\": \"\",\n        \"Comment\": \"\",\n        \"Config\": {\n            \"Cmd\": [\n                \"sh\"\n            ],\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n            ],\n            \"Labels\": null\n        },\n        \"Created\": \"2019-06-01T00:00:01Z\",\n        \"DockerVersion\": \"\",\n        \"GraphDriver\": {\n            \"Data\": null,\n            \"Name\": \"overlayfs\"\n        },\n        \"Id\": \"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\n        \"Metadata\": {\n            \"LastTagTime\": \"0001-01-01T00:00:00Z\"\n        },\n        \"Os\": \"linux\",\n        \"Parent\": \"\",\n        \"RepoDigests\": [\n            \"busybox@sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a\"\n        ],\n        \"RepoTags\": [\n            \"busybox:1.36.1\",\n            \"busybox:latest\"\n        ],\n        \"RootFS\": {\n            \"Layers\": [\n                \"sha256:81860cdd7713eed1829707d4eb9679b9f55c073dcff122b3c4b3cda66863dcff\"\n            ],\n            \"Type\": \"layers\"\n        },\n        \"Size\": 4261550\n    }\n]\n",
+        "stdout": "[\n    {\n        \"Architecture\": \"arm64\",\n        \"Config\": {\n            \"Cmd\": [\n                \"sh\"\n            ],\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n            ]\n        },\n        \"Created\": \"2019-06-01T00:00:01Z\",\n        \"Id\": \"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\n        \"Os\": \"linux\",\n        \"RepoDigests\": [\n            \"docker.io/library/busybox@sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a\"\n        ],\n        \"RepoTags\": [\n            \"busybox:1.36.1\",\n            \"docker.io/library/busybox:latest\"\n        ],\n        \"RootFS\": {\n            \"Layers\": [\n                \"sha256:81860cdd7713eed1829707d4eb9679b9f55c073dcff122b3c4b3cda66863dcff\"\n            ],\n            \"Type\": \"layers\"\n        },\n        \"Size\": 4261550\n    }\n]\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -493,7 +493,7 @@
         ]
       },
       "oracle": {
-        "stdout": "[\n    {\n        \"Architecture\": \"arm64\",\n        \"Author\": \"\",\n        \"Comment\": \"\",\n        \"Config\": {\n            \"Cmd\": [\n                \"sh\"\n            ],\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n            ],\n            \"Labels\": null\n        },\n        \"Created\": \"2019-06-01T00:00:01Z\",\n        \"DockerVersion\": \"\",\n        \"GraphDriver\": {\n            \"Data\": null,\n            \"Name\": \"overlayfs\"\n        },\n        \"Id\": \"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\n        \"Metadata\": {\n            \"LastTagTime\": \"0001-01-01T00:00:00Z\"\n        },\n        \"Os\": \"linux\",\n        \"Parent\": \"\",\n        \"RepoDigests\": [\n            \"busybox@sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a\"\n        ],\n        \"RepoTags\": [\n            \"busybox:1.36.1\",\n            \"busybox:latest\"\n        ],\n        \"RootFS\": {\n            \"Layers\": [\n                \"sha256:81860cdd7713eed1829707d4eb9679b9f55c073dcff122b3c4b3cda66863dcff\"\n            ],\n            \"Type\": \"layers\"\n        },\n        \"Size\": 4261550\n    }\n]\n",
+        "stdout": "[\n    {\n        \"Architecture\": \"arm64\",\n        \"Config\": {\n            \"Cmd\": [\n                \"sh\"\n            ],\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n            ]\n        },\n        \"Created\": \"2019-06-01T00:00:01Z\",\n        \"Id\": \"sha256:0cf457e24a479f02fd4d34540389f720f0807dcff92a7562108165b2637ea82f\",\n        \"Os\": \"linux\",\n        \"RepoDigests\": [\n            \"docker.io/library/busybox@sha256:b7257cc0dcb2dfea6cce40900e22970aef89b9e796003e01f90f6f7ef91b8c5a\"\n        ],\n        \"RepoTags\": [\n            \"busybox:1.36.1\",\n            \"docker.io/library/busybox:latest\"\n        ],\n        \"RootFS\": {\n            \"Layers\": [\n                \"sha256:81860cdd7713eed1829707d4eb9679b9f55c073dcff122b3c4b3cda66863dcff\"\n            ],\n            \"Type\": \"layers\"\n        },\n        \"Size\": 4261550\n    }\n]\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -515,7 +515,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "linux/arm64 4261550 [busybox:1.36.1 busybox:latest]\nlinux/arm64 7377024 [alpine:3.19]\n",
+        "stdout": "linux/arm64 4261550 [busybox:1.36.1 docker.io/library/busybox:latest]\nlinux/arm64 7377024 [alpine:3.19]\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -524,7 +524,7 @@
         ]
       },
       "oracle": {
-        "stdout": "linux/arm64 4261550 [busybox:1.36.1 busybox:latest]\nlinux/arm64 7377024 [alpine:3.19]\n",
+        "stdout": "linux/arm64 4261550 [busybox:1.36.1 docker.io/library/busybox:latest]\nlinux/arm64 7377024 [alpine:3.19]\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -700,7 +700,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "Untagged: mine:v1\n",
+        "stdout": "Untagged: docker.io/library/mine:v1\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -708,7 +708,7 @@
         ]
       },
       "oracle": {
-        "stdout": "Untagged: mine:v1\n",
+        "stdout": "Untagged: docker.io/library/mine:v1\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -991,10 +991,10 @@
         "stderr": "",
         "code": 0,
         "requests": [
-          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"hello-world:latest\"}",
-          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/attach?stderr=1\u0026stdout=1\u0026stream=1",
-          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
-          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/wait?condition=removed"
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/wait?condition=removed",
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"hello-world:latest\"}"
         ]
       },
       "oracle": {
@@ -1002,10 +1002,10 @@
         "stderr": "",
         "code": 0,
         "requests": [
-          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"hello-world:latest\"}",
-          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/attach?stderr=1\u0026stdout=1\u0026stream=1",
-          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/start",
-          "POST /containers/dcaff08faaba91c3dd6865484cf6f6c9166d40764814746ce6b1b4eccb439220/wait?condition=removed"
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/attach?stderr=1\u0026stdout=1\u0026stream=1",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/start",
+          "POST /containers/72367768331ba741b23cc16cf8ed8f57a9a548fa5181aa3d342597a00bdf9f13/wait?condition=removed",
+          "POST /containers/create {\"AttachStderr\":true,\"AttachStdout\":true,\"HostConfig\":{\"AutoRemove\":true,\"ConsoleSize\":[0,0],\"MemorySwappiness\":-1,\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"}},\"Image\":\"hello-world:latest\"}"
         ]
       }
     },
@@ -1069,7 +1069,7 @@
       "mode": "exact",
       "stdin": "y\n",
       "micropod": {
-        "stdout": "WARNING! This will remove all images without at least one container associated to them.\nAre you sure you want to continue? [y/N] Deleted Images:\nuntagged: busybox:1.36.1\ndeleted: sha256:6ac66fffcad32c28a18774cfd0247773b515fe1539cbbd2aef7fd3c92d75c9b9\nuntagged: alpine:latest\ndeleted: sha256:cc5b34ab65a832af0e4c39d46dac093cb52d5722d0e80970f85a351314bf4647\nuntagged: hello-world:latest\ndeleted: sha256:f1b496250da1f94369fc4a0ed8a0ab7bb897abca20f9ece2830216754cf7a232\n\nTotal reclaimed space: 6.291MB\n",
+        "stdout": "WARNING! This will remove all images without at least one container associated to them.\nAre you sure you want to continue? [y/N] Deleted Images:\nuntagged: busybox:1.36.1\ndeleted: sha256:cc5b34ab65a832af0e4c39d46dac093cb52d5722d0e80970f85a351314bf4647\nuntagged: docker.io/library/alpine:latest\ndeleted: sha256:f1b496250da1f94369fc4a0ed8a0ab7bb897abca20f9ece2830216754cf7a232\nuntagged: docker.io/library/hello-world:latest\ndeleted: sha256:ca6caafaa39324401bc989ebf8f8f33a9bd8d50561c0f5aabe8a429f21e66a18\n\nTotal reclaimed space: 6.291MB\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -1077,7 +1077,7 @@
         ]
       },
       "oracle": {
-        "stdout": "WARNING! This will remove all images without at least one container associated to them.\nAre you sure you want to continue? [y/N] Deleted Images:\nuntagged: busybox:1.36.1\ndeleted: sha256:6ac66fffcad32c28a18774cfd0247773b515fe1539cbbd2aef7fd3c92d75c9b9\nuntagged: alpine:latest\ndeleted: sha256:cc5b34ab65a832af0e4c39d46dac093cb52d5722d0e80970f85a351314bf4647\nuntagged: hello-world:latest\ndeleted: sha256:f1b496250da1f94369fc4a0ed8a0ab7bb897abca20f9ece2830216754cf7a232\n\nTotal reclaimed space: 6.291MB\n",
+        "stdout": "WARNING! This will remove all images without at least one container associated to them.\nAre you sure you want to continue? [y/N] Deleted Images:\nuntagged: busybox:1.36.1\ndeleted: sha256:cc5b34ab65a832af0e4c39d46dac093cb52d5722d0e80970f85a351314bf4647\nuntagged: docker.io/library/alpine:latest\ndeleted: sha256:f1b496250da1f94369fc4a0ed8a0ab7bb897abca20f9ece2830216754cf7a232\nuntagged: docker.io/library/hello-world:latest\ndeleted: sha256:ca6caafaa39324401bc989ebf8f8f33a9bd8d50561c0f5aabe8a429f21e66a18\n\nTotal reclaimed space: 6.291MB\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -1095,7 +1095,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -1103,7 +1103,7 @@
         ]
       },
       "oracle": {
-        "stdout": "IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19      5a0717cb6596       7.38MB         3.69MB   U    \nbusybox:latest   0cf457e24a47       4.26MB         2.13MB   U    \n",
+        "stdout": "IMAGE                              ID             DISK USAGE   CONTENT SIZE   EXTRA\nalpine:3.19                        5a0717cb6596       7.38MB             0B        \ndocker.io/library/busybox:latest   0cf457e24a47       4.26MB             0B        \n",
         "stderr": "",
         "code": 0,
         "requests": [

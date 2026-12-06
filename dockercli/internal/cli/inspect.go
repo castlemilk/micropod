@@ -10,12 +10,14 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/castlemilk/micropod/dockercli/internal/apitypes"
 	"github.com/castlemilk/micropod/dockercli/internal/engine"
 	"github.com/castlemilk/micropod/dockercli/internal/format"
 )
 
-// getRaw is an object's engine JSON by name.
-type getRaw func(ref string) ([]byte, error)
+// getRaw is an object's engine JSON by name, and its kind ("container",
+// "image", "network", "volume", "plugin").
+type getRaw func(ref string) (kind string, raw []byte, err error)
 
 // inspectRefs is docker's inspect: every object's engine JSON as an
 // indented array (compact with --format json), or the template run over
@@ -36,7 +38,7 @@ func (c *CLI) inspectRefs(refs []string, tmpl string, get getRaw) error {
 	var raws [][]byte
 	var out bytes.Buffer
 	for _, ref := range refs {
-		raw, err := get(ref)
+		kind, raw, err := get(ref)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -45,7 +47,13 @@ func (c *CLI) inspectRefs(refs []string, tmpl string, get getRaw) error {
 			raws = append(raws, raw)
 			continue
 		}
-		if err := format.ExecuteRaw(&out, tmpl, raw); err != nil {
+		typed, err := apitypes.Decode(kind, raw)
+		if err != nil {
+			// docker's client fails to read such an answer.
+			errs = append(errs, err)
+			continue
+		}
+		if err := format.ExecuteInspect(&out, tmpl, typed, raw); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -75,20 +83,20 @@ func (c *CLI) inspectRefs(refs []string, tmpl string, get getRaw) error {
 	return nil
 }
 
-func rawGetter(c *CLI, cmd *cobra.Command, path func(ref string) string, query url.Values) (getRaw, error) {
+func rawGetter(c *CLI, cmd *cobra.Command, kind string, path func(ref string) string, query url.Values) (getRaw, error) {
 	client, ctx, err := c.api(cmd)
 	if err != nil {
 		return nil, err
 	}
-	return func(ref string) ([]byte, error) {
+	return func(ref string) (string, []byte, error) {
 		if ref = strings.TrimSpace(ref); ref == "" {
-			return nil, emptyRefError(path(""))
+			return "", nil, emptyRefError(path(""))
 		}
 		var raw json.RawMessage
 		if err := client.JSON(ctx, "GET", path(ref), query, nil, &raw); err != nil {
-			return nil, err
+			return "", nil, err
 		}
-		return raw, nil
+		return kind, raw, nil
 	}, nil
 }
 
@@ -145,7 +153,7 @@ func (c *CLI) inspectCommand() *cobra.Command {
 				{"container", containerPath, true}, {"image", imagePath, false}, {"network", networkPath, false},
 				{"volume", volumePath, false}, {"plugin", pluginPath, false},
 			}
-			get := func(ref string) ([]byte, error) {
+			get := func(ref string) (string, []byte, error) {
 				for _, k := range kinds {
 					if typ != "" && k.kind != typ {
 						continue
@@ -155,7 +163,7 @@ func (c *CLI) inspectCommand() *cobra.Command {
 						if typ == "" && skippable(err) {
 							continue
 						}
-						return nil, err
+						return "", nil, err
 					}
 					var q url.Values
 					if size && k.size {
@@ -167,14 +175,14 @@ func (c *CLI) inspectCommand() *cobra.Command {
 						if typ == "" && skippable(err) {
 							continue
 						}
-						return nil, err
+						return "", nil, err
 					}
 					if size && !k.size {
 						fmt.Fprintln(c.streams.Err, "WARNING: --size ignored for", k.kind)
 					}
-					return raw, nil
+					return k.kind, raw, nil
 				}
-				return nil, fmt.Errorf("error: no such object: %s", ref)
+				return "", nil, fmt.Errorf("error: no such object: %s", ref)
 			}
 			return c.inspectRefs(args, f, get)
 		},
@@ -193,7 +201,7 @@ func skippable(err error) bool {
 }
 
 // objectInspect is `docker <object> inspect`.
-func (c *CLI) objectInspect(use, short string, path func(string) string, extra func(*cobra.Command) url.Values) *cobra.Command {
+func (c *CLI) objectInspect(use, short, kind string, path func(string) string, extra func(*cobra.Command) url.Values) *cobra.Command {
 	var f string
 	cmd := &cobra.Command{
 		Use:   use,
@@ -205,9 +213,9 @@ func (c *CLI) objectInspect(use, short string, path func(string) string, extra f
 				q = extra(cmd)
 			}
 			if cmd.Flags().Changed("platform") {
-				return &engine.UnsupportedError{What: "`docker image inspect --platform` (it needs API 1.49)"}
+				return &engine.UnsupportedError{What: "`docker image inspect --platform`"}
 			}
-			get, err := rawGetter(c, cmd, path, q)
+			get, err := rawGetter(c, cmd, kind, path, q)
 			if err != nil {
 				return err
 			}
@@ -221,7 +229,7 @@ func (c *CLI) objectInspect(use, short string, path func(string) string, extra f
 func (c *CLI) containerInspectCommand() *cobra.Command {
 	var size bool
 	cmd := c.objectInspect("inspect [OPTIONS] CONTAINER [CONTAINER...]", "Display detailed information on one or more containers",
-		containerPath, func(*cobra.Command) url.Values {
+		"container", containerPath, func(*cobra.Command) url.Values {
 			if size {
 				return url.Values{"size": {"1"}}
 			}
@@ -233,15 +241,16 @@ func (c *CLI) containerInspectCommand() *cobra.Command {
 
 func (c *CLI) imageInspectCommand() *cobra.Command {
 	cmd := c.objectInspect("inspect [OPTIONS] IMAGE [IMAGE...]", "Display detailed information on one or more images",
-		imagePath, nil)
-	cmd.Flags().String("platform", "", "Inspect a specific platform of the multi-platform image.")
+		"image", imagePath, nil)
+	cmd.Flags().String("platform", "", "Inspect a specific platform of the multi-platform image.\nIf the image or the server is not multi-platform capable, the command will error out if the platform does not match.\n'os[/arch[/variant]]': Explicit platform (eg. linux/amd64)")
+	_ = cmd.Flags().SetAnnotation("platform", "version", []string{"1.49"})
 	return cmd
 }
 
 func (c *CLI) networkInspectCommand() *cobra.Command {
 	var verbose bool
 	cmd := c.objectInspect("inspect [OPTIONS] NETWORK [NETWORK...]", "Display detailed information on one or more networks",
-		networkPath, func(*cobra.Command) url.Values {
+		"network", networkPath, func(*cobra.Command) url.Values {
 			if verbose {
 				return url.Values{"verbose": {"true"}}
 			}
@@ -253,5 +262,5 @@ func (c *CLI) networkInspectCommand() *cobra.Command {
 
 func (c *CLI) volumeInspectCommand() *cobra.Command {
 	return c.objectInspect("inspect [OPTIONS] VOLUME [VOLUME...]", "Display detailed information on one or more volumes",
-		volumePath, nil)
+		"volume", volumePath, nil)
 }

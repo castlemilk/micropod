@@ -451,7 +451,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "web\nolder-job\n",
+        "stdout": "api\nweb\nolder-job\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -459,7 +459,7 @@
         ]
       },
       "oracle": {
-        "stdout": "web\nolder-job\n",
+        "stdout": "api\nweb\nolder-job\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -504,7 +504,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "web Up 2 hours (Paused)\n",
+        "stdout": "api Up 2 hours (healthy)\nweb Up 2 hours (Paused)\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -512,7 +512,7 @@
         ]
       },
       "oracle": {
-        "stdout": "web Up 2 hours (Paused)\n",
+        "stdout": "api Up 2 hours (healthy)\nweb Up 2 hours (Paused)\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -934,7 +934,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES\n",
+        "stdout": "CONTAINER ID   IMAGE         COMMAND            CREATED       STATUS                 PORTS                       NAMES\n84ed8db46e7b   alpine:3.19   \"sleep infinity\"   7 years ago   Up 2 hours (healthy)   127.0.0.1:15432-\u003e5432/tcp   api\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -942,7 +942,7 @@
         ]
       },
       "oracle": {
-        "stdout": "CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES\n",
+        "stdout": "CONTAINER ID   IMAGE         COMMAND            CREATED       STATUS                 PORTS                       NAMES\n84ed8db46e7b   alpine:3.19   \"sleep infinity\"   7 years ago   Up 2 hours (healthy)   127.0.0.1:15432-\u003e5432/tcp   api\n",
         "stderr": "",
         "code": 0,
         "requests": [

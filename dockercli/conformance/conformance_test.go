@@ -37,6 +37,8 @@ import (
 
 // recordedAt is the clock Micropod's command reads in the suite ("7 years
 // ago"); the fake engine's world was made at fakeengine.Epoch.
+var pointer = regexp.MustCompile(`\b0x[0-9a-f]{8,}\b`)
+
 // stepTimeout bounds one command (nothing here should take a second).
 const stepTimeout = 20 * time.Second
 
@@ -126,6 +128,12 @@ type Case struct {
 	// Fake runs the case against a fresh fake engine (fakeengine) per
 	// command line: the same world for both.
 	Fake bool `json:"fake,omitempty"`
+	// Moby makes the fake answer image lists as dockerd does (another
+	// engine a user points the command at), not as the Micropod engine.
+	Moby bool `json:"moby,omitempty"`
+	// Recorded: the engine is a cassette recorded from a real Micropod
+	// engine (TestRecordCassette).
+	Recorded bool `json:"recorded,omitempty"`
 	// Files are made in the case's home directory first.
 	Files map[string]string `json:"files,omitempty"`
 	Steps []Step            `json:"steps"`
@@ -231,10 +239,13 @@ type runEnv struct {
 	home, config, machine string
 	engine                *cassette.Server
 	fake                  *fakeengine.Engine
+	recordHost            string
 }
 
 func (e runEnv) host() string {
 	switch {
+	case e.recordHost != "":
+		return e.recordHost
 	case e.engine != nil:
 		return e.engine.Host
 	case e.fake != nil:
@@ -274,6 +285,9 @@ func (e runEnv) normalize(s string, loose bool) string {
 	s = strings.ReplaceAll(s, e.config, "<CONFIG>")
 	s = strings.ReplaceAll(s, "/private"+e.home, "<HOME>")
 	s = strings.ReplaceAll(s, e.home, "<HOME>")
+	// Go pointer values (a whole struct printed by a template) change
+	// from run to run, docker's as much as Micropod's.
+	s = pointer.ReplaceAllString(s, "0xPTR")
 	if loose {
 		lines := strings.Split(s, "\n")
 		spaces := regexp.MustCompile(` {2,}`)
@@ -518,6 +532,31 @@ func agree(t *testing.T, name string, st Step) {
 
 func casePath(name string) string { return filepath.Join("testdata", name+".json") }
 
+// TestRecordCassette drives the upstream CLI through a recorder for the
+// cases recorded from a real engine:
+//
+//	MICROPOD_DOCKER_RECORD=<recorder DOCKER_HOST> MICROPOD_DOCKER_ORACLE=… go test ./conformance -run TestRecordCassette
+//
+// (cassette-record prints the host). Nothing else runs; the cassette is
+// then sanitized (cassette-record sanitize) and the case recorded as usual.
+func TestRecordCassette(t *testing.T) {
+	host, oracle := os.Getenv("MICROPOD_DOCKER_RECORD"), os.Getenv("MICROPOD_DOCKER_ORACLE")
+	if host == "" || oracle == "" {
+		t.Skip("MICROPOD_DOCKER_RECORD and MICROPOD_DOCKER_ORACLE drive a recording")
+	}
+	for _, c := range cases {
+		if !c.Recorded {
+			continue
+		}
+		e := newEnv(t, Case{Name: c.Name, Files: c.Files})
+		e.recordHost = host
+		for _, st := range c.Steps {
+			o := runOracle(t, oracle, e, st)
+			t.Logf("%v -> %d", st.Args, o.Code)
+		}
+	}
+}
+
 func TestConformance(t *testing.T) {
 	oracle := os.Getenv("MICROPOD_DOCKER_ORACLE")
 	for _, c := range cases {
@@ -608,7 +647,7 @@ func newEnv(t *testing.T, c Case) runEnv {
 		}
 	}
 	if c.Fake {
-		fake, err := fakeengine.Start()
+		fake, err := fakeengine.StartWith(c.Moby)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/distribution/reference"
 	"github.com/docker/go-units"
@@ -387,6 +386,7 @@ func imagesHint(c *CLI, match string) {
 type treeDetails struct {
 	id, disk, content string
 	inUse             bool
+	available         bool
 }
 
 type treeImage struct {
@@ -400,11 +400,96 @@ type treeChild struct {
 	details  treeDetails
 }
 
-// printImageTree is docker 29's `docker images` tree, as it prints it to a
-// pipe: one row per tag (every tag on one image with --tree, its
-// platforms under it), the disk usage and content size, and an in-use
-// mark. A terminal gets the same text without docker's colours and
-// legend.
+// sgr is an ANSI style ("" for none).
+type sgr string
+
+const sgrReset = "\x1b[0m"
+
+func (a sgr) apply(s string) string {
+	if a == "" {
+		return s
+	}
+	return string(a) + s + sgrReset
+}
+
+// displayWidth is a string's width on a terminal, its styles left out.
+func displayWidth(s string) int {
+	n, esc := 0, false
+	for _, r := range s {
+		switch {
+		case r == '\x1b':
+			esc = true
+		case esc:
+			if r == 'm' {
+				esc = false
+			}
+		default:
+			n++
+		}
+	}
+	return n
+}
+
+// ellipsize shortens s to n display columns, the last one "…".
+func ellipsize(s string, n int) string {
+	var out []rune
+	l, esc, long := 0, false, false
+	for _, r := range s {
+		if r == '\x1b' {
+			out, esc = append(out, r), true
+			continue
+		}
+		if esc {
+			out = append(out, r)
+			if r == 'm' {
+				esc = false
+				if long {
+					break
+				}
+			}
+			continue
+		}
+		l++
+		if l == n {
+			long = true
+		}
+		if !long {
+			out = append(out, r)
+		}
+	}
+	if long {
+		return string(out) + "…"
+	}
+	return string(out)
+}
+
+type treeColumn struct {
+	title      string
+	width      int
+	right      bool
+	noEllipsis bool
+	color      *sgr
+	value      func(treeDetails) string
+}
+
+func (col treeColumn) print(clr sgr, s string) string {
+	fill := col.width - displayWidth(s)
+	if fill < 0 {
+		if !col.noEllipsis {
+			return clr.apply(ellipsize(s, col.width))
+		}
+		fill = 0
+	}
+	if col.right {
+		return strings.Repeat(" ", fill) + clr.apply(s)
+	}
+	return clr.apply(s) + strings.Repeat(" ", fill)
+}
+
+// printImageTree is docker 29's `docker images` tree: one row per tag
+// (every tag on one image with --tree, its platforms under it), the disk
+// usage and content size, and an in-use mark. On a terminal: docker's
+// legend, colours (not with NO_COLOR) and columns fitted to its width.
 func (c *CLI) printImageTree(list []imageSummary, expanded bool) int {
 	var view []treeImage
 	spacing := false
@@ -428,7 +513,7 @@ func (c *CLI) printImageTree(list []imageSummary, expanded bool) int {
 				platform = path.Join(p.OS, p.Architecture, p.Variant)
 			}
 			children = append(children, treeChild{platform: platform, details: treeDetails{id: m.ID,
-				disk: units.HumanSizeWithPrecision(float64(m.Size.Total), 3), inUse: inUse,
+				disk: units.HumanSizeWithPrecision(float64(m.Size.Total), 3), inUse: inUse, available: m.Available,
 				content: units.HumanSizeWithPrecision(float64(m.Size.Content), 3)}})
 			spacing = true
 		}
@@ -459,71 +544,156 @@ func (c *CLI) printImageTree(list []imageSummary, expanded bool) int {
 		}
 		return na < nb
 	})
-	anyInUse := false
-	nameWidth := len("Image")
+
+	out := c.streams.Out
+	isTerm := stream.IsTerminal(out)
+	color := isTerm && c.getenv("NO_COLOR") == ""
+	width := 0
+	if isTerm {
+		_, width = stream.Size(out)
+		width = max(width, 20)
+	}
+	style := func(a sgr) sgr {
+		if !color {
+			return ""
+		}
+		return a
+	}
+	topName := style("\x1b[34m\x1b[1m")
+	normal := style("\x1b[39m")
+	untagged := style("\x1b[39m\x1b[2m")
+	title := style("\x1b[39m\x1b[1m")
+	none := sgr("")
+	chip := "U"
+	placeholder := " "
+	if color {
+		chip = "\x1b[38;5;0m\x1b[48;5;14m U \x1b[0m"
+		placeholder = "   "
+	}
+	if width > 0 {
+		header := " Info -> "
+		if color {
+			header = "\x1b[1m\x1b[106m\x1b[30mi\x1b[0m\x1b[0m \x1b[96mInfo → \x1b[0m\x1b[0m"
+		}
+		legend := header + " " + chip + " In Use"
+		fmt.Fprintln(out, strings.Repeat(" ", max(width-displayWidth(legend), 0))+legend)
+	}
+	possible := false
 	for _, t := range view {
-		anyInUse = anyInUse || t.details.inUse
+		possible = possible || t.details.inUse
+		for _, ch := range t.children {
+			possible = possible || ch.details.inUse
+		}
+	}
+	extraWidth := len("Extra")
+	if possible {
+		extraWidth = max(extraWidth, displayWidth(chip))
+	}
+	columns := []treeColumn{
+		{title: "Image", noEllipsis: true},
+		{title: "ID", width: 12, value: func(d treeDetails) string { return truncateID(d.id) }},
+		{title: "Disk usage", width: 10, right: true, value: func(d treeDetails) string { return d.disk }},
+		{title: "Content size", width: 12, right: true, value: func(d treeDetails) string { return d.content }},
+		{title: "Extra", width: extraWidth, color: &none, value: func(d treeDetails) string {
+			if !possible {
+				return ""
+			}
+			if d.inUse {
+				return chip
+			}
+			return placeholder
+		}},
+	}
+	nameWidth := width
+	if nameWidth > 0 {
+		for idx, col := range columns {
+			if col.width == 0 {
+				continue
+			}
+			d := col.width
+			if idx > 0 {
+				d += 3
+			}
+			if nameWidth-d < 12 {
+				columns = columns[:idx]
+				break
+			}
+			nameWidth -= d
+		}
+	}
+	widest := len("Image")
+	for _, t := range view {
 		names := t.names
 		if len(names) == 0 {
 			names = []string{"<untagged>"}
 		}
 		for _, n := range names {
-			nameWidth = max(nameWidth, len(n))
+			widest = max(widest, len(n))
 		}
 		for _, ch := range t.children {
-			anyInUse = anyInUse || ch.details.inUse
-			nameWidth = max(nameWidth, len(ch.platform)+len("└─ "))
+			widest = max(widest, len(ch.platform)+len("└─ "))
 		}
 	}
-	width := func(s string) int { return utf8.RuneCountInString(s) }
-	pad := func(s string, w int, right bool) string {
-		if width(s) >= w {
-			return s
-		}
-		if right {
-			return strings.Repeat(" ", w-width(s)) + s
-		}
-		return s + strings.Repeat(" ", w-width(s))
+	if width == 0 || nameWidth > widest {
+		nameWidth = widest
 	}
-	extraWidth := len("Extra")
-	details := func(d treeDetails) string {
-		extra := ""
-		if anyInUse {
-			extra = " "
-			if d.inUse {
-				extra = "U"
-			}
-		}
-		return "   " + pad(truncateID(d.id), 12, false) + "   " + pad(d.disk, 10, true) + "   " + pad(d.content, 12, true) +
-			"   " + pad(extra, extraWidth, false)
-	}
+	columns[0].width = nameWidth
 	var b strings.Builder
-	b.WriteString(pad("IMAGE", nameWidth, false) + "   " + pad("ID", 12, false) + "   " + pad("DISK USAGE", 10, true) +
-		"   " + pad("CONTENT SIZE", 12, true) + "   " + pad("EXTRA", extraWidth, false) + "\n")
+	for i, col := range columns {
+		if i > 0 {
+			b.WriteString("   ")
+		}
+		b.WriteString(col.print(title, strings.ToUpper(col.title)))
+	}
+	b.WriteString("\n")
+	details := func(clr sgr, d treeDetails) {
+		for _, col := range columns {
+			if col.value == nil {
+				continue
+			}
+			b.WriteString("   ")
+			use := clr
+			if col.color != nil {
+				use = *col.color
+			}
+			b.WriteString(col.print(use, col.value(d)))
+		}
+	}
 	for _, t := range view {
 		if len(t.names) == 0 {
-			b.WriteString(pad("<untagged>", nameWidth, false))
+			b.WriteString(columns[0].print(untagged, "<untagged>"))
 		}
 		for i, n := range t.names {
-			b.WriteString(pad(n, nameWidth, false))
-			if i < len(t.names)-1 {
+			last := i == len(t.names)-1
+			multiLine := len([]rune(n)) > columns[0].width
+			b.WriteString(columns[0].print(topName, n))
+			if !last || multiLine {
 				b.WriteString("\n")
 			}
+			if multiLine && last {
+				b.WriteString(strings.Repeat(" ", columns[0].width))
+			}
 		}
-		b.WriteString(details(t.details))
+		details(normal, t.details)
 		if len(t.children) > 0 || spacing {
 			b.WriteString("\n")
 		}
 		for i, ch := range t.children {
+			clr := normal
+			if !ch.details.available {
+				clr = style("\x1b[39m\x1b[2m")
+			}
 			branch := "├─ "
 			if i == len(t.children)-1 {
 				branch = "└─ "
 			}
-			b.WriteString(pad(branch+ch.platform, nameWidth, false) + details(ch.details) + "\n")
+			b.WriteString(columns[0].print(clr, branch+ch.platform))
+			details(clr, ch.details)
+			b.WriteString("\n")
 		}
 		b.WriteString("\n")
 	}
-	_, _ = io.WriteString(c.streams.Out, b.String())
+	_, _ = io.WriteString(out, b.String())
 	return len(view)
 }
 
@@ -579,7 +749,8 @@ func (c *CLI) rmiCommand(name string) *cobra.Command {
 	}
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "Force removal of the image")
 	cmd.Flags().BoolVar(&noPrune, "no-prune", false, "Do not delete untagged parents")
-	cmd.Flags().StringArrayVar(&platforms, "platform", nil, "Remove only the given platform variant")
+	cmd.Flags().StringArrayVar(&platforms, "platform", nil, "Remove only the given platform variant. Formatted as `os[/arch[/variant]]` (e.g., `linux/amd64`)")
+	_ = cmd.Flags().SetAnnotation("platform", "version", []string{"1.50"})
 	return cmd
 }
 

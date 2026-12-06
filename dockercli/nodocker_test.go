@@ -154,6 +154,18 @@ var licences = map[string]string{
 	"golang.org/x/term":                   "BSD-3-Clause",
 }
 
+// testOnly are modules only the tests use (not in the binary), reviewed
+// the same way and named in the NOTICE.
+var testOnly = map[string]string{
+	"github.com/creack/pty": "MIT",
+}
+
+// apiSchema says where the inspect types' shapes come from.
+const apiSchema = "The inspect types (internal/apitypes) are Micropod's own declarations of the Engine API's objects,\n" +
+	"written from the published OpenAPI description (https://docs.docker.com/reference/api/engine/, v1.52,\n" +
+	"Apache-2.0) with the Go field names and value types the docker 29 CLI gives them, checked against\n" +
+	"that CLI by the conformance suite. No Docker package is linked.\n"
+
 func TestNotice(t *testing.T) {
 	mods := goList(t, "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}", ".")
 	set := map[string]bool{}
@@ -195,7 +207,18 @@ func writeNotice(t *testing.T, linked []string) {
 		f := strings.Fields(m)
 		fmt.Fprintf(&b, "  %s %s (%s)\n", f[0], f[1], licences[f[0]])
 	}
-	b.WriteString("  The Go standard library and runtime (BSD-3-Clause)\n")
+	b.WriteString("  The Go standard library and runtime (BSD-3-Clause)\n\n")
+	b.WriteString(apiSchema)
+	b.WriteString("\nOnly the tests (not the program) use:\n\n")
+	var tests []string
+	for m := range testOnly {
+		tests = append(tests, m)
+	}
+	sort.Strings(tests)
+	for _, m := range tests {
+		v := goList(t, "-m", "-f", "{{.Version}}", m)[0]
+		fmt.Fprintf(&b, "  %s %s (%s)\n", m, v, testOnly[m])
+	}
 	for _, m := range linked {
 		f := strings.Fields(m)
 		dir := goList(t, "-m", "-f", "{{.Dir}}", f[0])[0]

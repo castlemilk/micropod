@@ -2,20 +2,16 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/url"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -31,7 +27,7 @@ import (
 // containerOptions are `docker run` and `docker create`'s flags.
 type containerOptions struct {
 	name, platform, pull, workdir, user, entrypoint, hostname, restart, stopSignal  string
-	healthCmd, cidfile                                                              string
+	healthCmd, cidfile, detachKeys                                                  string
 	memory, memorySwap, shmSize, cpus                                               int64
 	healthInterval, healthTimeout, healthStartPeriod                                time.Duration
 	env, envFile, volumes, mounts, publish, labels, labelFile, addHost, networks    []string
@@ -41,18 +37,7 @@ type containerOptions struct {
 	noHealthcheck, sigProxy                                                         bool
 	healthRetries, stopTimeout, pidsLimit, cpuShares, oomScoreAdj                   int
 	attach                                                                          []string
-}
-
-// notServedRunFlags are docker run flags this command does not serve yet:
-// given, they fail loudly instead of being ignored.
-var notServedRunFlags = []string{
-	"annotation", "blkio-weight", "blkio-weight-device", "cgroup-parent", "cgroupns", "cpu-count", "cpu-percent",
-	"cpu-period", "cpu-quota", "cpu-rt-period", "cpu-rt-runtime", "cpuset-cpus", "cpuset-mems", "detach-keys",
-	"device", "device-cgroup-rule", "device-read-bps", "device-read-iops", "device-write-bps", "device-write-iops",
-	"disable-content-trust", "domainname", "gpus", "health-start-interval", "io-maxbandwidth", "io-maxiops", "ip",
-	"ip6", "ipc", "isolation", "link-local-ip", "log-driver", "log-opt", "mac-address", "memory-reservation",
-	"memory-swappiness", "oom-kill-disable", "pid", "runtime", "storage-opt", "use-api-socket", "userns", "uts",
-	"volume-driver",
+	extra                                                                           runExtras
 }
 
 func addContainerFlags(fl *pflag.FlagSet, o *containerOptions, run bool) {
@@ -88,8 +73,8 @@ func addContainerFlags(fl *pflag.FlagSet, o *containerOptions, run bool) {
 	fl.Var(opts.MemSwapBytes{MemBytes: opts.MemBytes{V: &o.memorySwap}}, "memory-swap", "Swap limit equal to memory plus swap: '-1' to enable unlimited swap")
 	fl.StringArrayVar(&o.mounts, "mount", nil, "Attach a filesystem mount to the container")
 	fl.StringVar(&o.name, "name", "", "Assign a name to the container")
-	fl.StringArrayVar(&o.networks, "network", nil, "Connect a container to a network")
-	fl.StringArrayVar(&o.networks, "net", nil, "Connect a container to a network")
+	fl.Var(&o.extra.networks, "network", "Connect a container to a network")
+	fl.Var(&o.extra.networks, "net", "Connect a container to a network")
 	_ = fl.MarkHidden("net")
 	fl.StringArrayVar(&o.aliases, "network-alias", nil, "Add network-scoped alias for the container")
 	fl.StringArrayVar(&o.aliases, "net-alias", nil, "Add network-scoped alias for the container")
@@ -121,11 +106,9 @@ func addContainerFlags(fl *pflag.FlagSet, o *containerOptions, run bool) {
 	if run {
 		fl.BoolVarP(&o.detach, "detach", "d", false, "Run container in background and print container ID")
 		fl.BoolVar(&o.sigProxy, "sig-proxy", true, "Proxy received signals to the process")
+		fl.StringVar(&o.detachKeys, "detach-keys", "", "Override the key sequence for detaching a container")
 	}
-	for _, name := range notServedRunFlags {
-		fl.String(name, "", "not served yet")
-		_ = fl.MarkHidden(name)
-	}
+	addExtraFlags(fl, &o.extra, run)
 }
 
 // notServedFlag fails loudly on a flag this command does not serve yet.
@@ -165,11 +148,12 @@ type createRequest struct {
 }
 
 type healthConfig struct {
-	Test        []string      `json:",omitempty"`
-	Interval    time.Duration `json:",omitempty"`
-	Timeout     time.Duration `json:",omitempty"`
-	StartPeriod time.Duration `json:",omitempty"`
-	Retries     int           `json:",omitempty"`
+	Test          []string      `json:",omitempty"`
+	Interval      time.Duration `json:",omitempty"`
+	Timeout       time.Duration `json:",omitempty"`
+	StartPeriod   time.Duration `json:",omitempty"`
+	StartInterval time.Duration `json:",omitempty"`
+	Retries       int           `json:",omitempty"`
 }
 
 type ulimit struct {
@@ -217,11 +201,57 @@ type hostConfig struct {
 	Ulimits          []ulimit                      `json:"Ulimits"`
 	Mounts           []opts.Mount                  `json:"Mounts,omitempty"`
 	Init             *bool                         `json:"Init,omitempty"`
-	Unused           map[string]json.RawMessage    `json:"-"`
+
+	LogConfig            logConfig         `json:"LogConfig"`
+	VolumeDriver         string            `json:"VolumeDriver"`
+	Annotations          map[string]string `json:"Annotations,omitempty"`
+	CgroupnsMode         string            `json:"CgroupnsMode"`
+	IpcMode              string            `json:"IpcMode"`
+	PidMode              string            `json:"PidMode"`
+	UTSMode              string            `json:"UTSMode"`
+	UsernsMode           string            `json:"UsernsMode"`
+	StorageOpt           map[string]string `json:"StorageOpt,omitempty"`
+	Runtime              string            `json:"Runtime,omitempty"`
+	Isolation            string            `json:"Isolation"`
+	CgroupParent         string            `json:"CgroupParent"`
+	BlkioWeight          uint16            `json:"BlkioWeight"`
+	BlkioWeightDevice    []*weightDevice   `json:"BlkioWeightDevice"`
+	BlkioDeviceReadBps   []*throttleDevice `json:"BlkioDeviceReadBps"`
+	BlkioDeviceWriteBps  []*throttleDevice `json:"BlkioDeviceWriteBps"`
+	BlkioDeviceReadIOps  []*throttleDevice `json:"BlkioDeviceReadIOps"`
+	BlkioDeviceWriteIOps []*throttleDevice `json:"BlkioDeviceWriteIOps"`
+	CPUPeriod            int64             `json:"CpuPeriod"`
+	CPUQuota             int64             `json:"CpuQuota"`
+	CPURealtimePeriod    int64             `json:"CpuRealtimePeriod"`
+	CPURealtimeRuntime   int64             `json:"CpuRealtimeRuntime"`
+	CpusetCpus           string            `json:"CpusetCpus"`
+	CpusetMems           string            `json:"CpusetMems"`
+	Devices              []deviceMapping   `json:"Devices"`
+	DeviceCgroupRules    []string          `json:"DeviceCgroupRules"`
+	DeviceRequests       []deviceRequest   `json:"DeviceRequests"`
+	MemoryReservation    int64             `json:"MemoryReservation"`
+	OomKillDisable       *bool             `json:"OomKillDisable"`
+	CPUCount             int64             `json:"CpuCount"`
+	CPUPercent           int64             `json:"CpuPercent"`
+	IOMaximumIOps        uint64            `json:"IOMaximumIOps"`
+	IOMaximumBandwidth   uint64            `json:"IOMaximumBandwidth"`
+	MaskedPaths          []string          `json:"MaskedPaths"`
+	ReadonlyPaths        []string          `json:"ReadonlyPaths"`
 }
 
 type endpointSettings struct {
-	Aliases []string `json:"Aliases,omitempty"`
+	IPAMConfig *endpointIPAM     `json:"IPAMConfig,omitempty"`
+	Links      []string          `json:"Links,omitempty"`
+	Aliases    []string          `json:"Aliases,omitempty"`
+	DriverOpts map[string]string `json:"DriverOpts,omitempty"`
+	GwPriority int               `json:"GwPriority,omitempty"`
+	MacAddress string            `json:"MacAddress,omitempty"`
+}
+
+type endpointIPAM struct {
+	IPv4Address  string   `json:"IPv4Address,omitempty"`
+	IPv6Address  string   `json:"IPv6Address,omitempty"`
+	LinkLocalIPs []string `json:"LinkLocalIPs,omitempty"`
 }
 
 type networkingConfig struct {
@@ -231,9 +261,6 @@ type networkingConfig struct {
 // parseContainer turns run/create flags into the create request, as
 // docker's parse does.
 func (c *CLI) parseContainer(cmd *cobra.Command, o *containerOptions, args []string) (*createRequest, error) {
-	if err := notServedFlag(cmd, notServedRunFlags); err != nil {
-		return nil, err
-	}
 	req := &createRequest{Image: args[0], Volumes: map[string]struct{}{}}
 	if len(args) > 1 {
 		req.Cmd = args[1:]
@@ -326,7 +353,7 @@ func (c *CLI) parseContainer(cmd *cobra.Command, o *containerOptions, args []str
 		req.StopTimeout = &o.stopTimeout
 	}
 	haveHealth := o.healthCmd != "" || o.healthInterval != 0 || o.healthTimeout != 0 || o.healthStartPeriod != 0 ||
-		o.healthRetries != 0
+		o.healthRetries != 0 || o.extra.healthStartInterval != 0
 	switch {
 	case o.noHealthcheck && haveHealth:
 		return nil, errors.New("--no-healthcheck conflicts with --health-* options")
@@ -347,8 +374,11 @@ func (c *CLI) parseContainer(cmd *cobra.Command, o *containerOptions, args []str
 		if o.healthStartPeriod < 0 {
 			return nil, errors.New("--health-start-period cannot be negative")
 		}
+		if o.extra.healthStartInterval < 0 {
+			return nil, errors.New("--health-start-interval cannot be negative")
+		}
 		hc := &healthConfig{Interval: o.healthInterval, Timeout: o.healthTimeout, StartPeriod: o.healthStartPeriod,
-			Retries: o.healthRetries}
+			StartInterval: o.extra.healthStartInterval, Retries: o.healthRetries}
 		if o.healthCmd != "" {
 			hc.Test = []string{"CMD-SHELL", o.healthCmd}
 		}
@@ -388,42 +418,8 @@ func (c *CLI) parseContainer(cmd *cobra.Command, o *containerOptions, args []str
 	if req.OpenStdin && req.AttachStdin {
 		req.StdinOnce = true
 	}
-	h.NetworkMode = "default"
-	if len(o.networks) > 0 {
-		h.NetworkMode = o.networks[0]
-	}
-	req.NetworkingConfig.EndpointsConfig = map[string]*endpointSettings{}
-	targets := o.networks
-	if len(targets) == 0 {
-		targets = []string{"default"}
-	}
-	userDefined, other := false, false
-	for i, n := range targets {
-		if userDefinedNetwork(n) {
-			userDefined = true
-		} else {
-			other = true
-		}
-		ep := &endpointSettings{}
-		if i == 0 && len(o.aliases) > 0 {
-			ep.Aliases = o.aliases
-		}
-		if strings.TrimSpace(n) == "" {
-			return nil, errors.New("no name set for network")
-		}
-		if !userDefinedNetwork(n) && len(ep.Aliases) > 0 {
-			return nil, errors.New("network-scoped aliases are only supported for user-defined networks")
-		}
-		if _, dup := req.NetworkingConfig.EndpointsConfig[n]; dup {
-			return nil, fmt.Errorf("network %q is specified multiple times", n)
-		}
-		if i == 0 && len(o.networks) == 1 && len(ep.Aliases) == 0 {
-			continue
-		}
-		req.NetworkingConfig.EndpointsConfig[n] = ep
-	}
-	if userDefined && other {
-		return nil, errors.New("conflicting options: cannot attach both user-defined and non-user-defined network-modes")
+	if err := c.applyExtras(cmd, o, req); err != nil {
+		return nil, err
 	}
 	return req, nil
 }
@@ -739,381 +735,6 @@ func (c *CLI) runCommand(name string) *cobra.Command {
 		},
 	}
 	addContainerFlags(cmd.Flags(), o, true)
-	return cmd
-}
-
-func (c *CLI) runContainer(ctx context.Context, client *engine.Client, o *containerOptions, req *createRequest) error {
-	if !o.detach {
-		if req.AttachStdin && req.Tty && !stream.IsTerminal(c.streams.In) {
-			return errors.New("cannot attach stdin to a TTY-enabled container because stdin is not a terminal")
-		}
-	} else {
-		if len(o.attach) > 0 {
-			return errors.New("conflicting options: cannot specify both --attach and --detach")
-		}
-		req.AttachStdin, req.AttachStdout, req.AttachStderr, req.StdinOnce = false, false, false, false
-	}
-	id, err := c.createContainer(ctx, client, o, req)
-	if err != nil {
-		return runStatusError(err)
-	}
-	if o.sigProxy && !o.detach {
-		stop := c.forwardSignals(ctx, client, id)
-		defer stop()
-	}
-	attach := req.AttachStdin || req.AttachStdout || req.AttachStderr
-	if !attach {
-		// docker prints a detached container's ID before starting it.
-		fmt.Fprintln(c.streams.Out, id)
-	}
-	var attached *hijacked
-	if attach {
-		q := url.Values{}
-		q.Set("stream", "1")
-		if req.AttachStdin {
-			q.Set("stdin", "1")
-		}
-		if req.AttachStdout {
-			q.Set("stdout", "1")
-		}
-		if req.AttachStderr {
-			q.Set("stderr", "1")
-		}
-		conn, br, err := client.Hijack(ctx, "POST", "/containers/"+id+"/attach", q, nil)
-		if err != nil {
-			return err
-		}
-		attached = c.stream(conn, br, req.AttachStdin, req.AttachStdout, req.AttachStderr, req.Tty)
-		defer conn.Close()
-	}
-	condition := "next-exit"
-	if o.rm {
-		condition = "removed"
-	}
-	status := c.waitStatus(ctx, client, id, condition)
-	if err := client.JSON(ctx, "POST", "/containers/"+id+"/start", nil, nil, nil); err != nil {
-		if attached != nil {
-			attached.conn.Close()
-			<-attached.done
-		}
-		if o.rm {
-			<-status
-		}
-		return runStatusError(err)
-	}
-	if !attach {
-		return nil
-	}
-	if req.Tty && stream.IsTerminal(c.streams.Out) {
-		c.monitorTTY(ctx, client, "/containers/"+id+"/resize")
-	}
-	select {
-	case err := <-attached.done:
-		if err != nil {
-			return err
-		}
-		if code := <-status; code != 0 {
-			return &StatusError{Code: code}
-		}
-	case code := <-status:
-		<-attached.done
-		if code != 0 {
-			return &StatusError{Code: code}
-		}
-	}
-	return nil
-}
-
-// waitStatus waits for the container's exit (or removal) and sends its
-// exit code; 125 when the wait itself failed.
-func (c *CLI) waitStatus(ctx context.Context, client *engine.Client, id, condition string) <-chan int {
-	out := make(chan int, 1)
-	q := url.Values{}
-	q.Set("condition", condition)
-	resp, err := client.Request(ctx, "POST", "/containers/"+id+"/wait", q, nil, nil)
-	if err != nil {
-		fmt.Fprintln(c.streams.Err, "error waiting for container:", err)
-		out <- 125
-		return out
-	}
-	go func() {
-		defer resp.Body.Close()
-		var res struct {
-			StatusCode int
-			Error      *struct{ Message string }
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-			out <- 125
-			return
-		}
-		if res.Error != nil && res.Error.Message != "" {
-			fmt.Fprintln(c.streams.Err, "Error waiting for container:", res.Error.Message)
-			out <- 125
-			return
-		}
-		out <- res.StatusCode
-	}()
-	return out
-}
-
-// hijacked is an attached stream being copied.
-type hijacked struct {
-	conn net.Conn
-	done chan error
-}
-
-// stream copies a hijacked connection: stdin in (closing the write side
-// at its end), the output demultiplexed (or raw for a TTY) out.
-func (c *CLI) stream(conn net.Conn, br io.Reader, stdin, stdout, stderr, tty bool) *hijacked {
-	h := &hijacked{conn: conn, done: make(chan error, 1)}
-	var restore func()
-	if stdin && tty {
-		restore, _ = stream.Raw(c.streams.In)
-	}
-	var outW, errW io.Writer = io.Discard, io.Discard
-	if stdout {
-		outW = c.streams.Out
-	}
-	if stderr {
-		errW = c.streams.Err
-		if tty {
-			errW = c.streams.Out
-		}
-	}
-	outputDone := make(chan error, 1)
-	go func() {
-		var err error
-		if tty {
-			_, err = io.Copy(outW, br)
-		} else {
-			err = stream.Demux(outW, errW, br)
-		}
-		outputDone <- err
-	}()
-	inputDone := make(chan struct{})
-	if stdin {
-		go func() {
-			_, _ = io.Copy(conn, c.streams.In)
-			if cw, ok := conn.(interface{ CloseWrite() error }); ok {
-				_ = cw.CloseWrite()
-			}
-			close(inputDone)
-		}()
-	}
-	go func() {
-		err := <-outputDone
-		if restore != nil {
-			restore()
-		}
-		h.done <- err
-	}()
-	return h
-}
-
-// signalNames are the signals' names the engine knows (docker's map for
-// this platform; the engine reads names, whose numbers differ on Linux).
-var signalNames = map[syscall.Signal]string{
-	syscall.SIGABRT: "ABRT", syscall.SIGALRM: "ALRM", syscall.SIGBUS: "BUS", syscall.SIGCONT: "CONT",
-	syscall.SIGFPE: "FPE", syscall.SIGHUP: "HUP", syscall.SIGILL: "ILL", syscall.SIGINT: "INT", syscall.SIGIO: "IO",
-	syscall.SIGKILL: "KILL", syscall.SIGPROF: "PROF", syscall.SIGQUIT: "QUIT", syscall.SIGSEGV: "SEGV",
-	syscall.SIGSTOP: "STOP", syscall.SIGSYS: "SYS", syscall.SIGTERM: "TERM", syscall.SIGTRAP: "TRAP",
-	syscall.SIGTSTP: "TSTP", syscall.SIGTTIN: "TTIN", syscall.SIGTTOU: "TTOU", syscall.SIGUSR1: "USR1",
-	syscall.SIGUSR2: "USR2", syscall.SIGVTALRM: "VTALRM", syscall.SIGWINCH: "WINCH", syscall.SIGXCPU: "XCPU",
-	syscall.SIGXFSZ: "XFSZ",
-}
-
-// forwardSignals sends every signal this process receives to the
-// container by name, as docker's --sig-proxy does (not SIGCHLD, SIGPIPE
-// or the Go runtime's SIGURG).
-func (c *CLI) forwardSignals(ctx context.Context, client *engine.Client, id string) func() {
-	ch := make(chan os.Signal, 128)
-	signal.Notify(ch)
-	var once sync.Once
-	stop := make(chan struct{})
-	go func() {
-		for {
-			select {
-			case <-stop:
-				return
-			case s := <-ch:
-				sig, ok := s.(syscall.Signal)
-				if !ok || sig == syscall.SIGCHLD || sig == syscall.SIGPIPE || sig == syscall.SIGURG {
-					continue
-				}
-				name, ok := signalNames[sig]
-				if !ok {
-					continue
-				}
-				q := url.Values{}
-				q.Set("signal", name)
-				_ = client.JSON(ctx, "POST", "/containers/"+id+"/kill", q, nil, nil)
-			}
-		}
-	}()
-	return func() {
-		once.Do(func() {
-			signal.Stop(ch)
-			close(stop)
-		})
-	}
-}
-
-// monitorTTY keeps the remote terminal the size of this one.
-func (c *CLI) monitorTTY(ctx context.Context, client *engine.Client, resizePath string) {
-	resize := func() {
-		rows, cols := stream.Size(c.streams.Out)
-		if rows == 0 && cols == 0 {
-			return
-		}
-		q := url.Values{}
-		q.Set("h", strconv.Itoa(rows))
-		q.Set("w", strconv.Itoa(cols))
-		_ = client.JSON(ctx, "POST", resizePath, q, nil, nil)
-	}
-	resize()
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, syscall.SIGWINCH)
-	go func() {
-		for range ch {
-			resize()
-		}
-	}()
-}
-
-func (c *CLI) startCommand(name string) *cobra.Command {
-	var attach, interactive bool
-	cmd := &cobra.Command{
-		Use:   name + " [OPTIONS] CONTAINER [CONTAINER...]",
-		Short: "Start one or more stopped containers",
-		Args:  requireArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if attach || interactive {
-				return &engine.UnsupportedError{What: "`docker start --attach/--interactive`"}
-			}
-			client, ctx, err := c.api(cmd)
-			if err != nil {
-				return err
-			}
-			var failed []string
-			for _, ctr := range args {
-				if err := client.JSON(ctx, "POST", "/containers/"+ctr+"/start", nil, nil, nil); err != nil {
-					fmt.Fprintln(c.streams.Err, err)
-					failed = append(failed, ctr)
-					continue
-				}
-				fmt.Fprintln(c.streams.Out, ctr)
-			}
-			if len(failed) > 0 {
-				return errors.New("failed to start containers: " + strings.Join(failed, ", "))
-			}
-			return nil
-		},
-	}
-	cmd.Flags().BoolVarP(&attach, "attach", "a", false, "Attach STDOUT/STDERR and forward signals")
-	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "Attach container's STDIN")
-	return cmd
-}
-
-func (c *CLI) execCommand(name string) *cobra.Command {
-	var detach, interactive, tty, privileged bool
-	var env, envFile []string
-	var workdir, user string
-	cmd := &cobra.Command{
-		Use:   name + " [OPTIONS] CONTAINER COMMAND [ARG...]",
-		Short: "Execute a command in a running container",
-		Args:  requireArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			client, ctx, err := c.api(cmd)
-			if err != nil {
-				return err
-			}
-			ctx = context.WithoutCancel(ctx)
-			getenv := func(k string) (string, bool) { return os.LookupEnv(k) }
-			var envs []string
-			for _, f := range envFile {
-				lines, err := opts.EnvFile(f, getenv)
-				if err != nil {
-					return err
-				}
-				envs = append(envs, lines...)
-			}
-			for _, e := range env {
-				if !strings.Contains(e, "=") {
-					if v, ok := getenv(e); ok {
-						e += "=" + v
-					}
-				}
-				envs = append(envs, e)
-			}
-			if err := client.JSON(ctx, "GET", "/containers/"+args[0]+"/json", nil, nil, nil); err != nil {
-				return err
-			}
-			attachStdin := !detach && interactive
-			if !detach && attachStdin && tty && !stream.IsTerminal(c.streams.In) {
-				return errors.New("cannot attach stdin to a TTY-enabled container because stdin is not a terminal")
-			}
-			var console *[2]uint
-			if tty {
-				if rows, cols := stream.Size(c.streams.Out); rows != 0 || cols != 0 {
-					console = &[2]uint{uint(rows), uint(cols)}
-				}
-			}
-			create := map[string]any{
-				"User": user, "Privileged": privileged, "Tty": tty, "AttachStdin": attachStdin,
-				"AttachStderr": !detach, "AttachStdout": !detach, "Env": envs, "WorkingDir": workdir, "Cmd": args[1:],
-			}
-			if console != nil {
-				create["ConsoleSize"] = console
-			}
-			var created struct {
-				ID string `json:"Id"`
-			}
-			if err := client.JSON(ctx, "POST", "/containers/"+args[0]+"/exec", nil, create, &created); err != nil {
-				return err
-			}
-			if created.ID == "" {
-				return errors.New("exec ID empty")
-			}
-			start := map[string]any{"Detach": detach, "Tty": tty}
-			if console != nil {
-				start["ConsoleSize"] = console
-			}
-			if detach {
-				return client.JSON(ctx, "POST", "/exec/"+created.ID+"/start", nil, start, nil)
-			}
-			conn, br, err := client.Hijack(ctx, "POST", "/exec/"+created.ID+"/start", nil, start)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			h := c.stream(conn, br, attachStdin, true, true, tty)
-			if tty && stream.IsTerminal(c.streams.In) {
-				c.monitorTTY(ctx, client, "/exec/"+created.ID+"/resize")
-			}
-			if err := <-h.done; err != nil {
-				return err
-			}
-			var inspect struct{ ExitCode int }
-			if err := client.GetJSON(ctx, "/exec/"+created.ID+"/json", nil, &inspect); err != nil {
-				return err
-			}
-			if inspect.ExitCode != 0 {
-				return &StatusError{Code: inspect.ExitCode}
-			}
-			return nil
-		},
-	}
-	fl := cmd.Flags()
-	fl.SetInterspersed(false)
-	fl.BoolVarP(&detach, "detach", "d", false, "Detached mode: run command in the background")
-	fl.StringArrayVarP(&env, "env", "e", nil, "Set environment variables")
-	fl.StringArrayVar(&envFile, "env-file", nil, "Read in a file of environment variables")
-	fl.BoolVarP(&interactive, "interactive", "i", false, "Keep STDIN open even if not attached")
-	fl.BoolVar(&privileged, "privileged", false, "Give extended privileges to the command")
-	fl.BoolVarP(&tty, "tty", "t", false, "Allocate a pseudo-TTY")
-	fl.StringVarP(&user, "user", "u", "", "Username or UID (format: \"<name|uid>[:<group|gid>]\")")
-	fl.StringVarP(&workdir, "workdir", "w", "", "Working directory inside the container")
-	fl.String("detach-keys", "", "Override the key sequence for detaching a container")
 	return cmd
 }
 

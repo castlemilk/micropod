@@ -67,7 +67,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.docker.volume.anonymous=\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/docker/volumes/d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0/_data\",\"Name\":\"d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.example.team=infra\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/docker/volumes/data/_data\",\"Name\":\"data\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n",
+        "stdout": "{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.docker.volume.anonymous=\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/micropod/volumes/d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Name\":\"d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.example.team=infra\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/micropod/volumes/data\",\"Name\":\"data\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -75,7 +75,7 @@
         ]
       },
       "oracle": {
-        "stdout": "{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.docker.volume.anonymous=\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/docker/volumes/d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0/_data\",\"Name\":\"d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.example.team=infra\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/docker/volumes/data/_data\",\"Name\":\"data\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n",
+        "stdout": "{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.docker.volume.anonymous=\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/micropod/volumes/d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Name\":\"d134c5a3656b7cd8339ec605c01ab63fed6fcaca8cb3067abde8a02c5bfacdc0\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n{\"Availability\":\"N/A\",\"Driver\":\"local\",\"Group\":\"N/A\",\"Labels\":\"com.example.team=infra\",\"Links\":\"N/A\",\"Mountpoint\":\"/var/lib/micropod/volumes/data\",\"Name\":\"data\",\"Scope\":\"local\",\"Size\":\"N/A\",\"Status\":\"N/A\"}\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -204,7 +204,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "[\n    {\n        \"CreatedAt\": \"2019-06-01T00:01:00Z\",\n        \"Driver\": \"local\",\n        \"Labels\": {\n            \"a\": \"b\"\n        },\n        \"Mountpoint\": \"/var/lib/docker/volumes/v1/_data\",\n        \"Name\": \"v1\",\n        \"Options\": null,\n        \"Scope\": \"local\"\n    }\n]\n",
+        "stdout": "[\n    {\n        \"CreatedAt\": \"2019-06-01T00:01:00Z\",\n        \"Driver\": \"local\",\n        \"Labels\": {\n            \"a\": \"b\"\n        },\n        \"Mountpoint\": \"/var/lib/micropod/volumes/v1\",\n        \"Name\": \"v1\",\n        \"Scope\": \"local\"\n    }\n]\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -212,7 +212,7 @@
         ]
       },
       "oracle": {
-        "stdout": "[\n    {\n        \"CreatedAt\": \"2019-06-01T00:01:00Z\",\n        \"Driver\": \"local\",\n        \"Labels\": {\n            \"a\": \"b\"\n        },\n        \"Mountpoint\": \"/var/lib/docker/volumes/v1/_data\",\n        \"Name\": \"v1\",\n        \"Options\": null,\n        \"Scope\": \"local\"\n    }\n]\n",
+        "stdout": "[\n    {\n        \"CreatedAt\": \"2019-06-01T00:01:00Z\",\n        \"Driver\": \"local\",\n        \"Labels\": {\n            \"a\": \"b\"\n        },\n        \"Mountpoint\": \"/var/lib/micropod/volumes/v1\",\n        \"Name\": \"v1\",\n        \"Scope\": \"local\"\n    }\n]\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -234,7 +234,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "/var/lib/docker/volumes/v1/_data local\n/var/lib/docker/volumes/data/_data local\n",
+        "stdout": "/var/lib/micropod/volumes/v1 local\n/var/lib/micropod/volumes/data local\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -243,7 +243,7 @@
         ]
       },
       "oracle": {
-        "stdout": "/var/lib/docker/volumes/v1/_data local\n/var/lib/docker/volumes/data/_data local\n",
+        "stdout": "/var/lib/micropod/volumes/v1 local\n/var/lib/micropod/volumes/data local\n",
         "stderr": "",
         "code": 0,
         "requests": [

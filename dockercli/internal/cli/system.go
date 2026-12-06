@@ -217,10 +217,167 @@ type diskUsage struct {
 	Images     []imageSummary
 	Containers []containerSummary
 	Volumes    []volumeSummary
-	BuildCache []struct {
-		Size          int64
-		InUse, Shared bool
+	BuildCache []buildCacheRecord
+}
+
+type buildCacheRecord struct {
+	ID string
+	// Parents is never read: docker 29's type spells its JSON key
+	// " Parents" (with a space), so docker shows no parent; so does this.
+	Parents     []string `json:" Parents,omitempty"`
+	Type        string
+	Description string
+	InUse       bool
+	Shared      bool
+	Size        int64
+	CreatedAt   time.Time
+	LastUsedAt  *time.Time
+	UsageCount  int
+}
+
+// buildCacheRow is a build cache record as docker prints one.
+type buildCacheRow struct {
+	trunc bool
+	v     buildCacheRecord
+}
+
+func (r *buildCacheRow) MarshalJSON() ([]byte, error) { return format.MethodsJSON(r) }
+func (r *buildCacheRow) ID() string {
+	id := r.v.ID
+	if r.trunc {
+		id = truncateID(id)
 	}
+	if r.v.InUse {
+		return id + "*"
+	}
+	return id
+}
+func (r *buildCacheRow) Parent() string {
+	p := strings.Join(r.v.Parents, ", ")
+	if r.trunc {
+		return truncateID(p)
+	}
+	return p
+}
+func (r *buildCacheRow) CacheType() string   { return r.v.Type }
+func (r *buildCacheRow) Description() string { return r.v.Description }
+func (r *buildCacheRow) Size() string        { return humanSize(r.v.Size) }
+func (r *buildCacheRow) CreatedAt() string   { return r.v.CreatedAt.String() }
+func (r *buildCacheRow) CreatedSince() string {
+	return units.HumanDuration(Now().UTC().Sub(r.v.CreatedAt)) + " ago"
+}
+func (r *buildCacheRow) LastUsedAt() string {
+	if r.v.LastUsedAt == nil {
+		return ""
+	}
+	return r.v.LastUsedAt.String()
+}
+func (r *buildCacheRow) LastUsedSince() string {
+	if r.v.LastUsedAt == nil {
+		return ""
+	}
+	return units.HumanDuration(Now().UTC().Sub(*r.v.LastUsedAt)) + " ago"
+}
+func (r *buildCacheRow) UsageCount() string { return strconv.Itoa(r.v.UsageCount) }
+func (r *buildCacheRow) InUse() string      { return strconv.FormatBool(r.v.InUse) }
+func (r *buildCacheRow) Shared() string     { return strconv.FormatBool(r.v.Shared) }
+
+var buildCacheHeader = map[string]string{
+	"ID": "CACHE ID", "Parent": "PARENT", "CacheType": "CACHE TYPE", "Size": "SIZE", "CreatedSince": "CREATED",
+	"LastUsedSince": "LAST USED", "UsageCount": "USAGE", "InUse": "IN USE", "Shared": "SHARED", "Description": "DESCRIPTION",
+}
+
+// dfVerbose is what `system df -v --format` templates see.
+type dfVerbose struct {
+	Images     []*imageRow
+	Containers []*containerRow
+	Volumes    []*volumeRow
+	BuildCache []*buildCacheRow
+}
+
+// writeDfVerbose is docker's verbose disk usage: four tables, or a
+// template over all four lists.
+func (c *CLI) writeDfVerbose(du diskUsage, f string) error {
+	trunc := f == "" || format.IsTable(f)
+	v := dfVerbose{}
+	for _, i := range du.Images {
+		repo, tag := "<none>", "<none>"
+		if len(i.RepoTags) > 0 && !isDangling(i) {
+			if rows := imageRows(imageSummary{RepoTags: i.RepoTags[:1]}, false, false, false); len(rows) > 0 {
+				repo, tag = rows[0].repo, rows[0].tag
+			}
+		}
+		v.Images = append(v.Images, &imageRow{trunc: trunc, i: i, repo: repo, tag: tag})
+	}
+	for _, ct := range du.Containers {
+		ct.SizeRootFs = 0
+		v.Containers = append(v.Containers, &containerRow{trunc: trunc, c: ct})
+	}
+	for _, vol := range du.Volumes {
+		v.Volumes = append(v.Volumes, &volumeRow{v: vol})
+	}
+	cache := append([]buildCacheRecord(nil), du.BuildCache...)
+	sort.SliceStable(cache, func(a, b int) bool {
+		x, y := cache[a], cache[b]
+		switch {
+		case x.LastUsedAt == nil && y.LastUsedAt == nil:
+			return x.ID < y.ID
+		case x.LastUsedAt == nil:
+			return true
+		case y.LastUsedAt == nil:
+			return false
+		case !x.LastUsedAt.Equal(*y.LastUsedAt):
+			return x.LastUsedAt.Before(*y.LastUsedAt)
+		}
+		return x.ID < y.ID
+	})
+	var total int64
+	for _, b := range cache {
+		v.BuildCache = append(v.BuildCache, &buildCacheRow{trunc: trunc, v: b})
+	}
+	for _, b := range du.BuildCache {
+		if !b.Shared {
+			total += b.Size
+		}
+	}
+	if f != "" && f != format.TableKey {
+		return format.ExecuteList(c.streams.Out, f, v)
+	}
+	out := c.streams.Out
+	section := func(title, table string, header map[string]string, rows []any) error {
+		fmt.Fprint(out, title)
+		return format.Write(out, "", table, header, rows)
+	}
+	var images, containers, volumes, caches []any
+	for _, r := range v.Images {
+		images = append(images, r)
+	}
+	for _, r := range v.Containers {
+		containers = append(containers, r)
+	}
+	for _, r := range v.Volumes {
+		volumes = append(volumes, r)
+	}
+	for _, r := range v.BuildCache {
+		caches = append(caches, r)
+	}
+	if err := section("Images space usage:\n\n",
+		"table {{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.CreatedSince}}\t{{.Size}}\t{{.SharedSize}}\t{{.UniqueSize}}\t{{.Containers}}",
+		imageHeader, images); err != nil {
+		return err
+	}
+	if err := section("\nContainers space usage:\n\n",
+		"table {{.ID}}\t{{.Image}}\t{{.Command}}\t{{.LocalVolumes}}\t{{.Size}}\t{{.RunningFor}}\t{{.Status}}\t{{.Names}}",
+		containerHeader, containers); err != nil {
+		return err
+	}
+	if err := section("\nLocal Volumes space usage:\n\n", "table {{.Name}}\t{{.Links}}\t{{.Size}}", volumeHeader,
+		volumes); err != nil {
+		return err
+	}
+	return section(fmt.Sprintf("\nBuild cache usage: %s\n\n", units.HumanSize(float64(total))),
+		"table {{.ID}}\t{{.CacheType}}\t{{.Size}}\t{{.CreatedSince}}\t{{.LastUsedSince}}\t{{.UsageCount}}\t{{.Shared}}",
+		buildCacheHeader, caches)
 }
 
 type dfRow struct {
@@ -305,16 +462,20 @@ func (c *CLI) systemDfCommand() *cobra.Command {
 		Short: "Show docker disk usage",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if verbose {
-				return &engine.UnsupportedError{What: "`docker system df --verbose`"}
-			}
 			client, ctx, err := c.api(cmd)
 			if err != nil {
 				return err
 			}
+			var q url.Values
+			if verbose {
+				q = url.Values{"verbose": {"1"}}
+			}
 			var du diskUsage
-			if err := client.GetJSON(ctx, "/system/df", nil, &du); err != nil {
+			if err := client.GetJSON(ctx, "/system/df", q, &du); err != nil {
 				return err
+			}
+			if verbose {
+				return c.writeDfVerbose(du, f)
 			}
 			tmpl := f
 			if tmpl == "" || tmpl == format.TableKey {
@@ -604,6 +765,120 @@ func (s statsSample) entry(container string) statsEntry {
 	return e
 }
 
+// statsTarget is one container's figures as the stream updates them.
+type statsTarget struct {
+	mu sync.Mutex
+	e  statsEntry
+}
+
+func (t *statsTarget) get() statsEntry {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.e
+}
+
+// statsSet is the containers shown, in the order they were added.
+type statsSet struct {
+	mu   sync.Mutex
+	list []*statsTarget
+}
+
+func (s *statsSet) add(id string) (*statsTarget, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.list {
+		if t.e.container == id {
+			return t, false
+		}
+	}
+	t := &statsTarget{e: statsEntry{container: id}}
+	s.list = append(s.list, t)
+	return t, true
+}
+
+func (s *statsSet) remove(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, t := range s.list {
+		if t.e.container == id {
+			s.list = append(s.list[:i], s.list[i+1:]...)
+			return
+		}
+	}
+}
+
+func (s *statsSet) snapshot() []statsEntry {
+	s.mu.Lock()
+	list := append([]*statsTarget(nil), s.list...)
+	s.mu.Unlock()
+	out := make([]statsEntry, 0, len(list))
+	for _, t := range list {
+		out = append(out, t.get())
+	}
+	return out
+}
+
+// collect reads a container's samples, as docker's does: one with
+// --no-stream (with the engine's previous sample, for CPU %), else every
+// one; 2 s without one marks it invalid. first is called once.
+func (c *CLI) collect(ctx context.Context, client *engine.Client, t *statsTarget, streaming bool, first func()) {
+	var once sync.Once
+	done := func() { once.Do(first) }
+	defer done()
+	q := url.Values{}
+	q.Set("stream", strconv.FormatBool(streaming))
+	resp, err := client.Request(ctx, "GET", "/containers/"+t.e.container+"/stats", q, nil, nil)
+	if err != nil {
+		t.mu.Lock()
+		t.e.err, t.e.invalid = err, true
+		t.mu.Unlock()
+		return
+	}
+	samples := make(chan error, 1)
+	go func() {
+		defer resp.Body.Close()
+		dec := json.NewDecoder(resp.Body)
+		for {
+			var s statsSample
+			if err := dec.Decode(&s); err != nil {
+				samples <- err
+				return
+			}
+			e := s.entry(t.e.container)
+			t.mu.Lock()
+			t.e = e
+			t.mu.Unlock()
+			samples <- nil
+			if !streaming {
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-time.After(2 * time.Second):
+			t.mu.Lock()
+			t.e = statsEntry{container: t.e.container, name: t.e.name, id: t.e.id, invalid: true,
+				err: errors.New("timeout waiting for stats")}
+			t.mu.Unlock()
+			done()
+		case err := <-samples:
+			if err != nil {
+				t.mu.Lock()
+				t.e.err, t.e.invalid = err, true
+				t.mu.Unlock()
+				return
+			}
+			done()
+			if !streaming {
+				return
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 func (c *CLI) statsCommand(name string) *cobra.Command {
 	var all, noStream, noTrunc bool
 	var f string
@@ -612,9 +887,6 @@ func (c *CLI) statsCommand(name string) *cobra.Command {
 		Use:   name + " [OPTIONS] [CONTAINER...]",
 		Short: "Display a live stream of container(s) resource usage statistics",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !noStream {
-				return &engine.UnsupportedError{What: "`docker stats` without --no-stream"}
-			}
 			flt, err := filters.Parsed()
 			if err != nil {
 				return err
@@ -623,14 +895,65 @@ func (c *CLI) statsCommand(name string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			targets := args
-			if len(args) == 0 {
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			osType := ""
+			if p, err := client.Ping(ctx); err == nil {
+				osType = p.OSType
+			}
+			set := &statsSet{}
+			var wg sync.WaitGroup
+			start := func(id string) {
+				if t, added := set.add(id); added {
+					wg.Add(1)
+					go c.collect(ctx, client, t, !noStream, wg.Done)
+				}
+			}
+			showAll := len(args) == 0
+			eventsErr := make(chan error, 1)
+			if showAll {
 				for k := range flt {
 					if k != "label" {
 						return errors.New("invalid filter '" + k + "'")
 					}
 				}
+				ef := flt.Clone()
+				ef.Add("type", "container")
 				q := url.Values{}
+				filterQuery(q, ef.Encode())
+				resp, err := client.Request(ctx, "GET", "/events", q, nil, nil)
+				if err != nil {
+					return err
+				}
+				go func() {
+					defer resp.Body.Close()
+					dec := json.NewDecoder(resp.Body)
+					for {
+						var e eventMessage
+						if err := dec.Decode(&e); err != nil {
+							eventsErr <- err
+							return
+						}
+						if e.Actor.ID == "" {
+							continue
+						}
+						switch e.Action {
+						case "start":
+							start(e.Actor.ID)
+						case "create":
+							if all {
+								start(e.Actor.ID)
+							}
+						case "destroy":
+							set.remove(e.Actor.ID)
+						case "die":
+							if !all {
+								set.remove(e.Actor.ID)
+							}
+						}
+					}
+				}()
+				q = url.Values{}
 				if all {
 					q.Set("all", "1")
 				}
@@ -640,24 +963,19 @@ func (c *CLI) statsCommand(name string) *cobra.Command {
 					return err
 				}
 				for _, ct := range list {
-					targets = append(targets, ct.ID)
+					start(ct.ID)
 				}
-			} else if len(flt) > 0 {
-				return errors.New("filtering is not supported when specifying a list of containers")
-			}
-			entries := make([]statsEntry, len(targets))
-			var wg sync.WaitGroup
-			for i, target := range targets {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					entries[i] = c.statsOnce(ctx, client, target)
-				}()
-			}
-			wg.Wait()
-			if len(args) > 0 {
+				wg.Wait()
+			} else {
+				if len(flt) > 0 {
+					return errors.New("filtering is not supported when specifying a list of containers")
+				}
+				for _, a := range args {
+					start(a)
+				}
+				wg.Wait()
 				var errs []error
-				for _, e := range entries {
+				for _, e := range set.snapshot() {
 					if e.err != nil {
 						errs = append(errs, e.err)
 					}
@@ -666,28 +984,17 @@ func (c *CLI) statsCommand(name string) *cobra.Command {
 					return err
 				}
 			}
-			if len(entries) == 0 {
-				return nil
-			}
 			tmpl := f
 			if tmpl == "" {
 				if cfg, err := c.Config(); err == nil {
 					tmpl = cfg.String("statsFormat")
 				}
 			}
-			osType := ""
-			if p, err := client.Ping(ctx); err == nil {
-				osType = p.OSType
-			}
 			if tmpl == "" || tmpl == format.TableKey {
 				tmpl = "table {{.ID}}\t{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}"
 				if osType == "windows" {
 					tmpl = "table {{.ID}}\t{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}\t{{.BlockIO}}"
 				}
-			}
-			rows := make([]any, 0, len(entries))
-			for _, e := range entries {
-				rows = append(rows, &statsRow{s: e, trunc: !noTrunc, os: osType})
 			}
 			header := statsHeader
 			if osType == "windows" {
@@ -697,7 +1004,55 @@ func (c *CLI) statsCommand(name string) *cobra.Command {
 				}
 				header["MemUsage"] = "PRIV WORKING SET"
 			}
-			return format.Write(c.streams.Out, "", tmpl, header, rows)
+			render := func(w io.Writer, entries []statsEntry) error {
+				rows := make([]any, 0, len(entries))
+				for _, e := range entries {
+					rows = append(rows, &statsRow{s: e, trunc: !noTrunc, os: osType})
+				}
+				return format.Write(w, "", tmpl, header, rows)
+			}
+			if noStream {
+				entries := set.snapshot()
+				if len(entries) == 0 {
+					return nil
+				}
+				var buf bytes.Buffer
+				if err := render(&buf, entries); err != nil {
+					return err
+				}
+				_, _ = c.streams.Out.Write(buf.Bytes())
+				return nil
+			}
+			ticker := time.NewTicker(500 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					entries := set.snapshot()
+					if len(entries) == 0 && !showAll {
+						_, _ = io.WriteString(c.streams.Out, "\033[H\033[J")
+						return nil
+					}
+					var buf, frame bytes.Buffer
+					if err := render(&buf, entries); err != nil {
+						return err
+					}
+					frame.WriteString("\033[H")
+					for _, line := range bytes.Split(buf.Bytes(), []byte{'\n'}) {
+						frame.Write(line)
+						frame.WriteString("\033[K\n")
+					}
+					frame.WriteString("\033[J")
+					_, _ = c.streams.Out.Write(frame.Bytes())
+				case err := <-eventsErr:
+					if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+						return nil
+					}
+					return err
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
 		},
 	}
 	fl := cmd.Flags()
@@ -707,23 +1062,4 @@ func (c *CLI) statsCommand(name string) *cobra.Command {
 	fl.BoolVar(&noTrunc, "no-trunc", false, "Do not truncate output")
 	fl.StringVar(&f, "format", "", "Format output using a custom template")
 	return cmd
-}
-
-// statsOnce is one sample (with the engine's previous one, for CPU %),
-// as docker's --no-stream asks for it; 2 seconds at most.
-func (c *CLI) statsOnce(ctx context.Context, client *engine.Client, target string) statsEntry {
-	e := statsEntry{container: target}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	q := url.Values{}
-	q.Set("stream", "false")
-	var s statsSample
-	if err := client.JSON(ctx, "GET", "/containers/"+target+"/stats", q, nil, &s); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			err = errors.New("timeout waiting for stats")
-		}
-		e.err, e.invalid = err, true
-		return e
-	}
-	return s.entry(target)
 }

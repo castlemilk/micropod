@@ -13,6 +13,15 @@ third-party modules, whose licences follow:
   golang.org/x/term v0.48.0 (BSD-3-Clause)
   The Go standard library and runtime (BSD-3-Clause)
 
+The inspect types (internal/apitypes) are Micropod's own declarations of the Engine API's objects,
+written from the published OpenAPI description (https://docs.docker.com/reference/api/engine/, v1.52,
+Apache-2.0) with the Go field names and value types the docker 29 CLI gives them, checked against
+that CLI by the conformance suite. No Docker package is linked.
+
+Only the tests (not the program) use:
+
+  github.com/creack/pty v1.1.24 (MIT)
+
 ==============================================================================
 github.com/distribution/reference v0.6.0
 ------------------------------------------------------------------------------

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"sync"
+	"text/template"
 )
 
 // Object is a JSON object decoded for a template: a map, so templates
@@ -145,6 +146,25 @@ func decodeValue(dec *json.Decoder) (any, error) {
 	}
 }
 
+// ExecuteInspect runs a docker inspect template as docker does: over the
+// typed value first, and only when that fails over the engine's JSON with
+// a missing key an error. The output ends with a newline.
+func ExecuteInspect(w io.Writer, f string, typed any, raw []byte) error {
+	t, err := Parse("", f)
+	if err != nil {
+		return err
+	}
+	if typed != nil {
+		var buf bytes.Buffer
+		if err := t.Execute(&buf, typed); err == nil {
+			buf.WriteByte('\n')
+			_, err = w.Write(buf.Bytes())
+			return err
+		}
+	}
+	return executeRaw(w, t, raw)
+}
+
 // ExecuteRaw runs a docker inspect template over an engine object, as
 // docker's raw fallback runs it: a missing key is an error. The output
 // ends with a newline.
@@ -153,6 +173,10 @@ func ExecuteRaw(w io.Writer, f string, raw []byte) error {
 	if err != nil {
 		return err
 	}
+	return executeRaw(w, t, raw)
+}
+
+func executeRaw(w io.Writer, t *template.Template, raw []byte) error {
 	v, err := DecodeOrdered(raw)
 	if err != nil {
 		return fmt.Errorf("unable to read inspect data: %w", err)

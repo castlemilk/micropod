@@ -207,7 +207,7 @@ func TestContextsWithTLSMaterial(t *testing.T) {
 func TestServesListsTheCommandsThisBuildServes(t *testing.T) {
 	f := newFixture(t, "")
 	r := f.run(nil, ServesFlag)
-	want := `["container","context","cp","create","diff","events","exec","image","images","info","inspect","kill",` +
+	want := `["attach","container","context","cp","create","diff","events","exec","image","images","info","inspect","kill",` +
 		`"logs","network","pause","port","ps","pull","rename","restart","rm","rmi","run","start","stats","stop",` +
 		`"system","tag","top","unpause","version","volume","wait"]` + "\n"
 	if r.code != 0 || r.out != want {
@@ -272,7 +272,6 @@ func TestCommandsNotServedFailLoudly(t *testing.T) {
 		{[]string{"push", "alpine"}, 1, "micropod docker: `docker push` is not supported yet"},
 		{[]string{"image", "push", "alpine"}, 1, "micropod docker: `docker image push` is not supported yet"},
 		{[]string{"container", "commit", "x"}, 1, "micropod docker: `docker container commit` is not supported yet"},
-		{[]string{"run", "--blkio-weight", "10", "alpine"}, 125, "docker: `docker run --blkio-weight` is not supported yet"},
 		{[]string{"compose", "up", "-d"}, 1, "micropod docker: `docker compose up` is not supported yet"},
 		{[]string{"buildx", "build", "."}, 1, "micropod docker: `docker buildx build` is not supported yet"},
 		{[]string{"swarm", "init"}, 1, "micropod docker: `docker swarm init` is not available: Micropod engines run no swarm"},

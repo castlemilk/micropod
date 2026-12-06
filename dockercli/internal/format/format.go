@@ -200,6 +200,17 @@ func WriteHeader(w io.Writer, name, f string, header Header, rows []any) error {
 	return tw.Flush()
 }
 
+// ExecuteList renders one value with a list command's custom template
+// (json and the escapes as Write reads them), as is: no newline added.
+// Errors are the list formatter's.
+func ExecuteList(w io.Writer, f string, v any) error {
+	t, err := template.New("").Funcs(Funcs()).Parse(Prepare(f))
+	if err != nil {
+		return fmt.Errorf("template parsing error: %w", err)
+	}
+	return t.Execute(w, v)
+}
+
 // Execute renders one value with a custom template, adding a newline.
 func Execute(w io.Writer, name, f string, v any) error {
 	t, err := Parse(name, Prepare(f))

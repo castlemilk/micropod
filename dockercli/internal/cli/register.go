@@ -66,9 +66,11 @@ func (c *CLI) topLevel(name string) *cobra.Command {
 		return c.pauseCommand("unpause", "unpause", "Unpause all processes within one or more containers")
 	case "diff":
 		return c.diffCommand("diff")
+	case "attach":
+		return c.attachCommand("attach")
 	case "container":
 		return c.group("container", "Manage containers",
-			c.subStub("container", "attach", "Attach local standard input, output, and error streams to a running container"),
+			c.attachCommand("attach"),
 			c.subStub("container", "commit", "Create a new image from a container's changes"),
 			c.cpCommand("cp"), c.createCommand("create"), c.diffCommand("diff"), c.execCommand("exec"),
 			c.subStub("container", "export", "Export a container's filesystem as a tar archive"),

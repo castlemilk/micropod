@@ -62,7 +62,7 @@ var commands = []command{
 	{name: "stack", short: "Manage Swarm stacks", group: groupSwarm, refused: noSwarm},
 	{name: "swarm", short: "Manage Swarm", group: groupSwarm, refused: noSwarm},
 
-	{name: "attach", short: "Attach local standard input, output, and error streams to a running container", group: groupOther},
+	{name: "attach", short: "Attach local standard input, output, and error streams to a running container", group: groupOther, served: true},
 	{name: "commit", short: "Create a new image from a container's changes", group: groupOther},
 	{name: "cp", short: "Copy files/folders between a container and the local filesystem", group: groupOther, served: true},
 	{name: "create", short: "Create a new container", group: groupOther, served: true},

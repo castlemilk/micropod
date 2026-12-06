@@ -50,6 +50,11 @@ type Request struct {
 type Engine struct {
 	Socket, Host string
 
+	// Moby answers image lists as dockerd does (short names, manifests,
+	// container counts); by default as the Micropod engine does (names in
+	// full, no manifests or counts).
+	Moby bool
+
 	dir      string
 	listener net.Listener
 	srv      *http.Server
@@ -80,10 +85,23 @@ type Container struct {
 	Files                    map[string]*file
 	Networks                 []string
 	Ports                    []map[string]any
+	Health                   *struct{ Status string }
+	Mounts                   []map[string]any
 
 	attached []*attachment
 	waiters  []chan int
 	removed  []chan int
+	// waitingStdin: a detached `cat` with an open stdin, which runs when
+	// something attaches to its stdin (and, as dockerd keeps a stdin open
+	// that no create-time attach asked to close, never ends unless
+	// StdinOnce).
+	waitingStdin bool
+	// later is what a detached `sh -c "sleep N; …"` runs once something
+	// attaches during its sleep.
+	later string
+	// laterReady: attached; the program runs after the next inspect (as
+	// docker inspects again once attached).
+	laterReady bool
 }
 
 type attachment struct {
@@ -180,14 +198,29 @@ func New() *Engine {
 		{Name: ID("volume", 1), Driver: "local", Anonymous: true, Labels: map[string]string{"com.docker.volume.anonymous": ""},
 			Created: at(5)},
 	}
-	e.seq = 2
+	e.seq = 3
+	api := e.newContainer(ID("container", 3), "api", e.images[1], []string{"sleep", "infinity"}, false, false,
+		map[string]string{"com.example.role": "api"}, at(30))
+	api.State, api.Health = "running", &struct{ Status string }{"healthy"}
+	api.Ports = []map[string]any{{"IP": "127.0.0.1", "PrivatePort": 5432, "PublicPort": 15432, "Type": "tcp"}}
+	api.HostConfig["PortBindings"] = map[string]any{"5432/tcp": []any{map[string]any{"HostIp": "127.0.0.1", "HostPort": "15432"}}}
+	api.HostConfig["Dns"] = []any{"1.1.1.1", "9.9.9.9"}
+	api.HostConfig["RestartPolicy"] = map[string]any{"Name": "unless-stopped", "MaximumRetryCount": 0}
+	api.HostConfig["Memory"] = 268435456
+	api.HostConfig["Binds"] = []any{"/srv/api:/data"}
+	api.Config = map[string]any{"Env": []any{"MODE=prod", "PORT=5432"}}
+	api.Mounts = []map[string]any{{"Type": "bind", "Source": "/srv/api", "Destination": "/data", "RW": true, "Mode": "",
+		"Propagation": "rprivate"}, {"Type": "volume", "Name": "data", "Driver": "local", "Source": "/var/lib/micropod/volumes/data",
+		"Destination": "/var/lib/data", "RW": true, "Mode": "", "Propagation": "rprivate"}}
+	api.Logs = []frame{{1, "ready\n", at(31)}}
 	e.containers = []*Container{
+		api,
 		e.newContainer(ID("container", 2), "web", e.images[0], []string{"sleep", "3600"}, false, false,
 			map[string]string{"com.example.role": "web", "com.example.tier": "front"}, at(20)),
 		e.newContainer(ID("container", 1), "old-job", e.images[1], []string{"sh", "-c", "echo done"}, false, false,
 			nil, at(10)),
 	}
-	web := e.containers[0]
+	web := e.containers[1]
 	web.State = "running"
 	web.Ports = []map[string]any{
 		{"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp"},
@@ -196,7 +229,7 @@ func New() *Engine {
 	}
 	web.HostConfig["PortBindings"] = map[string]any{"80/tcp": []any{map[string]any{"HostIp": "", "HostPort": "8080"}}}
 	web.Logs = []frame{{1, "listening on :80\n", at(21)}, {2, "warning: no index\n", at(22)}, {1, "GET /\n", at(23)}}
-	old := e.containers[1]
+	old := e.containers[2]
 	old.State, old.ExitCode = "exited", 0
 	old.Logs = []frame{{1, "done\n", at(11)}}
 	e.events = []Event{
@@ -230,8 +263,13 @@ func (e *Engine) newContainer(id, name string, img *Image, cmd []string, tty, st
 }
 
 // Start serves a new standard world on a socket in a short directory.
-func Start() (*Engine, error) {
+func Start() (*Engine, error) { return StartWith(false) }
+
+// StartWith serves a new world answering as dockerd (moby) or as the
+// Micropod engine.
+func StartWith(moby bool) (*Engine, error) {
 	e := New()
+	e.Moby = moby
 	dir, err := os.MkdirTemp("", "mpd-fake")
 	if err != nil {
 		return nil, err
@@ -383,6 +421,9 @@ func noSuchContainer(ref string) *apiError { return &apiError{404, "No such cont
 func (c *Container) status() string {
 	switch c.State {
 	case "running":
+		if c.Health != nil {
+			return "Up 2 hours (" + c.Health.Status + ")"
+		}
 		return "Up 2 hours"
 	case "paused":
 		return "Up 2 hours (Paused)"
@@ -405,11 +446,17 @@ func (e *Engine) summary(c *Container, size bool) map[string]any {
 	for _, n := range c.Networks {
 		nets[n] = map[string]any{"NetworkID": e.networkID(n), "IPAddress": "172.17.0.2", "Gateway": "172.17.0.1"}
 	}
+	mounts := []map[string]any{}
+	for _, m := range c.Mounts {
+		mounts = append(mounts, m)
+	}
 	s := map[string]any{
 		"Id": c.ID, "Names": []string{"/" + c.Name}, "Image": c.Image, "ImageID": c.ImageID, "Command": c.command(),
 		"Created": c.Created.Unix(), "Ports": ports, "Labels": c.Labels, "State": c.State, "Status": c.status(),
-		"HostConfig": map[string]any{"NetworkMode": "bridge"}, "NetworkSettings": map[string]any{"Networks": nets},
-		"Mounts": []any{},
+		"NetworkSettings": map[string]any{"Networks": nets}, "Mounts": mounts,
+	}
+	if e.Moby {
+		s["HostConfig"] = map[string]any{"NetworkMode": "bridge"}
 	}
 	if size {
 		s["SizeRw"] = 12288
@@ -523,8 +570,19 @@ func (e *Engine) containersRoute(w http.ResponseWriter, r *http.Request, parts [
 		e.remove(c)
 		w.WriteHeader(204)
 	case op == "json" && m == "GET":
-		defer e.mu.Unlock()
-		writeJSON(w, 200, e.inspect(c, truthy(q(r, "size"))))
+		body := e.inspect(c, truthy(q(r, "size")))
+		later := ""
+		var attached []*attachment
+		if c.laterReady {
+			later, c.later, c.laterReady = c.later, "", false
+			attached = append(attached, c.attached...)
+		}
+		tty := c.Tty
+		e.mu.Unlock()
+		writeJSON(w, 200, body)
+		if later != "" {
+			go e.executeCmd(c, []string{"sh", "-c", later}, attached, nil, tty)
+		}
 	case op == "start" && m == "POST":
 		if c.State == "running" {
 			e.mu.Unlock()
@@ -670,56 +728,87 @@ func statsSample(c *Container) map[string]any {
 }
 
 func (e *Engine) inspect(c *Container, size bool) map[string]any {
-	path, args := "", []string{}
-	if len(c.Cmd) > 0 {
-		path, args = c.Cmd[0], c.Cmd[1:]
-	}
+	// The Micropod engine's shape (guest/runner: dockerContainer.inspect):
+	// its own config with HostConfig inside it, a State without Pid, no
+	// Path, Args, LogPath or GraphDriver.
 	running := c.State == "running" || c.State == "paused"
-	pid := 0
-	if running {
-		pid = 4242
-	}
-	nets := map[string]any{}
-	for _, n := range c.Networks {
-		nets[n] = map[string]any{"IPAMConfig": nil, "Links": nil, "Aliases": nil, "MacAddress": "02:42:ac:11:00:02",
-			"NetworkID": e.networkID(n), "EndpointID": ID("endpoint", len(c.Name)), "Gateway": "172.17.0.1",
-			"IPAddress": "172.17.0.2", "IPPrefixLen": 16, "DNSNames": nil}
-	}
 	env := []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
-	cfg := map[string]any{}
-	for k, v := range c.Config {
-		cfg[k] = v
-	}
-	if v, ok := cfg["Env"].([]any); ok {
+	if v, ok := c.Config["Env"].([]any); ok {
 		for _, s := range v {
 			env = append(env, fmt.Sprint(s))
 		}
 	}
-	hc := map[string]any{"NetworkMode": "bridge", "RestartPolicy": map[string]any{"Name": "no", "MaximumRetryCount": 0},
-		"AutoRemove": false, "Binds": nil, "PortBindings": map[string]any{}, "Privileged": false}
+	hc := map[string]any{"PortBindings": map[string]any{}, "PublishAllPorts": false, "Binds": nil, "Mounts": nil,
+		"AutoRemove": false, "ReadonlyRootfs": false, "Memory": 0, "NanoCpus": 0, "CpuQuota": 0, "CpuPeriod": 0,
+		"PidsLimit": nil, "NetworkMode": "bridge", "LogConfig": map[string]any{"Type": "json-file", "Config": map[string]any{}},
+		"CapDrop": nil, "RestartPolicy": map[string]any{"Name": "no", "MaximumRetryCount": 0}, "ShmSize": 67108864}
 	for k, v := range c.HostConfig {
-		hc[k] = v
+		switch k {
+		case "PortBindings", "Binds", "AutoRemove", "ReadonlyRootfs", "Memory", "NanoCpus", "NetworkMode", "Dns",
+			"ExtraHosts", "Init", "Tmpfs", "RestartPolicy", "CapDrop":
+			hc[k] = v
+		}
+	}
+	if v, _ := hc["NetworkMode"].(string); v == "default" {
+		hc["NetworkMode"] = "bridge"
+	}
+	exposed := map[string]any{}
+	for _, p := range c.Ports {
+		exposed[fmt.Sprintf("%v/%v", p["PrivatePort"], p["Type"])] = map[string]any{}
+	}
+	if v, ok := c.Config["ExposedPorts"].(map[string]any); ok {
+		for k := range v {
+			exposed[k] = map[string]any{}
+		}
+	}
+	config := map[string]any{"ExposedPorts": exposed, "Image": c.Image, "WorkingDir": "", "User": "",
+		"Hostname": c.ID[:12], "Entrypoint": nil, "Cmd": c.Cmd, "Env": env, "Labels": c.Labels, "HostConfig": hc,
+		"AttachStdin": false, "AttachStdout": true, "AttachStderr": true, "Tty": c.Tty, "OpenStdin": c.OpenStdin,
+		"StdinOnce": false}
+	if c.Health != nil {
+		config["Healthcheck"] = map[string]any{"Test": []string{"CMD-SHELL", "true"}, "Interval": 5000000000, "Retries": 3}
+	}
+	state := map[string]any{"Status": c.State, "Running": running, "Paused": c.State == "paused", "Restarting": false,
+		"Dead": false, "OOMKilled": false, "ExitCode": c.ExitCode,
+		"StartedAt":  c.Created.Add(time.Second).Format(time.RFC3339Nano),
+		"FinishedAt": "0001-01-01T00:00:00Z", "Error": "", "LogError": ""}
+	if c.State == "exited" {
+		state["FinishedAt"] = c.Created.Add(2 * time.Second).Format(time.RFC3339Nano)
+	}
+	if c.Health != nil {
+		state["Health"] = map[string]any{"Status": c.Health.Status, "FailingStreak": 0, "Log": []map[string]any{{
+			"Start": Epoch.Add(time.Hour).Format(time.RFC3339Nano), "End": Epoch.Add(time.Hour + time.Second).Format(time.RFC3339Nano),
+			"ExitCode": 0, "Output": "ok\n"}}}
+	}
+	ip := ""
+	if running {
+		ip = "172.17.0.2"
+	}
+	nets := map[string]any{}
+	for _, n := range c.Networks {
+		ep := map[string]any{"NetworkID": e.networkID(n), "EndpointID": "", "Gateway": "", "IPAddress": ip,
+			"MacAddress": "", "IPPrefixLen": 0, "Aliases": nil}
+		if running {
+			ep["EndpointID"], ep["Gateway"], ep["MacAddress"], ep["IPPrefixLen"] = ID("endpoint", len(c.Name)),
+				"172.17.0.1", "02:42:ac:11:00:02", 16
+		}
+		nets[n] = ep
+	}
+	mounts := []map[string]any{}
+	for _, m := range c.Mounts {
+		mounts = append(mounts, m)
 	}
 	out := map[string]any{
-		"Id": c.ID, "Created": c.Created.Format(time.RFC3339Nano), "Path": path, "Args": args,
-		"State": map[string]any{"Status": c.State, "Running": running, "Paused": c.State == "paused",
-			"Restarting": false, "OOMKilled": false, "Dead": false, "Pid": pid, "ExitCode": c.ExitCode, "Error": "",
-			"StartedAt":  c.Created.Add(time.Second).Format(time.RFC3339Nano),
-			"FinishedAt": "0001-01-01T00:00:00Z"},
-		"Image": c.ImageID, "Name": "/" + c.Name, "RestartCount": 0, "Driver": "overlay2", "Platform": "linux",
-		"HostConfig": hc, "Mounts": []any{},
-		"Config": map[string]any{"Hostname": c.ID[:12], "Domainname": "", "User": "", "AttachStdin": false,
-			"AttachStdout": true, "AttachStderr": true, "Tty": c.Tty, "OpenStdin": c.OpenStdin, "StdinOnce": false,
-			"Env": env, "Cmd": c.Cmd, "Image": c.Image, "Volumes": nil, "WorkingDir": "", "Entrypoint": nil,
-			"OnBuild": nil, "Labels": c.Labels},
-		"NetworkSettings": map[string]any{"Bridge": "", "SandboxID": ID("sandbox", len(c.Name)),
-			"Ports": inspectPorts(c), "Networks": nets},
+		"Id": c.ID, "Name": "/" + c.Name, "Created": c.Created.Format(time.RFC3339Nano), "Image": c.ImageID,
+		"Config": config, "HostConfig": hc, "Driver": "overlayfs", "Platform": "linux", "RestartCount": 0,
+		"State": state, "Mounts": mounts,
+		"NetworkSettings": map[string]any{"Ports": inspectPorts(c), "IPAddress": ip, "Networks": nets},
 	}
 	if size {
 		out["SizeRw"] = 12288
 		out["SizeRootFs"] = 4273838
 	}
-	return orderedInspect(out)
+	return out
 }
 
 // inspectPorts are a container's ports as inspect shows them.
@@ -742,10 +831,6 @@ func inspectPorts(c *Container) map[string]any {
 	}
 	return out
 }
-
-// orderedInspect keeps moby's key order for the top level (a map would
-// sort it).
-func orderedInspect(m map[string]any) map[string]any { return m }
 
 func (e *Engine) remove(c *Container) {
 	for i, x := range e.containers {
@@ -807,6 +892,26 @@ func (e *Engine) create(w http.ResponseWriter, r *http.Request, body []byte) *ap
 			// The Micropod engine's refusal (guest/runner/docker_create_options_linux.go).
 			return &apiError{400, PrivilegedRefusal}
 		}
+		keys := make([]string, 0, len(hc))
+		for k := range hc {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if why, refused := sharedKernelRefusals[k]; refused && !emptyOption(hc[k]) {
+				return &apiError{400, why}
+			}
+		}
+		for _, f := range []struct{ field, flag, name string }{{"IpcMode", "--ipc", "IPC"}, {"UTSMode", "--uts", "UTS"},
+			{"UsernsMode", "--userns", "user"}, {"CgroupnsMode", "--cgroupns", "cgroup"}} {
+			mode, _ := hc[f.field].(string)
+			switch {
+			case mode == "host":
+				return &apiError{400, fmt.Sprintf("%s=host is not available on a shared engine: the machine's %s namespace is shared by every job on it", f.flag, f.name)}
+			case strings.HasPrefix(mode, "container:"):
+				return &apiError{400, fmt.Sprintf("%s=%s is not available: a container's %s namespace is its own, never another container's", f.flag, mode, f.name)}
+			}
+		}
 	}
 	image, _ := req["Image"].(string)
 	img := e.findImage(image)
@@ -866,6 +971,38 @@ func (e *Engine) create(w http.ResponseWriter, r *http.Request, body []byte) *ap
 // PrivilegedRefusal is the Micropod engine's answer to --privileged on a
 // shared machine.
 const PrivilegedRefusal = "--privileged is not available on a shared engine: a privileged container has every capability and device of the machine's kernel, which every job on the machine shares (build images with the default builder, or run the job on a machine of its own). The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket)."
+
+// sharedKernelRefusals are some of the Micropod engine's refusals of
+// create options on a shared machine, in its words.
+var sharedKernelRefusals = map[string]string{
+	"CapAdd":         "--cap-add is not available on a shared engine: the added capabilities act on the machine's kernel, which every job on the machine shares. The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket).",
+	"Devices":        "--device is not available on a shared engine: a host device is the machine's, shared by every job on it. The machine's owner can allow privileged containers with `micropod machine cache policy --privileged host` (requests on the machine's own Docker socket) or `--privileged trusted` (also a trusted job's own Docker socket).",
+	"DeviceRequests": "--gpus is not available: the machine has no GPU to share",
+	"CgroupParent":   "--cgroup-parent is not available on a shared engine: a container's cgroup is placed by the engine, beside other jobs' and never inside them",
+	"OomKillDisable": "--oom-kill-disable is not available on a shared engine: a container that cannot be killed when out of memory would take the machine's memory from every job",
+	"Runtime":        "--runtime is not available: this engine runs every container with its own runtime",
+	"Isolation":      "--isolation is not available: this engine runs Linux containers only",
+	"StorageOpt":     "--storage-opt is not available: this engine's storage takes no per-container options",
+	"VolumeDriver":   "--volume-driver is not available: this engine's volumes are local only",
+}
+
+func emptyOption(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case bool:
+		return !x
+	case string:
+		return x == ""
+	case float64:
+		return x == 0
+	case []any:
+		return len(x) == 0
+	case map[string]any:
+		return len(x) == 0
+	}
+	return false
+}
 
 // Programs.
 
@@ -937,7 +1074,30 @@ func (e *Engine) runContainer(c *Container) {
 			stdin = a.rw
 		}
 	}
-	code, keep := run(c.Cmd, stdin, func(stream byte, text string) {
+	if stdin == nil && c.OpenStdin && len(c.Cmd) > 0 && c.Cmd[0] == "cat" {
+		e.mu.Lock()
+		c.waitingStdin = true
+		e.mu.Unlock()
+		return
+	}
+	if len(attached) == 0 && len(c.Cmd) == 3 && c.Cmd[0] == "sh" && c.Cmd[1] == "-c" && strings.HasPrefix(c.Cmd[2], "sleep ") {
+		if _, rest, ok := strings.Cut(c.Cmd[2], ";"); ok {
+			e.mu.Lock()
+			c.later = strings.TrimSpace(rest)
+			e.mu.Unlock()
+			return
+		}
+	}
+	e.execute(c, attached, stdin, tty)
+}
+
+// execute runs a container's program over its attachments and exits it.
+func (e *Engine) execute(c *Container, attached []*attachment, stdin io.Reader, tty bool) {
+	e.executeCmd(c, c.Cmd, attached, stdin, tty)
+}
+
+func (e *Engine) executeCmd(c *Container, cmd []string, attached []*attachment, stdin io.Reader, tty bool) {
+	code, keep := run(cmd, stdin, func(stream byte, text string) {
 		e.mu.Lock()
 		c.Logs = append(c.Logs, frame{stream, text, Epoch.Add(time.Hour)})
 		e.mu.Unlock()
@@ -992,9 +1152,22 @@ func (e *Engine) attach(w http.ResponseWriter, r *http.Request, c *Container) {
 	if err != nil {
 		return
 	}
+	a := &attachment{conn: conn, rw: rw, stdin: truthy(q(r, "stdin"))}
 	e.mu.Lock()
-	c.attached = append(c.attached, &attachment{conn: conn, rw: rw, stdin: truthy(q(r, "stdin"))})
+	c.attached = append(c.attached, a)
+	waiting := c.waitingStdin && a.stdin
+	if waiting {
+		c.waitingStdin = false
+	}
+	if c.later != "" {
+		c.laterReady = true
+	}
+	stdinOnce, _ := c.Config["StdinOnce"].(bool)
+	attached := append([]*attachment(nil), c.attached...)
 	e.mu.Unlock()
+	if waiting && stdinOnce {
+		go e.execute(c, attached, rw, tty)
+	}
 }
 
 func writeLogs(w http.ResponseWriter, r *http.Request, logs []frame, tty bool) {
@@ -1172,13 +1345,13 @@ func (e *Engine) imageSummary(img *Image, manifests bool) map[string]any {
 			containers++
 		}
 	}
-	tags := img.RepoTags
-	if tags == nil {
-		tags = []string{}
-	}
-	digests := img.RepoDigests
-	if digests == nil {
-		digests = []string{}
+	tags := e.names(img.RepoTags)
+	digests := e.names(img.RepoDigests)
+	if !e.Moby {
+		// The Micropod engine's rows (docker_image_list_linux.go): names in
+		// full, no container counts, shared size or manifests.
+		return map[string]any{"Architecture": "arm64", "Created": img.Created.Unix(), "Id": img.ID, "Os": "linux",
+			"RepoDigests": digests, "RepoTags": tags, "Size": img.Size}
 	}
 	s := map[string]any{"Containers": containers, "Created": img.Created.Unix(), "Id": img.ID,
 		"Labels": img.Labels, "ParentId": "", "RepoDigests": digests, "RepoTags": tags, "SharedSize": -1,
@@ -1196,6 +1369,22 @@ func (e *Engine) imageSummary(img *Image, manifests bool) map[string]any {
 				"Containers": ctrs, "Size": map[string]any{"Unpacked": img.Size}}}}
 	}
 	return s
+}
+
+// names are references as the engine shows them: the Micropod engine in
+// full (docker.io/library/busybox:1.36.1), dockerd short.
+func (e *Engine) names(refs []string) []string {
+	out := []string{}
+	for _, r := range refs {
+		if !e.Moby && !strings.Contains(strings.SplitN(r, "/", 2)[0], ".") {
+			if !strings.Contains(r, "/") {
+				r = "library/" + r
+			}
+			r = "docker.io/" + r
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 func dangling(img *Image) bool { return len(img.RepoTags) == 0 }
@@ -1250,7 +1439,7 @@ func (e *Engine) imagesRoute(w http.ResponseWriter, r *http.Request, parts []str
 				kept = append(kept, img)
 				continue
 			}
-			for _, t := range img.RepoTags {
+			for _, t := range e.names(img.RepoTags) {
 				deleted = append(deleted, map[string]string{"Untagged": t})
 			}
 			deleted = append(deleted, map[string]string{"Deleted": img.ID})
@@ -1275,13 +1464,21 @@ func (e *Engine) imagesRoute(w http.ResponseWriter, r *http.Request, parts []str
 	}
 	switch {
 	case op == "json":
-		writeJSON(w, 200, map[string]any{"Id": img.ID, "RepoTags": img.RepoTags, "RepoDigests": img.RepoDigests,
-			"Parent": "", "Comment": "", "Created": img.Created.Format(time.RFC3339Nano), "DockerVersion": "",
-			"Author": "", "Config": map[string]any{"Env": []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
-				"Cmd": img.Cmd, "Labels": img.Labels}, "Architecture": "arm64", "Os": "linux", "Size": img.Size,
-			"GraphDriver": map[string]any{"Data": nil, "Name": "overlayfs"},
-			"RootFS":      map[string]any{"Type": "layers", "Layers": []string{"sha256:" + ID("layer", int(img.Size%89))}},
-			"Metadata":    map[string]any{"LastTagTime": "0001-01-01T00:00:00Z"}})
+		// The Micropod engine's shape: no Parent, Comment, Author or
+		// GraphDriver; Config is the image's OCI configuration.
+		config := map[string]any{"Env": []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
+			"Cmd": img.Cmd}
+		if img.Labels != nil {
+			config["Labels"] = img.Labels
+		}
+		if strings.Contains(strings.Join(img.RepoTags, ","), "alpine") {
+			config["ExposedPorts"] = map[string]any{"5432/tcp": map[string]any{}}
+			config["WorkingDir"] = "/srv"
+		}
+		writeJSON(w, 200, map[string]any{"Id": img.ID, "RepoTags": e.names(img.RepoTags), "RepoDigests": e.names(img.RepoDigests),
+			"Size": img.Size, "Os": "linux", "Architecture": "arm64", "Config": config,
+			"Created": img.Created.Format(time.RFC3339Nano),
+			"RootFS":  map[string]any{"Type": "layers", "Layers": []string{"sha256:" + ID("layer", int(img.Size%89))}}})
 	case op == "tag":
 		tag := q(r, "tag")
 		if tag == "" {
@@ -1306,17 +1503,17 @@ func (e *Engine) imagesRoute(w http.ResponseWriter, r *http.Request, parts []str
 			var kept []string
 			for _, t := range img.RepoTags {
 				if t == norm {
-					items = append(items, map[string]string{"Untagged": t})
+					items = append(items, map[string]string{"Untagged": e.names([]string{t})[0]})
 				} else {
 					kept = append(kept, t)
 				}
 			}
 			img.RepoTags = kept
 		} else {
-			for _, t := range img.RepoTags {
+			for _, t := range e.names(img.RepoTags) {
 				items = append(items, map[string]string{"Untagged": t})
 			}
-			for _, d := range img.RepoDigests {
+			for _, d := range e.names(img.RepoDigests) {
 				items = append(items, map[string]string{"Untagged": d})
 			}
 			items = append(items, map[string]string{"Deleted": img.ID})
@@ -1380,9 +1577,14 @@ func (e *Engine) pull(w http.ResponseWriter, r *http.Request) *apiError {
 // Volumes.
 
 func (e *Engine) volumeJSON(v *Volume) map[string]any {
+	// The Micropod engine's shape (volumeInfo): no Options or UsageData.
 	labels := v.Labels
-	return map[string]any{"CreatedAt": v.Created.Format(time.RFC3339), "Driver": v.Driver, "Labels": labels,
-		"Mountpoint": "/var/lib/docker/volumes/" + v.Name + "/_data", "Name": v.Name, "Options": nil, "Scope": "local"}
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	return map[string]any{"Name": v.Name, "Driver": v.Driver, "Scope": "local",
+		"Mountpoint": "/var/lib/micropod/volumes/" + v.Name, "CreatedAt": v.Created.Format(time.RFC3339Nano),
+		"Labels": labels}
 }
 
 func (e *Engine) volumesRoute(w http.ResponseWriter, r *http.Request, parts []string, body []byte) *apiError {
@@ -1464,20 +1666,30 @@ func (e *Engine) volumesRoute(w http.ResponseWriter, r *http.Request, parts []st
 // Networks.
 
 func (e *Engine) networkJSON(n *Network, withContainers bool) map[string]any {
-	out := map[string]any{"Name": n.Name, "Id": n.ID, "Created": n.Created.Format(time.RFC3339Nano), "Scope": n.Scope,
-		"Driver": n.Driver, "EnableIPv4": true, "EnableIPv6": false,
-		"IPAM": map[string]any{"Driver": "default", "Options": nil, "Config": []any{}}, "Internal": n.Internal,
-		"Attachable": false, "Ingress": false, "ConfigFrom": map[string]string{"Network": ""}, "ConfigOnly": false,
-		"Options": map[string]string{}, "Labels": n.Labels}
-	if n.Labels == nil {
-		out["Labels"] = map[string]string{}
+	// The Micropod engine's shape (docker_networks_linux.go).
+	opts := map[string]string{}
+	var ranges []map[string]string
+	if n.Driver == "bridge" {
+		subnet, gw := "172.17.0.0/16", "172.17.0.1"
+		if n.Name != "bridge" {
+			subnet, gw = "172.18.0.0/16", "172.18.0.1"
+		}
+		ranges = []map[string]string{{"Subnet": subnet, "Gateway": gw}}
+		opts["com.docker.network.bridge.name"] = "mpci0"
 	}
+	labels := n.Labels
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	out := map[string]any{"Name": n.Name, "Id": n.ID, "Driver": n.Driver, "Scope": n.Scope, "Internal": n.Internal,
+		"Attachable": false, "Labels": labels, "Created": n.Created.Format(time.RFC3339Nano), "EnableIPv4": true,
+		"EnableIPv6": false, "Options": opts, "IPAM": map[string]any{"Driver": "default", "Config": ranges}}
 	if withContainers {
 		ctrs := map[string]any{}
 		for _, c := range e.containers {
 			for _, cn := range c.Networks {
 				if cn == n.Name && c.State == "running" {
-					ctrs[c.ID] = map[string]any{"Name": c.Name, "EndpointID": ID("endpoint", len(c.Name)),
+					ctrs[c.ID] = map[string]string{"Name": c.Name, "EndpointID": ID("endpoint", len(c.Name)),
 						"MacAddress": "02:42:ac:11:00:02", "IPv4Address": "172.17.0.2/16", "IPv6Address": ""}
 				}
 			}
@@ -1623,7 +1835,13 @@ func (e *Engine) df(w http.ResponseWriter) {
 		vols = append(vols, j)
 	}
 	writeJSON(w, 200, map[string]any{"LayersSize": layers, "Images": imgs, "Containers": ctrs, "Volumes": vols,
-		"BuildCache": []map[string]any{{"ID": ID("cache", 1), "Type": "regular", "Size": 524288, "InUse": false, "Shared": false}}})
+		"BuildCache": []map[string]any{
+			{"ID": ID("cache", 1), "Parents": nil, "Type": "regular", "Description": "mount / from exec /bin/sh -c apk add curl",
+				"InUse": false, "Shared": false, "Size": 524288, "CreatedAt": Epoch.Add(time.Hour).Format(time.RFC3339Nano),
+				"LastUsedAt": Epoch.Add(2 * time.Hour).Format(time.RFC3339Nano), "UsageCount": 3},
+			{"ID": ID("cache", 2), "Parents": []string{ID("cache", 1)}, "Type": "source.local", "Description": "local source for context",
+				"InUse": true, "Shared": true, "Size": 2048, "CreatedAt": Epoch.Add(time.Hour).Format(time.RFC3339Nano),
+				"LastUsedAt": nil, "UsageCount": 1}}})
 }
 
 func (e *Engine) eventsStream(w http.ResponseWriter, r *http.Request) {

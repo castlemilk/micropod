@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/castlemilk/micropod/dockercli/internal/buildinfo"
 	"github.com/castlemilk/micropod/dockercli/internal/config"
@@ -179,6 +180,7 @@ func (c *CLI) rootCommand() *cobra.Command {
 			return cmd.Help()
 		},
 	}
+	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error { return c.flagsSupported(cmd) }
 	f := root.Flags()
 	f.StringVar(&c.configFlag, "config", "", "Location of client config files")
 	f.StringVarP(&c.contextFlag, "context", "c", "",
@@ -214,6 +216,35 @@ func (c *CLI) rootCommand() *cobra.Command {
 	}
 	noFlagsInUseLine(root)
 	return root
+}
+
+// flagsSupported is docker's check of flags that need a newer engine API
+// than the engine speaks: named, with both versions.
+func (c *CLI) flagsSupported(cmd *cobra.Command) error {
+	var errs []error
+	var current string
+	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		want := f.Annotations["version"]
+		if !f.Changed || len(want) == 0 {
+			return
+		}
+		if current == "" {
+			client, ctx, err := c.api(cmd)
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			if current, err = client.APIVersion(ctx); err != nil {
+				errs = append(errs, err)
+				return
+			}
+		}
+		if engine.Less(current, want[0]) {
+			errs = append(errs, fmt.Errorf(`"--%s" requires API version %s, but the Docker daemon API version is %s`,
+				f.Name, want[0], current))
+		}
+	})
+	return errors.Join(errs...)
 }
 
 // flagError is docker's answer to a flag it does not know: exit 125.

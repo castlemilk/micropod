@@ -23,42 +23,42 @@ It is being built in stages. Anything it does not serve yet fails loudly, with d
 | Stage | Commands | State |
 | --- | --- | --- |
 | 0 | `version`, `info`, `context ls\|show\|inspect\|use\|create\|rm`, `--version`, `--help`, the global flags | served |
-| 1, PR 1 | containers: `run`, `create`, `start`, `stop`, `restart`, `kill`, `rm`, `ps`, `logs`, `exec`, `inspect`, `wait`, `cp`, `stats --no-stream`, `port`, `top`, `rename`, `pause`, `unpause`, `diff`, `container ls\|rm\|prune\|inspect\|…`; images: `pull`, `images`, `rmi`, `tag`, `image inspect\|ls\|rm\|prune\|pull\|tag`; `volume ls\|create\|rm\|inspect\|prune`; `network ls\|create\|rm\|inspect\|connect\|disconnect\|prune`; `system df\|prune\|events\|info`, `events`, `inspect` | served |
+| 1, PR 1 | containers: `run`, `create`, `start` (`-a`, `-i`), `attach`, `stop`, `restart`, `kill`, `rm`, `ps`, `logs`, `exec`, `inspect`, `wait`, `cp`, `stats` (streaming and `--no-stream`), `port`, `top`, `rename`, `pause`, `unpause`, `diff`, `container ls\|rm\|prune\|inspect\|attach\|…`; images: `pull`, `images` (tree and classic), `rmi`, `tag`, `image inspect\|ls\|rm\|prune\|pull\|tag`; `volume ls\|create\|rm\|inspect\|prune`; `network ls\|create\|rm\|inspect\|connect\|disconnect\|prune`; `system df [-v]\|prune\|events\|info`, `events`, `inspect` | served |
 | 1, PR 2 | `login`/`logout` with Micropod's Keychain store, `push`, `pull` with credentials, `search` | not yet |
 | 1, PR 3 | `build` through the engine's BuildKit, `buildx build\|ls\|inspect\|version\|use\|create\|rm`, `save`, `load`, `import`, `export`, `commit`, `history` | not yet |
 | 1, PR 4 | `compose` (the core of the spec), `docker-compose` | not yet |
-| later | `buildx bake`, `compose watch`, `manifest`, `context export\|import\|update`, `attach`, `update` | not yet |
+| later | `buildx bake`, `compose watch`, `manifest`, `context export\|import\|update`, `update` | not yet |
 | never | `swarm`, `stack`, `service`, `node`, `secret`, `config`, `plugin`, `trust`, `checkpoint` | refused by name: Micropod engines run no swarm or plugins |
 
-`docker --help` marks what is not served yet with `*` and what is refused with `-`. Within a served command, a flag that
-is not served yet fails the same way, naming the flag (exit 125 for `run` and `create`): `run` and
-`create` do not serve `--detach-keys`, `--device*`, `--gpus`, `--blkio*`, `--cpu-period\|quota\|rt-*`, `--cpuset-*`,
-`--ip`, `--ip6`, `--mac-address`, `--ipc`, `--pid`, `--uts`, `--userns`, `--cgroupns`, `--cgroup-parent`, `--runtime`,
-`--isolation`, `--log-driver\|opt`, `--storage-opt`, `--memory-reservation\|swappiness`, `--oom-kill-disable`,
-`--annotation`, `--use-api-socket`, `--volume-driver`, `--domainname`, `--health-start-interval`; `start` does not serve
-`-a`/`-i`; `stats` serves `--no-stream` only; `system df` does not serve `-v`; `image inspect --platform` and
-`rmi --platform` need API 1.49. `--privileged` reaches the engine, whose policy refuses it on a shared machine with its
-own message (exit 125).
+`docker --help` marks what is not served yet with `*` and what is refused with `-`.
+
+`run` and `create` take every docker 29 flag and send it as docker does; the engine decides what a shared machine
+allows, and a refusal is the engine's own message with docker's exit code (125), for example
+`docker: Error response from daemon: --gpus is not available: this machine has no GPU to give a container`.
+`--network` takes docker's long form (`name=…,alias=…,ip=…,ip6=…,mac-address=…,link-local-ip=…,driver-opt=…,gw-priority=…`).
+Detach keys (`ctrl-p ctrl-q`, `--detach-keys`, `detachKeys` in `config.json`) detach `run -it`, `start -ai`, `attach`
+and `exec -it` as docker's do. A flag that needs a newer Engine API than the engine speaks says so in docker's words:
+`"--platform" requires API version 1.49, but the Docker daemon API version is 1.47` (`image inspect --platform`;
+`rmi --platform` needs 1.50, `run --umask` 1.56).
+
+`--format` templates run as docker runs them: over the Engine API's objects as typed values first (docker's Go field
+names such as `ID` and `DNS`, zero values for what the engine leaves out, `<nil>` for an absent `State.Health`, a whole
+object printed as a Go struct), and over the engine's JSON only when that fails, so `{{.Id}}` and `{{.HostConfig.Dns}}`
+work too. The types are Micropod's own declarations of the API's schema (`dockercli/internal/apitypes`, from the
+published OpenAPI description, v1.52), checked against docker 29.10.1 by the conformance suite.
 
 ### What does not match docker yet
 
 Measured against docker 29.10.1 by the conformance suite (below); every step that differs says why there.
 
-- `docker inspect --format` runs the template over the engine's JSON, as docker's own fallback does, not over docker's Go
-  types. A field docker's types have but the engine omits (`{{.State.Health}}` on a container without a healthcheck,
-  `{{.Config.ExposedPorts}}` with none) is an error where docker prints an empty value; a Go field name that differs from
-  the JSON name (`{{.HostConfig.DNS}}`, `{{.ID}}` for `{{.Id}}`) is not found; a whole object prints as `map[…]` where
-  docker prints a Go struct `{…}`. `{{json .X}}` keeps the engine's key order. Scalars, lists, maps, `index`, `range`
-  and `json` print as docker's do.
 - `docker run -a stdout` (or `-a stderr`) without a TTY when the container writes to the other stream: docker 29.10.1
   crashes (a nil writer in its stream copy); Micropod drops that stream.
-- `docker images` (the tree): on a terminal, the pipe layout, without docker's colours, legend or terminal-width fitting.
-  With the classic formats, an image tagged in several repositories lists them sorted; docker lists them in a map's
-  (random) order.
-- Detach keys (`ctrl-p ctrl-q`) are not served: with `-it`, they reach the container.
-- `docker cp` on a terminal prints only the final `Successfully copied …` line, not docker's live progress line.
-- Pull progress on a terminal is Micropod's own renderer (bars per layer, as docker's); the suite compares the pipe output.
-- Template errors name docker's Go types (`*formatter.ContainerContext`); the rows offer the fields docker's do.
+- An image tagged in several repositories lists them sorted in the classic `images` formats; docker lists them in a
+  map's (random) order.
+- `docker cp` on a terminal ends with docker's `Successfully copied …` line, but does not draw docker's transient
+  progress line while it copies (the final screen is the same).
+- `docker stats` without `--no-stream` follows containers that start and stop (the engine's events) and redraws as
+  docker does; the suite checks `--no-stream` only, the stream by hand.
 
 ## Which engine a command reaches
 
@@ -231,7 +231,8 @@ The recorded engines are `dockercli/testdata/cassettes/*.json`: the Micropod eng
 Micropod. Tests replay them from a fake engine on a unix socket; none reaches a running engine.
 
 Stage 1's cases (`conformance/stage1_test.go`) run against `conformance/fakeengine`: a small, deterministic Engine API
-1.47 in memory (containers that run a tiny interpreter: `echo`, `exit N`, `cat`, `sleep`; images, volumes, networks,
+1.47 in memory, answering in the Micropod engine's shapes (checked against a real one; one case answers as dockerd
+does, for an engine a user points the command at) (containers that run a tiny interpreter: `echo`, `exit N`, `cat`, `sleep`; images, volumes, networks,
 events, archives, hijacked attach and exec streams), started fresh for each client so both see the same world. Besides
 stdout, stderr and the exit code, every step records the requests each client sent (method, path, query and JSON body,
 empty members dropped, docker's map-ordered `Env` and `Binds` sorted) and they must be the same: a `docker run` that
@@ -240,9 +241,22 @@ fake world was made in 2019, so "7 years ago" holds for both. A step whose docke
 compares sorted lines (`sortLines`). `cassette-record` (`go run ./conformance/cassette-record <engine socket> <out.json>`)
 records a real engine's exchanges, hijacked streams included, for a case that needs one.
 
+`TestTerminal` runs commands on a pseudo-terminal (24×100) for both clients: pull progress, the `images` tree (with
+docker's legend and colours, compared byte for byte), `run -t`, detach keys typed once the terminal is raw (`run -it`,
+`exec -it`), `cp`'s summary, `ps` and `stats`. It compares the final screen (a small terminal emulator replays the
+output), the exit code and the requests. `TestNoEscapesOnAPipe` checks that nothing prints a terminal escape on a
+pipe. The pseudo-terminal is `github.com/creack/pty` (MIT), used by the tests only.
+
+`micropod-engine-reads` replays a cassette recorded from a real Micropod engine (`testdata/cassettes/micropod-gamma64.json`):
+`ps`, `inspect` (raw and templates), `logs`, `images`, `image inspect`, `volume`, `network`, `top`, `port`, `diff` and
+`version` over labelled objects, recorded with the upstream CLI through `cassette-record` and sanitized with
+`cassette-record sanitize` (times moved to 2019, the home directory renamed); both clients replay it.
+`TestRecordCassette` drives such a recording.
+
 `TestLive` is the opt-in live suite: `MICROPOD_DOCKER_LIVE=1 go test ./conformance -run TestLive` runs the container
-lifecycle (run, run -i, exit codes, exec, inspect, ps, cp, logs, stop, wait, rm) against `DOCKER_HOST` or the machine's
-socket, with `busybox:1.36.1` already on the engine (`--pull never`), one container at a time, labelled
+lifecycle (58 steps: run with exit codes, stdin, `-t`, env, workdir, volumes and networks; exec; inspect; ps; top; port;
+cp both ways; pause; rename; restart; stats; logs; diff; kill and wait; create and `start -a`; attach; flags the
+engine's policy decides; images; system df; events) against `DOCKER_HOST` or the machine's socket, with `busybox:1.36.1` already on the engine (`--pull never`), one container at a time, labelled
 `io.micropod.conformance=1` and removed at the end; with `MICROPOD_DOCKER_ORACLE` set it runs docker's steps too and
 compares them. No CI lane runs it, because the only engines are production CI rigs: run it by hand on a quiet engine.
 
