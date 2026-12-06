@@ -500,6 +500,36 @@ final class CacheRoutesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: layout.config), saved, "a refused write leaves machine.json alone")
     }
 
+    /// The removal of unreferenced anonymous volumes is set only with the
+    /// CLI, as privileged containers are: the API neither sets it nor drops
+    /// it when it writes another field.
+    func testPolicyPutKeepsPruneAnonymousVolumesAndCannotSetIt() async throws {
+        var config = HVFMachineConfig()
+        config.cache = HVFMachineCachePolicy(pruneAnonymousVolumesAfterSeconds: 7200)
+        _ = try writeConfig(config)
+        let api = await makeHandlers()
+
+        var reply = await send(api, .put, "/v1/caches/policy", #"{"sharedL0": true}"#)
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        XCTAssertEqual(reply.body["pruneAnonymousVolumesAfterSeconds"] as? Int, 7200, "\(reply.body)")
+        let policy = try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy
+        XCTAssertEqual(
+            policy.pruneAnonymousVolumesAfterSeconds, 7200, "fields the body does not name keep their values")
+        let rendered = try String(contentsOf: layout.cachePolicyFile, encoding: .utf8)
+        XCTAssertTrue(rendered.contains(#""pruneAnonymousVolumesAfterSeconds" : 7200"#), rendered)
+
+        let saved = try Data(contentsOf: layout.config)
+        for origin in [false, true] {
+            reply = await RequestOrigin.$ownerSocket.withValue(origin) {
+                await send(api, .put, "/v1/caches/policy", #"{"pruneAnonymousVolumesAfterSeconds": 300}"#)
+            }
+            XCTAssertEqual(reply.status, 400, "\(reply.body)")
+            let error = reply.body["error"] as? String ?? ""
+            XCTAssertTrue(error.contains("unknown field 'pruneAnonymousVolumesAfterSeconds'"), "\(reply.body)")
+        }
+        XCTAssertEqual(try Data(contentsOf: layout.config), saved, "a refused write leaves machine.json alone")
+    }
+
     func testPolicyPutNeverReplacesAnUnreadableMachineConfigWithDefaults() async throws {
         let broken = Data(#"{"cpus": "#.utf8)
         try broken.write(to: layout.config)

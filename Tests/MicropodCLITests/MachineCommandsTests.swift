@@ -204,6 +204,39 @@ final class MachineCommandsTests: XCTestCase {
         }
     }
 
+    func testPruneAnonymousVolumesFlag() throws {
+        XCTAssertNil(HVFMachineCachePolicy().pruneAnonymousVolumesAfterSeconds, "off unless the owner turns it on")
+        let on = try policy(["--prune-anonymous-volumes", "on"])
+        XCTAssertEqual(on.pruneAnonymousVolumesAfterSeconds, 3600, "on is an hour")
+        XCTAssertNil(on.privilegedContainers, "the removal leaves the other settings alone")
+        XCTAssertEqual(try policy(["--prune-anonymous-volumes", "6h"]).pruneAnonymousVolumesAfterSeconds, 21600)
+        XCTAssertEqual(try policy(["--prune-anonymous-volumes", "30m"]).pruneAnonymousVolumesAfterSeconds, 1800)
+        XCTAssertEqual(try policy(["--prune-anonymous-volumes", "7d"]).pruneAnonymousVolumesAfterSeconds, 604_800)
+        XCTAssertEqual(try policy(["--prune-anonymous-volumes", "900"]).pruneAnonymousVolumesAfterSeconds, 900)
+        for off in ["off", "OFF", "0", "none"] {
+            XCTAssertNil(
+                try policy(["--prune-anonymous-volumes", off], from: on).pruneAnonymousVolumesAfterSeconds, off)
+        }
+        XCTAssertEqual(
+            try policy(["--share-l0", "on"], from: on).pruneAnonymousVolumesAfterSeconds, 3600, "other flags keep it")
+        XCTAssertNil(try policy(["--share-l0", "on"]).pruneAnonymousVolumesAfterSeconds, "other flags leave it unset")
+        for bad in ["4m", "299", "366d", "soon", "1.5h", "-1h", ""] {
+            XCTAssertThrowsError(try policy(["--prune-anonymous-volumes", bad]), bad) { error in
+                XCTAssertTrue(error is UsageError, "\(bad): \(error)")
+                XCTAssertTrue("\(error)".contains("--prune-anonymous-volumes"), "\(bad): \(error)")
+            }
+        }
+
+        XCTAssertEqual(
+            MachineCommands.pruneAnonymousVolumesLine(HVFMachineCachePolicy()),
+            "anon volumes:    kept (not set) (an anonymous volume no container references stays until docker volume "
+                + "prune, as on Docker)")
+        XCTAssertEqual(
+            MachineCommands.pruneAnonymousVolumesLine(on),
+            "anon volumes:    removed after 1h unreferenced (an anonymous volume no container has referenced for 1h "
+                + "is removed; named volumes never are)")
+    }
+
     func testPrivilegedLineSaysWhatEachSettingMeans() {
         var policy = HVFMachineCachePolicy()
         XCTAssertEqual(

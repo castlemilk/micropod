@@ -9,9 +9,12 @@ package main
 // database, the preloaded Kubernetes images in containerd's store) must be
 // there: on an empty /var the node's entrypoint stops at its first
 // `update-alternatives`; postgres keeps its data directory's owner. dockerd
-// fills them at the create; the engine at the container's first start,
-// before its process runs (a volume nothing has mounted yet in between).
-// A named volume still starts empty (docs/docker-api-coverage.md).
+// fills them once, at the create; the engine once too, at the container's
+// first start, before its process runs. In between the volume is empty to
+// anything that looks: another container that mounts it by name, and a
+// `docker cp` to or from the path (and a copy into it then leaves it
+// unfilled, since only an empty volume is filled). A named volume still
+// starts empty (docs/docker-api-coverage.md).
 
 import (
 	"context"
@@ -54,19 +57,28 @@ func copyUpSlots() chan struct{} {
 }
 
 // copyUpVolumes fills each of container c's own anonymous volumes that is
-// still empty with what c's image has at the volume's path. A path the image
-// does not have, or has as anything but a directory, leaves the volume
-// empty, as dockerd does.
-func (s *dockerEngine) copyUpVolumes(c *dockerContainer) error {
+// still empty with what c's image has at the volume's path, once: after
+// that (c.VolumesFilled) it does nothing, so a volume c's own process
+// emptied is not filled again at its next start, as dockerd fills a volume
+// only at the create. A path the image does not have, or has as anything
+// but a directory, leaves the volume empty, as dockerd does. A copy that
+// fails leaves c unfilled, for its next start.
+func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 	s.mu.Lock()
-	spec, image, platform := c.Config, c.ImageID, c.ImagePlatform
+	spec, image, platform, filled := c.Config, c.ImageID, c.ImagePlatform, c.VolumesFilled
 	s.mu.Unlock()
-	if len(spec.AnonymousVolumes) == 0 || image == "" {
+	if filled || len(spec.AnonymousVolumes) == 0 || image == "" {
 		return nil
 	}
 	lock, _ := copyUpLocks.LoadOrStore(c.ID, &sync.Mutex{})
 	lock.(*sync.Mutex).Lock()
 	defer lock.(*sync.Mutex).Unlock()
+	s.mu.Lock()
+	filled = c.VolumesFilled // a start that held the lock first filled them
+	s.mu.Unlock()
+	if filled {
+		return nil
+	}
 	type fill struct{ volume, target string }
 	var fills []fill
 	for _, m := range spec.HostConfig.Mounts {
@@ -77,6 +89,14 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) error {
 			fills = append(fills, fill{m.Source, filepath.Clean(m.Target)})
 		}
 	}
+	// The start that follows saves the record, and with it the mark.
+	defer func() {
+		if err == nil {
+			s.mu.Lock()
+			c.VolumesFilled = true
+			s.mu.Unlock()
+		}
+	}()
 	if len(fills) == 0 {
 		return nil
 	}

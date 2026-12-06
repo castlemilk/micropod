@@ -179,6 +179,49 @@ final class HVFCacheTrustTests: XCTestCase {
             try JSONDecoder().decode(HVFMachineCachePolicy.self, from: Data(#"{"privilegedContainers":true}"#.utf8)))
     }
 
+    func testPruneAnonymousVolumesIsOffUntilSetRenderedForTheGuestAndNamedInTheSummary() throws {
+        let shipped = HVFMachineCachePolicy()
+        XCTAssertNil(shipped.pruneAnonymousVolumesAfterSeconds, "off by default, as Docker removes no volume itself")
+        XCTAssertNil(try rendered(shipped)["pruneAnonymousVolumesAfterSeconds"], "the guest's default is off too")
+        let storedShipped = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(shipped)) as? [String: Any])
+        XCTAssertNil(storedShipped["pruneAnonymousVolumesAfterSeconds"], "unset is omitted from machine.json too")
+        XCTAssertFalse(shipped.summary.contains("anonymous"), shipped.summary)
+        for zeroOrLess in ["0", "-5", "null"] {
+            let read = try JSONDecoder().decode(
+                HVFMachineCachePolicy.self, from: Data(#"{"pruneAnonymousVolumesAfterSeconds":\#(zeroOrLess)}"#.utf8))
+            XCTAssertNil(read.pruneAnonymousVolumesAfterSeconds, zeroOrLess)
+        }
+
+        var on = shipped
+        on.pruneAnonymousVolumesAfterSeconds = HVFMachineCachePolicy.defaultPruneAnonymousVolumesAfterSeconds
+        XCTAssertEqual(on.pruneAnonymousVolumesAfterSeconds, 3600)
+        let stored = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(on)) as? [String: Any])
+        XCTAssertEqual(stored["pruneAnonymousVolumesAfterSeconds"] as? Int, 3600)
+        XCTAssertEqual(try rendered(on)["pruneAnonymousVolumesAfterSeconds"] as? Int, 3600)
+        let decoded = try JSONDecoder().decode(HVFMachineCachePolicy.self, from: JSONEncoder().encode(on))
+        XCTAssertEqual(decoded, on)
+        XCTAssertTrue(decoded.extra.isEmpty, "a known key, not passed through as an unknown one")
+        XCTAssertTrue(
+            on.summary.hasSuffix(
+                "; anonymous volumes no container has referenced for 1h are removed (Docker keeps them until docker "
+                    + "volume prune; named volumes are never removed)"), on.summary)
+
+        // The guest's bounds: no shorter than its 5-minute sweep, at most a year.
+        for seconds in [300, 86400, 31_536_000] {
+            var policy = shipped
+            policy.pruneAnonymousVolumesAfterSeconds = seconds
+            XCTAssertNoThrow(try policy.render(), "\(seconds)")
+        }
+        for seconds in [1, 299, 31_536_001] {
+            var policy = shipped
+            policy.pruneAnonymousVolumesAfterSeconds = seconds
+            XCTAssertThrowsError(try policy.render(), "\(seconds)") { error in
+                XCTAssertTrue("\(error)".contains("pruneAnonymousVolumesAfterSeconds"), "\(error)")
+            }
+        }
+    }
+
     func testAnUnknownDockerSocketIsRefused() {
         for raw in ["everyone", "ANY", "untrusted", ""] {
             XCTAssertThrowsError(

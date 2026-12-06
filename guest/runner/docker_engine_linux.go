@@ -87,6 +87,11 @@ type dockerRecord struct {
 	// CreatedBy is the container whose delegated socket created this one
 	// ("" for the host's): its family on that socket (docker_delegated_linux.go).
 	CreatedBy string `json:",omitempty"`
+	// VolumesFilled: copyUpVolumes has filled this container's new anonymous
+	// volumes from its image, and never does again, as dockerd fills them
+	// once, at the create: a volume the container itself emptied stays
+	// empty at its next start.
+	VolumesFilled bool `json:",omitempty"`
 	// BindRoots maps each bind target of a container made through a
 	// delegated socket to its creator's bind source it lies in; every open
 	// of the bind resolves below that root (openMountWithin).
@@ -175,9 +180,13 @@ type dockerContainer struct {
 type dockerEngine struct {
 	// anonymous is what the engine knows of the anonymous volumes no
 	// container references (docker_anonymous_volumes_linux.go).
-	anonymous      danglingAnonymous
-	lifecycle      trace.Tracer
-	buildkitSocket string
+	anonymous danglingAnonymous
+	// autoRemovedAtRecovery are the AutoRemove containers recover removed,
+	// whose anonymous volumes go once every container is back
+	// (dropRecoveredAutoRemoveVolumes).
+	autoRemovedAtRecovery []*dockerContainer
+	lifecycle             trace.Tracer
+	buildkitSocket        string
 	// sysctls is the kernel settings' baseline privileged containers'
 	// changes go back to (docker_privileged_linux.go), recorded before the
 	// first one starts.
@@ -519,6 +528,14 @@ func (s *dockerEngine) recover(ctx context.Context) error {
 			if err := os.RemoveAll(p); err != nil {
 				return err
 			}
+			if c.Phase != "removing" {
+				// Its anonymous volumes go too, once every container is
+				// back (dropRecoveredAutoRemoveVolumes), as dockerd's
+				// restore removes an AutoRemove container with its volumes.
+				// A removal a crash interrupted keeps them: whether it
+				// asked for them is not known.
+				s.autoRemovedAtRecovery = append(s.autoRemovedAtRecovery, c)
+			}
 			continue
 		}
 		if c.busy() {
@@ -684,6 +701,7 @@ func serveEngine(ctx context.Context, n node) error {
 	// Before any volume is removed, so the sweep deletes only what an
 	// earlier engine left.
 	sweepVolumeTrash()
+	s.dropRecoveredAutoRemoveVolumes()
 	if !privateRootless() {
 		// Before the socket opens, so a job of the same project finds the
 		// names free; for orphanReapWait at most, within startupBudget.

@@ -133,7 +133,7 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		metrics["network"] = network
-		metrics["anonymous_volumes"] = s.anonymous.report(time.Now())
+		metrics["anonymous_volumes"] = s.anonymousVolumeReport(time.Now())
 		apiSnap, recentIssues := s.metrics.api.snapshot()
 		metrics["api"] = apiSnap
 		metrics["reaper"] = s.metrics.reaper.snapshot()

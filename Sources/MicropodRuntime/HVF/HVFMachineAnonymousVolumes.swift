@@ -2,14 +2,19 @@ import Foundation
 
 /// The engine's account of anonymous volumes no container references
 /// (`GET /micropod/volumes/anonymous`): as on dockerd, a container removed
-/// without its volumes leaves them; the engine removes each once nothing has
-/// referenced it for its grace period, since nothing else would on a rig.
+/// without its volumes leaves them, and by default they stay until `docker
+/// volume prune`. With the cache policy's `pruneAnonymousVolumesAfterSeconds`
+/// (`micropod machine cache policy --prune-anonymous-volumes on`), the engine
+/// removes each once nothing has referenced it for that long, for a rig where
+/// nobody prunes.
 public struct HVFAnonymousVolumes: Sendable, Equatable, Codable {
-    /// Anonymous volumes no container references now.
+    /// Anonymous volumes no container references now; counted only while
+    /// the removal is on.
     public var dangling: Int
     /// How long ago the oldest of them was first found unreferenced.
     public var oldestDanglingSeconds: Int
-    /// How long one stays unreferenced before the engine removes it.
+    /// How long one stays unreferenced before the engine removes it; 0 while
+    /// the removal is off (the default), when the engine keeps them all.
     public var removeAfterSeconds: Int
     /// Removals since the engine started, and those that failed.
     public var removed: Int
@@ -32,6 +37,15 @@ public struct HVFAnonymousVolumes: Sendable, Equatable, Codable {
 
     /// The `volumes:` line of `micropod machine status`.
     public var summary: String {
+        guard removeAfterSeconds > 0 else {
+            var parts = [
+                "anonymous volumes no container references are kept until docker volume prune, as Docker keeps them "
+                    + "(the engine's removal of them is off)"
+            ]
+            if removed > 0 { parts.append("\(removed) removed since the engine started") }
+            if failed > 0 { parts.append("\(failed) removals failed (the engine log says why)") }
+            return parts.joined(separator: "; ")
+        }
         let grace = Self.duration(removeAfterSeconds)
         var parts = ["\(dangling) anonymous unreferenced (removed after \(grace) unreferenced)"]
         if dangling > 0 { parts.append("oldest \(Self.duration(oldestDanglingSeconds))") }
@@ -40,8 +54,10 @@ public struct HVFAnonymousVolumes: Sendable, Equatable, Codable {
         return parts.joined(separator: "; ")
     }
 
-    /// Whole hours as hours, whole minutes as minutes, else seconds.
-    static func duration(_ seconds: Int) -> String {
+    /// Whole days as days, whole hours as hours, whole minutes as minutes,
+    /// else seconds.
+    public static func duration(_ seconds: Int) -> String {
+        if seconds >= 86400 && seconds % 86400 == 0 { return "\(seconds / 86400)d" }
         if seconds >= 3600 && seconds % 3600 == 0 { return "\(seconds / 3600)h" }
         if seconds >= 7200 { return "\(seconds / 3600)h" }
         if seconds >= 120 { return "\(seconds / 60)m" }

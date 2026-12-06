@@ -304,8 +304,9 @@ func validateDockerShmSize(size int64) error {
 // compose's long syntax) into a Tmpfs entry, and an anonymous volume (-v
 // /data, Config.Volumes, a volume mount that names no source) into a volume
 // of its own, named as dockerd names one (64 hex digits) and removed with
-// the container on `rm -v` or an AutoRemove exit. An anonymous volume starts
-// empty: the engine does not copy the image's files at its path into it.
+// the container on `rm -v` or an AutoRemove exit. Like an image's VOLUME's
+// (withImageVolumes), it is filled with what the image has at its path
+// before the container first runs (copyUpVolumes).
 func (c *dockerConfig) normalizeDockerMounts(body []byte) error {
 	var wire struct {
 		HostConfig struct {
@@ -561,6 +562,21 @@ func (s *dockerEngine) dropAnonymousVolumesLocked(c *dockerContainer) {
 			}
 		}()
 	}
+}
+
+// dropRecoveredAutoRemoveVolumes removes the anonymous volumes of the
+// AutoRemove containers an engine start removed (recover: they had run, and
+// their exit's removal never happened), as their exit would have and as
+// dockerd's restore does (it removes them with RemoveVolume). Those another
+// container mounts stay. Call once every container is back, after
+// sweepVolumeTrash.
+func (s *dockerEngine) dropRecoveredAutoRemoveVolumes() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.autoRemovedAtRecovery {
+		s.dropAnonymousVolumesLocked(c)
+	}
+	s.autoRemovedAtRecovery = nil
 }
 
 // resolveVolumesFrom gives spec the mounts of each container its

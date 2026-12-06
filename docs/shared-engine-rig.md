@@ -814,7 +814,19 @@ The label attributes and cleans up; it grants nothing. The header is read only o
 
 ### Anonymous volumes
 
-Every image's `VOLUME`s get anonymous volumes, as on Docker (postgres, mysql, redis, docker:dind declare them), so what a job's container writes there is on the machine's disk, not in the container's layer. A family's go with it (both kinds above). A container removed without its volumes (`docker rm`, the API's DELETE without `v=1`) leaves its anonymous volumes, as Docker does; nobody runs `docker volume prune` on a rig, so the engine removes an anonymous volume once no container has referenced it for an hour (named as one, 64 hex digits, and labelled `com.docker.volume.anonymous`; never a named volume). `GET /micropod/volumes/anonymous` and `micropod machine status` (`volumes:`) say how many are unreferenced now, the oldest, and how many the engine removed; `GET /micropod/metrics` has the same under `anonymous_volumes`, and `docker system df` counts their disk.
+Every image's `VOLUME`s get anonymous volumes, as on Docker (postgres, mysql, redis, docker:dind declare them), so what a job's container writes there is on the machine's disk, not in the container's layer. A family's go with it (both kinds above), as do a container's own on `docker rm -v`, `compose down -v` and a `--rm` container's exit (also when the engine restarted before it could remove that container). A container removed without its volumes (`docker rm`, the API's DELETE without `v=1`) leaves its anonymous volumes, as Docker does, and by default the engine keeps them until `docker volume prune`, as Docker does: whoever removes a container without `-v` finds its data still there.
+
+Nobody runs `docker volume prune` on a rig, so such volumes add up there. The machine's owner can have the engine remove them:
+
+```
+micropod machine cache policy --prune-anonymous-volumes on     # after 1h unreferenced
+micropod machine cache policy --prune-anonymous-volumes 6h     # or any period from 5m to 365d
+micropod machine cache policy --prune-anonymous-volumes off    # keep them, as Docker (the default)
+```
+
+machine.json keeps it as `cache.pruneAnonymousVolumesAfterSeconds` (no key: off). Only the CLI and machine.json set it; `SetCachePolicy` and `PUT /v1/caches/policy` refuse the field. A running machine applies a change within 2 s, and the guest reads a value it cannot use (out of range, not a whole number) as off. With it on, the engine looks every 5 minutes and removes an anonymous volume (named as one, 64 hex digits, and labelled `com.docker.volume.anonymous`) once no container, running or not, has referenced it for the whole period; never a named volume. The period is counted from when the engine first found the volume unreferenced while the setting was on: a volume referenced again starts over, and an engine start or turning the setting on starts every count over, so nothing goes sooner than the period after that.
+
+`GET /micropod/volumes/anonymous` and `micropod machine status` (`volumes:`) say whether the removal is on and, while it is, how many are unreferenced now, the oldest, and how many the engine removed; `GET /micropod/metrics` has the same under `anonymous_volumes`, and `docker system df` and `docker volume ls -f dangling=true` show them either way.
 
 ### The owner on its own socket
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -181,31 +182,103 @@ func TestCopyUpKeepsTheImagesOwnersAndModes(t *testing.T) {
 	}
 }
 
-// An anonymous volume no container references goes once it has been so for
-// anonymousVolumeGrace, found by the engine's sweep; one a container
-// (running or not) references, a named volume, and a volume without the
-// anonymous label stay; a volume referenced again starts over.
-func TestDanglingAnonymousVolumesGoAfterTheirGrace(t *testing.T) {
+// sweepFixture makes, in a fresh volume store, an anonymous volume nothing
+// references (dangling), one an exited container references (referenced,
+// held by the container returned), a 64-hex volume without the anonymous
+// label, and two named volumes (one carrying the anonymous label), each
+// holding a file f; the engine reads policy as its cache policy ("" none).
+func sweepFixture(t *testing.T, policy string) (s *dockerEngine, holder *dockerContainer, dangling, referenced string, kept []string, deleted chan string) {
+	t.Helper()
 	useVolumeStore(t)
-	deleted := make(chan string, 8)
+	deleted = make(chan string, 8)
 	deleteVolumeData = func(p string) error { deleted <- p; return os.RemoveAll(p) }
 	t.Cleanup(func() { deleteVolumeData = removeAllParallel })
 	anon := map[string]string{dockerAnonymousVolumeLabel: ""}
-	dangling, referenced, unlabelled := engineID(), engineID(), engineID()
-	for name, labels := range map[string]map[string]string{dangling: anon, referenced: anon, unlabelled: nil, "cf-ws-run1": anon} {
+	dangling, referenced = engineID(), engineID()
+	unlabelled := engineID()
+	for name, labels := range map[string]map[string]string{dangling: anon, referenced: anon, unlabelled: nil, "cf-ws-run1": anon, "pgdata": nil} {
 		if err := ensureVolumeBy(name, labels, ""); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(volumePath(name), "f"), []byte("kept"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	holder := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("c", 64), Phase: "exited",
+	holder = &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("c", 64), Phase: "exited",
 		Config: dockerConfig{HostConfig: dockerHost{Mounts: []dockerMount{{Type: "volume", Source: referenced, Target: "/x"}}}}}}
-	s := &dockerEngine{containers: map[string]*dockerContainer{holder.ID: holder}}
+	s = engineForPolicy(t, policy)
+	s.containers[holder.ID] = holder
+	return s, holder, dangling, referenced, []string{unlabelled, "cf-ws-run1", "pgdata"}, deleted
+}
+
+// By default the engine removes no volume of its own accord, as dockerd
+// removes none: an anonymous volume nothing has referenced for days, one a
+// container references, and named volumes all stay, and the report says
+// the removal is off. A value of pruneAnonymousVolumesAfterSeconds the
+// engine cannot read is off too.
+func TestDanglingAnonymousVolumesStayByDefault(t *testing.T) {
+	for _, policy := range []string{"", `{"mode":"auto"}`, `{"pruneAnonymousVolumesAfterSeconds":0}`,
+		`{"pruneAnonymousVolumesAfterSeconds":"1h"}`, `{"pruneAnonymousVolumesAfterSeconds":60}`} {
+		s, holder, dangling, referenced, kept, _ := sweepFixture(t, policy)
+		t0 := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+		for _, at := range []time.Duration{0, 2 * time.Hour, 48 * time.Hour} {
+			if at == 2*time.Hour {
+				// The container that held referenced is removed without -v.
+				s.mu.Lock()
+				delete(s.containers, holder.ID)
+				s.mu.Unlock()
+			}
+			if got := s.sweepAnonymousVolumes(t0.Add(at)); len(got) != 0 {
+				t.Fatalf("policy %s: the sweep removed %v at %s", policy, got, at)
+			}
+		}
+		stillThere(t, "policy "+policy, volumePath(dangling), volumePath(referenced))
+		for _, name := range kept {
+			stillThere(t, "policy "+policy, volumePath(name))
+		}
+		if r := s.anonymousVolumeReport(t0.Add(48 * time.Hour)); r != (anonymousVolumeReport{}) {
+			t.Errorf("policy %s: report %+v, want the removal off and nothing counted", policy, r)
+		}
+	}
+}
+
+// pruneAnonymousVolumesAfterSeconds is read as the host writes it; any
+// other value is off, never the whole policy failing closed.
+func TestPruneAnonymousVolumesPolicyParsing(t *testing.T) {
+	for raw, want := range map[string]time.Duration{
+		`{}`: 0, `{"pruneAnonymousVolumesAfterSeconds":null}`: 0, `{"pruneAnonymousVolumesAfterSeconds":0}`: 0,
+		`{"pruneAnonymousVolumesAfterSeconds":3600}`: time.Hour, `{"pruneAnonymousVolumesAfterSeconds":300}`: 5 * time.Minute,
+		`{"pruneAnonymousVolumesAfterSeconds":31536000}`: 365 * 24 * time.Hour,
+		`{"pruneAnonymousVolumesAfterSeconds":299}`:      0, `{"pruneAnonymousVolumesAfterSeconds":31536001}`: 0,
+		`{"pruneAnonymousVolumesAfterSeconds":-3600}`: 0, `{"pruneAnonymousVolumesAfterSeconds":3600.5}`: 0,
+		`{"pruneAnonymousVolumesAfterSeconds":"3600"}`: 0, `{"pruneAnonymousVolumesAfterSeconds":true}`: 0,
+	} {
+		pol, err := parseCachePolicy([]byte(raw))
+		if err != nil || pol.anonymousVolumeGrace() != want || pol.untrustedByDefault() {
+			t.Errorf("%s: grace %s (want %s), untrusted by default %v, %v", raw, pol.anonymousVolumeGrace(), want, pol.untrustedByDefault(), err)
+		}
+	}
+	// Off leaves the policy's JSON, and so its digest, as it was.
+	if b, _ := json.Marshal(defaultCachePolicy()); strings.Contains(string(b), "pruneAnonymous") {
+		t.Errorf("the default policy names the setting: %s", b)
+	}
+}
+
+// With pruneAnonymousVolumesAfterSeconds on, an anonymous volume no
+// container references goes once it has been so for that long, found by
+// the engine's sweep; one a container (running or not) references, a
+// volume without the anonymous label and named volumes stay; a volume
+// referenced again starts over, and so does every volume when the setting
+// is turned off and on again.
+func TestDanglingAnonymousVolumesGoAfterTheirGraceWhenOn(t *testing.T) {
+	on := `{"pruneAnonymousVolumesAfterSeconds":3600}`
+	s, holder, dangling, referenced, kept, deleted := sweepFixture(t, on)
 	t0 := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	sweep := func(at time.Duration) []string { return s.sweepAnonymousVolumes(t0.Add(at)) }
 	if got := sweep(0); len(got) != 0 {
 		t.Fatalf("the first sweep removed %v", got)
 	}
-	if r := s.anonymous.report(t0); r.Dangling != 1 || r.RemoveAfterSeconds != 3600 {
+	if r := s.anonymousVolumeReport(t0); r.Dangling != 1 || r.RemoveAfterSeconds != 3600 {
 		t.Errorf("report %+v", r)
 	}
 	if got := sweep(30 * time.Minute); len(got) != 0 {
@@ -233,20 +306,36 @@ func TestDanglingAnonymousVolumesGoAfterTheirGrace(t *testing.T) {
 	if got := sweep(101 * time.Minute); len(got) != 0 {
 		t.Fatalf("a volume referenced again went at %v", got)
 	}
-	if got := sweep(162 * time.Minute); !slices.Equal(got, []string{referenced}) {
+	// Off for a while: nothing goes, and what the sweep noted is forgotten,
+	// so on again starts every clock over.
+	off := filepath.Join(t.TempDir(), "off.json")
+	if err := os.WriteFile(off, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	onPath := s.cachePolicy.path
+	s.cachePolicy = policyLoader{path: off}
+	if got := sweep(170 * time.Minute); len(got) != 0 {
+		t.Fatalf("with the setting off the sweep removed %v", got)
+	}
+	s.cachePolicy = policyLoader{path: onPath}
+	if got := sweep(175 * time.Minute); len(got) != 0 {
+		t.Fatalf("turned on again, the sweep removed %v at once", got)
+	}
+	if got := sweep(230 * time.Minute); len(got) != 0 {
+		t.Fatalf("removed %v within the grace after the setting came back", got)
+	}
+	if got := sweep(236 * time.Minute); !slices.Equal(got, []string{referenced}) {
 		t.Fatalf("removed %v, want %s", got, referenced)
 	}
 	<-deleted
-	for _, name := range []string{unlabelled, "cf-ws-run1"} {
-		if !hasVolume(name) {
-			t.Errorf("the sweep removed %s", name)
-		}
+	for _, name := range kept {
+		stillThere(t, "the sweep", volumePath(name))
 	}
-	if r := s.anonymous.report(t0.Add(162 * time.Minute)); r.Removed != 2 || r.Dangling != 0 {
+	if r := s.anonymousVolumeReport(t0.Add(236 * time.Minute)); r.Removed != 2 || r.Dangling != 0 || r.RemoveAfterSeconds != 3600 {
 		t.Errorf("report %+v", r)
 	}
 	// system df counts the anonymous volumes as any.
-	if err := ensureVolumeBy(dangling, anon, ""); err != nil {
+	if err := ensureVolumeBy(dangling, map[string]string{dockerAnonymousVolumeLabel: ""}, ""); err != nil {
 		t.Fatal(err)
 	}
 	found := false
@@ -255,6 +344,89 @@ func TestDanglingAnonymousVolumesGoAfterTheirGrace(t *testing.T) {
 	}
 	if !found {
 		t.Error("system df does not list an anonymous volume")
+	}
+}
+
+// An AutoRemove container an engine start removes (it had run, and its
+// exit's removal never happened) takes its own anonymous volumes, as its
+// exit would have and as dockerd's restore removes it with RemoveVolume;
+// one another container mounts, and a named volume, stay.
+func TestARecoveredAutoRemoveContainerTakesItsAnonymousVolumes(t *testing.T) {
+	useVolumeStore(t)
+	deleted := make(chan string, 8)
+	deleteVolumeData = func(p string) error { deleted <- p; return os.RemoveAll(p) }
+	t.Cleanup(func() { deleteVolumeData = removeAllParallel })
+	anon := map[string]string{dockerAnonymousVolumeLabel: ""}
+	own, shared := engineID(), engineID()
+	for name, labels := range map[string]map[string]string{own: anon, shared: anon, "named": nil} {
+		if err := ensureVolumeBy(name, labels, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(volumePath(name), "f"), []byte("kept"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("a", 64), Phase: "exited", Config: dockerConfig{
+		AnonymousVolumes: []string{own, shared},
+		HostConfig: dockerHost{AutoRemove: true, Mounts: []dockerMount{{Type: "volume", Source: own, Target: "/data"},
+			{Type: "volume", Source: shared, Target: "/srv"}, {Type: "volume", Source: "named", Target: "/n"}}}}}}
+	other := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("b", 64), Phase: "running",
+		Config: dockerConfig{HostConfig: dockerHost{Mounts: []dockerMount{{Type: "volume", Source: shared, Target: "/srv"}}}}}}
+	s := &dockerEngine{containers: map[string]*dockerContainer{other.ID: other}, autoRemovedAtRecovery: []*dockerContainer{gone}}
+	s.dropRecoveredAutoRemoveVolumes()
+	select {
+	case <-deleted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the recovered AutoRemove container's anonymous volume was not deleted")
+	}
+	if hasVolume(own) {
+		t.Errorf("%s outlived its AutoRemove container", own)
+	}
+	stillThere(t, "a recovered AutoRemove container", volumePath(shared), volumePath("named"))
+	if s.autoRemovedAtRecovery != nil {
+		t.Errorf("still to drop: %d", len(s.autoRemovedAtRecovery))
+	}
+}
+
+// A container's anonymous volumes are filled from its image once, as
+// dockerd fills them once at the create: a volume the container's own
+// process emptied is not filled again at its next start.
+func TestCopyUpFillsAContainersVolumesOnce(t *testing.T) {
+	useVolumeStore(t)
+	vol := engineID()
+	if err := ensureVolumeBy(vol, map[string]string{dockerAnonymousVolumeLabel: ""}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// What its first start finds: the volume holds what the image had.
+	if err := os.WriteFile(filepath.Join(volumePath(vol), "seed"), []byte("from the image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// An image nothing can mount: a copy-up that tried would fail.
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: engineID(), Phase: "created", ImageID: "sha256:" + strings.Repeat("0", 64),
+		Config: dockerConfig{AnonymousVolumes: []string{vol}, HostConfig: dockerHost{Mounts: []dockerMount{{Type: "volume", Source: vol, Target: "/data"}}}}}}
+	s := &dockerEngine{containers: map[string]*dockerContainer{c.ID: c}}
+	t.Cleanup(func() { copyUpLocks.Delete(c.ID) })
+	if err := s.copyUpVolumes(c); err != nil || !c.VolumesFilled {
+		t.Fatalf("first start: filled %v, %v", c.VolumesFilled, err)
+	}
+	// The container's process empties its volume; it is then restarted.
+	if err := os.Remove(filepath.Join(volumePath(vol), "seed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.copyUpVolumes(c); err != nil {
+		t.Fatalf("a later start tried to fill the volume again: %v", err)
+	}
+	if entries, err := os.ReadDir(volumePath(vol)); err != nil || len(entries) != 0 {
+		t.Errorf("the emptied volume after a restart: %v %v", entries, err)
+	}
+	// The mark is in the record a start saves.
+	b, err := json.Marshal(c.dockerRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back dockerRecord
+	if err := json.Unmarshal(b, &back); err != nil || !back.VolumesFilled {
+		t.Errorf("the record keeps VolumesFilled %v: %v", back.VolumesFilled, err)
 	}
 }
 
