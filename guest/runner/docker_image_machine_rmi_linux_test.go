@@ -7,6 +7,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	images "github.com/containerd/containerd/api/services/images/v1"
+	"github.com/containerd/containerd/api/types"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
+	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 // dockerd's rmi of an image's last tag deletes the image, whichever image
@@ -100,4 +107,101 @@ func TestTheMachinesRmiOfAnImagesLastTagDeletesItAsDockerdDoes(t *testing.T) {
 		delete(w.records, busybox) // as its rmi by ID would (removeUnusedImageID)
 		w.mu.Unlock()
 	}
+}
+
+// What keeps the image through the rmi of its last tag, as for a family's
+// last name (dropUnnamedImageID): a pinned or retention-labelled config-ID
+// record, a family's record of the same image, CRI's index naming the image
+// by a name the store no longer has, and a name written while the rmi ran.
+// Each keeps the image and answers no Deleted; the tag (and the
+// repository's digest names, which keep nothing) still go.
+func TestTheMachinesRmiOfALastTagKeepsWhatSomethingElseHolds(t *testing.T) {
+	const tagName = "docker.io/library/busybox:1.36.1"
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, w *imageWorld, s *dockerEngine, id string)
+		kept  []string // names, other than the ID record, that must be left
+	}{
+		{name: "pinned config-ID record", setup: func(t *testing.T, w *imageWorld, s *dockerEngine, id string) {
+			w.records[id].Labels["io.cri-containerd.pinned"] = "pinned"
+		}},
+		{name: "retention-labelled config-ID record", setup: func(t *testing.T, w *imageWorld, s *dockerEngine, id string) {
+			w.records[id].Labels["containerd.io/gc.expire"] = "2099-01-01T00:00:00Z"
+		}},
+		{name: "a family's record of the same image", setup: func(t *testing.T, w *imageWorld, s *dockerEngine, id string) {
+			pull(t, s, onSocket(jobG), "busybox:1.36.1")
+		}},
+		{name: "CRI's index names it by a name the store does not have", setup: func(t *testing.T, w *imageWorld, s *dockerEngine, id string) {
+			s.node.images = staleNamesCRI{worldCRI{w: w}, "docker.io/library/busybox:stale"}
+		}},
+		{name: "a name written while the rmi ran", setup: func(t *testing.T, w *imageWorld, s *dockerEngine, id string) {
+			s.node.imageStore = &renamingStore{imageWorld: w, after: "docker.io/library/busybox@" + w.records[tagName].Target.Digest,
+				add: "docker.io/library/busybox:again"}
+		}, kept: []string{"docker.io/library/busybox:again"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useVolumeStore(t)
+			w := newImageWorld(t)
+			s := scopeEngine(t, w, familyNamesPolicy)
+			s.node.runtime = noRuntimeContainers{}
+			host := context.Background()
+			busybox := w.publish("busybox:1.36.1", "busybox")
+			pull(t, s, host, "busybox:1.36.1")
+			w.mu.Lock()
+			if w.records[busybox].Labels == nil {
+				w.records[busybox].Labels = map[string]string{}
+			}
+			w.mu.Unlock()
+			tc.setup(t, w, s, busybox)
+			body := mustCall(t, s, host, http.MethodDelete, "busybox:1.36.1", http.StatusOK)
+			if strings.Contains(body, "Deleted") || !strings.Contains(body, `"Untagged":"busybox:1.36.1"`) {
+				t.Errorf("rmi answered %s, want the tag untagged and nothing deleted", body)
+			}
+			if w.resolve(busybox) != busybox {
+				t.Errorf("the image's config-ID record went")
+			}
+			if w.resolve(tagName) != "" {
+				t.Errorf("the tag is still there")
+			}
+			for _, name := range tc.kept {
+				if w.resolve(name) != busybox {
+					t.Errorf("%s went with the rmi", name)
+				}
+			}
+		})
+	}
+}
+
+// staleNamesCRI is CRI's index still naming every image by name too, as
+// it does until containerd's event for a removed record reaches it.
+type staleNamesCRI struct {
+	worldCRI
+	name string
+}
+
+func (c staleNamesCRI) ImageStatus(ctx context.Context, req *cri.ImageStatusRequest, opts ...grpc.CallOption) (*cri.ImageStatusResponse, error) {
+	res, err := c.worldCRI.ImageStatus(ctx, req, opts...)
+	if err == nil && res.GetImage() != nil {
+		res.Image.RepoTags = append(res.Image.RepoTags, c.name)
+	}
+	return res, err
+}
+
+// renamingStore is the world's image store where another writer (a CRI
+// pull, a build's export) stores add, naming the same image, the moment
+// after is deleted.
+type renamingStore struct {
+	*imageWorld
+	after, add string
+}
+
+func (r *renamingStore) Delete(ctx context.Context, req *images.DeleteImageRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	res, err := r.imageWorld.Delete(ctx, req, opts...)
+	if err == nil && req.GetName() == r.after {
+		r.imageWorld.mu.Lock()
+		r.imageWorld.storeLocked(&images.Image{Name: r.add, Target: proto.Clone(req.GetTarget()).(*types.Descriptor),
+			Labels: map[string]string{criManagedImage: "managed"}})
+		r.imageWorld.mu.Unlock()
+	}
+	return res, err
 }
