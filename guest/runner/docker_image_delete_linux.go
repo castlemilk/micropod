@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	images "github.com/containerd/containerd/api/services/images/v1"
+	"github.com/containerd/containerd/api/types"
 	"github.com/distribution/reference"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -209,17 +210,25 @@ func (s *dockerEngine) releaseMachineTag(ctx context.Context, tag *images.Image,
 	}
 	target := tag.GetTarget()
 	storeCtx := imageMetadataContext(ctx)
+	// The image's config-ID record. It targets the index CRI indexed last,
+	// which for builds that differ only in their provenance (an index each
+	// for one config) need not be this tag's.
+	record, err := s.node.findDockerImageID(storeCtx, id)
+	if err != nil || record == nil {
+		// Without its config-ID record, the digest names may be all that
+		// keeps the image a container holds: they stay.
+		return nil
+	}
 	refs, err := s.node.imageIDTargetRecords(storeCtx, target.GetDigest())
 	if err != nil {
 		log.Printf("rmi %s: keep its digest names and image %s: %v", reference.FamiliarString(named), id, err)
 		return nil
 	}
 	var digests []*images.Image
-	others, recorded := false, false
+	others := false
 	for _, ref := range refs {
 		name := ref.GetName()
 		if name == id {
-			recorded = true
 			continue
 		}
 		if tagged, err := namedImageTag(name); err == nil && tagged.String() == name {
@@ -235,9 +244,12 @@ func (s *dockerEngine) releaseMachineTag(ctx context.Context, tag *images.Image,
 		}
 		others = true
 	}
-	if !recorded {
-		// Without its config-ID record, the digest names may be all that
-		// keeps the image a container holds: they stay.
+	// So is another tag of the repository that runs the image through
+	// another index.
+	if other, err := s.anotherTagRuns(ctx, id, tag.GetName(), named.Name()); err != nil {
+		log.Printf("rmi %s: keep its digest names and image %s: %v", reference.FamiliarString(named), id, err)
+		return nil
+	} else if other {
 		return nil
 	}
 	s.mu.Lock()
@@ -378,7 +390,7 @@ func (s *dockerEngine) removeImageTagAs(ctx context.Context, raw, shown string, 
 	if shown == "" {
 		shown = reference.FamiliarString(tag)
 	}
-	if err := s.checkImageTagRemoval(ctx, name, target.GetDigest(), shown, force); err != nil {
+	if err := s.checkImageTagRemoval(ctx, name, target, shown, force); err != nil {
 		return "", err
 	}
 	// Delete only this name. Other image records and content leases are left to containerd.
@@ -392,18 +404,32 @@ func (s *dockerEngine) removeImageTagAs(ctx context.Context, raw, shown string, 
 	return reference.FamiliarString(tag), nil
 }
 
-func (s *dockerEngine) checkImageTagRemoval(ctx context.Context, name, digest, shown string, force bool) error {
+// checkImageTagRemoval refuses the rmi of a tag that is the last name of an
+// image a container holds: without --force as dockerd refuses it
+// (imageInUseConflict), and even with it when the tag is all that keeps the
+// image's content, which the container's diff, export and commit read (the
+// image has no config-ID record: removeImageTag's untag would leave it to
+// containerd's collector). Which image that is is decided for this tag
+// alone (tagImageIDs): from CRI's config-ID record when it targets the tag's
+// target, and otherwise from the target's own content and CRI's index of the
+// name. Builds that differ only in their provenance publish an index each
+// for one image, and CRI's one config-ID record targets the index it
+// indexed last, so that record cannot say what an older tag's index runs;
+// the index can. A container that holds another image decides nothing, and
+// neither does one when the tag is not its image's last name.
+func (s *dockerEngine) checkImageTagRemoval(ctx context.Context, name string, target *types.Descriptor, shown string, force bool) error {
 	s.mu.Lock()
-	retained := make(map[string]string, len(s.containers))
+	held := make(map[string]string, len(s.containers))
 	for _, c := range s.containers {
-		retained[c.ImageID] = c.ID
+		held[c.ImageID] = c.ID
 	}
 	s.mu.Unlock()
-	if len(retained) == 0 {
+	if len(held) == 0 {
 		return nil
 	}
-
-	res, err := s.node.imageStore.List(imageMetadataContext(ctx), &images.ListImagesRequest{
+	storeCtx := imageMetadataContext(ctx)
+	digest := target.GetDigest()
+	res, err := s.node.imageStore.List(storeCtx, &images.ListImagesRequest{
 		Filters: []string{"target.digest==" + strconv.Quote(digest)},
 	})
 	if err != nil {
@@ -419,30 +445,132 @@ func (s *dockerEngine) checkImageTagRemoval(ctx context.Context, name, digest, s
 		}
 		refs[img.GetName()] = true
 	}
-	resolved, err := s.node.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: name}})
+	ids, err := s.tagImageIDs(ctx, name, target, refs)
 	if err != nil {
-		return fmt.Errorf("resolve image identity: %w", err)
+		return err
 	}
-	id := resolved.GetImage().GetId()
-	// The CRI config-ID reference must point to this target before trusting its
-	// cached result. Forced untagging of a retained image leaves that record intact.
-	if id == "" || !refs[id] {
-		return fail(409, "cannot verify this image's identity and retention while the worker holds containers")
-	}
-	if c, ok := retained[id]; ok && !force {
-		return imageInUseConflict(shown, c, id)
+	for _, id := range ids {
+		c, ok := held[id]
+		if !ok {
+			continue
+		}
+		if other, err := s.anotherTagRuns(ctx, id, name, ""); err != nil {
+			return err
+		} else if other {
+			continue // another tag names the image: dockerd untags only
+		}
+		record, err := s.node.findDockerImageID(storeCtx, id)
+		if err != nil {
+			return err
+		}
+		if record == nil {
+			return fail(http.StatusConflict, fmt.Sprintf("conflict: unable to delete %s (cannot be forced) - "+
+				"it is the last name of image %s, which container %s holds, and nothing else keeps that image",
+				shown, shortImageID(id), shortImageID(c)))
+		}
+		if !force {
+			return imageInUseConflict(shown, c, id)
+		}
 	}
 	return nil
+}
+
+// tagImageIDs are the images the tag name, targeting target, may run: CRI's
+// for the name when its config-ID record targets the same target (refs, the
+// other records that do); otherwise the image the target's content runs, and
+// CRI's for the name (its index may not yet have caught up with a retag).
+func (s *dockerEngine) tagImageIDs(ctx context.Context, name string, target *types.Descriptor, refs map[string]bool) ([]string, error) {
+	resolved, err := s.node.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: name}})
+	if err != nil {
+		return nil, fmt.Errorf("resolve image identity: %w", err)
+	}
+	runtimeID := resolved.GetImage().GetId()
+	if fullDockerImageID(runtimeID) && refs[runtimeID] {
+		return []string{runtimeID}, nil
+	}
+	var ids []string
+	if id, err := s.node.runsOf(imageMetadataContext(ctx), target); err != nil {
+		return nil, err
+	} else if id != "" {
+		ids = append(ids, id)
+	}
+	if fullDockerImageID(runtimeID) && !slices.Contains(ids, runtimeID) {
+		ids = append(ids, runtimeID)
+	}
+	return ids, nil
+}
+
+// runsOf is the image target's content runs (targetConfigID), "" when the
+// content is not here or cannot be verified.
+func (n node) runsOf(ctx context.Context, target *types.Descriptor) (string, error) {
+	if n.content == nil {
+		return "", nil
+	}
+	id, err := n.targetConfigID(ctx, target)
+	var problem apiError
+	if errors.As(err, &problem) {
+		return "", nil
+	}
+	if err != nil || !fullDockerImageID(id) {
+		return "", err
+	}
+	return id, nil
+}
+
+// anotherTagRuns reports whether a tag other than name (of repository, when
+// that is not "") runs the image id: a name CRI's index gives the image
+// (every record that runs it) that the store still has, whose target is the
+// image's config-ID record's or runs id by its content.
+func (s *dockerEngine) anotherTagRuns(ctx context.Context, id, name, repository string) (bool, error) {
+	st, err := s.node.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: id}})
+	if err != nil {
+		return false, fmt.Errorf("read the image's names: %w", err)
+	}
+	if st.GetImage().GetId() != id {
+		return false, nil
+	}
+	storeCtx := imageMetadataContext(ctx)
+	record, err := s.node.findDockerImageID(storeCtx, id)
+	if err != nil {
+		return false, err
+	}
+	for _, other := range st.GetImage().GetRepoTags() {
+		if other == name {
+			continue
+		}
+		if tagged, err := namedImageTag(other); err != nil || tagged.String() != other ||
+			repository != "" && tagged.Name() != repository {
+			continue
+		}
+		got, err := s.node.imageStore.Get(storeCtx, &images.GetImageRequest{Name: other})
+		if status.Code(err) == codes.NotFound {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("read image tag: %w", err)
+		}
+		otherTarget := got.GetImage().GetTarget()
+		if record != nil && otherTarget.GetDigest() == record.GetTarget().GetDigest() {
+			return true, nil
+		}
+		if runs, err := s.node.runsOf(storeCtx, otherTarget); err != nil {
+			return false, err
+		} else if runs == id {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // imageInUseConflict is dockerd's refusal (its containerd image store's, as
 // docker 29 answers) of an rmi of the last tag of an image container holds:
 // 409, the forced rmi untags only.
 func imageInUseConflict(shown, container, image string) error {
-	short := func(id string) string {
-		id = strings.TrimPrefix(id, "sha256:")
-		return id[:min(len(id), 12)]
-	}
 	return fail(http.StatusConflict, fmt.Sprintf("conflict: unable to delete %s (must be forced) - container %s is using its referenced image %s",
-		shown, short(container), short(image)))
+		shown, shortImageID(container), shortImageID(image)))
+}
+
+func shortImageID(id string) string {
+	id = strings.TrimPrefix(id, "sha256:")
+	return id[:min(len(id), 12)]
 }

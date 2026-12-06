@@ -123,6 +123,8 @@ func TestDockerImageRemoveOnlyDeletesTheRequestedTag(t *testing.T) {
 		{name: "last tag of retained image", ref: "sample", retained: true, byID: true, query: "force=false", want: 409},
 		{name: "forced untag preserves config ID", ref: "sample", retained: true, byID: true, query: "force=True&noprune=1", want: 200},
 		{name: "force cannot drop retained data", ref: "sample", retained: true, query: "force=1", want: 409},
+		{name: "unrelated container, no config-ID record", ref: "sample", retained: true, unrelated: true, want: 200},
+		{name: "unrelated container, no config-ID record, forced", ref: "sample", retained: true, unrelated: true, query: "force=1", want: 200},
 		{name: "concurrent retag wins", ref: "sample", retag: true, query: "force=1", want: 409},
 		{name: "missing tag", ref: "sample:missing", want: 404},
 		{name: "pinned image", ref: "sample", pinned: true, query: "force=1", want: 409},
