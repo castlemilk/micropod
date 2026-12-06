@@ -27,8 +27,8 @@ import (
 // git context), pigz and unpigz (containerd's compression), ioreg
 // (OpenTelemetry's host ID on macOS), ssh, docker itself and its buildx
 // plugin, and docker's credential helpers.
-var traps = []string{"git", "unpigz", "pigz", "ioreg", "ssh", "docker", "docker-buildx",
-	"docker-credential-osxkeychain", "docker-credential-desktop"}
+var traps = []string{"git", "unpigz", "pigz", "ioreg", "ssh", "docker", "docker-buildx", "docker-compose",
+	"docker-credential-osxkeychain", "docker-credential-desktop", "sh", "bash", "zsh", "shell"}
 
 // The claim that micropod-docker starts no other program and reaches
 // nothing but the engine, checked on the shipped program at run time: a
@@ -77,6 +77,7 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 		trap(filepath.Join(trapDir, name), name)
 	}
 	trap(filepath.Join(config, "cli-plugins", "docker-buildx"), "plugin-docker-buildx")
+	trap(filepath.Join(config, "cli-plugins", "docker-compose"), "plugin-docker-compose")
 	trap(filepath.Join(home, ".docker", "cli-plugins", "docker-buildx"), "home-plugin-docker-buildx")
 	// A trap that is started leaves its marker.
 	if exec.Command(filepath.Join(trapDir, "git"), "status").Run() == nil {
@@ -140,6 +141,17 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 	_ = tw.Close()
 	_ = gz.Close()
 	writeFile(t, filepath.Join(home, "rootfs.tar.gz"), layer.String())
+	// A Compose project whose command string holds a backtick and $( ):
+	// go-shellwords would run it with $SHELL -c were backticks on.
+	tick := string(rune(96))
+	writeFile(t, filepath.Join(home, "proj", "compose.yaml"), "services:\n"+
+		"  web:\n    image: busybox:1.36.1\n    command: echo "+tick+"id"+tick+" $$(id)\n"+
+		"    depends_on: [cache]\n    volumes: [data:/data]\n"+
+		"  cache:\n    image: alpine:3.19\n    command: [\"sleep\", \"3600\"]\n"+
+		"  app:\n    build: {context: app}\n    command: [\"true\"]\n"+
+		"volumes:\n  data: {}\n")
+	writeFile(t, filepath.Join(home, "proj", "app", "Dockerfile"), "FROM busybox:1.36.1\n")
+	writeFile(t, filepath.Join(home, "proj", "app", ".git", "HEAD"), "ref: refs/heads/main\n")
 
 	// fails is what a step answers instead of succeeding, by endpoint, and
 	// why that is expected.
@@ -181,6 +193,16 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 		{args: []string{"system", "prune", "-f"}},
 		{args: []string{"buildx", "ls"}},
 		{args: []string{"buildx", "inspect"}},
+		{args: []string{"compose", "--project-directory", filepath.Join(home, "proj"), "config"}},
+		{args: []string{"compose", "--project-directory", filepath.Join(home, "proj"), "pull", "--ignore-buildable"}},
+		{args: []string{"compose", "--project-directory", filepath.Join(home, "proj"), "build"}},
+		{args: []string{"compose", "--project-directory", filepath.Join(home, "proj"), "up", "-d"}},
+		{args: []string{"compose", "--project-directory", filepath.Join(home, "proj"), "ps", "-a"}},
+		{args: []string{"compose", "--project-directory", filepath.Join(home, "proj"), "logs"}},
+		{args: []string{"compose", "--project-directory", filepath.Join(home, "proj"), "exec", "-T", "cache", "echo", "hi"}},
+		{args: []string{"compose", "--project-directory", filepath.Join(home, "proj"), "run", "--rm", "-T", "cache", "echo", "hi"}},
+		{args: []string{"compose", "--project-directory", filepath.Join(home, "proj"), "down", "-v"}},
+		{args: []string{"compose", "ls", "-a"}},
 	}
 	for _, endpoint := range []string{"machine", "elsewhere"} {
 		t.Run(endpoint, func(t *testing.T) {
@@ -196,7 +218,7 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 			}
 			bk.SecretIDs, bk.SSHIDs = []string{"s"}, []string{"default"}
 			bk.Hosts = []string{"registry.example", "docker.io"}
-			fake.BuildKit = bk
+			fake.SetBuildKit(bk)
 			// This Mac's machine socket is the fake's; elsewhere, the
 			// machine has none and DOCKER_HOST names the fake.
 			link := filepath.Join(machine, "run", "docker.sock")
@@ -214,6 +236,7 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 			creds.TrustEngine(fake.Socket)
 			env := []string{
 				"HOME=" + home, "DOCKER_CONFIG=" + config, "MICROPOD_HVF_ROOT=" + machine, "TZ=UTC",
+				"SHELL=" + filepath.Join(trapDir, "shell"),
 				"PATH=" + trapDir + ":/usr/bin:/bin:/usr/sbin:/sbin", "SSH_AUTH_SOCK=" + agentSock, "TMPDIR=" + root,
 				"OTEL_EXPORTER_OTLP_ENDPOINT=" + outbound, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=" + outbound,
 				"OTEL_TRACES_EXPORTER=otlp", "OTEL_METRICS_EXPORTER=otlp", "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
@@ -241,8 +264,8 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 			// Each build reached BuildKit, and its session served what
 			// BuildKit asked of it.
 			solves := bk.Solves()
-			if len(solves) != 6 {
-				t.Fatalf("%d builds reached BuildKit, want 6", len(solves))
+			if len(solves) != 7 {
+				t.Fatalf("%d builds reached BuildKit, want 7 (6 docker builds and compose's)", len(solves))
 			}
 			for _, s := range solves {
 				if len(s.Errors) != 0 {

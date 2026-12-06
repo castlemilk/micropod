@@ -296,6 +296,28 @@ func StartWith(moby bool) (*Engine, error) {
 	return e, nil
 }
 
+// SetBuildKit serves bk on the build upgrades, and stores what its image
+// exports name as images of the engine.
+func (e *Engine) SetBuildKit(bk *fakebuildkit.Server) {
+	e.BuildKit = bk
+	bk.Loaded = func(names []string, labels map[string]string) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.seq++
+		img := &Image{ID: "sha256:" + ID("built", e.seq), Size: 4096, Created: Epoch.Add(time.Hour), Labels: labels,
+			Cmd: []string{"sh"}}
+		for _, n := range names {
+			n = strings.TrimPrefix(strings.TrimPrefix(n, "docker.io/"), "library/")
+			if !strings.Contains(n[strings.LastIndex(n, "/")+1:], ":") {
+				n += ":latest"
+			}
+			e.untag(n)
+			img.RepoTags = append(img.RepoTags, n)
+		}
+		e.images = append(e.images, img)
+	}
+}
+
 // Close stops the engine.
 func (e *Engine) Close() {
 	_ = e.srv.Close()

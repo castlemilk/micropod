@@ -82,6 +82,53 @@ final class DockerCommandInstallTests: XCTestCase {
         XCTAssertEqual(target(localBin.appendingPathComponent("docker")), binary.path, "on PATH by default now")
     }
 
+    /// End to end, with the real binary: Micropod's docker command, built
+    /// from dockercli/, says it serves run, build and compose
+    /// (--micropod-serves), and `install` then links it onto PATH by
+    /// default, `docker` and `docker-compose`. (Skipped where no Go
+    /// toolchain or no dockercli source is at hand.)
+    func testTheRealBinaryServingRunBuildAndComposeIsLinkedOnPathByDefault() throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("dockercli")
+        guard FileManager.default.fileExists(atPath: source.appendingPathComponent("go.mod").path) else {
+            throw XCTSkip("no dockercli source at \(source.path)")
+        }
+        let path = (ProcessInfo.processInfo.environment["PATH"] ?? "") + ":/usr/local/go/bin:/opt/homebrew/bin"
+        guard
+            let go = path.split(separator: ":").map({ URL(fileURLWithPath: String($0)).appendingPathComponent("go") })
+                .first(where: { FileManager.default.isExecutableFile(atPath: $0.path) })
+        else {
+            throw XCTSkip("no Go toolchain on PATH")
+        }
+        try FileManager.default.removeItem(at: binary)  // setUp's stand-in
+        let build = Process()
+        build.executableURL = go
+        build.arguments = ["build", "-trimpath", "-o", binary.path, "."]
+        build.currentDirectoryURL = source
+        var env = ProcessInfo.processInfo.environment
+        env["CGO_ENABLED"] = "0"
+        build.environment = env
+        let errors = Pipe()
+        build.standardError = errors
+        try build.run()
+        build.waitUntilExit()
+        XCTAssertEqual(
+            build.terminationStatus, 0,
+            String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+
+        let serves = command().serves(binary)
+        for name in DockerCommandInstall.defaultLinkCapabilities {
+            XCTAssertTrue(serves.contains(name), "the binary does not serve \(name): \(serves)")
+        }
+        XCTAssertTrue(command().linksOnPathByDefault())
+        let result = try command().install()
+        for name in ["docker", "docker-compose"] {
+            XCTAssertEqual(target(micropodBin.appendingPathComponent(name)), binary.path)
+            XCTAssertEqual(target(localBin.appendingPathComponent(name)), binary.path, "\(name) on PATH by default")
+        }
+        XCTAssertEqual(result.serves, serves)
+    }
+
     /// By default only ~/.micropod/bin; ~/.local/bin only when asked.
     func testInstallLinksMicropodBinAndThePathOnlyWhenAsked() throws {
         let first = try command().install()
