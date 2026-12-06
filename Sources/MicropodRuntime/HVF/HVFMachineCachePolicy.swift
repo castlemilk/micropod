@@ -416,6 +416,14 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     /// A Go build-cache view's private upper gets a fresh `trim.txt`, so Go
     /// does not scan and white out an aged store in every view. nil is on.
     public var goViewTrimStamp: Bool?
+    /// The engine removes an anonymous volume (64 hex digits, labelled
+    /// `com.docker.volume.anonymous`) once no container has referenced it
+    /// for this many seconds; never a named volume. nil is not set: off,
+    /// the shipped default, as Docker removes no volume of its own accord
+    /// (only `docker volume prune`, `rm -v` and `--rm` do). For a CI rig
+    /// where nobody prunes. Host-owned like `privilegedContainers`: only
+    /// the CLI and machine.json set it.
+    public var pruneAnonymousVolumesAfterSeconds: Int?
     /// Unknown keys, passed through to machine.json and the guest.
     public var extra: [String: JSONValue]
 
@@ -427,7 +435,8 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         defaultTrust: Trust? = nil, proxyUntrusted: Bool = false, dockerSocket: DockerSocket? = nil,
         defaultLimits: DefaultLimits? = nil, privilegedContainers: PrivilegedContainers? = nil,
         imageNames: ImageNames? = nil, buildkit: BuildKit = BuildKit(), sealedGo: SealedGo? = nil,
-        goViewTrimStamp: Bool? = nil, extra: [String: JSONValue] = [:]
+        goViewTrimStamp: Bool? = nil, pruneAnonymousVolumesAfterSeconds: Int? = nil,
+        extra: [String: JSONValue] = [:]
     ) {
         self.version = version
         self.mode = mode
@@ -451,6 +460,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         self.buildkit = buildkit
         self.sealedGo = sealedGo
         self.goViewTrimStamp = goViewTrimStamp
+        self.pruneAnonymousVolumesAfterSeconds = pruneAnonymousVolumesAfterSeconds
         self.extra = extra
     }
 
@@ -468,6 +478,13 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
 
     /// `imageNames` as the guest applies it.
     public var effectiveImageNames: ImageNames { imageNames ?? .shared }
+
+    /// What `--prune-anonymous-volumes on` sets: an hour.
+    public static let defaultPruneAnonymousVolumesAfterSeconds = 3600
+    /// The values the guest accepts for `pruneAnonymousVolumesAfterSeconds`
+    /// (guest/runner docker_anonymous_volumes_linux.go): no shorter than the
+    /// engine's 5-minute sweep, at most a year. It reads any other as off.
+    public static let pruneAnonymousVolumesRange = 300...31_536_000
 
     /// machine.json `cache.imageNames` read as the guest reads it
     /// (guest/runner caches_linux.go): absent, `null` or `""` is not set
@@ -503,7 +520,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         "version", "mode", "defaultScope", "allowedScopes", "tools", "goTrimpath", "pnpmLegacyEnv",
         "sharedL0", "goProxy", "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "defaultTrust",
         "proxyUntrusted", "dockerSocket", "defaultLimits", "privilegedContainers", "imageNames", "buildkit",
-        "sealedGo", "goViewTrimStamp",
+        "sealedGo", "goViewTrimStamp", "pruneAnonymousVolumesAfterSeconds",
     ]
 
     /// Missing keys take their defaults, like the rest of machine.json.
@@ -577,6 +594,9 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         buildkit = try c.decodeIfPresent(BuildKit.self, forKey: key("buildkit")) ?? defaults.buildkit
         sealedGo = try c.decodeIfPresent(SealedGo.self, forKey: key("sealedGo"))
         goViewTrimStamp = try c.decodeIfPresent(Bool.self, forKey: key("goViewTrimStamp"))
+        pruneAnonymousVolumesAfterSeconds = try c.decodeIfPresent(
+            Int.self, forKey: key("pruneAnonymousVolumesAfterSeconds")
+        ).flatMap { $0 > 0 ? $0 : nil }
         extra = try HVFJSONKey.unknown(in: c, known: Self.knownKeys)
     }
 
@@ -611,6 +631,9 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         try c.encode(buildkit, forKey: HVFJSONKey("buildkit"))
         try c.encodeIfPresent(sealedGo, forKey: HVFJSONKey("sealedGo"))
         try c.encodeIfPresent(goViewTrimStamp, forKey: HVFJSONKey("goViewTrimStamp"))
+        if let pruneAnonymousVolumesAfterSeconds, pruneAnonymousVolumesAfterSeconds > 0 {
+            try c.encode(pruneAnonymousVolumesAfterSeconds, forKey: HVFJSONKey("pruneAnonymousVolumesAfterSeconds"))
+        }
         for (name, value) in extra where !Self.knownKeys.contains(name) {
             try c.encode(value, forKey: HVFJSONKey(name))
         }
@@ -726,6 +749,11 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         if let maxAgeDays, maxAgeDays < 0 {
             throw invalid("maxAgeDays must be non-negative")
         }
+        if let seconds = pruneAnonymousVolumesAfterSeconds, !Self.pruneAnonymousVolumesRange.contains(seconds) {
+            throw invalid(
+                "pruneAnonymousVolumesAfterSeconds \(seconds) is outside \(Self.pruneAnonymousVolumesRange.lowerBound)..."
+                    + "\(Self.pruneAnonymousVolumesRange.upperBound) (5 minutes to 365 days)")
+        }
         try sealedGo?.validate()
     }
 
@@ -756,6 +784,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
             + (effectiveImageNames == .family ? "; \(Self.imageNamesFamilySummary)" : "")
             + (effectiveDefaultLimits == .none ? "; \(Self.defaultLimitsNoneSummary)" : "")
             + (Self.privilegedContainersSummary(effectivePrivilegedContainers).map { "; \($0)" } ?? "")
+            + (pruneAnonymousVolumesAfterSeconds.map { "; \(Self.pruneAnonymousVolumesSummary($0))" } ?? "")
         switch mode {
         case .off: return "off\(socket)"
         case .auto:
@@ -827,6 +856,13 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     public static let privilegedContainersTrustedSummary =
         "privileged containers on the machine's own Docker socket and for trusted jobs (kind, docker-in-docker; "
         + "each is root on the machine's kernel, which every job shares; an untrusted job never gets one)"
+
+    /// What `pruneAnonymousVolumesAfterSeconds` removes, in one line; off
+    /// says nothing.
+    public static func pruneAnonymousVolumesSummary(_ seconds: Int) -> String {
+        "anonymous volumes no container has referenced for \(HVFAnonymousVolumes.duration(seconds)) are removed "
+            + "(Docker keeps them until docker volume prune; named volumes are never removed)"
+    }
 
     /// The summary's words for `setting`; nil for `off`, which says nothing.
     public static func privilegedContainersSummary(_ setting: PrivilegedContainers) -> String? {

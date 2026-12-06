@@ -87,6 +87,11 @@ type dockerRecord struct {
 	// CreatedBy is the container whose delegated socket created this one
 	// ("" for the host's): its family on that socket (docker_delegated_linux.go).
 	CreatedBy string `json:",omitempty"`
+	// VolumesFilled: copyUpVolumes has filled this container's new anonymous
+	// volumes from its image, and never does again, as dockerd fills them
+	// once, at the create: a volume the container itself emptied stays
+	// empty at its next start.
+	VolumesFilled bool `json:",omitempty"`
 	// BindRoots maps each bind target of a container made through a
 	// delegated socket to its creator's bind source it lies in; every open
 	// of the bind resolves below that root (openMountWithin).
@@ -173,8 +178,15 @@ type dockerContainer struct {
 	dropVolumes bool
 }
 type dockerEngine struct {
-	lifecycle      trace.Tracer
-	buildkitSocket string
+	// anonymous is what the engine knows of the anonymous volumes no
+	// container references (docker_anonymous_volumes_linux.go).
+	anonymous danglingAnonymous
+	// autoRemovedAtRecovery are the AutoRemove containers recover removed,
+	// whose anonymous volumes go once every container is back
+	// (dropRecoveredAutoRemoveVolumes).
+	autoRemovedAtRecovery []*dockerContainer
+	lifecycle             trace.Tracer
+	buildkitSocket        string
 	// sysctls is the kernel settings' baseline privileged containers'
 	// changes go back to (docker_privileged_linux.go), recorded before the
 	// first one starts.
@@ -516,6 +528,14 @@ func (s *dockerEngine) recover(ctx context.Context) error {
 			if err := os.RemoveAll(p); err != nil {
 				return err
 			}
+			if c.Phase != "removing" {
+				// Its anonymous volumes go too, once every container is
+				// back (dropRecoveredAutoRemoveVolumes), as dockerd's
+				// restore removes an AutoRemove container with its volumes.
+				// A removal a crash interrupted keeps them: whether it
+				// asked for them is not known.
+				s.autoRemovedAtRecovery = append(s.autoRemovedAtRecovery, c)
+			}
 			continue
 		}
 		if c.busy() {
@@ -681,6 +701,7 @@ func serveEngine(ctx context.Context, n node) error {
 	// Before any volume is removed, so the sweep deletes only what an
 	// earlier engine left.
 	sweepVolumeTrash()
+	s.dropRecoveredAutoRemoveVolumes()
 	if !privateRootless() {
 		// Before the socket opens, so a job of the same project finds the
 		// names free; for orphanReapWait at most, within startupBudget.
@@ -729,6 +750,9 @@ func serveEngine(ctx context.Context, n node) error {
 	if !privateRootless() {
 		go s.node.runPulledPressure(ctx)
 	}
+	// Anonymous volumes nothing references go after a grace period
+	// (docker_anonymous_volumes_linux.go): a rig runs no volume prune.
+	go s.runAnonymousVolumeSweep(ctx)
 	// Per-container and machine resource series (stats_sampler_linux.go):
 	// it reads the engine's table and the cgroups, never a start or stop.
 	s.statsSeries = newContainerStats(s)
@@ -889,7 +913,9 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		imagePlatformName = platforms.Format(p)
 	}
 	spec.ExposedPorts = mergeImageExposedPorts(spec.ExposedPorts, img.GetInfo()["info"])
-	spec.withImageVolumes(imageVolumes(img.GetInfo()["info"]))
+	// The image's VOLUMEs get their anonymous volumes once the cache plan
+	// and the project's volumes are known: they keep their paths.
+	imageVolumePaths := imageVolumes(img.GetInfo()["info"])
 	if err := s.configureDockerHealth(ctx, &spec, img.GetImage().GetId()); err != nil {
 		return nil, err
 	}
@@ -945,6 +971,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 			return nil, err
 		}
 	}
+	spec.withImageVolumes(imageVolumePaths, engineMountTargets(plan))
 	anonymous, err := s.makeAnonymousVolumesLocked(ctx, spec)
 	created := false
 	defer func() {

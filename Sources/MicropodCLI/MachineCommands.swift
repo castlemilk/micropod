@@ -85,13 +85,18 @@ enum MachineCommands {
                                    [--default-trust trusted|untrusted] [--proxy-untrusted on|off]
                                    [--docker-socket trusted|any] [--default-limits job|none]
                                    [--privileged off|host|trusted] [--image-names shared|family]
+                                   [--prune-anonymous-volumes off|on|DURATION]
                                    [--pnpm-legacy-env on|off] [--register-buildx on|off]
                                                   the dependency-cache policy every container on the
                                                   machine's Docker socket gets (machine.json `cache`);
                                                   applied at once while running. --image-names family:
                                                   a job family's tag, build, load and pull write names
                                                   of its own, never the machine's (shared, the default:
-                                                  one set of names every job writes)
+                                                  one set of names every job writes).
+                                                  --prune-anonymous-volumes on (1h) or a duration such
+                                                  as 6h: the engine removes an anonymous volume no
+                                                  container has referenced for that long (off, the
+                                                  default: kept until docker volume prune, as Docker)
           micropod machine host-ports [show] | allow <port>… | deny <port>… [--json]
                                                   the Mac's loopback ports containers reach at
                                                   10.42.0.1:<port> (machine.json `allowHostPorts`);
@@ -392,6 +397,9 @@ enum MachineCommands {
         var diskSizes: [String: HVFMachineDisks.Sizes]
         /// Micropod's docker command (`micropod docker cli status`).
         var dockerCommand: DockerCommandInstall.Status
+        /// The engine's unreferenced anonymous volumes; nil while the machine
+        /// is not running or from an engine that predates the report.
+        var anonymousVolumes: HVFAnonymousVolumes?
     }
 
     static func status(_ client: HVFMachineClient, json: Bool) async throws -> Int32 {
@@ -413,6 +421,7 @@ enum MachineCommands {
         let diskFlush = HVFDiskFlushStatus.current(
             layout: client.layout, state: status.state, supervisorAlive: status.supervisorAlive)
         let cacheDisk = await client.cacheDiskObservation()
+        let anonymousVolumes = await client.anonymousVolumes()
         var diskSizes: [String: HVFMachineDisks.Sizes] = [:]
         for disk in HVFMachineDisks.Disk.allCases {
             if let sizes = HVFMachineDisks.sizes(disk, layout: client.layout) { diskSizes[disk.rawValue] = sizes }
@@ -430,7 +439,7 @@ enum MachineCommands {
                 imageNamesApplied: HVFMachineCachePolicy.appliedImageNames(layout: client.layout), caches: cachesLine,
                 dockerBuild: buildLine,
                 hostPorts: hostPorts, hostReach: hostReach, diskFlush: diskFlush, cacheDisk: cacheDisk,
-                diskSizes: diskSizes, dockerCommand: dockerCommand)
+                diskSizes: diskSizes, dockerCommand: dockerCommand, anonymousVolumes: anonymousVolumes)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
@@ -458,6 +467,7 @@ enum MachineCommands {
             print("host reach: \(hostReach)")
             print("disk flush: \(diskFlush.summary)")
             print("disks:      \(diskSizesLine(diskSizes))")
+            if let anonymousVolumes { print("volumes:    \(anonymousVolumes.summary)") }
         }
         print(
             "docker cmd: \(UpdateCommands.dockerCommandLine(dockerCommand).replacingOccurrences(of: "Docker command — ", with: ""))"
@@ -787,7 +797,7 @@ enum MachineCommands {
         "--mode", "--default-scope", "--allow-scopes", "--tools", "--go-trimpath", "--pnpm-legacy-env",
         "--register-buildx", "--share-l0", "--go-proxy", "--npm-registry", "--max-bytes", "--max-age-days",
         "--min-free-bytes", "--default-trust", "--proxy-untrusted", "--docker-socket",
-        "--default-limits", "--privileged", "--image-names",
+        "--default-limits", "--privileged", "--image-names", "--prune-anonymous-volumes",
     ]
 
     /// `machine capacity`: the report `GetMachineCapacity` answers, read
@@ -863,7 +873,7 @@ enum MachineCommands {
                     + "[--max-age-days N|off] [--min-free-bytes SIZE|off] "
                     + "[--default-trust trusted|untrusted] [--proxy-untrusted on|off] "
                     + "[--docker-socket trusted|any] [--default-limits job|none] [--privileged off|host|trusted] "
-                    + "[--image-names shared|family] "
+                    + "[--image-names shared|family] [--prune-anonymous-volumes off|on|DURATION] "
                     + "[--go-trimpath on|off] [--pnpm-legacy-env on|off] [--register-buildx on|off]")
         }
         let parsed = try parseArgs(
@@ -997,6 +1007,9 @@ enum MachineCommands {
             }
             policy.imageNames = names
         }
+        if let raw = parsed.value("--prune-anonymous-volumes") {
+            policy.pruneAnonymousVolumesAfterSeconds = try pruneAnonymousVolumesSeconds(raw)
+        }
         if let raw = parsed.value("--go-proxy") {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
             policy.goProxy = ["off", "none", ""].contains(trimmed.lowercased()) ? nil : trimmed
@@ -1039,6 +1052,33 @@ enum MachineCommands {
             throw UsageError(message: "machine cache policy: \(withoutCode(errorMessage(error)))")
         }
         return policy
+    }
+
+    /// `--prune-anonymous-volumes`: nil for off, an hour for on, else a
+    /// duration (`30m`, `6h`, `7d`, or seconds) from 5 minutes to 365 days.
+    static func pruneAnonymousVolumesSeconds(_ raw: String) throws -> Int? {
+        let flag = "--prune-anonymous-volumes"
+        let trimmed = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        switch trimmed {
+        case "off", "none", "0", "false", "no": return nil
+        case "on", "true", "yes": return HVFMachineCachePolicy.defaultPruneAnonymousVolumesAfterSeconds
+        default: break
+        }
+        let seconds: Int64
+        do {
+            seconds = try CacheCommands.parseDurationSeconds(trimmed, flag: flag)
+        } catch {
+            throw UsageError(
+                message: "machine cache policy: \(flag) wants off, on (1h) or a duration such as 30m, 6h or 7d, "
+                    + "got '\(raw)'")
+        }
+        let range = HVFMachineCachePolicy.pruneAnonymousVolumesRange
+        guard seconds >= Int64(range.lowerBound), seconds <= Int64(range.upperBound) else {
+            throw UsageError(
+                message: "machine cache policy: \(flag) '\(raw)' is outside 5m to 365d (the engine looks every 5 "
+                    + "minutes)")
+        }
+        return Int(seconds)
     }
 
     /// Parses human byte sizes like "20g", "512m", "1024k", or raw byte count.
@@ -1171,6 +1211,7 @@ enum MachineCommands {
                     : " (a container naming no limit gets 1 CPU, 1 GiB and 512 processes)"))
         print(privilegedLine(policy))
         print(imageNamesLine(policy))
+        print(pruneAnonymousVolumesLine(policy))
         if let gp = policy.goProxy { print("go proxy (L0):   \(gp)") }
         if let nr = policy.npmRegistry { print("npm proxy (L0):  \(nr)") }
         if let maxB = policy.maxBytes { print("budget ceiling:  \(CacheCommands.formatBytes(maxB))") }
@@ -1197,6 +1238,17 @@ enum MachineCommands {
             }
         return "image names:     \(policy.effectiveImageNames.rawValue)"
             + (policy.imageNames == nil ? " (not set)" : "") + " (\(meaning))"
+    }
+
+    /// The `anon volumes:` line of `machine cache policy`.
+    static func pruneAnonymousVolumesLine(_ policy: HVFMachineCachePolicy) -> String {
+        guard let seconds = policy.pruneAnonymousVolumesAfterSeconds else {
+            return "anon volumes:    kept (not set) (an anonymous volume no container references stays until "
+                + "docker volume prune, as on Docker)"
+        }
+        return "anon volumes:    removed after \(HVFAnonymousVolumes.duration(seconds)) unreferenced (an anonymous "
+            + "volume no container has referenced for \(HVFAnonymousVolumes.duration(seconds)) is removed; named "
+            + "volumes never are)"
     }
 
     /// The `privileged:` line of `machine cache policy`.

@@ -151,6 +151,7 @@ var micropodRouteKeys = map[string]bool{
 	"micropod/storage":             true,
 	"micropod/traces":              true,
 	"micropod/traces/clear":        true,
+	"micropod/volumes/anonymous":   true,
 }
 
 // watchRequest reports whether a request only reads the engine's own state:

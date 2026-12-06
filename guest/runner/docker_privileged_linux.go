@@ -300,64 +300,6 @@ func specWithPrivileged(original []byte) ([]byte, error) {
 	return json.Marshal(spec)
 }
 
-// imageVolumes are the VOLUME paths an image's config declares, from the
-// image status's verbose info; nil when it declares none or the info cannot
-// be read.
-func imageVolumes(info string) []string {
-	if info == "" {
-		return nil
-	}
-	var details struct {
-		ImageSpec struct {
-			Config struct {
-				Volumes map[string]struct{}
-			}
-		}
-	}
-	if err := json.Unmarshal([]byte(info), &details); err != nil {
-		return nil
-	}
-	var out []string
-	for p := range details.ImageSpec.Config.Volumes {
-		if path.IsAbs(p) {
-			out = append(out, path.Clean(p))
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-// withImageVolumes gives a privileged container an anonymous volume at each
-// of its image's VOLUME paths, as dockerd gives every container (and as
-// normalizeDockerMounts gives the request's own -v PATH): docker:dind keeps
-// /var/lib/docker there, and its overlay storage cannot live on the
-// container's own overlay root. A path the request already mounts something
-// at is left as it is.
-func (c *dockerConfig) withImageVolumes(volumes []string) {
-	if !c.HostConfig.Privileged || len(volumes) == 0 {
-		return
-	}
-	mounts, err := c.mounts()
-	if err != nil {
-		return // the create's own checks report it
-	}
-	for _, p := range volumes {
-		if slices.ContainsFunc(mounts, func(m dockerMount) bool { return path.Clean(m.Target) == p }) {
-			continue
-		}
-		if _, ok := c.HostConfig.Tmpfs[p]; ok {
-			continue
-		}
-		if c.Volumes == nil {
-			c.Volumes = map[string]struct{}{}
-		}
-		c.Volumes[p] = struct{}{}
-		name := engineID()
-		c.AnonymousVolumes = append(c.AnonymousVolumes, name)
-		c.HostConfig.Mounts = append(c.HostConfig.Mounts, dockerMount{Type: "volume", Source: name, Target: p})
-	}
-}
-
 // privilegedSysctls keeps the machine's kernel settings as they were before
 // the boot's first privileged container started, and puts back those
 // privileged containers changed once none runs. kubelet sets kernel.panic, kernel.panic_on_oops,

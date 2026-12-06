@@ -40,6 +40,7 @@ enum CacheCommands {
                                 [--default-trust trusted|untrusted] [--proxy-untrusted on|off]
                                 [--docker-socket trusted|any] [--default-limits job|none]
                                 [--privileged off|host|trusted] [--image-names shared|family]
+                                [--prune-anonymous-volumes off|on|DURATION]
                                 [--go-trimpath on|off] [--pnpm-legacy-env on|off]
                                 [--register-buildx on|off]
                                     View or hot-update machine cache policy (L0 sharing, rig
@@ -53,7 +54,11 @@ enum CacheCommands {
                                     no CPU quota and the machine's memory, not 1 CPU and 1 GiB;
                                     --privileged host lets the machine's own Docker socket create
                                     privileged containers (kind, docker-in-docker), trusted also
-                                    a trusted job's socket (off, the default: refused everywhere)
+                                    a trusted job's socket (off, the default: refused everywhere);
+                                    --prune-anonymous-volumes on (1h) or a duration such as 6h has
+                                    the engine remove an anonymous volume no container has
+                                    referenced for that long (off, the default: kept until
+                                    docker volume prune, as Docker keeps them)
 
         Target resolution: uses MICROPOD_HVF_ROOT (~/.micropod/hvf) by default, or falls back
         to a running CI worker socket (MICROPOD_CI_HOME) when no HVF machine is serving.
@@ -498,7 +503,7 @@ enum CacheCommands {
 
     // MARK: Formatting & Parsing Helpers
 
-    static func parseDurationSeconds(_ raw: String) throws -> Int64 {
+    static func parseDurationSeconds(_ raw: String, flag: String = "--older-than") throws -> Int64 {
         let trimmed = raw.trimmingCharacters(in: .whitespaces).lowercased()
         let scale: Int64
         let numPart: Substring
@@ -519,10 +524,10 @@ enum CacheCommands {
             numPart = trimmed[...]
         }
         guard let value = Int64(numPart), value > 0 else {
-            throw UsageError(message: "--older-than wants a duration like 14d, 12h, 30m, or seconds, got '\(raw)'")
+            throw UsageError(message: "\(flag) wants a duration like 14d, 12h, 30m, or seconds, got '\(raw)'")
         }
         let (secs, overflow) = value.multipliedReportingOverflow(by: scale)
-        guard !overflow else { throw UsageError(message: "--older-than '\(raw)' is too large") }
+        guard !overflow else { throw UsageError(message: "\(flag) '\(raw)' is too large") }
         return secs
     }
 

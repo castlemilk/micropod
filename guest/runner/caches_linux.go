@@ -900,6 +900,11 @@ type cachePolicy struct {
 	// memory limit (memory_pressure.go); nil is the defaults. Host-owned;
 	// the host passes it from machine.json `cache` as a key it does not know.
 	MemoryPressure *memoryPressurePolicy `json:"memoryPressure,omitempty"`
+	// PruneAnonymousVolumesAfterSeconds has the engine remove an anonymous
+	// volume once no container has referenced it for that many seconds
+	// (docker_anonymous_volumes_linux.go): 0, the shipped default, removes
+	// none, as dockerd removes none of its own accord. Host-owned.
+	PruneAnonymousVolumesAfterSeconds int64 `json:"pruneAnonymousVolumesAfterSeconds,omitempty"`
 }
 
 // memoryPressure is the memory-pressure rule's policy: the machine's, else
@@ -1022,6 +1027,7 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 		SealedGo      json.RawMessage `json:"sealedGo"`
 		TrimStamp     *bool           `json:"goViewTrimStamp"`
 		Pressure      json.RawMessage `json:"memoryPressure"`
+		PruneAnon     json.RawMessage `json:"pruneAnonymousVolumesAfterSeconds"`
 	}
 	if err := json.Unmarshal(b, &wire); err != nil {
 		return pol, err
@@ -1093,6 +1099,13 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 			log.Printf("cache policy: %v: the memory-pressure rule keeps its defaults (kill after %d s at full avg10 %d %%)", err, defaultMemoryPressureSeconds, defaultMemoryPressureFullAvg10)
 		}
 		pol.MemoryPressure = &mp
+	}
+	if wire.PruneAnon != nil {
+		grace, err := parseAnonymousVolumeGrace(wire.PruneAnon)
+		if err != nil {
+			log.Printf("cache policy: %v: anonymous volumes are kept, as on Docker (no removal of unreferenced ones)", err)
+		}
+		pol.PruneAnonymousVolumesAfterSeconds = grace
 	}
 	if wire.Mode != nil {
 		switch *wire.Mode {
