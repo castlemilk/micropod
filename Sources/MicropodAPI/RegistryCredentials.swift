@@ -93,6 +93,9 @@ struct KeychainRegistryCredentials: RegistryCredentialBackend {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
+            // Never a prompt (a headless rig would hang on one): a query that
+            // would need one fails, and is the 503 that says so.
+            kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail,
         ]
         if let server { query[kSecAttrAccount as String] = server }
         return query
@@ -156,7 +159,9 @@ struct KeychainRegistryCredentials: RegistryCredentialBackend {
         ]
         let status = SecItemUpdate(query(credential.server) as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
-            try check(SecItemAdd(query(credential.server).merging(attributes) { $1 } as CFDictionary, nil))
+            var add = query(credential.server).merging(attributes) { $1 }
+            add.removeValue(forKey: kSecUseAuthenticationUI as String)
+            try check(SecItemAdd(add as CFDictionary, nil))
             return
         }
         try check(status)
@@ -175,57 +180,98 @@ struct MicropodKeychainError: Error {
     let message: String
 }
 
-extension APIHandlers {
-    static let registryCredentialsOwnerOnly =
-        "registry credentials are served only on the owner's private API socket (~/.micropod/api.sock); "
-        + "nothing was read or written"
+/// The registry logins' requests, wherever they arrive: listing (no
+/// secret) for any of the owner's processes; reading, storing or removing a
+/// login only for a peer `secretPeer` admits (Micropod's signed docker
+/// command, CLI or app, checked by code identity on the dedicated socket).
+struct RegistryCredentialService: Sendable {
+    let store: RegistryCredentialBackend
 
-    /// `/v1/registry/credentials[/{host}]`, on the owner's socket only.
-    func registryCredentials(_ request: HTTPRequest, _ segments: [String]) throws -> HTTPResponse {
-        guard RequestOrigin.ownerSocket else { throw OwnerSocketOnly(message: Self.registryCredentialsOwnerOnly) }
-        let store = registryCredentialStore
+    /// (status, JSON body). `secretPeer` is asked only for a request that
+    /// reads, stores or removes a secret, before the store is: nil admits the
+    /// peer, a string is why not (403).
+    func handle(method: HTTPMethod, segments: [String], body: Data, secretPeer: () -> String?) -> (Int, Data) {
+        func json(_ status: Int, _ object: [String: Any]) -> (Int, Data) {
+            (status, (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data())
+        }
+        func encoded<T: Encodable>(_ status: Int, _ value: T) -> (Int, Data) {
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return (status, (try? enc.encode(value)) ?? Data())
+        }
         do {
             if segments.count == 3 {
-                guard request.method == .get else {
-                    return .json(405, ["error": "registry credentials: \(request.method.rawValue) needs a server"])
+                guard method == .get else {
+                    return json(405, ["error": "registry credentials: \(method.rawValue) needs a server"])
                 }
-                return try encodeJSONResponse(200, ["credentials": try store.list()])
+                return encoded(200, ["credentials": try store.list()])
             }
             guard segments.count == 4, let raw = segments[3].removingPercentEncoding,
                 let server = RegistryServer.key(raw)
-            else { throw BadRequest(message: "registry credentials: expected /v1/registry/credentials/{host[:port]}") }
-            switch request.method {
+            else {
+                return json(400, ["error": "registry credentials: expected /v1/registry/credentials/{host[:port]}"])
+            }
+            guard [.get, .put, .delete].contains(method) else {
+                return json(405, ["error": "registry credentials: \(method.rawValue) is not served"])
+            }
+            if let refused = secretPeer() {
+                return json(403, ["code": "permission_denied", "error": refused])
+            }
+            switch method {
             case .get:
                 guard let credential = try store.get(server) else {
-                    return .json(404, ["error": "no Micropod login for \(server)"])
+                    return json(404, ["error": "no Micropod login for \(server)"])
                 }
-                return try encodeJSONResponse(200, credential)
+                return encoded(200, credential)
             case .put:
                 let fields = try RequestFields(
-                    request.body, allowed: ["username", "password", "identityToken"], what: "registry credentials")
+                    body, allowed: ["username", "password", "identityToken"], what: "registry credentials")
                 let username = try fields.string("username") ?? ""
                 let password = try fields.string("password") ?? ""
                 let token = try fields.string("identityToken") ?? ""
                 guard password.isEmpty != token.isEmpty else {
-                    throw BadRequest(message: "registry credentials: give a password or an identityToken, not both")
+                    return json(400, ["error": "registry credentials: give a password or an identityToken, not both"])
                 }
                 guard token.isEmpty ? !username.isEmpty : true, !username.contains(":") else {
-                    throw BadRequest(message: "registry credentials: a password needs a username, without ':'")
+                    return json(400, ["error": "registry credentials: a password needs a username, without ':'"])
                 }
                 try store.store(
                     RegistryCredential(
                         server: server, username: username, password: password.isEmpty ? nil : password,
                         identityToken: token.isEmpty ? nil : token))
-                return try encodeJSONResponse(200, RegistryCredentialSummary(server: server, username: username))
-            case .delete:
-                return .json(200, ["server": server, "removed": try store.erase(server)])
+                return encoded(200, RegistryCredentialSummary(server: server, username: username))
             default:
-                return .json(405, ["error": "registry credentials: \(request.method.rawValue) is not served"])
+                return json(200, ["server": server, "removed": try store.erase(server)])
             }
+        } catch let error as BadRequest {
+            return json(400, ["error": error.message])
         } catch let error as RegistryCredentialsUnavailable {
-            return .json(503, ["error": error.message])
+            return json(503, ["error": error.message])
         } catch let error as MicropodKeychainError {
-            return .json(500, ["error": error.message])
+            return json(500, ["error": error.message])
+        } catch {
+            return json(500, ["error": "registry credentials: \(error.localizedDescription)"])
         }
+    }
+}
+
+extension APIHandlers {
+    static let registryCredentialsOwnerOnly =
+        "registry credentials are listed only on the owner's private API socket (~/.micropod/api.sock); "
+        + "nothing was read or written"
+    static let registryCredentialsSecretSocket =
+        "a registry login's secret is served only to Micropod's signed docker command, on "
+        + "~/.micropod/registry.sock; this socket lists the logins (server and username) only"
+
+    /// `/v1/registry/credentials` on the API's sockets: the list, on the
+    /// owner's socket only. A secret is never read, stored or removed here:
+    /// this socket cannot tell which program asks (RegistryCredentialSocket).
+    func registryCredentials(_ request: HTTPRequest, _ segments: [String]) throws -> HTTPResponse {
+        guard RequestOrigin.ownerSocket else { throw OwnerSocketOnly(message: Self.registryCredentialsOwnerOnly) }
+        let service = RegistryCredentialService(store: registryCredentialStore)
+        let (status, body) = service.handle(
+            method: request.method, segments: segments, body: request.body,
+            secretPeer: { Self.registryCredentialsSecretSocket })
+        return .data(status, "application/json", body)
     }
 }

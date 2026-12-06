@@ -129,6 +129,17 @@ struct MicropodAPI {
             // Only a socket that is actually serving is advertised.
             var ownerSocket: String?
             if let unixSockPath { ownerSocket = await startOwnerSocket(server, path: unixSockPath) }
+            // Registry logins' secrets, only to Micropod's signed code.
+            var registrySocket: RegistryCredentialSocket?
+            if let path = RegistryCredentialSocket.path() {
+                let socket = RegistryCredentialSocket(path: path, store: api.registryCredentialStore)
+                do {
+                    try socket.start()
+                    registrySocket = socket
+                } catch {
+                    fputs("Registry credentials socket unix://\(path) failed, not serving it: \(error)\n", stderr)
+                }
+            }
             try server.startListening()
             print(
                 "Micropod API listening on http://127.0.0.1:\(port), http://[::1]:\(port)"
@@ -138,7 +149,10 @@ struct MicropodAPI {
             fflush(stdout)
             // Serve until killed. A continuation that is never resumed would
             // park this task too, but the runtime reports it as leaked.
-            while true { try await Task.sleep(for: .seconds(86_400)) }
+            while true {
+                try await Task.sleep(for: .seconds(86_400))
+                withExtendedLifetime(registrySocket) {}
+            }
         } catch {
             fputs("API failed to start: \(error)\n", stderr)
             exit(1)

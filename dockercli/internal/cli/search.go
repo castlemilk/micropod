@@ -97,7 +97,7 @@ func (c *CLI) searchCommand() *cobra.Command {
 				fmt.Fprintln(c.streams.Err, `WARNING: the "is-automated" filter is deprecated, and searching for "is-automated=true" will not yield any results in future.`)
 			}
 			index, _ := splitSearchTerm(term)
-			auth, hint := c.registryAuth(cmd.Context(), index)
+			auth, hint := c.registryAuth(cmd.Context(), index, true)
 			client, ctx, err := c.api(cmd)
 			if err != nil {
 				return err
@@ -115,8 +115,10 @@ func (c *CLI) searchCommand() *cobra.Command {
 			var api *engine.APIError
 			switch {
 			case errors.As(err, &api) && (api.Status == http.StatusNotImplemented || api.Status == http.StatusNotFound):
-				// An engine that does not search: as dockerd would.
-				results, err = searchRegistry(ctx, term, limit, flt, auth)
+				// An engine that does not search: as dockerd would, the
+				// login sent to the registry itself only.
+				direct, _ := c.registryAuth(ctx, index, false)
+				results, err = searchRegistry(ctx, term, limit, flt, direct)
 				if err != nil {
 					return withAuthHint(err, hint)
 				}
@@ -153,6 +155,25 @@ var searchIndexURL = func(index string) string {
 		return "https://index.docker.io/v1/"
 	}
 	return "https://" + index + "/v1/"
+}
+
+// searchClient asks a registry's search API: HTTPS only, including every
+// redirect, and a login (Authorization) never follows a redirect to another
+// host, a subdomain included (a variable for tests).
+var searchClient = &http.Client{
+	Timeout: 30 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if req.URL.Scheme != "https" {
+			return fmt.Errorf("refusing a redirect to %s: not HTTPS", req.URL.Redacted())
+		}
+		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			req.Header.Del("Authorization")
+		}
+		return nil
+	},
 }
 
 // daemonError is an error as dockerd would answer it.
@@ -224,7 +245,7 @@ func searchRegistry(ctx context.Context, term string, limit int, flt opts.Filter
 	if auth.Username != "" && auth.Password != "" {
 		req.SetBasicAuth(auth.Username, auth.Password)
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := searchClient.Do(req)
 	if err != nil {
 		return nil, daemonError(http.StatusInternalServerError, "%v", err)
 	}

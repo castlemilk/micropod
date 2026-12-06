@@ -244,7 +244,7 @@ type runEnv struct {
 	fake                  *fakeengine.Engine
 	recordHost            string
 	// creds is Micropod's API's registry logins (micropod-docker's
-	// MICROPOD_API_SOCK; the oracle keeps its own in config.json).
+	// MICROPOD_REGISTRY_SOCK; the oracle keeps its own in config.json).
 	creds *fakeengine.Credentials
 }
 
@@ -275,7 +275,7 @@ func (e runEnv) environ(st Step) map[string]string {
 		"MICROPOD_HVF_ROOT": e.machine, "TZ": "UTC", "CONF_FROM_ENV": "from-env",
 	}
 	if e.creds != nil {
-		env["MICROPOD_API_SOCK"] = e.creds.Socket
+		env["MICROPOD_REGISTRY_SOCK"] = e.creds.Socket
 	}
 	for k, v := range st.Env {
 		env[k] = e.expand(v)
@@ -671,6 +671,15 @@ func newEnv(t *testing.T, c Case) runEnv {
 		}
 		t.Cleanup(fake.Close)
 		e.fake = fake
+		// The machine's socket is a link to the fake's, as
+		// ~/.micropod/docker.sock links to the machine's: a step may reach
+		// the fake as this Mac's own engine ({MACHINE_SOCKET}).
+		if err := os.MkdirAll(filepath.Join(e.machine, "run"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(fake.Socket, filepath.Join(e.machine, "run", "docker.sock")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if c.Engine != "" {
 		cas, err := cassette.Load(filepath.Join("..", "testdata", "cassettes", c.Engine+".json"))

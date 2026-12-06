@@ -1,6 +1,7 @@
 // Package credentials keeps registry logins for Micropod's docker command:
 // in Micropod's own store (the login keychain, behind Micropod's signed API
-// on the owner's private socket, ~/.micropod/api.sock), never as plaintext
+// on its registry socket, ~/.micropod/registry.sock, which serves a secret
+// only to Micropod's signed code), never as plaintext
 // in ~/.docker/config.json, and with no docker-credential-* helper run.
 // What docker's config.json already holds (its "auths" and the
 // DOCKER_AUTH_CONFIG environment variable) is read, never written.
@@ -64,12 +65,12 @@ type Login struct {
 	IdentityToken string `json:"identityToken,omitempty"`
 }
 
-// SocketEnv names the API socket, as for Micropod's API server; "off" is
-// none.
-const SocketEnv = "MICROPOD_API_SOCK"
+// SocketEnv names the registry socket, as for Micropod's API server; "off"
+// is none.
+const SocketEnv = "MICROPOD_REGISTRY_SOCK"
 
-// Socket is the owner's API socket: MICROPOD_API_SOCK, else
-// ~/.micropod/api.sock; "" when MICROPOD_API_SOCK is "off".
+// Socket is Micropod's registry socket: MICROPOD_REGISTRY_SOCK, else
+// ~/.micropod/registry.sock; "" when MICROPOD_REGISTRY_SOCK is "off".
 func Socket(getenv func(string) string, home string) string {
 	switch v := getenv(SocketEnv); {
 	case v == "off":
@@ -80,7 +81,7 @@ func Socket(getenv func(string) string, home string) string {
 		}
 		return v
 	}
-	return filepath.Join(home, ".micropod", "api.sock")
+	return filepath.Join(home, ".micropod", "registry.sock")
 }
 
 // Store is Micropod's store, through its API.
@@ -110,12 +111,12 @@ type UnavailableError struct {
 
 func (e *UnavailableError) Error() string {
 	if e.Socket == "" {
-		return "Micropod's registry logins are off (MICROPOD_API_SOCK=off)"
+		return "Micropod's registry logins are off (MICROPOD_REGISTRY_SOCK=off)"
 	}
 	if e.Reason != "" {
 		return "Micropod's registry logins are unavailable: " + e.Reason
 	}
-	return "Micropod's registry logins are unavailable: its API is not running at " + e.Socket +
+	return "Micropod's registry logins are unavailable: its API is not serving " + e.Socket +
 		" (open Micropod, or start its API, and try again)"
 }
 
@@ -193,6 +194,25 @@ func apiMessage(data []byte) string {
 		return e.Error
 	}
 	return e.Message
+}
+
+// Has reports whether the store holds a login for the server key, from its
+// list (server and username only: no secret is read).
+func (s *Store) Has(ctx context.Context, key string) (bool, error) {
+	var out struct {
+		Credentials []struct {
+			Server string `json:"server"`
+		} `json:"credentials"`
+	}
+	if _, err := s.do(ctx, http.MethodGet, "", nil, &out); err != nil {
+		return false, err
+	}
+	for _, c := range out.Credentials {
+		if c.Server == key {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Get is the login for the server key; nil when there is none.

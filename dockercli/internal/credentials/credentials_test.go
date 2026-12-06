@@ -170,7 +170,7 @@ func TestAStoreThatCannotBeAskedSaysWhy(t *testing.T) {
 	ctx := context.Background()
 	var unavailable *UnavailableError
 	_, err := NewStore(filepath.Join(t.TempDir(), "api.sock")).Get(ctx, "ghcr.io")
-	if !errors.As(err, &unavailable) || !strings.Contains(err.Error(), "its API is not running at ") {
+	if !errors.As(err, &unavailable) || !strings.Contains(err.Error(), "its API is not serving ") {
 		t.Errorf("no API: %v", err)
 	}
 	locked := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -195,7 +195,7 @@ func TestAStoreThatCannotBeAskedSaysWhy(t *testing.T) {
 	if got := Socket(func(k string) string { return map[string]string{SocketEnv: "off"}[k] }, "/h"); got != "" {
 		t.Errorf("off: %q", got)
 	}
-	if got := Socket(func(string) string { return "" }, "/h"); got != "/h/.micropod/api.sock" {
+	if got := Socket(func(string) string { return "" }, "/h"); got != "/h/.micropod/registry.sock" {
 		t.Errorf("default: %q", got)
 	}
 }

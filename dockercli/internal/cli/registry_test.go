@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/castlemilk/micropod/dockercli/conformance/fakeengine"
+	"github.com/castlemilk/micropod/dockercli/internal/credentials"
 )
 
 // registryFixture is a fake Micropod engine, Micropod's API's logins, and a
@@ -36,8 +38,22 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 	}
 	t.Cleanup(creds.Close)
 	home, config := t.TempDir(), t.TempDir()
+	// A short path: a unix socket's is limited to 104 bytes.
+	machine, err := os.MkdirTemp("", "mpm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(machine) })
+	// The fake is this Mac's own engine: the machine's socket links to it,
+	// as ~/.micropod/docker.sock links to the machine's.
+	if err := os.MkdirAll(filepath.Join(machine, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(engine.Socket, filepath.Join(machine, "run", "docker.sock")); err != nil {
+		t.Fatal(err)
+	}
 	return &registryFixture{t: t, engine: engine, creds: creds, config: config, env: map[string]string{
-		"HOME": home, "DOCKER_CONFIG": config, "DOCKER_HOST": engine.Host, "MICROPOD_API_SOCK": creds.Socket,
+		"HOME": home, "DOCKER_CONFIG": config, "MICROPOD_HVF_ROOT": machine, "MICROPOD_REGISTRY_SOCK": creds.Socket,
 	}}
 }
 
@@ -72,9 +88,9 @@ func TestALoginIsKeptByMicropodNeverInConfigJSON(t *testing.T) {
 	}
 	// With Micropod's API unreachable, a login fails rather than fall back
 	// to plaintext.
-	f.env["MICROPOD_API_SOCK"] = filepath.Join(t.TempDir(), "gone.sock")
+	f.env["MICROPOD_REGISTRY_SOCK"] = filepath.Join(t.TempDir(), "gone.sock")
 	r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.example")
-	if r.code != 1 || !strings.HasPrefix(r.err, "error saving credentials: Micropod's registry logins are unavailable: its API is not running at ") {
+	if r.code != 1 || !strings.HasPrefix(r.err, "error saving credentials: Micropod's registry logins are unavailable: its API is not serving ") {
 		t.Fatalf("%+v", r)
 	}
 	if _, err := os.Stat(filepath.Join(f.config, "config.json")); !os.IsNotExist(err) {
@@ -184,4 +200,110 @@ func TestPlatformsAreReadAsContainerdReadsThem(t *testing.T) {
 			t.Errorf("%q: %+v, want an error", spec, got)
 		}
 	}
+}
+
+// Micropod's stored logins go only to this Mac's own engine, decided by
+// the socket's path, never by what the engine answers: an engine elsewhere
+// (here the same fake, answering Micropod-Engine: 1, on its own socket)
+// gets no stored login, one stderr line says so, and `login` through it is
+// refused. A login the user gave docker (config.json) is still sent: that
+// is their own choice.
+func TestStoredLoginsGoOnlyToThisMacsEngine(t *testing.T) {
+	f := newRegistryFixture(t)
+	if r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.example"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	elsewhere, err := fakeengine.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer elsewhere.Close()
+	f.env["DOCKER_HOST"] = elsewhere.Host
+	r := f.run("", "pull", "registry.example/team/app:1")
+	line := "micropod docker: Micropod's login for registry.example is not sent to " + elsewhere.Host +
+		": it is not this Mac's Micropod engine\n"
+	if r.code != 1 || !strings.HasPrefix(r.err, line) || !strings.Contains(r.err, "unauthorized") {
+		t.Fatalf("%+v", r)
+	}
+	reqs := elsewhere.Requests()
+	if len(reqs) != 1 || string(reqs[0].Auth) != "{}" {
+		t.Fatalf("the engine elsewhere received %+v", reqs)
+	}
+	if r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.example"); r.code != 1 ||
+		!strings.Contains(r.err, "is not this Mac's Micropod engine; Micropod logs in only through its own engine") {
+		t.Fatalf("login through an engine elsewhere: %+v", r)
+	}
+	// docker's own plaintext login is the user's choice: sent as set.
+	if err := os.WriteFile(filepath.Join(f.config, "config.json"),
+		[]byte(`{"auths":{"registry.example":{"auth":"b2stdXNlcjpvay1wYXNz"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere.Reset()
+	if r := f.run("", "pull", "registry.example/team/app:1"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if reqs := elsewhere.Requests(); len(reqs) != 1 || !strings.Contains(string(reqs[0].Auth), `"username":"ok-user"`) {
+		t.Fatalf("config.json's login was not sent: %+v", reqs)
+	}
+	// A socket of the machine's run directory is this Mac's engine.
+	delete(f.env, "DOCKER_HOST")
+	if r := f.run("", "pull", "registry.example/team/app:1"); r.code != 0 || r.err != "" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// search's own request to a registry: HTTPS only, and a login never
+// follows a redirect to another host, a subdomain included.
+func TestSearchNeverSendsALoginToAnotherHost(t *testing.T) {
+	var seen []string
+	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Host+" "+r.Header.Get("Authorization"))
+		switch r.Host {
+		case "registry.test":
+			http.Redirect(w, r, "https://mirror.registry.test/v1/search?"+r.URL.RawQuery, http.StatusFound)
+		case "plain.test":
+			http.Redirect(w, r, "http://mirror.plain.test/v1/search", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte(`{"results":[{"name":"busybox","star_count":1}]}`))
+		}
+	}))
+	defer registry.Close()
+	addr := registry.Listener.Addr().String()
+	oldClient, oldURL := searchClient, searchIndexURL
+	defer func() { searchClient, searchIndexURL = oldClient, oldURL }()
+	client := *searchClient
+	transport := registry.Client().Transport.(*http.Transport).Clone()
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
+	transport.TLSClientConfig.InsecureSkipVerify = true
+	client.Transport = transport
+	searchClient = &client
+	searchIndexURL = func(index string) string { return "https://" + index + "/v1/" }
+
+	f := newRegistryFixture(t)
+	if r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.test"); r.code != 1 {
+		// The fake engine's /auth knows only its own registry; store directly.
+		t.Logf("%+v", r)
+	}
+	if err := credentialsPut(f, "registry.test", "ok-user", "ok-pass"); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run("", "search", "registry.test/busybox"); r.code != 0 || !strings.Contains(r.out, "busybox") {
+		t.Fatalf("%+v", r)
+	}
+	want := []string{"registry.test Basic b2stdXNlcjpvay1wYXNz", "mirror.registry.test "}
+	if strings.Join(seen, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("the registry saw\n%s\nwant\n%s", strings.Join(seen, "\n"), strings.Join(want, "\n"))
+	}
+	if r := f.run("", "search", "plain.test/busybox"); r.code != 1 || !strings.Contains(r.err, "not HTTPS") {
+		t.Fatalf("a redirect to http: %+v", r)
+	}
+}
+
+// credentialsPut stores a login in the fixture's store, as login would.
+func credentialsPut(f *registryFixture, server, user, password string) error {
+	return credentials.NewStore(f.creds.Socket).Put(context.Background(),
+		credentials.Login{Server: server, Username: user, Password: password})
 }

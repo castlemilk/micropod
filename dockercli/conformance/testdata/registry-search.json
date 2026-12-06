@@ -9,7 +9,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -37,7 +37,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -64,7 +64,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -92,7 +92,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -120,7 +120,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -149,7 +149,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -177,7 +177,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -205,7 +205,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -235,7 +235,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -263,7 +263,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -291,7 +291,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -319,7 +319,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -347,7 +347,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -375,7 +375,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -403,7 +403,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -428,7 +428,7 @@
         "search"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -448,7 +448,7 @@
         "registry.example/team/app"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -476,7 +476,7 @@
         "--password-stdin"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "stdout",
       "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
@@ -504,7 +504,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -529,7 +529,7 @@
         "logout"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {

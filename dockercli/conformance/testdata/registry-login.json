@@ -8,7 +8,7 @@
         "--password-stdin"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -32,7 +32,7 @@
         "--password-stdin"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -53,7 +53,7 @@
         ""
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -76,7 +76,7 @@
         ""
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -98,7 +98,7 @@
         "--password-stdin"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -119,7 +119,7 @@
         "b"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -141,7 +141,7 @@
         "registry.example"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -161,7 +161,7 @@
         "registry.example"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -184,7 +184,7 @@
         "registry.example"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "stdin": "nope\n",
@@ -211,7 +211,7 @@
         "registry.example/team/app:1"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -240,7 +240,7 @@
         "registry.example"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "stdout",
       "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
@@ -268,7 +268,7 @@
         "registry.example/team/app:1"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -295,7 +295,7 @@
         "registry.example/team/app:2"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -321,7 +321,7 @@
         "registry.example/team/app:1"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -348,7 +348,7 @@
         "registry.example/team/app:2"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -375,7 +375,7 @@
         "registry.example/team/app"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -401,7 +401,7 @@
         "registry.example/team/app"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -429,7 +429,7 @@
         "registry.example/team/app:1"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -456,7 +456,7 @@
         "registry.example/team/app:1"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -476,7 +476,7 @@
         "registry.example/team/app@sha256:0000000000000000000000000000000000000000000000000000000000000000"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -496,7 +496,7 @@
         "registry.example/team/nothing:1"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -523,7 +523,7 @@
         "registry.example/team/app:1"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -549,7 +549,7 @@
         "registry.example"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -575,7 +575,7 @@
         "registry.example"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -595,7 +595,7 @@
         "registry.example/team/app:1"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -621,7 +621,7 @@
         "registry.example/team/app:1"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -647,7 +647,7 @@
         "registry.example"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -671,7 +671,7 @@
         "https://registry.example/v2/"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "stdout",
       "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
@@ -698,7 +698,7 @@
         "https://registry.example/v2/"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -721,7 +721,7 @@
         "registry.example"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "stdin": "token-pass\n",
@@ -748,7 +748,7 @@
         "registry.example/team/app:1"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -774,7 +774,7 @@
         "registry.example"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -796,7 +796,7 @@
         "--password-stdin"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "stdout",
       "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
@@ -824,7 +824,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -849,7 +849,7 @@
         "logout"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -872,7 +872,7 @@
         "docker.io"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "stdout",
       "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
@@ -900,7 +900,7 @@
         "docker.io"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -920,7 +920,7 @@
         "busybox"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "anyRequests": "`docker logout docker.io` leaves docker's own Docker Hub login (its key is https://index.docker.io/v1/), so docker still sends it; Micropod's command removed its Docker Hub login",
@@ -946,7 +946,7 @@
         "logout"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -967,7 +967,7 @@
       ],
       "env": {
         "DOCKER_AUTH_CONFIG": "{\"auths\":{\"https://index.docker.io/v1/\":{\"auth\":\"b2stdXNlcjpvay1wYXNz\"}}}",
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -993,7 +993,7 @@
       ],
       "env": {
         "DOCKER_AUTH_CONFIG": "{\"auths\":{\"https://index.docker.io/v1/\":{\"auth\":\"b2stdXNlcjpvay1wYXNz\"}}}",
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {
@@ -1017,7 +1017,7 @@
       ],
       "env": {
         "DOCKER_AUTH_CONFIG": "{\"auths\":{\"https://index.docker.io/v1/\":{\"auth\":\"b2stdXNlcjpvay1wYXNz\"}}}",
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "stdout",
       "why": "docker warns that it stored the password unencrypted in config.json; Micropod's command stores it in the login keychain through Micropod's API and has nothing to warn about",
@@ -1045,7 +1045,7 @@
         "registry.example"
       ],
       "env": {
-        "DOCKER_HOST": "{ENGINE}"
+        "DOCKER_HOST": "{MACHINE_SOCKET}"
       },
       "mode": "exact",
       "micropod": {

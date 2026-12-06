@@ -3,7 +3,9 @@ package conformance
 // Stage 1, registries: login and logout, the login a pull, push and run
 // send (X-Registry-Auth, compared decoded), push, and search. docker keeps
 // its logins in the case's config.json (plaintext, no helper); Micropod's
-// command keeps them in its API's store (a fake on MICROPOD_API_SOCK).
+// command keeps them in its API's store (a fake on MICROPOD_REGISTRY_SOCK).
+// Both reach the fake as this Mac's own engine (the machine's socket, a
+// link to it): Micropod's command sends its stored logins to no other.
 
 func init() {
 	cases = append(cases, registries...)
@@ -17,6 +19,14 @@ const (
 	hubAuth = `{"auths":{"https://index.docker.io/v1/":{"auth":"b2stdXNlcjpvay1wYXNz"}}}`
 )
 
+// onMachine reaches the fake engine through the machine's socket.
+func onMachine(c Case) Case {
+	for i := range c.Steps {
+		c.Steps[i].Env["DOCKER_HOST"] = "{MACHINE_SOCKET}"
+	}
+	return c
+}
+
 func env(k, v string, s Step) Step {
 	if s.Env == nil {
 		s.Env = map[string]string{}
@@ -26,7 +36,7 @@ func env(k, v string, s Step) Step {
 }
 
 var registries = []Case{
-	fake("registry-login",
+	onMachine(fake("registry-login",
 		// Flags refused before anything is asked.
 		exact("login", "--password-stdin"),
 		exact("login", "-u", "a", "-p", "x", "--password-stdin"),
@@ -80,8 +90,8 @@ var registries = []Case{
 		env("DOCKER_AUTH_CONFIG", hubAuth, in("ok-pass\n", step(Stdout, whyUnencrypted,
 			"login", "-u", "ok-user", "--password-stdin", "registry.example"))),
 		exact("logout", "registry.example"),
-	),
-	moby(fake("registry-search",
+	)),
+	onMachine(moby(fake("registry-search",
 		exact("search", "busybox"),
 		exact("search", "--limit", "2", "busybox"),
 		exact("search", "--no-trunc", "busybox"),
@@ -103,5 +113,5 @@ var registries = []Case{
 		in("ok-pass\n", step(Stdout, whyUnencrypted, "login", "-u", "ok-user", "--password-stdin")),
 		exact("search", "busybox"),
 		exact("logout"),
-	)),
+	))),
 }
