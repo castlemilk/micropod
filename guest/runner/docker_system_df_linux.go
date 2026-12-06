@@ -642,11 +642,6 @@ func (s *dockerEngine) containerDiskUsage(ctx context.Context, viewer string, la
 			continue
 		}
 		row := s.containerListRowLocked(c)
-		mounts := c.mountList()
-		row.Mounts = make([]any, 0, len(mounts))
-		for _, m := range mounts {
-			row.Mounts = append(row.Mounts, m)
-		}
 		p := pending{row: dockerDiskUsageContainer{dockerContainerListRow: row}, image: c.ImageID}
 		switch {
 		case c.RootFS != nil && c.RootFS.Ready:

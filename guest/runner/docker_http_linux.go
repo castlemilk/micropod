@@ -379,7 +379,7 @@ type dockerContainerListRow struct {
 	Status          string
 	Labels          map[string]string
 	Ports           []dockerSummaryPort
-	Mounts          []any
+	Mounts          []map[string]any
 	NetworkSettings dockerNetworkSettings
 	created         time.Time
 }
@@ -392,7 +392,7 @@ func (s *dockerEngine) containerListRowLocked(c *dockerContainer) dockerContaine
 		ID: c.ID, Names: []string{"/" + c.Name}, Image: c.Config.Image, ImageID: c.ImageID,
 		Command: strings.Join(append(append([]string{}, c.Config.Entrypoint...), c.Config.Cmd...), " "),
 		Created: c.Created.Unix(), State: status, Status: c.dockerListStatus(time.Now()), Labels: c.Config.Labels,
-		Ports: c.effectivePorts().summary(), Mounts: []any{}, created: c.Created,
+		Ports: c.effectivePorts().summary(), Mounts: c.mountList(), created: c.Created,
 		NetworkSettings: dockerNetworkSettings{Networks: s.dockerContainerNetworks(c)},
 	}
 }
