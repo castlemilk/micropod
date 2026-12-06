@@ -1,7 +1,9 @@
 # `docker compose` in Micropod's docker command: design note
 
 Status: the owner gave the go-ahead (compose-go v2 with the two guard additions, and this PR 4 scope). PR 4 implements
-it; `docs/docker-cli.md`, "Compose", says what is served, what is checked and what differs. The oracle turned out to be
+it; `docs/docker-cli.md`, "Compose", says what is served, what is checked and what differs. `compose` stays out of
+`--micropod-serves` (so the PATH link stays off) until the review of the full command set and the real-world
+conformance projects. The oracle turned out to be
 docker compose v5.8.1: Docker's Compose v2 line is released as v5 now, and v5.8.1 links compose-go v2.17.0.
 
 ## Goal
@@ -73,7 +75,7 @@ runs `compose`.
   SHA-256 pinned, as the docker and buildx oracles are: never shipped, never on a rig's PATH.
 - **Fake-engine cases.** These record both commands' output and engine requests, as Stage 1's do: container create bodies
   with labels, network and volume creates, start order, and down order.
-- **Live suite.** It extends TestLive. It runs on the quiet Micropod-only rig (Gamma-64GB) with tiny projects (busybox
+- **Live suite.** It extends TestLive. It runs on a quiet Micropod-only rig with tiny projects (busybox
   services, a healthcheck, a one-off `run`, a `build:`), one at a time, labelled and cleaned up.
 - **Interoperation.** Projects started by one tool are listed, stopped and removed by the other.
 

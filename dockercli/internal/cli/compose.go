@@ -26,12 +26,14 @@ type composeFlags struct {
 	progress, ansi string
 	parallel       int
 	dryRun         bool
+	// warn prints a warning as docker compose logs one.
+	warn func(format string, args ...any)
 }
 
 // composeCommand is `docker compose`: Micropod's own orchestration of a
 // Compose project (internal/compose), loaded by compose-go.
 func (c *CLI) composeCommand() *cobra.Command {
-	var o composeFlags
+	o := composeFlags{warn: c.composeWarn}
 	group := c.group("compose", "Docker Compose")
 	group.Use = "compose [OPTIONS] COMMAND"
 	// The project options come before the command (docker compose -f x
@@ -53,6 +55,8 @@ func (c *CLI) composeCommand() *cobra.Command {
 		c.composeUpCommand(&o), c.composeDownCommand(&o), c.composePsCommand(&o), c.composeLsCommand(),
 		c.composeRmCommand(&o), c.composeLogsCommand(&o), c.composeExecCommand(&o), c.composePullCommand(&o),
 		c.composeRunCommand(&o), c.composeBuildCommand(&o),
+		c.composeCreateCommand(&o), c.composeImagesCommand(&o), c.composeTopCommand(&o), c.composePortCommand(&o),
+		c.composeWaitCommand(&o), c.composePushCommand(&o), c.composeCpCommand(&o), c.composeEventsCommand(&o),
 		c.composeLifecycleCommand(&o, "start", "Start services"),
 		c.composeLifecycleCommand(&o, "stop", "Stop services"),
 		c.composeLifecycleCommand(&o, "restart", "Restart service containers"),
@@ -119,7 +123,10 @@ var Environ = os.Environ
 func (o *composeFlags) load(cmd *cobra.Command, services []string, extra ...cli.ProjectOptionsFn) (*types.Project, error) {
 	opts := o.Options
 	opts.Env = Environ()
-	return compose.Load(cmd.Context(), opts, services, extra...)
+	// env_file is read into environment and then dropped, as docker
+	// compose loads a project: its config hash covers the values, not the
+	// files.
+	return compose.Load(cmd.Context(), opts, services, append([]cli.ProjectOptionsFn{cli.WithDiscardEnvFile}, extra...)...)
 }
 
 // model is the project's raw model.

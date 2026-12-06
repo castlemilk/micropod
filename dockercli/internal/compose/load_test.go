@@ -85,3 +85,29 @@ func TestComposeBackticksNeverRunAnything(t *testing.T) {
 		t.Fatal("with ParseBacktick set, the trap saw nothing: this test would not notice a backtick running")
 	}
 }
+
+// An include or extends from a git repository or an OCI registry is
+// refused by name, before anything is fetched: Micropod's compose does not
+// reach the network (or run git) to load a project.
+func TestComposeRefusesRemoteIncludesAndExtends(t *testing.T) {
+	for _, tc := range []struct{ name, yaml, ref string }{
+		{"git include", "include:\n  - git@github.com:example/stack.git\nservices:\n  web:\n    image: busybox:1.36.1\n",
+			"git@github.com:example/stack.git"},
+		{"oci include", "include:\n  - oci://registry.example.com/stack:1\nservices:\n  web:\n    image: busybox:1.36.1\n",
+			"oci://registry.example.com/stack:1"},
+		{"https extends", "services:\n  web:\n    extends:\n      file: https://example.com/base.yaml\n      service: base\n",
+			"https://example.com/base.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "compose.yaml")
+			if err := os.WriteFile(file, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(context.Background(), Options{Files: []string{file}}, nil)
+			want := tc.ref + ": an include or extends from a git repository or an OCI registry is not supported yet"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("load: %v, want %q", err, want)
+			}
+		})
+	}
+}

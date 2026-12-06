@@ -78,6 +78,8 @@ type Engine struct {
 	requests   []Request
 	// subscribers are the open event streams, sent each new event.
 	subscribers []chan Event
+	// ephemeral counts the host ports the engine chose.
+	ephemeral int
 }
 
 // Container is a container.
@@ -300,22 +302,26 @@ func StartWith(moby bool) (*Engine, error) {
 // exports name as images of the engine.
 func (e *Engine) SetBuildKit(bk *fakebuildkit.Server) {
 	e.BuildKit = bk
-	bk.Loaded = func(names []string, labels map[string]string) {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		e.seq++
-		img := &Image{ID: "sha256:" + ID("built", e.seq), Size: 4096, Created: Epoch.Add(time.Hour), Labels: labels,
-			Cmd: []string{"sh"}}
-		for _, n := range names {
-			n = strings.TrimPrefix(strings.TrimPrefix(n, "docker.io/"), "library/")
-			if !strings.Contains(n[strings.LastIndex(n, "/")+1:], ":") {
-				n += ":latest"
-			}
-			e.untag(n)
-			img.RepoTags = append(img.RepoTags, n)
+	bk.Loaded = e.AddImage
+}
+
+// AddImage stores an image under names (a build's export, or a case's
+// image that is there before it starts), with labels.
+func (e *Engine) AddImage(names []string, labels map[string]string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.seq++
+	img := &Image{ID: "sha256:" + ID("built", e.seq), Size: 4096, Created: Epoch.Add(time.Hour), Labels: labels,
+		Cmd: []string{"sh"}}
+	for _, n := range names {
+		n = strings.TrimPrefix(strings.TrimPrefix(n, "docker.io/"), "library/")
+		if !strings.Contains(n[strings.LastIndex(n, "/")+1:], ":") {
+			n += ":latest"
 		}
-		e.images = append(e.images, img)
+		e.untag(n)
+		img.RepoTags = append(img.RepoTags, n)
 	}
+	e.images = append(e.images, img)
 }
 
 // Close stops the engine.
@@ -657,6 +663,23 @@ func (e *Engine) containersRoute(w http.ResponseWriter, r *http.Request, parts [
 			return &apiError{400, fmt.Sprintf("failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: %q: executable file not found in $PATH: unknown", prog[0])}
 		}
 		c.State = "running"
+		if hc, ok := c.Config["Healthcheck"].(map[string]any); ok {
+			// A healthcheck answers at once: "false" or "exit 1" fails it;
+			// one that sleeps never answers (it stays starting).
+			var test []string
+			for _, v := range asList(hc["Test"]) {
+				test = append(test, fmt.Sprint(v))
+			}
+			if len(test) > 0 && test[0] != "NONE" {
+				status := "healthy"
+				if last := test[len(test)-1]; last == "false" || strings.Contains(last, "exit 1") {
+					status = "unhealthy"
+				} else if slices.Contains(test, "sleep") {
+					status = "starting"
+				}
+				c.Health = &struct{ Status string }{status}
+			}
+		}
 		e.emitLocked(c, "start", nil)
 		e.mu.Unlock()
 		w.WriteHeader(204)
@@ -1073,6 +1096,33 @@ func (e *Engine) attachCreated(c *Container, req, hc map[string]any) {
 		}
 		sort.Strings(nets[1:])
 		c.Networks = nets
+	}
+	// Published ports, as the engine lists them: an ephemeral host port
+	// where none is named.
+	if pb, ok := hc["PortBindings"].(map[string]any); ok && len(pb) > 0 {
+		var keys []string
+		for k := range pb {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			port, proto, _ := strings.Cut(k, "/")
+			private, _ := strconv.Atoi(port)
+			for _, b := range asList(pb[k]) {
+				m, _ := b.(map[string]any)
+				ip, _ := m["HostIp"].(string)
+				host, _ := m["HostPort"].(string)
+				public, _ := strconv.Atoi(host)
+				if public == 0 {
+					e.ephemeral++
+					public = 32767 + e.ephemeral
+				}
+				if ip == "" {
+					ip = "0.0.0.0"
+				}
+				c.Ports = append(c.Ports, map[string]any{"IP": ip, "PrivatePort": private, "PublicPort": public, "Type": proto})
+			}
+		}
 	}
 	binds, _ := hc["Binds"].([]any)
 	for _, b := range binds {
@@ -2104,4 +2154,9 @@ func StartAt(path string) (*Engine, error) {
 	e.srv = &http.Server{Handler: http.HandlerFunc(e.serve)}
 	go func() { _ = e.srv.Serve(l) }()
 	return e, nil
+}
+
+func asList(v any) []any {
+	l, _ := v.([]any)
+	return l
 }

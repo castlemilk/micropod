@@ -25,12 +25,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/castlemilk/micropod/dockercli/conformance/fakeengine"
+	"github.com/castlemilk/micropod/dockercli/internal/build/fakebuildkit"
 	"github.com/castlemilk/micropod/dockercli/internal/cassette"
 	"github.com/castlemilk/micropod/dockercli/internal/cli"
 	"github.com/castlemilk/micropod/dockercli/internal/credentials"
@@ -109,9 +111,14 @@ type Step struct {
 	// Stdin is fed to both commands.
 	Stdin string `json:"stdin,omitempty"`
 	// AnyRequests says why the two may ask the engine different things.
-	AnyRequests string  `json:"anyRequests,omitempty"`
-	Micropod    *Output `json:"micropod,omitempty"`
-	Oracle      *Output `json:"oracle,omitempty"`
+	AnyRequests string `json:"anyRequests,omitempty"`
+	// Polls says why how often a request repeats depends on timing (a
+	// wait that inspects a container until a timeout ends it): the
+	// requests are compared without their repeats, the run's with its
+	// recording's as Micropod's with docker's.
+	Polls    string  `json:"polls,omitempty"`
+	Micropod *Output `json:"micropod,omitempty"`
+	Oracle   *Output `json:"oracle,omitempty"`
 }
 
 // Output is what a command printed.
@@ -135,6 +142,26 @@ func sameOutput(a, b Output) bool {
 	return a.printed() == b.printed() && strings.Join(a.Requests, "\n") == strings.Join(b.Requests, "\n")
 }
 
+// homeHash is a compose config hash in a request or an output.
+var homeHash = regexp.MustCompile(`(config-hash"?[=:]"?|^[a-z0-9_-]+ )[0-9a-f]{64}`)
+
+// sameOutputElsewhere is sameOutput for a SharedHome case, whose config
+// hashes cover paths under a home that is new each run: a hash is compared
+// when the case is recorded (Micropod's and the oracle's, in the same home),
+// not between runs.
+func sameOutputElsewhere(a, b Output) bool {
+	mask := func(o Output) Output {
+		m := func(s string) string { return homeHash.ReplaceAllString(s, "${1}<HASH>") }
+		o.Stdout, o.Stderr = m(o.Stdout), m(o.Stderr)
+		o.Requests = slices.Clone(o.Requests)
+		for i := range o.Requests {
+			o.Requests[i] = m(o.Requests[i])
+		}
+		return o
+	}
+	return sameOutput(mask(a), mask(b))
+}
+
 // Case is a sequence of steps sharing a configuration directory.
 type Case struct {
 	Name string `json:"name"`
@@ -146,6 +173,16 @@ type Case struct {
 	// Moby makes the fake answer image lists as dockerd does (another
 	// engine a user points the command at), not as the Micropod engine.
 	Moby bool `json:"moby,omitempty"`
+	// BuildKit gives the fake engine a fake BuildKit (fakebuildkit) on its
+	// build upgrades.
+	BuildKit bool `json:"buildkit,omitempty"`
+	// Images are images the fake engine has before the case starts (names).
+	Images []string `json:"images,omitempty"`
+	// SharedHome runs the oracle in Micropod's home directory (its own
+	// configuration and engine still): what hashes a path under the home
+	// (docker compose's config hash of a bind or a secret) is the same for
+	// both. Only for cases whose commands write nothing there.
+	SharedHome bool `json:"sharedHome,omitempty"`
 	// Recorded: the engine is a cassette recorded from a real Micropod
 	// engine (TestRecordCassette).
 	Recorded bool `json:"recorded,omitempty"`
@@ -457,14 +494,20 @@ func sortLists(v any) {
 }
 
 func runOracle(t *testing.T, oracle string, e runEnv, st Step) Output {
-	if plugin := os.Getenv("MICROPOD_DOCKER_COMPOSE_ORACLE"); plugin != "" {
-		// docker compose is the oracle docker's plugin, in the case's own
-		// configuration directory only (conformance/fetch-compose-oracle.sh).
+	for name, env := range map[string]string{"docker-compose": "MICROPOD_DOCKER_COMPOSE_ORACLE",
+		"docker-buildx": "MICROPOD_DOCKER_BUILDX_ORACLE"} {
+		// docker compose (and buildx, which it builds with) are the oracle
+		// docker's plugins, in the case's own configuration directory only
+		// (conformance/fetch-compose-oracle.sh, fetch-buildx-oracle.sh).
+		plugin := os.Getenv(env)
+		if plugin == "" {
+			continue
+		}
 		dir := filepath.Join(e.config, "cli-plugins")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(plugin, filepath.Join(dir, "docker-compose")); err != nil && !os.IsExist(err) {
+		if err := os.Symlink(plugin, filepath.Join(dir, name)); err != nil && !os.IsExist(err) {
 			t.Fatal(err)
 		}
 	}
@@ -586,13 +629,22 @@ func agree(t *testing.T, name string, st Step) {
 		t.Errorf("%s %v: unknown mode %q", name, st.Args, st.Mode)
 	}
 	if st.Mode != Divergent && st.AnyRequests == "" &&
-		strings.Join(m.Requests, "\n") != strings.Join(o.Requests, "\n") {
+		strings.Join(once(st, m.Requests), "\n") != strings.Join(once(st, o.Requests), "\n") {
 		t.Errorf("%s %v: asks the engine other things than docker\nmicropod: %q\noracle:   %q", name, st.Args,
 			m.Requests, o.Requests)
 	}
 }
 
 func casePath(name string) string { return filepath.Join("testdata", name+".json") }
+
+// once is a Polls step's requests without their repeats (sorted, as every
+// step's are).
+func once(st Step, requests []string) []string {
+	if st.Polls == "" {
+		return requests
+	}
+	return slices.Compact(slices.Sorted(slices.Values(requests)))
+}
 
 // TestRecordCassette drives the upstream CLI through a recorder for the
 // cases recorded from a real engine:
@@ -638,6 +690,9 @@ func TestConformance(t *testing.T) {
 			var oracleEnv runEnv
 			if oracle != "" {
 				oracleEnv = newEnv(t, c)
+				if c.SharedHome {
+					oracleEnv.home = micropod.home
+				}
 			}
 			for i, st := range c.Steps {
 				got := runMicropod(micropod, st)
@@ -656,11 +711,22 @@ func TestConformance(t *testing.T) {
 				if strings.Join(want.Args, "\x00") != strings.Join(st.Args, "\x00") {
 					t.Fatalf("%s step %d: recorded %v, case has %v (run with -update)", c.Name, i, want.Args, st.Args)
 				}
-				if want.Micropod == nil || !sameOutput(got, *want.Micropod) {
+				same := sameOutput
+				if c.SharedHome {
+					same = sameOutputElsewhere
+				}
+				if st.Polls != "" {
+					base := same
+					same = func(a, b Output) bool {
+						a.Requests, b.Requests = once(st, a.Requests), once(st, b.Requests)
+						return base(a, b)
+					}
+				}
+				if want.Micropod == nil || !same(got, *want.Micropod) {
 					t.Errorf("%s %v:\ngot:  %+v\nwant: %+v", c.Name, st.Args, got, want.Micropod)
 				}
 				if oracle != "" {
-					if o := runOracle(t, oracle, oracleEnv, st); want.Oracle == nil || !sameOutput(o, *want.Oracle) {
+					if o := runOracle(t, oracle, oracleEnv, st); want.Oracle == nil || !same(o, *want.Oracle) {
 						t.Errorf("%s %v: the oracle now prints\n%+v\nnot the recorded\n%+v", c.Name, st.Args, o, want.Oracle)
 					}
 				}
@@ -721,6 +787,16 @@ func newEnv(t *testing.T, c Case) runEnv {
 		}
 		t.Cleanup(fake.Close)
 		e.fake = fake
+		for _, name := range c.Images {
+			fake.AddImage([]string{name}, map[string]string{"com.example.seeded": "true"})
+		}
+		if c.BuildKit {
+			bk, err := fakebuildkit.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake.SetBuildKit(bk)
+		}
 		// The machine's socket is a link to the fake's, as
 		// ~/.micropod/docker.sock links to the machine's: a step may reach
 		// the fake as this Mac's own engine ({MACHINE_SOCKET}).

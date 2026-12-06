@@ -3,8 +3,10 @@ package compose
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"slices"
 	"sort"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/distribution/reference"
 )
 
 // Event is one step of a compose operation, as docker compose's progress
@@ -136,6 +139,11 @@ func (s *Service) Up(ctx context.Context, p *types.Project, o UpOptions) error {
 	if err := s.orphans(ctx, p, observed, o.RemoveOrphans); err != nil {
 		return err
 	}
+	if !o.NetworksOnly {
+		if err := s.runningEvents(only, observed, images, o); err != nil {
+			return err
+		}
+	}
 	if err := s.ensureNetworks(ctx, p, nets); err != nil {
 		return err
 	}
@@ -159,7 +167,7 @@ func (s *Service) ensureImages(ctx context.Context, p *types.Project, policy str
 			continue
 		}
 		pull := svc.PullPolicy
-		if policy != "" {
+		if policy != "" && policy != "policy" {
 			pull = policy
 		}
 		var inspect struct {
@@ -205,10 +213,9 @@ func (s *Service) ensureImages(ctx context.Context, p *types.Project, policy str
 func (s *Service) orphans(ctx context.Context, p *types.Project, observed []Container, remove bool) error {
 	var orphans []Container
 	for _, c := range observed {
-		if _, ok := p.Services[c.Service()]; ok {
-			continue
+		if orphaned(p, c) {
+			orphans = append(orphans, c)
 		}
-		orphans = append(orphans, c)
 	}
 	if len(orphans) == 0 {
 		return nil
@@ -227,6 +234,38 @@ func (s *Service) orphans(ctx context.Context, p *types.Project, observed []Cont
 		}
 	}
 	return nil
+}
+
+// usedByOthers says whether a service that does not go down (enabled or
+// not) mounts the project's volume key.
+func usedByOthers(p *types.Project, key string, down map[string]bool) bool {
+	all := maps.Clone(p.DisabledServices)
+	if all == nil {
+		all = types.Services{}
+	}
+	maps.Copy(all, p.Services)
+	for name, svc := range all {
+		if down[name] {
+			continue
+		}
+		for _, v := range svc.Volumes {
+			if v.Type == types.VolumeTypeVolume && v.Source == key {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// orphaned is docker compose's isOrphaned: a one-off that finished, or a
+// container of a service the project does not define (enabled or not).
+func orphaned(p *types.Project, c Container) bool {
+	if c.Labels[OneoffLabel] == "True" {
+		return c.State == "exited" || c.State == "dead"
+	}
+	_, enabled := p.Services[c.Service()]
+	_, disabled := p.DisabledServices[c.Service()]
+	return !enabled && !disabled
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -394,23 +433,64 @@ func order(p *types.Project, names []string) []string {
 	return out
 }
 
+// replicas are a service's observed containers, by number.
+func replicas(observed []Container, service string) []Container {
+	var have []Container
+	for _, c := range observed {
+		if c.Service() == service && c.Labels[OneoffLabel] != "True" {
+			have = append(have, c)
+		}
+	}
+	slices.SortFunc(have, func(a, b Container) int {
+		x, _ := strconv.Atoi(a.Number())
+		y, _ := strconv.Atoi(b.Number())
+		return x - y
+	})
+	return have
+}
+
+// recreates says whether up replaces c: its configuration (or image)
+// changed, or --force-recreate, unless --no-recreate.
+func recreates(c Container, hash, image string, o UpOptions) bool {
+	changed := c.Labels[ConfigHashLabel] != hash || image != "" && c.Labels[ImageDigestLabel] != image
+	return (changed || o.ForceRecreate) && !o.NoRecreate
+}
+
+// runningEvents shows Running for each running container up leaves as it
+// is, before it changes anything, as docker compose does.
+func (s *Service) runningEvents(p *types.Project, observed []Container, images map[string]string, o UpOptions) error {
+	for _, name := range p.ServiceNames() {
+		svc := p.Services[name]
+		hash, err := ServiceHash(svc)
+		if err != nil {
+			return err
+		}
+		for i, c := range replicas(observed, name) {
+			if c.State == "running" && i < scale(svc) && !recreates(c, hash, images[ImageName(svc, p.Name)], o) {
+				s.event("Container "+c.Name(), "Running")
+			}
+		}
+	}
+	return nil
+}
+
 // ensureServices creates (or recreates) every service's containers, in
 // dependency order, and then starts them in that order, each service once
 // what it depends on is as its depends_on asks.
 func (s *Service) ensureServices(ctx context.Context, p *types.Project, observed []Container, images map[string]string, o UpOptions) error {
-	byService := map[string][]Container{}
-	for _, c := range observed {
-		if c.Labels[OneoffLabel] == "True" {
-			continue
-		}
-		byService[c.Service()] = append(byService[c.Service()], c)
-	}
 	names := p.ServiceNames()
 	if len(o.Services) > 0 {
 		names = o.Services
 	}
 	type pending struct{ id, name string }
 	starts := map[string][]pending{}
+	// current are each service's containers once created: what a
+	// dependency's condition is checked on.
+	current := map[string][]Container{}
+	known := func(name, id, cname string) {
+		current[name] = append(current[name], Container{ID: id, Names: []string{"/" + cname},
+			Labels: map[string]string{ServiceLabel: name}})
+	}
 	services := order(p, names)
 	for _, name := range services {
 		svc := p.Services[name]
@@ -419,12 +499,7 @@ func (s *Service) ensureServices(ctx context.Context, p *types.Project, observed
 			return err
 		}
 		want := scale(svc)
-		have := byService[name]
-		slices.SortFunc(have, func(a, b Container) int {
-			x, _ := strconv.Atoi(a.Number())
-			y, _ := strconv.Atoi(b.Number())
-			return x - y
-		})
+		have := replicas(observed, name)
 		for i, c := range have {
 			if i >= want {
 				if err := s.removeContainer(ctx, c, o.Timeout, true); err != nil {
@@ -433,9 +508,7 @@ func (s *Service) ensureServices(ctx context.Context, p *types.Project, observed
 				continue
 			}
 			id := "Container " + c.Name()
-			image := images[ImageName(svc, p.Name)]
-			changed := c.Labels[ConfigHashLabel] != hash || image != "" && c.Labels[ImageDigestLabel] != image
-			if (changed || o.ForceRecreate) && !o.NoRecreate {
+			if recreates(c, hash, images[ImageName(svc, p.Name)], o) {
 				s.event(id, "Recreate")
 				newID, err := s.recreate(ctx, p, svc, c, images, o.Timeout)
 				if err != nil {
@@ -443,10 +516,11 @@ func (s *Service) ensureServices(ctx context.Context, p *types.Project, observed
 				}
 				s.event(id, "Recreated")
 				starts[name] = append(starts[name], pending{newID, c.Name()})
+				known(name, newID, c.Name())
 				continue
 			}
+			known(name, c.ID, c.Name())
 			if c.State == "running" {
-				s.event(id, "Running")
 				continue
 			}
 			starts[name] = append(starts[name], pending{c.ID, c.Name()})
@@ -457,16 +531,15 @@ func (s *Service) ensureServices(ctx context.Context, p *types.Project, observed
 				return err
 			}
 			starts[name] = append(starts[name], pending{cid, ContainerName(p.Name, svc, n)})
+			known(name, cid, ContainerName(p.Name, svc, n))
 		}
 	}
 	if o.NoStart {
 		return nil
 	}
+	waited := map[string]bool{}
 	for _, name := range services {
-		if len(starts[name]) == 0 {
-			continue
-		}
-		if err := s.waitDependencies(ctx, p, p.Services[name]); err != nil {
+		if err := s.waitDependencies(ctx, p, p.Services[name], current, waited); err != nil {
 			return err
 		}
 		for _, c := range starts[name] {
@@ -478,6 +551,113 @@ func (s *Service) ensureServices(ctx context.Context, p *types.Project, observed
 	return nil
 }
 
+// removeImages is down --rmi, as docker compose chooses the images: with
+// all, the images services name; the project's labelled images of its
+// services; the images compose names for services without an image:; and
+// then the project's dangling images.
+func (s *Service) removeImages(ctx context.Context, p *types.Project, all, orphans bool) error {
+	exists := func(name string) bool {
+		var img json.RawMessage
+		return s.Engine.GetJSON(ctx, "/images/"+name+"/json", nil, &img) == nil
+	}
+	var names []string
+	if all {
+		for _, name := range p.ServiceNames() {
+			if image := p.Services[name].Image; image != "" && exists(image) {
+				names = append(names, image)
+			}
+		}
+	}
+	type summary struct {
+		ID       string `json:"Id"`
+		RepoTags []string
+		Labels   map[string]string
+	}
+	list := func(dangling bool) ([]summary, error) {
+		data, _ := json.Marshal(map[string]map[string]bool{"dangling": {strconv.FormatBool(dangling): true},
+			"label": {projectFilter(p.Name): true}})
+		var out []summary
+		err := s.Engine.GetJSON(ctx, "/images/json", url.Values{"filters": {string(data)}}, &out)
+		return out, err
+	}
+	labelled, err := list(false)
+	if err != nil {
+		return err
+	}
+	for _, img := range labelled {
+		if len(img.RepoTags) == 0 {
+			continue
+		}
+		if _, ok := p.Services[img.Labels[ServiceLabel]]; ok || orphans {
+			names = append(names, img.RepoTags[0])
+		}
+	}
+	for _, name := range p.ServiceNames() {
+		if svc := p.Services[name]; svc.Image == "" {
+			if image := ImageName(svc, p.Name); exists(image) {
+				names = append(names, image)
+			}
+		}
+	}
+	var unique []string
+	for _, n := range names {
+		if ref, err := reference.ParseNormalizedNamed(n); err == nil {
+			n = reference.FamiliarString(reference.TagNameOnly(ref))
+		}
+		if !slices.Contains(unique, n) {
+			unique = append(unique, n)
+		}
+	}
+	slices.Sort(unique)
+	for _, image := range unique {
+		id := "Image " + image
+		s.event(id, "Removing")
+		err := s.Engine.JSON(ctx, "DELETE", "/images/"+image, url.Values{"noprune": {"1"}}, nil, nil)
+		switch {
+		case err == nil:
+			s.event(id, "Removed")
+		case notFound(err):
+			s.event(id, "Not Found")
+		case conflict(err):
+			s.event(id, "Resource is still in use")
+		default:
+			return err
+		}
+	}
+	dangling, err := list(true)
+	if err != nil {
+		return err
+	}
+	for _, img := range dangling {
+		_ = s.Engine.JSON(ctx, "DELETE", "/images/"+img.ID, nil, nil, nil)
+	}
+	return nil
+}
+
+// Start is compose start: the stopped containers of the project's
+// services, in dependency order, each service once what it depends on is
+// ready. A project without any container has none to start.
+func (s *Service) Start(ctx context.Context, p *types.Project) error {
+	all, err := s.list(ctx, p.Name, true, false)
+	if err != nil {
+		return err
+	}
+	var list []Container
+	for _, c := range all {
+		if c.Labels[OneoffLabel] != "True" {
+			list = append(list, c)
+		}
+	}
+	if len(list) == 0 {
+		for _, name := range order(p, p.ServiceNames()) {
+			if scale(p.Services[name]) > 0 {
+				return fmt.Errorf("service %q has no container to start", name)
+			}
+		}
+	}
+	return s.startIn(ctx, p, p.ServiceNames(), list)
+}
+
 // StartCreated starts the project's created containers of services, in
 // dependency order, each service once what it depends on is ready.
 func (s *Service) StartCreated(ctx context.Context, p *types.Project, services []string) error {
@@ -485,6 +665,15 @@ func (s *Service) StartCreated(ctx context.Context, p *types.Project, services [
 	if err != nil {
 		return err
 	}
+	return s.startIn(ctx, p, services, list)
+}
+
+func (s *Service) startIn(ctx context.Context, p *types.Project, services []string, list []Container) error {
+	current := map[string][]Container{}
+	for _, c := range list {
+		current[c.Service()] = append(current[c.Service()], c)
+	}
+	waited := map[string]bool{}
 	for _, name := range order(p, services) {
 		var mine []Container
 		for _, c := range list {
@@ -492,10 +681,7 @@ func (s *Service) StartCreated(ctx context.Context, p *types.Project, services [
 				mine = append(mine, c)
 			}
 		}
-		if len(mine) == 0 {
-			continue
-		}
-		if err := s.waitDependencies(ctx, p, p.Services[name]); err != nil {
+		if err := s.waitDependencies(ctx, p, p.Services[name], current, waited); err != nil {
 			return err
 		}
 		for _, c := range mine {
@@ -560,6 +746,7 @@ func (s *Service) createContainer(ctx context.Context, p *types.Project, svc typ
 		ID string `json:"Id"`
 	}
 	if err := s.Engine.JSON(ctx, "POST", "/containers/create", url.Values{"name": {name}}, body, &resp); err != nil {
+		s.event(id, err.Error())
 		return "", err
 	}
 	var inspect json.RawMessage
@@ -616,80 +803,213 @@ func (s *Service) removeContainer(ctx context.Context, c Container, timeout *int
 }
 
 // waitDependencies waits until each service svc depends on is as its
-// condition asks: started (running), healthy, or completed successfully.
-func (s *Service) waitDependencies(ctx context.Context, p *types.Project, svc types.ServiceConfig) error {
+// condition asks (healthy, or completed successfully), as docker compose's
+// plan does: one wait per dependency and condition in an up (waited), even
+// for a service with nothing to start.
+func (s *Service) waitDependencies(ctx context.Context, p *types.Project, svc types.ServiceConfig, current map[string][]Container, waited map[string]bool) error {
+	var waits []wait
 	for _, dep := range sortedKeys(svc.DependsOn) {
-		cond := svc.DependsOn[dep].Condition
-		if cond == "" || cond == types.ServiceConditionStarted {
+		d := svc.DependsOn[dep]
+		if !shouldWait(p, dep, d.Condition) || waited[dep+":"+d.Condition] {
 			continue
 		}
-		if _, ok := p.Services[dep]; !ok {
+		waited[dep+":"+d.Condition] = true
+		waits = append(waits, wait{dep: dep, cond: d.Condition, required: d.Required, list: current[dep]})
+	}
+	return s.waitAll(ctx, svc.Name, waits)
+}
+
+// runningOrHealthy is the condition up --wait waits for: healthy where a
+// healthcheck is defined, running where none is.
+const runningOrHealthy = "running_or_healthy"
+
+// wait is a wait for a service's containers (list) to meet a condition.
+type wait struct {
+	dep, cond string
+	required  bool
+	list      []Container
+}
+
+// shouldWait is docker compose's gate: a condition other than started, on
+// a service the project has (not one it leaves out) with replicas.
+func shouldWait(p *types.Project, dep, cond string) bool {
+	if cond == "" || cond == types.ServiceConditionStarted {
+		return false
+	}
+	svc, ok := p.Services[dep]
+	return ok && scale(svc) > 0
+}
+
+// waitAll is docker compose's waitDependencies: Waiting for every wait
+// first, then each checked every half second until its condition is met
+// (Healthy, or Exited); the first failure ends them all. As in compose, a
+// healthy or completed condition is checked at once, running_or_healthy only
+// after the first half second (a container that exits at once does not
+// pass). The waits are checked in turn, not at once: what is shown does not
+// depend on which check ends first. A wait on a service without containers
+// fails for dependant (or, when not required, warns).
+func (s *Service) waitAll(ctx context.Context, dependant string, waits []wait) error {
+	var pending []wait
+	for _, w := range waits {
+		for _, c := range w.list {
+			s.event("Container "+c.Name(), "Waiting")
+		}
+		if len(w.list) == 0 {
+			if w.required {
+				return fmt.Errorf("%s is missing dependency %s", dependant, w.dep)
+			}
+			s.warn("%s is missing dependency %s", dependant, w.dep)
 			continue
 		}
-		list, err := containers(ctx, s.Engine, true, ProjectLabel+"="+p.Name, ServiceLabel+"="+dep, OneoffLabel+"=False")
-		if err != nil {
+		pending = append(pending, w)
+	}
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for first := true; len(pending) > 0; first = false {
+		if !first {
+			select {
+			case <-ticker.C:
+			case <-ctx.Done():
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return errors.New("timeout waiting for dependencies")
+			}
 			return err
 		}
-		for _, c := range list {
-			id := "Container " + c.Name()
-			s.event(id, "Waiting")
-			if err := s.waitFor(ctx, c, cond); err != nil {
+		var still []wait
+		for _, w := range pending {
+			onEntry := w.cond == types.ServiceConditionHealthy || w.cond == types.ServiceConditionCompletedSuccessfully
+			if first && !onEntry {
+				still = append(still, w)
+				continue
+			}
+			done, err := s.check(ctx, w.dep, w.list, w.cond)
+			if err != nil {
 				return err
 			}
-			switch cond {
-			case types.ServiceConditionHealthy:
-				s.event(id, "Healthy")
-			case types.ServiceConditionCompletedSuccessfully:
-				s.event(id, "Exited")
+			if !done {
+				still = append(still, w)
+				continue
+			}
+			text := "Healthy"
+			if w.cond == types.ServiceConditionCompletedSuccessfully {
+				text = "Exited"
+			}
+			for _, c := range w.list {
+				s.event("Container "+c.Name(), text)
 			}
 		}
+		pending = still
 	}
 	return nil
 }
 
-func (s *Service) waitFor(ctx context.Context, c Container, cond string) error {
-	for {
+func (s *Service) check(ctx context.Context, dep string, list []Container, cond string) (bool, error) {
+	pending := false
+	for _, c := range list {
 		var inspect struct {
+			Name  string
 			State struct {
 				Status   string
 				ExitCode int
 				Health   *struct{ Status string }
 			}
+			Config struct {
+				Healthcheck *struct{ Test []string }
+			}
 		}
 		if err := s.Engine.GetJSON(ctx, "/containers/"+c.ID+"/json", nil, &inspect); err != nil {
-			return err
+			return false, err
 		}
+		name := strings.TrimPrefix(inspect.Name, "/")
 		st := inspect.State
-		switch cond {
-		case types.ServiceConditionHealthy:
-			if st.Health == nil {
-				return fmt.Errorf("container %s has no healthcheck configured", c.Name())
+		if cond == types.ServiceConditionCompletedSuccessfully {
+			if st.Status != "exited" {
+				pending = true
+				continue
 			}
-			if st.Health.Status == "healthy" {
-				return nil
+			if st.ExitCode != 0 {
+				return false, fmt.Errorf("service %q didn't complete successfully: exit %d", dep, st.ExitCode)
 			}
-			if st.Health.Status == "unhealthy" {
-				return fmt.Errorf("dependency failed to start: container %s is unhealthy", c.Name())
-			}
-			if st.Status == "exited" {
-				return fmt.Errorf("dependency failed to start: container %s exited (%d)", c.Name(), st.ExitCode)
-			}
-		case types.ServiceConditionCompletedSuccessfully:
-			if st.Status == "exited" {
-				if st.ExitCode != 0 {
-					return fmt.Errorf("service %q didn't complete successfully: exit %d", c.Service(), st.ExitCode)
-				}
-				return nil
-			}
-		default:
-			return nil
+			continue
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		if st.Status == "exited" {
+			err := fmt.Errorf("container %s exited (%d)", name, st.ExitCode)
+			if cond == types.ServiceConditionHealthy {
+				return false, fmt.Errorf("dependency failed to start: %w", err)
+			}
+			return false, err
+		}
+		hc := inspect.Config.Healthcheck
+		if (hc == nil || len(hc.Test) > 0 && hc.Test[0] == "NONE") && cond == runningOrHealthy {
+			if st.Status != "running" {
+				pending = true
+			}
+			continue
+		}
+		var err error
+		switch {
+		case st.Health == nil:
+			err = fmt.Errorf("container %s has no healthcheck configured", name)
+		case st.Health.Status == "healthy":
+		case st.Health.Status == "unhealthy":
+			err = fmt.Errorf("container %s is unhealthy", name)
+		case st.Health.Status == "starting":
+			pending = true
+		default:
+			err = fmt.Errorf("container %s had unexpected health status %q", name, st.Health.Status)
+		}
+		if err != nil {
+			if cond == types.ServiceConditionHealthy {
+				return false, fmt.Errorf("dependency failed to start: %w", err)
+			}
+			return false, err
 		}
 	}
+	return !pending, nil
+}
+
+// Wait is up --wait: every service of names healthy (or running, without a
+// healthcheck), and one that another depends on to complete, completed;
+// within timeout when it is not 0.
+func (s *Service) Wait(ctx context.Context, p *types.Project, names []string, timeout time.Duration) error {
+	all, err := s.list(ctx, p.Name, true, true)
+	if err != nil {
+		return err
+	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	var waits []wait
+	for _, name := range names {
+		cond := runningOrHealthy
+		for _, other := range p.Services {
+			if d, ok := other.DependsOn[name]; ok && d.Condition == types.ServiceConditionCompletedSuccessfully {
+				cond = types.ServiceConditionCompletedSuccessfully
+			}
+		}
+		if !shouldWait(p, name, cond) {
+			continue
+		}
+		var mine []Container
+		for _, c := range all {
+			if c.Service() == name {
+				mine = append(mine, c)
+			}
+		}
+		waits = append(waits, wait{dep: name, cond: cond, required: true, list: mine})
+	}
+	if err := s.waitAll(ctx, p.Name, waits); err != nil {
+		if timeout > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("application not healthy after %s", timeout)
+		}
+		return err
+	}
+	return nil
 }
 
 // DownOptions are down's.
@@ -697,20 +1017,65 @@ type DownOptions struct {
 	RemoveOrphans bool
 	Volumes       bool
 	Timeout       *int
+	// Images is --rmi: "all" (every service's image) or "local" (the
+	// images compose names, of services without an image:).
+	Images string
+	// Services are down's arguments: those services (and what depends on
+	// them in the project) go down, not the whole project.
+	Services []string
 }
 
 // Down stops and removes the project's containers, then its networks (and
 // with Volumes its volumes). p may hold only a name (no compose file).
 func (s *Service) Down(ctx context.Context, p *types.Project, o DownOptions) error {
-	list, err := s.list(ctx, p.Name, true, true)
+	// With --remove-orphans the one-offs go down too, running ones
+	// included, as in docker compose.
+	list, err := s.list(ctx, p.Name, true, !o.RemoveOrphans)
 	if err != nil {
 		return err
 	}
 	known := len(p.Services) > 0
+	// The services that go down: all the project's, or those named that
+	// it has (a name it lacks is an error with a compose file, skipped
+	// without one), with what depends on them.
+	down := map[string]bool{}
+	if len(o.Services) == 0 {
+		for name := range p.Services {
+			down[name] = true
+		}
+	} else {
+		for _, name := range o.Services {
+			if _, ok := p.Services[name]; ok {
+				down[name] = true
+			} else if known {
+				return fmt.Errorf("no such service: %s", name)
+			}
+		}
+		if len(down) == 0 && known {
+			return nil
+		}
+		for grew := true; grew; {
+			grew = false
+			for name, svc := range p.Services {
+				for dep := range svc.DependsOn {
+					if down[dep] && !down[name] {
+						down[name], grew = true, true
+					}
+				}
+			}
+		}
+	}
 	var remove []Container
 	for _, c := range list {
-		_, inProject := p.Services[c.Service()]
-		if known && !inProject && !o.RemoveOrphans && !slices.Contains(p.DisabledServiceNames(), c.Service()) {
+		switch {
+		case !known && len(o.Services) == 0:
+		case !known:
+			if !slices.Contains(o.Services, c.Service()) {
+				continue
+			}
+		case down[c.Service()]:
+		case o.RemoveOrphans && orphaned(p, c):
+		default:
 			continue
 		}
 		remove = append(remove, c)
@@ -734,7 +1099,11 @@ func (s *Service) Down(ctx context.Context, p *types.Project, o DownOptions) err
 		}
 		s.event(id, "Removed")
 	}
-	if _, err := containers(ctx, s.Engine, true, "com.docker.compose.hook=pre_start", projectFilter(p.Name)); err != nil {
+	hooks := []string{"com.docker.compose.hook=pre_start", projectFilter(p.Name)}
+	if len(o.Services) == 1 {
+		hooks = append(hooks, ServiceLabel+"="+o.Services[0])
+	}
+	if _, err := containers(ctx, s.Engine, true, hooks...); err != nil {
 		return err
 	}
 	var relay []networkSummary
@@ -761,24 +1130,76 @@ func (s *Service) Down(ctx context.Context, p *types.Project, o DownOptions) err
 		if err := s.Engine.GetJSON(ctx, "/networks", labelFilter(false, NetworkLabel+"="+key, projectFilter(p.Name)), &nets); err != nil {
 			return err
 		}
+		if len(nets) == 0 {
+			continue
+		}
+		// As docker compose's removeNetwork: a network a container is
+		// still attached to (a one-off down leaves) stays.
+		name := nets[0].Name
+		if n, ok := p.Networks[key]; ok && known && n.Name != "" {
+			name = n.Name
+		}
+		id := "Network " + name
+		s.event(id, "Removing")
+		found := 0
 		for _, n := range nets {
+			if n.Name != name {
+				continue
+			}
 			var got networkSummary
 			if err := s.Engine.GetJSON(ctx, "/networks/"+n.ID, nil, &got); err != nil {
+				if notFound(err) {
+					s.event(id, "No resource found to remove")
+					found = -1
+					break
+				}
+				return err
+			}
+			found++
+			if len(got.Containers) > 0 {
+				s.event(id, "Resource is still in use")
+				continue
+			}
+			if err := s.Engine.JSON(ctx, "DELETE", "/networks/"+n.ID, nil, nil, nil); err != nil {
+				if notFound(err) {
+					continue
+				}
+				s.event(id, err.Error())
+				return fmt.Errorf("failed to remove network %s: %w", name, err)
+			}
+			s.event(id, "Removed")
+		}
+		if found == 0 {
+			s.event(id, "No resource found to remove")
+		}
+	}
+	var vols struct{ Volumes []volumeSummary }
+	if known && o.Volumes {
+		// The project's volumes, by the names its file gives them (with
+		// services named, those no other service uses).
+		for _, key := range sortedKeys(p.Volumes) {
+			v := p.Volumes[key]
+			if bool(v.External) || len(o.Services) > 0 && usedByOthers(p, key, down) {
+				continue
+			}
+			var got volumeSummary
+			if err := s.Engine.GetJSON(ctx, "/volumes/"+v.Name, nil, &got); err != nil {
 				if notFound(err) {
 					continue
 				}
 				return err
 			}
-			id := "Network " + got.Name
+			if got.Labels[ProjectLabel] != "" && got.Labels[ProjectLabel] != p.Name {
+				continue
+			}
+			id := "Volume " + v.Name
 			s.event(id, "Removing")
-			if err := s.Engine.JSON(ctx, "DELETE", "/networks/"+n.ID, nil, nil, nil); err != nil && !notFound(err) {
+			if err := s.Engine.JSON(ctx, "DELETE", "/volumes/"+v.Name, url.Values{"force": {"1"}}, nil, nil); err != nil && !notFound(err) {
 				return err
 			}
 			s.event(id, "Removed")
 		}
-	}
-	var vols struct{ Volumes []volumeSummary }
-	if o.Volumes || !known {
+	} else if !known {
 		if err := s.Engine.GetJSON(ctx, "/volumes", labelFilter(false, projectFilter(p.Name)), &vols); err != nil {
 			return err
 		}
@@ -786,7 +1207,7 @@ func (s *Service) Down(ctx context.Context, p *types.Project, o DownOptions) err
 	if !known && len(remove) == 0 && len(keys) == 0 && (!o.Volumes || len(vols.Volumes) == 0) {
 		s.warn("Warning: No resource found to remove for project %q.", p.Name)
 	}
-	if o.Volumes {
+	if o.Volumes && !known {
 		sort.Slice(vols.Volumes, func(i, j int) bool { return vols.Volumes[i].Name < vols.Volumes[j].Name })
 		for _, v := range vols.Volumes {
 			if key := v.Labels[VolumeLabel]; known {
@@ -802,13 +1223,22 @@ func (s *Service) Down(ctx context.Context, p *types.Project, o DownOptions) err
 			s.event(id, "Removed")
 		}
 	}
+	if o.Images != "" {
+		images := p
+		if len(o.Services) > 0 && known {
+			if images, err = p.WithSelectedServices(o.Services, types.IncludeDependents); err != nil {
+				return err
+			}
+		}
+		return s.removeImages(ctx, images, o.Images == "all", o.RemoveOrphans)
+	}
 	return nil
 }
 
 // Lifecycle runs action (stop, start, restart, kill, pause, unpause) on the
 // project's containers of services (all when empty), with the listing and
 // order docker compose uses for each: stop and kill dependents first.
-func (s *Service) Lifecycle(ctx context.Context, p *types.Project, services []string, action string, q url.Values) error {
+func (s *Service) Lifecycle(ctx context.Context, p *types.Project, services []string, action string, q url.Values, noDeps bool) error {
 	var list []Container
 	var err error
 	switch action {
@@ -823,6 +1253,9 @@ func (s *Service) Lifecycle(ctx context.Context, p *types.Project, services []st
 	}
 	if err != nil {
 		return err
+	}
+	if action == "restart" {
+		return s.restart(ctx, p, services, list, q, noDeps)
 	}
 	rank := map[string]int{}
 	for i, name := range order(p, p.ServiceNames()) {
@@ -848,10 +1281,6 @@ func (s *Service) Lifecycle(ctx context.Context, p *types.Project, services []st
 			if c.State == "running" || c.Labels[OneoffLabel] == "True" {
 				continue
 			}
-		case "stop":
-			if c.State != "running" && c.State != "paused" && c.State != "restarting" {
-				continue
-			}
 		case "unpause":
 			if c.State != "paused" {
 				continue
@@ -867,6 +1296,88 @@ func (s *Service) Lifecycle(ctx context.Context, p *types.Project, services []st
 		s.event(id, verbs[action][1])
 	}
 	return nil
+}
+
+// restart is docker compose's: the services (all, or those named and,
+// unless noDeps, what depends on them with restart: true), in dependency
+// order, each once what it depends on with restart: true meets its
+// condition again. Without a compose file the services and their
+// depends_on are the containers' labels.
+func (s *Service) restart(ctx context.Context, p *types.Project, services []string, list []Container, q url.Values, noDeps bool) error {
+	if len(p.Services) == 0 {
+		p = fromLabels(p.Name, list)
+	}
+	var err error
+	if noDeps && len(services) > 0 {
+		if p, err = p.WithSelectedServices(services, types.IgnoreDependencies); err != nil {
+			return err
+		}
+	}
+	if p, err = p.WithServicesTransform(func(_ string, svc types.ServiceConfig) (types.ServiceConfig, error) {
+		for name, d := range svc.DependsOn {
+			if !d.Restart {
+				delete(svc.DependsOn, name)
+			}
+		}
+		return svc, nil
+	}); err != nil {
+		return err
+	}
+	if len(services) > 0 {
+		if p, err = p.WithSelectedServices(services, types.IncludeDependents); err != nil {
+			return err
+		}
+	}
+	current := map[string][]Container{}
+	for _, c := range list {
+		current[c.Service()] = append(current[c.Service()], c)
+	}
+	for _, name := range order(p, p.ServiceNames()) {
+		svc := p.Services[name]
+		var waits []wait
+		for _, dep := range sortedKeys(svc.DependsOn) {
+			if d := svc.DependsOn[dep]; shouldWait(p, dep, d.Condition) {
+				waits = append(waits, wait{dep: dep, cond: d.Condition, required: d.Required, list: current[dep]})
+			}
+		}
+		if err := s.waitAll(ctx, name, waits); err != nil {
+			return err
+		}
+		for _, c := range current[name] {
+			id := "Container " + c.Name()
+			s.event(id, "Restarting")
+			if err := s.Engine.JSON(ctx, "POST", "/containers/"+c.ID+"/restart", q, nil, nil); err != nil {
+				return err
+			}
+			s.event(id, "Started")
+		}
+	}
+	return nil
+}
+
+// fromLabels is the project its containers' labels describe (no compose
+// file): each service with the depends_on its label records.
+func fromLabels(name string, list []Container) *types.Project {
+	p := &types.Project{Name: name, Services: types.Services{}}
+	for _, c := range list {
+		service := c.Service()
+		if _, ok := p.Services[service]; ok || service == "" {
+			continue
+		}
+		deps := types.DependsOnConfig{}
+		for _, entry := range strings.Split(c.Labels[DependenciesLabel], ",") {
+			parts := strings.Split(entry, ":")
+			if len(parts) < 2 || parts[0] == "" {
+				continue
+			}
+			restart := len(parts) > 2 && parts[2] == "true"
+			deps[parts[0]] = types.ServiceDependency{Condition: parts[1], Restart: restart, Required: true}
+		}
+		svc := types.ServiceConfig{Name: service}
+		svc.DependsOn = deps
+		p.Services[service] = svc
+	}
+	return p
 }
 
 // Removal are the project's containers rm would remove: its stopped ones
@@ -891,8 +1402,9 @@ func (s *Service) Removal(ctx context.Context, project string, services []string
 	return gone, nil
 }
 
-// Remove removes containers (from Removal), stopping a running one.
-func (s *Service) Remove(ctx context.Context, gone []Container, volumes bool, timeout *int) error {
+// Remove removes containers (from Removal), stopping a running one; force
+// as rm -f asks the engine.
+func (s *Service) Remove(ctx context.Context, gone []Container, volumes, force bool, timeout *int) error {
 	for _, c := range gone {
 		id := "Container " + c.Name()
 		if c.State == "running" {
@@ -903,18 +1415,19 @@ func (s *Service) Remove(ctx context.Context, gone []Container, volumes bool, ti
 			s.event(id, "Stopped")
 		}
 		s.event(id, "Removing")
-		if err := s.deleteContainer(ctx, c.ID, volumes); err != nil {
+		q := url.Values{}
+		if force {
+			q.Set("force", "1")
+		}
+		if volumes {
+			q.Set("v", "1")
+		}
+		if err := s.Engine.JSON(ctx, "DELETE", "/containers/"+c.ID, q, nil, nil); err != nil {
 			return err
 		}
 		s.event(id, "Removed")
 	}
 	return nil
-}
-
-// Containers are the project's containers for ps: running ones without
-// one-offs, or with all every one, one-offs included.
-func (s *Service) Containers(ctx context.Context, project string, all bool) ([]Container, error) {
-	return s.list(ctx, project, all, !all)
 }
 
 // Projects are the projects on the engine: name, status and config files.

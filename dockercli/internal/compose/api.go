@@ -286,6 +286,9 @@ type Container struct {
 		Source      string `json:"Source"`
 		Destination string `json:"Destination"`
 	} `json:"Mounts"`
+	NetworkSettings struct {
+		Networks map[string]json.RawMessage `json:"Networks"`
+	} `json:"NetworkSettings"`
 }
 
 // Name is a container's name without its leading slash.
@@ -310,6 +313,8 @@ type networkSummary struct {
 	ID     string            `json:"Id"`
 	Name   string            `json:"Name"`
 	Labels map[string]string `json:"Labels"`
+	// Containers are those attached (an inspection's).
+	Containers map[string]json.RawMessage `json:"Containers"`
 }
 
 type volumeSummary struct {

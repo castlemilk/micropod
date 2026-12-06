@@ -11,7 +11,8 @@ links point into the bundle. Nothing links it onto PATH by itself until it serve
 three: `DockerCommandInstall.defaultLinkCapabilities`, read from the binary's own `serves`): a `docker` on PATH would let
 tools that check `command -v docker`, `docker version` or `docker info` (test suites that skip without Docker, kind,
 devcontainers, Testcontainers' compose module, anything calling `docker-compose`) go on and then fail at the one that is
-missing. Stage 1 serves `run` and `build`; `compose` comes with the next stage. Once a build serves all three,
+missing. Stage 1 serves `run` and `build`. `compose` runs (see "Compose") but is not yet among what the binary
+`serves`, so the link stays off until it is reviewed and switched on. Once a build serves all three,
 `micropod docker cli install` links `~/.local/bin` by default and `micropod setup --docker` installs it, with no code
 change.
 
@@ -77,7 +78,9 @@ Measured against docker 29.10.1 by the conformance suite (below); every step tha
 `docker compose` and `docker-compose` load a project with compose-go v2.17.0, the Compose specification's reference
 loader. It is the same version docker compose v5.8.1 links. Interpolation, `.env` and `env_file`, profiles,
 `extends`, `include` from files, the merging of several `-f` files, and the schema all come from there. The
-orchestration is Micropod's own, over the Engine API; no code of docker compose's is linked or ported.
+orchestration is Micropod's own, over the Engine API; no code of docker compose's is linked or ported. Until it is
+reviewed, `compose` is registered but left out of `--micropod-serves`: it runs when called, and it does not yet turn
+on the `docker` link onto PATH.
 
 **One project, labelled as docker compose labels it.** Containers carry `com.docker.compose.project`, `.service`,
 `.container-number`, `.oneoff`, `.config-hash`, `.depends_on`, `.image`, `.project.config_files`,
@@ -93,27 +96,39 @@ config hash. So:
 
 **Served:**
 - `config`, with every flag except `--resolve-image-digests` and `--lock-image-digests`, and `version`;
-- `up`, attached or `-d`, with `--build`, `--no-build`, `--pull`, `--force-recreate`, `--no-recreate`,
-  `--remove-orphans`, `--no-start`, `-t`, `--abort-on-container-exit`, `--exit-code-from` and `--no-log-prefix`;
-  `scale:` and `deploy.replicas` are honoured;
-- `down`, with `-v`, `--remove-orphans` and `-t`, and with only `-p` and no compose file;
-- `ps`, `ls`, `logs`, `exec` and `run` (`--rm`, `-d`, `-T`, `-e`, `--entrypoint`, `--no-deps`, `--name`, …);
-- `build`, through the engine's BuildKit as `docker build` (see "Building"), with docker compose's image labels and
-  the image named `<project>-<service>`;
-- `pull`, `start`, `stop`, `restart`, `kill`, `pause`, `unpause` and `rm -f`.
+- `up`, attached or `-d`, with `--wait` and `--wait-timeout`, `--build`, `--no-build`, `--pull`, `--force-recreate`,
+  `--no-recreate`, `--remove-orphans`, `--no-start`, `--no-deps`, `--scale`, `-t`, `--abort-on-container-exit`,
+  `--exit-code-from` and `--no-log-prefix`; `scale:` and `deploy.replicas` are honoured;
+- `create`, `start` (with `--wait`), `stop`, `restart` (what depends on a service with `restart: true` restarts
+  after it, once it meets the condition again; `--no-deps`), `kill`, `pause`, `unpause`;
+- `down`, with services, `-v`, `--rmi local|all`, `--remove-orphans` and `-t`, and with only `-p` and no compose
+  file (the project's labels then say what it holds);
+- `rm`, with its confirmation (or `-f`), `-s` and `-v`;
+- `ps`, `ls`, `logs`, `exec`, `images`, `top`, `port`, `events`, `wait` (with `--down-project`), `cp` and `push`;
+- `run`, with `--rm`, `-d`, `-T`, `-e`, `-l`, `-u`, `-w`, `-p`, `-v`, `--service-ports`, `--entrypoint`, `--name`
+  and `--no-deps`;
+- `build`, through the engine's BuildKit as `docker build` (see "Building"), with docker compose's image labels, the
+  image named `<project>-<service>`, `dockerfile_inline`, build args, targets and file secrets;
+- `pull`.
 
-`depends_on` conditions (`service_started`, `service_healthy`, `service_completed_successfully`) are waited for.
-Pulls and builds send registry logins under the rule every pull follows (see "Registry logins").
+Every command takes the project options (`-f`, several and `COMPOSE_FILE`, `-p`, `--project-directory`,
+`--env-file`, `--profile` and `COMPOSE_PROFILES`), `--ansi` and `--progress`. `extends`, `include` from files,
+interpolation with defaults and required variables, YAML anchors and `x-` extensions come from compose-go.
+`depends_on` conditions (`service_started`, `service_healthy`, `service_completed_successfully`) are waited for,
+each once per `up`, as docker compose's plan waits. File secrets and configs are mounted read-only where docker
+compose mounts them. Pulls and builds send registry logins under the rule every pull follows (see "Registry
+logins").
 
 **Not like docker compose:**
 - `compose version` names Micropod: `Micropod Compose version v5.8.1`. `--short` prints `5.8.1`, as docker compose
   does.
 - docker compose builds through the buildx plugin (bake); Micropod's builds through BuildKit directly. The images,
   their tags and their labels are the same; the build's progress is BuildKit's (`docker build`'s).
-- Not served yet: `watch`, `create`, `images`, `top`, `port`, `events`, `cp`, `wait`, `push`, `attach`, `stats`,
-  `scale`, `commit`, `export`, `publish`, `bridge`, `volumes`, `up --wait`, `rm` without `-f` (its confirmation),
-  `down --rmi`, `run -p` and `-v`, `dockerfile_inline`, and `include` from git or OCI sources. Each says it is not
-  supported yet.
+- docker compose checks the conditions it waits for concurrently; Micropod's checks them in turn, every half second.
+  What comes out is the same; the order of `Waiting` and `Healthy` lines can differ.
+- Not served yet: `watch`, `attach`, `stats`, `scale`, `commit`, `export`, `volumes`, `publish`, `bridge`, and an
+  `include` or `extends` from a git repository or an OCI registry. Each says it is not supported yet; a remote
+  `include` is refused before anything is fetched.
 
 **Engine finding.** The Micropod engine's container list (`GET /containers/json`) answers `"Mounts": []` for a
 container with a named volume, and docker compose decides from those mounts whether a container is unchanged. So on a
@@ -123,8 +138,16 @@ read the list's mounts, so it does not do this.
 **Checks:**
 - **Conformance.** It compares Micropod's compose with docker compose v5.8.1, fetched by
   `conformance/fetch-compose-oracle.sh` with its SHA-256 pinned and linked only into each case's own `DOCKER_CONFIG`.
-  The cases cover `config`, the lifecycle, logs, exec, pull, run and attached `up`. Every request is compared, bodies
-  included. Steps whose output comes in concurrent order compare sorted lines (`sortStderr`), each with its reason.
+  The cases cover `config`, the lifecycle, logs, exec, pull, run, attached `up`, and every other served command
+  (`compose-commands`). Two real-world projects run `up -d --wait`, `ps`, `logs`, `down -v` and more:
+  `compose-real-web` (a web service, a database and a cache with healthchecks, `x-` anchors, interpolation with
+  defaults and a required variable, long and short ports and volumes, networks with aliases, tmpfs, ulimits,
+  `cap_add`, restart policies, a profile, file secrets and configs) and `compose-real-build` (build args, a target, a
+  file secret, `dockerfile_inline`, a profile). Every request is compared, bodies included. Steps whose output comes
+  in concurrent order compare sorted lines, each with its reason; a config hash that covers a path under the
+  case's home is compared when the case is recorded, Micropod's and docker compose's in the same home. docker
+  compose's build needs BuildKit's gateway, which the fake engine has not got: `TestComposeBuildsTheRealWorldBuildStack`
+  checks what that project's build asks BuildKit for, and the live test compares a build.
 - **Live.** `TestLiveCompose` (opt-in) runs a project with a healthcheck, a completing service, a build and a named
   volume on a real engine with both tools, then makes each tool list, update and remove the other's project. It passes
   on a Micropod-only rig.

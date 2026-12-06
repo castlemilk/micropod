@@ -2,7 +2,6 @@ package compose
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,7 +100,7 @@ func createBody(p *types.Project, s types.ServiceConfig, o createOptions) (*crea
 	h := &req.HostConfig
 	h.AutoRemove = o.autoRemove
 	h.Annotations = s.Annotations
-	h.CapAdd, h.CapDrop = s.CapAdd, s.CapDrop
+	h.CapAdd, h.CapDrop = capabilities(s.CapAdd), capabilities(s.CapDrop)
 	h.Init = s.Init
 	h.IpcMode, h.CgroupnsMode = s.Ipc, s.Cgroup
 	h.ReadonlyRootfs = s.ReadOnly
@@ -146,6 +145,20 @@ func createBody(p *types.Project, s types.ServiceConfig, o createOptions) (*crea
 	h.NetworkMode = mode
 	req.NetworkingConfig = networking
 	return req, nil
+}
+
+// capabilities are names as docker compose sends them: CAP_ prefixed
+// (ALL as it is).
+func capabilities(caps []string) []string {
+	var out []string
+	for _, c := range caps {
+		c = strings.ToUpper(c)
+		if c != "ALL" && !strings.HasPrefix(c, "CAP_") {
+			c = "CAP_" + c
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func envList(env types.MappingWithEquals) []string {
@@ -357,34 +370,32 @@ func volumesOf(p *types.Project, s types.ServiceConfig) ([]string, []mountOption
 			return nil, nil, fmt.Errorf("service %s: volume type %q is not supported yet", s.Name, v.Type)
 		}
 	}
+	// File secrets and configs: read-only bind mounts (the Mounts API).
 	for _, sec := range s.Secrets {
-		src := ""
-		if def, ok := p.Secrets[sec.Source]; ok {
-			src = def.File
+		def, ok := p.Secrets[sec.Source]
+		if !ok || def.File == "" {
+			continue
 		}
 		target := sec.Target
 		if target == "" {
 			target = "/run/secrets/" + sec.Source
-		} else if !filepath.IsAbs(target) {
+		} else if !strings.HasPrefix(target, "/") {
 			target = "/run/secrets/" + target
 		}
-		if src != "" {
-			binds = append(binds, src+":"+target+":ro")
-		}
+		mounts = append(mounts, mountOption{Type: "bind", Source: def.File, Target: target, ReadOnly: true})
 	}
 	for _, cfg := range s.Configs {
-		src := ""
-		if def, ok := p.Configs[cfg.Source]; ok {
-			src = def.File
+		def, ok := p.Configs[cfg.Source]
+		if !ok || def.File == "" {
+			continue
 		}
 		target := cfg.Target
 		if target == "" {
 			target = "/" + cfg.Source
 		}
-		if src != "" {
-			binds = append(binds, src+":"+target+":ro")
-		}
+		mounts = append(mounts, mountOption{Type: "bind", Source: def.File, Target: target, ReadOnly: true})
 	}
+	slices.SortStableFunc(mounts, func(a, b mountOption) int { return strings.Compare(a.Target, b.Target) })
 	return binds, mounts, nil
 }
 

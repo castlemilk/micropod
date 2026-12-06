@@ -9,11 +9,14 @@ import (
 	"io"
 	"maps"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/compose-spec/compose-go/v2/format"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/spf13/cobra"
 
@@ -314,9 +317,6 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 		Short: "Run a one-off command on a service",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(publish) > 0 || len(volumes) > 0 {
-				return fmt.Errorf("`docker compose run -p` and `-v` are not supported yet")
-			}
 			p, err := o.load(cmd, nil)
 			if err != nil {
 				return err
@@ -371,6 +371,25 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 			if !servicePorts {
 				svc.Ports = nil
 			}
+			for _, spec := range publish {
+				ports, err := types.ParsePortConfig(spec)
+				if err != nil {
+					return err
+				}
+				svc.Ports = append(svc.Ports, ports...)
+			}
+			for _, spec := range volumes {
+				v, err := format.ParseVolume(spec)
+				if err != nil {
+					return err
+				}
+				if v.Type == types.VolumeTypeBind && !filepath.IsAbs(v.Source) {
+					if v.Source, err = filepath.Abs(v.Source); err != nil {
+						return err
+					}
+				}
+				svc.Volumes = append(svc.Volumes, v)
+			}
 			svc.Tty = !noTTY && stream.IsTerminal(c.streams.In)
 			svc.StdinOpen = interactive
 			// A one-off runs once: no scale, no restart policy.
@@ -403,23 +422,28 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 					return err
 				}
 			}
-			id, cname, err := s.CreateOneOff(ctx, p, svc, compose.RunOptions{Name: name, Remove: rm,
-				AttachStdin: interactive && !detach, UseAliases: useAliases, Labels: extra})
+			id, _, err := s.CreateOneOff(ctx, p, svc, compose.RunOptions{Name: name, Remove: rm,
+				AttachStdin: interactive, UseAliases: useAliases, Labels: extra})
 			if err != nil {
+				return err
+			}
+			// docker compose inspects the new container once more before
+			// it starts it, and docker start -a once again.
+			var inspect json.RawMessage
+			if err := client.GetJSON(ctx, "/containers/"+id+"/json", nil, &inspect); err != nil {
 				return err
 			}
 			if detach {
 				if err := client.JSON(ctx, "POST", "/containers/"+id+"/start", nil, nil, nil); err != nil {
 					return err
 				}
-				fmt.Fprintln(c.streams.Out, cname)
+				// docker compose starts it as docker start does: printing
+				// the container it was given, the ID.
+				fmt.Fprintln(c.streams.Out, id)
 				return nil
 			}
-			for range 2 {
-				var inspect json.RawMessage
-				if err := client.GetJSON(ctx, "/containers/"+id+"/json", nil, &inspect); err != nil {
-					return err
-				}
+			if err := client.GetJSON(ctx, "/containers/"+id+"/json", nil, &inspect); err != nil {
+				return err
 			}
 			q := url.Values{"stream": {"1"}, "stdout": {"1"}, "stderr": {"1"}}
 			if interactive {
@@ -445,7 +469,9 @@ func (c *CLI) composeRunCommand(o *composeFlags) *cobra.Command {
 			}
 			status := c.waitStatus(ctx, client, id, condition)
 			if err := client.JSON(ctx, "POST", "/containers/"+id+"/start", nil, nil, nil); err != nil {
-				return runStatusError(err)
+				// docker compose reports it as it is (not docker run's
+				// way, with its exit status).
+				return err
 			}
 			if err := <-streamDone; err != nil && !errors.Is(err, errDetached) {
 				return err
@@ -489,15 +515,24 @@ func (c *CLI) composeBuild(cmd *cobra.Command, o *composeFlags, p *types.Project
 			continue
 		}
 		b := svc.Build
-		if b.DockerfileInline != "" {
-			return fmt.Errorf("service %q: dockerfile_inline is not supported yet", name)
-		}
 		image := compose.ImageName(svc, p.Name)
 		bo := buildOptions{network: "default", call: "build", progress: o.progress, quiet: quiet}
+		if b.DockerfileInline != "" {
+			// The inline Dockerfile is a file of its own for the build.
+			dir, err := os.MkdirTemp("", "compose-inline")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(dir)
+			bo.file = filepath.Join(dir, "Dockerfile")
+			if err := os.WriteFile(bo.file, []byte(b.DockerfileInline), 0o600); err != nil {
+				return err
+			}
+		}
 		if bo.progress == "" || bo.progress == "tty" {
 			bo.progress = "auto"
 		}
-		if b.Dockerfile != "" {
+		if b.Dockerfile != "" && b.DockerfileInline == "" {
 			bo.file = b.Dockerfile
 			if !strings.HasPrefix(b.Dockerfile, "/") {
 				bo.file = b.Context + "/" + b.Dockerfile

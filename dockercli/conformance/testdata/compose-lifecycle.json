@@ -76,7 +76,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "NAME           IMAGE            COMMAND        SERVICE   CREATED       STATUS       PORTS\ndemo-cache-1   alpine:3.19      \"sleep 3600\"   cache     7 years ago   Up 2 hours   \ndemo-web-1     busybox:1.36.1   \"sleep 3600\"   web       7 years ago   Up 2 hours   \n",
+        "stdout": "NAME           IMAGE            COMMAND        SERVICE   CREATED       STATUS       PORTS\ndemo-cache-1   alpine:3.19      \"sleep 3600\"   cache     7 years ago   Up 2 hours   \ndemo-web-1     busybox:1.36.1   \"sleep 3600\"   web       7 years ago   Up 2 hours   127.0.0.1:18080-\u003e80/tcp\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -86,7 +86,7 @@
         ]
       },
       "oracle": {
-        "stdout": "NAME           IMAGE            COMMAND        SERVICE   CREATED       STATUS       PORTS\ndemo-cache-1   alpine:3.19      \"sleep 3600\"   cache     7 years ago   Up 2 hours   \ndemo-web-1     busybox:1.36.1   \"sleep 3600\"   web       7 years ago   Up 2 hours   \n",
+        "stdout": "NAME           IMAGE            COMMAND        SERVICE   CREATED       STATUS       PORTS\ndemo-cache-1   alpine:3.19      \"sleep 3600\"   cache     7 years ago   Up 2 hours   \ndemo-web-1     busybox:1.36.1   \"sleep 3600\"   web       7 years ago   Up 2 hours   127.0.0.1:18080-\u003e80/tcp\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -302,7 +302,7 @@
       },
       "mode": "exact",
       "micropod": {
-        "stdout": "NAME           IMAGE            COMMAND        SERVICE   CREATED       STATUS                     PORTS\ndemo-cache-1   alpine:3.19      \"sleep 3600\"   cache     7 years ago   Exited (143) 2 hours ago   \ndemo-web-1     busybox:1.36.1   \"sleep 3600\"   web       7 years ago   Exited (143) 2 hours ago   \n",
+        "stdout": "NAME           IMAGE            COMMAND        SERVICE   CREATED       STATUS                     PORTS\ndemo-cache-1   alpine:3.19      \"sleep 3600\"   cache     7 years ago   Exited (143) 2 hours ago   \ndemo-web-1     busybox:1.36.1   \"sleep 3600\"   web       7 years ago   Exited (143) 2 hours ago   127.0.0.1:18080-\u003e80/tcp\n",
         "stderr": "",
         "code": 0,
         "requests": [
@@ -312,7 +312,7 @@
         ]
       },
       "oracle": {
-        "stdout": "NAME           IMAGE            COMMAND        SERVICE   CREATED       STATUS                     PORTS\ndemo-cache-1   alpine:3.19      \"sleep 3600\"   cache     7 years ago   Exited (143) 2 hours ago   \ndemo-web-1     busybox:1.36.1   \"sleep 3600\"   web       7 years ago   Exited (143) 2 hours ago   \n",
+        "stdout": "NAME           IMAGE            COMMAND        SERVICE   CREATED       STATUS                     PORTS\ndemo-cache-1   alpine:3.19      \"sleep 3600\"   cache     7 years ago   Exited (143) 2 hours ago   \ndemo-web-1     busybox:1.36.1   \"sleep 3600\"   web       7 years ago   Exited (143) 2 hours ago   127.0.0.1:18080-\u003e80/tcp\n",
         "stderr": "",
         "code": 0,
         "requests": [

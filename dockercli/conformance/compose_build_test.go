@@ -86,3 +86,69 @@ func TestComposeBuildAsksBuildKitForTheServicesImage(t *testing.T) {
 		t.Errorf("progress: %s", errOut.String())
 	}
 }
+
+// The real-world build stack (compose-real-build's) builds as docker
+// compose asks buildx to: the api service's Dockerfile, target, args,
+// labels and file secret; the inline service's dockerfile_inline as the
+// one Dockerfile its build is sent.
+func TestComposeBuildsTheRealWorldBuildStack(t *testing.T) {
+	fake, err := fakeengine.StartWith(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fake.Close()
+	bk, err := fakebuildkit.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bk.SecretIDs = []string{"npm_token"}
+	fake.SetBuildKit(bk)
+	home := t.TempDir()
+	for name, content := range buildStack {
+		writeFile(t, filepath.Join(home, name), content)
+	}
+	env := map[string]string{"HOME": home, "DOCKER_CONFIG": filepath.Join(home, ".docker"), "DOCKER_HOST": fake.Host,
+		"PATH": "/usr/bin:/bin", "BUILDX_NO_DEFAULT_ATTESTATIONS": "1"}
+	cli.Environ = func() []string {
+		var list []string
+		for k, v := range env {
+			list = append(list, k+"="+v)
+		}
+		return list
+	}
+	defer func() { cli.Environ = os.Environ }()
+	var out, errOut bytes.Buffer
+	code := cli.Main(context.Background(), []string{"docker", "compose", "--project-directory", filepath.Join(home, "builds"), "build"},
+		cli.Streams{In: strings.NewReader(""), Out: &out, Err: &errOut}, func(k string) string { return env[k] })
+	if code != 0 {
+		t.Fatalf("compose build: %d\n%s\n%s", code, out.String(), errOut.String())
+	}
+	solves := map[string]fakebuildkit.Solve{}
+	for _, s := range bk.Solves() {
+		solves[s.FrontendAttrs["label:com.docker.compose.service"]] = s
+	}
+	if len(solves) != 2 {
+		t.Fatalf("builds of %v, want api and inline (docs has no build)", solves)
+	}
+	api := solves["api"]
+	for k, want := range map[string]string{
+		"filename": "Dockerfile.prod", "target": "runtime", "build-arg:VERSION": "1.0.0",
+		"label:com.example.built-by": "compose", "label:com.docker.compose.project": "builds",
+	} {
+		if api.FrontendAttrs[k] != want {
+			t.Errorf("api: frontend attribute %s = %q, want %q", k, api.FrontendAttrs[k], want)
+		}
+	}
+	if got := api.Secrets["npm_token"]; got != "tok\n" {
+		t.Errorf("api: secret npm_token = %q, want the file's", got)
+	}
+	inline := solves["inline"]
+	if got := inline.Files["dockerfile"]; len(got) != 1 || got[0] != "Dockerfile" {
+		t.Errorf("inline: the dockerfile mount sent %v, want the inline Dockerfile alone", got)
+	}
+	for _, image := range []string{"example.com/builds/api:1.0.0", "builds-inline"} {
+		if !strings.Contains(errOut.String(), " Image "+image+" Built") {
+			t.Errorf("progress has no %s Built:\n%s", image, errOut.String())
+		}
+	}
+}

@@ -8,6 +8,7 @@ package compose
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -124,9 +125,11 @@ func (o Options) projectOptions(extra ...cli.ProjectOptionsFn) (*cli.ProjectOpti
 		}
 		fns = append(fns, cli.WithEnv([]string{"PWD=" + pwd}))
 	}
-	// No remote resource loaders: an include from git or an OCI registry is
-	// not served (its loaders run git, and fetch).
+	// An include (or extends) from git or an OCI registry is not served:
+	// docker compose's loaders for them run git, and fetch. It is refused
+	// by name.
 	fns = append(fns,
+		cli.WithResourceLoader(remoteRefusal{}),
 		cli.WithEnvFiles(o.EnvFiles...),
 		cli.WithDotEnv,
 		cli.WithConfigFileEnv,
@@ -152,3 +155,22 @@ func truthy(s string) bool {
 	}
 	return false
 }
+
+// remoteRefusal claims the remote resources docker compose would fetch (a
+// git repository, an OCI artifact) and refuses each by name.
+type remoteRefusal struct{}
+
+func (remoteRefusal) Accept(path string) bool {
+	for _, prefix := range []string{"oci://", "git@", "git://", "ssh://", "https://", "http://"} {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (remoteRefusal) Load(_ context.Context, path string) (string, error) {
+	return "", fmt.Errorf("%s: an include or extends from a git repository or an OCI registry is not supported yet", path)
+}
+
+func (remoteRefusal) Dir(path string) string { return path }

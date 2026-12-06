@@ -136,7 +136,7 @@ func (c *CLI) composeAttached(ctx context.Context, s *compose.Service, client *e
 	}
 	exitCode := 0
 	stopAll := func() {
-		_ = s.Lifecycle(context.WithoutCancel(ctx), p, nil, "stop", timeoutQuery(a.timeout))
+		_ = s.Lifecycle(context.WithoutCancel(ctx), p, nil, "stop", timeoutQuery(a.timeout), false)
 	}
 	for len(running) > 0 {
 		select {
