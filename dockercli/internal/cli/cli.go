@@ -125,12 +125,13 @@ func (c *CLI) run(ctx context.Context, args []string) int {
 	if err == nil {
 		return exitOK
 	}
+	err = typeNamed{err}
 	var status *StatusError
 	var parse *format.ParseError
 	switch {
 	case errors.As(err, &status):
 		if status.Status != "" {
-			fmt.Fprintln(c.streams.Err, status.Status)
+			fmt.Fprintln(c.streams.Err, goTypeNames.Replace(status.Status))
 		}
 		return status.Code
 	case errors.As(err, &parse):
@@ -140,6 +141,13 @@ func (c *CLI) run(ctx context.Context, args []string) int {
 	fmt.Fprintln(c.streams.Err, err.Error())
 	return exitFailure
 }
+
+// typeNamed is an error whose message names docker's Go types where it
+// would name Micropod's (template errors print the type).
+type typeNamed struct{ error }
+
+func (e typeNamed) Error() string { return goTypeNames.Replace(e.error.Error()) }
+func (e typeNamed) Unwrap() error { return e.error }
 
 func (c *CLI) rootCommand() *cobra.Command {
 	root := &cobra.Command{
@@ -185,6 +193,9 @@ func (c *CLI) rootCommand() *cobra.Command {
 	f.BoolVar(&c.tlsVerify, "tlsverify", false, "Use TLS and verify the remote")
 	f.BoolVarP(&c.version, "version", "v", false, "Print version information and quit")
 	f.BoolVar(&c.serves, ServesFlag[2:], false, "Print the docker commands this build serves, as JSON")
+	root.PersistentFlags().BoolP("help", "h", false, "Print usage")
+	_ = root.PersistentFlags().MarkShorthandDeprecated("help", "use --help")
+	root.PersistentFlags().Lookup("help").Hidden = true
 	_ = f.MarkHidden(ServesFlag[2:])
 	root.SetFlagErrorFunc(flagError)
 	root.SetHelpTemplate(helpTemplate)
@@ -192,17 +203,16 @@ func (c *CLI) rootCommand() *cobra.Command {
 	cobra.AddTemplateFunc("micropodGroups", groupedCommands)
 
 	for _, cmd := range commands {
-		switch {
-		case cmd.name == "version":
-			root.AddCommand(c.versionCommand())
-		case cmd.name == "info":
-			root.AddCommand(c.infoCommand())
-		case cmd.name == "context":
-			root.AddCommand(c.contextCommand())
-		default:
-			root.AddCommand(stub(cmd))
+		if served := c.topLevel(cmd.name); served != nil && cmd.served {
+			root.AddCommand(served)
+			continue
 		}
+		root.AddCommand(stub(cmd))
 	}
+	for _, sub := range root.Commands() {
+		sub.SetFlagErrorFunc(flagError)
+	}
+	noFlagsInUseLine(root)
 	return root
 }
 

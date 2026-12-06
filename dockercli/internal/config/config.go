@@ -65,6 +65,31 @@ func Load(dir string) (*File, error) {
 // Path is the file's path.
 func (f *File) Path() string { return f.path }
 
+// String is a string key's value ("psFormat", "detachKeys"); "" when
+// absent or not a string.
+func (f *File) String(key string) string {
+	var s string
+	if v, ok := f.raw[key]; ok {
+		_ = json.Unmarshal(v, &s)
+	}
+	return s
+}
+
+// Decode decodes a key's value into v; false when absent or not v's shape.
+func (f *File) Decode(key string, v any) bool {
+	raw, ok := f.raw[key]
+	return ok && json.Unmarshal(raw, v) == nil
+}
+
+// Strings is a string list key's value ("pruneFilters").
+func (f *File) Strings(key string) []string {
+	var s []string
+	if v, ok := f.raw[key]; ok {
+		_ = json.Unmarshal(v, &s)
+	}
+	return s
+}
+
 // SetCurrentContext records name as the current context; "default" (or "")
 // removes the key, as docker does.
 func (f *File) SetCurrentContext(name string) {

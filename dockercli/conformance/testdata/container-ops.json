@@ -1,0 +1,954 @@
+{
+  "name": "container-ops",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "port",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "80/tcp -\u003e 0.0.0.0:8080\n80/tcp -\u003e [::]:8080\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "80/tcp -\u003e 0.0.0.0:8080\n80/tcp -\u003e [::]:8080\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "port",
+        "web",
+        "80"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "0.0.0.0:8080\n[::]:8080\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "0.0.0.0:8080\n[::]:8080\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "port",
+        "web",
+        "80/udp"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "no public port '80/udp' published for web\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "no public port '80/udp' published for web\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "top",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "UID                 PID                 PPID                C                   STIME               TTY                 TIME                CMD\nroot                4242                4221                0                   00:00               ?                   00:00:00            sleep 3600\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/top"
+        ]
+      },
+      "oracle": {
+        "stdout": "UID                 PID                 PPID                C                   STIME               TTY                 TIME                CMD\nroot                4242                4221                0                   00:00               ?                   00:00:00            sleep 3600\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/top"
+        ]
+      }
+    },
+    {
+      "args": [
+        "top",
+        "old-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: container 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 is not running\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/old-job/top"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: container 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 is not running\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/old-job/top"
+        ]
+      }
+    },
+    {
+      "args": [
+        "diff",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "C /tmp\nA /tmp/cache\nD /etc/old.conf\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/changes"
+        ]
+      },
+      "oracle": {
+        "stdout": "C /tmp\nA /tmp/cache\nD /etc/old.conf\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/changes"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logs",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "listening on :80\nGET /\n",
+        "stderr": "warning: no index\n",
+        "code": 0,
+        "requests": [
+          "GET /containers/36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac/logs?stderr=1\u0026stdout=1",
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "listening on :80\nGET /\n",
+        "stderr": "warning: no index\n",
+        "code": 0,
+        "requests": [
+          "GET /containers/36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac/logs?stderr=1\u0026stdout=1",
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logs",
+        "--tail",
+        "1",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "GET /\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac/logs?stderr=1\u0026stdout=1\u0026tail=1",
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "GET /\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac/logs?stderr=1\u0026stdout=1\u0026tail=1",
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logs",
+        "-t",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "2019-06-01T00:00:21.000000000Z listening on :80\n2019-06-01T00:00:23.000000000Z GET /\n",
+        "stderr": "2019-06-01T00:00:22.000000000Z warning: no index\n",
+        "code": 0,
+        "requests": [
+          "GET /containers/36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac/logs?stderr=1\u0026stdout=1\u0026timestamps=1",
+          "GET /containers/web/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "2019-06-01T00:00:21.000000000Z listening on :80\n2019-06-01T00:00:23.000000000Z GET /\n",
+        "stderr": "2019-06-01T00:00:22.000000000Z warning: no index\n",
+        "code": 0,
+        "requests": [
+          "GET /containers/36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac/logs?stderr=1\u0026stdout=1\u0026timestamps=1",
+          "GET /containers/web/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "logs",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "stats",
+        "--no-stream",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER ID   NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O           BLOCK I/O        PIDS\n36aa4512922f   web       40.00%    8MiB / 2GiB         0.39%     1.54kB / 1.02kB   1.05MB / 4.1kB   3\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/stats?stream=false"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER ID   NAME      CPU %     MEM USAGE / LIMIT   MEM %     NET I/O           BLOCK I/O        PIDS\n36aa4512922f   web       40.00%    8MiB / 2GiB         0.39%     1.54kB / 1.02kB   1.05MB / 4.1kB   3\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/stats?stream=false"
+        ]
+      }
+    },
+    {
+      "args": [
+        "stats",
+        "--no-stream",
+        "--format",
+        "{{.Name}} {{.Container}} {{.CPUPerc}} {{.MemUsage}} {{.MemPerc}} {{.NetIO}} {{.BlockIO}} {{.PIDs}}",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web web 40.00% 8MiB / 2GiB 0.39% 1.54kB / 1.02kB 1.05MB / 4.1kB 3\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/stats?stream=false"
+        ]
+      },
+      "oracle": {
+        "stdout": "web web 40.00% 8MiB / 2GiB 0.39% 1.54kB / 1.02kB 1.05MB / 4.1kB 3\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/stats?stream=false"
+        ]
+      }
+    },
+    {
+      "args": [
+        "stats",
+        "--no-stream",
+        "--format",
+        "json",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"BlockIO\":\"1.05MB / 4.1kB\",\"CPUPerc\":\"40.00%\",\"Container\":\"web\",\"ID\":\"36aa4512922f\",\"MemPerc\":\"0.39%\",\"MemUsage\":\"8MiB / 2GiB\",\"Name\":\"web\",\"NetIO\":\"1.54kB / 1.02kB\",\"PIDs\":\"3\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/stats?stream=false"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"BlockIO\":\"1.05MB / 4.1kB\",\"CPUPerc\":\"40.00%\",\"Container\":\"web\",\"ID\":\"36aa4512922f\",\"MemPerc\":\"0.39%\",\"MemUsage\":\"8MiB / 2GiB\",\"Name\":\"web\",\"NetIO\":\"1.54kB / 1.02kB\",\"PIDs\":\"3\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/web/stats?stream=false"
+        ]
+      }
+    },
+    {
+      "args": [
+        "stats",
+        "--no-stream",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/stats?stream=false"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "GET /containers/nope/stats?stream=false"
+        ]
+      }
+    },
+    {
+      "args": [
+        "rename",
+        "old-job",
+        "older-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/old-job/rename?name=older-job"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/old-job/rename?name=older-job"
+        ]
+      }
+    },
+    {
+      "args": [
+        "rename",
+        "older-job",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "failed to rename container: Error response from daemon: Conflict. The container name \"/web\" is already in use by container \"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\". You have to remove (or rename) that container to be able to reuse that name.\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/older-job/rename?name=web"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "failed to rename container: Error response from daemon: Conflict. The container name \"/web\" is already in use by container \"36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac\". You have to remove (or rename) that container to be able to reuse that name.\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/older-job/rename?name=web"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--format",
+        "{{.Names}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\nolder-job\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\nolder-job\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "pause",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/pause"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/pause"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "--format",
+        "{{.Names}} {{.Status}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web Up 2 hours (Paused)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "web Up 2 hours (Paused)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "unpause",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/unpause"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/unpause"
+        ]
+      }
+    },
+    {
+      "args": [
+        "pause",
+        "older-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: container 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 is not running\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/older-job/pause"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: container 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 is not running\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/older-job/pause"
+        ]
+      }
+    },
+    {
+      "args": [
+        "stop",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/stop"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/stop"
+        ]
+      }
+    },
+    {
+      "args": [
+        "start",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/start"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/start"
+        ]
+      }
+    },
+    {
+      "args": [
+        "restart",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/restart"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/restart"
+        ]
+      }
+    },
+    {
+      "args": [
+        "kill",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/kill"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/kill"
+        ]
+      }
+    },
+    {
+      "args": [
+        "kill",
+        "nope",
+        "older-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\nError response from daemon: cannot kill container: older-job: container 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 is not running\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/nope/kill",
+          "POST /containers/older-job/kill"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\nError response from daemon: cannot kill container: older-job: container 201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 is not running\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/nope/kill",
+          "POST /containers/older-job/kill"
+        ]
+      }
+    },
+    {
+      "args": [
+        "wait",
+        "older-job"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "0\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/older-job/wait"
+        ]
+      },
+      "oracle": {
+        "stdout": "0\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/older-job/wait"
+        ]
+      }
+    },
+    {
+      "args": [
+        "start",
+        "web",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\n",
+        "stderr": "Error response from daemon: No such container: nope\nfailed to start containers: nope\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/nope/start",
+          "POST /containers/web/start"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\n",
+        "stderr": "Error response from daemon: No such container: nope\nfailed to start containers: nope\n",
+        "code": 1,
+        "requests": [
+          "POST /containers/nope/start",
+          "POST /containers/web/start"
+        ]
+      }
+    },
+    {
+      "args": [
+        "rm",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: cannot remove container \"/web\": container is running: stop the container before removing or force remove\n",
+        "code": 1,
+        "requests": [
+          "DELETE /containers/web"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: cannot remove container \"/web\": container is running: stop the container before removing or force remove\n",
+        "code": 1,
+        "requests": [
+          "DELETE /containers/web"
+        ]
+      }
+    },
+    {
+      "args": [
+        "stop",
+        "-t",
+        "1",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/stop?t=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/web/stop?t=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "rm",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "DELETE /containers/nope"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "DELETE /containers/nope"
+        ]
+      }
+    },
+    {
+      "args": [
+        "rm",
+        "-f",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/nope?force=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/nope?force=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "rm",
+        "-v",
+        "web"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/web?v=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "DELETE /containers/web?v=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "container",
+        "rm",
+        "older-job",
+        "nope"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "older-job\n",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "DELETE /containers/nope",
+          "DELETE /containers/older-job"
+        ]
+      },
+      "oracle": {
+        "stdout": "older-job\n",
+        "stderr": "Error response from daemon: No such container: nope\n",
+        "code": 1,
+        "requests": [
+          "DELETE /containers/nope",
+          "DELETE /containers/older-job"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    }
+  ]
+}

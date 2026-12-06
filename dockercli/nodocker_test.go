@@ -145,9 +145,13 @@ func TestTheProgramStartsAndFetchesNothingOfDockers(t *testing.T) {
 // licences are the SPDX identifiers of the modules the program links,
 // reviewed by hand: a new module fails TestNotice until it is added here.
 var licences = map[string]string{
-	"github.com/docker/go-units": "Apache-2.0",
-	"github.com/spf13/cobra":     "Apache-2.0",
-	"github.com/spf13/pflag":     "BSD-3-Clause",
+	"github.com/distribution/reference":   "Apache-2.0",
+	"github.com/docker/go-units":          "Apache-2.0",
+	"github.com/opencontainers/go-digest": "Apache-2.0",
+	"github.com/spf13/cobra":              "Apache-2.0",
+	"github.com/spf13/pflag":              "BSD-3-Clause",
+	"golang.org/x/sys":                    "BSD-3-Clause",
+	"golang.org/x/term":                   "BSD-3-Clause",
 }
 
 func TestNotice(t *testing.T) {

@@ -8,6 +8,8 @@
 package engine
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,6 +50,7 @@ type Client struct {
 	scheme    string // "http"
 	addr      string // the URL host for requests
 	http      *http.Client
+	dial      func(ctx context.Context) (net.Conn, error)
 	userAgent string
 	// fixed is DOCKER_API_VERSION: no negotiation when set.
 	fixed string
@@ -81,10 +84,11 @@ func New(host string, opts Options) (*Client, error) {
 		if path == "" {
 			return nil, fmt.Errorf("unable to parse docker host `%s`", host)
 		}
-		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		c.dial = func(ctx context.Context) (net.Conn, error) {
 			d := net.Dialer{Timeout: DialTimeout}
 			return d.DialContext(ctx, "unix", path)
 		}
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return c.dial(ctx) }
 		c.addr = "api.moby.localhost"
 	case "tcp", "http":
 		if u.Host == "" {
@@ -92,6 +96,8 @@ func New(host string, opts Options) (*Client, error) {
 		}
 		d := net.Dialer{Timeout: DialTimeout}
 		transport.DialContext = d.DialContext
+		addr := u.Host
+		c.dial = func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "tcp", addr) }
 		c.addr = u.Host
 	default:
 		return nil, &UnsupportedError{What: fmt.Sprintf("the %s:// docker host scheme", u.Scheme)}
@@ -235,6 +241,113 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values) (*http.
 		return nil, readAPIError(resp)
 	}
 	return resp, nil
+}
+
+// Request sends a versioned request; a status of 400 or more is an
+// *APIError. The caller closes the response body.
+func (c *Client) Request(ctx context.Context, method, path string, query url.Values, body io.Reader,
+	header http.Header) (*http.Response, error) {
+	v, err := c.APIVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.do(ctx, method, "/v"+v+path, query, body, header)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		return nil, readAPIError(resp)
+	}
+	return resp, nil
+}
+
+// JSON sends in (when not nil) as a JSON body and decodes the answer into
+// out (when not nil).
+func (c *Client) JSON(ctx context.Context, method, path string, query url.Values, in, out any) error {
+	var body io.Reader
+	header := http.Header{}
+	if in != nil {
+		data, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(data)
+		header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.Request(ctx, method, path, query, body, header)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if raw, ok := out.(*json.RawMessage); ok {
+		*raw = append((*raw)[:0], bytes.TrimSpace(data)...)
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("error reading the engine's answer to %s %s: %w", method, path, err)
+	}
+	return nil
+}
+
+// Hijack sends a request that upgrades the connection to a raw stream
+// (attach, exec start) and returns the connection and a reader of what
+// the engine sends; the caller closes the connection.
+func (c *Client) Hijack(ctx context.Context, method, path string, query url.Values, in any) (net.Conn,
+	*bufio.Reader, error) {
+	v, err := c.APIVersion(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return nil, nil, c.connectError(ctx, err)
+	}
+	u := url.URL{Scheme: c.scheme, Host: c.addr, Path: "/v" + v + path}
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
+	}
+	var body []byte
+	if in != nil {
+		if body, err = json.Marshal(in); err != nil {
+			conn.Close()
+			return nil, nil, err
+		}
+	}
+	req, err := http.NewRequest(method, u.String(), bytes.NewReader(body))
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "tcp")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if err := req.Write(conn); err != nil {
+		conn.Close()
+		return nil, nil, c.connectError(ctx, err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		conn.Close()
+		return nil, nil, c.connectError(ctx, err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols && resp.StatusCode != http.StatusOK {
+		defer conn.Close()
+		return nil, nil, readAPIError(resp)
+	}
+	return conn, br, nil
 }
 
 // GetJSON decodes GET <path> into out.

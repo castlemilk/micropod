@@ -12,10 +12,12 @@ import Security
 /// (`/Applications/Micropod.app` or `~/.micropod/current/Micropod.app`),
 /// so every update of the app updates the command.
 ///
-/// Nothing installs it by itself: today it serves only a few docker
-/// commands (`serves` in `status`), and a `docker` on PATH would let tools
-/// that check `command -v docker` or `docker info` go on and then fail at
-/// run, build or compose. `install` is explicit:
+/// Nothing installs it by itself while it does not serve run, build and
+/// compose (`serves` in `status`; `defaultLinkCapabilities`): a `docker` on
+/// PATH would let tools that check `command -v docker` or `docker info` go
+/// on and then fail at one of them. Until then `install` is explicit, and
+/// links `~/.local/bin` only when asked; once the binary serves all three,
+/// `install` links it there by default and `setup --docker` installs it:
 /// - `~/.micropod/bin/docker` and `docker-compose` by default. The
 ///   directory holds only Micropod's links; something there that is not
 ///   Micropod's is refused, never replaced.
@@ -46,6 +48,23 @@ public struct DockerCommandInstall: Sendable {
     public static let bundledPath = "Contents/MacOS/micropod-docker"
     /// The binary's flag that prints the commands it serves (JSON).
     public static let servesFlag = "--micropod-serves"
+    /// What the binary must serve before Micropod links it as `docker` on
+    /// PATH without being asked (`install` without `onPath`, `setup
+    /// --docker`): with any of them missing, a tool that finds a `docker`
+    /// goes on and fails there.
+    public static let defaultLinkCapabilities = ["run", "build", "compose"]
+
+    /// Whether a binary serving `serves` is linked onto PATH by default.
+    public static func linksOnPathByDefault(serves: [String]) -> Bool {
+        defaultLinkCapabilities.allSatisfy(serves.contains)
+    }
+
+    /// Whether this Micropod's docker command (when it may be run) serves
+    /// enough to be linked onto PATH by default.
+    public func linksOnPathByDefault() -> Bool {
+        guard let binary = trustedBinary() else { return false }
+        return Self.linksOnPathByDefault(serves: serves(binary))
+    }
 
     public let home: URL
     /// `~/.micropod`.
@@ -280,12 +299,14 @@ public struct DockerCommandInstall: Sendable {
     }
 
     /// Links `docker` and `docker-compose` to the binary in
-    /// `~/.micropod/bin`, and with `onPath` in the user link directory.
+    /// `~/.micropod/bin`, and with `onPath` in the user link directory
+    /// (`onPath` nil: there too once the binary serves
+    /// `defaultLinkCapabilities`, else not).
     /// Idempotent. Refuses, changing nothing, when the binary is missing
     /// or its code signature does not validate, `~/.micropod/bin` holds
     /// something not Micropod's, or (unless `force`) another working docker
     /// is installed.
-    public func install(onPath: Bool = false, force: Bool = false) throws -> Outcome {
+    public func install(onPath requested: Bool? = nil, force: Bool = false) throws -> Outcome {
         guard let binary = binary() else {
             throw MicropodError.message(
                 "failedPrecondition: this Micropod has no \(Self.binaryName) (a development build?): install the "
@@ -297,6 +318,7 @@ public struct DockerCommandInstall: Sendable {
                 "failedPrecondition: \(binary.path)'s code signature is \(signature): Micropod neither runs nor links "
                     + "it (something may have replaced it); reinstall Micropod")
         }
+        let onPath = requested ?? Self.linksOnPathByDefault(serves: serves(binary))
         let current = links(binary: binary)
         let blocked = current.filter {
             ($0.state == .foreign || ($0.state == .modified && !Self.isSymlink($0.path)))

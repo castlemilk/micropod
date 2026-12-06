@@ -1,0 +1,475 @@
+{
+  "name": "ps",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "ps"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER ID   IMAGE            COMMAND        CREATED       STATUS       PORTS                                              NAMES\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"   7 years ago   Up 2 hours   443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp   web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER ID   IMAGE            COMMAND        CREATED       STATUS       PORTS                                              NAMES\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"   7 years ago   Up 2 hours   443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp   web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER ID   IMAGE            COMMAND             CREATED       STATUS                   PORTS                                              NAMES\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"        7 years ago   Up 2 hours               443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp   web\n201255379175   alpine:3.19      \"sh -c echo done\"   7 years ago   Exited (0) 2 hours ago                                                      old-job\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER ID   IMAGE            COMMAND             CREATED       STATUS                   PORTS                                              NAMES\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"        7 years ago   Up 2 hours               443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp   web\n201255379175   alpine:3.19      \"sh -c echo done\"   7 years ago   Exited (0) 2 hours ago                                                      old-job\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "-q"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "36aa4512922f\n201255379175\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "36aa4512922f\n201255379175\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--no-trunc",
+        "--format",
+        "{{.ID}} {{.Names}} {{.Status}} {{.Command}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac web Up 2 hours \"sleep 3600\"\n201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 old-job Exited (0) 2 hours ago \"sh -c echo done\"\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "36aa4512922faf45d9c2fb9066ff2dec72c627c2afe5dd1b6d06329f515e19ac web Up 2 hours \"sleep 3600\"\n201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6 old-job Exited (0) 2 hours ago \"sh -c echo done\"\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--format",
+        "json"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"Command\":\"\\\"sleep 3600\\\"\",\"CreatedAt\":\"2019-06-01 00:00:20 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"36aa4512922f\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"com.example.role=web,com.example.tier=front\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"web\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"443/tcp, 0.0.0.0:8080-\\u003e80/tcp, [::]:8080-\\u003e80/tcp\",\"RunningFor\":\"7 years ago\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 2 hours\"}\n{\"Command\":\"\\\"sh -c echo done\\\"\",\"CreatedAt\":\"2019-06-01 00:00:10 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"201255379175\",\"Image\":\"alpine:3.19\",\"Labels\":\"\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"old-job\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"\",\"RunningFor\":\"7 years ago\",\"Size\":\"0B\",\"State\":\"exited\",\"Status\":\"Exited (0) 2 hours ago\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "{\"Command\":\"\\\"sleep 3600\\\"\",\"CreatedAt\":\"2019-06-01 00:00:20 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"36aa4512922f\",\"Image\":\"busybox:1.36.1\",\"Labels\":\"com.example.role=web,com.example.tier=front\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"web\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"443/tcp, 0.0.0.0:8080-\\u003e80/tcp, [::]:8080-\\u003e80/tcp\",\"RunningFor\":\"7 years ago\",\"Size\":\"0B\",\"State\":\"running\",\"Status\":\"Up 2 hours\"}\n{\"Command\":\"\\\"sh -c echo done\\\"\",\"CreatedAt\":\"2019-06-01 00:00:10 +0000 UTC\",\"HealthStatus\":\"\",\"ID\":\"201255379175\",\"Image\":\"alpine:3.19\",\"Labels\":\"\",\"LocalVolumes\":\"0\",\"Mounts\":\"\",\"Names\":\"old-job\",\"Networks\":\"bridge\",\"Platform\":null,\"Ports\":\"\",\"RunningFor\":\"7 years ago\",\"Size\":\"0B\",\"State\":\"exited\",\"Status\":\"Exited (0) 2 hours ago\"}\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--format",
+        "table {{.Names}}\\t{{.Label \"com.example.role\"}}\\t{{.Labels}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "NAMES     role      LABELS\nweb       web       com.example.role=web,com.example.tier=front\nold-job             \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "NAMES     role      LABELS\nweb       web       com.example.role=web,com.example.tier=front\nold-job             \n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-s"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER ID   IMAGE            COMMAND        CREATED       STATUS       PORTS                                              NAMES     SIZE\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"   7 years ago   Up 2 hours   443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp   web       12.3kB (virtual 4.27MB)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?size=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER ID   IMAGE            COMMAND        CREATED       STATUS       PORTS                                              NAMES     SIZE\n36aa4512922f   busybox:1.36.1   \"sleep 3600\"   7 years ago   Up 2 hours   443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp   web       12.3kB (virtual 4.27MB)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?size=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-a",
+        "--format",
+        "{{.Names}} {{.Size}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web 12.3kB (virtual 4.27MB)\nold-job 12.3kB (virtual 4.27MB)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026size=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "web 12.3kB (virtual 4.27MB)\nold-job 12.3kB (virtual 4.27MB)\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026size=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "--filter",
+        "status=exited",
+        "-a"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "CONTAINER ID   IMAGE         COMMAND             CREATED       STATUS                   PORTS     NAMES\n201255379175   alpine:3.19   \"sh -c echo done\"   7 years ago   Exited (0) 2 hours ago             old-job\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"status\":{\"exited\":true}}"
+        ]
+      },
+      "oracle": {
+        "stdout": "CONTAINER ID   IMAGE         COMMAND             CREATED       STATUS                   PORTS     NAMES\n201255379175   alpine:3.19   \"sh -c echo done\"   7 years ago   Exited (0) 2 hours ago             old-job\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1\u0026filters={\"status\":{\"exited\":true}}"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "--filter",
+        "bogus"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "invalid argument \"bogus\" for \"-f, --filter\" flag: bad format of filter (expected name=value)\n\nUsage:  docker ps [OPTIONS]\n\nRun 'docker ps --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "invalid argument \"bogus\" for \"-f, --filter\" flag: bad format of filter (expected name=value)\n\nUsage:  docker ps [OPTIONS]\n\nRun 'docker ps --help' for more information\n",
+        "code": 125
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-l",
+        "--format",
+        "{{.Names}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?limit=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "web\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?limit=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-n",
+        "1",
+        "--format",
+        "{{.Names}} {{.State}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web running\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?limit=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "web running\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?limit=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "-q",
+        "--format",
+        "{{.Names}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "36aa4512922f\n",
+        "stderr": "WARNING: Ignoring custom format, because both --format and --quiet are set.\n",
+        "code": 0,
+        "requests": [
+          "GET /containers/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "36aa4512922f\n",
+        "stderr": "WARNING: Ignoring custom format, because both --format and --quiet are set.\n",
+        "code": 0,
+        "requests": [
+          "GET /containers/json"
+        ]
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "--format",
+        "{{.Nope}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "failed to execute template: template: :1:2: executing \"\" at \u003c.Nope\u003e: can't evaluate field Nope in type *formatter.ContainerContext\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "failed to execute template: template: :1:2: executing \"\" at \u003c.Nope\u003e: can't evaluate field Nope in type *formatter.ContainerContext\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "--format",
+        "{{"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "failed to parse template: template: :1: unclosed action\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "failed to parse template: template: :1: unclosed action\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "ps",
+        "extra"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "docker: 'docker ps' accepts no arguments\n\nUsage:  docker ps [OPTIONS]\n\nRun 'docker ps --help' for more information\n",
+        "code": 1
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "docker: 'docker ps' accepts no arguments\n\nUsage:  docker ps [OPTIONS]\n\nRun 'docker ps --help' for more information\n",
+        "code": 1
+      }
+    },
+    {
+      "args": [
+        "container",
+        "ls",
+        "-a",
+        "--format",
+        "{{.Names}} {{.Ports}} {{.Mounts}} {{.Networks}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "web 443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp  bridge\nold-job   bridge\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      },
+      "oracle": {
+        "stdout": "web 443/tcp, 0.0.0.0:8080-\u003e80/tcp, [::]:8080-\u003e80/tcp  bridge\nold-job   bridge\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json?all=1"
+        ]
+      }
+    },
+    {
+      "args": [
+        "container",
+        "list",
+        "-q"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "36aa4512922f\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json"
+        ]
+      },
+      "oracle": {
+        "stdout": "36aa4512922f\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "GET /containers/json"
+        ]
+      }
+    }
+  ]
+}

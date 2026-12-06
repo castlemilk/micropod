@@ -1,0 +1,103 @@
+{
+  "name": "container-prune",
+  "fake": true,
+  "steps": [
+    {
+      "args": [
+        "container",
+        "prune"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "n\n",
+      "micropod": {
+        "stdout": "WARNING! This will remove all stopped containers.\nAre you sure you want to continue? [y/N] ",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "WARNING! This will remove all stopped containers.\nAre you sure you want to continue? [y/N] ",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "container",
+        "prune"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "stdin": "y\n",
+      "micropod": {
+        "stdout": "WARNING! This will remove all stopped containers.\nAre you sure you want to continue? [y/N] Deleted Containers:\n201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\n\nTotal reclaimed space: 12.29kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/prune"
+        ]
+      },
+      "oracle": {
+        "stdout": "WARNING! This will remove all stopped containers.\nAre you sure you want to continue? [y/N] Deleted Containers:\n201255379175636a9d8996b54b85f4d738e5b78e61870cf8cc630d505f274ad6\n\nTotal reclaimed space: 12.29kB\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/prune"
+        ]
+      }
+    },
+    {
+      "args": [
+        "container",
+        "prune",
+        "-f"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "Total reclaimed space: 0B\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/prune"
+        ]
+      },
+      "oracle": {
+        "stdout": "Total reclaimed space: 0B\n",
+        "stderr": "",
+        "code": 0,
+        "requests": [
+          "POST /containers/prune"
+        ]
+      }
+    },
+    {
+      "args": [
+        "container",
+        "prune",
+        "--filter",
+        "bogus"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "",
+        "stderr": "invalid argument \"bogus\" for \"--filter\" flag: bad format of filter (expected name=value)\n\nUsage:  docker container prune [OPTIONS]\n\nRun 'docker container prune --help' for more information\n",
+        "code": 125
+      },
+      "oracle": {
+        "stdout": "",
+        "stderr": "invalid argument \"bogus\" for \"--filter\" flag: bad format of filter (expected name=value)\n\nUsage:  docker container prune [OPTIONS]\n\nRun 'docker container prune --help' for more information\n",
+        "code": 125
+      }
+    }
+  ]
+}

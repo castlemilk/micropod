@@ -247,14 +247,3 @@ func (c *CLI) runVersion(ctx context.Context, f string) error {
 	}
 	return execErr
 }
-
-func noArgs(cmd *cobra.Command, args []string) error {
-	if len(args) == 0 {
-		return nil
-	}
-	return &StatusError{
-		Status: "\"" + cmd.CommandPath() + "\" accepts no arguments.\nSee '" + cmd.CommandPath() + " --help'.\n\nUsage:  " +
-			cmd.UseLine() + "\n\n" + cmd.Short,
-		Code: exitFailure,
-	}
-}
