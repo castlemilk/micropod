@@ -107,6 +107,11 @@ final class DockerCommandInstallTests: XCTestCase {
         build.currentDirectoryURL = source
         var env = ProcessInfo.processInfo.environment
         env["CGO_ENABLED"] = "0"
+        // Go's own caches are the user's, shared (a test may run with a
+        // temporary HOME, which must not fill with Go's module cache).
+        if let entry = getpwuid(getuid()), let dir = entry.pointee.pw_dir {
+            env["HOME"] = String(cString: dir)
+        }
         build.environment = env
         let errors = Pipe()
         build.standardError = errors
