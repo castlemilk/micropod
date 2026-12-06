@@ -46,7 +46,7 @@ var commands = []command{
 	{name: "buildx", short: "Docker Buildx", group: groupManagement, plugin: true, served: true},
 	{name: "checkpoint", short: "Manage checkpoints", group: groupManagement,
 		refused: "Micropod engines do not checkpoint containers"},
-	{name: "compose", short: "Docker Compose", group: groupManagement, plugin: true, served: true},
+	{name: "compose", short: "Docker Compose", group: groupManagement, plugin: true, partial: true},
 	{name: "container", short: "Manage containers", group: groupManagement, served: true},
 	{name: "context", short: "Manage contexts", group: groupManagement, served: true},
 	{name: "image", short: "Manage images", group: groupManagement, served: true},
