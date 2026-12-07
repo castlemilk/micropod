@@ -13,8 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	leases "github.com/containerd/containerd/api/services/leases/v1"
@@ -221,73 +219,41 @@ func (s *dockerEngine) pruneVolumes(w http.ResponseWriter, r *http.Request) erro
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	type removedVol struct {
-		name string
-		data string
-	}
-	var removed []removedVol
+	s.mu.Lock()
+	removal := s.volumeRemovalLocked()
+	removal.sizes = true
+	var failed error
 	for _, e := range entries {
 		if !e.IsDir() || !all && !anonymousVolume.MatchString(e.Name()) {
 			continue
 		}
-		s.mu.Lock()
 		v, err := inspectVolume(e.Name())
-		if err != nil || !prunable(ctx, v.createdBy, v.Labels) || !f.keeps(v.Labels, time.Time{}) || s.volumeInUse(v.Name) {
-			s.mu.Unlock()
+		if err != nil || !prunable(ctx, v.createdBy, v.Labels) || !f.keeps(v.Labels, time.Time{}) {
 			continue
 		}
-		data, err := s.removeVolumeLocked(v.Name)
-		s.mu.Unlock()
-		if err != nil {
+		if err := removal.remove(v.Name); err != nil {
 			var api apiError
 			if errors.As(err, &api) && api.code == http.StatusConflict {
-				continue
+				continue // in use
 			}
-			// Sync and discard any volumes already unlinked before returning.
-			if len(removed) > 0 {
-				_ = syncVolumeNames()
-				for _, r := range removed {
-					_ = discardVolumeData(r.data)
-				}
-			}
-			return err
-		}
-		removed = append(removed, removedVol{name: v.Name, data: data})
-	}
-	deleted := make([]string, 0, len(removed))
-	var reclaimed atomic.Int64
-	if len(removed) > 0 {
-		// Commit all pruned volume name removals in one sync outside s.mu,
-		// then measure and delete the trashed trees outside s.mu in parallel.
-		syncErr := syncVolumeNames()
-		errs := make([]error, len(removed))
-		workers := min(len(removed), 4)
-		jobs := make(chan int, len(removed))
-		for i := range removed {
-			jobs <- i
-		}
-		close(jobs)
-		var wg sync.WaitGroup
-		for range workers {
-			wg.Go(func() {
-				for i := range jobs {
-					d := removed[i].data
-					if d != "" {
-						reclaimed.Add(treeDiskBytesWorkers(d, max(dfConcurrency/workers, 2)))
-					}
-					errs[i] = discardVolumeData(d)
-				}
-			})
-		}
-		wg.Wait()
-		if err := errors.Join(append([]error{syncErr}, errs...)...); err != nil {
-			return err
-		}
-		for _, r := range removed {
-			deleted = append(deleted, r.name)
+			failed = err
+			break
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"VolumesDeleted": deleted, "SpaceReclaimed": reclaimed.Load()})
+	s.mu.Unlock()
+	// One sync for every name the prune removed, then the trees are measured
+	// and deleted in parallel, all outside s.mu; what was removed before a
+	// failure is committed too.
+	if err := errors.Join(failed, removal.commit(true), removal.dataErr()); err != nil {
+		return err
+	}
+	deleted := make([]string, 0, len(removal.removed))
+	var reclaimed int64
+	for _, v := range removal.removed {
+		deleted = append(deleted, v.name)
+		reclaimed += v.size
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"VolumesDeleted": deleted, "SpaceReclaimed": reclaimed})
 	return nil
 }
 

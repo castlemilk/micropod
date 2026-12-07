@@ -343,7 +343,7 @@ func TestDockerInit(t *testing.T) {
 // them. Every such field of dockerConfig is listed here, so a new one cannot
 // be left settable by a client.
 func TestACreateBodyCannotSetTheEnginesRecordFields(t *testing.T) {
-	engine := map[string]bool{"MicropodAliases": true, "MicropodAnonymousVolumes": true}
+	engine := map[string]bool{"MicropodAliases": true, "MicropodAnonymousVolumes": true, "MicropodInheritedVolumes": true}
 	typ := reflect.TypeOf(dockerConfig{})
 	for i := range typ.NumField() {
 		f := typ.Field(i)
@@ -531,8 +531,12 @@ func TestRemovingAContainerTakesOnlyItsOwnAnonymousVolumes(t *testing.T) {
 		Config: dockerConfig{Image: "alpine", AnonymousVolumes: []string{own, f.otherAnonymous, "b-data", unlabelled, "../../hostdir"}}},
 		dropVolumes: true, changed: make(chan struct{})}
 	f.s.mu.Lock()
-	f.s.dropAnonymousVolumesLocked(c)
+	removal := f.s.volumeRemovalLocked()
+	f.s.dropAnonymousVolumesLocked(c, removal)
 	f.s.mu.Unlock()
+	if err := removal.commit(false); err != nil {
+		t.Fatal(err)
+	}
 	f.waitDeleted(t, 1)
 	if _, err := inspectVolume(own); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the container's own anonymous volume is left: %v", err)

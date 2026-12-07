@@ -972,6 +972,9 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		}
 	}
 	spec.withImageVolumes(imageVolumePaths, engineMountTargets(plan))
+	if err := inheritedVolumesGone(spec); err != nil {
+		return nil, err
+	}
 	anonymous, err := s.makeAnonymousVolumesLocked(ctx, spec)
 	created := false
 	defer func() {
@@ -2132,7 +2135,8 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 	delete(s.containers, c.ID)
 	c.removed = true
 	c.cancelRestartLocked()
-	s.dropAnonymousVolumesLocked(c)
+	dropped := s.volumeRemovalLocked()
+	s.dropAnonymousVolumesLocked(c, dropped)
 	copyUpLocks.Delete(c.ID)
 	for id, e := range s.execs {
 		if e.container == c {
@@ -2154,7 +2158,7 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 	c.signal()
 	autoRemove := c.Config.HostConfig.AutoRemove
 	hasRootFS := c.RootFS != nil
-	return func() error {
+	finish := func() error {
 		if autoRemove {
 			return os.RemoveAll(retired)
 		}
@@ -2164,6 +2168,11 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 			return errors.Join(syncDir(containersDir), syncDir(filepath.Dir(retired)))
 		}
 		return errors.Join(syncDir(containersDir), os.RemoveAll(retired))
+	}
+	return func() error {
+		// The volumes c took (`rm -v`, AutoRemove) are on the disk before
+		// its removal is answered; their data goes in the background.
+		return errors.Join(finish(), dropped.commit(false))
 	}, nil
 }
 func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int64, action string) error {
@@ -2431,6 +2440,8 @@ func (c *dockerContainer) inspect() map[string]any {
 	if config.HostConfig.ShmSize == 0 {
 		config.HostConfig.ShmSize = dockerShmDefault
 	}
+	// The engine's own record of what --volumes-from gave: no Docker field.
+	config.InheritedVolumes = nil
 	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running", "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.stateError(), "LogError": c.LogError}
 	if c.Health != nil {
 		state["Health"] = c.Health.snapshot()

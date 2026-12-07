@@ -106,18 +106,24 @@ func TestACreateMakesTheImagesVolumesAndOnlyRmVRemovesThem(t *testing.T) {
 	}
 	// `docker rm`: the volumes stay (dangling, for volume prune or the
 	// engine's sweep).
-	f.s.mu.Lock()
-	delete(f.s.containers, c.ID)
-	f.s.dropAnonymousVolumesLocked(c)
-	f.s.mu.Unlock()
+	drop := func() {
+		t.Helper()
+		f.s.mu.Lock()
+		delete(f.s.containers, c.ID)
+		removal := f.s.volumeRemovalLocked()
+		f.s.dropAnonymousVolumesLocked(c, removal)
+		f.s.mu.Unlock()
+		if err := removal.commit(false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drop()
 	for _, name := range c.Config.AnonymousVolumes {
 		stillThere(t, "rm without -v", volumePath(name))
 	}
 	// `docker rm -v`: they go.
 	c.dropVolumes = true
-	f.s.mu.Lock()
-	f.s.dropAnonymousVolumesLocked(c)
-	f.s.mu.Unlock()
+	drop()
 	f.waitDeleted(t, 2)
 	for _, name := range c.Config.AnonymousVolumes {
 		if hasVolume(name) {

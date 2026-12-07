@@ -268,7 +268,7 @@ func ownerView(owner *dockerContainer, spec *dockerConfig, makeMissing bool) err
 		// record holds it (the host's spelling, already its creator's view
 		// when the source is a child): read as a path the owner sees, it
 		// would name whatever the owner mounts there instead.
-		if m.Type != "bind" || !path.IsAbs(m.Source) || m.copied {
+		if m.Type != "bind" || !path.IsAbs(m.Source) || m.copiedFrom != "" {
 			continue
 		}
 		m.Source = path.Clean(m.Source)
