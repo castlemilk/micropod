@@ -116,6 +116,24 @@ func (s *dockerEngine) restartFailed(c *dockerContainer, exits uint64, exit int3
 	c.signal()
 }
 
+// killRestarting answers a kill with signal (not SIGKILL) of c while its
+// restart policy is about to start it again, as dockerd's killWithSignal
+// does: no process runs to take the signal, and the restart is cancelled
+// (ExitOnNext) unless c has a stop signal of its own that the kill does not
+// send. False when no restart is pending: the kill signals a running c.
+func (s *dockerEngine) killRestarting(c *dockerContainer, signal unix.Signal) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.busy() || c.restartPending == nil {
+		return false
+	}
+	if c.Config.StopSignal == "" || c.stopSignal() == signal {
+		c.manualStop = true
+		c.cancelRestartLocked()
+	}
+	return true
+}
+
 // dockerDefaultStopTimeout is how long a stop of c that names no time waits
 // before it kills c: its StopTimeout (-1 for as long as it takes), else 10 s.
 func (c *dockerContainer) dockerDefaultStopTimeout(q url.Values, timeout int64) int64 {

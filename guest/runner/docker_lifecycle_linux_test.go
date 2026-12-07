@@ -228,7 +228,8 @@ func holdStartLease(t *testing.T, err error) {
 
 // dockerd answers a stop of a container that does not run 304 and a kill of
 // one 409, whatever the signal; a container its restart policy is about to
-// start again counts as running, and the stop or kill cancels that restart.
+// start again counts as running, and a stop or kill of it, with any signal,
+// answers 204 and cancels that restart.
 func TestDockerStopAndKillOfAContainerThatDoesNotRun(t *testing.T) {
 	for _, phase := range []string{"created", "exited", "dead", "restarting"} {
 		for _, tc := range []struct {
@@ -254,12 +255,6 @@ func TestDockerStopAndKillOfAContainerThatDoesNotRun(t *testing.T) {
 				w := httptest.NewRecorder()
 				err := engine.containerLifecycle(w, httptest.NewRequest(http.MethodPost, "/"+tc.op+"?"+tc.query, nil), c, tc.op)
 				switch {
-				case restarting && tc.query == "signal=SIGHUP":
-					// Only a stop or a SIGKILL ends a restart (docs: a kill
-					// with another signal is no stop).
-					if apiCode(err) != http.StatusConflict {
-						t.Fatalf("%s = %v, want 409", tc.op, err)
-					}
 				case restarting:
 					if err != nil || w.Code != http.StatusNoContent || c.restartPending != nil || !c.manualStop {
 						t.Fatalf("%s of a restarting container = %v (HTTP %d), restart pending %v", tc.op, err, w.Code, c.restartPending != nil)
@@ -272,6 +267,36 @@ func TestDockerStopAndKillOfAContainerThatDoesNotRun(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A kill with a signal other than SIGKILL of a container its restart
+// policy is about to start again has no process to signal: dockerd answers
+// 204, and cancels the restart (ExitOnNext) unless the container has a stop
+// signal of its own that the kill does not send.
+func TestDockerKillWithASignalOfARestartingContainer(t *testing.T) {
+	for _, tc := range []struct {
+		stopSignal, signal string
+		cancelled          bool
+	}{
+		{"", "SIGHUP", true},
+		{"SIGTERM", "SIGTERM", true},
+		{"SIGTERM", "SIGHUP", false},
+	} {
+		killed := make(chan *tasks.KillRequest, 1)
+		engine := &dockerEngine{node: node{execTasks: stopSignalTasks{killed: killed}}}
+		c := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("a", 64), Phase: "exited",
+			Config: dockerConfig{StopSignal: tc.stopSignal}}, changed: make(chan struct{})}
+		c.restartPending = time.AfterFunc(time.Hour, func() {})
+		w := httptest.NewRecorder()
+		err := engine.containerLifecycle(w, httptest.NewRequest(http.MethodPost, "/kill?signal="+tc.signal, nil), c, "kill")
+		if err != nil || w.Code != http.StatusNoContent || len(killed) != 0 {
+			t.Fatalf("kill -s %s (stop signal %q) = %v, HTTP %d, %d signals sent", tc.signal, tc.stopSignal, err, w.Code, len(killed))
+		}
+		if cancelled := c.restartPending == nil && c.manualStop; cancelled != tc.cancelled {
+			t.Errorf("kill -s %s (stop signal %q): restart cancelled %v, want %v", tc.signal, tc.stopSignal, cancelled, tc.cancelled)
+		}
+		c.cancelRestartLocked()
 	}
 }
 

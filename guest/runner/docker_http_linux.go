@@ -442,7 +442,7 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 	viewer := viewerOf(r.Context())
 	s.mu.Lock()
 	for _, c := range s.containers {
-		if !all && !c.busy() || !seesContainer(viewer, c) {
+		if !all && c.stopped() || !seesContainer(viewer, c) {
 			continue
 		}
 		if len(names) != 0 && !slices.ContainsFunc(patterns, func(pattern *regexp.Regexp) bool {

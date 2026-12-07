@@ -391,6 +391,12 @@ func (c *dockerContainer) signal() {
 }
 func (c *dockerContainer) busy() bool { return c.Phase == "starting" || c.Phase == "running" }
 
+// stopped reports whether c neither runs nor is about to: not starting or
+// running, and no restart of its policy pending. dockerd counts a container
+// it is restarting as running: `ps` lists it, a stop or kill of it cancels
+// the restart. Call with s.mu held.
+func (c *dockerContainer) stopped() bool { return !c.busy() && c.restartPending == nil }
+
 // removedAtExit reports whether c's exit removes it: an AutoRemove c, unless
 // a restart of it is under way.
 func (c *dockerContainer) removedAtExit() bool {
@@ -2588,7 +2594,8 @@ func (c *dockerContainer) inspect() map[string]any {
 	}
 	// The engine's own record of what --volumes-from gave: no Docker field.
 	config.InheritedVolumes = nil
-	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running", "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.stateError(), "LogError": c.LogError}
+	// Running while restarting too, as dockerd's State.Running.
+	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running" || c.restartPending != nil, "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.stateError(), "LogError": c.LogError}
 	if c.Health != nil {
 		state["Health"] = c.Health.snapshot()
 	}

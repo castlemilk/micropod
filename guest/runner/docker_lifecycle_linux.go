@@ -147,13 +147,11 @@ func dockerStopRequestSignal(raw string) (unix.Signal, error) {
 	return 0, fail(400, fmt.Sprintf("invalid stop signal %q", raw))
 }
 
-// idle reports whether c neither runs nor is about to: not starting or
-// running, and no restart of its policy pending (dockerd counts a container
-// it is restarting as running, so a stop or kill of one cancels the restart).
+// idle is c.stopped, under s.mu.
 func (s *dockerEngine) idle(c *dockerContainer) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !c.busy() && c.restartPending == nil
+	return c.stopped()
 }
 
 func errNotRunning(c *dockerContainer) error {
@@ -261,7 +259,12 @@ func (s *dockerEngine) containerLifecycle(w http.ResponseWriter, r *http.Request
 			if q.Has("t") {
 				return fail(400, "timeout applies only to container stop")
 			}
-			mutate = func() error { return s.signalPID1(ctx, c, signal) }
+			mutate = func() error {
+				if s.killRestarting(c, signal) {
+					return nil
+				}
+				return s.signalPID1(ctx, c, signal)
+			}
 			break
 		}
 		timeout, err := dockerStopTimeout(op, q)

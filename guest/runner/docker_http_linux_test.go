@@ -154,6 +154,34 @@ func TestDockerContainerListLimit(t *testing.T) {
 	}
 }
 
+// A container its restart policy is about to start again counts as running,
+// as on dockerd: `docker ps` lists it (State restarting, Status "Restarting
+// (1) … ago"), so `docker stop $(docker ps -q)` and compose kill reach it,
+// and inspect's State.Running is true beside State.Restarting.
+func TestDockerContainerListAndInspectOfARestartingContainer(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: "flaky", Phase: "exited", Exit: 1,
+		Finished: time.Now().Add(-3 * time.Second)}}
+	c.restartPending = time.AfterFunc(time.Hour, func() {})
+	defer c.cancelRestartLocked()
+	engine := &dockerEngine{containers: map[string]*dockerContainer{id: c,
+		strings.Repeat("b", 64): {dockerRecord: dockerRecord{ID: strings.Repeat("b", 64), Name: "done", Phase: "exited"}}}}
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1.47/containers/json", nil))
+	var rows []dockerContainerListRow
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rows) != nil {
+		t.Fatalf("list = %d %s", w.Code, w.Body)
+	}
+	if len(rows) != 1 || rows[0].ID != id || rows[0].State != "restarting" || !strings.HasPrefix(rows[0].Status, "Restarting (1) ") ||
+		!strings.HasSuffix(rows[0].Status, " ago") {
+		t.Fatalf("docker ps = %+v, want the restarting container only", rows)
+	}
+	state := c.inspect()["State"].(map[string]any)
+	if state["Status"] != "restarting" || state["Running"] != true || state["Restarting"] != true {
+		t.Fatalf("inspect State = %v", state)
+	}
+}
+
 func TestDockerContainerListAndInspectReportEffectivePorts(t *testing.T) {
 	config, err := parseDockerConfig([]byte(`{
 		"Image":"fixture",
