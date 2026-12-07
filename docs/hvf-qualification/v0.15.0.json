@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "source": "869ef1ec97935c32d2987b400fe7f0ddd85274f9",
+  "targetVersion": "0.15.0",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-07",
+  "host": "a 64 GB Apple silicon Mac (Micropod engine only, Cuttlefish rig)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.15.0 CHANNEL=qualification: 8 release assets present, release-manifest.json Ed25519 signature valid (37 HVF files), qualification feed item matches the signed manifest's DMG signature and length",
+    "upgradePassed": "cuttle micropod upgrade --channel qualification --version 0.15.0 --yes from 0.14.6: downloaded and verified, no work in flight, installed, running and verified in 1m16s; engine payload 0.15.0 booted and became known-good with 0.14.6 as previous",
+    "smokePassed": "on 0.15.0: docker run; published port served over 127.0.0.1; docker build of an image with a VOLUME and run of it, the image's file present in the anonymous volume (copy-up); docker create of an image with a VOLUME makes one anonymous volume, docker rm -v removes it and docker rm without -v keeps it; micropod machine cache policy --prune-anonymous-volumes on applied and reported as removed after 1h unreferenced",
+    "rollbackPassed": "micropod update hvf rollback --previous --force: 0.14.6 payload booted, passed health probes and activated (switchover 470 ms), container ran; repeated to return to 0.15.0: booted, passed health probes, activated (switchover 463 ms), container ran"
+  },
+  "notCovered": [
+    "a second rig: the upgrade was applied on one Mac only",
+    "the automatic removal of an unreferenced anonymous volume after its hour: the setting was applied, the removal itself was not waited for",
+    "the rig upgrade's automatic rollback after a failed step; the app bundle was not returned to 0.14.6 (a rig upgrade never downgrades)",
+    "docker compose, kind and privileged containers on 0.15.0"
+  ]
+}
