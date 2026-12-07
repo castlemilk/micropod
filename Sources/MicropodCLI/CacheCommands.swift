@@ -37,19 +37,24 @@ enum CacheCommands {
           micropod cache dedupe [--buckets N] [--json]
                                     Sample cross-scope Go build-cache duplication (default 16/256
                                     buckets) and estimate recoverable bytes
-          micropod cache prune [--scope S] [--tool T] [--unit U] [--older-than 14d|6h|30m]
-                               [--target 20g] [--target-free 12g] [--live|--no-live]
-                               [--partial on|off] [--dry-run] [--json]
+          micropod cache prune [--scope S] [--tool T] [--older-than 14d|6h|30m]
+                               [--target 20g] [--partial on|off] [--dry-run] [--json]
+          micropod cache prune [--scope S] [--tool T] [--unit U] [--target 20g]
+                               [--target-free 12g] [--no-live] [--dry-run] [--json]
                                     Frees space as the janitor would, to a target: --target for
                                     the stores' total (--max-bytes is the same), --target-free
-                                    for the cache disk's free space; units over their cap first,
-                                    least recently used next, a scope of lower priority first.
-                                    A unit in use is never evicted; an in-use Go build cache
-                                    gives up the entries nobody used within the live-trim idle
-                                    age (--no-live keeps it whole). Never touches a protected
-                                    scope or a unit the crash fence has marked. With no target,
-                                    evicts every unit --scope/--tool/--unit names. --dry-run
-                                    lists what would go (live or whole) and what stays and why
+                                    for the cache disk's free space, and never more than the
+                                    target takes; units over their cap first, least recently
+                                    used next, a scope of lower priority first. With no target,
+                                    evicts every unit --scope/--tool name. --target-free, --unit
+                                    and --no-live make a trim, which needs a target and an
+                                    engine that takes trims. A unit in use is never evicted;
+                                    with live trim on (`cache policy --live-trim on`; off by
+                                    default) an in-use Go build cache gives up the entries
+                                    nobody used within the idle age (--no-live keeps it
+                                    whole). Never touches a protected scope or a unit the
+                                    crash fence has marked. --dry-run lists what would go and
+                                    what stays and why
           micropod cache policy [show] [--mode auto|off] [--default-scope S|none]
                                 [--allow-scopes a,b*] [--tools go,npm,…|all]
                                 [--share-l0 on|off] [--go-proxy URL|off]
@@ -63,7 +68,8 @@ enum CacheCommands {
                                 [--register-buildx on|off]
                                 [--unit-cap 50%|SIZE|off|default] [--low-water 90%|default]
                                 [--target-free SIZE|auto] [--live-trim on|off|default]
-                                [--live-trim-idle 6h|default] [--janitor-interval 5m|default]
+                                [--live-trim-idle 24h|default] [--cap-idle 6h|default]
+                                [--janitor-interval 5m|default]
                                 [--janitor-budget 2m|default] [--protect-scopes a,b*|none]
                                 [--scope-cap S=SIZE|S=off] [--scope-priority S=N|S=default]
                                 [--tool-cap KIND=SIZE|KIND=off] [--tool-live-trim KIND=off|KIND=default]
@@ -72,9 +78,12 @@ enum CacheCommands {
                                     --min-free-bytes the floor on the cache disk's free space
                                     (below it the janitor starts on its own and frees up to
                                     --target-free), --unit-cap the most one unit may hold
-                                    (default half the budget), --live-trim whether in-use Go
-                                    build caches give up entries unused for --live-trim-idle
-                                    (default 6h), --janitor-interval and --janitor-budget how
+                                    (default half the budget; a unit over it is taken to 90%
+                                    of it, an idle Go cache losing only entries unused for the
+                                    idle age, another kind only once unused for --cap-idle,
+                                    default 6h), --live-trim whether in-use Go build caches give
+                                    up entries unused for --live-trim-idle (off by default; idle
+                                    age 24h, at least 6h), --janitor-interval and --janitor-budget how
                                     often a pass runs and how long it may take, --protect-scopes
                                     the scopes no pass touches, and per scope or tool kind a cap
                                     or priority. `default` restores a knob's default; `show`
@@ -366,7 +375,13 @@ enum CacheCommands {
             var line = "\(u.scope)/\(u.unit) holds \(formatBytes(u.bytes)), "
             line += "\(formatBytes(u.overCapBytes ?? 0)) over its \(formatBytes(u.capBytes ?? 0)) cap"
             if u.inUse {
-                line += u.liveTrim == true ? " (in use: live-trimmed)" : " (in use: waits for it to exit)"
+                if u.liveTrim == true {
+                    line += " (in use: live-trimmed)"
+                } else if u.kind == "gobuild" {
+                    line += " (in use, pinned: live trim is off; `micropod cache policy --live-trim on`)"
+                } else {
+                    line += " (in use, pinned until its containers exit)"
+                }
             }
             lines.append(line)
         }
@@ -653,21 +668,70 @@ enum CacheCommands {
     /// given, and says which on the wire every time (`dryRun` is always
     /// sent), so it never depends on what the receiving end assumes when
     /// the field is missing — the API routes assume a dry run.
-    static func pruneRequest(_ args: [String]) throws -> HVFCachePruneRequest {
+    static let pruneValueFlags: Set<String> = [
+        "--scope", "--tool", "--unit", "--older-than", "--max-bytes", "--target", "--target-free", "--partial",
+    ]
+
+    private static func parsePrune(_ args: [String]) throws -> ParsedArgs {
         let parsed = try parseArgs(
-            args, boolFlags: ["--dry-run", "--live", "--no-live"],
-            valueFlags: [
-                "--scope", "--tool", "--unit", "--older-than", "--max-bytes", "--target", "--target-free", "--partial",
-            ],
-            commandName: "cache prune")
+            args, boolFlags: ["--dry-run", "--no-live"], valueFlags: pruneValueFlags, commandName: "cache prune")
         guard parsed.positionals.isEmpty else {
             throw UsageError(message: "cache prune takes no positional arguments")
         }
+        if parsed.value("--max-bytes") != nil, parsed.value("--target") != nil {
+            throw UsageError(message: "cache prune: --target and --max-bytes are the same target; give one")
+        }
+        return parsed
+    }
+
+    private static func storesTarget(_ parsed: ParsedArgs) throws -> UInt64? {
+        guard let raw = parsed.value("--max-bytes") ?? parsed.value("--target") else { return nil }
+        return try MachineCommands.parseCacheSizeBytes(
+            raw, flag: parsed.value("--target") != nil ? "--target" : "--max-bytes")
+    }
+
+    /// `cache prune`'s request when it names none of the trim flags
+    /// (`--target-free`, `--unit`, `--no-live`): a prune, which every engine
+    /// reads alike. The command prunes unless `--dry-run` is given, and says
+    /// which on the wire every time.
+    static func pruneRequest(_ args: [String]) throws -> HVFCachePruneRequest {
+        let parsed = try parsePrune(args)
         var req = HVFCachePruneRequest(
             scope: parsed.value("--scope"),
             tool: parsed.value("--tool"),
             dryRun: parsed.has("--dry-run"),
             reason: "cli-prune")
+        if let raw = parsed.value("--older-than") {
+            req.olderThanSecs = try parseDurationSeconds(raw)
+        }
+        req.maxBytes = try storesTarget(parsed)
+        if let raw = parsed.value("--partial") {
+            switch raw.lowercased() {
+            case "on", "true", "yes", "1": req.partialGoBuild = true
+            case "off", "false", "no", "0": req.partialGoBuild = false
+            default: throw UsageError(message: "cache prune: --partial wants on or off, got '\(raw)'")
+            }
+        }
+        return req
+    }
+
+    /// `cache prune`'s request when it names a trim flag (`--target-free`,
+    /// `--unit`, `--no-live`): a trim (`POST /micropod/caches/trim`), which
+    /// needs a target and an engine that names the `trim` feature; nil
+    /// otherwise.
+    static func trimRequest(_ args: [String]) throws -> HVFCacheTrimRequest? {
+        let parsed = try parsePrune(args)
+        guard parsed.value("--target-free") != nil || parsed.value("--unit") != nil || parsed.has("--no-live") else {
+            return nil
+        }
+        for flag in ["--older-than", "--partial"] where parsed.value(flag) != nil {
+            throw UsageError(
+                message: "cache prune: \(flag) is a prune's; --target-free, --unit and --no-live make a trim to a "
+                    + "target, which takes --scope, --tool, --unit, --target and --target-free")
+        }
+        var req = HVFCacheTrimRequest(
+            scope: parsed.value("--scope"), tool: parsed.value("--tool"), dryRun: parsed.has("--dry-run"),
+            reason: "cli-trim")
         if let raw = parsed.value("--unit") {
             // scope/unit names both.
             if let (scope, unit) = unitReference(raw) {
@@ -680,30 +744,15 @@ enum CacheCommands {
                 req.unit = raw
             }
         }
-        if parsed.has("--live"), parsed.has("--no-live") {
-            throw UsageError(message: "cache prune: --live and --no-live contradict each other; give one")
-        }
-        if parsed.has("--live") { req.live = true }
         if parsed.has("--no-live") { req.live = false }
-        if let raw = parsed.value("--older-than") {
-            req.olderThanSecs = try parseDurationSeconds(raw)
-        }
-        if parsed.value("--max-bytes") != nil, parsed.value("--target") != nil {
-            throw UsageError(message: "cache prune: --target and --max-bytes are the same target; give one")
-        }
-        if let raw = parsed.value("--max-bytes") ?? parsed.value("--target") {
-            let flag = parsed.value("--target") != nil ? "--target" : "--max-bytes"
-            req.maxBytes = try MachineCommands.parseCacheSizeBytes(raw, flag: flag)
-        }
+        req.maxBytes = try storesTarget(parsed)
         if let raw = parsed.value("--target-free") {
             req.targetFreeBytes = try MachineCommands.parseCacheSizeBytes(raw, flag: "--target-free")
         }
-        if let raw = parsed.value("--partial") {
-            switch raw.lowercased() {
-            case "on", "true", "yes", "1": req.partialGoBuild = true
-            case "off", "false", "no", "0": req.partialGoBuild = false
-            default: throw UsageError(message: "cache prune: --partial wants on or off, got '\(raw)'")
-            }
+        guard req.maxBytes != nil || req.targetFreeBytes != nil else {
+            throw UsageError(
+                message: "cache prune: a trim (--unit, --no-live) names a target: --target 20g (the stores' total) "
+                    + "or --target-free 12g (the cache disk's free space); to evict whole units use --scope and --tool")
         }
         return req
     }
@@ -711,6 +760,7 @@ enum CacheCommands {
     private static func handlePrune(
         _ args: [String], client: HVFMachineClient, environment: [String: String], json: Bool
     ) async throws {
+        let trim = try trimRequest(args)
         let req = try pruneRequest(args)
         let active = resolveClient(client, environment: environment)
         // A pass runs to its target within the janitor's time budget, then
@@ -718,7 +768,12 @@ enum CacheCommands {
         let budget =
             (try? HVFMachineConfig.load(from: client.layout.config))?.effectiveCachePolicy.effectiveEviction
             .effectivePassBudgetSeconds ?? HVFMachineCachePolicy.Eviction.defaultPassBudgetSeconds
-        let res = try await active.cachePrune(req, timeout: .seconds(budget + 30))
+        let res: HVFCachePruneResult
+        if let trim {
+            res = try await active.cacheTrim(trim, timeout: .seconds(budget + 30))
+        } else {
+            res = try await active.cachePrune(req, timeout: .seconds(budget + 30))
+        }
         if json {
             try printJSON(res)
             return

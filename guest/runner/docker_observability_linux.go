@@ -140,6 +140,7 @@ var micropodRouteKeys = map[string]bool{
 	"micropod/caches/explain":      true,
 	"micropod/caches/pressure":     true,
 	"micropod/caches/prune":        true,
+	"micropod/caches/trim":         true,
 	"micropod/caches/sealed/hash":  true,
 	"micropod/caches/sealed/retry": true,
 	"micropod/capacity":            true,

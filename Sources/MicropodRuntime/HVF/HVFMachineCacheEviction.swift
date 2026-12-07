@@ -60,9 +60,14 @@ extension HVFMachineCachePolicy {
         /// The free space a pass started by the floor frees up to.
         public var targetFreeBytes: UInt64?
         /// In-use units whose tool tolerates it give up entries nobody used
-        /// within `liveTrimIdleSeconds`.
+        /// within `liveTrimIdleSeconds`. Off unless set: it goes on by
+        /// default only once it has run on a rig.
         public var liveTrim: Bool?
         public var liveTrimIdleSeconds: Int?
+        /// How long a unit that cannot be trimmed entry by entry must have
+        /// gone unused before its cap evicts it whole on a pass with no
+        /// space to free.
+        public var capIdleSeconds: Int?
         /// How often the janitor runs a pass on its own, and how long one
         /// pass may run.
         public var intervalSeconds: Int?
@@ -77,7 +82,8 @@ extension HVFMachineCachePolicy {
         public init(
             unitCapPct: Int? = nil, unitCapBytes: UInt64? = nil, lowWaterPct: Int? = nil,
             targetFreeBytes: UInt64? = nil, liveTrim: Bool? = nil, liveTrimIdleSeconds: Int? = nil,
-            intervalSeconds: Int? = nil, passBudgetSeconds: Int? = nil, protectedScopes: [String]? = nil,
+            capIdleSeconds: Int? = nil, intervalSeconds: Int? = nil, passBudgetSeconds: Int? = nil,
+            protectedScopes: [String]? = nil,
             scopes: [String: ScopeOverride]? = nil, tools: [String: ToolOverride]? = nil,
             extra: [String: JSONValue] = [:]
         ) {
@@ -87,6 +93,7 @@ extension HVFMachineCachePolicy {
             self.targetFreeBytes = targetFreeBytes
             self.liveTrim = liveTrim
             self.liveTrimIdleSeconds = liveTrimIdleSeconds
+            self.capIdleSeconds = capIdleSeconds
             self.intervalSeconds = intervalSeconds
             self.passBudgetSeconds = passBudgetSeconds
             self.protectedScopes = protectedScopes
@@ -98,13 +105,17 @@ extension HVFMachineCachePolicy {
         // The defaults and bounds; the guest holds the same numbers.
         public static let defaultUnitCapPct = 50
         public static let defaultLowWaterPct = 90
-        /// Go refreshes a build-cache entry's mtime at most once an hour
-        /// when it uses it (cmd/go/internal/cache: mtimeInterval), and a go
-        /// command may open an output it decided to reuse later in the same
-        /// build: six hours is that hour plus five for the longest single go
-        /// command.
-        public static let defaultLiveTrimIdleSeconds = 6 * 3600
-        public static let liveTrimIdleRange = 7200...604_800
+        /// Go's cache contract (cmd/go/internal/cache/cache.go): an output
+        /// Get returned exists until the go command ends, and Go's own trim
+        /// leaves what was used in the last day. Go refreshes an entry's
+        /// mtime at most once an hour, so an entry hit at T0 has an mtime of
+        /// T0-1h or later and is opened later through the action's built
+        /// file: a go command is safe only if it ends within the idle age
+        /// less that hour. A day by default, as Go's own rule; never under 6 h.
+        public static let defaultLiveTrimIdleSeconds = 24 * 3600
+        public static let liveTrimIdleRange = 21600...604_800
+        public static let defaultCapIdleSeconds = 6 * 3600
+        public static let capIdleRange = 3600...2_592_000
         public static let defaultIntervalSeconds = 300
         public static let intervalRange = 30...86400
         public static let defaultPassBudgetSeconds = 120
@@ -121,7 +132,7 @@ extension HVFMachineCachePolicy {
 
         static let knownKeys: Set<String> = [
             "unitCapPct", "unitCapBytes", "lowWaterPct", "targetFreeBytes", "liveTrim", "liveTrimIdleSeconds",
-            "intervalSeconds", "passBudgetSeconds", "protectedScopes", "scopes", "tools",
+            "capIdleSeconds", "intervalSeconds", "passBudgetSeconds", "protectedScopes", "scopes", "tools",
         ]
 
         public init(from decoder: any Decoder) throws {
@@ -133,6 +144,7 @@ extension HVFMachineCachePolicy {
             targetFreeBytes = try c.decodeIfPresent(UInt64.self, forKey: key("targetFreeBytes"))
             liveTrim = try c.decodeIfPresent(Bool.self, forKey: key("liveTrim"))
             liveTrimIdleSeconds = try c.decodeIfPresent(Int.self, forKey: key("liveTrimIdleSeconds"))
+            capIdleSeconds = try c.decodeIfPresent(Int.self, forKey: key("capIdleSeconds"))
             intervalSeconds = try c.decodeIfPresent(Int.self, forKey: key("intervalSeconds"))
             passBudgetSeconds = try c.decodeIfPresent(Int.self, forKey: key("passBudgetSeconds"))
             protectedScopes = try c.decodeIfPresent([String].self, forKey: key("protectedScopes"))
@@ -150,6 +162,7 @@ extension HVFMachineCachePolicy {
             try c.encodeIfPresent(targetFreeBytes, forKey: key("targetFreeBytes"))
             try c.encodeIfPresent(liveTrim, forKey: key("liveTrim"))
             try c.encodeIfPresent(liveTrimIdleSeconds, forKey: key("liveTrimIdleSeconds"))
+            try c.encodeIfPresent(capIdleSeconds, forKey: key("capIdleSeconds"))
             try c.encodeIfPresent(intervalSeconds, forKey: key("intervalSeconds"))
             try c.encodeIfPresent(passBudgetSeconds, forKey: key("passBudgetSeconds"))
             if let protectedScopes, !protectedScopes.isEmpty {
@@ -165,9 +178,15 @@ extension HVFMachineCachePolicy {
         /// Nothing set: every default (machine.json then leaves `eviction` out).
         public var isEmpty: Bool { self == Eviction() }
 
+        /// The free-space floor the guest keeps: minFreeBytes, at least 5 %
+        /// of the cache disk (when its size is known) and 2 GiB.
+        public static func floor(minFreeBytes: UInt64?, cacheDiskBytes: UInt64?) -> UInt64 {
+            max(minFreeBytes ?? 0, 2 << 30, (cacheDiskBytes ?? 0) / 100 * 5)
+        }
+
         /// Refuses what the guest would drop, and contradictions, each with
         /// what is wrong and the one command that fixes it.
-        public func validate(maxBytes: UInt64?, minFreeBytes: UInt64?) throws {
+        public func validate(maxBytes: UInt64?, minFreeBytes: UInt64?, cacheDiskBytes: UInt64? = nil) throws {
             func invalid(_ detail: String, fix: String) -> MicropodError {
                 .message("invalidArgument: hvf cache policy: eviction.\(detail); `micropod cache policy \(fix)`")
             }
@@ -190,15 +209,23 @@ extension HVFMachineCachePolicy {
                     "lowWaterPct \(pct) is outside 50...99: a pass over the ceiling trims the stores to that share "
                         + "of it, below the ceiling itself", fix: "--low-water 90%")
             }
-            if let target = targetFreeBytes, let floor = minFreeBytes, target <= floor {
-                throw invalid(
-                    "targetFreeBytes \(size(target)) is not above minFreeBytes \(size(floor)): a pass started "
-                        + "below the floor would stop before it freed anything", fix: "--target-free auto")
+            if let target = targetFreeBytes {
+                let floor = Self.floor(minFreeBytes: minFreeBytes, cacheDiskBytes: cacheDiskBytes)
+                guard target > floor else {
+                    throw invalid(
+                        "targetFreeBytes \(size(target)) is not above the free-space floor \(size(floor)) (minFreeBytes, "
+                            + "at least 5% of the cache disk and 2 GiB): a pass started below the floor would stop "
+                            + "before it freed anything", fix: "--target-free auto")
+                }
             }
             if let seconds = liveTrimIdleSeconds, !Self.liveTrimIdleRange.contains(seconds) {
                 throw invalid(
-                    "liveTrimIdleSeconds \(seconds) is outside 2h...7d: Go refreshes an entry's time at most hourly, "
-                        + "so less than 2h could take an entry a running build uses", fix: "--live-trim-idle 6h")
+                    "liveTrimIdleSeconds \(seconds) is outside 6h...7d: Go keeps an output it returned until the go "
+                        + "command ends and its own trim leaves anything used in the last day, so under 6h could take "
+                        + "an entry a running build still opens", fix: "--live-trim-idle 24h")
+            }
+            if let seconds = capIdleSeconds, !Self.capIdleRange.contains(seconds) {
+                throw invalid("capIdleSeconds \(seconds) is outside 1h...30d", fix: "--cap-idle 6h")
             }
             if let seconds = intervalSeconds, !Self.intervalRange.contains(seconds) {
                 throw invalid("intervalSeconds \(seconds) is outside 30s...24h", fix: "--janitor-interval 5m")
@@ -244,7 +271,8 @@ extension HVFMachineCachePolicy {
 
         // MARK: Effective values
 
-        public var effectiveLiveTrim: Bool { liveTrim ?? true }
+        public var effectiveLiveTrim: Bool { liveTrim ?? false }
+        public var effectiveCapIdleSeconds: Int { capIdleSeconds ?? Self.defaultCapIdleSeconds }
         public var effectiveLiveTrimIdleSeconds: Int { liveTrimIdleSeconds ?? Self.defaultLiveTrimIdleSeconds }
         public var effectiveIntervalSeconds: Int { intervalSeconds ?? Self.defaultIntervalSeconds }
         public var effectivePassBudgetSeconds: Int { passBudgetSeconds ?? Self.defaultPassBudgetSeconds }
@@ -308,10 +336,15 @@ extension HVFMachineCachePolicy {
                 set: e.targetFreeBytes != nil, "what a pass started below the floor frees up to (pressure warn below)"),
             row(
                 "eviction.liveTrim", "--live-trim", e.effectiveLiveTrim ? "on" : "off", set: e.liveTrim != nil,
-                "in-use Go build caches give up entries nobody used within the idle age"),
+                "in-use Go build caches give up entries nobody used within the idle age (off: they stay whole "
+                    + "while held, pinned)"),
             row(
                 "eviction.liveTrimIdleSeconds", "--live-trim-idle", duration(e.effectiveLiveTrimIdleSeconds),
                 set: e.liveTrimIdleSeconds != nil, "how long an entry must have gone unused for a live trim"),
+            row(
+                "eviction.capIdleSeconds", "--cap-idle", duration(e.effectiveCapIdleSeconds),
+                set: e.capIdleSeconds != nil,
+                "how long a unit that cannot be trimmed entry by entry must be unused before its cap evicts it"),
             row(
                 "eviction.intervalSeconds", "--janitor-interval", duration(e.effectiveIntervalSeconds),
                 set: e.intervalSeconds != nil, "how often the janitor runs a pass on its own"),

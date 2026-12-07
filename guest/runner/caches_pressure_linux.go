@@ -33,6 +33,11 @@ const (
 	pinDirty = "dirty"
 	// The policy protects its scope.
 	pinProtected = "protected"
+	// Idle, but over its cap with nothing the cap may take: a Go build
+	// cache whose entries were all used within the idle age, or another
+	// kind used within capIdleSeconds. A pass that must free space still
+	// may.
+	pinRecent = "recent"
 )
 
 // cachePressure is the cache disk's state by the policy's thresholds.
@@ -68,6 +73,9 @@ type cachePressure struct {
 	// MeasuredUnix is when the stores were last measured (ReclaimableBytes,
 	// PinnedBytes, StoresBytes); the disk's numbers are always now.
 	MeasuredUnix int64 `json:"measuredUnix"`
+	// Features is cacheFeatures, so a caller of this route alone knows
+	// whether the engine takes a trim.
+	Features []string `json:"features,omitempty"`
 }
 
 // cachePinned is one unit's bytes a pass cannot take now, and why.
@@ -201,13 +209,38 @@ func shortDuration(d time.Duration) string {
 type cacheMeasure struct {
 	mu   sync.Mutex
 	last *cachePressure
+	walk cacheWalk
+	// measuring is held by a measurement GET /micropod/caches/pressure asked
+	// for (?measure=1): one at a time.
+	measuring sync.Mutex
 }
 
-func (m *cacheMeasure) store(p cachePressure) {
+// cacheWalk is what the last walk of the stores found that the janitor
+// decides by without walking again: when, the disk's used bytes then, and
+// whether any unit was over its cap.
+type cacheWalk struct {
+	at      time.Time
+	used    uint64
+	overCap bool
+}
+
+func (m *cacheMeasure) store(p cachePressure, w cacheWalk) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.last = &p
+	m.walk = w
 }
+
+// lastWalk is the last walk of the stores; false before the first.
+func (m *cacheMeasure) lastWalk() (cacheWalk, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.walk, !m.walk.at.IsZero()
+}
+
+// measureMinGap is how recent a measurement GET
+// /micropod/caches/pressure?measure=1 answers with instead of walking again.
+const measureMinGap = 30 * time.Second
 
 // refresh is the last measurement with the disk's free space read now and
 // the state classified again; false before anything was measured.
@@ -428,6 +461,8 @@ func init() { extraRoutes = append(extraRoutes, cachePressureRoutes) }
 
 // cachePressureRoutes serves:
 //
+//	POST /micropod/caches/trim      one pass to a target (maxBytes or targetFreeBytes),
+//	                               narrowed to a scope, tool or unit (handleCacheTrim)
 //	GET /micropod/caches/pressure  the cache disk's state (ok, warn, critical), its
 //	                               thresholds, what a pass could free now and what is
 //	                               pinned and why: the disk read now, the stores as last
@@ -436,13 +471,23 @@ func init() { extraRoutes = append(extraRoutes, cachePressureRoutes) }
 //	                               why one unit is or is not evictable now
 func cachePressureRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request, method, p string) (bool, error) {
 	switch {
+	case p == "micropod/caches/trim" && method == "POST":
+		return true, s.handleCacheTrim(w, r)
 	case p == "micropod/caches/pressure" && method == "GET":
 		if why := cacheDiskUnavailable(); why != "" {
 			return true, fail(http.StatusServiceUnavailable, "no shared caches this boot: "+why)
 		}
 		pol := s.cachePolicy.get()
+		// A measurement walks every store: one at a time, and none when the
+		// last is under measureMinGap old; the answer's measuredUnix says
+		// how old the stores' numbers are.
 		if r.URL.Query().Get("measure") == "1" {
-			s.inspectCaches(true)
+			if w, ok := s.cacheMeasured.lastWalk(); !ok || time.Since(w.at) >= measureMinGap {
+				if s.cacheMeasured.measuring.TryLock() {
+					s.inspectCaches(true)
+					s.cacheMeasured.measuring.Unlock()
+				}
+			}
 		}
 		pr, ok := s.cacheMeasured.refresh(pol)
 		if !ok {
@@ -451,6 +496,7 @@ func cachePressureRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request
 				pr = *snap.Pressure
 			}
 		}
+		pr.Features = cacheFeatures
 		writeJSON(w, 200, pr)
 		return true, nil
 	case p == "micropod/caches/explain" && method == "GET":

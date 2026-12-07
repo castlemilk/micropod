@@ -46,8 +46,13 @@ final class HVFMachineCacheEvictionTests: XCTestCase {
             (.init(unitCapBytes: 1 << 20), nil, nil, "below 64 MiB", "--unit-cap 20g"),
             (.init(unitCapBytes: 40 << 30), 28 << 30, nil, "above maxBytes 28 GiB", "--unit-cap 50%"),
             (.init(lowWaterPct: 100), nil, nil, "lowWaterPct 100 is outside 50...99", "--low-water 90%"),
-            (.init(targetFreeBytes: 4 << 30), nil, 6 << 30, "not above minFreeBytes 6 GiB", "--target-free auto"),
-            (.init(liveTrimIdleSeconds: 600), nil, nil, "less than 2h could take an entry", "--live-trim-idle 6h"),
+            (
+                .init(targetFreeBytes: 4 << 30), nil, 6 << 30, "not above the free-space floor 6 GiB",
+                "--target-free auto"
+            ),
+            (.init(targetFreeBytes: 1 << 30), nil, nil, "not above the free-space floor 2 GiB", "--target-free auto"),
+            (.init(liveTrimIdleSeconds: 7200), nil, nil, "under 6h could take an entry", "--live-trim-idle 24h"),
+            (.init(capIdleSeconds: 60), nil, nil, "capIdleSeconds 60 is outside 1h...30d", "--cap-idle 6h"),
             (.init(intervalSeconds: 5), nil, nil, "intervalSeconds 5", "--janitor-interval 5m"),
             (.init(passBudgetSeconds: 7200), nil, nil, "passBudgetSeconds 7200", "--janitor-budget 2m"),
             (.init(protectedScopes: ["Main"]), nil, nil, "protectedScopes entry 'Main'", "--protect-scopes"),
@@ -65,7 +70,8 @@ final class HVFMachineCacheEvictionTests: XCTestCase {
         XCTAssertNoThrow(
             try HVFMachineCachePolicy.Eviction(
                 unitCapPct: 0, lowWaterPct: 80, targetFreeBytes: 12 << 30, liveTrim: false,
-                liveTrimIdleSeconds: 7200, intervalSeconds: 60, passBudgetSeconds: 30, protectedScopes: ["ci-*"],
+                liveTrimIdleSeconds: 21600, capIdleSeconds: 3600, intervalSeconds: 60, passBudgetSeconds: 30,
+                protectedScopes: ["ci-*"],
                 tools: ["gobuild": .init(capBytes: 1 << 30, liveTrim: true)]
             ).validate(maxBytes: 28 << 30, minFreeBytes: 6 << 30))
         // The policy validates its eviction with the ceiling and floor it has.
@@ -79,8 +85,9 @@ final class HVFMachineCacheEvictionTests: XCTestCase {
         XCTAssertTrue(defaults.allSatisfy { $0.source == "default" }, "\(defaults)")
         let byKey = Dictionary(uniqueKeysWithValues: defaults.map { ($0.key, $0) })
         XCTAssertEqual(byKey["eviction.unitCapPct / unitCapBytes"]?.value, "50% of the budget")
-        XCTAssertEqual(byKey["eviction.liveTrim"]?.value, "on")
-        XCTAssertEqual(byKey["eviction.liveTrimIdleSeconds"]?.value, "6h")
+        XCTAssertEqual(byKey["eviction.liveTrim"]?.value, "off", "live trim is opt-in in this release")
+        XCTAssertEqual(byKey["eviction.liveTrimIdleSeconds"]?.value, "24h")
+        XCTAssertEqual(byKey["eviction.capIdleSeconds"]?.value, "6h")
         XCTAssertEqual(byKey["eviction.intervalSeconds"]?.value, "5m")
         XCTAssertEqual(byKey["eviction.passBudgetSeconds"]?.value, "2m")
         XCTAssertEqual(byKey["maxBytes"]?.value, "none")
@@ -121,5 +128,20 @@ final class HVFMachineCacheEvictionTests: XCTestCase {
         let j = try JSONDecoder().decode(HVFCacheJanitorState.self, from: Data(janitor.utf8))
         XCTAssertEqual(j.last?.liveTrimmedBytes, 50 << 30)
         XCTAssertEqual(j.last?.skipped?["in-use"]?.units, 1)
+    }
+
+    /// The floor a target must clear follows the cache disk's size, as the
+    /// guest's does.
+    func testTheTargetFreeFloorFollowsTheCacheDisk() {
+        XCTAssertEqual(HVFMachineCachePolicy.Eviction.floor(minFreeBytes: nil, cacheDiskBytes: nil), 2 << 30)
+        XCTAssertEqual(HVFMachineCachePolicy.Eviction.floor(minFreeBytes: nil, cacheDiskBytes: 100 << 30), 5 << 30)
+        XCTAssertEqual(HVFMachineCachePolicy.Eviction.floor(minFreeBytes: 6 << 30, cacheDiskBytes: 100 << 30), 6 << 30)
+        XCTAssertThrowsError(
+            try HVFMachineCachePolicy.Eviction(targetFreeBytes: 4 << 30)
+                .validate(maxBytes: nil, minFreeBytes: nil, cacheDiskBytes: 100 << 30))
+        XCTAssertNoThrow(
+            try HVFMachineCachePolicy.Eviction(targetFreeBytes: 12 << 30)
+                .validate(maxBytes: nil, minFreeBytes: nil, cacheDiskBytes: 100 << 30))
+        XCTAssertFalse(HVFMachineCachePolicy.Eviction().effectiveLiveTrim)
     }
 }

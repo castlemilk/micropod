@@ -19,8 +19,12 @@ import (
 //
 //   - unitCapPct / unitCapBytes: no single unit holds more than this (default
 //     half the budget: maxBytes, else the cache disk less its reserve). A unit
-//     over its cap is trimmed back to it on every pass, in use or not where
-//     its kind allows (live trim), whole when idle where it does not.
+//     over its cap is taken back to lowWaterPct of it: an idle Go build cache
+//     loses only entries unused for the live-trim idle age, so a hot set
+//     larger than the cap is never thrashed; any other idle kind is evicted
+//     whole, but only when the pass must free space or once it has been idle
+//     for capIdleSeconds (default 6 h), so a store used between ephemeral jobs
+//     is not wiped and rebuilt every pass; a unit in use only by live trim.
 //   - lowWaterPct: a pass that finds the stores over maxBytes trims them to
 //     this share of it (default 90 %), so the next write does not start
 //     another.
@@ -29,7 +33,8 @@ import (
 //     (default: the reserve again, at most a tenth of the disk, above it).
 //   - liveTrim / liveTrimIdleSeconds: an in-use unit whose tool tolerates it
 //     (cacheLiveTrimRules) gives up the entries nobody used within the idle
-//     age (default on, 6 h).
+//     age (default off; idle age 24 h, at least 6 h). A request can only turn
+//     it off for its own pass, never on.
 //   - intervalSeconds / passBudgetSeconds: how often the janitor looks without
 //     being asked (default 5 min), and how long one pass may run (default
 //     2 min) before it reports what it left.
@@ -51,6 +56,7 @@ type cacheEvictionPolicy struct {
 	LiveTrimIdleSeconds *int64                        `json:"liveTrimIdleSeconds,omitempty"`
 	IntervalSeconds     *int64                        `json:"intervalSeconds,omitempty"`
 	PassBudgetSeconds   *int64                        `json:"passBudgetSeconds,omitempty"`
+	CapIdleSeconds      *int64                        `json:"capIdleSeconds,omitempty"`
 	ProtectedScopes     []string                      `json:"protectedScopes,omitempty"`
 	Scopes              map[string]cacheScopeOverride `json:"scopes,omitempty"`
 	Tools               map[string]cacheToolOverride  `json:"tools,omitempty"`
@@ -80,28 +86,34 @@ const (
 	defaultUnitCapPct  = 50
 	defaultLowWaterPct = 90
 	// defaultLiveTrimIdle is how long nobody may have used a Go build-cache
-	// entry before a live trim takes it from a store in use. Go refreshes an
-	// entry's mtime when it uses it, but at most once per mtimeInterval (one
-	// hour), so an entry in use has an mtime at most an hour old; and a go
-	// command marks an output used when it decides to reuse it, then opens
-	// it later in the same build (the link). Six hours is that hour plus five
-	// for the longest single go command, well clear of both. Go's own trim
-	// (trimLimit, five days plus mtimeInterval; cmd/go/internal/cache/
-	// cache.go) runs while other go commands use the same cache, on the same
-	// mtime alone.
-	defaultLiveTrimIdle = 6 * time.Hour
-	minLiveTrimIdle     = 2 * time.Hour
+	// entry before a trim takes it from a store in use (or, for a cap, from an
+	// idle one). Go's cache contract (cmd/go/internal/cache/cache.go) is that
+	// an output Get returned exists until the go command ends and that its
+	// own trim leaves anything used in the last day: Go refreshes an entry's
+	// mtime when it uses it, but at most once per mtimeInterval (one hour), so
+	// an entry hit at T0 has an mtime of T0-1h or later and may be opened
+	// later through the action's built file. A go command is safe only if it
+	// finishes within the idle age less that hour: 24 h by default, as Go's
+	// own rule, and never under 6 h.
+	defaultLiveTrimIdle = 24 * time.Hour
+	minLiveTrimIdle     = 6 * time.Hour
 	maxLiveTrimIdle     = 7 * 24 * time.Hour
-	defaultPassBudget   = 2 * time.Minute
-	minPassBudget       = 5 * time.Second
-	maxPassBudget       = time.Hour
-	minJanitorInterval  = 30 * time.Second
-	maxJanitorInterval  = 24 * time.Hour
-	minUnitCapPct       = 5
-	minLowWaterPct      = 50
-	maxLowWaterPct      = 99
-	minUnitCapBytes     = 64 << 20
-	maxScopePriority    = 100
+	// defaultCapIdle is how long a unit of a kind that cannot be trimmed
+	// entry by entry must have gone unused before its cap evicts it whole
+	// when the pass has no space to free.
+	defaultCapIdle     = 6 * time.Hour
+	minCapIdle         = time.Hour
+	maxCapIdle         = 30 * 24 * time.Hour
+	defaultPassBudget  = 2 * time.Minute
+	minPassBudget      = 5 * time.Second
+	maxPassBudget      = time.Hour
+	minJanitorInterval = 30 * time.Second
+	maxJanitorInterval = 24 * time.Hour
+	minUnitCapPct      = 5
+	minLowWaterPct     = 50
+	maxLowWaterPct     = 99
+	minUnitCapBytes    = 64 << 20
+	maxScopePriority   = 100
 )
 
 // cacheLiveTrimRule says whether a unit kind's in-use stores may lose entries
@@ -179,6 +191,10 @@ func (e *cacheEvictionPolicy) sanitize() []string {
 	if e.LiveTrimIdleSeconds != nil && !inSeconds(*e.LiveTrimIdleSeconds, minLiveTrimIdle, maxLiveTrimIdle) {
 		drop("liveTrimIdleSeconds %d is outside %d..%d", *e.LiveTrimIdleSeconds, int64(minLiveTrimIdle/time.Second), int64(maxLiveTrimIdle/time.Second))
 		e.LiveTrimIdleSeconds = nil
+	}
+	if e.CapIdleSeconds != nil && !inSeconds(*e.CapIdleSeconds, minCapIdle, maxCapIdle) {
+		drop("capIdleSeconds %d is outside %d..%d", *e.CapIdleSeconds, int64(minCapIdle/time.Second), int64(maxCapIdle/time.Second))
+		e.CapIdleSeconds = nil
 	}
 	if e.IntervalSeconds != nil && !inSeconds(*e.IntervalSeconds, minJanitorInterval, maxJanitorInterval) {
 		drop("intervalSeconds %d is outside %d..%d", *e.IntervalSeconds, int64(minJanitorInterval/time.Second), int64(maxJanitorInterval/time.Second))
@@ -260,13 +276,27 @@ func (e cacheEvictionPolicy) liveTrimFor(kind string) (bool, string) {
 	if !rule.ok {
 		return false, rule.why
 	}
-	if e.LiveTrim != nil && !*e.LiveTrim {
-		return false, "live trim is off (eviction.liveTrim)"
+	if e.LiveTrim == nil || !*e.LiveTrim {
+		return false, liveTrimOffWhy
 	}
 	if o, ok := e.Tools[kind]; ok && o.LiveTrim != nil && !*o.LiveTrim {
-		return false, "live trim is off for " + kind + " (eviction.tools." + kind + ".liveTrim)"
+		return false, "live trim is off for " + kind + " (eviction.tools." + kind + ".liveTrim; `micropod cache policy --tool-live-trim " + kind + "=default` turns it back on)"
 	}
 	return true, ""
+}
+
+// liveTrimOffWhy is why an in-use Go build cache is not trimmed while live
+// trim is off (the default in this release), and what turns it on.
+const liveTrimOffWhy = "live trim is off (eviction.liveTrim, off by default): the unit keeps everything while a container holds it; `micropod cache policy --live-trim on` lets it give up entries unused for the idle age"
+
+// capIdle is how long a unit of a kind that cannot be trimmed entry by entry
+// must have gone unused before its cap evicts it on a pass with no space to
+// free.
+func (e cacheEvictionPolicy) capIdle() time.Duration {
+	if e.CapIdleSeconds != nil {
+		return time.Duration(*e.CapIdleSeconds) * time.Second
+	}
+	return defaultCapIdle
 }
 
 // liveTrimIdle is how long an entry must have gone unused for a live trim.

@@ -1,0 +1,237 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func cacheRoute(t *testing.T, eng *dockerEngine, method, target, body string) (*httptest.ResponseRecorder, error) {
+	t.Helper()
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	req.ContentLength = int64(len(body))
+	rr := httptest.NewRecorder()
+	path := strings.TrimPrefix(strings.SplitN(target, "?", 2)[0], "/")
+	for _, route := range []func(*dockerEngine, http.ResponseWriter, *http.Request, string, string) (bool, error){cacheRoutes, cachePressureRoutes} {
+		if handled, err := route(eng, rr, req, method, path); handled || err != nil {
+			return rr, err
+		}
+	}
+	t.Fatalf("no route for %s %s", method, target)
+	return nil, nil
+}
+
+// A prune means what it always meant: the fields that narrow a pass are the
+// trim route's, which an engine that predates them answers with an error
+// rather than reading the request as a wider prune. A trim names a target,
+// refuses unknown keys by name, and the engine says it takes one.
+func TestPruneRefusesTheTrimFieldsAndATrimNeedsATarget(t *testing.T) {
+	r := newLiveRig(t, 1<<40, 4*mib, `{}`)
+	r.unit("a", "npm", mib, 30*time.Hour)
+	for _, body := range []string{
+		`{"dryRun":false,"targetFreeBytes":1048576}`, `{"dryRun":false,"unit":"npm"}`, `{"dryRun":false,"live":false}`,
+	} {
+		_, err := cacheRoute(t, r.eng, "POST", "/micropod/caches/prune", body)
+		if err == nil || !strings.Contains(err.Error(), "POST /micropod/caches/trim") {
+			t.Fatalf("prune %s: %v", body, err)
+		}
+	}
+	if !exists(filepath.Join(cacheRoot, "scopes/a/npm/blob")) {
+		t.Fatal("a refused prune evicted a unit")
+	}
+	for body, want := range map[string]string{
+		`{"dryRun":false,"scope":"a"}`:                     "name a target",
+		`{"dryRun":false,"targetFreeBytes":1,"untis":"x"}`: `unknown field "untis"`,
+		`{"dryRun":false,"maxBytes":1,"unit":"nope"}`:      "unknown cache unit",
+	} {
+		if _, err := cacheRoute(t, r.eng, "POST", "/micropod/caches/trim", body); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("trim %s: %v, want %q", body, err, want)
+		}
+	}
+	// A trim is a dry run unless it says otherwise.
+	rr, err := cacheRoute(t, r.eng, "POST", "/micropod/caches/trim", `{"maxBytes":1}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res cachePruneResult
+	if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil || !res.DryRun || res.FreedBytes == 0 {
+		t.Fatalf("trim dry run: %s %v", rr.Body, err)
+	}
+	if !exists(filepath.Join(cacheRoot, "scopes/a/npm/blob")) {
+		t.Fatal("a dry-run trim evicted a unit")
+	}
+	rr, err = cacheRoute(t, r.eng, "GET", "/micropod/caches?stats=0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv struct {
+		Features []string `json:"features"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &inv); err != nil || !slices.Contains(inv.Features, "trim") {
+		t.Fatalf("features %s: %v", rr.Body, err)
+	}
+}
+
+// A cap never thrashes a hot set: an idle Go build cache over its cap keeps
+// every entry used within the idle age, another idle kind over its cap is
+// evicted whole only once unused for capIdleSeconds (or when a pass must
+// free space), and both are reported, pinned as recent.
+func TestCapsLeaveARecentlyUsedSetAndSaySo(t *testing.T) {
+	r := newLiveRig(t, 1<<40, 4*mib, `{"maxBytes":20971520,"eviction":{"unitCapPct":20}}`)
+	var hot []string
+	for i := range 6 {
+		hot = append(hot, r.entry("gb", i, mib, time.Hour))
+	}
+	if err := touchUsed("gb", "gobuild"); err != nil {
+		t.Fatal(err)
+	}
+	r.unit("recent", "npm", 5*mib, time.Hour)
+	r.unit("stale", "npm", 5*mib, 7*time.Hour)
+
+	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{Reason: "janitor", janitor: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range hot {
+		if !exists(p) {
+			t.Fatalf("a cap took an entry used an hour ago: %s", p)
+		}
+	}
+	if a := actionOf(res, "gb", "gobuild"); a.Action != "skipped-recent" || a.Pin != pinRecent || !strings.Contains(a.Why, "idle age (24h)") {
+		t.Fatalf("gb/gobuild: %+v", a)
+	}
+	if a := actionOf(res, "recent", "npm"); a.Action != "skipped-recent" || !strings.Contains(a.Why, "capIdleSeconds") || !exists(filepath.Join(cacheRoot, "scopes/recent/npm/blob")) {
+		t.Fatalf("recent/npm: %+v", a)
+	}
+	if a := actionOf(res, "stale", "npm"); a.Action != "evicted" || a.Reason != evictReasonCap {
+		t.Fatalf("stale/npm, unused for longer than capIdleSeconds: %+v", a)
+	}
+	if res.Skipped[pinRecent].Units != 2 {
+		t.Fatalf("skipped %+v", res.Skipped)
+	}
+	if u := unitUsage(t, r.eng.inspectCaches(true), "gb", "gobuild"); u.OverCapBytes == 0 {
+		t.Fatalf("gb/gobuild no longer reported over its cap: %+v", u)
+	}
+}
+
+// A requested pass frees what its target takes and no more: a disk that
+// already has the free space asked for loses nothing, units over their cap
+// included, and one short of it loses the over-cap unit first.
+func TestARequestedTrimFreesNoMoreThanAsked(t *testing.T) {
+	r := newLiveRig(t, 64*mib, 4*mib, `{"maxBytes":33554432,"eviction":{"unitCapPct":20}}`)
+	r.unit("big", "npm", 8*mib, 30*time.Hour)
+	r.unit("small", "npm", 2*mib, 40*time.Hour)
+	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{TargetFreeBytes: 40 * mib, Reason: "trim", trim: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FreedBytes != 0 || len(res.Actions) != 0 {
+		t.Fatalf("a trim with its target met freed %d: %+v", res.FreedBytes, res.Actions)
+	}
+	res, err = r.eng.pruneCaches(context.Background(), cachePruneRequest{TargetFreeBytes: r.free() + mib, Reason: "trim", trim: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := actionOf(res, "big", "npm"); a.Action != "evicted" || !exists(filepath.Join(cacheRoot, "scopes/small/npm/blob")) {
+		t.Fatalf("want only the over-cap unit: %+v", res.Actions)
+	}
+}
+
+// A requester that goes away ends the pass before its next unit or batch;
+// what it did stays done and is recorded, nothing is left half-evicted.
+func TestARequesterThatGoesAwayEndsThePassAndItIsRecorded(t *testing.T) {
+	r := newLiveRig(t, 1<<40, 4*mib, `{}`)
+	for i := range 3 {
+		r.unit(fmt.Sprintf("s%d", i), "npm", mib, time.Duration(10-i)*time.Hour)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seen := 0
+	orig := cachePruneHook
+	cachePruneHook = func(string, string) {
+		seen++
+		if seen == 1 {
+			cancel() // the requester hangs up while the first unit goes
+		}
+	}
+	defer func() { cachePruneHook = orig }()
+	res, err := r.eng.pruneCaches(ctx, cachePruneRequest{Reason: "prune"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.EvictedUnits != 1 || res.StoppedBy != "canceled" {
+		t.Fatalf("result %+v", res)
+	}
+	left := 0
+	for i := range 3 {
+		if exists(filepath.Join(cacheRoot, "scopes", fmt.Sprintf("s%d", i), "npm/blob")) {
+			left++
+		}
+	}
+	if left != 2 {
+		t.Fatalf("%d units left, want 2", left)
+	}
+	passes := r.eng.metrics.cache.janitorPasses()
+	if n := len(passes); n == 0 || passes[n-1].Trigger != "prune" || passes[n-1].StoppedBy != "canceled" || passes[n-1].Units != 1 {
+		t.Fatalf("pass records %+v", passes)
+	}
+}
+
+// A machine with no budget is not walked every interval: once a measurement
+// finds no unit over its cap, the janitor waits for the disk to grow or an
+// hour to pass; a unit over its cap keeps it measuring.
+func TestJanitorHasWorkFromTheLastMeasurement(t *testing.T) {
+	r := newLiveRig(t, 64*mib, 4*mib, `{}`) // a 30 MiB unit cap
+	orig := janitorRegrowBytes
+	janitorRegrowBytes = mib
+	defer func() { janitorRegrowBytes = orig }()
+	r.unit("a", "npm", 20*mib, time.Hour)
+	r.unit("b", "npm", 20*mib, time.Hour)
+	pol := r.eng.cachePolicy.get()
+	work := func() bool {
+		total, free, ok := cacheDiskSpace()
+		return r.eng.janitorHasWork(pol, total, free, ok)
+	}
+	if !work() {
+		t.Fatal("more used than a cap and no measurement yet: the janitor must measure")
+	}
+	r.eng.inspectCaches(true)
+	if work() {
+		t.Fatal("nothing over its cap and the disk unchanged: no walk")
+	}
+	r.unit("c", "npm", 2*mib, time.Hour)
+	if !work() {
+		t.Fatal("the disk grew: the janitor must measure again")
+	}
+	r.unit("d", "npm", 35*mib, time.Hour)
+	r.eng.inspectCaches(true)
+	if !work() {
+		t.Fatal("a unit over its cap: the janitor must keep measuring")
+	}
+}
+
+// ?measure=1 walks once: a second within measureMinGap answers with the last
+// measurement.
+func TestMeasuringPressureIsRateLimited(t *testing.T) {
+	r := newLiveRig(t, 64*mib, 4*mib, `{}`)
+	r.unit("a", "npm", mib, time.Hour)
+	if _, err := cacheRoute(t, r.eng, "GET", "/micropod/caches/pressure?measure=1", ""); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := r.eng.cacheMeasured.lastWalk()
+	time.Sleep(10 * time.Millisecond)
+	if _, err := cacheRoute(t, r.eng, "GET", "/micropod/caches/pressure?measure=1", ""); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := r.eng.cacheMeasured.lastWalk()
+	if !second.at.Equal(first.at) {
+		t.Fatalf("a second measurement %s after the first", second.at.Sub(first.at))
+	}
+}

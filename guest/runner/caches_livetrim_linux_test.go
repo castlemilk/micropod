@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -140,8 +141,11 @@ func TestEveryCacheKindHasALiveTrimRule(t *testing.T) {
 // The eviction policy keeps what is in range and drops (and logs) the rest:
 // a hand-edited file never turns caches off or fails the policy closed.
 func TestEvictionPolicyParsesAndDropsWhatIsOutOfRange(t *testing.T) {
+	if ok, why := defaultCachePolicy().eviction().liveTrimFor("gobuild"); ok || !strings.Contains(why, "--live-trim on") {
+		t.Fatalf("live trim by default: %v (%q), want off with the command that turns it on", ok, why)
+	}
 	pol, err := parseCachePolicy([]byte(`{"maxBytes":30064771072,"eviction":{
-		"unitCapPct":3,"lowWaterPct":95,"liveTrimIdleSeconds":60,"intervalSeconds":600,"passBudgetSeconds":30,
+		"liveTrim":true,"capIdleSeconds":60,"unitCapPct":3,"lowWaterPct":95,"liveTrimIdleSeconds":60,"intervalSeconds":600,"passBudgetSeconds":30,
 		"targetFreeBytes":12884901888,"protectedScopes":["keep","ci-*","Bad!"],
 		"scopes":{"pri":{"priority":-5,"capBytes":1},"Nope":{"priority":1}},
 		"tools":{"gomod":{"liveTrim":true},"gobuild":{"capBytes":134217728,"liveTrim":false},"nosuch":{}}}}`))
@@ -149,8 +153,11 @@ func TestEvictionPolicyParsesAndDropsWhatIsOutOfRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := pol.eviction()
-	if e.UnitCapPct != nil || e.LiveTrimIdleSeconds != nil {
+	if e.UnitCapPct != nil || e.LiveTrimIdleSeconds != nil || e.CapIdleSeconds != nil {
 		t.Fatalf("out-of-range values kept: %+v", e)
+	}
+	if e.capIdle() != defaultCapIdle || defaultLiveTrimIdle != 24*time.Hour || minLiveTrimIdle != 6*time.Hour {
+		t.Fatalf("capIdle %s, idle default %s, minimum %s", e.capIdle(), defaultLiveTrimIdle, minLiveTrimIdle)
 	}
 	if e.lowWater(100) != 95 || e.interval() != 10*time.Minute || e.passBudget() != 30*time.Second || e.liveTrimIdle() != defaultLiveTrimIdle {
 		t.Fatalf("lowWater %d interval %s budget %s idle %s", e.lowWater(100), e.interval(), e.passBudget(), e.liveTrimIdle())
@@ -262,10 +269,10 @@ func ensureScopeMetaForTest(scope string) error {
 // age, while its writer keeps it: an entry touched within it is never
 // removed, an older one is, and the unit stays in use throughout.
 func TestLiveTrimTakesOnlyEntriesOlderThanTheIdleAge(t *testing.T) {
-	r := newLiveRig(t, 1<<40, 4*mib, `{"eviction":{"unitCapPct":0}}`)
+	r := newLiveRig(t, 1<<40, 4*mib, `{"eviction":{"unitCapPct":0,"liveTrim":true}}`)
 	r.hold("ci")
-	old := []string{r.entry("ci", 1, 64<<10, 30*time.Hour), r.entry("ci", 2, 64<<10, 7*time.Hour)}
-	recent := []string{r.entry("ci", 3, 64<<10, time.Hour), r.entry("ci", 4, 64<<10, 5*time.Hour+50*time.Minute), r.entry("ci", 5, 64<<10, 0)}
+	old := []string{r.entry("ci", 1, 64<<10, 50*time.Hour), r.entry("ci", 2, 64<<10, 25*time.Hour)}
+	recent := []string{r.entry("ci", 3, 64<<10, time.Hour), r.entry("ci", 4, 64<<10, 23*time.Hour+50*time.Minute), r.entry("ci", 5, 64<<10, 0)}
 	// Not a Go cache entry: never removed by a live trim.
 	other := filepath.Join(cacheRoot, "scopes/ci/gobuild/00/README")
 	writeAged(t, other, 16, 40*time.Hour)
@@ -321,17 +328,17 @@ func TestLiveTrimTakesOnlyEntriesOlderThanTheIdleAge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" || a.Pin != pinInUseRecent || !strings.Contains(a.Why, "6h") {
+	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" || a.Pin != pinInUseRecent || !strings.Contains(a.Why, "24h") {
 		t.Fatalf("second pass %+v", a)
 	}
 	// A longer idle age keeps more; live off (or not asked for) keeps all.
-	r.entry("ci", 6, 64<<10, 9*time.Hour)
-	r.setPolicy(`{"eviction":{"unitCapPct":0,"liveTrimIdleSeconds":43200}}`)
+	r.entry("ci", 6, 64<<10, 30*time.Hour)
+	r.setPolicy(`{"eviction":{"unitCapPct":0,"liveTrim":true,"liveTrimIdleSeconds":172800}}`)
 	res, _ = r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0)
 	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" {
-		t.Fatalf("a 9h-old entry went under a 12h idle age: %+v", a)
+		t.Fatalf("a 30h-old entry went under a 48h idle age: %+v", a)
 	}
-	r.setPolicy(`{"eviction":{"unitCapPct":0}}`)
+	r.setPolicy(`{"eviction":{"unitCapPct":0,"liveTrim":true}}`)
 	no := false
 	res, _ = r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Live: &no, Reason: "test"}, 0)
 	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "not asked for") {
@@ -339,14 +346,15 @@ func TestLiveTrimTakesOnlyEntriesOlderThanTheIdleAge(t *testing.T) {
 	}
 	r.setPolicy(`{"eviction":{"unitCapPct":0,"liveTrim":false}}`)
 	res, _ = r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0)
-	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "eviction.liveTrim") {
+	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "eviction.liveTrim") || !strings.Contains(a.Why, "--live-trim on") {
 		t.Fatalf("policy liveTrim off: %+v", a)
 	}
-	// Asked for in so many words, it runs even with the policy off.
+	// A request can only make a pass more conservative: live true over a
+	// policy that has it off changes nothing.
 	yes := true
 	res, _ = r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Live: &yes, Reason: "test"}, 0)
-	if a := actionOf(res, "ci", "gobuild"); a.Action != "live-trimmed" || a.Files != 1 {
-		t.Fatalf("live true over a policy that has it off: %+v", a)
+	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" || !exists(filepath.Join(cacheRoot, "scopes/ci/gobuild/00", fmt.Sprintf("%064x-d", 6))) {
+		t.Fatalf("live true turned live trim on over the policy: %+v", a)
 	}
 }
 
@@ -355,10 +363,10 @@ func TestLiveTrimTakesOnlyEntriesOlderThanTheIdleAge(t *testing.T) {
 // anything (bound read-only, untracked, in another process) keeps the whole
 // store out of live trim.
 func TestLiveTrimHonoursViewsAndHoldersItCannotSee(t *testing.T) {
-	r := newLiveRig(t, 1<<40, 4*mib, `{"eviction":{"unitCapPct":0}}`)
-	usedInView := r.entry("v", 1, 4096, 10*time.Hour)
-	cold := r.entry("v", 2, 4096, 10*time.Hour)
-	whitedOut := r.entry("v", 3, 4096, 10*time.Hour)
+	r := newLiveRig(t, 1<<40, 4*mib, `{"eviction":{"unitCapPct":0,"liveTrim":true}}`)
+	usedInView := r.entry("v", 1, 4096, 30*time.Hour)
+	cold := r.entry("v", 2, 4096, 30*time.Hour)
+	whitedOut := r.entry("v", 3, 4096, 30*time.Hour)
 	if err := touchUsed("v", "gobuild"); err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +479,7 @@ func TestCapsPriorityAndProtectedScopes(t *testing.T) {
 		"scopes":{"low":{"priority":-10},"capped":{"capBytes":67108864}}}}`)
 	// Unit cap: half of 20 MiB.
 	for i := range 16 {
-		r.entry("gb", i, mib, time.Duration(i+1)*time.Hour)
+		r.entry("gb", i, mib, time.Duration(25+i)*time.Hour)
 	}
 	if err := touchUsed("gb", "gobuild"); err != nil {
 		t.Fatal(err)
@@ -492,14 +500,15 @@ func TestCapsPriorityAndProtectedScopes(t *testing.T) {
 	if a := actionOf(res, "mods", "gomod"); a.Reason != evictReasonCap {
 		t.Fatalf("mods/gomod went for %q", a.Reason)
 	}
-	if u := unitUsage(t, r.eng.inspectCaches(true), "gb", "gobuild"); u.Bytes > 10*mib || u.Bytes < 9*mib {
-		t.Fatalf("gb/gobuild holds %d bytes after its trim to its 10 MiB cap", u.Bytes)
+	// To the low water of its cap (90 % of 10 MiB): 8 of 16 MiB left.
+	if u := unitUsage(t, r.eng.inspectCaches(true), "gb", "gobuild"); u.Bytes > 9*mib || u.Bytes < 8*mib {
+		t.Fatalf("gb/gobuild holds %d bytes after its trim below its 10 MiB cap", u.Bytes)
 	}
 	// The oldest entries went: the newest are there.
-	for i := range 9 {
+	for i := range 8 {
 		name := fmt.Sprintf("%064x", i)
 		if !exists(filepath.Join(cacheRoot, "scopes/gb/gobuild", name[:2], name+"-d")) {
-			t.Fatalf("entry %d (used %dh ago) went before older ones", i, i+1)
+			t.Fatalf("entry %d (used %dh ago) went before older ones", i, 25+i)
 		}
 	}
 	if acts["keep/npm"] != "skipped-protected" || !exists(filepath.Join(cacheRoot, "scopes/keep/npm/blob")) {
@@ -528,7 +537,7 @@ func TestCapsPriorityAndProtectedScopes(t *testing.T) {
 
 	// A scope's own cap.
 	for i := range 3 {
-		r.entry("capped", 100+i, 32*mib, time.Duration(i+1)*time.Hour)
+		r.entry("capped", 100+i, 32*mib, time.Duration(25+i)*time.Hour)
 	}
 	if err := touchUsed("capped", "gobuild"); err != nil {
 		t.Fatal(err)
@@ -581,10 +590,22 @@ func TestPressureClassification(t *testing.T) {
 		t.Fatalf("over the ceiling: %+v", p)
 	}
 
-	// An in-use Go build cache counts its cold entries as reclaimable.
+	// An in-use Go build cache: with live trim off (the default) all of it
+	// is pinned, and says what turns live trim on; with it on, its cold
+	// entries are reclaimable.
 	r.hold("gb")
-	r.entry("gb", 1, mib, 10*time.Hour)
+	r.entry("gb", 1, mib, 30*time.Hour)
 	r.entry("gb", 2, mib, time.Hour)
+	off := r.eng.inspectCaches(true)
+	for _, pin := range off.Pressure.Pinned {
+		if pin.Scope == "gb" && pin.Unit == "gobuild" && (pin.Reason != pinInUse || pin.Bytes != 2*mib || !strings.Contains(pin.Why, "--live-trim on")) {
+			t.Fatalf("gb/gobuild with live trim off: %+v", pin)
+		}
+	}
+	if ex, err := r.eng.explainCacheUnit("gb", "gobuild"); err != nil || ex.Evictable != "no" || !strings.Contains(strings.Join(ex.Reasons, "; "), "--live-trim on") {
+		t.Fatalf("explain with live trim off: %+v %v", ex, err)
+	}
+	r.setPolicy(`{"maxBytes":83886080,"eviction":{"protectedScopes":["keep"],"liveTrim":true}}`)
 	snap := r.eng.inspectCaches(true)
 	if snap.Pressure == nil {
 		t.Fatal("no pressure in GET /micropod/caches")
@@ -606,7 +627,7 @@ func TestPressureClassification(t *testing.T) {
 		t.Fatalf("pressure route: %v %v %d", handled, err, rr.Code)
 	}
 	var got cachePressure
-	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || got.State == "" || got.MeasuredUnix == 0 || got.TotalBytes != 100*mib {
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || got.State == "" || got.MeasuredUnix == 0 || got.TotalBytes != 100*mib || !slices.Contains(got.Features, "trim") {
 		t.Fatalf("pressure body %s: %v", rr.Body, err)
 	}
 	// And explains a unit.
@@ -633,10 +654,10 @@ func TestPressureClassification(t *testing.T) {
 func TestJanitorLiveTrimsTheHeldGoBuildCacheThatFilledTheDisk(t *testing.T) {
 	r := newLiveRig(t, 94*mib+mib/2, 0, `{"maxBytes":29360128,"maxAgeDays":30,"minFreeBytes":6291456}`)
 	r.hold("runner")
-	// 52 MiB unused for a day or more, 12.6 MiB used within the last hours.
+	// 52 MiB unused for more than a day, 12.6 MiB used within the last hours.
 	var old, recent []string
 	for i := range 52 {
-		old = append(old, r.entry("runner", i, mib, 24*time.Hour+time.Duration(i)*time.Hour))
+		old = append(old, r.entry("runner", i, mib, 30*time.Hour+time.Duration(i)*time.Hour))
 	}
 	for i := range 63 {
 		recent = append(recent, r.entry("runner", 1000+i, 200<<10, time.Duration(i%5)*time.Hour))
@@ -654,19 +675,34 @@ func TestJanitorLiveTrimsTheHeldGoBuildCacheThatFilledTheDisk(t *testing.T) {
 		t.Fatalf("the disk is not under its floor: %d free", free)
 	}
 	snap := r.eng.inspectCaches(true)
-	if snap.Pressure == nil || snap.Pressure.State != pressureCritical || snap.Pressure.Stuck || snap.Pressure.ReclaimableBytes < 52*mib {
-		t.Fatalf("pressure before: %+v", snap.Pressure)
+	// With live trim off the held unit is pinned: full and stuck, which a
+	// CI agent's gate must tell from a disk full of reclaimable cache.
+	if snap.Pressure == nil || snap.Pressure.State != pressureCritical || !snap.Pressure.Stuck || snap.Pressure.PinnedByReason[pinInUse] < 64*mib {
+		t.Fatalf("pressure before, live trim off: %+v", snap.Pressure)
 	}
 	if u := unitUsage(t, snap, "runner", "gobuild"); !u.InUse || u.OverCapBytes == 0 || u.CapBytes != 29360128/100*50 {
 		t.Fatalf("runner/gobuild before: %+v", u)
 	}
-	// The dry run says what a pass would do with it.
-	dry, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{TargetFreeBytes: 12 * mib, DryRun: true, Reason: "test"}, 0)
+	// Live trim is off by default in this release: the held unit stays
+	// whole, and every report says why and what turns it on.
+	dry, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 29360128, DryRun: true, Reason: "test"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := actionOf(dry, "runner", "gobuild"); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "--live-trim on") {
+		t.Fatalf("dry run with live trim off: %+v", dry.Actions)
+	}
+	// On: the dry run says what a pass would take of it.
+	r.setPolicy(`{"maxBytes":29360128,"maxAgeDays":30,"minFreeBytes":6291456,"eviction":{"liveTrim":true}}`)
+	dry, err = r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 29360128, DryRun: true, Reason: "test"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if a := actionOf(dry, "runner", "gobuild"); a.Action != "would-live-trim" || a.Bytes < 50*mib {
 		t.Fatalf("dry run: %+v", dry.Actions)
+	}
+	if p := r.eng.inspectCaches(true).Pressure; p.Stuck || p.ReclaimableBytes < 52*mib {
+		t.Fatalf("pressure before, live trim on: %+v", p)
 	}
 
 	out := r.eng.runCacheJanitorPass(context.Background(), janitorTriggerPressure)

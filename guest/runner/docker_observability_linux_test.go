@@ -34,6 +34,7 @@ func TestNormalizeDockerRoute(t *testing.T) {
 		"/micropod/caches/prune":                "/micropod/caches/prune",
 		"/micropod/caches/pressure":             "/micropod/caches/pressure",
 		"/micropod/caches/explain":              "/micropod/caches/explain",
+		"/micropod/caches/trim":                 "/micropod/caches/trim",
 		"/micropod/caches/sealed/hash":          "/micropod/caches/sealed/hash",
 		"/micropod/caches/sealed/retry":         "/micropod/caches/sealed/retry",
 		"/micropod/caches/":                     "/micropod/caches",

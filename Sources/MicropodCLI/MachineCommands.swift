@@ -876,7 +876,7 @@ enum MachineCommands {
                     + "[--image-names shared|family] [--prune-anonymous-volumes off|on|DURATION] "
                     + "[--go-trimpath on|off] [--pnpm-legacy-env on|off] [--register-buildx on|off] "
                     + "[--unit-cap 50%|SIZE|off] [--low-water 90%] [--target-free SIZE|auto] "
-                    + "[--live-trim on|off] [--live-trim-idle 6h] [--janitor-interval 5m] [--janitor-budget 2m] "
+                    + "[--live-trim on|off] [--live-trim-idle 24h] [--cap-idle 6h] [--janitor-interval 5m] [--janitor-budget 2m] "
                     + "[--protect-scopes a,b*|none] [--scope-cap S=SIZE] [--scope-priority S=N] "
                     + "[--tool-cap KIND=SIZE] [--tool-live-trim KIND=off] (each also takes default)")
         }

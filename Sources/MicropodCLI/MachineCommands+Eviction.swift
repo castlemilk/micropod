@@ -8,7 +8,8 @@ import MicropodRuntime
 /// default applies again.
 extension MachineCommands {
     static let evictionValueFlags: Set<String> = [
-        "--unit-cap", "--low-water", "--target-free", "--live-trim", "--live-trim-idle", "--janitor-interval",
+        "--unit-cap", "--low-water", "--target-free", "--live-trim", "--live-trim-idle", "--cap-idle",
+        "--janitor-interval",
         "--janitor-budget", "--protect-scopes", "--scope-cap", "--scope-priority", "--tool-cap", "--tool-live-trim",
     ]
 
@@ -80,6 +81,9 @@ extension MachineCommands {
         }
         if let raw = parsed.value("--live-trim-idle") {
             e.liveTrimIdleSeconds = isDefault(raw) ? nil : try seconds(raw, "--live-trim-idle")
+        }
+        if let raw = parsed.value("--cap-idle") {
+            e.capIdleSeconds = isDefault(raw) ? nil : try seconds(raw, "--cap-idle")
         }
         if let raw = parsed.value("--janitor-interval") {
             e.intervalSeconds = isDefault(raw) ? nil : try seconds(raw, "--janitor-interval")

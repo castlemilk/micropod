@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -305,9 +306,12 @@ func (m *cacheMetrics) recordLiveTrim(bytes, files uint64) {
 
 // janitorHasWork reports whether a pass could find anything to do without
 // measuring the stores: a budget, an age, the disk under its reserve, a scope
-// cap, or more used on the disk than the smallest unit cap (no unit can be
-// over a cap larger than everything the disk holds).
-func janitorHasWork(pol cachePolicy, total, free uint64, diskOK bool) bool {
+// cap, or a unit that may be over its cap. The last is decided from the last
+// measurement (s.cacheMeasured): no unit over its cap then, taken within
+// janitorRemeasureEvery, and the disk's used bytes grown by less than
+// janitorRegrowBytes since, is no work, so a machine without a budget is not
+// walked every interval.
+func (s *dockerEngine) janitorHasWork(pol cachePolicy, total, free uint64, diskOK bool) bool {
 	if pol.MaxBytes > 0 || pol.MaxAgeDays > 0 || diskOK && free < cacheDiskReserve(pol, total) {
 		return true
 	}
@@ -321,12 +325,48 @@ func janitorHasWork(pol cachePolicy, total, free uint64, diskOK bool) bool {
 		return false
 	}
 	used := total - min(total, free)
+	smallest := uint64(math.MaxUint64)
 	for _, kind := range allCacheKinds() {
-		if c, _ := cacheUnitCap(pol, total, kind); c > 0 && used > c {
-			return true
+		if c, _ := cacheUnitCap(pol, total, kind); c > 0 {
+			smallest = min(smallest, c)
 		}
 	}
-	return false
+	if used <= smallest {
+		return false // no unit can hold more than the whole disk does
+	}
+	m, ok := s.cacheMeasured.lastWalk()
+	if !ok || m.overCap || time.Since(m.at) > janitorRemeasureEvery {
+		return true
+	}
+	return used > m.used+janitorRegrowBytes
+}
+
+// janitorRegrowBytes is how much the cache disk's used bytes may grow since a
+// measurement that found no unit over its cap before the janitor measures
+// again (tests shorten it).
+var janitorRegrowBytes uint64 = 1 << 30
+
+const (
+	// janitorRemeasureEvery is the longest the janitor goes without
+	// measuring the stores while a unit could be over its cap.
+	janitorRemeasureEvery = time.Hour
+	// janitorBackoffMax bounds how far a timer pass that freed nothing
+	// stretches the next interval (2^n times it).
+	janitorBackoffMax = 3
+)
+
+// setJanitorIOPriority puts the calling thread (the janitor's, locked to it)
+// in the idle I/O class, so its walks and removals wait for every other
+// request to the disk. mq-deadline, the default scheduler of a one-queue
+// virtio-blk disk, honours I/O priority classes (Linux 5.14 and later, with
+// aging so idle requests are not starved); with no scheduler (none) the call
+// succeeds and changes nothing. The journal's writes for the removals are
+// jbd2's, at its own priority.
+func setJanitorIOPriority() {
+	const ioprioWhoProcess, ioprioClassIdle, ioprioClassShift = 1, 3, 13
+	if _, _, errno := unix.Syscall(unix.SYS_IOPRIO_SET, ioprioWhoProcess, 0, ioprioClassIdle<<ioprioClassShift); errno != 0 {
+		log.Printf("cache janitor: idle I/O priority: %v (its walks run at the default priority)", errno)
+	}
 }
 
 // runCacheJanitorPass runs one janitor pass: age, caps, budget and, when the
@@ -346,7 +386,7 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 	reserve := cacheDiskReserve(pol, total)
 	target := cacheTargetFree(pol, total)
 	pressure := diskOK && free < reserve
-	if !janitorHasWork(pol, total, free, diskOK) {
+	if !s.janitorHasWork(pol, total, free, diskOK) {
 		return out
 	}
 	evp := pol.eviction()
@@ -362,6 +402,7 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 	out.ran = true
 	partial := true
 	var last cachePruneResult
+	var snap *cacheInspection // one walk of the stores per pass
 	stores := uint64(math.MaxUint64)
 	lowWater := evp.lowWater(pol.MaxBytes)
 	for round := 0; round < janitorMaxRounds && ctx.Err() == nil; round++ {
@@ -384,6 +425,7 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 			Reason:         "janitor",
 			freeBytes:      freeNeed,
 			janitor:        true,
+			snap:           snap,
 		}
 		if overBudget {
 			req.MaxBytes, req.lowWater = pol.MaxBytes, lowWater
@@ -400,6 +442,7 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 			break
 		}
 		last = res
+		snap = res.after
 		stores = res.AfterBytes
 		out.freedBytes += res.FreedBytes
 		out.units += res.EvictedUnits
@@ -549,6 +592,11 @@ func describeShortfall(short *cacheShortfall) string {
 // one every janitorPressureMinGap (after a pass that freed nothing under
 // pressure, the poll alone waits janitorFruitlessGap).
 func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
+	// The janitor's walks and removals wait for every other request to the
+	// disk: this goroutine keeps its thread, whose I/O class is idle.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	setJanitorIOPriority()
 	interval := s.cachePolicy.get().eviction().interval()
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
@@ -558,28 +606,46 @@ func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
 	var last time.Time
 	fruitless := false
 	pending := ""
-	run := func(trigger string) {
+	// backoff stretches the timer after passes that freed nothing (2^n the
+	// interval), and resets when one frees something, the policy's interval
+	// changes or the disk's used bytes move by janitorRegrowBytes.
+	backoff := 0
+	var usedAtBackoff uint64
+	diskUsed := func() uint64 {
+		total, free, _ := cacheDiskSpace()
+		return total - min(total, free)
+	}
+	run := func(trigger string) janitorOutcome {
 		out := s.runCacheJanitorPass(ctx, trigger)
 		last, pending = time.Now(), ""
 		fruitless = out.short && out.freedBytes == 0 && out.units == 0
+		return out
 	}
 	rearm := func() {
 		interval = s.cachePolicy.get().eviction().interval()
+		next := interval << backoff
 		if !timer.Stop() {
 			select {
 			case <-timer.C:
 			default:
 			}
 		}
-		timer.Reset(interval)
-		s.janitorClock.set(time.Now().Add(interval))
+		timer.Reset(next)
+		s.janitorClock.set(time.Now().Add(next))
 	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			run(janitorTriggerTimer)
+			out := run(janitorTriggerTimer)
+			switch {
+			case out.ran && out.freedBytes == 0 && out.units == 0:
+				backoff = min(backoff+1, janitorBackoffMax)
+				usedAtBackoff = diskUsed()
+			case out.freedBytes > 0 || out.units > 0:
+				backoff = 0
+			}
 			rearm()
 		case why := <-cacheJanitor.kick:
 			if !cacheDiskLow(s.cachePolicy.get()) {
@@ -592,7 +658,13 @@ func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
 			run(why)
 		case <-poll.C:
 			if iv := s.cachePolicy.get().eviction().interval(); iv != interval {
+				backoff = 0
 				rearm() // the policy changed the interval
+			} else if backoff > 0 {
+				if used := diskUsed(); used > usedAtBackoff+janitorRegrowBytes || used+janitorRegrowBytes < usedAtBackoff {
+					backoff = 0
+					rearm()
+				}
 			}
 			if !cacheDiskLow(s.cachePolicy.get()) {
 				fruitless, pending = false, ""

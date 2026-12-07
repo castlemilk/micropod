@@ -180,6 +180,9 @@ type cacheInspection struct {
 	// Janitor is the janitor's schedule, its last passes and when it runs
 	// next.
 	Janitor cacheJanitorState `json:"janitor"`
+	// Features names what the cache routes do beyond the first release's
+	// (cacheFeatures).
+	Features []string `json:"features"`
 }
 
 // lockCacheMaintenance takes the cache maintenance lock, waiting for its
@@ -500,13 +503,18 @@ func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
 		sealed = &r
 		if includeStats {
 			p := computeCachePressure(pol, units, totals.TotalBytes, diskTotal, diskFree, diskOK)
-			s.cacheMeasured.store(p)
+			w := cacheWalk{at: time.Now(), used: diskTotal - min(diskTotal, diskFree)}
+			for _, u := range units {
+				w.overCap = w.overCap || u.OverCapBytes > 0
+			}
+			s.cacheMeasured.store(p, w)
 			pressure = &p
 		} else if p, ok := s.cacheMeasured.refresh(pol); ok {
 			pressure = &p
 		}
 	}
 	return cacheInspection{
+		Features:         cacheFeatures,
 		Pressure:         pressure,
 		Janitor:          s.janitorState(pol),
 		Sealed:           sealed,
@@ -650,6 +658,11 @@ type cachePruneRequest struct {
 	freeBytes uint64
 	lowWater  uint64
 	janitor   bool
+	// trim: the pass came by POST /micropod/caches/trim, which never wipes;
+	// snap: a janitor round's measurement from the last round (one walk of
+	// the stores per pass).
+	trim bool
+	snap *cacheInspection
 }
 
 // Why a unit was evicted or trimmed (cachePruneAction.Reason,
@@ -733,6 +746,8 @@ type cachePruneResult struct {
 	// what Held holds: time-budget (eviction.passBudgetSeconds), canceled
 	// (the requester went away) or max-units.
 	StoppedBy string `json:"stoppedBy,omitempty"`
+	// after is the measurement the pass leaves (what it took subtracted).
+	after *cacheInspection
 }
 
 // cacheHold is what one scope kept that a pass needed: its units in use by a
@@ -789,20 +804,6 @@ func (s *dockerEngine) handleCachePrune(w http.ResponseWriter, r *http.Request) 
 	if v := q.Get("tool"); v != "" && req.Tool == "" {
 		req.Tool = v
 	}
-	if v := q.Get("unit"); v != "" && req.Unit == "" {
-		req.Unit = v
-	}
-	if v := q.Get("target_free_bytes"); v != "" && req.TargetFreeBytes == 0 {
-		n, err := strconv.ParseUint(v, 10, 64)
-		if err != nil {
-			return fail(400, "invalid target_free_bytes")
-		}
-		req.TargetFreeBytes = n
-	}
-	if v := q.Get("live"); v != "" && req.Live == nil {
-		b := truth(v)
-		req.Live = &b
-	}
 	if v := q.Get("older_than_secs"); v != "" && req.OlderThanSecs == 0 {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n < 0 {
@@ -829,13 +830,89 @@ func (s *dockerEngine) handleCachePrune(w http.ResponseWriter, r *http.Request) 
 			return fail(400, fmt.Sprintf("unknown cache tool %q", req.Tool))
 		}
 	}
-	if req.Unit != "" {
-		if _, _, ok := parseCacheUnit(req.Unit); !ok {
-			return fail(400, fmt.Sprintf("unknown cache unit %q (a kind such as gobuild, or kind.u<uid> such as pip.u1000)", req.Unit))
-		}
+	// The fields that narrow a pass are the trim route's alone, so a prune
+	// means what it always meant, and an engine that predates them answers
+	// a trim with an error instead of reading it as a wider prune.
+	if req.Unit != "" || req.TargetFreeBytes > 0 || req.Live != nil {
+		return fail(400, "unit, targetFreeBytes and live are POST /micropod/caches/trim's (a pass to a target); a prune takes scope, tool, olderThanSecs and maxBytes")
 	}
 	// A requester's pass runs to its target within the janitor's time
 	// budget, then answers with what it freed and what it left.
+	ctx, cancel := context.WithTimeout(r.Context(), s.cachePolicy.get().eviction().passBudget())
+	defer cancel()
+	res, err := s.pruneCaches(ctx, req, cachePruneMaintenanceWait)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, res)
+	return nil
+}
+
+// cacheFeatures is what this engine's cache routes do beyond the first
+// release's, in GET /micropod/caches and /micropod/caches/pressure: a host
+// sends a request that needs one only when the engine names it, and never
+// infers it from a version.
+var cacheFeatures = []string{
+	"trim",            // POST /micropod/caches/trim
+	"pressure",        // GET /micropod/caches/pressure
+	"unit-explain",    // GET /micropod/caches/explain
+	"eviction-policy", // the policy's eviction object
+	"live-trim",       // in-use Go build caches (eviction.liveTrim)
+}
+
+// handleCacheTrim serves POST /micropod/caches/trim: one pass to a target, as
+// the janitor runs it (caps first, then least recently used), narrowed to a
+// scope, a tool or a unit, and never wider: a trim names maxBytes (the
+// stores' total) or targetFreeBytes (the cache disk's free space), and frees
+// no more than that takes. A dry run unless the body says "dryRun": false;
+// an unknown key is refused by name, never ignored. "live": false keeps the
+// pass's in-use units whole; true changes nothing (only the policy turns
+// live trim on).
+func (s *dockerEngine) handleCacheTrim(w http.ResponseWriter, r *http.Request) error {
+	b, err := readBody(w, r)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Scope           string `json:"scope"`
+		Tool            string `json:"tool"`
+		Unit            string `json:"unit"`
+		MaxBytes        uint64 `json:"maxBytes"`
+		TargetFreeBytes uint64 `json:"targetFreeBytes"`
+		Live            *bool  `json:"live"`
+		DryRun          *bool  `json:"dryRun"`
+		Reason          string `json:"reason"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		return fail(400, "cache trim: "+err.Error()+" (keys: scope, tool, unit, maxBytes, targetFreeBytes, live, dryRun, reason)")
+	}
+	if body.MaxBytes == 0 && body.TargetFreeBytes == 0 {
+		return fail(400, "cache trim: name a target: maxBytes (the stores' total) or targetFreeBytes (the cache disk's free space)")
+	}
+	if body.Scope != "" && !scopeName.MatchString(body.Scope) {
+		return fail(400, "invalid cache scope")
+	}
+	if body.Tool != "" {
+		if _, ok := expandCacheTool(body.Tool); !ok {
+			return fail(400, fmt.Sprintf("unknown cache tool %q", body.Tool))
+		}
+	}
+	if body.Unit != "" {
+		if _, _, ok := parseCacheUnit(body.Unit); !ok {
+			return fail(400, fmt.Sprintf("unknown cache unit %q (a kind such as gobuild, or kind.u<uid> such as pip.u1000)", body.Unit))
+		}
+	}
+	reason := body.Reason
+	if reason == "" {
+		reason = "trim"
+	}
+	req := cachePruneRequest{
+		Scope: body.Scope, Tool: body.Tool, Unit: body.Unit, MaxBytes: body.MaxBytes,
+		TargetFreeBytes: body.TargetFreeBytes, Live: body.Live, DryRun: body.DryRun == nil || *body.DryRun,
+		Reason: reason, trim: true,
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cachePolicy.get().eviction().passBudget())
 	defer cancel()
 	res, err := s.pruneCaches(ctx, req, cachePruneMaintenanceWait)
@@ -1114,19 +1191,20 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	}()
 
 	pol := s.cachePolicy.get()
-	if req.Live != nil && *req.Live {
-		// Asked for in so many words: on even where the policy has it off
-		// (a kind's own rule, and a tool's liveTrim off, still hold).
-		e := pol.eviction()
-		on := true
-		e.LiveTrim = &on
-		pol.Eviction = &e
-	}
 	evp := pol.eviction()
+	// A request may only make a pass more conservative than the policy: live
+	// false keeps its in-use units whole; nothing turns live trim on.
 	liveOn := req.Live == nil || *req.Live
 	liveIdle := evp.liveTrimIdle()
 	liveCutoff := now.Add(-liveIdle)
-	snap := s.inspectCaches(true)
+	// One measurement per janitor pass: a later round reuses what the last
+	// one left (pruneResult.after) instead of walking every store again.
+	var snap cacheInspection
+	if req.snap != nil {
+		snap = *req.snap
+	} else {
+		snap = s.inspectCaches(true)
+	}
 	res := cachePruneResult{
 		DryRun:      req.DryRun,
 		Reason:      reason,
@@ -1172,11 +1250,12 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	}
 	budgetMode := req.MaxBytes > 0
 	ageMode := req.OlderThanSecs > 0
-	explicitWipe := !budgetMode && !ageMode && freeNeed == 0 && req.TargetFreeBytes == 0 && !req.janitor
-	// Caps are the policy's standing bounds: the janitor enforces them on
-	// every pass, and a requester's pass toward a target meets them first.
-	capsMode := !explicitWipe && (req.janitor || budgetMode || req.TargetFreeBytes > 0)
-	partialGoBuild := budgetMode || freeNeed > 0 || capsMode
+	explicitWipe := !budgetMode && !ageMode && freeNeed == 0 && req.TargetFreeBytes == 0 && !req.janitor && !req.trim
+	// Caps are the policy's standing bounds on a janitor pass; on a requested
+	// pass they only choose what goes first toward its target, which it never
+	// passes.
+	capsMode := !explicitWipe && req.janitor
+	partialGoBuild := budgetMode || freeNeed > 0 || capsMode || req.trim
 	if req.PartialGoBuild != nil {
 		partialGoBuild = *req.PartialGoBuild
 	}
@@ -1252,6 +1331,10 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	remaining := snap.Totals.TotalBytes
 	var freed uint64 // toward need
 	stop := false
+	// What the pass took of each unit, and the units it evicted whole: the
+	// measurement the next round of a janitor pass starts from.
+	freedBy := map[string]uint64{}
+	gone := map[string]bool{}
 
 	addAction := func(a cachePruneAction) {
 		key := a.Scope + "/" + a.Unit
@@ -1341,7 +1424,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	// budget, cap or free-space target, its oldest entries up to trim bytes
 	// (and only its cold entries while it is in use). It returns the bytes
 	// it freed.
-	evict := func(u cacheUnitUsage, reason string, whole bool, trim uint64) uint64 {
+	evict := func(u cacheUnitUsage, reason string, whole bool, trim uint64, cut time.Time, nothingWhy string) uint64 {
 		key := u.Scope + "/" + u.Unit
 		if tried[key] || stop {
 			return 0
@@ -1411,8 +1494,11 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		// for each batch of removals (evictPartialGoBuild).
 		if u.Kind == "gobuild" && partialGoBuild && !whole {
 			closeMounts(locks)
-			fb, ff := evictPartialGoBuild(ctx, u.Scope, guards, filepath.Join(cacheRoot, u.Path), trim, safetyCutoff, req.DryRun)
+			fb, ff := evictPartialGoBuild(ctx, u.Scope, guards, filepath.Join(cacheRoot, u.Path), trim, cut, req.DryRun)
 			if ff == 0 {
+				if nothingWhy != "" {
+					skipped(u, "skipped-recent", pinRecent, nothingWhy, u.Bytes)
+				}
 				return 0
 			}
 			count(key)
@@ -1448,6 +1534,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 			act = "evicted"
 			s.metrics.cache.recordEvicted(cacheEvictionRecord{Unix: now.Unix(), Scope: u.Scope, Unit: u.Unit, Bytes: u.Bytes, Files: u.Files, Reason: reason})
 		}
+		gone[key] = true
 		if u.Bytes > 0 {
 			count(key)
 		}
@@ -1461,6 +1548,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		scopeBytes[u.Scope] -= min(scopeBytes[u.Scope], fb)
 		remaining -= min(remaining, fb)
 		freed += fb
+		freedBy[u.Scope+"/"+u.Unit] += fb
 	}
 
 	if explicitWipe {
@@ -1468,7 +1556,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 			if stop {
 				break
 			}
-			took(u, evict(u, evictReasonPrune, true, 0))
+			took(u, evict(u, evictReasonPrune, true, 0, safetyCutoff, ""))
 		}
 	} else {
 		// 1. Age: whole units, least recently used first.
@@ -1478,13 +1566,21 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 					break
 				}
 				if u.LastUsedUnix > 0 && u.LastUsedUnix < ageCutoff {
-					took(u, evict(u, why(evictReasonAge), true, 0))
+					took(u, evict(u, why(evictReasonAge), true, 0, safetyCutoff, ""))
 				}
 			}
 		}
-		// 2. Caps: every unit over its cap gives back its excess (the
-		// furthest over first), then each scope over a cap of its own.
-		if capsMode {
+		// 2. Caps: every unit over its cap gives back what it holds above
+		// lowWaterPct of it (the furthest over first), then each scope over
+		// a cap of its own. On a janitor pass they are standing bounds; on a
+		// requested pass only the order toward its target, never past it.
+		// An idle Go build cache gives up only entries unused for the idle
+		// age, so a hot set larger than its cap is not thrashed; another idle
+		// kind goes whole only when the pass must free space or it has been
+		// unused for capIdle, so a store used between ephemeral jobs is not
+		// wiped and rebuilt every pass.
+		if capsMode || need > 0 {
+			capIdleCutoff := now.Add(-evp.capIdle()).Unix()
 			capOf := func(u cacheUnitUsage) uint64 { c, _ := cacheUnitCap(pol, diskTotal, u.Kind); return c }
 			over := func(u cacheUnitUsage) uint64 {
 				if c := capOf(u); c > 0 && u.Bytes > c {
@@ -1492,13 +1588,47 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 				}
 				return 0
 			}
+			// capTake takes u toward the low water of cap, of which it (or
+			// its scope) holds held, within what the pass may free.
+			capTake := func(u cacheUnitUsage, cap, held uint64) {
+				goal := evp.lowWater(cap)
+				if held <= goal {
+					return
+				}
+				trim := held - goal
+				if !capsMode {
+					if freed >= need {
+						return
+					}
+					trim = min(trim, need-freed)
+				}
+				mustFree := freed < need
+				switch {
+				case u.Kind == "gobuild":
+					// In use, evict hands it to live trim (inUse); idle, its
+					// partial trim takes only entries unused for the idle age.
+					took(u, evict(u, why(evictReasonCap), false, trim, liveCutoff, fmt.Sprintf(
+						"over its %s cap, but every entry left was used within the idle age (%s): the cap waits, and only a pass that must free space trims it further",
+						gibs(cap), shortDuration(liveIdle))))
+				case mustFree || u.LastUsedUnix > 0 && u.LastUsedUnix < capIdleCutoff:
+					took(u, evict(u, why(evictReasonCap), false, trim, safetyCutoff, ""))
+				default:
+					key := u.Scope + "/" + u.Unit
+					if !tried[key] {
+						tried[key] = true
+						skipped(u, "skipped-recent", pinRecent, fmt.Sprintf(
+							"over its %s cap, but used within %s (eviction.capIdleSeconds): evicted whole only once idle that long, or when a pass must free space",
+							gibs(cap), shortDuration(evp.capIdle())), u.Bytes)
+					}
+				}
+			}
 			byOver := slices.Clone(eligible)
 			sort.SliceStable(byOver, func(i, j int) bool { return over(byOver[i]) > over(byOver[j]) })
 			for _, u := range byOver {
 				if stop || over(u) == 0 {
 					break
 				}
-				took(u, evict(u, why(evictReasonCap), false, over(u)))
+				capTake(u, capOf(u), u.Bytes)
 			}
 			var capped []string
 			for scope := range scopeBytes {
@@ -1510,11 +1640,11 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 			for _, scope := range capped {
 				c := evp.scopeCap(scope)
 				for _, u := range order {
-					if stop || scopeBytes[scope] <= c {
+					if stop || scopeBytes[scope] <= evp.lowWater(c) {
 						break
 					}
 					if u.Scope == scope && u.Bytes > 0 {
-						took(u, evict(u, why(evictReasonCap), false, scopeBytes[scope]-c))
+						capTake(u, c, scopeBytes[scope])
 					}
 				}
 			}
@@ -1531,7 +1661,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 				if u.Bytes == 0 || scopeBytes[u.Scope] <= share || isProtected(u.Scope) {
 					continue
 				}
-				took(u, evict(u, why(evictReasonQuota), false, min(need-freed, scopeBytes[u.Scope]-share)))
+				took(u, evict(u, why(evictReasonQuota), false, min(need-freed, scopeBytes[u.Scope]-share), safetyCutoff, ""))
 			}
 		}
 		// 4. Any scope, unless one is still over its share.
@@ -1553,7 +1683,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 			if pressure && u.Bytes == 0 {
 				continue // frees nothing
 			}
-			took(u, evict(u, why(needReason), false, need-freed))
+			took(u, evict(u, why(needReason), false, need-freed, safetyCutoff, ""))
 		}
 	}
 
@@ -1589,6 +1719,32 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	}
 	if !req.DryRun && res.SkippedDirty > 0 {
 		s.metrics.cache.recordSkippedDirty(res.SkippedDirty)
+	}
+	// The measurement the next round of a janitor pass starts from.
+	after := snap
+	after.Units = nil
+	for _, u := range snap.Units {
+		key := u.Scope + "/" + u.Unit
+		if gone[key] {
+			continue
+		}
+		fb := freedBy[key]
+		u.Bytes -= min(u.Bytes, fb)
+		u.ColdBytes -= min(u.ColdBytes, fb)
+		after.Units = append(after.Units, u)
+	}
+	after.Totals.TotalBytes = remaining
+	res.after = &after
+	if !req.DryRun && !req.janitor {
+		// A requested pass leaves a record beside the janitor's, whether it
+		// met its target, ran out of time or lost its requester.
+		_, freeAfter, _ := cacheDiskSpace()
+		s.metrics.cache.recordJanitorRun(janitorPassRecord{
+			Unix: now.Unix(), Trigger: reason, DurationMs: time.Since(now).Milliseconds(),
+			TargetFreeBytes: res.TargetFreeBytes, TargetStoresBytes: req.MaxBytes, FreedBytes: res.FreedBytes,
+			FreedFiles: res.FreedFiles, LiveTrimmedBytes: res.LiveTrimmedBytes, Units: res.EvictedUnits,
+			Skipped: res.Skipped, ShortBytes: res.ShortBytes, StoppedBy: res.StoppedBy, FreeAfterBytes: freeAfter,
+		})
 	}
 	if !req.DryRun && req.janitor {
 		pruneEmptyCacheScopes(snap.Units, time.Now(), emptyScopeRetention)

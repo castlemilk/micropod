@@ -136,6 +136,10 @@ public struct HVFCacheInspection: Codable, Sendable, Equatable {
     /// The janitor's schedule and latest passes. Absent from guests that
     /// predate it.
     public var janitor: HVFCacheJanitorState? = nil
+    /// What the guest's cache routes do beyond the first release's
+    /// (`trim`, `pressure`, `unit-explain`, `eviction-policy`, `live-trim`).
+    /// A request that needs one is sent only when the guest names it.
+    public var features: [String]? = nil
 
     /// The reason shared caches are off this boot, or nil while they work.
     public var sharedCachesOffReason: String? {
@@ -224,6 +228,7 @@ public struct HVFCachePressure: Codable, Sendable, Equatable {
     public var needBytes: UInt64? = nil
     public let stuck: Bool
     public let measuredUnix: Int64
+    public var features: [String]? = nil
 }
 
 /// One janitor pass (`janitor.recent`).
@@ -305,18 +310,10 @@ public struct HVFCacheDedupeSample: Codable, Sendable, Equatable {
 public struct HVFCachePruneRequest: Encodable, Sendable, Equatable {
     public var scope: String?
     public var tool: String?
-    /// One unit (`gobuild`, `pip.u1000`), of `scope` or of every scope.
-    public var unit: String?
     public var olderThanSecs: Int64?
-    /// A target for the stores' total.
     public var maxBytes: UInt64?
-    /// A target for the cache disk's free space.
-    public var targetFreeBytes: UInt64?
     public var partialGoBuild: Bool?
     public var safetyCutoffSecs: Int64?
-    /// Live trim of in-use units whose tool tolerates it: nil as the policy
-    /// says (on by default), true even where the policy has it off, false never.
-    public var live: Bool?
     public var maxUnits: Int?
     /// Required, never defaulted: a caller that forgets it must not evict.
     /// Always encoded, so the guest never falls back to its own default.
@@ -324,24 +321,70 @@ public struct HVFCachePruneRequest: Encodable, Sendable, Equatable {
     public var reason: String?
 
     public init(
-        scope: String? = nil, tool: String? = nil, unit: String? = nil, olderThanSecs: Int64? = nil,
-        maxBytes: UInt64? = nil, targetFreeBytes: UInt64? = nil, partialGoBuild: Bool? = nil,
-        safetyCutoffSecs: Int64? = nil, live: Bool? = nil, maxUnits: Int? = nil, dryRun: Bool, reason: String? = nil
+        scope: String? = nil, tool: String? = nil, olderThanSecs: Int64? = nil, maxBytes: UInt64? = nil,
+        partialGoBuild: Bool? = nil, safetyCutoffSecs: Int64? = nil, maxUnits: Int? = nil, dryRun: Bool,
+        reason: String? = nil
     ) {
         self.scope = scope
         self.tool = tool
-        self.unit = unit
         self.olderThanSecs = olderThanSecs
         self.maxBytes = maxBytes
-        self.targetFreeBytes = targetFreeBytes
         self.partialGoBuild = partialGoBuild
         self.safetyCutoffSecs = safetyCutoffSecs
-        self.live = live
         self.maxUnits = maxUnits
         self.dryRun = dryRun
         self.reason = reason
     }
 }
+
+/// One pass to a target (`POST /micropod/caches/trim`): the stores' total
+/// (`maxBytes`) or the cache disk's free space (`targetFreeBytes`), narrowed
+/// to a scope, a tool or a unit, freeing no more than the target takes. A
+/// route of its own, so an engine that predates it refuses it instead of
+/// reading it as a wider prune.
+public struct HVFCacheTrimRequest: Sendable, Equatable {
+    public var scope: String?
+    public var tool: String?
+    /// One unit (`gobuild`, `pip.u1000`), of `scope` or of every scope.
+    public var unit: String?
+    public var maxBytes: UInt64?
+    public var targetFreeBytes: UInt64?
+    /// false keeps the pass's in-use units whole; a request can never turn
+    /// live trim on (only the policy does), so true is never sent.
+    public var live: Bool?
+    public var dryRun: Bool
+    public var reason: String?
+
+    public init(
+        scope: String? = nil, tool: String? = nil, unit: String? = nil, maxBytes: UInt64? = nil,
+        targetFreeBytes: UInt64? = nil, live: Bool? = nil, dryRun: Bool, reason: String? = nil
+    ) {
+        self.scope = scope
+        self.tool = tool
+        self.unit = unit
+        self.maxBytes = maxBytes
+        self.targetFreeBytes = targetFreeBytes
+        self.live = live
+        self.dryRun = dryRun
+        self.reason = reason
+    }
+
+    /// The JSON body: only what is set; `live` only when false.
+    public var body: [String: Any] {
+        var out: [String: Any] = ["dryRun": dryRun]
+        if let scope { out["scope"] = scope }
+        if let tool { out["tool"] = tool }
+        if let unit { out["unit"] = unit }
+        if let maxBytes { out["maxBytes"] = maxBytes }
+        if let targetFreeBytes { out["targetFreeBytes"] = targetFreeBytes }
+        if live == false { out["live"] = false }
+        if let reason { out["reason"] = reason }
+        return out
+    }
+}
+
+/// The guest cache feature a trim needs (`HVFCacheInspection.features`).
+public let hvfCacheTrimFeature = "trim"
 
 public struct HVFCachePruneAction: Codable, Sendable, Equatable {
     public let scope: String
@@ -467,11 +510,8 @@ extension HVFMachineClient {
         var payload: [String: Any] = ["dryRun": request.dryRun]
         if let scope = request.scope { payload["scope"] = scope }
         if let tool = request.tool { payload["tool"] = tool }
-        if let unit = request.unit { payload["unit"] = unit }
         if let older = request.olderThanSecs { payload["olderThanSecs"] = older }
         if let maxB = request.maxBytes { payload["maxBytes"] = maxB }
-        if let target = request.targetFreeBytes { payload["targetFreeBytes"] = target }
-        if let live = request.live { payload["live"] = live }
         if let partial = request.partialGoBuild { payload["partialGoBuild"] = partial }
         if let cutoff = request.safetyCutoffSecs { payload["safetyCutoffSecs"] = cutoff }
         if let maxU = request.maxUnits { payload["maxUnits"] = maxU }
@@ -480,6 +520,35 @@ extension HVFMachineClient {
         guard resp.status == 200 else {
             throw MicropodError.message(
                 "guest cache prune failed (HTTP \(resp.status)): \(String(decoding: resp.body, as: UTF8.self))")
+        }
+        return try JSONDecoder().decode(HVFCachePruneResult.self, from: resp.body)
+    }
+
+    /// One pass to a target (`HVFCacheTrimRequest`), sent only to a guest
+    /// that names the `trim` feature: an engine that predates it would read
+    /// a narrowed request as a wider prune, so its absence refuses the trim
+    /// here and nothing is sent. `timeout` should cover the policy's pass
+    /// budget (eviction.passBudgetSeconds, 120 s by default) and a margin.
+    public func cacheTrim(_ request: HVFCacheTrimRequest, timeout: Duration = .seconds(150)) async throws
+        -> HVFCachePruneResult
+    {
+        guard request.maxBytes != nil || request.targetFreeBytes != nil else {
+            throw MicropodError.message(
+                "invalidArgument: a trim names a target: maxBytes (the stores' total) or targetFreeBytes (the cache "
+                    + "disk's free space)")
+        }
+        let features = try await cacheInspection(includeStats: false).features ?? []
+        guard features.contains(hvfCacheTrimFeature) else {
+            throw MicropodError.message(
+                "failedPrecondition: the running engine predates cache trims (it names no `trim` feature), and an "
+                    + "older engine would read a narrowed request as a wider prune; nothing was sent. Update the "
+                    + "engine payload (`micropod update hvf status`), or use `micropod cache prune` with --scope, "
+                    + "--tool, --older-than or --max-bytes")
+        }
+        let resp = try await docker.request("POST", "/micropod/caches/trim", json: request.body, timeout: timeout)
+        guard resp.status == 200 else {
+            throw MicropodError.message(
+                "guest cache trim failed (HTTP \(resp.status)): \(String(decoding: resp.body, as: UTF8.self))")
         }
         return try JSONDecoder().decode(HVFCachePruneResult.self, from: resp.body)
     }

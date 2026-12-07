@@ -61,10 +61,10 @@ final class CacheEvictionCommandsTests: XCTestCase {
             (["--unit-cap", "3%"], "--unit-cap 50%"),
             (["--unit-cap", "lots"], "--unit-cap wants a size"),
             (["--low-water", "120%"], "lowWaterPct 120 is outside 50...99"),
-            (["--live-trim-idle", "30m"], "less than 2h could take an entry a running build uses"),
+            (["--live-trim-idle", "30m"], "under 6h could take an entry a running build still opens"),
             (["--live-trim", "maybe"], "--live-trim wants on, off or default"),
             (["--janitor-interval", "soon"], "--janitor-interval wants a duration"),
-            (["--min-free-bytes", "8g", "--target-free", "6g"], "not above minFreeBytes 8 GiB"),
+            (["--min-free-bytes", "8g", "--target-free", "6g"], "not above the free-space floor 8 GiB"),
             (["--scope-cap", "ci"], "--scope-cap wants NAME=VALUE"),
             (["--scope-priority", "ci=high"], "--scope-priority wants SCOPE=N"),
             (["--scope-priority", "ci=1000"], "scopes.ci.priority 1000"),
@@ -92,28 +92,36 @@ final class CacheEvictionCommandsTests: XCTestCase {
         XCTAssertTrue(ceiling.contains("28 GiB") && ceiling.contains("[machine.json]"), ceiling)
     }
 
-    func testPruneTargetsLiveAndUnitFlags() throws {
-        let r = try CacheCommands.pruneRequest([
-            "--target", "28g", "--target-free", "12g", "--no-live", "--unit", "ci/gobuild", "--dry-run",
-        ])
-        XCTAssertEqual(r.maxBytes, 28 << 30)
-        XCTAssertEqual(r.targetFreeBytes, 12 << 30)
-        XCTAssertEqual(r.live, false)
-        XCTAssertEqual(r.scope, "ci")
-        XCTAssertEqual(r.unit, "gobuild")
-        XCTAssertTrue(r.dryRun)
-        let plain = try CacheCommands.pruneRequest(["--unit", "gobuild", "--live"])
+    /// The flags that narrow a pass make a trim, on a route of its own that
+    /// an older engine refuses; without them the command is the prune every
+    /// engine reads alike. A request can only turn live trim off.
+    func testTrimFlagsMakeATrimAndTheRestAPrune() throws {
+        let t = try XCTUnwrap(
+            CacheCommands.trimRequest([
+                "--target", "28g", "--target-free", "12g", "--no-live", "--unit", "ci/gobuild", "--dry-run",
+            ]))
+        XCTAssertEqual(t.maxBytes, 28 << 30)
+        XCTAssertEqual(t.targetFreeBytes, 12 << 30)
+        XCTAssertEqual(t.live, false)
+        XCTAssertEqual(t.scope, "ci")
+        XCTAssertEqual(t.unit, "gobuild")
+        XCTAssertTrue(t.dryRun)
+        XCTAssertEqual(t.body["live"] as? Bool, false)
+        let plain = try XCTUnwrap(CacheCommands.trimRequest(["--unit", "gobuild", "--target-free", "1g"]))
         XCTAssertNil(plain.scope)
-        XCTAssertEqual(plain.unit, "gobuild")
-        XCTAssertEqual(plain.live, true)
-        XCTAssertNil(try CacheCommands.pruneRequest([]).live, "no flag: as the policy says")
+        XCTAssertNil(plain.live)
+        XCTAssertNil(plain.body["live"], "nothing turns live trim on from a request")
+        XCTAssertNil(try CacheCommands.trimRequest(["--target", "20g", "--scope", "a"]), "a prune")
+        XCTAssertEqual(try CacheCommands.pruneRequest(["--target", "20g"]).maxBytes, 20 << 30)
         for (bad, message) in [
-            (["--live", "--no-live"], "contradict"),
+            (["--live"], "unknown flag"),
+            (["--unit", "gobuild"], "names a target"),
             (["--target", "1g", "--max-bytes", "2g"], "same target"),
-            (["--scope", "a", "--unit", "b/gobuild"], "names scope b"),
+            (["--scope", "a", "--unit", "b/gobuild", "--target-free", "1g"], "names scope b"),
             (["--target-free", "lots"], "--target-free wants a size"),
+            (["--target-free", "1g", "--older-than", "14d"], "--older-than is a prune's"),
         ] {
-            XCTAssertThrowsError(try CacheCommands.pruneRequest(bad), "\(bad)") { error in
+            XCTAssertThrowsError(try CacheCommands.trimRequest(bad), "\(bad)") { error in
                 XCTAssertTrue(error is UsageError, "\(bad): \(error)")
                 XCTAssertTrue("\(error)".contains(message), "\(message): \(error)")
             }
@@ -182,6 +190,11 @@ final class CacheEvictionCommandsTests: XCTestCase {
         XCTAssertEqual(over.count, 1)
         XCTAssertTrue(
             over[0].contains("ci/gobuild holds 64.60 GiB") && over[0].contains("(in use: live-trimmed)"), over[0])
+        var pinned = decoded[0]
+        pinned.liveTrim = false
+        XCTAssertTrue(
+            CacheCommands.overCapLines([pinned])[0].contains("live trim is off; `micropod cache policy --live-trim on`")
+        )
         XCTAssertTrue(
             CacheCommands.unitState(decoded[0]).hasPrefix("in-use,over-cap(+"), CacheCommands.unitState(decoded[0]))
         XCTAssertEqual(CacheCommands.unitState(decoded[1]), "idle,protected")
