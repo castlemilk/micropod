@@ -42,7 +42,10 @@ func Ports(specs []string) (exposed map[string]struct{}, bindings map[string][]P
 			if err != nil {
 				return nil, nil, fmt.Errorf("invalid hostPort: %s", hostPort)
 			}
-			if hEnd-hStart != cEnd-cStart && hStart != hEnd {
+			// Ranges of different sizes are refused unless the container
+			// side is one port: then the host range is where the engine
+			// picks a free one (go-connections nat.ParsePortSpec).
+			if hEnd-hStart != cEnd-cStart && cStart != cEnd {
 				return nil, nil, fmt.Errorf("invalid ranges specified for container and host Ports: %s and %s",
 					containerPort, hostPort)
 			}
@@ -52,13 +55,9 @@ func Ports(specs []string) (exposed map[string]struct{}, bindings map[string][]P
 			exposed[port] = struct{}{}
 			host := ""
 			if hostPort != "" {
-				switch {
-				case hStart == hEnd && cEnd != cStart:
-					host = strconv.Itoa(hStart)
-				case hStart != hEnd && cEnd == cStart:
+				host = strconv.Itoa(hStart + i)
+				if cStart == cEnd && hStart != hEnd {
 					host = fmt.Sprintf("%d-%d", hStart, hEnd)
-				default:
-					host = strconv.Itoa(hStart + i)
 				}
 			}
 			bindings[port] = append(bindings[port], PortBinding{HostIP: ip, HostPort: host})
@@ -178,71 +177,171 @@ type Mount struct {
 	Consistency   string         `json:"Consistency,omitempty"`
 	BindOptions   map[string]any `json:"BindOptions,omitempty"`
 	VolumeOptions map[string]any `json:"VolumeOptions,omitempty"`
+	ImageOptions  map[string]any `json:"ImageOptions,omitempty"`
 	TmpfsOptions  map[string]any `json:"TmpfsOptions,omitempty"`
 }
 
-// ParseMount reads --mount type=…,source=…,target=…[,readonly][,…].
+// ParseMount reads --mount type=…,source=…,target=…[,readonly][,…] with
+// docker 29's keys (docker/cli opts/mount.go). Every key is sent as docker
+// sends it, and the engine decides: the Micropod engine refuses what it
+// does not do (bind-recursive, volume-subpath, volume-driver, volume-opt,
+// image mounts), as it refuses any other option it does not do.
 func ParseMount(spec string) (Mount, error) {
 	m := Mount{Type: "volume"}
 	r := csvFields(spec)
 	for _, field := range r {
 		key, value, hasValue := strings.Cut(field, "=")
 		key = strings.ToLower(strings.TrimSpace(key))
+		if !hasValue {
+			switch key {
+			case "readonly", "ro", "volume-nocopy", "bind-nonrecursive", "bind-create-src":
+			default:
+				return m, fmt.Errorf("invalid field '%s' must be a key=value pair", field)
+			}
+		}
+		var err error
 		switch key {
 		case "type":
-			m.Type = value
+			m.Type = strings.ToLower(value)
 		case "source", "src":
 			m.Source = value
+			if !filepath.IsAbs(value) && strings.HasPrefix(value, ".") {
+				if abs, err := filepath.Abs(value); err == nil {
+					m.Source = abs
+				}
+			}
 		case "target", "dst", "destination":
 			m.Target = value
 		case "readonly", "ro":
-			if !hasValue {
-				m.ReadOnly = true
-				continue
-			}
-			b, err := strconv.ParseBool(value)
-			if err != nil {
-				return m, fmt.Errorf("invalid value for %s: %s", key, value)
-			}
-			m.ReadOnly = b
+			m.ReadOnly, err = boolValue(key, value, hasValue)
 		case "consistency":
-			m.Consistency = value
+			m.Consistency = strings.ToLower(value)
 		case "bind-propagation":
-			if m.BindOptions == nil {
-				m.BindOptions = map[string]any{}
+			options(&m.BindOptions)["Propagation"] = strings.ToLower(value)
+		case "bind-nonrecursive":
+			return m, fmt.Errorf("bind-nonrecursive is deprecated, use bind-recursive=disabled instead")
+		case "bind-recursive":
+			switch value {
+			case "enabled":
+			case "disabled":
+				options(&m.BindOptions)["NonRecursive"] = true
+			case "writable":
+				options(&m.BindOptions)["ReadOnlyNonRecursive"] = true
+			case "readonly":
+				options(&m.BindOptions)["ReadOnlyForceRecursive"] = true
+			default:
+				return m, fmt.Errorf(`invalid value for %s: %s (must be "enabled", "disabled", "writable", or "readonly")`,
+					key, value)
 			}
-			m.BindOptions["Propagation"] = value
+		case "bind-create-src":
+			options(&m.BindOptions)["CreateMountpoint"], err = boolValue(key, value, hasValue)
+		case "volume-subpath":
+			options(&m.VolumeOptions)["Subpath"] = value
 		case "volume-nocopy":
-			if m.VolumeOptions == nil {
-				m.VolumeOptions = map[string]any{}
-			}
-			m.VolumeOptions["NoCopy"] = !hasValue || value == "true" || value == "1"
+			options(&m.VolumeOptions)["NoCopy"], err = boolValue(key, value, hasValue)
+		case "volume-label":
+			setOption(options(&m.VolumeOptions), "Labels", value)
+		case "volume-driver":
+			driverConfig(&m)["Name"] = value
+		case "volume-opt":
+			setOption(driverConfig(&m), "Options", value)
+		case "image-subpath":
+			options(&m.ImageOptions)["Subpath"] = value
 		case "tmpfs-size":
 			n, err := RAMInBytes(value)
 			if err != nil {
 				return m, fmt.Errorf("invalid value for %s: %s", key, value)
 			}
-			if m.TmpfsOptions == nil {
-				m.TmpfsOptions = map[string]any{}
-			}
-			m.TmpfsOptions["SizeBytes"] = n
+			options(&m.TmpfsOptions)["SizeBytes"] = n
 		case "tmpfs-mode":
 			mode, err := strconv.ParseUint(value, 8, 32)
 			if err != nil {
 				return m, fmt.Errorf("invalid value for %s: %s", key, value)
 			}
-			if m.TmpfsOptions == nil {
-				m.TmpfsOptions = map[string]any{}
-			}
-			m.TmpfsOptions["Mode"] = mode
+			options(&m.TmpfsOptions)["Mode"] = mode
 		default:
 			return m, fmt.Errorf("unexpected key '%s' in '%s'", key, field)
 		}
+		if err != nil {
+			return m, err
+		}
+	}
+	if err := m.validate(); err != nil {
+		return m, err
 	}
 	if m.Target == "" {
 		return m, fmt.Errorf("target is required")
 	}
 	return m, nil
+}
+
+// validate is docker's check of a mount before it is sent: each type's
+// options only with that type, and bind-recursive's read-only forms only
+// on a read-only mount.
+func (m Mount) validate() error {
+	for i, options := range []map[string]any{m.BindOptions, m.VolumeOptions, m.ImageOptions, m.TmpfsOptions} {
+		if typ := [...]string{"bind", "volume", "image", "tmpfs"}[i]; options != nil && m.Type != typ {
+			return fmt.Errorf("cannot mix '%s-*' options with mount type '%s'", typ, m.Type)
+		}
+	}
+	if m.BindOptions["ReadOnlyNonRecursive"] == true && !m.ReadOnly {
+		return fmt.Errorf("option 'bind-recursive=writable' requires 'readonly' to be specified in conjunction")
+	}
+	if m.BindOptions["ReadOnlyForceRecursive"] == true {
+		if !m.ReadOnly {
+			return fmt.Errorf("option 'bind-recursive=readonly' requires 'readonly' to be specified in conjunction")
+		}
+		if m.BindOptions["Propagation"] != "rprivate" {
+			return fmt.Errorf("option 'bind-recursive=readonly' requires 'bind-propagation=rprivate' to be specified in conjunction")
+		}
+	}
+	return nil
+}
+
+// boolValue is a boolean key's value: true when it has none.
+func boolValue(key, value string, hasValue bool) (bool, error) {
+	if !hasValue {
+		return true, nil
+	}
+	b, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("invalid value for %s: %s", key, value)
+	}
+	return b, nil
+}
+
+// options is *m, made when it is nil.
+func options(m *map[string]any) map[string]any {
+	if *m == nil {
+		*m = map[string]any{}
+	}
+	return *m
+}
+
+// driverConfig is a volume mount's VolumeOptions.DriverConfig.
+func driverConfig(m *Mount) map[string]any {
+	vo := options(&m.VolumeOptions)
+	dc, _ := vo["DriverConfig"].(map[string]any)
+	if dc == nil {
+		dc = map[string]any{}
+		vo["DriverConfig"] = dc
+	}
+	return dc
+}
+
+// setOption adds k=v (a value of volume-label or volume-opt) to the map
+// options[field]; a value with no k adds nothing, as docker adds nothing.
+func setOption(options map[string]any, field, kv string) {
+	k, v, _ := strings.Cut(kv, "=")
+	if k == "" {
+		return
+	}
+	m, _ := options[field].(map[string]string)
+	if m == nil {
+		m = map[string]string{}
+		options[field] = m
+	}
+	m[k] = v
 }
 
 func csvFields(s string) []string {
@@ -280,7 +379,10 @@ func Env(values []string, getenv func(string) (string, bool)) []string {
 }
 
 // EnvFile reads a --env-file: NAME=value lines, # comments and blank
-// lines skipped, a NAME alone taken from the environment.
+// lines skipped, a NAME alone taken from the environment. A UTF-8 byte
+// order mark (an editor's "UTF-8 with BOM") is dropped from the first
+// line, as docker drops it; U+FEFF is no space, so otherwise it would
+// become part of the first variable's name.
 func EnvFile(path string, getenv func(string) (string, bool)) ([]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -292,7 +394,11 @@ func EnvFile(path string, getenv func(string) (string, bool)) ([]string, error) 
 	line := 0
 	for sc.Scan() {
 		line++
-		text := strings.TrimLeftFunc(sc.Text(), unicode.IsSpace)
+		text := sc.Text()
+		if line == 1 {
+			text = strings.TrimPrefix(text, "\uFEFF")
+		}
+		text = strings.TrimLeftFunc(text, unicode.IsSpace)
 		if text == "" || strings.HasPrefix(text, "#") {
 			continue
 		}

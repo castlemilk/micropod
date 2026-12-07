@@ -36,6 +36,15 @@ It is being built in stages. Anything it does not serve yet fails loudly, with d
 `run` and `create` take every docker 29 flag and send it as docker does; the engine decides what a shared machine
 allows, and a refusal is the engine's own message with docker's exit code (125), for example
 `docker: Error response from daemon: --gpus is not available: this machine has no GPU to give a container`.
+`--mount` takes docker 29's keys and refuses what docker refuses (`bind-nonrecursive`, a `bind-*` key on a volume
+mount, `bind-recursive=readonly` without `readonly` and `bind-propagation=rprivate`, …). The Micropod engine refuses what
+it does not do: `bind-recursive` other than `enabled`, `bind-propagation` other than `private` and
+`rprivate`, `volume-subpath`, `volume-driver`, `volume-opt` and `type=image` (`image-subpath`). It accepts
+`bind-create-src` and `consistency` and drops them, and accepts `volume-label` but keeps no labels on the volume a mount
+creates.
+`-p` reads ranges as docker does: ranges of one size map port to port, `8080-8081:80` is sent as a host range for the
+engine to pick from (the Micropod engine takes a single host port only, and refuses it), and ranges of other sizes,
+`8080:80-81` among them, are refused. `--env-file` and `--label-file` drop a UTF-8 byte order mark from the first line.
 `--network` takes docker's long form (`name=…,alias=…,ip=…,ip6=…,mac-address=…,link-local-ip=…,driver-opt=…,gw-priority=…`).
 Detach keys (`ctrl-p ctrl-q`, `--detach-keys`, `detachKeys` in `config.json`) detach `run -it`, `start -ai`, `attach`
 and `exec -it` as docker's do. A flag that needs a newer Engine API than the engine speaks says so in docker's words:
