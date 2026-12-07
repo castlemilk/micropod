@@ -56,8 +56,8 @@ type Engine struct {
 	Socket, Host string
 
 	// Moby answers image lists as dockerd does (short names, manifests,
-	// container counts); by default as the Micropod engine does (names in
-	// full, no manifests or counts).
+	// container counts), and an ambiguous container ID prefix; by default
+	// as the Micropod engine does (names in full, no manifests or counts).
 	Moby bool
 	// BuildKit, when set, answers the /grpc and /session upgrades (a
 	// build's); without it they are not found.
@@ -477,22 +477,38 @@ func (e *Engine) route(w http.ResponseWriter, r *http.Request, p string, body []
 // Containers.
 
 func (e *Engine) findContainer(ref string) *Container {
-	ref = strings.TrimPrefix(ref, "/")
+	c, _ := e.lookupContainer(ref)
+	return c
+}
+
+// lookupContainer is a container by ID, name or ID prefix, or the engine's
+// error: an ID prefix more than one container has is the Micropod engine's
+// 409 (guest/runner dockerEngine.lookup), dockerd's 400 under Moby
+// (moby container/view.go); one none has is 404.
+func (e *Engine) lookupContainer(ref string) (*Container, *apiError) {
+	key := strings.TrimPrefix(ref, "/")
 	for _, c := range e.containers {
-		if c.ID == ref || c.Name == ref {
-			return c
+		if c.ID == key || c.Name == key {
+			return c, nil
 		}
 	}
 	var found *Container
 	for _, c := range e.containers {
-		if ref != "" && strings.HasPrefix(c.ID, ref) {
-			if found != nil {
-				return nil
+		if key != "" && strings.HasPrefix(c.ID, key) {
+			if found == nil {
+				found = c
+				continue
 			}
-			found = c
+			if e.Moby {
+				return nil, &apiError{400, "multiple IDs found with provided prefix: " + key}
+			}
+			return nil, &apiError{409, "ambiguous container ID"}
 		}
 	}
-	return found
+	if found == nil {
+		return nil, noSuchContainer(ref)
+	}
+	return found, nil
 }
 
 func noSuchContainer(ref string) *apiError { return &apiError{404, "No such container: " + ref} }
@@ -631,10 +647,10 @@ func (e *Engine) containersRoute(w http.ResponseWriter, r *http.Request, parts [
 		e.mu.Unlock()
 		return &apiError{404, "page not found"}
 	}
-	c := e.findContainer(parts[1])
-	if c == nil {
+	c, missing := e.lookupContainer(parts[1])
+	if missing != nil {
 		e.mu.Unlock()
-		return noSuchContainer(parts[1])
+		return missing
 	}
 	op := ""
 	if len(parts) > 2 {
@@ -2092,9 +2108,9 @@ func (e *Engine) networksRoute(w http.ResponseWriter, r *http.Request, parts []s
 	case len(parts) == 3 && (parts[2] == "connect" || parts[2] == "disconnect") && m == "POST":
 		var req struct{ Container string }
 		_ = json.Unmarshal(body, &req)
-		c := e.findContainer(req.Container)
-		if c == nil {
-			return noSuchContainer(req.Container)
+		c, missing := e.lookupContainer(req.Container)
+		if missing != nil {
+			return missing
 		}
 		if parts[2] == "connect" {
 			c.Networks = append(c.Networks, n.Name)

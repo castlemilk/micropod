@@ -6,7 +6,6 @@ package buildinfo
 import (
 	"runtime"
 	"runtime/debug"
-	"strings"
 )
 
 // Set at link time by scripts/package_app.sh (-X). A plain `go build`
@@ -74,8 +73,3 @@ func GoVersion() string { return runtime.Version() }
 
 // Platform is "darwin/arm64" and the like.
 func Platform() string { return runtime.GOOS + "/" + runtime.GOARCH }
-
-// IsDevelopment reports a binary not stamped by a release build.
-func IsDevelopment() bool {
-	return MicropodVersion == "dev" || strings.TrimSpace(MicropodVersion) == ""
-}

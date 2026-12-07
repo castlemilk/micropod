@@ -5,7 +5,8 @@
 // configuration's current context, else the default. Then Micropod's rule,
 // which never replaces an engine someone configured:
 //
-//   - MICROPOD_DOCKER_PASSTHROUGH=1: the resolved endpoint, untouched.
+//   - MICROPOD_DOCKER_PASSTHROUGH=1: the resolved endpoint, untouched,
+//     unless docker would reach it over TLS (below).
 //   - Nothing chose one (the default): the Micropod machine's socket.
 //   - An endpoint that answers as a Micropod engine (the machine's socket,
 //     its canonical link, a family socket, or a proxy in front of one such
@@ -23,7 +24,9 @@
 //     socket that answers, another runtime): used as configured, with one
 //     stderr line saying it is not the Micropod engine.
 //   - An endpoint this command cannot reach at all (ssh://, npipe://, TLS):
-//     an error naming it. Nothing falls back to the local engine.
+//     an error naming it. Nothing falls back to the local engine, and a TLS
+//     endpoint is refused under passthrough too: plain HTTP to it would
+//     carry what docker sends encrypted (a registry login among it).
 //   - A context that does not exist: docker's error.
 //
 // "Answers as a Micropod engine" is the Micropod-Engine header on /_ping,
@@ -142,6 +145,8 @@ func fromContext(in Inputs, name string, source Source) Resolved {
 				r.Host = host
 			}
 		}
+		// The default context is DOCKER_HOST with docker's TLS settings.
+		r.TLS = tlsEnv(in.Getenv, r.Host)
 		return r
 	}
 	c, err := in.Store.Get(name)
@@ -218,20 +223,22 @@ type Identifier func(ctx context.Context, host string) (engine.Identity, error)
 // command cannot change or remove anything: only then may a configured
 // endpoint that is not answering be replaced by the machine's socket.
 func Decide(ctx context.Context, r Resolved, passthrough, readOnly bool, machine string, identify Identifier) (Decision, error) {
+	if r.Err != nil {
+		return Decision{}, initError(r.Err)
+	}
+	// Before passthrough: it keeps docker's endpoint, never docker's TLS
+	// to it, so it would send in plain text what docker sends encrypted.
+	if r.TLS {
+		return Decision{}, &TLSError{Err: &engine.UnsupportedError{What: describe(r) + ": TLS to the engine"},
+			Hint: "micropod docker: this command speaks no TLS and sends nothing in plain text to an endpoint docker " +
+				"reaches over TLS, MICROPOD_DOCKER_PASSTHROUGH=1 or not; use a docker CLI that speaks TLS for it, or " +
+				tlsWayBack(r) + " for the Micropod engine"}
+	}
 	if passthrough {
-		if r.Err != nil {
-			return Decision{}, initError(r.Err)
-		}
 		return Decision{Host: r.Host, Context: r.Context}, nil
 	}
 	if r.Source == SourceDefault {
 		return Decision{Host: machine, Context: config.DefaultContext}, nil
-	}
-	if r.Err != nil {
-		return Decision{}, initError(r.Err)
-	}
-	if r.TLS {
-		return Decision{}, &engine.UnsupportedError{What: describe(r) + ": TLS to the engine"}
 	}
 	d := Decision{Host: r.Host, Context: r.Context}
 	id, err := identify(ctx, r.Host)
@@ -280,6 +287,31 @@ func wayBack(source Source) string {
 	}
 	return "unset " + string(source)
 }
+
+// tlsWayBack is how to address the Micropod engine instead of the TLS
+// endpoint r.
+func tlsWayBack(r Resolved) string {
+	switch {
+	case r.Source == SourceFlagHost:
+		return "leave out -H"
+	case r.Context == config.DefaultContext:
+		// The default context's endpoint is DOCKER_HOST.
+		return "unset " + EnvHost
+	case r.Source == SourceFlagContext:
+		return "leave out --context"
+	}
+	return wayBack(r.Source)
+}
+
+// TLSError refuses an endpoint docker reaches over TLS (a context with TLS
+// material, a tcp:// host under DOCKER_TLS_VERIFY), and says what to do.
+type TLSError struct {
+	Err  *engine.UnsupportedError
+	Hint string
+}
+
+func (e *TLSError) Error() string { return e.Err.Error() + "\n" + e.Hint }
+func (e *TLSError) Unwrap() error { return e.Err }
 
 // NotAnsweringError is docker's failure to connect to a configured
 // endpoint that is not answering, and the line that says how to address

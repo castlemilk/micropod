@@ -827,6 +827,14 @@ func newEnv(t *testing.T, c Case) runEnv {
 			t.Fatal(err)
 		}
 		t.Cleanup(srv.Close)
+		// A request the recording has no answer for (answered 501), or a
+		// body other than the recorded one, is a step that no longer asks
+		// what docker asked.
+		t.Cleanup(func() {
+			for _, p := range srv.Problems() {
+				t.Errorf("%s: cassette %s: %s", c.Name, c.Engine, p)
+			}
+		})
 		e.engine = srv
 	}
 	return e

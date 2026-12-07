@@ -106,7 +106,8 @@ used silently; any other is used as configured with one stderr line saying it is
 socket that is gone or refuses connections is replaced by the machine's, with one stderr line, and only for a command
 that changes nothing (`ps`, `images`, `inspect`, `logs`, …); any other command fails as docker fails, with a line naming
 `docker context use micropod`.
-`MICROPOD_DOCKER_PASSTHROUGH=1` keeps docker's choice, silently.
+`MICROPOD_DOCKER_PASSTHROUGH=1` keeps docker's choice, silently, except an endpoint docker reaches over TLS, which is
+refused rather than sent plain HTTP.
 
 ## Machine commands
 

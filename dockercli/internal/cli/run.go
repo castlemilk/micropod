@@ -111,16 +111,6 @@ func addContainerFlags(fl *pflag.FlagSet, o *containerOptions, run bool) {
 	addExtraFlags(fl, &o.extra, run)
 }
 
-// notServedFlag fails loudly on a flag this command does not serve yet.
-func notServedFlag(cmd *cobra.Command, names []string) error {
-	for _, name := range names {
-		if cmd.Flags().Changed(name) {
-			return &engine.UnsupportedError{What: fmt.Sprintf("`%s --%s`", cmd.CommandPath(), name)}
-		}
-	}
-	return nil
-}
-
 // createRequest is POST /containers/create's body, as docker sends it.
 type createRequest struct {
 	Hostname         string              `json:"Hostname"`
@@ -862,15 +852,4 @@ func timestamp(value string, ref time.Time) (string, error) {
 		return value, nil
 	}
 	return fmt.Sprintf("%d.%09d", t.Unix(), int64(t.Nanosecond())), nil
-}
-
-// absPath is a path made absolute against the working directory.
-func absPath(p string) string {
-	if filepath.IsAbs(p) {
-		return p
-	}
-	if abs, err := filepath.Abs(p); err == nil {
-		return abs
-	}
-	return p
 }

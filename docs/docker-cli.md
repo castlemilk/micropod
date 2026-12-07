@@ -36,6 +36,15 @@ It is being built in stages. Anything it does not serve yet fails loudly, with d
 `run` and `create` take every docker 29 flag and send it as docker does; the engine decides what a shared machine
 allows, and a refusal is the engine's own message with docker's exit code (125), for example
 `docker: Error response from daemon: --gpus is not available: this machine has no GPU to give a container`.
+`--mount` takes docker 29's keys and refuses what docker refuses (`bind-nonrecursive`, a `bind-*` key on a volume
+mount, `bind-recursive=readonly` without `readonly` and `bind-propagation=rprivate`, …). The Micropod engine refuses what
+it does not do: `bind-recursive` other than `enabled`, `bind-propagation` other than `private` and
+`rprivate`, `volume-subpath`, `volume-driver`, `volume-opt` and `type=image` (`image-subpath`). It accepts
+`bind-create-src` and `consistency` and drops them, and accepts `volume-label` but keeps no labels on the volume a mount
+creates.
+`-p` reads ranges as docker does: ranges of one size map port to port, `8080-8081:80` is sent as a host range for the
+engine to pick from (the Micropod engine takes a single host port only, and refuses it), and ranges of other sizes,
+`8080:80-81` among them, are refused. `--env-file` and `--label-file` drop a UTF-8 byte order mark from the first line.
 `--network` takes docker's long form (`name=…,alias=…,ip=…,ip6=…,mac-address=…,link-local-ip=…,driver-opt=…,gw-priority=…`).
 Detach keys (`ctrl-p ctrl-q`, `--detach-keys`, `detachKeys` in `config.json`) detach `run -it`, `start -ai`, `attach`
 and `exec -it` as docker's do. A flag that needs a newer Engine API than the engine speaks says so in docker's words:
@@ -211,9 +220,9 @@ rule, which never replaces an engine someone configured:
 | it answers as a Micropod engine | used, silently |
 | `DOCKER_HOST`, `DOCKER_CONTEXT` or the current context names a local unix socket that is missing or refuses connections (a removed runtime, a stale context) | a command that changes nothing (`ps`, `images`, `inspect`, `logs`, `events`, `stats`, `version`, `info`, `system df`, the `ls` and `inspect` of each object): replaced by the machine's socket, with one stderr line, `micropod docker: DOCKER_HOST=… is not answering (no such socket); using the Micropod engine at … instead`. Every other command (`run`, `create`, `start`, `stop`, `rm`, `rmi`, `tag`, `pull`, `cp`, `exec`, every prune, every create and rm of a volume or network, …): docker's failure to connect, exit 1, and one line saying how to address the Micropod engine (`docker context use micropod`, or unset `DOCKER_HOST` or `DOCKER_CONTEXT`). A command that can change or remove something never lands on an engine nobody addressed; on a rig that would be the shared CI engine. `dockercli/internal/cli/access.go` classifies every command, and a command it does not classify counts as one that changes things |
 | any other endpoint, from the command line or the environment: every `tcp://`, any unix socket that answers (another runtime) | used as configured, with one stderr line saying it is not the Micropod engine and how to reach it |
-| an endpoint this command cannot reach: `ssh://`, `npipe://`, a context with TLS material, a `tcp://` host under `DOCKER_TLS_VERIFY` | an error that names it; nothing falls back to the local engine |
+| an endpoint this command cannot reach: `ssh://`, `npipe://`, a context with TLS material, a `tcp://` host (`-H`, `DOCKER_HOST`, the default context) under `DOCKER_TLS_VERIFY` or `DOCKER_TLS` | an error that names it, and for TLS a second line saying to use a docker CLI that speaks TLS or how to address the Micropod engine; nothing falls back to the local engine |
 | a context that does not exist | docker's error (`Failed to initialize: unable to resolve docker endpoint: …`) |
-| `MICROPOD_DOCKER_PASSTHROUGH=1` | used as docker resolved it, silently |
+| `MICROPOD_DOCKER_PASSTHROUGH=1` | used as docker resolved it, silently; an endpoint docker reaches over TLS is still refused, never sent plain HTTP (a pull's registry login would travel in the clear) |
 
 An endpoint answers as a Micropod engine when its `/_ping` carries the `Micropod-Engine` header, or, for an engine
 older than the header, when `GET /version` names the platform `Micropod`. That holds for the machine's socket, its
@@ -590,7 +599,9 @@ MICROPOD_DOCKER_ORACLE="$scratch/docker" go test ./conformance           # check
 
 The recorded engines are `dockercli/testdata/cassettes/*.json`: the Micropod engine's `/_ping`, `/version` and `/info`
 (recorded read-only, IDs zeroed), the same engine from before the identity header, and a synthetic engine that is not
-Micropod. Tests replay them from a fake engine on a unix socket; none reaches a running engine.
+Micropod. Tests replay them from a fake engine on a unix socket; none reaches a running engine. A request a cassette has
+no answer for (answered 501), or a JSON body other than the recorded one, fails the test that sent it
+(`cassette.Server.Problems`).
 
 Stage 1's cases (`conformance/stage1_test.go`) run against `conformance/fakeengine`: a small, deterministic Engine API
 1.47 in memory, answering in the Micropod engine's shapes (checked against a real one; one case answers as dockerd
