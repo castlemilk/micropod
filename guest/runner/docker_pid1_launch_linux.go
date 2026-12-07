@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -13,21 +14,74 @@ import (
 
 // This mode runs inside the container, under its OCI credentials and cgroup.
 // Every non-stdio descriptor is closed before or by exec.
+//
+// It looks the command up before the console handshake, as runc does before
+// it reports a container started: a command it cannot find or may not
+// execute fails the start (refuseConsole), with runc's wording and dockerd's
+// status and exit code (execFailure). One that execve itself then refuses (an
+// exec format error, a missing interpreter) has run, as under runc: its error
+// goes to the container's stderr and it exits 255.
 func launchDockerPID1(args []string) int {
 	if len(args) < 3 || os.Getpid() != 1 {
 		fmt.Fprintln(os.Stderr, "container console requires a PID 1 command")
 		return 125
 	}
+	path, ok := os.LookupEnv("PATH")
+	if !ok {
+		path = "/bin:/usr/bin"
+	}
+	command, err := containerCommandPath(args[2], path)
+	if err != nil {
+		if reportErr := refuseConsole(args[0], err); reportErr != nil {
+			fmt.Fprintln(os.Stderr, "container console:", reportErr)
+		}
+		return int(execFailure(err.Error()).exit)
+	}
 	if err := installConsoleIO(args[0], args[1]); err != nil {
 		fmt.Fprintln(os.Stderr, "container console:", err)
 		return 125
 	}
-	err := execContainerCommand(args[2:], os.Environ())
-	fmt.Fprintf(os.Stderr, "exec %q: %v\n", args[2], err)
-	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
-		return 127
+	err = unix.Exec(command, args[2:], os.Environ())
+	fmt.Fprintf(os.Stderr, "exec %s: %v\n", command, err)
+	return 255
+}
+
+// refuseConsole tells the engine why the container's command cannot run, in
+// place of the console's descriptors, and waits until the engine has read it
+// (it closes the connection), so that the task is still running when the
+// engine checks it. The engine fails the start and removes the task.
+func refuseConsole(socket string, cause error) error {
+	conn, err := dialConsole(socket)
+	if err != nil {
+		return err
 	}
-	return 126
+	defer conn.Close()
+	why := cause.Error()
+	if len(why) > consoleRefusalMax-1 {
+		why = why[:consoleRefusalMax-1]
+	}
+	if _, err := conn.Write(append([]byte{consoleRefused}, why...)); err != nil {
+		return err
+	}
+	var end [1]byte
+	if _, err := conn.Read(end[:]); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
+func dialConsole(socket string) (*net.UnixConn, error) {
+	dialer := net.Dialer{Timeout: dockerPID1Startup}
+	stream, err := dialer.Dial("unixpacket", socket)
+	if err != nil {
+		return nil, err
+	}
+	conn := stream.(*net.UnixConn)
+	if err := conn.SetDeadline(time.Now().Add(dockerPID1Startup)); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 func installConsoleIO(socket, mode string) error {
@@ -67,18 +121,13 @@ func installConsoleIO(socket, mode string) error {
 		return errors.New("invalid console mode")
 	}
 
-	dialer := net.Dialer{Timeout: dockerPID1Startup}
-	stream, err := dialer.Dial("unixpacket", socket)
+	conn, err := dialConsole(socket)
 	if err != nil {
 		return err
 	}
-	conn := stream.(*net.UnixConn)
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(dockerPID1Startup)); err != nil {
-		return err
-	}
 	rights := unix.UnixRights(remote...)
-	if n, sent, err := conn.WriteMsgUnix([]byte{1}, rights, nil); err != nil || n != 1 || sent != len(rights) {
+	if n, sent, err := conn.WriteMsgUnix([]byte{consoleReady}, rights, nil); err != nil || n != 1 || sent != len(rights) {
 		return fmt.Errorf("send console file descriptors (%d/%d): %w", n, sent, err)
 	}
 	var ack [1]byte
@@ -148,20 +197,32 @@ func openContainerPTY() (master, slave int, err error) {
 	return master, slave, nil
 }
 
-func execContainerCommand(argv, env []string) error {
-	name := argv[0]
+// containerCommandPath finds the command as runc does before it reports a
+// container started (Go's exec.LookPath): a name with a slash as it is, if it
+// is an executable file, else the first executable of that name on path. Its
+// errors are worded as exec.LookPath's, which runc passes on and dockerd and
+// the docker CLI map to exit codes (execFailure).
+func containerCommandPath(name, path string) (string, error) {
 	if strings.Contains(name, "/") {
-		return unix.Exec(name, argv, env)
-	}
-	path, ok := os.LookupEnv("PATH")
-	if !ok {
-		path = "/bin:/usr/bin"
+		info, err := os.Stat(name)
+		switch {
+		case err != nil:
+		case info.IsDir():
+			err = unix.EISDIR
+		default:
+			err = unix.Faccessat(unix.AT_FDCWD, name, unix.X_OK, unix.AT_EACCESS)
+		}
+		if err != nil {
+			return "", fmt.Errorf("exec: %q: %w", name, err)
+		}
+		return name, nil
 	}
 	resolved, err := findContainerExecutable(path, name)
 	if err != nil {
-		return err
+		// exec.LookPath says this whatever each candidate's error was.
+		return "", fmt.Errorf("exec: %q: executable file not found in $PATH", name)
 	}
-	return unix.Exec(resolved, argv, env)
+	return resolved, nil
 }
 
 func findContainerExecutable(path, name string) (string, error) {

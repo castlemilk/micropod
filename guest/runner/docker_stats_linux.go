@@ -292,7 +292,8 @@ func (s *dockerEngine) readStats(r *http.Request, c *dockerContainer, previous m
 	s.mu.Lock()
 	out := statsRead{id: c.ID, name: c.Name}
 	runtimeID, removed, ended := c.RuntimeID, c.removed, c.taskEnded
-	// A restart's start is "starting" too; a failed start is "dead".
+	// A restart's start is "starting" too; a failed start gives back the
+	// phase c had.
 	notStarted := c.Phase == "created" || c.Phase == "starting"
 	limit := c.Config.HostConfig.Memory
 	s.mu.Unlock()

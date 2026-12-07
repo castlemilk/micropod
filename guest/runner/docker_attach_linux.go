@@ -85,11 +85,14 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 	var generation *dockerExitReceipt
 	// A follower that came while c was busy also ends when no exit is coming
 	// (noExitComing); one that came before a start waits for the exit of the
-	// run that start begins.
+	// run that start begins, or ends when a start fails (startFailures), as
+	// dockerd closes a container's attached streams then: no run is coming
+	// for it, and a later start's output and input are not its.
 	followsRun := follow && c.busy()
 	if follow && (c.busy() || streaming && prestart) {
 		generation = c.pendingExitReceipt()
 	}
+	failures := c.startFailures
 	if streaming && prestart {
 		if c.foregroundReaders == 0 {
 			c.readersDone = make(chan struct{})
@@ -224,7 +227,7 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 			case <-generation.done:
 				watermark, done = generation.result.log, true
 			default:
-				done = followsRun && c.noExitComing()
+				done = followsRun && c.noExitComing() || streaming && prestart && c.startFailures != failures
 			}
 		}
 		s.mu.Unlock()

@@ -24,6 +24,49 @@ const (
 	dockerPID1Startup = 10 * time.Second
 )
 
+// The launcher's one message: consoleReady with the console's descriptors,
+// or consoleRefused followed by why the container's command cannot run (at
+// most consoleRefusalMax bytes in all), without descriptors. The launcher is
+// the running engine's own binary (spec binds os.Executable()), so the two
+// sides always agree; an engine from before consoleRefused would read one as
+// invalid descriptors and fail the start all the same.
+const (
+	consoleReady      byte = 1
+	consoleRefused    byte = 2
+	consoleRefusalMax      = 4096
+)
+
+// dockerExecError is a start that failed because the container's command
+// cannot be run: the status, message and exit code dockerd gives it.
+type dockerExecError struct {
+	exit int32
+	err  apiError
+}
+
+func (e dockerExecError) Error() string { return e.err.Error() }
+func (e dockerExecError) Unwrap() error { return e.err }
+
+// execFailure is dockerd's answer to a start whose runtime could not execute
+// the command, from the launcher's message (worded as runc's): moby's
+// setExitCodeFromError (daemon/errors.go) matches the message as the docker
+// CLI does for its own exit code, so the words matter, down to the
+// ": permission denied" it adds to "is a directory".
+func execFailure(why string) dockerExecError {
+	message := "failed to create task for container: OCI runtime create failed: unable to start container process: " + why
+	lower := strings.ToLower(message)
+	switch {
+	case strings.Contains(lower, unix.EACCES.Error()):
+		return dockerExecError{126, apiError{400, message}}
+	case strings.Contains(lower, unix.EISDIR.Error()):
+		return dockerExecError{126, apiError{400, message + ": " + unix.EACCES.Error()}}
+	case strings.Contains(lower, unix.ENOTDIR.Error()):
+		return dockerExecError{127, apiError{400, message + ": Are you trying to mount a directory onto a file (or vice-versa)? Check if the specified host path exists and is the expected type"}}
+	case strings.Contains(lower, "executable file not found"), strings.Contains(lower, "no such file or directory"):
+		return dockerExecError{127, apiError{400, message}}
+	}
+	return dockerExecError{128, apiError{500, message}}
+}
+
 // The generation's I/O lives in the guest engine. Only the short launch
 // handshake uses a socket mounted in the container.
 type dockerPID1 struct {
@@ -217,6 +260,7 @@ func (p *dockerPID1) accept(ctx context.Context, n node, id string, write output
 			conn.Close()
 			continue
 		}
+		// Closing it also ends a refusing launcher's wait (refuseConsole).
 		defer conn.Close()
 		// Remove the socket before the launcher executes the image's command.
 		if err := p.listener.Close(); err != nil {
@@ -253,10 +297,13 @@ func (p *dockerPID1) accept(ctx context.Context, n node, id string, write output
 	}
 }
 
+// receiveConsoleFiles reads the launcher's message: the console's count
+// descriptors, or, when the command cannot run, the start's failure
+// (execFailure).
 func receiveConsoleFiles(conn *net.UnixConn, count int) (_ []*os.File, err error) {
-	var ready [1]byte
+	ready := make([]byte, consoleRefusalMax)
 	rights := make([]byte, unix.CmsgSpace(3*4))
-	n, m, flags, _, err := conn.ReadMsgUnix(ready[:], rights)
+	n, m, flags, _, err := conn.ReadMsgUnix(ready, rights)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +326,10 @@ func receiveConsoleFiles(conn *net.UnixConn, count int) (_ []*os.File, err error
 		}
 		fds = append(fds, values...)
 	}
-	if n != 1 || ready[0] != 1 || len(fds) != count || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
+	if n > 1 && ready[0] == consoleRefused && len(fds) == 0 {
+		return nil, execFailure(string(ready[1:n]))
+	}
+	if n != 1 || ready[0] != consoleReady || len(fds) != count || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
 		return nil, errors.New("invalid console file descriptors")
 	}
 	for _, fd := range fds {
