@@ -47,6 +47,24 @@ import (
 //     cache_evictions_by_reason and cache_janitor_passes count them in GET
 //     /micropod/metrics.
 //
+// The production rig's incident (a 64.6 GiB Go build cache that idle CI
+// runners kept mounted around the clock, on a 94 GiB disk with a 28 GiB
+// ceiling: every pass skipped it as in use, each trim of it stopped at 10,000
+// files, and the disk filled) added, all on by default
+// (caches_eviction_policy_linux.go):
+//
+//   - a cap on every unit (half the budget), enforced on every pass;
+//   - live trim: a Go build cache in use gives up the entries nobody used
+//     within the idle age (caches_livetrim_linux.go), so a held unit is no
+//     longer out of reach;
+//   - a pass trims to its target, in batches, within a time budget, not to a
+//     fixed count of files, and over the ceiling to a low water below it;
+//   - the interval and the time budget come from the policy, read again
+//     after every pass, and every pass leaves a record (janitor.recent in GET
+//     /micropod/caches) and the cache disk's pressure (GET
+//     /micropod/caches/pressure) says what a pass could free and what is
+//     pinned.
+//
 // The other speculative holders of disk space give it back by the same
 // reserve: retained pulls when the OS disk falls under twice its reserve
 // (docker_image_retain_linux.go, checked every pulledPressureEvery), and the
@@ -164,6 +182,9 @@ type cacheShortfall struct {
 	// sealed store (writers' Go views, the trash, metadata, the
 	// filesystem's own).
 	OtherBytes uint64 `json:"otherBytes"`
+	// StoppedBy: the pass ran out of its time budget (time-budget) before
+	// it could take the rest; the next pass goes on.
+	StoppedBy string `json:"stoppedBy,omitempty"`
 }
 
 // cacheJanitorSignals carries what starts a pass between the guards of
@@ -225,9 +246,96 @@ type janitorOutcome struct {
 	storesAfter uint64
 }
 
-// runCacheJanitorPass runs one janitor pass: age, budget and, when the cache
-// disk is below its reserve, free space, in rounds (pruneCaches) until the
-// targets are met, a round evicted all it could, or ctx ends.
+// janitorPassRecord is one janitor pass as GET /micropod/caches reports it
+// (janitor.recent) and the engine log says it: what started it, what it aimed
+// for, what it freed (live trims of units in use among it), what it skipped
+// and why, and how long it took.
+type janitorPassRecord struct {
+	Unix       int64  `json:"unix"`
+	Trigger    string `json:"trigger"`
+	DurationMs int64  `json:"durationMs"`
+	// TargetFreeBytes is the free space it aimed for (under pressure), and
+	// TargetStoresBytes the stores' total (over the ceiling: its low water).
+	TargetFreeBytes   uint64 `json:"targetFreeBytes,omitempty"`
+	TargetStoresBytes uint64 `json:"targetStoresBytes,omitempty"`
+	FreedBytes        uint64 `json:"freedBytes"`
+	FreedFiles        uint64 `json:"freedFiles"`
+	LiveTrimmedBytes  uint64 `json:"liveTrimmedBytes,omitempty"`
+	Units             uint64 `json:"units"`
+	// Skipped is what its last round left, by why (pinInUse,
+	// pinInUseRecent, pinDirty, pinProtected).
+	Skipped    map[string]evictionCount `json:"skipped,omitempty"`
+	ShortBytes uint64                   `json:"shortBytes,omitempty"`
+	// StoppedBy: time-budget (eviction.passBudgetSeconds) or canceled when
+	// the pass ended before its targets for that.
+	StoppedBy      string `json:"stoppedBy,omitempty"`
+	FreeAfterBytes uint64 `json:"freeAfterBytes"`
+}
+
+// janitorPassesMax bounds janitor.recent in GET /micropod/caches.
+const janitorPassesMax = 32
+
+// recordJanitorRun keeps one pass's record (janitor.recent).
+func (m *cacheMetrics) recordJanitorRun(r janitorPassRecord) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.janitor) >= janitorPassesMax {
+		copy(m.janitor, m.janitor[1:])
+		m.janitor = m.janitor[:janitorPassesMax-1]
+	}
+	m.janitor = append(m.janitor, r)
+}
+
+// janitorPasses is the latest passes, oldest first.
+func (m *cacheMetrics) janitorPasses() []janitorPassRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]janitorPassRecord(nil), m.janitor...)
+}
+
+// recordLiveTrim counts one live trim (cache_live_trims and the bytes and
+// files it took).
+func (m *cacheMetrics) recordLiveTrim(bytes, files uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.liveTrims++
+	m.liveTrimmedBytes += bytes
+	m.liveTrimmedFiles += files
+}
+
+// janitorHasWork reports whether a pass could find anything to do without
+// measuring the stores: a budget, an age, the disk under its reserve, a scope
+// cap, or more used on the disk than the smallest unit cap (no unit can be
+// over a cap larger than everything the disk holds).
+func janitorHasWork(pol cachePolicy, total, free uint64, diskOK bool) bool {
+	if pol.MaxBytes > 0 || pol.MaxAgeDays > 0 || diskOK && free < cacheDiskReserve(pol, total) {
+		return true
+	}
+	evp := pol.eviction()
+	for _, o := range evp.Scopes {
+		if o.CapBytes != nil && *o.CapBytes > 0 {
+			return true
+		}
+	}
+	if !diskOK {
+		return false
+	}
+	used := total - min(total, free)
+	for _, kind := range allCacheKinds() {
+		if c, _ := cacheUnitCap(pol, total, kind); c > 0 && used > c {
+			return true
+		}
+	}
+	return false
+}
+
+// runCacheJanitorPass runs one janitor pass: age, caps, budget and, when the
+// cache disk is below its reserve, free space, in rounds (pruneCaches) until
+// the targets are met, a round evicted all it could, the pass's time budget
+// (eviction.passBudgetSeconds) ran out or ctx ends. Over the ceiling it trims
+// the stores to their low water (eviction.lowWaterPct), and under pressure the
+// disk to its target free space (cacheTargetFree), so the next write does not
+// start another pass.
 func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) janitorOutcome {
 	var out janitorOutcome
 	pol := s.cachePolicy.get()
@@ -236,15 +344,26 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 	}
 	total, free, diskOK := cacheDiskSpace()
 	reserve := cacheDiskReserve(pol, total)
-	target := cacheDiskTargetFree(pol, total)
+	target := cacheTargetFree(pol, total)
 	pressure := diskOK && free < reserve
-	if pol.MaxBytes == 0 && pol.MaxAgeDays == 0 && !pressure {
+	if !janitorHasWork(pol, total, free, diskOK) {
 		return out
+	}
+	evp := pol.eviction()
+	ctx, cancel := context.WithTimeout(ctx, evp.passBudget())
+	defer cancel()
+	s.janitorClock.run(true)
+	defer s.janitorClock.run(false)
+	started := time.Now()
+	rec := janitorPassRecord{Unix: started.Unix(), Trigger: trigger}
+	if pressure {
+		rec.TargetFreeBytes = target
 	}
 	out.ran = true
 	partial := true
 	var last cachePruneResult
 	stores := uint64(math.MaxUint64)
+	lowWater := evp.lowWater(pol.MaxBytes)
 	for round := 0; round < janitorMaxRounds && ctx.Err() == nil; round++ {
 		var freeNeed uint64
 		if pressure && diskOK && free < target {
@@ -254,8 +373,8 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 		if round == 0 {
 			ageSecs = int64(pol.MaxAgeDays) * 86400
 		}
-		overBudget := pol.MaxBytes > 0 && (round == 0 || stores > pol.MaxBytes)
-		if freeNeed == 0 && !overBudget && ageSecs == 0 {
+		overBudget := pol.MaxBytes > 0 && (round == 0 || stores > lowWater)
+		if round > 0 && freeNeed == 0 && !overBudget {
 			break
 		}
 		req := cachePruneRequest{
@@ -267,27 +386,50 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 			janitor:        true,
 		}
 		if overBudget {
-			req.MaxBytes = pol.MaxBytes
+			req.MaxBytes, req.lowWater = pol.MaxBytes, lowWater
+			if round > 0 {
+				req.MaxBytes = lowWater // carry on to the low water it set out for
+			}
+			rec.TargetStoresBytes = lowWater
 		}
 		res, err := s.pruneCaches(ctx, req, 0)
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Printf("cache janitor (%s) sweep failed: %v", trigger, err)
 			}
-			return out
+			break
 		}
 		last = res
 		stores = res.AfterBytes
 		out.freedBytes += res.FreedBytes
 		out.units += res.EvictedUnits
+		rec.FreedFiles += res.FreedFiles
+		rec.LiveTrimmedBytes += res.LiveTrimmedBytes
+		rec.Skipped = res.Skipped
 		total, free, diskOK = cacheDiskSpace()
 		if !res.CapReached {
 			break // the round took everything it could
 		}
 	}
 	out.freeAfter, out.storesAfter = free, stores
+	rec.FreedBytes, rec.Units, rec.FreeAfterBytes = out.freedBytes, out.units, free
+	rec.ShortBytes = last.ShortBytes
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		rec.StoppedBy = "time-budget"
+	} else if ctx.Err() != nil {
+		rec.StoppedBy = "canceled"
+	}
+	rec.DurationMs = time.Since(started).Milliseconds()
+	s.metrics.cache.recordJanitorRun(rec)
 	if out.freedBytes > 0 || out.units > 0 {
-		log.Printf("cache janitor (%s) freed %d bytes (%d units; cache disk %d bytes free, reserve %d)", trigger, out.freedBytes, out.units, free, reserve)
+		live := ""
+		if rec.LiveTrimmedBytes > 0 {
+			live = fmt.Sprintf(", %d of them live-trimmed from units in use", rec.LiveTrimmedBytes)
+		}
+		log.Printf("cache janitor (%s) freed %d bytes (%d units%s; cache disk %d bytes free, reserve %d) in %d ms", trigger, out.freedBytes, out.units, live, free, reserve, rec.DurationMs)
+	}
+	if rec.StoppedBy == "time-budget" {
+		log.Printf("cache janitor (%s): the pass reached its %s time budget with %d bytes still to free; the next pass goes on", trigger, evp.passBudget(), last.ShortBytes)
 	}
 	if last.ShortBytes == 0 {
 		s.metrics.cache.recordJanitorPass(trigger, nil)
@@ -305,6 +447,7 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 		ShareBytes:   last.ScopeShareBytes,
 		StoresBytes:  last.AfterBytes,
 		Held:         slices.Clone(last.Held),
+		StoppedBy:    rec.StoppedBy,
 	}
 	if last.Pressure {
 		short.TargetFreeBytes = target
@@ -399,14 +542,17 @@ func describeShortfall(short *cacheShortfall) string {
 	return b.String()
 }
 
-// runCacheJanitor runs passes until ctx ends: every janitorInterval, and when
-// the cache disk is below its reserve, an engine write to it failed with
-// ENOSPC, or a unit a short pass found held was let go, at most one every
-// janitorPressureMinGap (after a pass that freed nothing under pressure, the
-// poll alone waits janitorFruitlessGap).
+// runCacheJanitor runs passes until ctx ends: every eviction.intervalSeconds
+// (read again after each pass, so a policy change takes effect without a
+// restart), and when the cache disk is below its reserve, an engine write to
+// it failed with ENOSPC, or a unit a short pass found held was let go, at most
+// one every janitorPressureMinGap (after a pass that freed nothing under
+// pressure, the poll alone waits janitorFruitlessGap).
 func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
-	ticker := time.NewTicker(janitorInterval)
-	defer ticker.Stop()
+	interval := s.cachePolicy.get().eviction().interval()
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	s.janitorClock.set(time.Now().Add(interval))
 	poll := time.NewTicker(janitorPressurePoll)
 	defer poll.Stop()
 	var last time.Time
@@ -417,12 +563,24 @@ func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
 		last, pending = time.Now(), ""
 		fruitless = out.short && out.freedBytes == 0 && out.units == 0
 	}
+	rearm := func() {
+		interval = s.cachePolicy.get().eviction().interval()
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(interval)
+		s.janitorClock.set(time.Now().Add(interval))
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			run(janitorTriggerTimer)
+			rearm()
 		case why := <-cacheJanitor.kick:
 			if !cacheDiskLow(s.cachePolicy.get()) {
 				continue
@@ -433,6 +591,9 @@ func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
 			}
 			run(why)
 		case <-poll.C:
+			if iv := s.cachePolicy.get().eviction().interval(); iv != interval {
+				rearm() // the policy changed the interval
+			}
 			if !cacheDiskLow(s.cachePolicy.get()) {
 				fruitless, pending = false, ""
 				continue

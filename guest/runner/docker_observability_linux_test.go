@@ -32,6 +32,8 @@ func TestNormalizeDockerRoute(t *testing.T) {
 		"/v1.47/micropod/metrics":               "/micropod/metrics",
 		"/v1.47/micropod/containers/summary":    "/micropod/containers/summary",
 		"/micropod/caches/prune":                "/micropod/caches/prune",
+		"/micropod/caches/pressure":             "/micropod/caches/pressure",
+		"/micropod/caches/explain":              "/micropod/caches/explain",
 		"/micropod/caches/sealed/hash":          "/micropod/caches/sealed/hash",
 		"/micropod/caches/sealed/retry":         "/micropod/caches/sealed/retry",
 		"/micropod/caches/":                     "/micropod/caches",
@@ -190,6 +192,7 @@ func TestAPIMetricsLeaveTheHostsWatchReadsOut(t *testing.T) {
 	record("GET", "/micropod/storage", 200, time.Millisecond)
 	record("GET", "/micropod/caches", 200, 80*time.Millisecond)
 	record("GET", "/micropod/caches", 500, time.Millisecond)
+	record("GET", "/micropod/caches/pressure", 200, time.Millisecond) // an admission gate's poll
 	record("GET", "/micropod/metrics", 200, time.Millisecond)
 	record("POST", "/micropod/traces/clear", 200, time.Millisecond)
 	snap, issues := m.snapshot()

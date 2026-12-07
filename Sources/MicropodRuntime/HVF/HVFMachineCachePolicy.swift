@@ -424,6 +424,10 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     /// where nobody prunes. Host-owned like `privilegedContainers`: only
     /// the CLI and machine.json set it.
     public var pruneAnonymousVolumesAfterSeconds: Int?
+    /// The janitor's caps, watermarks, live trim, schedule and protected
+    /// scopes (`Eviction`, HVFMachineCacheEviction.swift); nil is every
+    /// default. Applies to a running machine within seconds.
+    public var eviction: Eviction?
     /// Unknown keys, passed through to machine.json and the guest.
     public var extra: [String: JSONValue]
 
@@ -520,7 +524,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         "version", "mode", "defaultScope", "allowedScopes", "tools", "goTrimpath", "pnpmLegacyEnv",
         "sharedL0", "goProxy", "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "defaultTrust",
         "proxyUntrusted", "dockerSocket", "defaultLimits", "privilegedContainers", "imageNames", "buildkit",
-        "sealedGo", "goViewTrimStamp", "pruneAnonymousVolumesAfterSeconds",
+        "sealedGo", "goViewTrimStamp", "pruneAnonymousVolumesAfterSeconds", "eviction",
     ]
 
     /// Missing keys take their defaults, like the rest of machine.json.
@@ -597,6 +601,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         pruneAnonymousVolumesAfterSeconds = try c.decodeIfPresent(
             Int.self, forKey: key("pruneAnonymousVolumesAfterSeconds")
         ).flatMap { $0 > 0 ? $0 : nil }
+        eviction = try c.decodeIfPresent(Eviction.self, forKey: key("eviction")).flatMap { $0.isEmpty ? nil : $0 }
         extra = try HVFJSONKey.unknown(in: c, known: Self.knownKeys)
     }
 
@@ -634,6 +639,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         if let pruneAnonymousVolumesAfterSeconds, pruneAnonymousVolumesAfterSeconds > 0 {
             try c.encode(pruneAnonymousVolumesAfterSeconds, forKey: HVFJSONKey("pruneAnonymousVolumesAfterSeconds"))
         }
+        if let eviction, !eviction.isEmpty { try c.encode(eviction, forKey: HVFJSONKey("eviction")) }
         for (name, value) in extra where !Self.knownKeys.contains(name) {
             try c.encode(value, forKey: HVFJSONKey(name))
         }
@@ -755,6 +761,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
                     + "\(Self.pruneAnonymousVolumesRange.upperBound) (5 minutes to 365 days)")
         }
         try sealedGo?.validate()
+        try eviction?.validate(maxBytes: maxBytes, minFreeBytes: minFreeBytes)
     }
 
     // MARK: Rendering

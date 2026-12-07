@@ -137,6 +137,8 @@ var micropodRouteKeys = map[string]bool{
 	"micropod/caches":              true,
 	"micropod/caches/debug":        true,
 	"micropod/caches/dedupe":       true,
+	"micropod/caches/explain":      true,
+	"micropod/caches/pressure":     true,
 	"micropod/caches/prune":        true,
 	"micropod/caches/sealed/hash":  true,
 	"micropod/caches/sealed/retry": true,
@@ -162,7 +164,8 @@ var micropodRouteKeys = map[string]bool{
 // engine (the update's health probe, `machine status` and rig health, CI
 // health, every few seconds when a dashboard polls), so those requests are
 // not recorded at all: watching the engine never moves requests_total, the
-// 4xx/5xx counts or the recent issues it is judged by. (A BuildKit-less
+// 4xx/5xx counts or the recent issues it is judged by; a CI agent's admission
+// gate polls the cache disk's pressure the same way. (A BuildKit-less
 // engine answers every CI health poll's /micropod/buildkit with 503; the
 // inventory with stats is often slower than slowAPIThreshold.) What callers
 // ask the engine to do is recorded: the Docker API, /_ping included, the
@@ -173,7 +176,7 @@ func watchRequest(method, route string) bool {
 	switch route {
 	case "/micropod/metrics", "/micropod/capacity", "/micropod/traces", "/micropod/traces/clear":
 		return true
-	case "/micropod/buildkit", "/micropod/storage", "/micropod/caches":
+	case "/micropod/buildkit", "/micropod/storage", "/micropod/caches", "/micropod/caches/pressure":
 		return method == http.MethodGet
 	}
 	return false

@@ -1125,6 +1125,7 @@ func (p cachePin) drop() {
 	if p.slot != nil {
 		p.slot.Close()
 	}
+	forgetTrimHolder(p.scope, p.unit, p.lock)
 	p.lock.Close()
 }
 
@@ -1880,6 +1881,9 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 			a.files = append(a.files, pin.lock)
 		}
 		views[storeScope+"/"+st.Unit] = view
+		// How Go reaches the store decides whether a live trim may take its
+		// cold entries while this start holds it (caches_livetrim_linux.go).
+		a.noteViewHolder(storeScope, st, pin, view)
 		a.units = append(a.units, st.Unit)
 		a.stamped = append(a.stamped, cacheUnitPin{Scope: storeScope, Unit: st.Unit})
 	}

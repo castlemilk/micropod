@@ -22,6 +22,16 @@ public struct HVFCacheUnitUsage: Codable, Sendable, Equatable {
     /// entries. The janitor and `cache prune` never touch a dirty unit.
     /// Absent from guests that predate the fence.
     public var dirty: Bool? = nil
+    /// What of a live-trimmable store nobody used within the live-trim idle
+    /// age: what a live trim could take while it is in use.
+    public var coldBytes: UInt64? = nil
+    /// The unit's cap, and what it holds above it.
+    public var capBytes: UInt64? = nil
+    public var overCapBytes: UInt64? = nil
+    /// The policy protects the unit's scope from every eviction.
+    public var protected: Bool? = nil
+    /// The unit's kind may lose cold entries while in use (Go's build cache).
+    public var liveTrim: Bool? = nil
 }
 
 public struct HVFCacheTotals: Codable, Sendable, Equatable {
@@ -120,6 +130,12 @@ public struct HVFCacheInspection: Codable, Sendable, Equatable {
     public var unavailable: String? = nil
     /// The sealed rig-wide Go build store. Absent from guests that predate it.
     public var sealed: HVFSealedGoReport? = nil
+    /// The cache disk's state by the policy's thresholds, what a pass could
+    /// free now and what is pinned. Absent from guests that predate it.
+    public var pressure: HVFCachePressure? = nil
+    /// The janitor's schedule and latest passes. Absent from guests that
+    /// predate it.
+    public var janitor: HVFCacheJanitorState? = nil
 
     /// The reason shared caches are off this boot, or nil while they work.
     public var sharedCachesOffReason: String? {
@@ -176,6 +192,106 @@ public struct HVFSealedGoReport: Codable, Sendable, Equatable {
     public var overlay: [String: String]?
 }
 
+/// The cache disk's pressure (`GET /micropod/caches/pressure`, and
+/// `pressure` in the inventory): `ok`, `warn` (free space under the
+/// low-water target, or the stores over the ceiling) or `critical` (under
+/// the floor, where the janitor runs on its own), with what a pass could
+/// free now and what is pinned, so a caller that admits work by the disk's
+/// free space can tell a disk full of reclaimable cache from one that is
+/// stuck.
+public struct HVFCachePressure: Codable, Sendable, Equatable {
+    public struct Pinned: Codable, Sendable, Equatable {
+        public let scope: String
+        public let unit: String
+        public let bytes: UInt64
+        /// `in-use`, `in-use-recent`, `dirty` or `protected`.
+        public let reason: String
+        public var why: String? = nil
+    }
+
+    public let state: String
+    public var reason: String? = nil
+    public let totalBytes: UInt64
+    public let freeBytes: UInt64
+    public let criticalFreeBytes: UInt64
+    public let warnFreeBytes: UInt64
+    public let storesBytes: UInt64
+    public var ceilingBytes: UInt64? = nil
+    public let reclaimableBytes: UInt64
+    public let pinnedBytes: UInt64
+    public var pinnedByReason: [String: UInt64]? = nil
+    public var pinned: [Pinned]? = nil
+    public var needBytes: UInt64? = nil
+    public let stuck: Bool
+    public let measuredUnix: Int64
+}
+
+/// One janitor pass (`janitor.recent`).
+public struct HVFCacheJanitorPass: Codable, Sendable, Equatable {
+    public let unix: Int64
+    public let trigger: String
+    public let durationMs: Int64
+    public var targetFreeBytes: UInt64? = nil
+    public var targetStoresBytes: UInt64? = nil
+    public let freedBytes: UInt64
+    public let freedFiles: UInt64
+    public var liveTrimmedBytes: UInt64? = nil
+    public let units: UInt64
+    public var skipped: [String: HVFCacheEvictionSummary.ReasonCount]? = nil
+    public var shortBytes: UInt64? = nil
+    /// `time-budget` or `canceled` when the pass ended before its targets.
+    public var stoppedBy: String? = nil
+    public let freeAfterBytes: UInt64
+}
+
+/// The janitor's schedule, when it runs next and its latest passes.
+public struct HVFCacheJanitorState: Codable, Sendable, Equatable {
+    public let intervalSeconds: Int64
+    public let passBudgetSeconds: Int64
+    public var nextRunUnix: Int64? = nil
+    public let running: Bool
+    public var last: HVFCacheJanitorPass? = nil
+    public var recent: [HVFCacheJanitorPass]? = nil
+}
+
+/// Why one unit is or is not evictable now (`GET /micropod/caches/explain`).
+public struct HVFCacheUnitExplain: Codable, Sendable, Equatable {
+    public struct LiveTrim: Codable, Sendable, Equatable {
+        public struct Gate: Codable, Sendable, Equatable {
+            public let ok: Bool
+            public var why: String? = nil
+            public let holders: Int
+            public var direct: Int? = nil
+            public var views: Int? = nil
+            public var readOnly: Int? = nil
+            public var foreign: Int? = nil
+        }
+
+        /// The kind's own rule, and why.
+        public let kind: Bool
+        public let kindWhy: String
+        /// The policy's word on it, and why not.
+        public let policy: Bool
+        public var policyWhy: String? = nil
+        public let idleSeconds: Int64
+        /// Who holds the unit and whether that lets a live trim in (in use only).
+        public var gate: Gate? = nil
+    }
+
+    public let usage: HVFCacheUnitUsage
+    /// `whole`, `trim`, `live-trim` or `no`.
+    public let evictable: String
+    public let summary: String
+    public let reasons: [String]
+    public let liveTrim: LiveTrim
+    public var capFrom: String? = nil
+    public var protectedBy: String? = nil
+    public let priority: Int
+    public var scopeCapBytes: UInt64? = nil
+    public var maxAgeDays: Int? = nil
+    public var ageEvictable: Bool? = nil
+}
+
 public struct HVFCacheDedupeSample: Codable, Sendable, Equatable {
     public let scopesSampled: [String]
     public let bucketsSampled: Int
@@ -189,10 +305,18 @@ public struct HVFCacheDedupeSample: Codable, Sendable, Equatable {
 public struct HVFCachePruneRequest: Encodable, Sendable, Equatable {
     public var scope: String?
     public var tool: String?
+    /// One unit (`gobuild`, `pip.u1000`), of `scope` or of every scope.
+    public var unit: String?
     public var olderThanSecs: Int64?
+    /// A target for the stores' total.
     public var maxBytes: UInt64?
+    /// A target for the cache disk's free space.
+    public var targetFreeBytes: UInt64?
     public var partialGoBuild: Bool?
     public var safetyCutoffSecs: Int64?
+    /// Live trim of in-use units whose tool tolerates it: nil as the policy
+    /// says (on by default), true even where the policy has it off, false never.
+    public var live: Bool?
     public var maxUnits: Int?
     /// Required, never defaulted: a caller that forgets it must not evict.
     /// Always encoded, so the guest never falls back to its own default.
@@ -200,16 +324,19 @@ public struct HVFCachePruneRequest: Encodable, Sendable, Equatable {
     public var reason: String?
 
     public init(
-        scope: String? = nil, tool: String? = nil, olderThanSecs: Int64? = nil, maxBytes: UInt64? = nil,
-        partialGoBuild: Bool? = nil, safetyCutoffSecs: Int64? = nil, maxUnits: Int? = nil, dryRun: Bool,
-        reason: String? = nil
+        scope: String? = nil, tool: String? = nil, unit: String? = nil, olderThanSecs: Int64? = nil,
+        maxBytes: UInt64? = nil, targetFreeBytes: UInt64? = nil, partialGoBuild: Bool? = nil,
+        safetyCutoffSecs: Int64? = nil, live: Bool? = nil, maxUnits: Int? = nil, dryRun: Bool, reason: String? = nil
     ) {
         self.scope = scope
         self.tool = tool
+        self.unit = unit
         self.olderThanSecs = olderThanSecs
         self.maxBytes = maxBytes
+        self.targetFreeBytes = targetFreeBytes
         self.partialGoBuild = partialGoBuild
         self.safetyCutoffSecs = safetyCutoffSecs
+        self.live = live
         self.maxUnits = maxUnits
         self.dryRun = dryRun
         self.reason = reason
@@ -219,9 +346,19 @@ public struct HVFCachePruneRequest: Encodable, Sendable, Equatable {
 public struct HVFCachePruneAction: Codable, Sendable, Equatable {
     public let scope: String
     public let unit: String
+    /// evicted, partial-evicted, live-trimmed, skipped-in-use, skipped-dirty,
+    /// skipped-protected; a dry run's would-evict, would-partial-evict,
+    /// would-live-trim.
     public let action: String
     public let files: UInt64?
     public let bytes: UInt64
+    /// Why an evicted or trimmed unit went (age, budget, cap, pressure,
+    /// quota, prune).
+    public var reason: String? = nil
+    /// Why a skipped unit's bytes stayed: in-use, in-use-recent, dirty,
+    /// protected; and the same in words.
+    public var pin: String? = nil
+    public var why: String? = nil
 }
 
 public struct HVFCachePruneResult: Codable, Sendable, Equatable {
@@ -236,6 +373,18 @@ public struct HVFCachePruneResult: Codable, Sendable, Equatable {
     public let actions: [HVFCachePruneAction]
     /// Units left alone because the crash fence still had them marked dirty.
     public var skippedDirty: UInt64? = nil
+    /// What live trims took from units in use (part of freedBytes).
+    public var liveTrimmedBytes: UInt64? = nil
+    public var liveTrimmedFiles: UInt64? = nil
+    public var skippedProtected: UInt64? = nil
+    /// What skipped units held, by why (in-use, in-use-recent, dirty, protected).
+    public var skipped: [String: HVFCacheEvictionSummary.ReasonCount]? = nil
+    public var needBytes: UInt64? = nil
+    public var shortBytes: UInt64? = nil
+    public var targetFreeBytes: UInt64? = nil
+    /// `time-budget`, `canceled` or `max-units` when the pass ended before
+    /// its target for that.
+    public var stoppedBy: String? = nil
 }
 
 public struct HVFContainerCacheTool: Codable, Sendable, Equatable {
@@ -318,8 +467,11 @@ extension HVFMachineClient {
         var payload: [String: Any] = ["dryRun": request.dryRun]
         if let scope = request.scope { payload["scope"] = scope }
         if let tool = request.tool { payload["tool"] = tool }
+        if let unit = request.unit { payload["unit"] = unit }
         if let older = request.olderThanSecs { payload["olderThanSecs"] = older }
         if let maxB = request.maxBytes { payload["maxBytes"] = maxB }
+        if let target = request.targetFreeBytes { payload["targetFreeBytes"] = target }
+        if let live = request.live { payload["live"] = live }
         if let partial = request.partialGoBuild { payload["partialGoBuild"] = partial }
         if let cutoff = request.safetyCutoffSecs { payload["safetyCutoffSecs"] = cutoff }
         if let maxU = request.maxUnits { payload["maxUnits"] = maxU }
@@ -330,6 +482,39 @@ extension HVFMachineClient {
                 "guest cache prune failed (HTTP \(resp.status)): \(String(decoding: resp.body, as: UTF8.self))")
         }
         return try JSONDecoder().decode(HVFCachePruneResult.self, from: resp.body)
+    }
+
+    /// The cache disk's pressure: its state now and, from the last time the
+    /// stores were measured (or now, with `measure`), what a pass could free
+    /// and what is pinned. Cheap without `measure`: one statfs in the guest.
+    public func cachePressure(measure: Bool = false, timeout: Duration = .seconds(10)) async throws
+        -> HVFCachePressure
+    {
+        try ensureSocketReachable()
+        let query = measure ? ["measure": "1"] : [:]
+        let resp = try await docker.request("GET", "/micropod/caches/pressure", query: query, timeout: timeout)
+        guard resp.status == 200 else {
+            throw MicropodError.message(
+                "guest cache pressure failed (HTTP \(resp.status)): \(String(decoding: resp.body, as: UTF8.self))")
+        }
+        return try JSONDecoder().decode(HVFCachePressure.self, from: resp.body)
+    }
+
+    /// Why one unit (`scope/unit`) is or is not evictable now.
+    public func explainCacheUnit(scope: String, unit: String, timeout: Duration = .seconds(30)) async throws
+        -> HVFCacheUnitExplain
+    {
+        try ensureSocketReachable()
+        let resp = try await docker.request(
+            "GET", "/micropod/caches/explain", query: ["scope": scope, "unit": unit], timeout: timeout)
+        if resp.status == 404 {
+            throw MicropodError.message("notFound: \(String(decoding: resp.body, as: UTF8.self))")
+        }
+        guard resp.status == 200 else {
+            throw MicropodError.message(
+                "guest cache explain failed (HTTP \(resp.status)): \(String(decoding: resp.body, as: UTF8.self))")
+        }
+        return try JSONDecoder().decode(HVFCacheUnitExplain.self, from: resp.body)
     }
 
     /// Inspect a container's `MicropodCache` attach/skip decision plan.

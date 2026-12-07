@@ -100,9 +100,10 @@ const mib = 1 << 20
 // The battle gate's diskfull finding in miniature: nine projects' stores, most
 // of their units empty and all used before it, and one trusted writer that
 // filled the cache disk. One janitor pass under pressure evicts the filler,
-// over its share of the budget, and nothing of the other projects: the old
-// pass (least recently used first, 50 units) spent its cap on their stores,
-// 38 of them empty, and kept the filler.
+// over its unit cap (half the budget, which the scope share it is also over
+// would have cut it to), and nothing of the other projects: the old pass
+// (least recently used first, 50 units) spent its cap on their stores, 38 of
+// them empty, and kept the filler.
 func TestJanitorUnderPressureEvictsTheFillerAndNoOtherProjectsStores(t *testing.T) {
 	// A 64 MiB disk with a 4 MiB reserve (target 8 MiB free) and a 54 MiB
 	// budget: a 27 MiB share.
@@ -137,10 +138,10 @@ func TestJanitorUnderPressureEvictsTheFillerAndNoOtherProjectsStores(t *testing.
 		t.Fatalf("%d bytes free after the pass, want the 8 MiB target", free)
 	}
 	ev := r.eng.metrics.cache.evictionSummary()
-	if len(ev.Recent) != 1 || ev.Recent[0].Scope != "bt-fill" || ev.Recent[0].Unit != "gomod" || ev.Recent[0].Reason != evictReasonQuota || ev.Recent[0].Bytes < 52*mib {
-		t.Fatalf("evictions.recent %+v, want only bt-fill/gomod for quota", ev.Recent)
+	if len(ev.Recent) != 1 || ev.Recent[0].Scope != "bt-fill" || ev.Recent[0].Unit != "gomod" || ev.Recent[0].Reason != evictReasonCap || ev.Recent[0].Bytes < 52*mib {
+		t.Fatalf("evictions.recent %+v, want only bt-fill/gomod for its cap", ev.Recent)
 	}
-	if ev.ByReason[evictReasonQuota].Units != 1 || ev.Shortfall != nil {
+	if ev.ByReason[evictReasonCap].Units != 1 || ev.Shortfall != nil {
 		t.Fatalf("by reason %+v, shortfall %+v", ev.ByReason, ev.Shortfall)
 	}
 	m := r.eng.metrics.snapshot()
@@ -331,9 +332,10 @@ func TestCacheEvictionScore(t *testing.T) {
 // Every reason is recorded with the unit, its bytes and files, and counted:
 // age and budget on the timer, prune for a requester, and the HTTP routes
 // answer them (evictions.recent, cache_evictions_by_reason, started_unix,
-// units[].lastWrittenUnix).
+// units[].lastWrittenUnix). The 4 MiB ceiling's low water (90 %) takes one
+// unit for the budget; no unit cap, so none goes for its cap.
 func TestEvictionReasonsAreRecordedAndServed(t *testing.T) {
-	r := newJanitorRig(t, 1<<40, 4*mib, `{"maxBytes":3145728,"maxAgeDays":30,"scopeQuotaBytes":1099511627776}`)
+	r := newJanitorRig(t, 1<<40, 4*mib, `{"maxBytes":4194304,"maxAgeDays":30,"scopeQuotaBytes":1099511627776,"eviction":{"unitCapPct":0}}`)
 	r.eng.metrics.started.Store(1796000000)
 	r.store("old", "npm", mib, 40*24*time.Hour)
 	r.store("a", "gomod", 2*mib, 2*time.Hour)
