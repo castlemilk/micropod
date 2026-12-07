@@ -302,7 +302,7 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 					}
 					ok := false
 					for _, value := range values {
-						ok = ok || k == "name" && strings.Contains(v.Name, value) || k == "driver" && v.Driver == value || k == "dangling" && truth(value) != (refs[v.Name] > 0)
+						ok = ok || k == "name" && dockerNameFilterMatch(value, v.Name) || k == "driver" && v.Driver == value || k == "dangling" && truth(value) != (refs[v.Name] > 0)
 					}
 					match = match && ok
 				}
