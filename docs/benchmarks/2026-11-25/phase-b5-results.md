@@ -89,6 +89,8 @@ All three engines run sequentially on quiet Gamma (3 rounds/arm, identical image
 | **Host Edit: `replace` (atomic rename)** | `FAIL (old-handle-changed)` | `FAIL (old-handle-changed)` | `OK (2.7 ms)` | **`OK (1.47 ms)`** | **ONLY engine preserving POSIX open-fd identity** |
 | **Host Edit: `unlink` (host delete)** | `OK (96.4 ms)` | `OK (1,004.0 ms)` | `OK (12.4 ms)` | **`OK (21.6 ms)`** | **4.5× faster than OrbStack; 46× faster than VZ** |
 
+> Correction (7 December 2026): the sequential 64 MiB rows do not measure bind-mount throughput. `scripts/bench_workspace_ci.py` timed each `dd` with `/proc/uptime`, which advances in 10 ms steps (64 MiB in 20 ms reads as 3,200 MiB/s, in 10 ms as 6,400 MiB/s), and the read followed the write, from the guest's page cache.
+
 ---
 
 ## 4. `idle_poll_us` Sweep Attribution (`7.3.5-micropod-b5`, Bridge)
