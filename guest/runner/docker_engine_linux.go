@@ -166,6 +166,10 @@ type dockerContainer struct {
 	// reaped closes once what c's delegated socket created is gone, after
 	// c's removal (reapFamily); nil for a container that owns no family.
 	reaped chan struct{}
+	// finalized closes once c's removal is on the disk: its remover ran
+	// retireContainerLocked's finalize, which commits the volumes c took.
+	// nil until c is removed.
+	finalized chan struct{}
 	// The restart policy's state (docker_restart_linux.go): a stop asked for
 	// (no restart follows the exit it causes), the pending restart and its
 	// backoff.
@@ -2155,6 +2159,9 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 			s.retryReap(context.Background(), c.ID, err)
 		}()
 	}
+	// Set before the signal: a waiter woken by it finds it (awaitFamily).
+	finalized := make(chan struct{})
+	c.finalized = finalized
 	c.signal()
 	autoRemove := c.Config.HostConfig.AutoRemove
 	hasRootFS := c.RootFS != nil
@@ -2170,6 +2177,9 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 		return errors.Join(syncDir(containersDir), os.RemoveAll(retired))
 	}
 	return func() error {
+		// Every answer that c is removed waits for this (awaitFamily),
+		// whoever removed it: closed however finalize ends, a panic included.
+		defer close(finalized)
 		// The volumes c took (`rm -v`, AutoRemove) are on the disk before
 		// its removal is answered; their data goes in the background.
 		return errors.Join(finish(), dropped.commit(false))
@@ -2252,26 +2262,32 @@ func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContai
 	return err
 }
 
-// awaitFamily waits, once c is removed, until what its delegated socket
-// created is gone too (c.reaped), so that the next job of the same compose
-// project finds the names free when it learns c is gone; false when ctx ends
-// first. It returns at once for a container that owns no family.
+// awaitFamily waits, once c is removed, until its removal is on the disk
+// (c.finalized), so that a crash after the answer never brings back the
+// volumes it took, and until what its delegated socket created is gone too
+// (c.reaped), so that the next job of the same compose project finds the
+// names free when it learns c is gone; false when ctx ends first. Every
+// answer that c is removed waits here: the remove that removed it, one that
+// found it removed by its exit or another request, and a wait for removal
+// (`docker run --rm`). It takes s.mu only to read the channels.
 func (s *dockerEngine) awaitFamily(ctx context.Context, c *dockerContainer) bool {
 	s.mu.Lock()
-	reaped := c.reaped
+	finalized, reaped := c.finalized, c.reaped
 	if !c.removed {
-		reaped = nil
+		finalized, reaped = nil, nil
 	}
 	s.mu.Unlock()
-	if reaped == nil {
-		return true
+	for _, done := range []chan struct{}{finalized, reaped} {
+		if done == nil {
+			continue
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
+		}
 	}
-	select {
-	case <-reaped:
-		return true
-	case <-ctx.Done():
-		return false
-	}
+	return true
 }
 
 func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force bool) error {

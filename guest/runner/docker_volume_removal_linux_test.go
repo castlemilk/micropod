@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,7 +25,7 @@ import (
 type volumeSteps struct {
 	mu    sync.Mutex
 	steps []string
-	// deleted receives each deletion once it is done.
+	// deleted receives each deletion once it is done, while it has room.
 	deleted chan string
 }
 
@@ -63,7 +64,10 @@ func observeVolumeRemoval(t *testing.T) *volumeSteps {
 	deleteVolumeData = func(p string) error {
 		v.add("delete")
 		err := os.RemoveAll(p)
-		v.deleted <- p
+		select {
+		case v.deleted <- p:
+		default: // nobody counts these
+		}
 		return err
 	}
 	return v
@@ -79,6 +83,48 @@ func useStateRoot(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dockerStateRoot, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// autoRemoveContainer is an exited AutoRemove container of s whose own
+// anonymous volume is name, its record in a fresh state directory.
+func autoRemoveContainer(t *testing.T, s *dockerEngine, name string) *dockerContainer {
+	t.Helper()
+	useStateRoot(t)
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("e", 64), Name: "rm", Phase: "exited",
+		Config: dockerConfig{AnonymousVolumes: []string{name}, HostConfig: dockerHost{AutoRemove: true,
+			Mounts: []dockerMount{{Type: "volume", Source: name, Target: "/data"}}}}},
+		changed: make(chan struct{})}
+	if err := os.Mkdir(c.dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.containers[c.ID] = c
+	s.mu.Unlock()
+	return c
+}
+
+// answeredOnceDurable checks that an answer that a container is removed,
+// sent on answered with the steps seen then, waits for finalize, the
+// removal's own (as the exit that removed the container runs it after its
+// lock), and comes after the volume store's syncs.
+func answeredOnceDurable(t *testing.T, answered <-chan []string, finalize func() error) {
+	t.Helper()
+	select {
+	case got := <-answered:
+		t.Fatalf("answered before the removal was on the disk: %q", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := finalize(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-answered:
+		if len(got) < 2 || got[0] != "sync volume-meta []" || got[1] != "sync volumes []" {
+			t.Fatalf("answered after %q, want the volume store synced first", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no answer once the removal was on the disk")
 	}
 }
 
@@ -99,21 +145,21 @@ func TestEveryVolumeRemovalIsDurableBeforeItsAnswer(t *testing.T) {
 		createdBy          string
 		// background: the data is deleted after the answer.
 		background bool
-		remove     func(t *testing.T, s *dockerEngine, name string)
+		remove     func(t *testing.T, s *dockerEngine, name string, steps *volumeSteps)
 	}{
-		{site: "volume rm", name: "data", remove: func(t *testing.T, s *dockerEngine, name string) {
+		{site: "volume rm", name: "data", remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
 			rec := httptest.NewRecorder()
 			if err := s.volumes(rec, httptest.NewRequest("DELETE", "/volumes/"+name, nil), "/"+name); err != nil || rec.Code != http.StatusNoContent {
 				t.Fatalf("%v %d", err, rec.Code)
 			}
 		}},
-		{site: "volume prune", name: "data", remove: func(t *testing.T, s *dockerEngine, name string) {
+		{site: "volume prune", name: "data", remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
 			rec := httptest.NewRecorder()
 			if err := s.volumes(rec, httptest.NewRequest("POST", `/volumes/prune?filters={"all":["true"]}`, nil), "/prune"); err != nil || !strings.Contains(rec.Body.String(), name) {
 				t.Fatalf("%v %s", err, rec.Body)
 			}
 		}},
-		{site: "rm -v", name: engineID(), labels: anonymous, background: true, remove: func(t *testing.T, s *dockerEngine, name string) {
+		{site: "rm -v", name: engineID(), labels: anonymous, background: true, remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
 			useStateRoot(t)
 			c := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("e", 64), Name: "db", Phase: "exited",
 				Config: dockerConfig{AnonymousVolumes: []string{name}, HostConfig: dockerHost{Mounts: []dockerMount{{Type: "volume", Source: name, Target: "/data"}}}}},
@@ -126,24 +172,58 @@ func TestEveryVolumeRemovalIsDurableBeforeItsAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{site: "testcontainers reaper", name: "tc-data", labels: map[string]string{tcSession: session, tcReap: "true"}, remove: func(t *testing.T, s *dockerEngine, name string) {
+		{site: "wait for removal (docker run --rm)", name: engineID(), labels: anonymous, background: true, remove: func(t *testing.T, s *dockerEngine, name string, steps *volumeSteps) {
+			c := autoRemoveContainer(t, s, name)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/containers/"+c.ID+"/wait?condition=removed", nil)
+			answered := make(chan []string, 1)
+			go func() {
+				_ = s.wait(rec, req, c)
+				answered <- steps.get()
+			}()
+			s.mu.Lock()
+			finalize, err := s.retireContainerLocked(c) // as its exit removes it
+			s.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			answeredOnceDurable(t, answered, finalize)
+		}},
+		{site: "rm of a container its exit removed", name: engineID(), labels: anonymous, background: true, remove: func(t *testing.T, s *dockerEngine, name string, steps *volumeSteps) {
+			c := autoRemoveContainer(t, s, name)
+			s.mu.Lock()
+			finalize, err := s.retireContainerLocked(c)
+			s.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan []string, 1)
+			go func() {
+				if err := s.remove(ctx, c, false); err != nil {
+					t.Error(err)
+				}
+				answered <- steps.get()
+			}()
+			answeredOnceDurable(t, answered, finalize)
+		}},
+		{site: "testcontainers reaper", name: "tc-data", labels: map[string]string{tcSession: session, tcReap: "true"}, remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
 			rec := httptest.NewRecorder()
 			(&cleanupAPI{engine: s, session: session, owner: strings.Repeat("1", 64)}).ServeHTTP(rec, httptest.NewRequest("DELETE", "/volumes/"+name, nil))
 			if rec.Code != http.StatusNoContent {
 				t.Fatalf("%d %s", rec.Code, rec.Body)
 			}
 		}},
-		{site: "family reap", name: "app_pgdata", createdBy: owner, remove: func(t *testing.T, s *dockerEngine, name string) {
+		{site: "family reap", name: "app_pgdata", createdBy: owner, remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
 			if err := s.reapFamily(ctx, owner); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{site: "family prune", name: "job_data", labels: map[string]string{familyLabel: "job-1"}, remove: func(t *testing.T, s *dockerEngine, name string) {
+		{site: "family prune", name: "job_data", labels: map[string]string{familyLabel: "job-1"}, remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
 			if r := s.pruneFamily(ctx, "job-1", false); !slices.Equal(r.Volumes, []string{name}) || len(r.Errors) != 0 {
 				t.Fatalf("report %+v", r)
 			}
 		}},
-		{site: "anonymous sweep", policy: `{"pruneAnonymousVolumesAfterSeconds":300}`, name: engineID(), labels: anonymous, remove: func(t *testing.T, s *dockerEngine, name string) {
+		{site: "anonymous sweep", policy: `{"pruneAnonymousVolumesAfterSeconds":300}`, name: engineID(), labels: anonymous, remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
 			t0 := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 			s.sweepAnonymousVolumes(t0)
 			if got := s.sweepAnonymousVolumes(t0.Add(10 * time.Minute)); !slices.Equal(got, []string{name}) {
@@ -161,7 +241,7 @@ func TestEveryVolumeRemovalIsDurableBeforeItsAnswer(t *testing.T) {
 			}
 			s := engineForPolicy(t, tc.policy)
 			steps := observeVolumeRemoval(t)
-			tc.remove(t, s, tc.name)
+			tc.remove(t, s, tc.name, steps)
 			want := []string{"sync volume-meta []", "sync volumes []", "delete"}
 			got := steps.get()
 			if !tc.background && !slices.Equal(got, want) || tc.background && (len(got) < 2 || !slices.Equal(got[:2], want[:2])) {
@@ -432,5 +512,70 @@ func TestVolumesFromRefusesAnAnonymousVolumeRemovedMeanwhile(t *testing.T) {
 	}
 	if _, err := f.s.lookup("w"); err == nil {
 		t.Error("the refused create left a container")
+	}
+}
+
+// A volume prune filters without the engine's lock, then takes it a chunk of
+// volumes at a time, counting references and inspecting each volume again
+// in every hold: a volume a container comes to mount after the filtering
+// stays, in the first chunk as in a later one, and one removed meanwhile is
+// not reported. Its removals still reach the disk with one sync, before it
+// answers.
+func TestVolumePruneTakesTheLockAChunkAtATime(t *testing.T) {
+	useVolumeStore(t)
+	s := engineForPolicy(t, "")
+	var names []string
+	for i := range volumePruneChunk + 6 {
+		name := fmt.Sprintf("v%03d", i)
+		if err := ensureVolume(name, nil); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	early, late, gone := names[10], names[volumePruneChunk+1], names[volumePruneChunk+2]
+	holds := 0
+	old := beforeVolumePruneHold
+	t.Cleanup(func() { beforeVolumePruneHold = old })
+	beforeVolumePruneHold = func() {
+		holds++
+		if holds > 1 {
+			return
+		}
+		if !s.mu.TryLock() {
+			t.Error("the prune filtered under the engine's lock")
+			return
+		}
+		user := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("c", 64), Name: "user", Phase: "running",
+			Config: dockerConfig{HostConfig: dockerHost{Binds: []string{early + ":/a", late + ":/b"}}}}}
+		s.containers[user.ID] = user
+		s.mu.Unlock()
+		if err := errors.Join(os.Remove(volumeMeta(gone)), os.Remove(volumePath(gone))); err != nil {
+			t.Error(err)
+		}
+	}
+	steps := observeVolumeRemoval(t)
+	rec := httptest.NewRecorder()
+	if err := s.volumes(rec, httptest.NewRequest("POST", `/volumes/prune?filters={"all":["true"]}`, nil), "/prune"); err != nil {
+		t.Fatal(err)
+	}
+	var pruned struct{ VolumesDeleted []string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &pruned); err != nil {
+		t.Fatal(err)
+	}
+	want := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == early || n == late || n == gone })
+	if !slices.Equal(pruned.VolumesDeleted, want) {
+		t.Errorf("pruned %d volumes %v, want all but %s, %s (used since the filtering) and %s (gone)", len(pruned.VolumesDeleted), pruned.VolumesDeleted, early, late, gone)
+	}
+	if holds != 2 || !hasVolume(early) || !hasVolume(late) {
+		t.Errorf("%d holds of the lock, want 2; %s kept %v, %s kept %v", holds, early, hasVolume(early), late, hasVolume(late))
+	}
+	syncs := 0
+	for _, step := range steps.get() {
+		if strings.HasPrefix(step, "sync ") {
+			syncs++
+		}
+	}
+	if syncs != 2 {
+		t.Errorf("%d directory syncs, want one syncVolumeNames (2) for the whole prune: %q", syncs, steps.get())
 	}
 }

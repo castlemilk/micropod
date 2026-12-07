@@ -195,6 +195,14 @@ func (s *dockerEngine) pruneContainers(w http.ResponseWriter, r *http.Request) e
 // named (Docker's too): what a volume prune takes without all=true.
 var anonymousVolume = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// volumePruneChunk is how many volumes a volume prune removes in one hold
+// of s.mu, which every other request on the machine waits for.
+const volumePruneChunk = 64
+
+// beforeVolumePruneHold runs before each hold of s.mu a volume prune takes;
+// a variable only so tests can act between its filtering and its removals.
+var beforeVolumePruneHold = func() {}
+
 // pruneVolumes serves POST /volumes/prune: the unused volumes the caller may
 // take that pass the filters; only anonymous ones unless the filter all is
 // true (API 1.42 and later, as Docker).
@@ -219,28 +227,54 @@ func (s *dockerEngine) pruneVolumes(w http.ResponseWriter, r *http.Request) erro
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	s.mu.Lock()
-	removal := s.volumeRemovalLocked()
-	removal.sizes = true
-	var failed error
+	takes := func(name string) bool {
+		v, err := inspectVolume(name)
+		return err == nil && prunable(ctx, v.createdBy, v.Labels) && f.keeps(v.Labels, time.Time{})
+	}
+	// Filtered without s.mu: it reads every volume's metadata, and a prune
+	// on a machine with thousands of volumes must not stall every other
+	// request for that long.
+	var candidates []string
 	for _, e := range entries {
-		if !e.IsDir() || !all && !anonymousVolume.MatchString(e.Name()) {
-			continue
+		if e.IsDir() && (all || anonymousVolume.MatchString(e.Name())) && takes(e.Name()) {
+			candidates = append(candidates, e.Name())
 		}
-		v, err := inspectVolume(e.Name())
-		if err != nil || !prunable(ctx, v.createdBy, v.Labels) || !f.keeps(v.Labels, time.Time{}) {
-			continue
-		}
-		if err := removal.remove(v.Name); err != nil {
-			var api apiError
-			if errors.As(err, &api) && api.code == http.StatusConflict {
-				continue // in use
+	}
+	chunk := volumePruneChunk
+	if makeVolumeTrash() != nil {
+		// No trash (a full OS disk): each removal deletes its data in place,
+		// under s.mu (removeVolumeLocked). One a hold, so that other
+		// requests run between them.
+		chunk = 1
+	}
+	// Removed a chunk per hold of s.mu, each counting references anew and
+	// inspecting each candidate again: since the filtering, one may have
+	// been mounted, removed or made again.
+	removal := &volumeRemoval{s: s, sizes: true}
+	var failed error
+	for names := range slices.Chunk(candidates, chunk) {
+		beforeVolumePruneHold()
+		s.mu.Lock()
+		held := s.volumeRemovalLocked()
+		for _, name := range names {
+			if !takes(name) {
+				continue
 			}
-			failed = err
+			if err := held.remove(name); err != nil {
+				var api apiError
+				if errors.As(err, &api) && api.code == http.StatusConflict {
+					continue // in use
+				}
+				failed = err
+				break
+			}
+		}
+		s.mu.Unlock()
+		removal.join(held)
+		if failed != nil {
 			break
 		}
 	}
-	s.mu.Unlock()
 	// One sync for every name the prune removed, then the trees are measured
 	// and deleted in parallel, all outside s.mu; what was removed before a
 	// failure is committed too.

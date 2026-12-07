@@ -473,6 +473,13 @@ func (r *volumeRemoval) commit(wait bool) error {
 	return err
 }
 
+// join adds what other removed to r, for one commit of both: other was made
+// in a hold of s.mu of its own, its references counted there.
+func (r *volumeRemoval) join(other *volumeRemoval) {
+	r.removed = append(r.removed, other.removed...)
+	r.stray = append(r.stray, other.stray...)
+}
+
 // dataErr joins the errors deleting the removed volumes' data, once a
 // commit(true) has.
 func (r *volumeRemoval) dataErr() error {
