@@ -149,21 +149,42 @@ func TestDockerEntrypointOwnsPIDNamespace(t *testing.T) {
 
 // A bare `-e NAME` (one the client does not set) unsets NAME, as dockerd's
 // ReplaceOrAppendEnvValues does: the image's value leaves the process's
-// environment and inspect's Config.Env (which keeps the bare name, as
-// dockerd's does), and CRI is never asked to set NAME empty.
+// environment and inspect's Config.Env (which shows the bare name, as
+// dockerd's does), and CRI is never asked to set NAME empty. The names are
+// kept in the record apart from Env (MicropodUnsetEnv), so an engine rolled
+// back to one from before them reads no bare name it would set empty.
 func TestDockerBareEnvUnsetsTheImageValue(t *testing.T) {
-	spec, err := parseDockerConfig([]byte(`{"Image":"qa","Env":["A=1","LANG","GOFLAGS","TERM"]}`))
+	spec, err := parseDockerConfig([]byte(`{"Image":"qa","Env":["A=1","LANG","GOFLAGS","TERM","B=1","B","C","C=2","TERM=x","TERM"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(spec.Env, []string{"A=1", "LANG", "GOFLAGS", "TERM"}) {
-		t.Fatalf("request env %q", spec.Env)
+	if !slices.Equal(spec.Env, []string{"A=1", "C=2"}) || !slices.Equal(spec.UnsetEnv, []string{"LANG", "GOFLAGS", "TERM", "B"}) {
+		t.Fatalf("request env %q, unset %q: the last word for a name decides", spec.Env, spec.UnsetEnv)
+	}
+	if plain, err := parseDockerConfig([]byte(`{"Image":"qa","Env":["A=1"]}`)); err != nil || plain.UnsetEnv != nil || !slices.Equal(plain.Env, []string{"A=1"}) {
+		t.Fatalf("env with nothing unset: %q, %q, %v", plain.Env, plain.UnsetEnv, err)
 	}
 	if _, err := parseDockerConfig([]byte(`{"Image":"qa","Env":["=x"]}`)); err == nil {
 		t.Fatal("accepted a variable with no name")
 	}
-	// The cache plan's GOFLAGS replaces the request's bare name.
+	// The record: Env as an engine from before the field reads it, with no
+	// bare name; the names in the field, back as they were.
+	encoded, err := json.Marshal(dockerRecord{Config: spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var older struct{ Config struct{ Env []string } }
+	if err := json.Unmarshal(encoded, &older); err != nil || slices.ContainsFunc(older.Config.Env, func(kv string) bool { return !strings.Contains(kv, "=") }) {
+		t.Fatalf("a record's Env holds a bare name: %q (%v)", older.Config.Env, err)
+	}
+	var recovered dockerRecord
+	if err := json.Unmarshal(encoded, &recovered); err != nil || !slices.Equal(recovered.Config.UnsetEnv, spec.UnsetEnv) {
+		t.Fatalf("recovered unset %q (%v)", recovered.Config.UnsetEnv, err)
+	}
+	// The cache plan's GOFLAGS, and a volume grant's B, come after the
+	// create's word and win.
 	plan := []string{"GOFLAGS=-trimpath"}
+	spec.Env = append(spec.Env, "B=grant")
 	_, c, err := config("docker-env", t.TempDir(), "qa", job{Trust: "trusted"})
 	if err != nil {
 		t.Fatal(err)
@@ -176,15 +197,12 @@ func TestDockerBareEnvUnsetsTheImageValue(t *testing.T) {
 	for _, kv := range c.Envs {
 		sent = append(sent, kv.Key+"="+kv.Value)
 	}
-	if !slices.Equal(sent, []string{"A=1", "GOFLAGS=-trimpath"}) {
+	if !slices.Equal(sent, []string{"A=1", "C=2", "B=grant", "GOFLAGS=-trimpath"}) {
 		t.Fatalf("CRI envs %q", sent)
 	}
-	unset := envUnset(mergeEnv(spec.Env, plan))
+	unset := spec.unsetEnv(plan)
 	if !slices.Equal(unset, []string{"LANG", "TERM"}) {
 		t.Fatalf("unset %q", unset)
-	}
-	if got := envUnset([]string{"X=1", "X", "Y", "Y=2"}); !slices.Equal(got, []string{"X"}) {
-		t.Fatalf("the last word decides: unset %q, want X", got)
 	}
 	// The spec CRI wrote: the image's environment, the request's and the
 	// console's TERM. Only the unset names go; nothing else changes.
@@ -197,14 +215,12 @@ func TestDockerBareEnvUnsetsTheImageValue(t *testing.T) {
 		t.Fatalf("edited spec %s", edited)
 	}
 	ctr := &dockerContainer{dockerRecord: dockerRecord{ImageEnv: []string{"PATH=/usr/bin", "LANG=C.UTF-8", "GOFLAGS=-mod=mod"}, Config: spec}}
-	if got := ctr.inspect()["Config"].(dockerConfig).Env; !slices.Equal(got, []string{"PATH=/usr/bin", "A=1", "LANG", "GOFLAGS", "TERM"}) {
-		t.Fatalf("inspect Config.Env %q", got)
+	inspected := ctr.inspect()["Config"].(dockerConfig)
+	if !slices.Equal(inspected.Env, []string{"PATH=/usr/bin", "A=1", "C=2", "B=grant", "LANG", "GOFLAGS", "TERM"}) {
+		t.Fatalf("inspect Config.Env %q", inspected.Env)
 	}
-	if v, ok := envLookup(append(slices.Clone(ctr.ImageEnv), spec.Env...), "LANG", false); ok || v != "" {
-		t.Fatalf("LANG after a bare LANG = %q, %v; want unset", v, ok)
-	}
-	if v, ok := envLookup([]string{"X", "X=2"}, "X", false); !ok || v != "2" {
-		t.Fatalf("X set after a bare X = %q, %v", v, ok)
+	if shown, _ := json.Marshal(inspected); strings.Contains(string(shown), "MicropodUnsetEnv") {
+		t.Fatalf("inspect shows the engine's field: %s", shown)
 	}
 }
 

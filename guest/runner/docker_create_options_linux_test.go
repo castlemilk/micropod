@@ -37,8 +37,8 @@ func TestCreateAcceptsTheOptionsJobsPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := spec.HostConfig
-	if !slices.Equal(spec.Env, []string{"A=1", "UNSET_IN_CLIENT"}) {
-		t.Errorf("env %q: a name the client does not set is kept, to unset the image's", spec.Env)
+	if !slices.Equal(spec.Env, []string{"A=1"}) || !slices.Equal(spec.UnsetEnv, []string{"UNSET_IN_CLIENT"}) {
+		t.Errorf("env %q, unset %q: a name the client does not set unsets the image's", spec.Env, spec.UnsetEnv)
 	}
 	if h.RestartPolicy != (dockerRestartPolicy{"on-failure", 2}) || h.Init == nil || !*h.Init || h.ShmSize != 128<<20 || h.OomScoreAdj != 100 {
 		t.Errorf("host config %+v", h)
@@ -343,7 +343,7 @@ func TestDockerInit(t *testing.T) {
 // them. Every such field of dockerConfig is listed here, so a new one cannot
 // be left settable by a client.
 func TestACreateBodyCannotSetTheEnginesRecordFields(t *testing.T) {
-	engine := map[string]bool{"MicropodAliases": true, "MicropodAnonymousVolumes": true, "MicropodInheritedVolumes": true}
+	engine := map[string]bool{"MicropodAliases": true, "MicropodAnonymousVolumes": true, "MicropodInheritedVolumes": true, "MicropodUnsetEnv": true}
 	typ := reflect.TypeOf(dockerConfig{})
 	for i := range typ.NumField() {
 		f := typ.Field(i)

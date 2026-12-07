@@ -264,7 +264,7 @@ func TestDecideCachesSelectionAndGoflags(t *testing.T) {
 		{"request flags kept", nil, dockerConfig{Env: []string{"GOFLAGS=-mod=vendor"}}, nil, "-mod=vendor -trimpath", false},
 		{"image flags kept", nil, dockerConfig{}, []string{"GOFLAGS=-mod=mod"}, "-mod=mod -trimpath", false},
 		{"request wins over image", nil, dockerConfig{Env: []string{"GOFLAGS=-v"}}, []string{"GOFLAGS=-mod=mod"}, "-v -trimpath", false},
-		{"request unsets image flags", nil, dockerConfig{Env: []string{"GOFLAGS"}}, []string{"GOFLAGS=-mod=mod"}, "-trimpath", false},
+		{"request unsets image flags", nil, dockerConfig{UnsetEnv: []string{"GOFLAGS"}}, []string{"GOFLAGS=-mod=mod"}, "-trimpath", false},
 		{"explicit false wins", nil, dockerConfig{Env: []string{"GOFLAGS=-trimpath=false"}}, nil, "", true},
 		{"already set", nil, dockerConfig{}, []string{"GOFLAGS=-mod=mod --trimpath"}, "", true},
 		{"label opt-out", nil, dockerConfig{Labels: map[string]string{"io.micropod.cache.go-trimpath": "false"}}, nil, "", true},
@@ -306,7 +306,7 @@ func TestDecideCachesImageSetEnvAndPartitions(t *testing.T) {
 	}
 	// A request that unsets the image's GOMODCACHE (a bare -e) leaves the
 	// container without it: the plan sets its own, as for any image.
-	unset := decide(t, defaultCachePolicy(), dockerConfig{User: "1000:1000", Env: []string{"GOMODCACHE"}}, f)
+	unset := decide(t, defaultCachePolicy(), dockerConfig{User: "1000:1000", UnsetEnv: []string{"GOMODCACHE"}}, f)
 	if v, ok := envOf(unset, "GOMODCACHE"); !ok || v == "/opt/gomod" || reason(unset, "gomod") != "env" {
 		t.Fatalf("gomod with the image's GOMODCACHE unset: %q (%v), %+v", v, ok, unset.Tools["gomod"])
 	}

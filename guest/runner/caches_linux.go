@@ -1465,12 +1465,11 @@ func cacheLabel(labels map[string]string, keys ...string) (string, bool) {
 }
 
 // envLookup returns the last value of key; fold compares names case-insensitively.
-// A bare KEY there (a request's `-e KEY` the client does not set) unsets it.
 func envLookup(env []string, key string, fold bool) (string, bool) {
 	for i := len(env) - 1; i >= 0; i-- {
-		k, v, set := strings.Cut(env[i], "=")
+		k, v, _ := strings.Cut(env[i], "=")
 		if k == key || fold && strings.EqualFold(k, key) {
-			return v, set
+			return v, true
 		}
 	}
 	return "", false
@@ -1515,21 +1514,6 @@ func mergeGoflags(flags string) (string, bool) {
 		return "-trimpath", true
 	}
 	return strings.TrimRight(flags, " ") + " -trimpath", true
-}
-
-// envUnset is the names env ends with a bare NAME: those the container's
-// process must not have, from the image or anywhere else (envLookup).
-func envUnset(env []string) []string {
-	bare := map[string]bool{}
-	var names []string
-	for _, kv := range env {
-		k, _, set := strings.Cut(kv, "=")
-		if _, seen := bare[k]; !seen {
-			names = append(names, k)
-		}
-		bare[k] = !set
-	}
-	return slices.DeleteFunc(names, func(k string) bool { return !bare[k] })
 }
 
 // withoutEnv is env without its entries for names.
@@ -1714,7 +1698,7 @@ func decideCachesFor(pol cachePolicy, spec dockerConfig, facts imageFacts, req c
 	// What the image sets and the request unsets (a bare -e NAME) is not in
 	// the container's environment: the plan decides as if the image did not
 	// set it either.
-	facts.Env = withoutEnv(facts.Env, envUnset(spec.Env))
+	facts.Env = withoutEnv(facts.Env, spec.unsetEnv(nil))
 	tier, from, err := resolveCacheTrust(pol, spec, req.origin)
 	if err != nil {
 		return plan, err

@@ -1161,7 +1161,7 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 	// The config files the container's tools would read, where a request's
 	// bind or volume puts them: a registry or a GOPROXY they set wins over
 	// the policy's proxy as the image's own files do (decideProxy).
-	env := append(append([]string{}, facts.Env...), spec.Env...)
+	env := append(withoutEnv(slices.Clone(facts.Env), spec.unsetEnv(nil)), spec.Env...)
 	user := spec.User
 	if user == "" {
 		user = facts.User
@@ -1522,7 +1522,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		var bridgeRetireErr error
 		hooks := processHooks{
 			created: func(ctx context.Context, podID, id string) error {
-				unset := envUnset(mergeEnv(c.Config.Env, caches.env))
+				unset := c.Config.unsetEnv(caches.env)
 				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 && !c.Config.needsOCISpec() && !c.Config.HostConfig.Privileged && len(unset) == 0 {
 					return nil
 				}
@@ -2574,7 +2574,10 @@ func (c *dockerContainer) dockerStatus() string {
 func (c *dockerContainer) inspect() map[string]any {
 	network := networkName(c.Config.HostConfig.NetworkMode)
 	config := c.Config
-	config.Env = mergeEnv(mergeEnv(c.ImageEnv, c.Config.Env), withoutProxies(c.Cache.env(c.CacheSkipped), c.CacheProxy))
+	// The names the create unset show bare, in place of the image's value,
+	// as on dockerd; the engine's own field does not show.
+	config.Env = mergeEnv(mergeEnv(c.ImageEnv, append(slices.Clone(c.Config.Env), c.Config.unsetEnv(nil)...)), withoutProxies(c.Cache.env(c.CacheSkipped), c.CacheProxy))
+	config.UnsetEnv = nil
 	config.HostConfig.LogConfig = config.HostConfig.LogConfig.withDefault()
 	config.Hostname = c.hostname()
 	if config.HostConfig.RestartPolicy.Name == "" {

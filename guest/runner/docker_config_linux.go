@@ -130,6 +130,11 @@ type dockerConfig struct {
 	HostConfig                              dockerHost
 	AttachStdin, AttachStdout, AttachStderr bool
 	Tty, OpenStdin, StdinOnce               bool
+	// UnsetEnv are the names the create's bare `-e NAME` (one the client
+	// does not set) unsets, kept apart from Env (splitUnsetEnv): an engine
+	// from before them, after a rollback, reads Env with no bare name it
+	// would set empty, and ignores this field.
+	UnsetEnv []string `json:"MicropodUnsetEnv,omitempty"`
 	// standIn is the stand-in a create's request is served as
 	// (dockerRecord.StandIn), set by the create route; never read from or
 	// written to JSON.
@@ -150,6 +155,7 @@ func (c *dockerConfig) clearEngineFields() {
 	c.Aliases = nil
 	c.AnonymousVolumes = nil
 	c.InheritedVolumes = nil
+	c.UnsetEnv = nil
 	for i := range c.HostConfig.Mounts {
 		c.HostConfig.Mounts[i].VolumeOptions = nil
 	}
@@ -439,11 +445,11 @@ func parseDockerConfigWith(body []byte, privileged bool) (dockerConfig, error) {
 		return spec, errors.New("invalid requested resources")
 	}
 	for _, kv := range spec.Env {
-		// A bare NAME is kept: it unsets NAME (dockerEnvUnset).
 		if name, _, _ := strings.Cut(kv, "="); name == "" {
 			return spec, errors.New("expected KEY=VALUE or KEY in environment")
 		}
 	}
+	spec.Env, spec.UnsetEnv = splitUnsetEnv(spec.Env)
 	if err := validateDockerUser(spec.User); err != nil {
 		return spec, err
 	}
@@ -2482,12 +2488,7 @@ func (s dockerConfig) configure(c *cri.ContainerConfig, mounts []*cri.Mount, ext
 	// The plan only sets variables the request left unset, except GOFLAGS,
 	// whose merged value already contains the request's flags.
 	for _, kv := range mergeEnv(s.Env, extra.Env) {
-		k, v, set := strings.Cut(kv, "=")
-		if !set {
-			// A bare NAME: CRI would set it empty. It is unset in the OCI
-			// spec instead, with the image's value (specWithoutEnv).
-			continue
-		}
+		k, v, _ := strings.Cut(kv, "=")
 		c.Envs = append(c.Envs, &cri.KeyValue{Key: k, Value: v})
 	}
 	sec := c.Linux.SecurityContext
@@ -2535,6 +2536,46 @@ func (s dockerConfig) configure(c *cri.ContainerConfig, mounts []*cri.Mount, ext
 		}
 	}
 	return nil
+}
+
+// splitUnsetEnv splits a create's environment into the variables it sets
+// and the names a bare NAME unsets (dockerd's ReplaceOrAppendEnvValues), the
+// last word for a name deciding: `-e A=1 -e A` unsets A, `-e A -e A=1` sets
+// it.
+func splitUnsetEnv(env []string) (set, unset []string) {
+	if !slices.ContainsFunc(env, func(kv string) bool { return !strings.Contains(kv, "=") }) {
+		return env, nil
+	}
+	bare := map[string]bool{}
+	for _, kv := range env {
+		k, _, isSet := strings.Cut(kv, "=")
+		if !isSet && !slices.Contains(unset, k) {
+			unset = append(unset, k)
+		}
+		bare[k] = !isSet
+	}
+	unset = slices.DeleteFunc(unset, func(k string) bool { return !bare[k] })
+	for _, kv := range env {
+		if k, _, isSet := strings.Cut(kv, "="); isSet && !bare[k] {
+			set = append(set, kv)
+		}
+	}
+	return set, unset
+}
+
+// unsetEnv are the names c's process must not have: those its create
+// unset, less any set since (Env's, by a volume grant) or by extra (the
+// cache plan's), which come after the create's word and win.
+func (c dockerConfig) unsetEnv(extra []string) []string {
+	if len(c.UnsetEnv) == 0 {
+		return nil
+	}
+	set := map[string]bool{}
+	for _, kv := range append(slices.Clone(c.Env), extra...) {
+		k, _, _ := strings.Cut(kv, "=")
+		set[k] = true
+	}
+	return slices.DeleteFunc(slices.Clone(c.UnsetEnv), func(k string) bool { return set[k] })
 }
 
 // specWithoutEnv drops names from the OCI process's environment: a bare
