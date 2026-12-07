@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "source": "9ed0c67a31cde55bfff30228caaee0eb9840d950",
+  "targetVersion": "0.16.0",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-07",
+  "host": "a 64 GB Apple silicon Mac (Micropod engine only, Cuttlefish rig)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.16.0 CHANNEL=qualification: release assets present, release-manifest.json Ed25519 signature valid, qualification feed item matches the signed manifest's DMG signature and length",
+    "upgradePassed": "cuttle micropod upgrade --channel qualification --version 0.16.0 --yes from 0.15.0: downloaded and verified, no work in flight, installed, running and verified in 56s; engine payload 0.16.0 booted and became known-good with 0.15.0 as previous",
+    "smokePassed": "on 0.16.0, through the Docker socket with docker 29.10.1 (28 checks, all passed): a missing command fails the start with exit 127 and leaves the container created with State.Error; a file that is not executable gives 126; a restart policy does not restart a command that never ran; docker start -a on such a container returns at once; a normal run works; stop of a stopped container succeeds and kill is refused; stop --signal; restart of a --rm container keeps it and it is removed when it stops; a bare -e NAME unsets the image's default and inspect shows the name; ps -n 1 and ps -s; the volume name filter as an anchored regexp and as a substring; rm -v removes an anonymous volume inherited through --volumes-from only once no container uses it; run --rm of an image with a VOLUME leaves no volume; compose up serving a published port, compose reporting a service whose command is missing, compose down -v removing its volume; docker run --rm medians 112 ms (alpine) and 142 ms (an image with a VOLUME)",
+    "rollbackPassed": "micropod update hvf rollback --previous --force: 0.15.0 payload booted, passed health probes and activated (switchover 1424 ms); a container ran; a container created on 0.16.0 with a bare -e NAME started on 0.15.0 with its PATH intact and was removed. Return to 0.16.0 with cuttle micropod upgrade: the engine was brought back, booted, passed health probes and activated (switchover 4514 ms); a container ran"
+  },
+  "notCovered": [
+    "a second rig: the upgrade was applied on one Mac only",
+    "the crash-durability of volume removal (a guest crash between the answer and the journal commit was not induced)",
+    "library clients that attach before start (dockerode, docker-java); only the docker CLI was used",
+    "linking Micropod's docker on PATH by default: the test Mac has another container engine installed, so the default stayed off, as designed",
+    "kind and privileged containers on 0.16.0"
+  ]
+}
