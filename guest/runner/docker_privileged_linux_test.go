@@ -598,9 +598,18 @@ func TestNetworkNameFilterIsDockers(t *testing.T) {
 		{"[", "x[", false},
 		{"^other$", "kind", false},
 	} {
-		if got := dockerNameFilterMatch(c.value, c.name); got != c.want {
+		if got := compileDockerNameFilter([]string{c.value}).matches(c.name); got != c.want {
 			t.Errorf("name filter %q on %q: %v, want %v", c.value, c.name, got, c.want)
 		}
+	}
+	// Any value matches; one that is not an expression is compiled to
+	// nothing, once, and matches only itself.
+	f := compileDockerNameFilter([]string{"[", "^kind$"})
+	if len(f) != 2 || f[0].pattern != nil || f[1].pattern == nil || !f.matches("kind") || !f.matches("[") || f.matches("kind[") {
+		t.Errorf("compiled filter %+v", f)
+	}
+	if compileDockerNameFilter(nil).matches("kind") {
+		t.Error("an empty filter matched")
 	}
 }
 

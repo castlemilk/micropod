@@ -147,6 +147,83 @@ func TestDockerEntrypointOwnsPIDNamespace(t *testing.T) {
 	}
 }
 
+// A bare `-e NAME` (one the client does not set) unsets NAME, as dockerd's
+// ReplaceOrAppendEnvValues does: the image's value leaves the process's
+// environment and inspect's Config.Env (which shows the bare name, as
+// dockerd's does), and CRI is never asked to set NAME empty. The names are
+// kept in the record apart from Env (MicropodUnsetEnv), so an engine rolled
+// back to one from before them reads no bare name it would set empty.
+func TestDockerBareEnvUnsetsTheImageValue(t *testing.T) {
+	spec, err := parseDockerConfig([]byte(`{"Image":"qa","Env":["A=1","LANG","GOFLAGS","TERM","B=1","B","C","C=2","TERM=x","TERM"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(spec.Env, []string{"A=1", "C=2"}) || !slices.Equal(spec.UnsetEnv, []string{"LANG", "GOFLAGS", "TERM", "B"}) {
+		t.Fatalf("request env %q, unset %q: the last word for a name decides", spec.Env, spec.UnsetEnv)
+	}
+	if plain, err := parseDockerConfig([]byte(`{"Image":"qa","Env":["A=1"]}`)); err != nil || plain.UnsetEnv != nil || !slices.Equal(plain.Env, []string{"A=1"}) {
+		t.Fatalf("env with nothing unset: %q, %q, %v", plain.Env, plain.UnsetEnv, err)
+	}
+	if _, err := parseDockerConfig([]byte(`{"Image":"qa","Env":["=x"]}`)); err == nil {
+		t.Fatal("accepted a variable with no name")
+	}
+	// The record: Env as an engine from before the field reads it, with no
+	// bare name; the names in the field, back as they were.
+	encoded, err := json.Marshal(dockerRecord{Config: spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var older struct{ Config struct{ Env []string } }
+	if err := json.Unmarshal(encoded, &older); err != nil || slices.ContainsFunc(older.Config.Env, func(kv string) bool { return !strings.Contains(kv, "=") }) {
+		t.Fatalf("a record's Env holds a bare name: %q (%v)", older.Config.Env, err)
+	}
+	var recovered dockerRecord
+	if err := json.Unmarshal(encoded, &recovered); err != nil || !slices.Equal(recovered.Config.UnsetEnv, spec.UnsetEnv) {
+		t.Fatalf("recovered unset %q (%v)", recovered.Config.UnsetEnv, err)
+	}
+	// The cache plan's GOFLAGS, and a volume grant's B, come after the
+	// create's word and win.
+	plan := []string{"GOFLAGS=-trimpath"}
+	spec.Env = append(spec.Env, "B=grant")
+	_, c, err := config("docker-env", t.TempDir(), "qa", job{Trust: "trusted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Envs = nil
+	if err := spec.configure(c, nil, containerExtras{Env: plan}); err != nil {
+		t.Fatal(err)
+	}
+	var sent []string
+	for _, kv := range c.Envs {
+		sent = append(sent, kv.Key+"="+kv.Value)
+	}
+	if !slices.Equal(sent, []string{"A=1", "C=2", "B=grant", "GOFLAGS=-trimpath"}) {
+		t.Fatalf("CRI envs %q", sent)
+	}
+	unset := spec.unsetEnv(plan)
+	if !slices.Equal(unset, []string{"LANG", "TERM"}) {
+		t.Fatalf("unset %q", unset)
+	}
+	// The spec CRI wrote: the image's environment, the request's and the
+	// console's TERM. Only the unset names go; nothing else changes.
+	const written = `{"ociVersion":"1.2.1","process":{"args":["sh"],"cwd":"/","env":["PATH=/usr/bin","HOSTNAME=x","LANG=C.UTF-8","A=1","GOFLAGS=-trimpath","TERM=xterm"]},"vendorKey":[1,true]}`
+	edited, err := specWithoutEnv([]byte(written), unset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(written, `"LANG=C.UTF-8",`, "", 1); string(edited) != strings.Replace(want, `,"TERM=xterm"`, "", 1) {
+		t.Fatalf("edited spec %s", edited)
+	}
+	ctr := &dockerContainer{dockerRecord: dockerRecord{ImageEnv: []string{"PATH=/usr/bin", "LANG=C.UTF-8", "GOFLAGS=-mod=mod"}, Config: spec}}
+	inspected := ctr.inspect()["Config"].(dockerConfig)
+	if !slices.Equal(inspected.Env, []string{"PATH=/usr/bin", "A=1", "C=2", "B=grant", "LANG", "GOFLAGS", "TERM"}) {
+		t.Fatalf("inspect Config.Env %q", inspected.Env)
+	}
+	if shown, _ := json.Marshal(inspected); strings.Contains(string(shown), "MicropodUnsetEnv") {
+		t.Fatalf("inspect shows the engine's field: %s", shown)
+	}
+}
+
 func TestDockerCPUGroupNetwork(t *testing.T) {
 	n := &workerNetwork{Name: "ci-private", ID: strings.Repeat("a", 64), Subnet: netip.MustParsePrefix("10.90.0.0/24")}
 	s := &dockerEngine{namedNetworks: map[string]*workerNetwork{n.ID: n}}

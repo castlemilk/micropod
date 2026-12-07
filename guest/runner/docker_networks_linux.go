@@ -22,15 +22,36 @@ import (
 
 const siblingTCPOption = "com.micropod.network.tcp-congestion"
 
-// dockerNameFilterMatch is Docker's name filter: the value is the name, or a
-// regular expression found in it (kind looks its network up as "^kind$").
-// A value that is not an expression matches only itself.
-func dockerNameFilterMatch(value, name string) bool {
-	if value == name {
-		return true
+// dockerNameFilter is Docker's name filter (filters.Args.Match): a value
+// matches the name itself, or as a regular expression found in it (kind
+// looks its network up as "^kind$"); a value that is not an expression
+// matches only itself. Compile it before taking s.mu: a list matches every
+// object under the lock, and a long pattern compiled for each would stall
+// every request.
+type dockerNameFilter []dockerNameValue
+
+type dockerNameValue struct {
+	value   string
+	pattern *regexp.Regexp // nil when value is not an expression
+}
+
+func compileDockerNameFilter(values []string) dockerNameFilter {
+	f := make(dockerNameFilter, 0, len(values))
+	for _, v := range values {
+		pattern, _ := regexp.Compile(v)
+		f = append(f, dockerNameValue{v, pattern})
 	}
-	matched, err := regexp.MatchString(value, name)
-	return err == nil && matched
+	return f
+}
+
+// matches reports whether any value matches name.
+func (f dockerNameFilter) matches(name string) bool {
+	for _, v := range f {
+		if v.value == name || v.pattern != nil && v.pattern.MatchString(name) {
+			return true
+		}
+	}
+	return false
 }
 
 type workerNetwork struct {
@@ -493,6 +514,7 @@ func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path str
 	if err != nil {
 		return err
 	}
+	names := compileDockerNameFilter(filters["name"])
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defaults := []*workerNetwork{{Name: "bridge", ID: networkID("bridge"), Driver: "bridge", Subnet: netip.MustParsePrefix("10.88.0.0/16")}, {Name: "none", ID: networkID("none"), Driver: "null"}}
@@ -530,9 +552,9 @@ func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path str
 			if field == "label" || len(values) == 0 {
 				continue
 			}
-			found := false
+			found := field == "name" && names.matches(n.Name)
 			for _, v := range values {
-				found = found || field == "name" && dockerNameFilterMatch(v, n.Name) || field == "id" && strings.HasPrefix(n.ID, v) || field == "driver" && n.Driver == v || field == "type" && typ == v || field == "scope" && v == "local"
+				found = found || field == "id" && strings.HasPrefix(n.ID, v) || field == "driver" && n.Driver == v || field == "type" && typ == v || field == "scope" && v == "local"
 			}
 			match = match && found
 		}

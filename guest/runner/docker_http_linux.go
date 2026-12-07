@@ -384,7 +384,11 @@ type dockerContainerListRow struct {
 	Ports           []dockerSummaryPort
 	Mounts          []map[string]any
 	NetworkSettings dockerNetworkSettings
-	created         time.Time
+	// With `size` (`docker ps -s`): containerListSizes. /system/df's rows
+	// carry their own, always present.
+	SizeRw     int64 `json:",omitempty"`
+	SizeRootFs int64 `json:",omitempty"`
+	created    time.Time
 }
 
 // containerListRowLocked is c's row in GET /containers/json (and, with its
@@ -423,12 +427,22 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 			patterns = append(patterns, pattern)
 		}
 	}
-	all := truth(q.Get("all")) || len(filters["status"]) != 0 || len(more.exited) != 0
+	// `docker ps -n N` (`-l`: 1) lists the N newest, stopped ones too, as
+	// dockerd's limit does; 0 or less is no limit.
+	limit := 0
+	if raw := q.Get("limit"); raw != "" {
+		if limit, err = strconv.Atoi(raw); err != nil {
+			return fail(http.StatusBadRequest, "invalid limit "+strconv.Quote(raw))
+		}
+	}
+	size := truth(q.Get("size"))
+	layers := map[string]string{}
+	all := truth(q.Get("all")) || limit > 0 || len(filters["status"]) != 0 || len(more.exited) != 0
 	list := []dockerContainerListRow{}
 	viewer := viewerOf(r.Context())
 	s.mu.Lock()
 	for _, c := range s.containers {
-		if !all && !c.busy() || !seesContainer(viewer, c) {
+		if !all && c.stopped() || !seesContainer(viewer, c) {
 			continue
 		}
 		if len(names) != 0 && !slices.ContainsFunc(patterns, func(pattern *regexp.Regexp) bool {
@@ -455,6 +469,9 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 		}
 		if match {
 			list = append(list, s.containerListRowLocked(c))
+			if size {
+				layers[c.ID] = c.writableLayer()
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -475,6 +492,12 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
+	if limit > 0 && len(list) > limit {
+		list = list[:limit]
+	}
+	if size {
+		s.containerListSizes(r.Context(), list, layers)
+	}
 	writeJSON(w, 200, list)
 	return nil
 }

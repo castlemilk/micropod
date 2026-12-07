@@ -374,7 +374,7 @@ func (n node) runSeedPod(ctx context.Context, spec seedPodSpec, mon *seedMonitor
 	}
 	id := made.GetContainerId()
 	tmpfs := dockerConfig{HostConfig: dockerHost{Tmpfs: spec.tmpfs}}
-	if err := n.installDockerOCI(ctx, p.pod, id, tmpfs, "", nil); err != nil {
+	if err := n.installDockerOCI(ctx, p.pod, id, tmpfs, "", nil, nil); err != nil {
 		return res, err
 	}
 	if _, err := n.runtime.StartContainer(ctx, &cri.StartContainerRequest{ContainerId: id}); err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -130,7 +131,10 @@ func (s *dockerEngine) dockerHostsLocked(c *dockerContainer) ([]byte, error) {
 		target, alias, _ := strings.Cut(link, ":")
 		target = strings.TrimPrefix(target, "/")
 		alias = strings.TrimPrefix(alias[strings.LastIndex(alias, "/")+1:], "/")
-		peer := s.findLinkTargetLocked(c, target)
+		peer, err := s.findLinkTargetLocked(c, target)
+		if err != nil {
+			return nil, err
+		}
 		if peer == nil || peer.IP == "" {
 			return nil, fail(409, fmt.Sprintf("Cannot link to a non running container: /%s AS /%s/%s", target, c.Name, alias))
 		}
@@ -150,19 +154,16 @@ func (s *dockerEngine) dockerHostsLocked(c *dockerContainer) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// findLinkTargetLocked is the container a --link names, among those c's
-// socket sees.
-func (s *dockerEngine) findLinkTargetLocked(c *dockerContainer, key string) *dockerContainer {
-	viewer := c.CreatedBy
-	if peer := s.containers[key]; peer != nil && seesContainer(viewer, peer) {
-		return peer
+// findLinkTargetLocked is the container a --link names, as c's socket names
+// containers (resolveContainerLocked); nil when there is none, an error when
+// the key is an ID prefix of more than one.
+func (s *dockerEngine) findLinkTargetLocked(c *dockerContainer, key string) (*dockerContainer, error) {
+	peer, err := s.resolveContainerLocked(c.CreatedBy, key)
+	var api apiError
+	if errors.As(err, &api) && api.code == http.StatusNotFound {
+		return nil, nil
 	}
-	for _, peer := range s.containers {
-		if seesContainer(viewer, peer) && (peer.Name == key || len(key) >= 4 && strings.HasPrefix(peer.ID, key)) {
-			return peer
-		}
-	}
-	return nil
+	return peer, err
 }
 
 // hostGatewayLocked is what host-gateway names for c: its network's

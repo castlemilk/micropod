@@ -183,6 +183,11 @@ type dockerContainer struct {
 	paused bool
 	// dropVolumes: its removal takes its anonymous volumes (`rm -v`).
 	dropVolumes bool
+	// restarts: the restarts of an AutoRemove c under way. Its exits keep it
+	// meanwhile (removedAtExit), as dockerd's HasBeenManuallyRestarted, and
+	// the last one to end removes it unless it runs (endAutoRemoveRestart).
+	// A count, as such restarts take no lifecycle lock and may overlap.
+	restarts int
 }
 type dockerEngine struct {
 	// anonymous is what the engine knows of the anonymous volumes no
@@ -385,6 +390,18 @@ func (c *dockerContainer) signal() {
 	c.changed = make(chan struct{})
 }
 func (c *dockerContainer) busy() bool { return c.Phase == "starting" || c.Phase == "running" }
+
+// stopped reports whether c neither runs nor is about to: not starting or
+// running, and no restart of its policy pending. dockerd counts a container
+// it is restarting as running: `ps` lists it, a stop or kill of it cancels
+// the restart. Call with s.mu held.
+func (c *dockerContainer) stopped() bool { return !c.busy() && c.restartPending == nil }
+
+// removedAtExit reports whether c's exit removes it: an AutoRemove c, unless
+// a restart of it is under way.
+func (c *dockerContainer) removedAtExit() bool {
+	return c.Config.HostConfig.AutoRemove && c.restarts == 0
+}
 
 // save makes c's record durable before it returns (only whole, for an
 // AutoRemove container: commitIn).
@@ -858,27 +875,42 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func (s *dockerEngine) lookup(key string) (*dockerContainer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c := s.containers[key]; c != nil {
+	return s.resolveContainerLocked("", key)
+}
+
+// resolveContainerLocked is the container key names among those viewer sees
+// (seesContainer; all of them for the host's ""), in dockerd's order
+// (GetContainer): the full ID, then the name, then an ID prefix of at least
+// 4 characters that only one container has. A name wins over any prefix
+// match, whichever the map yields first, so ambiguity is decided after the
+// loop. On the machine's socket a buildx builder made through a job's socket
+// is that job's by its name (builderOfAnotherSocket): it is named by its ID.
+// Caller holds s.mu.
+func (s *dockerEngine) resolveContainerLocked(viewer, key string) (*dockerContainer, error) {
+	if c := s.containers[key]; c != nil && seesContainer(viewer, c) {
 		return c, nil
 	}
-	var found *dockerContainer
+	var prefixed *dockerContainer
+	ambiguous := false
 	for _, c := range s.containers {
-		// A buildx builder made through a job's socket is that job's by its
-		// name (builderOfAnotherSocket): this socket names it by its ID.
-		if c.Name == key && (c.StandIn != standInBuildkitd || c.CreatedBy == "") {
+		if !seesContainer(viewer, c) {
+			continue
+		}
+		if c.Name == key && (viewer != "" || c.StandIn != standInBuildkitd || c.CreatedBy == "") {
 			return c, nil
 		}
 		if len(key) >= 4 && strings.HasPrefix(c.ID, key) {
-			if found != nil {
-				return nil, fail(409, "ambiguous container ID")
-			}
-			found = c
+			ambiguous = ambiguous || prefixed != nil
+			prefixed = c
 		}
 	}
-	if found == nil {
+	switch {
+	case ambiguous:
+		return nil, fail(409, "ambiguous container ID")
+	case prefixed == nil:
 		return nil, fail(404, "no such container: "+key)
 	}
-	return found, nil
+	return prefixed, nil
 }
 func (s *dockerEngine) create(ctx context.Context, spec dockerConfig, name string) (*dockerContainer, error) {
 	return s.createFor(ctx, spec, name, nil)
@@ -1135,7 +1167,7 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 	// The config files the container's tools would read, where a request's
 	// bind or volume puts them: a registry or a GOPROXY they set wins over
 	// the policy's proxy as the image's own files do (decideProxy).
-	env := append(append([]string{}, facts.Env...), spec.Env...)
+	env := append(withoutEnv(slices.Clone(facts.Env), spec.unsetEnv(nil)), spec.Env...)
 	user := spec.User
 	if user == "" {
 		user = facts.User
@@ -1496,7 +1528,8 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		var bridgeRetireErr error
 		hooks := processHooks{
 			created: func(ctx context.Context, podID, id string) error {
-				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 && !c.Config.needsOCISpec() && !c.Config.HostConfig.Privileged {
+				unset := c.Config.unsetEnv(caches.env)
+				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 && !c.Config.needsOCISpec() && !c.Config.HostConfig.Privileged && len(unset) == 0 {
 					return nil
 				}
 				if jobParent != "" {
@@ -1505,7 +1538,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 					}
 					parentHeld = true
 				}
-				return s.node.installDockerOCI(ctx, podID, id, c.Config, jobParent, console)
+				return s.node.installDockerOCI(ctx, podID, id, c.Config, jobParent, console, unset)
 			},
 			retire: func() error {
 				if bridgeEnabled {
@@ -1736,7 +1769,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			})
 		}
 		var finalizeRemove func() error
-		if c.Config.HostConfig.AutoRemove {
+		if c.removedAtExit() {
 			var err error
 			if finalizeRemove, err = s.retireContainerLocked(c); err != nil {
 				c.Phase = "dead"
@@ -2124,7 +2157,10 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	}, nil
 }
 
-func (n node) installDockerOCI(ctx context.Context, podID, id string, config dockerConfig, jobParent string, console *dockerPID1) error {
+// installDockerOCI edits the OCI spec CRI wrote for the container: what CRI
+// cannot ask for. unset are the variables its process must not have
+// (envUnset of its request's and its cache plan's environment).
+func (n node) installDockerOCI(ctx context.Context, podID, id string, config dockerConfig, jobParent string, console *dockerPID1, unset []string) error {
 	// CRI creates this owned container in k8s.io. The task service reads the
 	// OCI spec from container metadata when CRI subsequently starts the task.
 	ctx = metadata.AppendToOutgoingContext(ctx, "containerd-namespace", dockerRuntimeNamespace)
@@ -2173,6 +2209,13 @@ func (n node) installDockerOCI(ctx context.Context, podID, id string, config doc
 		record.Spec.Value, err = console.spec(record.Spec.Value)
 		if err != nil {
 			return fmt.Errorf("configure OCI console: %w", err)
+		}
+	}
+	// Last, so a bare TERM unsets the console's TERM=xterm too, as dockerd's.
+	if len(unset) != 0 {
+		record.Spec.Value, err = specWithoutEnv(record.Spec.Value, unset)
+		if err != nil {
+			return fmt.Errorf("configure OCI environment: %w", err)
 		}
 	}
 	_, err = n.containers.Update(ctx, &containers.UpdateContainerRequest{
@@ -2267,6 +2310,12 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 	}, nil
 }
 func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int64, action string) error {
+	return s.stopWith(ctx, c, timeout, action, 0)
+}
+
+// stopWith is stop sending signal first (`docker stop --signal`) in place of
+// c's stop signal; 0 sends c's.
+func (s *dockerEngine) stopWith(ctx context.Context, c *dockerContainer, timeout int64, action string, signal unix.Signal) error {
 	s.thawForStop(ctx, c)
 	s.mu.Lock()
 	// Asked for: no restart policy starts c again after this exit.
@@ -2295,7 +2344,7 @@ func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int
 		}
 		s.mu.Unlock()
 		if !requested && id != "" {
-			if err := s.requestContainerStop(ctx, c, id, timeout, killDone); err != nil {
+			if err := s.requestContainerStop(ctx, c, id, timeout, signal, killDone); err != nil {
 				return err
 			}
 			requested = true
@@ -2314,7 +2363,7 @@ func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int
 	return nil
 }
 
-func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContainer, id string, timeout int64, killDone chan struct{}) error {
+func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContainer, id string, timeout int64, sig unix.Signal, killDone chan struct{}) error {
 	if killDone != nil {
 		// Exit publication is waiting for this response. A stalled CRI RPC
 		// must not hold the container in its running phase indefinitely.
@@ -2322,9 +2371,12 @@ func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContai
 		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
 	}
-	// A stop signal of c's own (--stop-signal, compose's stop_signal) goes
-	// first; CRI's stop sends the image's.
-	if sig := c.stopSignal(); sig != 0 && killDone == nil && timeout > 0 {
+	// The stop's own signal, else c's (--stop-signal, compose's stop_signal),
+	// goes first; CRI's stop sends the image's.
+	if sig == 0 {
+		sig = c.stopSignal()
+	}
+	if sig != 0 && killDone == nil && timeout > 0 {
 		if s.stopWithSignal(ctx, c, id, sig, timeout) {
 			return nil
 		}
@@ -2528,7 +2580,10 @@ func (c *dockerContainer) dockerStatus() string {
 func (c *dockerContainer) inspect() map[string]any {
 	network := networkName(c.Config.HostConfig.NetworkMode)
 	config := c.Config
-	config.Env = mergeEnv(mergeEnv(c.ImageEnv, c.Config.Env), withoutProxies(c.Cache.env(c.CacheSkipped), c.CacheProxy))
+	// The names the create unset show bare, in place of the image's value,
+	// as on dockerd; the engine's own field does not show.
+	config.Env = mergeEnv(mergeEnv(c.ImageEnv, append(slices.Clone(c.Config.Env), c.Config.unsetEnv(nil)...)), withoutProxies(c.Cache.env(c.CacheSkipped), c.CacheProxy))
+	config.UnsetEnv = nil
 	config.HostConfig.LogConfig = config.HostConfig.LogConfig.withDefault()
 	config.Hostname = c.hostname()
 	if config.HostConfig.RestartPolicy.Name == "" {
@@ -2539,7 +2594,8 @@ func (c *dockerContainer) inspect() map[string]any {
 	}
 	// The engine's own record of what --volumes-from gave: no Docker field.
 	config.InheritedVolumes = nil
-	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running", "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.stateError(), "LogError": c.LogError}
+	// Running while restarting too, as dockerd's State.Running.
+	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running" || c.restartPending != nil, "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.stateError(), "LogError": c.LogError}
 	if c.Health != nil {
 		state["Health"] = c.Health.snapshot()
 	}

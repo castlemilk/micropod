@@ -274,6 +274,7 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		if err != nil {
 			return err
 		}
+		names := compileDockerNameFilter(filters["name"])
 		viewer := viewerOf(r.Context())
 		s.mu.Lock()
 		entries, err := os.ReadDir(root)
@@ -300,9 +301,9 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 					if k == "label" || len(values) == 0 {
 						continue
 					}
-					ok := false
+					ok := k == "name" && names.matches(v.Name)
 					for _, value := range values {
-						ok = ok || k == "name" && strings.Contains(v.Name, value) || k == "driver" && v.Driver == value || k == "dangling" && truth(value) != (refs[v.Name] > 0)
+						ok = ok || k == "driver" && v.Driver == value || k == "dangling" && truth(value) != (refs[v.Name] > 0)
 					}
 					match = match && ok
 				}
