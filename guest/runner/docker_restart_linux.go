@@ -72,6 +72,8 @@ func (s *dockerEngine) restartByPolicy(c *dockerContainer) {
 	c.RestartCount++
 	// As the container's own socket would: its family's owner, if any.
 	viewer := c.CreatedBy
+	// The exit that asked for this restart.
+	exits, exit := c.Exits, c.Exit
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -90,7 +92,28 @@ func (s *dockerEngine) restartByPolicy(c *dockerContainer) {
 	}
 	if err := s.start(c, false, viewer); err != nil {
 		log.Printf("restart policy %s of Docker container %s: %v", c.Config.HostConfig.RestartPolicy.Name, c.ID, err)
+		s.restartFailed(c, exits, exit)
 	}
+}
+
+// restartFailed ends c's restarts by its policy after a start that failed,
+// as dockerd's restart manager does (daemon/monitor.go): c is stopped with
+// the exit that asked for the restart (exit, the exits-th), and State.Error
+// keeps the start's failure, which gave c an exit code of its own
+// (recordStartFailure).
+func (s *dockerEngine) restartFailed(c *dockerContainer, exits uint64, exit int32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.removed || c.busy() || c.Exits != exits || c.Exit == exit {
+		return
+	}
+	c.Exit = exit
+	if !c.Config.HostConfig.AutoRemove {
+		if err := c.save(); err != nil {
+			log.Printf("save Docker container %s after its restart failed: %v", c.ID, err)
+		}
+	}
+	c.signal()
 }
 
 // dockerDefaultStopTimeout is how long a stop of c that names no time waits

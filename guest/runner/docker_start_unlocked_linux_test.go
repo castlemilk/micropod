@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -373,8 +375,8 @@ func waitOn(t *testing.T, s *dockerEngine, c *dockerContainer, condition string)
 
 // A wait and a `docker logs -f` that see c starting while its start opens
 // its cache mounts take an exit receipt. When the start then fails, no exit
-// is coming: they answer with the exit c had before, as they would have had
-// they come before the start or after its failure.
+// is coming: they answer with the exit c had before (the failure keeps one
+// that is not 0), as they would have had they come after the failure.
 func TestAWaitThatSawAStartFailAfterItsCacheMountsGetsThePreviousExit(t *testing.T) {
 	errIntent := errors.New("start intent not written")
 	for _, tc := range []struct {
@@ -450,11 +452,17 @@ func TestAWaitThatSawAStartFailAfterItsCacheMountsGetsThePreviousExit(t *testing
 			case <-time.After(5 * time.Second):
 				t.Fatal("a docker logs -f that saw the start did not end after its failure")
 			}
+			// The receipt stays for the next exit, which no one waits for now.
 			s.mu.Lock()
 			phase, left := c.Phase, c.exitReceipt
 			s.mu.Unlock()
-			if phase != "exited" || left != nil {
-				t.Fatalf("after the failed start: phase %q, receipt %p; want exited and none", phase, left)
+			if phase != "exited" || left != receipt {
+				t.Fatalf("after the failed start: phase %q, receipt %p; want exited and %p", phase, left, receipt)
+			}
+			select {
+			case <-receipt.done:
+				t.Fatal("a start that failed completed the receipt for the next exit")
+			default:
 			}
 			if n := held.calls.Load(); n != 1 {
 				t.Fatalf("cache mounts opened %d times, want 1", n)
@@ -1150,7 +1158,8 @@ func TestAStartWhoseCommandNeverRanGivesCBack(t *testing.T) {
 
 // A restart by c's policy whose start fails before its command runs ends the
 // policy's restarts, as dockerd's restart manager does (daemon/monitor.go): c
-// stays exited with the failure and nothing is scheduled again.
+// stays exited with the exit that asked for the restart and the start's
+// failure as State.Error, and nothing is scheduled again.
 func TestAPolicyRestartWhoseCommandNeverRanStops(t *testing.T) {
 	s, c := startFixture(t, 'c', "exited")
 	useEngineGate(t)
@@ -1168,21 +1177,33 @@ func TestAPolicyRestartWhoseCommandNeverRanStops(t *testing.T) {
 	within(t, "a restart by policy whose start fails", func() { s.restartByPolicy(c) })
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c.restartPending != nil || c.RestartCount != 1 || c.Phase != "exited" || c.Exits != 1 || c.Exit != 127 || c.Failure == "" {
+	if c.restartPending != nil || c.RestartCount != 1 || c.Phase != "exited" || c.Exits != 1 || c.Exit != 1 ||
+		!strings.Contains(c.Failure, "executable file not found") {
 		t.Fatalf("after a policy restart that failed: pending %v, restarts %d, phase %q, exits %d, exit %d, error %q",
 			c.restartPending != nil, c.RestartCount, c.Phase, c.Exits, c.Exit, c.Failure)
 	}
+	if rec, err := loadDockerRecord(filepath.Dir(c.dir()), c.ID); err != nil || rec.Exit != 1 || rec.Failure != c.Failure || rec.RestartCount != 1 {
+		t.Fatalf("on disk after a policy restart that failed: %+v %v", rec, err)
+	}
 }
 
-// A start refused before it claims c (here c's CPU placement) leaves c in
-// its phase with the failure and dockerd's exit code, and counts no exit.
-func TestAStartRefusedBeforeItsClaimRecordsTheFailure(t *testing.T) {
+// A start refused before it claims c (here c's CPU placement) leaves c's
+// state as it was, as dockerd's checks before a start do: no State.Error, no
+// exit code, nothing saved.
+func TestAStartRefusedBeforeItsClaimLeavesTheStateAsItWas(t *testing.T) {
 	s, c := startFixture(t, 'd', "exited")
 	useEngineGate(t)
 	c.Config.HostConfig.CpusetCpus = "1023"
 	c.Exits = 1
 	if err := c.save(); err != nil {
 		t.Fatal(err)
+	}
+	saves := 0
+	old := writeRecord
+	t.Cleanup(func() { writeRecord = old })
+	writeRecord = func(r dockerRecord, dir string, durable bool) (bool, error) {
+		saves++
+		return old(r, dir, durable)
 	}
 	err := s.start(c, false, "")
 	if apiCode(err) != http.StatusBadRequest {
@@ -1191,10 +1212,199 @@ func TestAStartRefusedBeforeItsClaimRecordsTheFailure(t *testing.T) {
 	s.mu.Lock()
 	phase, exit, exits, failure := c.Phase, c.Exit, c.Exits, c.Failure
 	s.mu.Unlock()
-	if phase != "exited" || exit != 128 || exits != 1 || failure != err.Error() {
-		t.Fatalf("after the refused start: phase %q exit %d exits %d error %q", phase, exit, exits, failure)
+	if phase != "exited" || exit != 0 || exits != 1 || failure != "" || saves != 0 {
+		t.Fatalf("after the refused start: phase %q exit %d exits %d error %q, %d saves; want it as it was", phase, exit, exits, failure, saves)
 	}
-	if rec, err := loadDockerRecord(filepath.Dir(c.dir()), c.ID); err != nil || rec.Phase != "exited" || rec.Exit != 128 || rec.Failure != failure {
-		t.Fatalf("on disk after the refused start: %+v %v", rec, err)
+}
+
+// parkedN waits until n goroutines whose stacks name frame are parked in
+// state, as parked does for one.
+func parkedN(t *testing.T, n int, state, frame string) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		count := 0
+		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			header, _, _ := strings.Cut(g, "\n")
+			if strings.Contains(header, "["+state) && strings.Contains(g, frame) {
+				count++
+			}
+		}
+		if count >= n {
+			return
+		}
+	}
+	t.Fatalf("fewer than %d goroutines in %s parked in %s", n, frame, state)
+}
+
+// attachOver attaches to c as the docker CLI does before a start (stream,
+// stdout and stderr, upgraded to tcp) through a socket that serves s's
+// attach; the channel closes when the engine ends the attached stream.
+func attachOver(t *testing.T, s *dockerEngine, c *dockerContainer) <-chan struct{} {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "attach.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _ = s.stream(w, r, c, true) })}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	req, _ := http.NewRequest("POST", "http://docker/containers/"+c.ID+"/attach?stream=1&stdout=1&stderr=1", nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "tcp")
+	if err := req.Write(conn); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("attach answered %v %v", resp, err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, br)
+		close(ended)
+	}()
+	return ended
+}
+
+// An attach taken before a start (`docker run`, `docker start -a`, a library
+// client that attaches, starts and reads to EOF) ends when the start fails
+// before its command runs, as dockerd closes the attached streams then. A
+// next-exit wait from before the start shares its exit receipt and still
+// waits for an exit.
+func TestAnAttachFromBeforeAStartThatFailsEnds(t *testing.T) {
+	s, c := startFixture(t, '1', "created")
+	useEngineGate(t)
+	s.node.images = failedRunImages{err: execFailure(`exec: "nosuchcmd": executable file not found in $PATH`)}
+	ended := attachOver(t, s, c)
+	next := waitOn(t, s, c, "next-exit")
+	parked(t, "select", "(*dockerEngine).wait")
+	s.mu.Lock()
+	receipt, readers := c.exitReceipt, c.foregroundReaders
+	s.mu.Unlock()
+	if receipt == nil || readers != 1 {
+		t.Fatalf("before the start: receipt %p, %d foreground readers; want one of each", receipt, readers)
+	}
+	if err := s.start(c, false, ""); apiCode(err) != http.StatusBadRequest {
+		t.Fatalf("start: %v, want 400", err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the attach taken before the start was not ended once the start failed")
+	}
+	select {
+	case body := <-next:
+		t.Fatalf("a next-exit wait answered %q after a start that failed", body)
+	case <-time.After(200 * time.Millisecond):
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		s.mu.Lock()
+		left, readers := c.exitReceipt, c.foregroundReaders
+		s.mu.Unlock()
+		if left == receipt && readers == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the failed start: receipt %p (want %p), %d foreground readers", left, receipt, readers)
+		}
+	}
+}
+
+// A next-exit wait taken while a start runs, with no waiter before it, waits
+// for an exit when the start fails, as on dockerd; a not-running wait taken
+// then answers with what the failed start left (exit 128 and its error).
+func TestANextExitWaitDuringAStartThatFailsWaitsOn(t *testing.T) {
+	s, c := startFixture(t, '2', "created")
+	held := holdStartCacheMounts(t)
+	prepared := goPrepare(t, s, c, "", held)
+	held.wait(t)
+	next := waitOn(t, s, c, "next-exit")
+	notRunning := waitOn(t, s, c, "not-running")
+	parkedN(t, 2, "select", "(*dockerEngine).wait")
+	s.mu.Lock()
+	receipt := c.exitReceipt
+	s.mu.Unlock()
+	if receipt == nil {
+		t.Fatal("the waits during the start took no exit receipt")
+	}
+	if err := os.Remove(c.logPath()); err != nil {
+		t.Fatal(err)
+	}
+	held.release()
+	var startErr error
+	select {
+	case r := <-prepared:
+		if startErr = r.err; !errors.Is(startErr, os.ErrNotExist) {
+			if r.err == nil {
+				closePrepared(r.p)
+			}
+			t.Fatalf("start: %v, want the missing log", r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the start did not finish once its cache mounts were open")
+	}
+	select {
+	case body := <-notRunning:
+		var got struct {
+			StatusCode int32
+			Error      struct{ Message string }
+		}
+		if err := json.Unmarshal([]byte(body), &got); err != nil || got.StatusCode != 128 || got.Error.Message != startErr.Error() {
+			t.Fatalf("the not-running wait answered %q (%v), want StatusCode 128 and %q", body, err, startErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a not-running wait taken during the start was not answered after its failure")
+	}
+	select {
+	case body := <-next:
+		t.Fatalf("a next-exit wait taken during the start answered %q after it failed", body)
+	case <-time.After(200 * time.Millisecond):
+	}
+	s.mu.Lock()
+	left := c.exitReceipt
+	s.mu.Unlock()
+	if left != receipt {
+		t.Fatalf("after the failed start the receipt is %p, want %p for the next exit", left, receipt)
+	}
+}
+
+// An AutoRemove container whose start failed and that cannot be removed
+// (here a named network sandbox that needs recovery) is dead, so a wait for
+// its removal, which `docker run --rm` makes, answers.
+func TestAnAutoRemoveContainerThatCannotGoAfterAFailedStartIsDead(t *testing.T) {
+	s, c := startFixture(t, '0', "created")
+	useEngineGate(t)
+	c.Config.HostConfig.AutoRemove = true
+	c.BridgeGeneration = &dockerBridgeGeneration{}
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+	removed := waitOn(t, s, c, "removed")
+	parked(t, "select", "(*dockerEngine).waitRemoved")
+	err := s.start(c, false, "")
+	if apiCode(err) != http.StatusConflict {
+		t.Fatalf("start: %v, want 409", err)
+	}
+	select {
+	case body := <-removed:
+		var got struct{ StatusCode int32 }
+		if err := json.Unmarshal([]byte(body), &got); err != nil || got.StatusCode != -1 {
+			t.Fatalf("the removal wait answered %q (%v), want StatusCode -1", body, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a wait for the removal of an AutoRemove container that could not go did not answer")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.Phase != "dead" || c.removed || c.Failure != err.Error() {
+		t.Fatalf("after the failed start: phase %q removed %v error %q; want dead, kept, %q", c.Phase, c.removed, c.Failure, err)
 	}
 }

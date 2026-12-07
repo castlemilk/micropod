@@ -154,6 +154,9 @@ type dockerContainer struct {
 	readersDone        chan struct{}
 	generationLogError string
 	removed            bool
+	// startFailures counts the starts that failed while c was not running
+	// (giveBackLocked, failedStart): an attach taken before one ends then.
+	startFailures uint64
 	// taskEnded: the running start's process has exited and its teardown
 	// (CRI container, pod, caches) is under way; RuntimeID and Phase still
 	// say running until the exit is recorded. Stats does not ask CRI for the
@@ -1420,7 +1423,14 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			return
 		}
 		finalize, remErr := s.retireContainerLocked(c)
-		startErr = errors.Join(startErr, remErr)
+		if remErr != nil {
+			// One that cannot go is dead, as the run's exit leaves it, so a
+			// wait for its removal (`docker run --rm`) answers, and recovery
+			// removes it.
+			startErr = errors.Join(startErr, remErr)
+			c.Phase, c.Exit, c.Failure = "dead", -1, startErr.Error()
+			startErr = errors.Join(startErr, c.save())
+		}
 		c.signal()
 		s.mu.Unlock()
 		if finalize != nil {
@@ -1785,24 +1795,20 @@ type startBefore struct {
 	started, finished time.Time
 	exit              int32
 	oomKilled         bool
-	// receipt is the exit receipt a waiter took before the start (`docker
-	// start -a`, a next-exit wait); it waits on for an exit.
-	receipt *dockerExitReceipt
 }
 
 // giveBackLocked ends a start that failed before c's command ran as dockerd
 // ends one (daemon/start.go): c is created or exited again, as it was, no
 // exit is counted, and State.Error and the exit code say why
-// (recordStartFailure). A wait that came during the start answers with that;
-// one from before it waits on. Call with s.mu held.
+// (recordStartFailure). The exit receipt stays for the next exit, which a
+// next-exit wait waits for, as on dockerd; a not-running wait or a follower
+// that saw c busy answers once the caller's signal shows it is not
+// (noExitComing), and an attach taken before the start ends (startFailures).
+// Call with s.mu held.
 func (c *dockerContainer) giveBackLocked(b startBefore, err error) {
 	c.Phase, c.Started, c.Finished, c.Exit, c.OOMKilled = b.phase, b.started, b.finished, b.exit, b.oomKilled
 	c.recordStartFailure(err)
-	if r := c.exitReceipt; r != nil && r != b.receipt {
-		r.result = c.waitStatus()
-		close(r.done)
-		c.exitReceipt = nil
-	}
+	c.startFailures++
 }
 
 // recordStartFailure records a failed start on c as dockerd does: the error
@@ -1819,12 +1825,17 @@ func (c *dockerContainer) recordStartFailure(err error) {
 	}
 }
 
-// failedStart records on c a start that failed before it claimed c, which
-// keeps its phase. One refused because c is gone or another start has it
-// (404, 304) leaves c to that.
+// failedStart ends a start that failed before it claimed c, which keeps its
+// phase. A failure of the machine (a socket, a mount it could not open) is
+// recorded (recordStartFailure), as dockerd records one; a refusal of the
+// request (an API error: a CPU set, a draining worker, a record that needs
+// recovery) leaves the state as it is, as dockerd's checks before a start do.
+// One refused because c is gone or another start has it (404, 304) leaves c
+// to that; any other ends an attach that waited for this start.
 func (s *dockerEngine) failedStart(c *dockerContainer, err error) error {
 	var api apiError
-	if errors.As(err, &api) && (api.code == 304 || api.code == 404) {
+	refused := errors.As(err, &api) && api.code < 500
+	if refused && (api.code == 304 || api.code == 404) {
 		return err
 	}
 	s.mu.Lock()
@@ -1832,12 +1843,15 @@ func (s *dockerEngine) failedStart(c *dockerContainer, err error) error {
 	if c.removed || c.busy() || c.Phase == "removing" {
 		return err
 	}
-	c.recordStartFailure(err)
-	if !c.Config.HostConfig.AutoRemove {
-		if saveErr := c.save(); saveErr != nil {
-			err = errors.Join(err, saveErr)
+	if !refused {
+		c.recordStartFailure(err)
+		if !c.Config.HostConfig.AutoRemove {
+			if saveErr := c.save(); saveErr != nil {
+				err = errors.Join(err, saveErr)
+			}
 		}
 	}
+	c.startFailures++
 	c.signal()
 	return err
 }
@@ -1946,7 +1960,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	// signal: nothing a waiter waits for has happened yet. The sockets, the
 	// creator's hold and the mounts above stay in the one section, as the
 	// creator's descriptors stay open only while s.mu is held.
-	before := startBefore{phase: c.Phase, started: c.Started, finished: c.Finished, exit: c.Exit, oomKilled: c.OOMKilled, receipt: c.exitReceipt}
+	before := startBefore{phase: c.Phase, started: c.Started, finished: c.Finished, exit: c.Exit, oomKilled: c.OOMKilled}
 	c.Phase = "starting"
 	claimed = true
 	plan, shimRoot := c.Cache, filepath.Join(c.dir(), "shim")
@@ -1967,12 +1981,11 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	// A retained container is saved again, or the next boot would report a
 	// run that never happened as dead (recover); an AutoRemove one is removed
 	// by start's deferred handler. Whoever saw c busy is woken: a stop or a
-	// forced remove by the signal. A wait or a follower took an exit receipt,
-	// and no exit is coming: the receipt taken while s.mu was free answers
-	// with what c has now. One from before the claim (`docker start -a`, a
-	// next-exit wait) is left for the next exit; a not-running wait or a
-	// follower that joined it while s.mu was free sees c no longer busy at
-	// the signal and answers with the same (awaitExit).
+	// forced remove by the signal. No exit is coming: the exit receipt stays
+	// for the next exit, which a next-exit wait waits for; a not-running wait
+	// or a follower that saw c busy sees it no longer busy at the signal and
+	// answers with what c has now (awaitExit), and an attach taken before the
+	// claim ends (startFailures).
 	unclaim := func(err error) error {
 		c.giveBackLocked(before, err)
 		if !c.Config.HostConfig.AutoRemove {
