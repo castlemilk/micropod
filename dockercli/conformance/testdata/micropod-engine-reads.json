@@ -1,6 +1,6 @@
 {
   "name": "micropod-engine-reads",
-  "engine": "micropod-gamma64",
+  "engine": "micropod-engine-with-ping-header",
   "recorded": true,
   "steps": [
     {

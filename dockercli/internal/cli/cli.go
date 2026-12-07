@@ -24,6 +24,7 @@ import (
 	"github.com/castlemilk/micropod/dockercli/internal/endpoint"
 	"github.com/castlemilk/micropod/dockercli/internal/engine"
 	"github.com/castlemilk/micropod/dockercli/internal/format"
+	"github.com/castlemilk/micropod/dockercli/internal/stream"
 )
 
 // ServesFlag prints the commands this build serves, as a JSON array
@@ -384,6 +385,9 @@ func (c *CLI) Decide(ctx context.Context) (endpoint.Decision, error) {
 	}
 	if d.Notice != "" {
 		fmt.Fprintln(c.streams.Err, d.Notice)
+	}
+	if d.Aside != "" && stream.IsTerminal(c.streams.Err) {
+		fmt.Fprintln(c.streams.Err, d.Aside)
 	}
 	c.decided = &d
 	return d, nil
