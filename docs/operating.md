@@ -84,21 +84,25 @@ Details: [shared-engine-rig.md, Sizing the machine](shared-engine-rig.md#sizing-
 
 Micropod ships its own `docker` command, `micropod-docker`, inside the app ([docker-cli.md](docker-cli.md)). It is
 Micropod's program, not Docker's, so a Mac with nothing from Docker Inc. installed is served. It serves the
-container, image, volume, network and system commands and registry logins (`run`, `exec`, `ps`, `logs`, `pull`,
-`push`, `login`, `build`, `images`, … ; `serves` in `micropod docker cli status`; logins are kept in the login keychain
-through Micropod's API, never in `config.json`; builds run on the engine's BuildKit), not yet `compose`, so nothing puts
-it on PATH by
-itself: `micropod docker cli install` links it as `docker` and `docker-compose` in `~/.micropod/bin` (Micropod's links
-only), `--on-path` also in `~/.local/bin` where the name is free. Once it serves `run`, `build` and `compose`, `install`
-links `~/.local/bin` by default and `setup --docker` installs it.
-Either is refused while another working docker is installed, which it would hide, unless `--force`. `micropod setup
---docker` uses it from the bundle, unlinked, to make the `micropod` context when no other docker command exists.
+container, image, volume, network and system commands, registry logins, builds and compose (`run`, `exec`, `ps`,
+`logs`, `pull`, `push`, `login`, `build`, `images`, `compose up`, … ; `serves` in `micropod docker cli status`; logins
+are kept in the login keychain through Micropod's API, never in `config.json`; builds run on the engine's BuildKit;
+`docker compose` is built in, no plugin).
+
+It is `docker` and `docker-compose` on PATH by default: `micropod setup --docker` (the app's first run, `--headless`)
+and `micropod docker cli install` link it in `~/.micropod/bin` (Micropod's links only) and `~/.local/bin`, and the app
+at launch and `micropod update replace` do the same where docker is wired to the engine. Another program's `docker` in
+`~/.local/bin` is left alone, with a note naming it, unless `install --force` (a file is kept as
+`docker.pre-micropod.bak`). Homebrew's or Docker Desktop's docker elsewhere is never touched; when it still comes first
+on PATH, one note names it and the one command that changes that (`brew uninstall docker`, or
+`export PATH="$HOME/.local/bin:$PATH"` in the shell profile). `micropod docker cli uninstall` opts out: setup, the app
+and updates leave it unlinked until `install` is run again.
 
 | Command | What it does |
 | --- | --- |
-| `micropod docker cli install [--on-path] [--force]` | links it; idempotent, downloads nothing |
-| `micropod docker cli status [--json]` | installed, what it serves, the `docker` PATH reaches and any other before it or hidden by it, its version, the engine, `modified`; exits 0 |
-| `micropod docker cli uninstall` | removes Micropod's links, nothing else |
+| `micropod docker cli install [--force]` | links it; idempotent, downloads nothing (`--on-path` is accepted; it is the default) |
+| `micropod docker cli status [--json]` | installed, what it serves, the `docker` PATH reaches and any other before it or hidden by it, its version, the engine, `modified`, `optedOut`; exits 0 |
+| `micropod docker cli uninstall` | removes Micropod's links, nothing else, and keeps them off |
 
 Anything it does not serve fails with "not supported yet" and docker's exit code. A command reaches the machine's socket
 unless an endpoint was configured: one that answers as a Micropod engine (a Cuttlefish runner's socket, for example) is

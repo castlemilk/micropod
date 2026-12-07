@@ -256,8 +256,9 @@ enum UpdateCommands {
     /// which is the bundle's.
     static func dockerCommandLine(_ s: DockerCommandInstall.Status) -> String {
         guard s.installed else {
-            return s.binary == nil
-                ? "Docker command — none in this Micropod"
+            if s.binary == nil { return "Docker command — none in this Micropod" }
+            return s.optedOut == true
+                ? "Docker command — removed on purpose (`micropod docker cli install` links it again)"
                 : "Docker command — not installed (`micropod docker cli install`)"
         }
         var line = "Docker command — Micropod's \(s.version ?? "?") at \(s.path ?? "?")"

@@ -93,6 +93,13 @@ final class DockerCommandsTests: XCTestCase {
         absent.installed = false
         XCTAssertEqual(
             UpdateCommands.dockerCommandLine(absent), "Docker command — not installed (`micropod docker cli install`)")
+        absent.optedOut = true
+        XCTAssertEqual(
+            UpdateCommands.dockerCommandLine(absent),
+            "Docker command — removed on purpose (`micropod docker cli install` links it again)")
+        XCTAssertEqual(
+            Dictionary(DockerCommands.cliLines(absent), uniquingKeysWith: { $1 })["docker:"],
+            "removed on purpose (`micropod docker cli install` links it again)")
         absent.binary = nil
         XCTAssertEqual(UpdateCommands.dockerCommandLine(absent), "Docker command — none in this Micropod")
     }

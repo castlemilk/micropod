@@ -241,14 +241,22 @@ enum HardReplaceUpgrade {
         // Refresh ~/.local/bin/{micropod,micropod-mcp} symlinks.
         let targetBin = binDirectory ?? home.appendingPathComponent(".local/bin")
         _ = try? CLIInstall.linkTools(from: installedBundle, into: targetBin)
-        // Micropod's docker links follow the bundle when it moved.
+        // Micropod's docker links follow the bundle when it moved; where
+        // docker is wired to the engine (the `micropod` context), `docker`
+        // on PATH is Micropod's by default unless someone removed it on
+        // purpose (`micropod docker cli uninstall`).
         var dockerEnvironment = ProcessInfo.processInfo.environment
         dockerEnvironment["HOME"] = home.path
         if binDirectory != nil || !isRealHome { dockerEnvironment["MICROPOD_DOCKER_LINK_DIR"] = targetBin.path }
-        _ = try? DockerCommandInstall(
+        let dockerCommand = DockerCommandInstall(
             environment: dockerEnvironment, engineSocket: hvfLayout.dockerSocket,
-            current: installedBundle.appendingPathComponent("Contents/MacOS/micropod-cli")
-        ).refreshLinks()
+            current: installedBundle.appendingPathComponent("Contents/MacOS/micropod-cli"))
+        _ = try? dockerCommand.refreshLinks()
+        if (try? HVFDockerWiring(layout: hvfLayout, docker: nil, environment: dockerEnvironment).loadRecord()) != nil,
+            let linked = try? dockerCommand.linkByDefault()
+        {
+            for line in linked.actions where !line.hasSuffix("(unchanged)") { progress(line) }
+        }
 
         // 4. Stage and hard-activate HVF payload in lockstep if an HVF machine exists.
         var hvfUpdated = false
