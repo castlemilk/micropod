@@ -16,7 +16,7 @@
       "why": "Micropod's docker does not serve this yet; it says so, with docker's exit code",
       "micropod": {
         "stdout": "",
-        "stderr": "micropod docker: `docker update` is not supported yet; Micropod's docker serves: attach, build, builder, buildx, commit, compose, container, context, cp, create, diff, events, exec, export, history, image, images, import, info, inspect, kill, load, login, logout, logs, network, pause, port, ps, pull, push, rename, restart, rm, rmi, run, save, search, start, stats, stop, system, tag, top, unpause, version, volume, wait (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
+        "stderr": "micropod docker: `docker update` is not supported yet; Micropod's docker serves: attach, build, builder, buildx, buildx imagetools inspect, commit, compose, container, context, cp, create, diff, events, exec, export, history, image, images, import, info, inspect, kill, load, login, logout, logs, network, pause, port, ps, pull, push, rename, restart, rm, rmi, run, save, search, start, stats, stop, system, tag, top, unpause, version, volume, wait (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
         "code": 1
       },
       "oracle": {
@@ -38,7 +38,7 @@
       "why": "Micropod's docker does not serve this yet; it says so, with docker's exit code",
       "micropod": {
         "stdout": "",
-        "stderr": "micropod docker: `docker container update` is not supported yet; Micropod's docker serves: attach, build, builder, buildx, commit, compose, container, context, cp, create, diff, events, exec, export, history, image, images, import, info, inspect, kill, load, login, logout, logs, network, pause, port, ps, pull, push, rename, restart, rm, rmi, run, save, search, start, stats, stop, system, tag, top, unpause, version, volume, wait (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
+        "stderr": "micropod docker: `docker container update` is not supported yet; Micropod's docker serves: attach, build, builder, buildx, buildx imagetools inspect, commit, compose, container, context, cp, create, diff, events, exec, export, history, image, images, import, info, inspect, kill, load, login, logout, logs, network, pause, port, ps, pull, push, rename, restart, rm, rmi, run, save, search, start, stats, stop, system, tag, top, unpause, version, volume, wait (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
         "code": 1
       },
       "oracle": {
@@ -60,7 +60,7 @@
       "why": "Micropod's docker does not serve this yet; it says so, with docker's exit code",
       "micropod": {
         "stdout": "",
-        "stderr": "micropod docker: `docker manifest rm` is not supported yet; Micropod's docker serves: attach, build, builder, buildx, commit, compose, container, context, cp, create, diff, events, exec, export, history, image, images, import, info, inspect, kill, load, login, logout, logs, network, pause, port, ps, pull, push, rename, restart, rm, rmi, run, save, search, start, stats, stop, system, tag, top, unpause, version, volume, wait (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
+        "stderr": "micropod docker: `docker manifest rm` is not supported yet; Micropod's docker serves: attach, build, builder, buildx, buildx imagetools inspect, commit, compose, container, context, cp, create, diff, events, exec, export, history, image, images, import, info, inspect, kill, load, login, logout, logs, network, pause, port, ps, pull, push, rename, restart, rm, rmi, run, save, search, start, stats, stop, system, tag, top, unpause, version, volume, wait (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
         "code": 1
       },
       "oracle": {
@@ -81,7 +81,7 @@
       "why": "docker without plugins knows no compose; Micropod's does not serve compose watch yet",
       "micropod": {
         "stdout": "",
-        "stderr": "micropod docker: `docker compose watch` is not supported yet; Micropod's docker serves: attach, build, builder, buildx, commit, compose, container, context, cp, create, diff, events, exec, export, history, image, images, import, info, inspect, kill, load, login, logout, logs, network, pause, port, ps, pull, push, rename, restart, rm, rmi, run, save, search, start, stats, stop, system, tag, top, unpause, version, volume, wait (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
+        "stderr": "micropod docker: `docker compose watch` is not supported yet; Micropod's docker serves: attach, build, builder, buildx, buildx imagetools inspect, commit, compose, container, context, cp, create, diff, events, exec, export, history, image, images, import, info, inspect, kill, load, login, logout, logs, network, pause, port, ps, pull, push, rename, restart, rm, rmi, run, save, search, start, stats, stop, system, tag, top, unpause, version, volume, wait (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
         "code": 1
       },
       "oracle": {
@@ -102,7 +102,7 @@
       "why": "docker without plugins knows no buildx; Micropod's does not serve bake yet",
       "micropod": {
         "stdout": "",
-        "stderr": "micropod docker: `docker buildx bake` is not supported yet; Micropod's docker serves: attach, build, builder, buildx, commit, compose, container, context, cp, create, diff, events, exec, export, history, image, images, import, info, inspect, kill, load, login, logout, logs, network, pause, port, ps, pull, push, rename, restart, rm, rmi, run, save, search, start, stats, stop, system, tag, top, unpause, version, volume, wait (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
+        "stderr": "micropod docker: `docker buildx bake` is not supported yet; Micropod's docker serves: attach, build, builder, buildx, buildx imagetools inspect, commit, compose, container, context, cp, create, diff, events, exec, export, history, image, images, import, info, inspect, kill, load, login, logout, logs, network, pause, port, ps, pull, push, rename, restart, rm, rmi, run, save, search, start, stats, stop, system, tag, top, unpause, version, volume, wait (https://github.com/castlemilk/micropod/blob/master/docs/docker-cli.md)\n",
         "code": 1
       },
       "oracle": {

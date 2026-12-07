@@ -117,6 +117,26 @@ func (dockerRegistryResolver) resolve(ctx context.Context, ref string, auth *cri
 	if err != nil {
 		return ocispec.Descriptor{}, nil, err
 	}
+	resolver := newRegistryResolver(ctx, named, auth, nil)
+	name, root, err := resolver.Resolve(ctx, named.String())
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	fetcher, err := resolver.Fetcher(ctx, name)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	return root, func(ctx context.Context, desc ocispec.Descriptor) ([]byte, error) {
+		return fetchRegistryBlob(ctx, fetcher, desc)
+	}, nil
+}
+
+// newRegistryResolver is containerd's resolver for named's registry, the
+// request's credentials sent to that registry alone. update, when set,
+// changes each HTTP client the resolver makes (the registry reads harden
+// theirs; pulls keep containerd's).
+func newRegistryResolver(ctx context.Context, named reference.Named, auth *cri.AuthConfig,
+	update func(*http.Client) error) remotes.Resolver {
 	registry := pushRegistryHost(reference.Domain(named))
 	options := dockerconfig.HostOptions{
 		Credentials: func(host string) (string, string, error) {
@@ -132,18 +152,8 @@ func (dockerRegistryResolver) resolve(ctx context.Context, ref string, auth *cri
 	if dir := registryHostDir(); dir != "" {
 		options.HostDir = dockerconfig.HostDirFromRoot(dir)
 	}
-	resolver := docker.NewResolver(docker.ResolverOptions{Hosts: dockerconfig.ConfigureHosts(ctx, options)})
-	name, root, err := resolver.Resolve(ctx, named.String())
-	if err != nil {
-		return ocispec.Descriptor{}, nil, err
-	}
-	fetcher, err := resolver.Fetcher(ctx, name)
-	if err != nil {
-		return ocispec.Descriptor{}, nil, err
-	}
-	return root, func(ctx context.Context, desc ocispec.Descriptor) ([]byte, error) {
-		return fetchRegistryBlob(ctx, fetcher, desc)
-	}, nil
+	options.UpdateClient = update
+	return docker.NewResolver(docker.ResolverOptions{Hosts: dockerconfig.ConfigureHosts(ctx, options)})
 }
 
 func fetchRegistryBlob(ctx context.Context, fetcher remotes.Fetcher, desc ocispec.Descriptor) ([]byte, error) {

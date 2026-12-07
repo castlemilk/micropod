@@ -196,6 +196,7 @@ var goTypeNames = strings.NewReplacer(
 	"*cli.contextRow", "*formatter.ClientContext",
 	"*cli.searchRow", "*registry.searchContext",
 	"cli.eventMessage", "events.Message",
+	"cli.imagetoolsInput", "imagetools.tplInput",
 )
 
 // parseTemplate is a template parsed as docker's list commands parse

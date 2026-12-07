@@ -100,7 +100,7 @@ func registryLoginEndpoint(address string) (*url.URL, error) {
 // authenticated exchange stays on its original TLS origin, including redirects.
 func verifyRegistryLogin(ctx context.Context, transport http.RoundTripper, endpoint *url.URL, config *dockerRegistryAuth) (string, error) {
 	client := &http.Client{Transport: registryLoginTransport{transport}, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.User != nil || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		if loginRedirects.check(req, via) != nil {
 			return http.ErrUseLastResponse
 		}
 		return nil
