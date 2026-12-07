@@ -12,7 +12,6 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/distribution/reference"
 	"github.com/docker/go-units"
 	"github.com/spf13/cobra"
 
@@ -121,15 +120,6 @@ func since(t time.Time) string {
 
 // humanSize is docker's size with three significant digits.
 func humanSize(n int64) string { return units.HumanSizeWithPrecision(float64(n), 3) }
-
-// familiar is a reference as docker prints it: docker.io/library/ dropped.
-func familiar(ref string) string {
-	named, err := reference.ParseNormalizedNamed(ref)
-	if err != nil {
-		return ref
-	}
-	return reference.FamiliarString(named)
-}
 
 // listFormat is docker's choice of a list's template: "" and table are the
 // table (the quiet template with --quiet); anything else, json included,
@@ -303,9 +293,4 @@ func (c *CLI) api(cmd *cobra.Command) (*engine.Client, context.Context, error) {
 func (c *CLI) stdinFile() *os.File {
 	f, _ := c.streams.In.(*os.File)
 	return f
-}
-
-func readAll(r io.Reader) []byte {
-	b, _ := io.ReadAll(r)
-	return b
 }

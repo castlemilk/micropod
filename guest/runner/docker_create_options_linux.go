@@ -515,14 +515,22 @@ func (s *dockerEngine) makeAnonymousVolumesLocked(ctx context.Context, spec dock
 // discardAnonymousVolumesLocked removes the anonymous volumes a create that
 // failed made (makeAnonymousVolumesLocked). Call with s.mu held.
 func (s *dockerEngine) discardAnonymousVolumesLocked(made []string) {
+	if len(made) == 0 {
+		return
+	}
+	removal := s.volumeRemovalLocked()
 	for _, name := range made {
-		if !anonymousVolumeName(name) {
-			continue
-		}
-		if data, err := s.removeVolumeLocked(name); err == nil {
-			go discardVolumeData(data)
+		if anonymousVolumeName(name) {
+			_ = removal.remove(name)
 		}
 	}
+	// The failed create says nothing of them: committed in the background,
+	// without s.mu.
+	go func() {
+		if err := removal.commit(false); err != nil {
+			log.Printf("remove the anonymous volumes of a failed create: %v", err)
+		}
+	}()
 }
 
 // ownAnonymousVolume reports whether name is an anonymous volume c's create
@@ -540,27 +548,24 @@ func ownAnonymousVolume(c *dockerContainer, name string) bool {
 	return anonymous && v.createdBy == c.CreatedBy
 }
 
-// dropAnonymousVolumesLocked removes c's anonymous volumes as c goes, when
-// its removal asks for that (`rm -v`, compose down -v) or c was AutoRemove:
-// those no other container mounts (--volumes-from). Their data is deleted
-// in the background. Call with s.mu held, c already out of s.containers.
-func (s *dockerEngine) dropAnonymousVolumesLocked(c *dockerContainer) {
+// dropAnonymousVolumesLocked removes into removal c's anonymous volumes as c
+// goes, when its removal asks for that (`rm -v`, compose down -v) or c was
+// AutoRemove: those its create made, and those it mounts through
+// --volumes-from (dockerConfig.InheritedVolumes). dockerd's copy of such a
+// mount keeps its spec, which names no volume, so its removeMountPoints
+// takes it as it takes the container's own (daemon/volumes.go,
+// daemon/mounts.go). One another container still uses stays, as dockerd
+// ignores that in-use error. The caller commits removal once s.mu is
+// released, before c's removal is answered. Call with s.mu held, c already
+// out of s.containers.
+func (s *dockerEngine) dropAnonymousVolumesLocked(c *dockerContainer, removal *volumeRemoval) {
 	if !c.dropVolumes && !c.Config.HostConfig.AutoRemove {
 		return
 	}
-	for _, name := range c.Config.AnonymousVolumes {
-		if !ownAnonymousVolume(c, name) {
-			continue
+	for _, name := range slices.Concat(c.Config.AnonymousVolumes, c.Config.InheritedVolumes) {
+		if ownAnonymousVolume(c, name) {
+			_ = removal.remove(name) // 409: another container uses it
 		}
-		data, err := s.removeVolumeLocked(name)
-		if err != nil {
-			continue
-		}
-		go func() {
-			if err := discardVolumeData(data); err != nil {
-				log.Printf("remove anonymous volume %s of %s: %v", name, c.ID, err)
-			}
-		}()
 	}
 }
 
@@ -572,11 +577,15 @@ func (s *dockerEngine) dropAnonymousVolumesLocked(c *dockerContainer) {
 // sweepVolumeTrash.
 func (s *dockerEngine) dropRecoveredAutoRemoveVolumes() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	removal := s.volumeRemovalLocked()
 	for _, c := range s.autoRemovedAtRecovery {
-		s.dropAnonymousVolumesLocked(c)
+		s.dropAnonymousVolumesLocked(c, removal)
 	}
 	s.autoRemovedAtRecovery = nil
+	s.mu.Unlock()
+	if err := removal.commit(false); err != nil {
+		log.Printf("remove the anonymous volumes of AutoRemove containers: %v", err)
+	}
 }
 
 // resolveVolumesFrom gives spec the mounts of each container its
@@ -584,7 +593,8 @@ func (s *dockerEngine) dropRecoveredAutoRemoveVolumes() {
 // sees, as dockerd does: their volumes and binds at the same targets (a
 // volume's directory as that directory), read only with :ro, writable with
 // :rw, as the source has them otherwise. A mount at a target spec names
-// itself is its own.
+// itself is its own. An anonymous volume of the source's (its own, or one it
+// inherited so) stays anonymous: spec.InheritedVolumes.
 func (s *dockerEngine) resolveVolumesFrom(ctx context.Context, spec *dockerConfig) error {
 	own, err := spec.mounts()
 	if err != nil {
@@ -605,6 +615,7 @@ func (s *dockerEngine) resolveVolumesFrom(ctx context.Context, spec *dockerConfi
 		}
 		s.mu.Lock()
 		mounts, err := source.Config.mounts()
+		anonymous := slices.Concat(source.Config.AnonymousVolumes, source.Config.InheritedVolumes)
 		s.mu.Unlock()
 		if err != nil {
 			return err
@@ -614,6 +625,9 @@ func (s *dockerEngine) resolveVolumesFrom(ctx context.Context, spec *dockerConfi
 				continue
 			}
 			taken[m.Target] = true
+			if m.Type == "volume" && slices.Contains(anonymous, m.Source) && !slices.Contains(spec.InheritedVolumes, m.Source) {
+				spec.InheritedVolumes = append(spec.InheritedVolumes, m.Source)
+			}
 			switch mode {
 			case "ro":
 				m.ReadOnly = true
@@ -628,7 +642,25 @@ func (s *dockerEngine) resolveVolumesFrom(ctx context.Context, spec *dockerConfi
 				copied := *m.VolumeOptions
 				options = &copied
 			}
-			spec.HostConfig.Mounts = append(spec.HostConfig.Mounts, dockerMount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly, VolumeOptions: options, copied: true})
+			spec.HostConfig.Mounts = append(spec.HostConfig.Mounts, dockerMount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly, VolumeOptions: options, copiedFrom: name})
+		}
+	}
+	return nil
+}
+
+// inheritedVolumesGone refuses a create whose --volumes-from gave it an
+// anonymous volume that is gone: removed with its container (`rm -v`) after
+// resolveVolumesFrom read that container, before the create took s.mu.
+// Opening the mount would make it again (openDockerMount), empty and without
+// the anonymous label, so that nothing would ever remove it. Call with s.mu
+// held: once the create is in s.containers, its mount keeps the volume.
+func inheritedVolumesGone(spec dockerConfig) error {
+	for _, m := range spec.HostConfig.Mounts {
+		if m.Type != "volume" || m.copiedFrom == "" || !slices.Contains(spec.InheritedVolumes, m.Source) {
+			continue
+		}
+		if _, err := os.Stat(volumePath(m.Source)); errors.Is(err, os.ErrNotExist) {
+			return fail(http.StatusNotFound, fmt.Sprintf("no such volume: %s (the anonymous volume --volumes-from %s gives at %s was removed meanwhile)", m.Source, m.copiedFrom, m.Target))
 		}
 	}
 	return nil

@@ -185,9 +185,9 @@ func (e *Engine) exportContainer(w http.ResponseWriter, c *Container) {
 func (e *Engine) commit(w http.ResponseWriter, r *http.Request) *apiError {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	c := e.findContainer(q(r, "container"))
-	if c == nil {
-		return noSuchContainer(q(r, "container"))
+	c, missing := e.lookupContainer(q(r, "container"))
+	if missing != nil {
+		return missing
 	}
 	e.seq++
 	img := &Image{ID: "sha256:" + ID("commit", e.seq), Size: 2097152 + 4096, Created: Epoch.Add(2 * time.Hour),

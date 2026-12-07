@@ -145,27 +145,17 @@ func (s *dockerEngine) runAnonymousVolumeSweep(ctx context.Context) {
 	}
 }
 
-// referencedVolumesLocked are the volumes some container mounts, running or
-// not (volumeInUse's answer for every volume an anonymous volume can be).
-// Call with s.mu held.
-func (s *dockerEngine) referencedVolumesLocked() map[string]bool {
-	in := map[string]bool{}
-	for _, c := range s.containers {
-		mounts, _ := c.Config.mounts()
-		for _, m := range mounts {
-			if m.Type == "volume" {
-				in[m.Source] = true
-			}
-		}
-	}
-	return in
-}
-
 // sweepAnonymousVolumes does nothing while the policy's
 // pruneAnonymousVolumesAfterSeconds is off (the default, as dockerd removes
 // no volume of its own accord), and forgets what it noted. While it is on,
 // it notes the anonymous volumes no container references now, and removes
 // those found so for that long. It returns the volumes it removed.
+//
+// A volume is referenced as a removal finds it in use (volumeRefsLocked),
+// from the same count: a container's mounts, and the legacy alias volumes
+// its attached cache plan binds. No anonymous volume's name (64 hex digits)
+// is an alias's, so counting those changes nothing here; one count keeps
+// the sweep from ever deciding otherwise than the removal it then makes.
 func (s *dockerEngine) sweepAnonymousVolumes(now time.Time) []string {
 	grace := s.cachePolicy.get().anonymousVolumeGrace()
 	a := &s.anonymous
@@ -184,12 +174,12 @@ func (s *dockerEngine) sweepAnonymousVolumes(now time.Time) []string {
 	if a.since == nil {
 		a.since = map[string]time.Time{}
 	}
-	referenced := s.referencedVolumesLocked()
+	removal := s.volumeRemovalLocked()
 	dangling := map[string]bool{}
 	var due []string
 	for _, e := range entries {
 		name := e.Name()
-		if !e.IsDir() || !anonymousVolumeName(name) || referenced[name] {
+		if !e.IsDir() || !anonymousVolumeName(name) || removal.inUse(name) {
 			continue
 		}
 		if _, shared := sharedCachePath(name); shared {
@@ -217,35 +207,32 @@ func (s *dockerEngine) sweepAnonymousVolumes(now time.Time) []string {
 			delete(a.since, name) // referenced again, or gone
 		}
 	}
-	data := map[string]string{}
 	for _, name := range due {
-		// removeVolumeLocked checks again that no container mounts it.
-		d, err := s.removeVolumeLocked(name)
-		if err != nil {
+		// remove checks again that no container uses it.
+		if err := removal.remove(name); err != nil {
 			a.removedFailed++
 			log.Printf("remove anonymous volume %s, unreferenced since %s: %v", name, a.since[name].Format(time.RFC3339), err)
 			continue
 		}
 		delete(a.since, name)
 		a.removed++
-		data[name] = d
 	}
 	a.mu.Unlock()
 	s.mu.Unlock()
-	if len(data) == 0 {
-		return nil
-	}
 	// The removals are on the disk before their data goes, as an API
 	// removal's: a crash never brings a removed volume back.
-	if err := syncVolumeNames(); err != nil {
+	if err := removal.commit(true); err != nil {
 		log.Printf("remove anonymous volumes: %v", err)
 	}
+	if len(removal.removed) == 0 {
+		return nil
+	}
 	var removed []string
-	for name, d := range data {
-		if err := discardVolumeData(d); err != nil {
-			log.Printf("remove anonymous volume %s: %v", name, err)
+	for _, v := range removal.removed {
+		if v.err != nil {
+			log.Printf("remove anonymous volume %s: %v", v.name, v.err)
 		}
-		removed = append(removed, name)
+		removed = append(removed, v.name)
 	}
 	log.Printf("removed %d anonymous volumes no container referenced for %s (pruneAnonymousVolumesAfterSeconds)", len(removed), grace)
 	return removed

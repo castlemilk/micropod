@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -124,28 +125,66 @@ func ensureVolumeNoSyncLocked(name string, labels map[string]string, creator str
 	return true, nil
 }
 
-// volumeInUse also counts auto-attached stores: the legacy alias
-// micropod-ci-scoped-<scope>-<kind> is in use while any container's plan binds
-// that scope (the /micropod/cache bind exposes every kind) or that kind.
-func (s *dockerEngine) volumeInUse(name string) bool {
-	scope, kind, alias := legacyCacheVolume(name)
-	for _, c := range s.containers {
-		mounts, _ := c.Config.mounts()
-		for _, m := range mounts {
-			if m.Type == "volume" && m.Source == name {
-				return true
-			}
+// volumeRefs are the volumes c uses, each once: those its configuration
+// mounts (what --volumes-from copied included) and, while its cache plan is
+// attached, each legacy alias micropod-ci-scoped-<scope>-<kind> the plan
+// binds: every kind of its scope for the /micropod/cache bind (it exposes
+// them all), else the kind of each tool's own bind.
+func (c *dockerContainer) volumeRefs() []string {
+	var names []string
+	add := func(name string) {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
 		}
-		if p := c.Cache; alias && p.attached() && p.Scope == scope {
-			for _, m := range p.Mounts {
-				if !m.Shim && (m.Kind == "" || m.Kind == kind) {
-					return true
+	}
+	mounts, _ := c.Config.mounts()
+	for _, m := range mounts {
+		if m.Type == "volume" {
+			add(m.Source)
+		}
+	}
+	if p := c.Cache; p.attached() {
+		for _, m := range p.Mounts {
+			if m.Shim {
+				continue
+			}
+			for _, kind := range allCacheKinds() {
+				if m.Kind != "" && m.Kind != kind {
+					continue
+				}
+				// Only a name legacyCacheVolume reads back as this scope and kind.
+				alias := "micropod-ci-scoped-" + p.Scope + "-" + kind
+				if scope, k, ok := legacyCacheVolume(alias); ok && scope == p.Scope && k == kind {
+					add(alias)
 				}
 			}
 		}
 	}
-	return false
+	return names
 }
+
+// volumeRefsLocked counts, for each volume, the containers viewer sees (""
+// for every one), running or not, that use it (volumeRefs). It is the
+// engine's one answer to whether a container uses a volume: a removal
+// refuses one in use (volumeRemoval), the anonymous sweep keeps it, system
+// df counts it and the container list's volume filter matches it. Call with
+// s.mu held.
+func (s *dockerEngine) volumeRefsLocked(viewer string) map[string]int {
+	refs := map[string]int{}
+	for _, c := range s.containers {
+		if !seesContainer(viewer, c) {
+			continue
+		}
+		for _, name := range c.volumeRefs() {
+			refs[name]++
+		}
+	}
+	return refs
+}
+
+// volumeInUse reports whether any container uses the volume name. Call with
+// s.mu held.
+func (s *dockerEngine) volumeInUse(name string) bool { return s.volumeRefsLocked("")[name] > 0 }
 func matchesLabels(labels map[string]string, filters []string) bool {
 	for _, q := range filters {
 		k, v, has := strings.Cut(q, "=")
@@ -157,7 +196,7 @@ func matchesLabels(labels map[string]string, filters []string) bool {
 	return true
 }
 func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path string) error {
-	root := filepath.Join(engineRoot, "volumes")
+	root := filepath.Join(volumeStore, "volumes")
 	if path == "/prune" && r.Method == "POST" {
 		return s.pruneVolumes(w, r)
 	}
@@ -239,6 +278,10 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		s.mu.Lock()
 		entries, err := os.ReadDir(root)
 		var list = []volumeInfo{}
+		var refs map[string]int
+		if len(filters["dangling"]) > 0 {
+			refs = s.volumeRefsLocked("")
+		}
 		if err == nil {
 			for _, e := range entries {
 				if !e.IsDir() {
@@ -259,7 +302,7 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 					}
 					ok := false
 					for _, value := range values {
-						ok = ok || k == "name" && strings.Contains(v.Name, value) || k == "driver" && v.Driver == value || k == "dangling" && truth(value) != s.volumeInUse(v.Name)
+						ok = ok || k == "name" && strings.Contains(v.Name, value) || k == "driver" && v.Driver == value || k == "dangling" && truth(value) != (refs[v.Name] > 0)
 					}
 					match = match && ok
 				}
@@ -306,20 +349,145 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		s.mu.Unlock()
 		return fail(501, "unsupported volume operation")
 	}
-	data, err := s.removeVolumeLocked(name)
+	removal := s.volumeRemovalLocked()
+	err = removal.remove(name)
 	s.mu.Unlock()
-	if err == nil {
-		// Durable before the answer, as the create is: a crash never brings an
-		// answered removal back (whole, with its data: the rename into the
-		// trash was not on the disk). Run after releasing s.mu so disk fsyncs
-		// never stall unrelated engine requests.
-		err = syncVolumeNames()
-	}
-	if err := errors.Join(err, discardVolumeData(data)); err != nil {
+	// Durable before the answer, as the create is (commit).
+	if err := errors.Join(err, removal.commit(true), removal.dataErr()); err != nil {
 		return err
 	}
 	w.WriteHeader(204)
 	return nil
+}
+
+// volumeRemoval removes volumes as one: each under s.mu (remove), then, s.mu
+// released, one syncVolumeNames for them all before any is answered
+// (commit), and only then their data. Every removal of a volume goes through
+// one, so none is answered before it is on the disk: a crash after the
+// answer never brings the volume back, whole and with its data (its rename
+// into the trash had not reached the disk). Syncing without s.mu keeps disk
+// fsyncs from stalling unrelated engine requests.
+type volumeRemoval struct {
+	s *dockerEngine
+	// refs is volumeRefsLocked(""), counted once: make every removal of a
+	// volumeRemoval in the hold of s.mu it was started in.
+	refs map[string]int
+	// sizes has commit measure each removed volume's data before deleting
+	// it (removedVolume.size), for a prune's SpaceReclaimed.
+	sizes   bool
+	removed []removedVolume
+	// stray is data a removal that then failed had moved aside: deleted
+	// with the rest.
+	stray []string
+}
+
+// removedVolume is a volume a volumeRemoval removed: data is what
+// removeVolumeLocked moved aside ("" for nothing), size the disk it took
+// (volumeRemoval.sizes), and err why it could not be deleted (commit(true)).
+type removedVolume struct {
+	name, data string
+	size       int64
+	err        error
+}
+
+// volumeRemovalLocked starts a removal. Call with s.mu held, and commit it
+// once s.mu is released.
+func (s *dockerEngine) volumeRemovalLocked() *volumeRemoval { return &volumeRemoval{s: s} }
+
+// inUse reports whether a container uses the volume name (volumeRefsLocked).
+// Call with s.mu held.
+func (r *volumeRemoval) inUse(name string) bool {
+	if r.refs == nil {
+		r.refs = r.s.volumeRefsLocked("")
+	}
+	return r.refs[name] > 0
+}
+
+// remove removes the volume name (removeVolumeLocked); 409 while a container
+// uses it. Call with s.mu held.
+func (r *volumeRemoval) remove(name string) error {
+	if r.inUse(name) {
+		return fail(409, "volume is in use")
+	}
+	data, err := removeVolumeLocked(name)
+	if err != nil {
+		if data != "" {
+			r.stray = append(r.stray, data)
+		}
+		return err
+	}
+	r.removed = append(r.removed, removedVolume{name: name, data: data})
+	return nil
+}
+
+// commit makes r's removals durable with one syncVolumeNames, then deletes
+// their data: before it returns with wait (in parallel; removedVolume.err),
+// else in the background, logging what fails. Call without s.mu, before any
+// of the removals is answered. It returns the sync's error; the data goes
+// even then, as the names are free already. A nil r commits nothing.
+func (r *volumeRemoval) commit(wait bool) error {
+	if r == nil || len(r.removed)+len(r.stray) == 0 {
+		return nil
+	}
+	err := syncVolumeNames()
+	for _, data := range r.stray {
+		go func() {
+			if err := discardVolumeData(data); err != nil {
+				log.Printf("delete a removed volume's data: %v", err)
+			}
+		}()
+	}
+	if !wait {
+		for _, v := range r.removed {
+			go func() {
+				if err := discardVolumeData(v.data); err != nil {
+					log.Printf("delete the data of removed volume %s: %v", v.name, err)
+				}
+			}()
+		}
+		return err
+	}
+	if len(r.removed) == 0 {
+		return err
+	}
+	workers := min(len(r.removed), 4)
+	dirWorkers := max(dfConcurrency/workers, 2)
+	jobs := make(chan int, len(r.removed))
+	for i := range r.removed {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range jobs {
+				v := &r.removed[i]
+				if r.sizes && v.data != "" {
+					v.size = treeDiskBytesWorkers(v.data, dirWorkers)
+				}
+				v.err = discardVolumeData(v.data)
+			}
+		})
+	}
+	wg.Wait()
+	return err
+}
+
+// join adds what other removed to r, for one commit of both: other was made
+// in a hold of s.mu of its own, its references counted there.
+func (r *volumeRemoval) join(other *volumeRemoval) {
+	r.removed = append(r.removed, other.removed...)
+	r.stray = append(r.stray, other.stray...)
+}
+
+// dataErr joins the errors deleting the removed volumes' data, once a
+// commit(true) has.
+func (r *volumeRemoval) dataErr() error {
+	var errs []error
+	for _, v := range r.removed {
+		errs = append(errs, v.err)
+	}
+	return errors.Join(errs...)
 }
 
 // syncVolumeNames makes the volumes' names durable: a created or removed
@@ -453,17 +621,15 @@ func removeAllParallel(path string) error {
 // makeVolumeTrash makes volumeTrash (tests make it fail).
 var makeVolumeTrash = func() error { return os.MkdirAll(volumeTrash(), 0700) }
 
-// removeVolumeLocked removes the volume name. Under s.mu it only moves the
-// volume's directory into volumeTrash and drops its metadata, so the name is
-// free at once; the caller deletes the data it returns (discardVolumeData)
-// once it has released s.mu. A volume's tree (a node_modules, a build cache)
-// can take seconds to delete, and every engine request needs that lock. An
-// engine start deletes what a crash left in volumeTrash (sweepVolumeTrash).
-// Call with s.mu held.
-func (s *dockerEngine) removeVolumeLocked(name string) (data string, err error) {
-	if s.volumeInUse(name) {
-		return "", fail(409, "volume is in use")
-	}
+// removeVolumeLocked removes the volume name, which no container uses
+// (volumeRemoval.remove checks). Under s.mu it only moves the volume's
+// directory into volumeTrash and drops its metadata, so the name is free at
+// once; the caller deletes the data it returns (discardVolumeData) once it
+// has released s.mu. A volume's tree (a node_modules, a build cache) can take
+// seconds to delete, and every engine request needs that lock. An engine
+// start deletes what a crash left in volumeTrash (sweepVolumeTrash). Call
+// with s.mu held, through a volumeRemoval.
+func removeVolumeLocked(name string) (data string, err error) {
 	if err := makeVolumeTrash(); errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT) {
 		// The OS disk is full and the trash was never made (the engine makes
 		// it at start; this one could not). A new directory needs a block

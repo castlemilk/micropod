@@ -171,22 +171,23 @@ func (s *dockerEngine) pruneFamily(ctx context.Context, name string, dryRun bool
 		}
 	}
 	s.mu.Lock()
-	data := map[string]string{}
+	removal := s.volumeRemovalLocked()
 	for _, volume := range volumes {
-		d, err := s.removeVolumeLocked(volume)
-		if err != nil {
+		if err := removal.remove(volume); err != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("volume %s: %v", volume, err))
-			continue
 		}
-		data[volume] = d
 	}
 	s.mu.Unlock()
-	for volume, d := range data {
-		if err := discardVolumeData(d); err != nil {
-			report.Errors = append(report.Errors, fmt.Sprintf("volume %s: %v", volume, err))
+	// On the disk before the report says they are gone.
+	if err := removal.commit(true); err != nil {
+		report.Errors = append(report.Errors, "volumes: "+err.Error())
+	}
+	for _, v := range removal.removed {
+		if v.err != nil {
+			report.Errors = append(report.Errors, fmt.Sprintf("volume %s: %v", v.name, v.err))
 			continue
 		}
-		report.Volumes = append(report.Volumes, volume)
+		report.Volumes = append(report.Volumes, v.name)
 	}
 	// The family's own image names go last: nothing of it runs them now.
 	images, err := s.removeHeaderScopeImages(ctx, name, false)

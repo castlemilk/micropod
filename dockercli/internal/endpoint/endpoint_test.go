@@ -207,7 +207,18 @@ func TestDecide(t *testing.T) {
 			r:   Resolved{Source: SourceEnvHost, Host: "ssh://u@box", Value: "ssh://u@box"},
 			err: "micropod docker: DOCKER_HOST=ssh://u@box: the ssh:// docker host scheme is not supported yet"},
 		{name: "ambient TLS endpoint is refused by name", r: Resolved{Source: SourceEnvHost, Host: remote, Value: remote, TLS: true},
-			err: "micropod docker: DOCKER_HOST=" + remote + ": TLS to the engine is not supported yet"},
+			err: "micropod docker: DOCKER_HOST=" + remote + ": TLS to the engine is not supported yet\nmicropod docker: " +
+				"this command speaks no TLS and sends nothing in plain text to an endpoint docker reaches over TLS, " +
+				"MICROPOD_DOCKER_PASSTHROUGH=1 or not; use a docker CLI that speaks TLS for it, or unset DOCKER_HOST for the Micropod engine"},
+		{name: "passthrough of a TLS endpoint: refused, never plain HTTP",
+			r: Resolved{Source: SourceEnvHost, Host: remote, Value: remote, TLS: true}, passthrough: true,
+			err: "micropod docker: DOCKER_HOST=" + remote + ": TLS to the engine is not supported yet\n"},
+		{name: "explicit TLS context: refused, with the way back",
+			r: Resolved{Source: SourceFlagContext, Host: remote, Value: "secure", Context: "secure", TLS: true}, passthrough: true,
+			err: "or leave out --context for the Micropod engine"},
+		{name: "a TLS current context: refused, with the way back",
+			r:   Resolved{Source: SourceConfig, Host: remote, Value: "secure", Context: "secure", TLS: true},
+			err: "or `docker context use micropod` for the Micropod engine"},
 		{name: "ambient context that does not exist: docker's error",
 			r:   Resolved{Source: SourceEnvContext, Value: "gone", Err: missing},
 			err: "Failed to initialize: unable to resolve docker endpoint: context \"gone\": context not found"},
@@ -251,8 +262,14 @@ func TestDecide(t *testing.T) {
 	ids.asked = nil
 	_, _ = Decide(context.Background(), Resolved{Source: SourceDefault}, false, false, machine, ids.identify)
 	_, _ = Decide(context.Background(), Resolved{Source: SourceEnvHost, Host: orb}, true, false, machine, ids.identify)
+	_, _ = Decide(context.Background(), Resolved{Source: SourceEnvHost, Host: remote, TLS: true}, false, false, machine, ids.identify)
 	if len(ids.asked) != 0 {
-		t.Fatalf("the default and passthrough identify nothing: asked %v", ids.asked)
+		t.Fatalf("the default, passthrough and a TLS endpoint identify nothing: asked %v", ids.asked)
+	}
+	var unsupported *engine.UnsupportedError
+	if _, err := Decide(context.Background(), Resolved{Source: SourceEnvHost, Host: remote, TLS: true}, true, false, machine,
+		ids.identify); !errors.As(err, &unsupported) {
+		t.Fatalf("a TLS endpoint is not served yet: %v", err)
 	}
 }
 
@@ -279,5 +296,16 @@ func TestResolveMarksTLS(t *testing.T) {
 	r, _ = Resolve(Inputs{Getenv: env(map[string]string{EnvHost: "unix:///x.sock", "DOCKER_TLS_VERIFY": "1"}), Store: s})
 	if r.TLS {
 		t.Error("TLS means nothing to a unix socket")
+	}
+	// The default context, named, is DOCKER_HOST with docker's TLS settings.
+	tlsHost := map[string]string{EnvHost: "tcp://box:2376", "DOCKER_TLS_VERIFY": "1"}
+	if r, _ := Resolve(Inputs{FlagContext: "default", Getenv: env(tlsHost), Store: s}); !r.TLS || r.Host != "tcp://box:2376" {
+		t.Errorf("--context default: %+v", r)
+	}
+	if r, _ := Resolve(Inputs{Getenv: env(map[string]string{EnvContext: "default", "DOCKER_TLS": "1"}), Store: s}); r.TLS {
+		t.Errorf("DOCKER_CONTEXT=default without DOCKER_HOST is the default socket: %+v", r)
+	}
+	if r, _ := Resolve(Inputs{FlagContext: "default", Getenv: env(map[string]string{EnvHost: "tcp://box:2375"}), Store: s}); r.TLS {
+		t.Errorf("a tcp host without DOCKER_TLS_VERIFY: %+v", r)
 	}
 }
