@@ -57,7 +57,7 @@ final class HVFMachineCacheEvictionTests: XCTestCase {
         ]
         for (eviction, maxBytes, minFree, message, fix) in cases {
             XCTAssertThrowsError(try eviction.validate(maxBytes: maxBytes, minFreeBytes: minFree), message) { error in
-                let text = "\(error)"
+                let text = error.localizedDescription
                 XCTAssertTrue(text.contains(message), "\(message): \(text)")
                 XCTAssertTrue(text.contains("`micropod cache policy \(fix)"), "\(fix): \(text)")
             }
