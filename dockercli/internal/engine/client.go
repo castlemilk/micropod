@@ -31,9 +31,6 @@ import (
 // one, such as Cuttlefish's per-runner socket) sends on /_ping.
 const IdentityHeader = "Micropod-Engine"
 
-// PlatformName is GET /version's Platform.Name on a Micropod engine.
-const PlatformName = "Micropod"
-
 // Timeouts the client applies itself; streaming requests get none.
 const (
 	// PingTimeout bounds identification and negotiation.
@@ -128,12 +125,15 @@ type Ping struct {
 	Micropod string
 }
 
-// Ping asks /_ping (HEAD, then GET when HEAD is refused). It never takes
-// the lock.
+// Ping asks /_ping as docker's client does: HEAD, then GET when HEAD fails
+// or answers anything but 200 (a HEAD answer has no body to explain an
+// error). It never takes the lock.
 func (c *Client) Ping(ctx context.Context) (Ping, error) {
 	resp, err := c.do(ctx, http.MethodHead, "/_ping", nil, nil, nil)
-	if err == nil && resp.StatusCode >= 400 {
+	if err == nil && resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
+	}
+	if err != nil || resp.StatusCode != http.StatusOK {
 		resp, err = c.do(ctx, http.MethodGet, "/_ping", nil, nil, nil)
 	}
 	if err != nil {
@@ -189,10 +189,15 @@ func (c *Client) APIVersion(ctx context.Context) (string, error) {
 	return v, nil
 }
 
-// negotiate picks the version for an engine that announces server.
+// negotiate picks the version for an engine that announces server: the
+// lower of the two, and this client's maximum for an engine that announces
+// none, as docker's client picks.
 func negotiate(server string) string {
 	server = strings.TrimPrefix(server, "v")
-	if server == "" || !validVersion(server) {
+	if server == "" {
+		return buildinfo.MaxAPIVersion
+	}
+	if !validVersion(server) {
 		return buildinfo.MinAPIVersion
 	}
 	if Less(server, buildinfo.MaxAPIVersion) {
@@ -457,13 +462,17 @@ func (e *UnsupportedError) Error() string {
 type Identity struct {
 	Ping     Ping
 	Micropod bool
-	// Via is how: "ping header" or "version".
-	Via string
 }
 
 // Identify pings the endpoint and decides whether it is a Micropod engine:
-// the identity header on /_ping, else (an engine from before the header)
-// Platform.Name in GET /version. Bounded by PingTimeout.
+// the identity header on /_ping, which every Micropod engine since the
+// first docker command (0.15) sends, and Cuttlefish's runner sockets pass
+// on. The ping is the one docker's client makes to negotiate, so an engine
+// that is not Micropod's is asked nothing docker would not ask it (a
+// test's fixture that answers only what docker asks keeps working). It
+// decides only what the command says about the endpoint: a stored registry
+// login is released by Micropod's service, which verifies the socket's
+// listener itself (cli/registry.go). Bounded by PingTimeout.
 func (c *Client) Identify(ctx context.Context) (Identity, error) {
 	ctx, cancel := context.WithTimeout(ctx, PingTimeout)
 	defer cancel()
@@ -472,16 +481,7 @@ func (c *Client) Identify(ctx context.Context) (Identity, error) {
 		return Identity{}, err
 	}
 	c.Seed(p)
-	if p.Micropod != "" {
-		return Identity{Ping: p, Micropod: true, Via: "ping header"}, nil
-	}
-	var v struct {
-		Platform struct{ Name string }
-	}
-	if err := c.GetJSON(ctx, "/version", nil, &v); err != nil {
-		return Identity{Ping: p}, nil
-	}
-	return Identity{Ping: p, Micropod: v.Platform.Name == PlatformName, Via: "version"}, nil
+	return Identity{Ping: p, Micropod: p.Micropod != ""}, nil
 }
 
 // DialUnix is a new connection to a unix socket engine; nil, nil for an

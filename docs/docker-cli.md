@@ -238,13 +238,19 @@ rule, which never replaces an engine someone configured:
 | a context that does not exist | docker's error (`Failed to initialize: unable to resolve docker endpoint: …`) |
 | `MICROPOD_DOCKER_PASSTHROUGH=1` | used as docker resolved it, silently; an endpoint docker reaches over TLS is still refused, never sent plain HTTP (a pull's registry login would travel in the clear) |
 
-An endpoint answers as a Micropod engine when its `/_ping` carries the `Micropod-Engine` header, or, for an engine
-older than the header, when `GET /version` names the platform `Micropod`. That holds for the machine's socket, its
-canonical link `~/.micropod/docker.sock`, a container's family socket, and any proxy that forwards `/_ping`, such as a
-Cuttlefish runner's socket. So a runner whose Docker configuration selects its own socket keeps it, a shell that still
-points at a removed runtime's socket reaches the engine, and an engine someone chose on purpose (a build box over
-`tcp://`, another runtime) is used, with a line that says it is not Micropod's. The identity check is the ping that API
-version negotiation needs anyway, bounded by 3 s.
+An endpoint answers as a Micropod engine when its `/_ping` carries the `Micropod-Engine` header, which every Micropod
+engine since 0.15 sends. That holds for the machine's socket, its canonical link `~/.micropod/docker.sock`, a
+container's family socket, and any proxy that forwards `/_ping`, such as a Cuttlefish runner's socket. So a runner
+whose Docker configuration selects its own socket keeps it, a shell that still points at a removed runtime's socket
+reaches the engine, and an engine someone chose on purpose (a build box over `tcp://`, another runtime) is used, with
+a line that says it is not Micropod's. The identity check is the ping that API version negotiation needs anyway (HEAD,
+then GET when HEAD fails or answers anything but 200, as docker's client pings), bounded by 3 s, and nothing else: an
+engine that is not Micropod's is asked only what docker would ask it, so `docker info`, `inspect` and `volume inspect`
+against a test's fixture that answers just `/_ping`, `/info` and those inspects work as with docker
+(`conformance/plain_engine_test.go`). Through 0.16 an engine without the header was also asked `GET /version` for its
+platform name, which such a fixture answers 404. The check decides only what the command says about the endpoint:
+Micropod's stored registry logins are released by Micropod's service, which verifies the socket's listener itself
+(see "Registry logins"), so a check that fails or is skipped holds the logins back and lets the command run.
 
 A command that asks before it removes (each prune without `-f`) resolves the engine first: one that cannot be reached
 fails before the question, and the question names an engine that is not a Micropod engine (`This acts on the engine at
@@ -667,10 +673,12 @@ MICROPOD_DOCKER_ORACLE="$scratch/docker" go test ./conformance           # check
 ```
 
 The recorded engines are `dockercli/testdata/cassettes/*.json`: the Micropod engine's `/_ping`, `/version` and `/info`
-(recorded read-only, IDs zeroed), the same engine from before the identity header, and a synthetic engine that is not
-Micropod. Tests replay them from a fake engine on a unix socket; none reaches a running engine. A request a cassette has
+(recorded read-only, IDs zeroed), the same engine from before the identity header, a synthetic engine that is not
+Micropod, and a plain Docker Engine API fixture that answers only `/_ping`, `/info` and one container's and one volume's
+inspect. Tests replay them from a fake engine on a unix socket; none reaches a running engine. A request a cassette has
 no answer for (answered 501), or a JSON body other than the recorded one, fails the test that sent it
-(`cassette.Server.Problems`).
+(`cassette.Server.Problems`). Whatever the engine, a step whose command is not `docker version` fails if Micropod's
+command asks `GET /version` (`strayRequests`): docker asks it only there, and the recorded requests leave it out.
 
 Stage 1's cases (`conformance/stage1_test.go`) run against `conformance/fakeengine`: a small, deterministic Engine API
 1.47 in memory, answering in the Micropod engine's shapes (checked against a real one; one case answers as dockerd

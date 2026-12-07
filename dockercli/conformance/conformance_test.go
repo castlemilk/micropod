@@ -130,6 +130,10 @@ type Output struct {
 	// Requests are what the command asked the fake engine (pings,
 	// /version and /info left out), normalized and sorted.
 	Requests []string `json:"requests,omitempty"`
+	// asked is every request the command made of the case's engine, fake
+	// or cassette, as "METHOD /path" without the version prefix: what the
+	// guards below check (not recorded).
+	asked []string
 }
 
 type printedOutput struct {
@@ -386,6 +390,10 @@ func runMicropod(e runEnv, st Step) Output {
 		args[i] = e.expand(a)
 	}
 	e.resetRequests()
+	before := 0
+	if e.engine != nil {
+		before = len(e.engine.Requests())
+	}
 	restore := setenv(env)
 	if e.creds != nil {
 		credentials.TestSockets = &credentials.Sockets{Registry: e.creds.Registry, API: e.creds.API}
@@ -417,7 +425,59 @@ func runMicropod(e runEnv, st Step) Output {
 	// expectation (only Micropod's own output names it).
 	stdout := sortLines(strings.ReplaceAll(out.String(), runtime.Version(), "<GO-VERSION>"), st.SortLines)
 	return Output{Stdout: e.normalize(stdout, st.Loose), Stderr: e.normalize(sortLines(errOut.String(), st.SortStderr), st.Loose), Code: code,
-		Requests: e.requests()}
+		Requests: e.requests(), asked: e.asked(before)}
+}
+
+// asked is every request made of the case's engine since the cassette had
+// served before of them (the fake's are reset per command).
+func (e runEnv) asked(before int) []string {
+	var out []string
+	if e.fake != nil {
+		for _, r := range e.fake.Requests() {
+			out = append(out, r.Method+" "+r.Path)
+		}
+	}
+	if e.engine != nil {
+		for _, r := range e.engine.Requests()[before:] {
+			path := r.Path
+			if r.Version != "" {
+				path = strings.TrimPrefix(path, "/v"+r.Version)
+			}
+			out = append(out, r.Method+" "+path)
+		}
+	}
+	return out
+}
+
+// commandOf is a step's docker command: its first word that is neither a
+// global flag nor a global flag's value.
+func commandOf(args []string) string {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-H" || a == "--host" || a == "-c" || a == "--context" || a == "--config" || a == "-l" ||
+			a == "--log-level":
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			return a
+		}
+	}
+	return ""
+}
+
+// strayRequests are requests docker's own CLI makes only for one command,
+// made by another: what a probe of Micropod's would add, which the recorded
+// requests (pings, /version and /info left out) cannot show. docker asks
+// GET /version only for `docker version`, so an engine that answers only
+// what docker asks (a test's fixture) never sees it otherwise.
+func strayRequests(st Step, o Output) []string {
+	var stray []string
+	for _, r := range o.asked {
+		if r == "GET /version" && commandOf(st.Args) != "version" {
+			stray = append(stray, r)
+		}
+	}
+	return stray
 }
 
 // setenv sets the process environment the command also reads directly
@@ -701,6 +761,9 @@ func TestConformance(t *testing.T) {
 			}
 			for i, st := range c.Steps {
 				got := runMicropod(micropod, st)
+				if stray := strayRequests(st, got); len(stray) > 0 {
+					t.Errorf("%s %v: asks %v, which docker asks only for another command", c.Name, st.Args, stray)
+				}
 				if *update {
 					st.Micropod = &got
 					if oracle != "" {

@@ -29,9 +29,9 @@
 //     carry what docker sends encrypted (a registry login among it).
 //   - A context that does not exist: docker's error.
 //
-// "Answers as a Micropod engine" is the Micropod-Engine header on /_ping,
-// or, from an engine older than the header, Platform.Name "Micropod" in
-// GET /version.
+// "Answers as a Micropod engine" is the Micropod-Engine header on /_ping:
+// the ping docker's client makes anyway, so no endpoint is asked anything
+// docker would not ask it.
 package endpoint
 
 import (

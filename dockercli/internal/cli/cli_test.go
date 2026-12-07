@@ -106,22 +106,28 @@ func TestNothingConfiguredUsesTheMachineSilently(t *testing.T) {
 }
 
 // An ambient endpoint that answers as Micropod is kept, without a word:
-// a Cuttlefish runner's socket (a proxy in front of the engine), or an
-// engine from before the identity header.
+// a Cuttlefish runner's socket (a proxy in front of the engine). An engine
+// from before the identity header (0.14, older than this command) is used
+// too, and named as another engine: knowing it would take a request docker
+// does not make.
 func TestAnAmbientMicropodEndpointIsKeptSilently(t *testing.T) {
 	f := newFixture(t, "")
-	for _, name := range []string{"micropod-engine", "micropod-engine-before-identity-header"} {
-		s := f.engine(name)
-		r := f.run(map[string]string{"DOCKER_HOST": s.Host}, "version", "--format", serverFormat)
-		if r.code != 0 || r.out != "Micropod micropod\n" || r.err != "" {
-			t.Fatalf("%s: %+v", name, r)
-		}
-		if len(s.Requests()) == 0 {
-			t.Fatalf("%s: the ambient endpoint was not the one asked", name)
-		}
+	s := f.engine("micropod-engine")
+	r := f.run(map[string]string{"DOCKER_HOST": s.Host}, "version", "--format", serverFormat)
+	if r.code != 0 || r.out != "Micropod micropod\n" || r.err != "" {
+		t.Fatalf("%+v", r)
+	}
+	if len(s.Requests()) == 0 {
+		t.Fatal("the ambient endpoint was not the one asked")
+	}
+	s = f.engine("micropod-engine-before-identity-header")
+	r = f.run(map[string]string{"DOCKER_HOST": s.Host}, "version", "--format", serverFormat)
+	if r.code != 0 || r.out != "Micropod micropod\n" ||
+		!strings.Contains(r.err, "does not answer as a Micropod engine; using it as configured") {
+		t.Fatalf("an engine from before the header: %+v", r)
 	}
 	// The same through a context the runner's configuration selects.
-	s := f.engine("micropod-engine")
+	s = f.engine("micropod-engine")
 	store := config.NewStore(f.config)
 	if err := store.Create(config.Context{Name: "cuttlefish-rig",
 		Endpoints: map[string]config.Endpoint{"docker": {Host: s.Host}}}); err != nil {
@@ -130,7 +136,7 @@ func TestAnAmbientMicropodEndpointIsKeptSilently(t *testing.T) {
 	cfg, _ := config.Load(f.config)
 	cfg.SetCurrentContext("cuttlefish-rig")
 	_ = cfg.Save()
-	r := f.run(nil, "version", "--format", "{{.Client.Context}} "+serverFormat)
+	r = f.run(nil, "version", "--format", "{{.Client.Context}} "+serverFormat)
 	if r.code != 0 || r.out != "cuttlefish-rig Micropod micropod\n" || r.err != "" {
 		t.Fatalf("%+v", r)
 	}
