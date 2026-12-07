@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
+	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 // A start opens its cache mounts (overlay mounts and mkdirs of reader views,
@@ -635,18 +637,19 @@ func useEngineGate(t *testing.T) {
 	t.Cleanup(func() { os.Remove(engineGate) })
 }
 
-// A created container whose start fails after its cache mounts ends dead
-// with one save, start's deferred handler's: the failed start saves nothing
-// of its own for it.
-func TestACreatedContainerWhoseStartFailsAfterItsCacheMountsEndsDeadWithOneSave(t *testing.T) {
+// A created container whose start fails after its cache mounts is created
+// again, as dockerd keeps it, with the failure as State.Error and exit code
+// 128 and no exit counted, in one save (unclaim's). It can be started and
+// restarted again.
+func TestACreatedContainerWhoseStartFailsAfterItsCacheMountsStaysCreatedWithOneSave(t *testing.T) {
 	errIntent := errors.New("start intent not written")
 	for _, tc := range []struct {
 		name      string
 		failsWith error
 		saves     []string
 	}{
-		{"the log is gone", os.ErrNotExist, []string{"dead"}},
-		{"the start intent's save fails", errIntent, []string{"starting (failed)", "dead"}},
+		{"the log is gone", os.ErrNotExist, []string{"created"}},
+		{"the start intent's save fails", errIntent, []string{"starting (failed)", "created"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, c := startFixture(t, '8', "created")
@@ -679,9 +682,10 @@ func TestACreatedContainerWhoseStartFailsAfterItsCacheMountsEndsDeadWithOneSave(
 				t.Fatalf("start: %v, want %v", err, tc.failsWith)
 			}
 			s.mu.Lock()
-			defer s.mu.Unlock()
-			if c.Phase != "dead" || c.Exit != -1 || !strings.Contains(c.Failure, err.Error()) {
-				t.Fatalf("after the failed start: phase %q exit %d failure %q", c.Phase, c.Exit, c.Failure)
+			phase, exit, exits, failure := c.Phase, c.Exit, c.Exits, c.Failure
+			s.mu.Unlock()
+			if phase != "created" || exit != 128 || exits != 0 || !strings.Contains(failure, err.Error()) {
+				t.Fatalf("after the failed start: phase %q exit %d exits %d failure %q", phase, exit, exits, failure)
 			}
 			if strings.Join(saves, ",") != strings.Join(tc.saves, ",") {
 				t.Fatalf("saves %q, want %q", saves, tc.saves)
@@ -694,6 +698,9 @@ func TestACreatedContainerWhoseStartFailsAfterItsCacheMountsEndsDeadWithOneSave(
 			if n := calls.Load(); n != 1 {
 				t.Fatalf("cache mounts opened %d times, want 1", n)
 			}
+			if err := s.restartable(c); err != nil {
+				t.Fatalf("restart after the failed start: %v", err)
+			}
 		})
 	}
 }
@@ -705,8 +712,8 @@ func (f closerFunc) Close() error { return f() }
 // Two starts of an AutoRemove container can overlap (they skip the lifecycle
 // lock). One refused with 304 while the other opens its cache mounts leaves
 // c to that start, even when it fails after them and gives c back created
-// before the refused start's deferred handler runs: c ends dead and removed
-// with that start's failure, not with "already started".
+// before the refused start's deferred handler runs: c ends removed with that
+// start's failure and exit code 128, not with "already started".
 func TestAStartRefusedWhileAnotherOpensItsCacheMountsLeavesCToIt(t *testing.T) {
 	s, c := startFixture(t, '6', "created")
 	c.Config.HostConfig.AutoRemove = true
@@ -743,7 +750,7 @@ func TestAStartRefusedWhileAnotherOpensItsCacheMountsLeavesCToIt(t *testing.T) {
 	var firstErr, secondErr error
 	wg.Go(func() { firstErr = s.start(c, false, "") })
 	held.wait(t)
-	// A wait that sees the first start gets its failure, once c is dead.
+	// A wait that sees the first start gets its failure once it fails.
 	waited := waitOn(t, s, c, "not-running")
 	parked(t, "select", "(*dockerEngine).wait")
 	second := make(chan struct{})
@@ -784,16 +791,16 @@ func TestAStartRefusedWhileAnotherOpensItsCacheMountsLeavesCToIt(t *testing.T) {
 			StatusCode int32
 			Error      struct{ Message string }
 		}
-		if err := json.Unmarshal([]byte(body), &got); err != nil || got.StatusCode != -1 || got.Error.Message != firstErr.Error() {
-			t.Fatalf("the wait answered %q (%v), want StatusCode -1 and %q", body, err, firstErr)
+		if err := json.Unmarshal([]byte(body), &got); err != nil || got.StatusCode != 128 || got.Error.Message != firstErr.Error() {
+			t.Fatalf("the wait answered %q (%v), want StatusCode 128 and %q", body, err, firstErr)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("a wait that saw the first start was not answered once c was dead")
+		t.Fatal("a wait that saw the first start was not answered once it failed")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !c.removed || c.Exit != -1 || c.Failure != firstErr.Error() {
-		t.Fatalf("after both starts: removed %v, exit %d, failure %q; want removed, -1, %q", c.removed, c.Exit, c.Failure, firstErr)
+	if !c.removed || c.Exit != 128 || c.Exits != 0 || c.Failure != firstErr.Error() {
+		t.Fatalf("after both starts: removed %v, exit %d, exits %d, failure %q; want removed, 128, 0, %q", c.removed, c.Exit, c.Exits, c.Failure, firstErr)
 	}
 	if n := held.calls.Load(); n != 1 {
 		t.Fatalf("cache mounts opened %d times, want 1", n)
@@ -1054,5 +1061,140 @@ func TestAStartThatFailsAfterItsCacheMountsReleasesItsViewsBeforeItGivesCBack(t 
 				t.Fatalf("views mounted by %d starts", n)
 			}
 		})
+	}
+}
+
+// failedRunImages fails a start's run where it first asks for the image,
+// before it has a pod or a task: the command never runs, as when the console
+// refuses it (dockerPID1.accept).
+type failedRunImages struct {
+	cri.ImageServiceClient
+	err error
+}
+
+func (f failedRunImages) ImageStatus(context.Context, *cri.ImageStatusRequest, ...grpc.CallOption) (*cri.ImageStatusResponse, error) {
+	return nil, f.err
+}
+
+// A start whose command never ran is no exit. As dockerd keeps it, c is
+// created or exited again with its times, the failure is State.Error, the
+// exit code is the one the failure maps to (127 for a command that is not
+// found), else the one c had unless 0, else 128, and its restart policy does
+// not start it again. restart and start take it again; an AutoRemove one goes.
+func TestAStartWhoseCommandNeverRanGivesCBack(t *testing.T) {
+	notFound := execFailure(`exec: "nosuchcmd": executable file not found in $PATH`)
+	unavailable := errors.New("image service unavailable")
+	ran := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, phase  string
+		exit         int32
+		autoRemove   bool
+		cause        error
+		status       int
+		wantExit     int32
+		wantExits    uint64
+		wantStarted  time.Time
+		wantFinished time.Time
+	}{
+		{name: "created", phase: "created", cause: notFound, status: 400, wantExit: 127},
+		{name: "created other", phase: "created", cause: unavailable, wantExit: 128},
+		{name: "exited", phase: "exited", exit: 3, cause: notFound, status: 400, wantExit: 127, wantExits: 1, wantStarted: ran, wantFinished: ran.Add(time.Minute)},
+		{name: "exited kept", phase: "exited", exit: 3, cause: unavailable, wantExit: 3, wantExits: 1, wantStarted: ran, wantFinished: ran.Add(time.Minute)},
+		{name: "exited zero", phase: "exited", cause: unavailable, wantExit: 128, wantExits: 1, wantStarted: ran, wantFinished: ran.Add(time.Minute)},
+		{name: "rm", phase: "created", autoRemove: true, cause: notFound, status: 400, wantExit: 127},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c := startFixture(t, 'g', tc.phase)
+			useEngineGate(t)
+			s.node.images = failedRunImages{err: tc.cause}
+			c.Config.HostConfig.RestartPolicy = dockerRestartPolicy{Name: "always"}
+			c.Config.HostConfig.AutoRemove = tc.autoRemove
+			if tc.phase == "exited" {
+				c.Exits, c.Exit, c.Started, c.Finished = 1, tc.exit, ran, ran.Add(time.Minute)
+			}
+			if err := c.save(); err != nil {
+				t.Fatal(err)
+			}
+			err := s.start(c, false, "")
+			if !errors.Is(err, tc.cause) || apiCode(err) != tc.status {
+				t.Fatalf("start: %v (status %d), want %v with status %d", err, apiCode(err), tc.cause, tc.status)
+			}
+			s.mu.Lock()
+			phase, status, exit, exits, failure, pending, removed := c.Phase, c.dockerStatus(), c.Exit, c.Exits, c.stateError(), c.restartPending, c.removed
+			started, finished := c.Started, c.Finished
+			s.mu.Unlock()
+			if failure != err.Error() || exit != tc.wantExit || exits != tc.wantExits || pending != nil {
+				t.Fatalf("after the failed start: error %q exit %d exits %d restart pending %v; want %q, %d, %d, none",
+					failure, exit, exits, pending != nil, err, tc.wantExit, tc.wantExits)
+			}
+			if tc.autoRemove {
+				if !removed {
+					t.Fatalf("an AutoRemove container whose start failed is %q, want it removed", phase)
+				}
+				return
+			}
+			if phase != tc.phase || status != tc.phase || !started.Equal(tc.wantStarted) || !finished.Equal(tc.wantFinished) {
+				t.Fatalf("after the failed start: phase %q status %q started %v finished %v; want %q and the times it had",
+					phase, status, started, finished, tc.phase)
+			}
+			rec, err := loadDockerRecord(filepath.Dir(c.dir()), c.ID)
+			if err != nil || rec.Phase != tc.phase || rec.Exit != tc.wantExit || rec.Exits != tc.wantExits || rec.Failure != failure {
+				t.Fatalf("on disk after the failed start: %+v %v", rec, err)
+			}
+			if err := s.restartable(c); err != nil {
+				t.Fatalf("restart after the failed start: %v", err)
+			}
+		})
+	}
+}
+
+// A restart by c's policy whose start fails before its command runs ends the
+// policy's restarts, as dockerd's restart manager does (daemon/monitor.go): c
+// stays exited with the failure and nothing is scheduled again.
+func TestAPolicyRestartWhoseCommandNeverRanStops(t *testing.T) {
+	s, c := startFixture(t, 'p', "exited")
+	useEngineGate(t)
+	s.node.images = failedRunImages{err: execFailure(`exec: "nosuchcmd": executable file not found in $PATH`)}
+	c.Config.HostConfig.RestartPolicy = dockerRestartPolicy{Name: "always"}
+	c.Exits, c.Exit = 1, 1
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+	timer := time.AfterFunc(time.Hour, func() {})
+	t.Cleanup(func() { timer.Stop() })
+	s.mu.Lock()
+	c.restartPending = timer
+	s.mu.Unlock()
+	within(t, "a restart by policy whose start fails", func() { s.restartByPolicy(c) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.restartPending != nil || c.RestartCount != 1 || c.Phase != "exited" || c.Exits != 1 || c.Exit != 127 || c.Failure == "" {
+		t.Fatalf("after a policy restart that failed: pending %v, restarts %d, phase %q, exits %d, exit %d, error %q",
+			c.restartPending != nil, c.RestartCount, c.Phase, c.Exits, c.Exit, c.Failure)
+	}
+}
+
+// A start refused before it claims c (here c's CPU placement) leaves c in
+// its phase with the failure and dockerd's exit code, and counts no exit.
+func TestAStartRefusedBeforeItsClaimRecordsTheFailure(t *testing.T) {
+	s, c := startFixture(t, 'q', "exited")
+	useEngineGate(t)
+	c.Config.HostConfig.CpusetCpus = "1023"
+	c.Exits = 1
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+	err := s.start(c, false, "")
+	if apiCode(err) != http.StatusBadRequest {
+		t.Fatalf("start with an unavailable CPU: %v, want 400", err)
+	}
+	s.mu.Lock()
+	phase, exit, exits, failure := c.Phase, c.Exit, c.Exits, c.Failure
+	s.mu.Unlock()
+	if phase != "exited" || exit != 128 || exits != 1 || failure != err.Error() {
+		t.Fatalf("after the refused start: phase %q exit %d exits %d error %q", phase, exit, exits, failure)
+	}
+	if rec, err := loadDockerRecord(filepath.Dir(c.dir()), c.ID); err != nil || rec.Phase != "exited" || rec.Exit != 128 || rec.Failure != failure {
+		t.Fatalf("on disk after the refused start: %+v %v", rec, err)
 	}
 }

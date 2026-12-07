@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -230,5 +231,171 @@ func TestDockerPID1ExecSearch(t *testing.T) {
 	}
 	if _, err := findContainerExecutable(root, "missing"); !errors.Is(err, unix.ENOENT) {
 		t.Fatalf("missing PATH candidate: %v", err)
+	}
+}
+
+// The launcher looks the command up as runc does before it reports a
+// container started, and the engine answers what it cannot find or execute
+// as dockerd does: 400 with runc's words, which the docker CLI also reads
+// for its own exit code, and exit code 127 or 126.
+func TestDockerPID1CommandLookupAnswersAsDockerd(t *testing.T) {
+	root := t.TempDir()
+	for name, mode := range map[string]os.FileMode{"probe": 0o755, "plain": 0o644} {
+		if err := os.WriteFile(filepath.Join(root, name), nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, found, says string
+		exit              int32
+	}{
+		{name: "probe", found: root + "/probe"},
+		{name: root + "/probe", found: root + "/probe"},
+		{name: "missing", says: `exec: "missing": executable file not found in $PATH`, exit: 127},
+		// exec.LookPath, and so runc, says not found for a PATH entry that
+		// cannot be executed.
+		{name: "plain", says: `exec: "plain": executable file not found in $PATH`, exit: 127},
+		{name: root + "/missing", says: "stat " + root + "/missing: no such file or directory", exit: 127},
+		{name: root + "/plain", says: root + `/plain": permission denied`, exit: 126},
+		{name: root + "/dir", says: root + `/dir": is a directory: permission denied`, exit: 126},
+		{name: root + "/plain/x", says: "not a directory: Are you trying to mount a directory onto a file", exit: 127},
+	} {
+		found, err := containerCommandPath(tc.name, root)
+		if tc.found != "" {
+			if err != nil || found != tc.found {
+				t.Errorf("%s: found %q, %v; want %q", tc.name, found, err, tc.found)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: found %q, want a failure", tc.name, found)
+			continue
+		}
+		failure := execFailure(err.Error())
+		if failure.exit != tc.exit || apiCode(failure) != 400 || !strings.Contains(failure.Error(), tc.says) ||
+			!strings.HasPrefix(failure.Error(), "failed to create task for container: ") {
+			t.Errorf("%s: %d %d %q, want 400 and exit %d saying %q", tc.name, apiCode(failure), failure.exit, failure, tc.exit, tc.says)
+		}
+	}
+	// Anything else is dockerd's unknown error.
+	if f := execFailure(`exec: "/x": too many levels of symbolic links`); f.exit != 128 || apiCode(f) != 500 {
+		t.Errorf("unknown failure: %d %d %q, want 500 and exit 128", apiCode(f), f.exit, f)
+	}
+}
+
+// A launcher whose command cannot run sends why in place of the console's
+// descriptors, and waits until the engine has read it: the engine's accept
+// fails the start with dockerd's answer and takes no descriptors, and its
+// close ends the launcher's wait.
+func TestDockerPID1RefusedConsoleFailsTheStart(t *testing.T) {
+	console, err := newDockerPID1(t.TempDir(), dockerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer console.finish(t.Context())
+	_, lookErr := containerCommandPath("nosuchcmd", t.TempDir())
+	if lookErr == nil {
+		t.Fatal("found a command in an empty PATH")
+	}
+	refused := make(chan error, 1)
+	go func() { refused <- refuseConsole(filepath.Join(console.dir, "io"), lookErr) }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	self := node{execTasks: dockerPID1TaskFixture{pid: uint32(os.Getpid())}}
+	err = console.accept(ctx, self, "owned-task", nil, cancel)
+	var exec dockerExecError
+	if !errors.As(err, &exec) || exec.exit != 127 || apiCode(err) != 400 ||
+		!strings.Contains(err.Error(), `unable to start container process: exec: "nosuchcmd": executable file not found in $PATH`) {
+		t.Fatalf("accept of a refused console: %v", err)
+	}
+	if len(console.files) != 0 {
+		t.Fatalf("a refused console left %d descriptors", len(console.files))
+	}
+	select {
+	case <-console.ready:
+		t.Fatal("a refused console is ready")
+	default:
+	}
+	select {
+	case err := <-refused:
+		if err != nil {
+			t.Fatalf("the launcher's refusal: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the launcher still waits once the engine read its refusal")
+	}
+}
+
+// A launcher whose command can run sends the console's descriptors and gets
+// the engine's acknowledgement as before, with no wait for the command, and
+// what the container writes reaches the log.
+func TestDockerPID1ReadyConsoleStarts(t *testing.T) {
+	console, err := newDockerPID1(t.TempDir(), dockerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pipes [2][2]int
+	for i := range pipes {
+		if err := unix.Pipe2(pipes[i][:], unix.O_CLOEXEC); err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(pipes[i][0])
+	}
+	acked := make(chan error, 1)
+	go func() {
+		conn, err := dialConsole(filepath.Join(console.dir, "io"))
+		if err != nil {
+			acked <- err
+			return
+		}
+		defer conn.Close()
+		if _, _, err := conn.WriteMsgUnix([]byte{consoleReady}, unix.UnixRights(pipes[0][0], pipes[1][0]), nil); err != nil {
+			acked <- err
+			return
+		}
+		var ack [1]byte
+		if n, err := conn.Read(ack[:]); n != 1 || ack[0] != 1 {
+			acked <- errors.Join(errors.New("no acknowledgement"), err)
+			return
+		}
+		acked <- nil
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var got []string
+	write := func(stream string, data []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, stream+":"+string(data))
+		return nil
+	}
+	self := node{execTasks: dockerPID1TaskFixture{pid: uint32(os.Getpid())}}
+	if err := console.accept(ctx, self, "owned-task", write, cancel); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	if err := <-acked; err != nil {
+		t.Fatalf("launcher: %v", err)
+	}
+	select {
+	case <-console.ready:
+	default:
+		t.Fatal("an accepted console is not ready")
+	}
+	if _, err := unix.Write(pipes[0][1], []byte("out")); err != nil {
+		t.Fatal(err)
+	}
+	unix.Close(pipes[0][1])
+	unix.Close(pipes[1][1])
+	if err := console.finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(got, []string{"stdout:out"}) {
+		t.Fatalf("output %q, want stdout:out", got)
 	}
 }

@@ -52,11 +52,10 @@ func (c *dockerContainer) completeExitReceipt() {
 }
 
 // noExitComing is, for a waiter that saw c busy and whose exit receipt is
-// still pending, that c will not exit before it runs again: c is neither busy
-// nor created. A start that fails after its claim gives c back the phase it
-// had (prepareStart's unclaim) without an exit; one it gives back created is
-// ended dead by start's deferred handler, which completes the receipt.
-func (c *dockerContainer) noExitComing() bool { return !c.busy() && c.Phase != "created" }
+// still pending, that c will not exit before it runs again: c is not busy. A
+// start that fails after its claim gives c back the phase it had, created or
+// exited, without an exit (giveBackLocked).
+func (c *dockerContainer) noExitComing() bool { return !c.busy() }
 
 // awaitExit waits for receipt, the exit of the run c is in, or ctx. With
 // idle (a waiter that took the receipt because c was busy: a not-running

@@ -1397,6 +1397,8 @@ func (s *dockerEngine) start(c *dockerContainer, restart bool, viewer string) er
 func (s *dockerEngine) startWithContext(request context.Context, c *dockerContainer, restart bool, viewer string) (startErr error) {
 	begun := time.Now()
 	s.capacity.starting.Add(1)
+	// ran: prepareStart succeeded, and the run below records how it ends.
+	ran := false
 	defer func() {
 		s.capacity.starting.Add(-1)
 		if startErr == nil {
@@ -1407,27 +1409,18 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		// Refused because another start has c (304): that start ends c, even
 		// one that gives c back created after its cache mounts (unclaim).
 		var api apiError
-		if errors.As(startErr, &api) && api.code == 304 {
+		if ran || errors.As(startErr, &api) && api.code == 304 {
 			return
 		}
+		// The failure is on c's record already (failedStart, unclaim). As
+		// dockerd does, an AutoRemove container whose start failed goes.
 		s.mu.Lock()
-		if c.removed || c.Phase != "created" {
+		if !c.Config.HostConfig.AutoRemove || c.removed || c.busy() || c.Phase == "removing" {
 			s.mu.Unlock()
 			return
 		}
-		c.Phase = "dead"
-		c.Failure = startErr.Error()
-		c.Exit = -1
-		c.Exits++
-		c.Finished = time.Now().UTC()
-		var finalize func() error
-		if c.Config.HostConfig.AutoRemove {
-			var remErr error
-			finalize, remErr = s.retireContainerLocked(c)
-			startErr = errors.Join(startErr, remErr)
-		} else {
-			startErr = errors.Join(startErr, c.save())
-		}
+		finalize, remErr := s.retireContainerLocked(c)
+		startErr = errors.Join(startErr, remErr)
 		c.signal()
 		s.mu.Unlock()
 		if finalize != nil {
@@ -1436,11 +1429,11 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 	}()
 	lease, err := startLease()
 	if err != nil {
-		return err
+		return s.failedStart(c, err)
 	}
 	if err := s.copyUpVolumes(c); err != nil {
 		lease.Close()
-		return err
+		return s.failedStart(c, err)
 	}
 	_, setupSpan := lifecycleStep(request, "container.prepare_start")
 	p, err := s.prepareStart(c, viewer)
@@ -1449,9 +1442,10 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		lease.Close()
 		return err
 	}
+	ran = true
 	closeSocket, caches, files, mounts, f, console := p.closeSocket, p.caches, p.files, p.mounts, p.log, p.console
 	jobParent, namedPrimary, bridgeEnabled, held := p.jobParent, p.namedPrimary, p.bridgeEnabled, p.held
-	write, sealLog, ctx, cancel := p.write, p.sealLog, p.ctx, p.cancel
+	write, sealLog, ctx, cancel, before := p.write, p.sealLog, p.ctx, p.cancel, p.before
 	// The container keeps its own cancellation lifetime after the start request returns.
 	ctx = trace.ContextWithSpan(ctx, trace.SpanFromContext(request))
 	started := make(chan error, 1)
@@ -1691,21 +1685,28 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		c.primaryMAC = ""
 		c.pod = ""
 		c.Ports = nil
-		c.Finished = time.Now().UTC()
 		c.RuntimeID = ""
 		c.paused = false
 		c.console = nil
 		if logPersisted {
 			c.LogOffset = logOffset
 		}
-		c.Exits++
-		c.Exit = res.ExitCode
-		c.settleOOMKill(res)
-		c.Phase = "exited"
-		if runErr != nil {
-			c.Exit = -1
-			c.Failure = runErr.Error()
-			c.Phase = "dead"
+		if launched {
+			c.Finished = time.Now().UTC()
+			c.Exits++
+			c.Exit = res.ExitCode
+			c.settleOOMKill(res)
+			c.Phase = "exited"
+			if runErr != nil {
+				// The command ran, and how it ended is unknown.
+				c.Exit = -1
+				c.Failure = runErr.Error()
+				c.Phase = "dead"
+			}
+		} else {
+			// The command never ran (the runtime or the console refused
+			// it): no exit, and c is again what it was before this start.
+			c.giveBackLocked(before, runErr)
 		}
 		s.metrics.record(res, runErr)
 		if res.ExitKnown {
@@ -1774,6 +1775,71 @@ type preparedStart struct {
 	sealLog       func() (int64, bool)
 	ctx           context.Context
 	cancel        context.CancelFunc
+	before        startBefore
+}
+
+// startBefore is c's record as a start claimed it: what a start that fails
+// before its command runs gives back (giveBackLocked).
+type startBefore struct {
+	phase             string
+	started, finished time.Time
+	exit              int32
+	oomKilled         bool
+	// receipt is the exit receipt a waiter took before the start (`docker
+	// start -a`, a next-exit wait); it waits on for an exit.
+	receipt *dockerExitReceipt
+}
+
+// giveBackLocked ends a start that failed before c's command ran as dockerd
+// ends one (daemon/start.go): c is created or exited again, as it was, no
+// exit is counted, and State.Error and the exit code say why
+// (recordStartFailure). A wait that came during the start answers with that;
+// one from before it waits on. Call with s.mu held.
+func (c *dockerContainer) giveBackLocked(b startBefore, err error) {
+	c.Phase, c.Started, c.Finished, c.Exit, c.OOMKilled = b.phase, b.started, b.finished, b.exit, b.oomKilled
+	c.recordStartFailure(err)
+	if r := c.exitReceipt; r != nil && r != b.receipt {
+		r.result = c.waitStatus()
+		close(r.done)
+		c.exitReceipt = nil
+	}
+}
+
+// recordStartFailure records a failed start on c as dockerd does: the error
+// is State.Error, and the exit code the one the runtime's error maps to
+// (execFailure), else the one c had unless 0, else 128.
+func (c *dockerContainer) recordStartFailure(err error) {
+	c.Failure = err.Error()
+	var exec dockerExecError
+	switch {
+	case errors.As(err, &exec):
+		c.Exit = exec.exit
+	case c.Exit == 0:
+		c.Exit = 128
+	}
+}
+
+// failedStart records on c a start that failed before it claimed c, which
+// keeps its phase. One refused because c is gone or another start has it
+// (404, 304) leaves c to that.
+func (s *dockerEngine) failedStart(c *dockerContainer, err error) error {
+	var api apiError
+	if errors.As(err, &api) && (api.code == 304 || api.code == 404) {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.removed || c.busy() || c.Phase == "removing" {
+		return err
+	}
+	c.recordStartFailure(err)
+	if !c.Config.HostConfig.AutoRemove {
+		if saveErr := c.save(); saveErr != nil {
+			err = errors.Join(err, saveErr)
+		}
+	}
+	c.signal()
+	return err
 }
 
 // startCacheMounts is openCacheMounts as a start calls it, without s.mu; a
@@ -1794,8 +1860,15 @@ var startLease = func() (io.Closer, error) {
 // Under s.mu it checks c, opens the start's sockets and mounts and claims c
 // (Phase starting); without s.mu it opens c's cache mounts; under s.mu again
 // it opens the log and console and saves the start intent. On an error it
-// has closed what it opened and given c back its phase.
-func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*preparedStart, error) {
+// has closed what it opened, given c back its phase and recorded the failure
+// (failedStart before the claim, unclaim after it).
+func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *preparedStart, err error) {
+	claimed := false
+	defer func() {
+		if err != nil && !claimed {
+			err = s.failedStart(c, err)
+		}
+	}()
 	// Before s.mu (a check waits up to proxyProbeTimeout): the proxies the
 	// create injected that do not answer now are left out of this start. The
 	// plan's proxy fields are written only at create.
@@ -1873,8 +1946,9 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	// signal: nothing a waiter waits for has happened yet. The sockets, the
 	// creator's hold and the mounts above stay in the one section, as the
 	// creator's descriptors stay open only while s.mu is held.
-	prevPhase, prevReceipt := c.Phase, c.exitReceipt
+	before := startBefore{phase: c.Phase, started: c.Started, finished: c.Finished, exit: c.Exit, oomKilled: c.OOMKilled, receipt: c.exitReceipt}
 	c.Phase = "starting"
+	claimed = true
 	plan, shimRoot := c.Cache, filepath.Join(c.dir(), "shim")
 	s.mu.Unlock()
 	// Replay the create-time decision; never recompute it. The unit locks and
@@ -1887,30 +1961,24 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	caches := startCacheMounts(plan, shimRoot)
 	s.mu.Lock()
 	// unclaim gives c back the phase it had before the claim, after a failure
-	// below, and nothing else of the record from before it: another path may
-	// have saved c while s.mu was free (docker cp's saveArchiveRootFS), from
-	// the live record, so with Phase starting. A retained container that was
-	// not created is saved again, or the next boot would report a run that
-	// never happened as dead (recover); a created one is saved or removed by
-	// start's deferred handler, which ends it dead. Whoever saw c busy is
-	// woken: a stop or a forced remove by the signal. A wait or a follower
-	// took an exit receipt, and no exit is coming: unless c was created, the
-	// receipt taken while s.mu was free answers with the exit c had. One from
-	// before the claim (`docker start -a`, a next-exit wait) is left for the
-	// next exit; a not-running wait or a follower that joined it while s.mu
-	// was free sees c no longer busy at the signal and answers with the exit
-	// c had (awaitExit).
+	// below, with the failure (giveBackLocked); the rest of the record stays
+	// as it is now: another path may have saved c while s.mu was free (docker
+	// cp's saveArchiveRootFS), from the live record, so with Phase starting.
+	// A retained container is saved again, or the next boot would report a
+	// run that never happened as dead (recover); an AutoRemove one is removed
+	// by start's deferred handler. Whoever saw c busy is woken: a stop or a
+	// forced remove by the signal. A wait or a follower took an exit receipt,
+	// and no exit is coming: the receipt taken while s.mu was free answers
+	// with what c has now. One from before the claim (`docker start -a`, a
+	// next-exit wait) is left for the next exit; a not-running wait or a
+	// follower that joined it while s.mu was free sees c no longer busy at
+	// the signal and answers with the same (awaitExit).
 	unclaim := func(err error) error {
-		c.Phase = prevPhase
-		if prevPhase != "created" && !c.Config.HostConfig.AutoRemove {
+		c.giveBackLocked(before, err)
+		if !c.Config.HostConfig.AutoRemove {
 			if saveErr := c.save(); saveErr != nil {
 				err = errors.Join(err, saveErr)
 			}
-		}
-		if r := c.exitReceipt; r != nil && r != prevReceipt && prevPhase != "created" {
-			r.result = c.waitStatus()
-			close(r.done)
-			c.exitReceipt = nil
 		}
 		c.signal()
 		return err
@@ -2032,7 +2100,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (*prepare
 	return &preparedStart{
 		closeSocket: closeSocket, caches: caches, files: files, mounts: mounts, log: f, console: console,
 		jobParent: jobParent, namedPrimary: namedPrimary, bridgeEnabled: bridgeEnabled, held: held,
-		write: write, sealLog: sealLog, ctx: ctx, cancel: cancel,
+		write: write, sealLog: sealLog, ctx: ctx, cancel: cancel, before: before,
 	}, nil
 }
 
