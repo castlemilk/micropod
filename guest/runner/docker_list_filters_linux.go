@@ -122,10 +122,11 @@ func (f dockerListFilters) matches(c *dockerContainer) bool {
 		}
 	}
 	if len(f.volume) > 0 {
+		// A volume c uses, as a removal finds it in use (volumeRefs), or
+		// any mount's destination.
 		mounts, _ := c.Config.mounts()
-		if !slices.ContainsFunc(mounts, func(m dockerMount) bool {
-			return m.Type == "volume" && slices.Contains(f.volume, m.Source) || slices.Contains(f.volume, m.Target)
-		}) {
+		if !slices.ContainsFunc(c.volumeRefs(), func(name string) bool { return slices.Contains(f.volume, name) }) &&
+			!slices.ContainsFunc(mounts, func(m dockerMount) bool { return slices.Contains(f.volume, m.Target) }) {
 			return false
 		}
 	}

@@ -96,38 +96,23 @@ func (s *dockerEngine) reapFamily(ctx context.Context, owner string) error {
 	s.mu.Lock()
 	volumes, err := s.familyVolumesLocked(func(createdBy string) bool { return createdBy == owner })
 	errs = append(errs, err)
-	data := map[string]string{}
+	removal := s.volumeRemovalLocked()
 	for _, name := range volumes {
-		var err error
-		if data[name], err = s.removeVolumeLocked(name); err != nil {
+		if err := removal.remove(name); err != nil {
 			errs = append(errs, fmt.Errorf("volume %s: %w", name, err))
 		}
 	}
 	s.mu.Unlock()
-	// The names are free; their data goes in parallel without the engine's lock.
-	if len(data) == 1 {
-		for name, d := range data {
-			if err := discardVolumeData(d); err != nil {
-				errs = append(errs, fmt.Errorf("volume %s: %w", name, err))
-			}
+	// The names are free, and on the disk before the owner's removal is
+	// answered (awaitFamily); their data goes in parallel without the
+	// engine's lock.
+	if err := removal.commit(true); err != nil {
+		errs = append(errs, fmt.Errorf("volumes: %w", err))
+	}
+	for _, v := range removal.removed {
+		if v.err != nil {
+			errs = append(errs, fmt.Errorf("volume %s: %w", v.name, v.err))
 		}
-	} else if len(data) > 1 {
-		type item struct{ name, dir string }
-		items := make([]item, 0, len(data))
-		for name, d := range data {
-			items = append(items, item{name, d})
-		}
-		volErrs := make([]error, len(items))
-		var volWG sync.WaitGroup
-		for i, it := range items {
-			volWG.Go(func() {
-				if err := discardVolumeData(it.dir); err != nil {
-					volErrs[i] = fmt.Errorf("volume %s: %w", it.name, err)
-				}
-			})
-		}
-		volWG.Wait()
-		errs = append(errs, volErrs...)
 	}
 	// And the image names the family gave (docker_image_scope_linux.go).
 	if _, err := s.removeScopeImages(ctx, socketImageKey(owner), false); err != nil {

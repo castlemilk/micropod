@@ -681,11 +681,13 @@ func (s *dockerEngine) containerDiskUsage(ctx context.Context, viewer string, la
 }
 
 // volumeDiskUsage lists the volumes viewer sees with the disk their files
-// take and how many of the containers viewer sees mount each.
+// take and how many of the containers viewer sees use each, counted as a
+// removal finds a volume in use (volumeRefsLocked).
 func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 	entries, _ := os.ReadDir(filepath.Join(volumeStore, "volumes"))
 	s.mu.Lock()
 	var rows []dockerDiskUsageVolume
+	refs := s.volumeRefsLocked(viewer)
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -694,13 +696,7 @@ func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 		if err != nil || !s.seesVolumeLocked(viewer, v) {
 			continue
 		}
-		var refs int64
-		for _, c := range s.containers {
-			if !c.removed && seesContainer(viewer, c) && c.mountsVolume(v.Name) {
-				refs++
-			}
-		}
-		rows = append(rows, dockerDiskUsageVolume{volumeInfo: v, UsageData: dockerVolumeUsage{RefCount: refs}})
+		rows = append(rows, dockerDiskUsageVolume{volumeInfo: v, UsageData: dockerVolumeUsage{RefCount: int64(refs[v.Name])}})
 	}
 	s.mu.Unlock()
 	out := make([]dockerDiskUsageVolume, len(rows))
@@ -730,17 +726,6 @@ func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 	}
 	wg.Wait()
 	return out
-}
-
-// mountsVolume reports whether c's configuration mounts the named volume.
-func (c *dockerContainer) mountsVolume(name string) bool {
-	mounts, _ := c.Config.mounts()
-	for _, m := range mounts {
-		if m.Type == "volume" && m.Source == name {
-			return true
-		}
-	}
-	return false
 }
 
 // treeDiskBytes is the disk the files below dir take, as du counts it: the

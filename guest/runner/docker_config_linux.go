@@ -46,10 +46,11 @@ type dockerMount struct {
 	// Virtio-FS share (dockerRecord.ExtraBindRoots): the bind resolves strictly
 	// below it via openMount.
 	extraRoot string
-	// copied: --volumes-from copied the mount from another container's
-	// record (resolveVolumesFrom), so a bind's source is already the host's
-	// spelling, which ownerView leaves as it is. Only a create sets it.
-	copied bool
+	// copiedFrom is the container (as --volumes-from named it) whose record
+	// the mount was copied from (resolveVolumesFrom), so a bind's source is
+	// already the host's spelling, which ownerView leaves as it is. Only a
+	// create sets it.
+	copiedFrom string
 }
 
 type dockerVolumeOptions struct {
@@ -116,7 +117,13 @@ type dockerConfig struct {
 	// AnonymousVolumes are the volumes the create made for Volumes and for
 	// mounts that name no volume (docker_create_options_linux.go): they go
 	// with the container on `rm -v` and on an AutoRemove exit.
-	AnonymousVolumes                        []string            `json:"MicropodAnonymousVolumes,omitempty"`
+	AnonymousVolumes []string `json:"MicropodAnonymousVolumes,omitempty"`
+	// InheritedVolumes are the anonymous volumes of the containers
+	// --volumes-from named (theirs, or inherited so) that the create mounts
+	// (resolveVolumesFrom): they go with the container as its own do, when
+	// nothing else uses them. The engine's record only, never in inspect; a
+	// record without it (an older engine's) inherited none.
+	InheritedVolumes                        []string            `json:"MicropodInheritedVolumes,omitempty"`
 	Healthcheck                             *dockerHealthConfig `json:",omitempty"`
 	Shell                                   []string            `json:",omitempty"`
 	Labels                                  map[string]string
@@ -132,15 +139,17 @@ type dockerConfig struct {
 // clearEngineFields drops what a create body said for the fields that are the
 // engine's record of a container rather than Docker options (those tagged
 // Micropod..., and a mount's VolumeOptions): the engine sets them itself, from
-// what the create asks for. Taken from a body, MicropodAnonymousVolumes would
-// name a volume, another job's or a path outside the volume store, for the
-// engine to remove with the container or when its create fails. What a
-// client may send in VolumeOptions (NoCopy) changes nothing here; a subpath
-// only the engine sets (dockerMount.VolumeOptions, ownerViewBinds), and one a
-// body names is refused with the rest of the mount's options.
+// what the create asks for. Taken from a body, MicropodAnonymousVolumes (or
+// MicropodInheritedVolumes) would name a volume, another job's or a path
+// outside the volume store, for the engine to remove with the container or
+// when its create fails. What a client may send in VolumeOptions (NoCopy)
+// changes nothing here; a subpath only the engine sets
+// (dockerMount.VolumeOptions, ownerViewBinds), and one a body names is
+// refused with the rest of the mount's options.
 func (c *dockerConfig) clearEngineFields() {
 	c.Aliases = nil
 	c.AnonymousVolumes = nil
+	c.InheritedVolumes = nil
 	for i := range c.HostConfig.Mounts {
 		c.HostConfig.Mounts[i].VolumeOptions = nil
 	}

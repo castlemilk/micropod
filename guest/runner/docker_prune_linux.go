@@ -13,8 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	leases "github.com/containerd/containerd/api/services/leases/v1"
@@ -197,6 +195,14 @@ func (s *dockerEngine) pruneContainers(w http.ResponseWriter, r *http.Request) e
 // named (Docker's too): what a volume prune takes without all=true.
 var anonymousVolume = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// volumePruneChunk is how many volumes a volume prune removes in one hold
+// of s.mu, which every other request on the machine waits for.
+const volumePruneChunk = 64
+
+// beforeVolumePruneHold runs before each hold of s.mu a volume prune takes;
+// a variable only so tests can act between its filtering and its removals.
+var beforeVolumePruneHold = func() {}
+
 // pruneVolumes serves POST /volumes/prune: the unused volumes the caller may
 // take that pass the filters; only anonymous ones unless the filter all is
 // true (API 1.42 and later, as Docker).
@@ -221,73 +227,67 @@ func (s *dockerEngine) pruneVolumes(w http.ResponseWriter, r *http.Request) erro
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	type removedVol struct {
-		name string
-		data string
+	takes := func(name string) bool {
+		v, err := inspectVolume(name)
+		return err == nil && prunable(ctx, v.createdBy, v.Labels) && f.keeps(v.Labels, time.Time{})
 	}
-	var removed []removedVol
+	// Filtered without s.mu: it reads every volume's metadata, and a prune
+	// on a machine with thousands of volumes must not stall every other
+	// request for that long.
+	var candidates []string
 	for _, e := range entries {
-		if !e.IsDir() || !all && !anonymousVolume.MatchString(e.Name()) {
-			continue
+		if e.IsDir() && (all || anonymousVolume.MatchString(e.Name())) && takes(e.Name()) {
+			candidates = append(candidates, e.Name())
 		}
+	}
+	chunk := volumePruneChunk
+	if makeVolumeTrash() != nil {
+		// No trash (a full OS disk): each removal deletes its data in place,
+		// under s.mu (removeVolumeLocked). One a hold, so that other
+		// requests run between them.
+		chunk = 1
+	}
+	// Removed a chunk per hold of s.mu, each counting references anew and
+	// inspecting each candidate again: since the filtering, one may have
+	// been mounted, removed or made again.
+	removal := &volumeRemoval{s: s, sizes: true}
+	var failed error
+	for names := range slices.Chunk(candidates, chunk) {
+		beforeVolumePruneHold()
 		s.mu.Lock()
-		v, err := inspectVolume(e.Name())
-		if err != nil || !prunable(ctx, v.createdBy, v.Labels) || !f.keeps(v.Labels, time.Time{}) || s.volumeInUse(v.Name) {
-			s.mu.Unlock()
-			continue
-		}
-		data, err := s.removeVolumeLocked(v.Name)
-		s.mu.Unlock()
-		if err != nil {
-			var api apiError
-			if errors.As(err, &api) && api.code == http.StatusConflict {
+		held := s.volumeRemovalLocked()
+		for _, name := range names {
+			if !takes(name) {
 				continue
 			}
-			// Sync and discard any volumes already unlinked before returning.
-			if len(removed) > 0 {
-				_ = syncVolumeNames()
-				for _, r := range removed {
-					_ = discardVolumeData(r.data)
+			if err := held.remove(name); err != nil {
+				var api apiError
+				if errors.As(err, &api) && api.code == http.StatusConflict {
+					continue // in use
 				}
+				failed = err
+				break
 			}
-			return err
 		}
-		removed = append(removed, removedVol{name: v.Name, data: data})
-	}
-	deleted := make([]string, 0, len(removed))
-	var reclaimed atomic.Int64
-	if len(removed) > 0 {
-		// Commit all pruned volume name removals in one sync outside s.mu,
-		// then measure and delete the trashed trees outside s.mu in parallel.
-		syncErr := syncVolumeNames()
-		errs := make([]error, len(removed))
-		workers := min(len(removed), 4)
-		jobs := make(chan int, len(removed))
-		for i := range removed {
-			jobs <- i
-		}
-		close(jobs)
-		var wg sync.WaitGroup
-		for range workers {
-			wg.Go(func() {
-				for i := range jobs {
-					d := removed[i].data
-					if d != "" {
-						reclaimed.Add(treeDiskBytesWorkers(d, max(dfConcurrency/workers, 2)))
-					}
-					errs[i] = discardVolumeData(d)
-				}
-			})
-		}
-		wg.Wait()
-		if err := errors.Join(append([]error{syncErr}, errs...)...); err != nil {
-			return err
-		}
-		for _, r := range removed {
-			deleted = append(deleted, r.name)
+		s.mu.Unlock()
+		removal.join(held)
+		if failed != nil {
+			break
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"VolumesDeleted": deleted, "SpaceReclaimed": reclaimed.Load()})
+	// One sync for every name the prune removed, then the trees are measured
+	// and deleted in parallel, all outside s.mu; what was removed before a
+	// failure is committed too.
+	if err := errors.Join(failed, removal.commit(true), removal.dataErr()); err != nil {
+		return err
+	}
+	deleted := make([]string, 0, len(removal.removed))
+	var reclaimed int64
+	for _, v := range removal.removed {
+		deleted = append(deleted, v.name)
+		reclaimed += v.size
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"VolumesDeleted": deleted, "SpaceReclaimed": reclaimed})
 	return nil
 }
 

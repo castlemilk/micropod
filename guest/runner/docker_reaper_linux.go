@@ -216,14 +216,15 @@ func (p *cleanupAPI) handle(w http.ResponseWriter, r *http.Request) error {
 			}
 			p.engine.mu.Lock()
 			v, err := inspectVolume(key)
-			var data string
+			removal := p.engine.volumeRemovalLocked()
 			if err == nil && p.owns(v.Labels) && (p.family == "" || v.createdBy == p.family) {
-				data, err = p.engine.removeVolumeLocked(key)
+				err = removal.remove(key)
 			} else if err == nil || errors.Is(err, os.ErrNotExist) {
 				err = fail(404, "unknown session volume")
 			}
 			p.engine.mu.Unlock()
-			if err := errors.Join(err, discardVolumeData(data)); err != nil {
+			// Durable before the answer, as DELETE /volumes/NAME is.
+			if err := errors.Join(err, removal.commit(true), removal.dataErr()); err != nil {
 				return err
 			}
 		default:
