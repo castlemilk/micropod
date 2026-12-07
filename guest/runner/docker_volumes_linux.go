@@ -196,7 +196,7 @@ func matchesLabels(labels map[string]string, filters []string) bool {
 	return true
 }
 func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path string) error {
-	root := filepath.Join(engineRoot, "volumes")
+	root := filepath.Join(volumeStore, "volumes")
 	if path == "/prune" && r.Method == "POST" {
 		return s.pruneVolumes(w, r)
 	}
