@@ -29,7 +29,8 @@ It is being built in stages. Anything it does not serve yet fails loudly, with d
 | 1, PR 2 | `login`, `logout` (Micropod's own login store, in the login keychain), `push` (`-a`, `-q`, `--platform`), `image push`, the login a `pull`, `run`, `create`, `push` and `search` send, `search` | served |
 | 1, PR 3 | `build` and `image build` through the engine's BuildKit (see "Building"), `builder build\|prune`, `buildx build\|ls\|inspect\|version\|use\|prune` (`create`, `rm` and `stop` refused: there is one builder), `save`, `load`, `import`, `export`, `commit`, `history` | served |
 | 1, PR 4 | `compose config\|version\|up\|down\|ps\|ls\|logs\|exec\|run\|build\|pull\|push\|create\|start\|stop\|restart\|kill\|pause\|unpause\|rm\|images\|top\|port\|events\|cp\|wait`, and `docker-compose` for each (see "Compose") | served |
-| later | `buildx bake\|imagetools\|du\|history`, `compose watch\|attach\|stats\|scale\|commit\|export\|volumes\|publish\|bridge`, `manifest`, `context export\|import\|update`, `update` and `container update` | not yet |
+| 2 | `buildx imagetools inspect` (`--raw`, `--format`), read through the engine (see "Registry reads") | served |
+| later | `buildx bake\|du\|history`, `buildx imagetools create`, `compose watch\|attach\|stats\|scale\|commit\|export\|volumes\|publish\|bridge`, `manifest` (`manifest inspect` included), `context export\|import\|update`, `update` and `container update` | not yet |
 | never | `swarm`, `stack`, `service`, `node`, `secret`, `config`, `plugin`, `trust`, `checkpoint` | refused by name: Micropod engines run no swarm or plugins |
 
 `docker --help` marks what is not served yet with `*` and what is refused with `-`.
@@ -40,11 +41,13 @@ What a CI job or a developer commonly runs, as this build serves it:
 | --- | --- |
 | `run`, `exec`, `ps`, `logs`, `inspect`, `cp`, `images`, `pull`, `push`, `login`, `logout`, `version`, `info` | served |
 | `build`, `buildx build\|ls\|inspect\|version\|use\|prune`, `builder build\|prune` | served |
+| `buildx imagetools inspect NAME` (`--raw`, `--format`) | served, read through the Micropod engine with the login a pull sends (see "Registry reads") |
 | `compose up\|down\|run\|logs\|ps\|build\|pull\|exec\|config` (and the rest of PR 4's list), `docker-compose …` | served, built in: `docker compose` needs no CLI plugin |
 | `network ls\|create\|rm\|inspect\|connect\|disconnect\|prune`, `volume ls\|create\|rm\|inspect\|prune` | served |
 | `system df\|prune\|events\|info`, `context ls\|show\|inspect\|use\|create\|rm` | served |
 | `buildx create\|rm\|stop` | refused, exit 1: Micropod engines build with their own BuildKit, so there is no other builder |
-| `buildx bake\|imagetools`, `compose watch`, `manifest`, `update`, `context export\|import\|update` | not yet: the command says it is not supported yet and lists what is, exit 1 |
+| `buildx bake`, `compose watch`, `manifest` (`manifest inspect` included), `update`, `context export\|import\|update` | not yet: the command says it is not supported yet and lists what is, exit 1 |
+| `buildx imagetools create` | not yet: the command says so and names `docker buildx build --platform linux/amd64,linux/arm64 --push -t NAME .`, which builds and pushes a multi-platform index, exit 1 |
 | Docker Desktop's own plugins (`scout`, `init`, `debug`, …) | docker's `unknown command`, exit 1, as docker without the plugin |
 
 `run` and `create` take every docker 29 flag and send it as docker does; the engine decides what a shared machine
@@ -263,7 +266,7 @@ docker does; `context create` refuses to copy a context that has some (TLS is no
 | `{{.Client.Version}}` | `27.5.1+micropod.<release>` | semver build metadata, which version comparisons ignore |
 | `{{.Client.APIVersion}}` | the negotiated Engine API version, at most 1.47 | The engine speaks 1.44 to 1.47 |
 | `docker info` Client | `Client: Micropod`, no plugins | compose and buildx are built in, not plugins |
-| `micropod-docker --micropod-serves` (hidden) | the served commands, e.g. `["build",…,"compose",…,"run",…,"wait"]` | what this build serves, for `micropod docker cli status` and the default-link switch |
+| `micropod-docker --micropod-serves` (hidden) | the served commands, e.g. `["build",…,"buildx imagetools inspect",…,"compose",…,"run",…,"wait"]` | what this build serves, for `micropod docker cli status` and the default-link switch |
 
 27.5.1 is the newest Docker release whose Engine API level this client speaks: its maximum is API 1.47, which Docker
 Engine 27.2 to 27.5 speak ([Docker's API version matrix](https://docs.docker.com/reference/api/engine/#api-version-matrix);
@@ -363,7 +366,7 @@ command they use.
 | `installed` | `~/.micropod/bin/docker` is Micropod's and its binary runs |
 | `path` | the `docker` this PATH reaches when it is Micropod's, else `~/.micropod/bin/docker` |
 | `version` | `docker --version`'s version |
-| `serves` | the docker commands this build serves, e.g. `["build",…,"compose",…,"run",…]`; every other docker command fails with "not supported yet" |
+| `serves` | the docker commands this build serves, e.g. `["build",…,"buildx imagetools inspect",…,"compose",…,"run",…]`: each served top-level command, and a group's subcommand served after the group was listed; every other docker command fails with "not supported yet" |
 | `winsOnPath` | the first `docker` on PATH is Micropod's |
 | `otherDocker` | the `docker` that comes before Micropod's on PATH, or the only one when Micropod's is not on PATH (null when none) |
 | `shadowedDocker` | a working docker that Micropod's links hide from a caller whose PATH lists their directory first (null when none) |
@@ -476,7 +479,7 @@ headless rig, is the 503 that says to unlock the keychain. Development builds ha
 
 | What | Where from, in order |
 | --- | --- |
-| the login `pull`, `run`, `create`, `push` and `search` send (`X-Registry-Auth`) | `DOCKER_AUTH_CONFIG` (docker's variable, which docker reads first too), Micropod's store, then `config.json`'s plaintext `auths` (read, never written); none (`{}`) otherwise, as docker sends |
+| the login `pull`, `run`, `create`, `push`, `search` and `buildx imagetools inspect` send (`X-Registry-Auth`) | `DOCKER_AUTH_CONFIG` (docker's variable, which docker reads first too), Micropod's store, then `config.json`'s plaintext `auths` (read, never written); none (`{}`) otherwise, as docker sends |
 | a login `docker login SERVER` tries before asking (no `-u`/`-p`) | Micropod's store, then a plaintext `config.json` entry; one that works is kept in Micropod's store |
 | a login docker keeps in a helper (`credsStore`, `credHelpers`) | not read: when the registry refuses a request, one more stderr line names the helper and says `docker login SERVER` gives Micropod a login |
 | an engine that is not Micropod's signed engine (see above) | `DOCKER_AUTH_CONFIG` and `config.json`'s plaintext `auths` only; Micropod's store is held back, with one stderr line |
@@ -530,6 +533,56 @@ dockerd's filters (`is-official`, `stars`, the deprecated `is-automated`), limit
 It sends no stored login there, since those go only to Micropod's engine; only the user's own login (`DOCKER_AUTH_CONFIG`,
 `config.json`) is sent. That request is HTTPS only, redirects included, and a login never follows a redirect to another
 host, a subdomain included.
+
+## Registry reads
+
+`docker buildx imagetools inspect NAME` prints an image as its registry holds it. `--raw` prints the manifest or index
+byte for byte as the registry served it, without a trailing newline, so its digest is the image's. The default output
+and `--format` are buildx v0.39.1's. `dockercli/internal/cli/imagetools_test.go` compares them with what that buildx
+printed for the same registry content (`dockercli/testdata/imagetools`): an OCI index of two platforms and their
+provenance attestations (`Platform: unknown/unknown` with their annotations), a single-platform Docker schema 2
+manifest, a Docker manifest list, an index its registry names `application/json`, digest references, and a missing
+tag. A name is parsed as every other command parses one (`alpine` is `docker.io/library/alpine:latest`).
+
+**How it reads.** buildx reads the registry itself, with the logins in docker's configuration. Micropod's stored
+logins go only to Micropod's engine (see "Registry logins"), so this command asks the engine to read, with the same
+`X-Registry-Auth` a pull sends: `DOCKER_AUTH_CONFIG`'s login, else Micropod's stored login on a verified connection to
+this Mac's engine, else `config.json`'s plaintext login. The engine reads with the resolver, hosts directory
+(`/etc/containerd/certs.d`) and TLS rules its pulls use: HTTPS, except a registry configured there as plain HTTP or
+skip-verify, and `localhost` on a port other than 443 as containerd allows. The engine's routes are Micropod's own,
+because Docker's `GET /distribution/{name}/json` returns a descriptor and platforms but not the manifest's bytes:
+
+| Route | What it answers |
+| --- | --- |
+| `GET /micropod/registry/manifest?ref=REF` | the manifest or index `REF` names (tag or digest), its bytes as served; `Content-Type` is the media type the registry named, `Docker-Content-Digest` its digest |
+| `GET /micropod/registry/blob?ref=REPO@DIGEST&size=N` | a blob of the repository (an image config, an attestation's statement) by digest |
+
+Both only read. Each answer is checked against its digest and is at most 4 MiB, Docker's limit for a manifest. A
+container's family socket serves them as it serves a pull, with the request's own login. A refusal is the registry's
+own words, as buildx prints them (`ERROR: registry.example/team/app:1: not found`), with the login hint when it may be
+for want of a login.
+
+**What `--format` reads.** `.Name` is the name as given. `.Manifest` is a single manifest's descriptor, or an index's
+descriptor with its `manifests` and `annotations`. `.Image` is the image's config, or a map of configs by platform for
+an image of more than one platform. `.Provenance` and `.SBOM` are the SLSA and SPDX predicates of its attestations,
+read only up to 4 MiB each. `json` indents by two spaces, as buildx's does. `{{json .}}`, `{{json .Manifest}}`,
+`{{json .Image}}`, `{{.Manifest.Digest}}` and `{{.Manifest}}` (the default output) print as buildx prints them. A
+template reads the images, configs and attestations only when it asks for `.Image`, `.SBOM` or `.Provenance`, so
+`{{.Manifest.Digest}}` costs one read. buildx reads them all first.
+
+**Not like buildx:**
+- An index entry's annotations are sorted; buildx prints them in a map's order.
+- A template error names the input `imagetools.tplInput` even for an image of more than one platform, where buildx says
+  `tplInputs`.
+- An OCI layout (`oci-layout://`) is not served yet.
+- An engine that does not serve the reads (an engine from before them, or another runtime) is named, with
+  what to do: update Micropod, or address the Micropod engine.
+- `imagetools create` is not served yet. Pushing a manifest list made of other images would need a new engine route
+  that writes to registries. `docker buildx build --platform linux/amd64,linux/arm64 --push -t NAME .` builds and
+  pushes a multi-platform index in one step.
+- `docker manifest inspect` is not served yet. Its output is not the registry's bytes: for a list, docker rebuilds a
+  Docker manifest list from each entry it fetches, and `-v` prints docker's own types. `docker buildx imagetools
+  inspect --raw` prints the manifest itself.
 
 ## Building
 
@@ -585,7 +638,7 @@ read files that `.dockerignore` excludes. `micropod-docker` offers no more than 
 
 **Not like buildx:**
 - `--call` and `--check` are not served yet.
-- `buildx bake`, `du`, `imagetools` and `history` are not served yet.
+- `buildx bake`, `du`, `history` and `imagetools create` are not served yet; `imagetools inspect` is (see "Registry reads").
 - `buildx create`, `rm` and `stop` are refused: Micropod engines build with their own BuildKit, so there is no other
   builder.
 - `buildx version` names Micropod's command and its BuildKit client, never Docker's buildx.

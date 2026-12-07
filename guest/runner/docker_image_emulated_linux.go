@@ -117,6 +117,39 @@ func (dockerRegistryResolver) resolve(ctx context.Context, ref string, auth *cri
 	if err != nil {
 		return ocispec.Descriptor{}, nil, err
 	}
+	resolver := newRegistryResolver(ctx, named, auth)
+	name, root, err := resolver.Resolve(ctx, named.String())
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	fetcher, err := resolver.Fetcher(ctx, name)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	return root, func(ctx context.Context, desc ocispec.Descriptor) ([]byte, error) {
+		return fetchRegistryBlob(ctx, fetcher, desc)
+	}, nil
+}
+
+// fetcher fetches content of ref's repository by descriptor, resolving
+// nothing: an image config is a blob, with no manifest to resolve.
+func (dockerRegistryResolver) fetcher(ctx context.Context, ref string, auth *cri.AuthConfig) (registryFetch, error) {
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil {
+		return nil, err
+	}
+	fetcher, err := newRegistryResolver(ctx, named, auth).Fetcher(ctx, named.String())
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, desc ocispec.Descriptor) ([]byte, error) {
+		return fetchRegistryBlob(ctx, fetcher, desc)
+	}, nil
+}
+
+// newRegistryResolver is containerd's resolver for named's registry, the
+// request's credentials sent to that registry alone.
+func newRegistryResolver(ctx context.Context, named reference.Named, auth *cri.AuthConfig) remotes.Resolver {
 	registry := pushRegistryHost(reference.Domain(named))
 	options := dockerconfig.HostOptions{
 		Credentials: func(host string) (string, string, error) {
@@ -132,18 +165,7 @@ func (dockerRegistryResolver) resolve(ctx context.Context, ref string, auth *cri
 	if dir := registryHostDir(); dir != "" {
 		options.HostDir = dockerconfig.HostDirFromRoot(dir)
 	}
-	resolver := docker.NewResolver(docker.ResolverOptions{Hosts: dockerconfig.ConfigureHosts(ctx, options)})
-	name, root, err := resolver.Resolve(ctx, named.String())
-	if err != nil {
-		return ocispec.Descriptor{}, nil, err
-	}
-	fetcher, err := resolver.Fetcher(ctx, name)
-	if err != nil {
-		return ocispec.Descriptor{}, nil, err
-	}
-	return root, func(ctx context.Context, desc ocispec.Descriptor) ([]byte, error) {
-		return fetchRegistryBlob(ctx, fetcher, desc)
-	}, nil
+	return docker.NewResolver(docker.ResolverOptions{Hosts: dockerconfig.ConfigureHosts(ctx, options)})
 }
 
 func fetchRegistryBlob(ctx context.Context, fetcher remotes.Fetcher, desc ocispec.Descriptor) ([]byte, error) {

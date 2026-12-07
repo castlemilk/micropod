@@ -240,7 +240,7 @@ func (c *CLI) buildxCommand() *cobra.Command {
 		refuse("create", "Create a new builder instance"), refuse("rm", "Remove one or more builder instances"),
 		refuse("stop", "Stop builder instance"),
 		c.subStub("buildx", "bake", "Build from a file"), c.subStub("buildx", "du", "Disk usage"),
-		c.subStub("buildx", "imagetools", "Commands to work on images in registry"),
+		c.imagetoolsCommand(),
 		c.subStub("buildx", "history", "Commands to work on build records"))
 	return group
 }

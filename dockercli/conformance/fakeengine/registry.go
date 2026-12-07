@@ -1,12 +1,17 @@
 package fakeengine
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/distribution/reference"
 )
 
 // The registry side of the world: one private registry whose login is
@@ -191,4 +196,79 @@ func (e *Engine) search(w http.ResponseWriter, r *http.Request) *apiError {
 	}
 	writeJSON(w, 200, out)
 	return nil
+}
+
+// RegistryObject is a manifest or index as a registry serves it.
+type RegistryObject struct {
+	MediaType string
+	Data      []byte
+}
+
+// Registry is what the engine's registry reads find (GET
+// /micropod/registry/manifest and /blob, as the Micropod engine serves them
+// for `docker buildx imagetools`): manifests by reference (tag or digest,
+// normalized), blobs by repository@digest; a private repository's need the
+// private registry's login.
+type Registry struct {
+	Manifests map[string]RegistryObject
+	Blobs     map[string][]byte
+	Private   map[string]bool
+}
+
+// SetRegistry gives the engine's registry reads what they find.
+func (e *Engine) SetRegistry(r *Registry) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.registry = r
+}
+
+// registryRead answers a registry read as the Micropod engine does: the
+// bytes as served, the media type the registry named, the digest, and the
+// registry's own words when it refuses.
+func (e *Engine) registryRead(w http.ResponseWriter, r *http.Request, blob bool) *apiError {
+	e.mu.Lock()
+	reg := e.registry
+	e.mu.Unlock()
+	if reg == nil {
+		return &apiError{501, "operation is unavailable on the Micropod native engine"}
+	}
+	ref := q(r, "ref")
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil {
+		return &apiError{400, fmt.Sprintf("invalid reference %q: %v", ref, err)}
+	}
+	named = reference.TagNameOnly(named)
+	repo := named.Name()
+	if reg.Private[repo] && !authorized(r) {
+		path := strings.TrimPrefix(repo, reference.Domain(named)+"/")
+		return &apiError{401, fmt.Sprintf("failed to authorize: failed to fetch anonymous token: unexpected status from GET "+
+			"request to https://%s/token?scope=repository%%3A%s%%3Apull&service=%s: 401 Unauthorized",
+			reference.Domain(named), url.QueryEscape(path), reference.Domain(named))}
+	}
+	if blob {
+		data, ok := reg.Blobs[named.String()]
+		if !ok {
+			return &apiError{404, named.String() + ": not found"}
+		}
+		if q(r, "size") != strconv.Itoa(len(data)) {
+			return &apiError{500, "the blob does not match the registry's descriptor"}
+		}
+		writeRegistry(w, "application/octet-stream", data)
+		return nil
+	}
+	obj, ok := reg.Manifests[named.String()]
+	if !ok {
+		return &apiError{404, named.String() + ": not found"}
+	}
+	writeRegistry(w, obj.MediaType, obj.Data)
+	return nil
+}
+
+func writeRegistry(w http.ResponseWriter, mediaType string, data []byte) {
+	sum := sha256.Sum256(data)
+	w.Header()["Content-Type"] = []string{mediaType}
+	w.Header().Set("Docker-Content-Digest", "sha256:"+hex.EncodeToString(sum[:]))
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(200)
+	_, _ = w.Write(data)
 }

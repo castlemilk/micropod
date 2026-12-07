@@ -219,8 +219,9 @@ func engineOwnRoute(raw string) bool {
 // scope themselves to the viewer (lookupFor, seesNetworkLocked,
 // seesVolumeLocked, systemDiskUsage); images and BuildKit are
 // the machine's (a build's own calls scoped by serveDockerBuildControl).
-// None of the engine's own routes is served, its BuildKit probe
-// (/micropod/buildkit) included: GET /version names the same capability.
+// None of the engine's own routes is served but a family's stats and the
+// registry reads (below), its BuildKit probe (/micropod/buildkit) included:
+// GET /version names the same capability.
 // dispatch still validates the API version.
 func delegatedRoute(method, raw string) bool {
 	path := strings.TrimPrefix(raw, "/")
@@ -260,8 +261,10 @@ func delegatedRoute(method, raw string) bool {
 		// inspect without --type asks for.
 		return method == http.MethodGet && strings.HasSuffix(path, "/json")
 	}
-	// The one engine route a family sees, scoped to it (stats_routes_linux.go).
-	return read && delegatedStatsRoute(path)
+	// The engine's own routes a family sees: its stats, scoped to it
+	// (stats_routes_linux.go), and the registry reads, which take the
+	// request's own login as a pull does (docker_registry_read_linux.go).
+	return read && (delegatedStatsRoute(path) || registryReadRoute(path))
 }
 
 // delegatedCreateLocked holds a create through viewer's socket to what the

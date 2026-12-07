@@ -85,6 +85,8 @@ type Engine struct {
 	anonymous int
 	// ephemeral counts the host ports the engine chose.
 	ephemeral int
+	// registry is what the registry reads find (SetRegistry).
+	registry *Registry
 }
 
 // Container is a container.
@@ -464,6 +466,10 @@ func (e *Engine) route(w http.ResponseWriter, r *http.Request, p string, body []
 		return e.commit(w, r)
 	case p == "/auth" && m == "POST":
 		return e.login(w, body)
+	case p == "/micropod/registry/manifest" && m == "GET":
+		return e.registryRead(w, r, false)
+	case p == "/micropod/registry/blob" && m == "GET":
+		return e.registryRead(w, r, true)
 	case p == "/build/prune" && m == "POST":
 		writeJSON(w, 200, map[string]any{"CachesDeleted": nil, "SpaceReclaimed": 0})
 	case parts[0] == "plugins":

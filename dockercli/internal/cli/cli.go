@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -309,8 +310,13 @@ func unsupportedError(cmd command, args []string) error {
 
 func isGroup(cmd command) bool { return cmd.group == groupManagement || cmd.group == groupSwarm }
 
+// servedSubcommands are subcommands served in a group that was already
+// listed while they were not: named, so that `--micropod-serves` and
+// `micropod docker cli status` show them.
+var servedSubcommands = []string{"buildx imagetools inspect"}
+
 func servedNames() []string {
-	var names []string
+	names := slices.Clone(servedSubcommands)
 	for _, cmd := range commands {
 		if cmd.served {
 			names = append(names, cmd.name)
