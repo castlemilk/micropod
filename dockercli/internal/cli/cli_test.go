@@ -3,9 +3,15 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/castlemilk/micropod/dockercli/internal/cassette"
@@ -301,6 +307,57 @@ func TestTLSIsRefusedByName(t *testing.T) {
 	r := f.run(nil, "--tlsverify", "version")
 	if r.code != 1 || !strings.Contains(r.err, "TLS to the engine (--tls, --tlsverify) is not supported yet") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// An endpoint docker reaches over TLS is refused before anything is sent,
+// MICROPOD_DOCKER_PASSTHROUGH=1 or not. Plain HTTP to it would let whoever
+// answers on that address (as this listener does) be the engine, and a
+// pull hands it X-Registry-Auth: config.json's login, in the clear.
+func TestPassthroughNeverSendsATLSEndpointPlainText(t *testing.T) {
+	var mu sync.Mutex
+	var received []string
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		received = append(received, r.Method+" "+r.URL.Path+" X-Registry-Auth="+r.Header.Get("X-Registry-Auth"))
+		mu.Unlock()
+		w.Header().Set("Api-Version", "1.47")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "{}")
+	}))
+	t.Cleanup(plain.Close)
+	f := newFixture(t, "micropod-engine")
+	auth := base64.StdEncoding.EncodeToString([]byte("user:secret"))
+	if err := os.WriteFile(filepath.Join(f.config, "config.json"),
+		[]byte(`{"auths":{"private.example":{"auth":"`+auth+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := "tcp://" + plain.Listener.Addr().String()
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		args []string
+		hint string
+	}{
+		{"DOCKER_HOST", map[string]string{"DOCKER_HOST": host, "DOCKER_TLS_VERIFY": "1"}, nil, "unset DOCKER_HOST"},
+		{"--context default", map[string]string{"DOCKER_HOST": host, "DOCKER_TLS_VERIFY": "1"},
+			[]string{"--context", "default"}, "unset DOCKER_HOST"},
+		{"-H", map[string]string{"DOCKER_TLS": "1"}, []string{"-H", host}, "leave out -H"},
+	} {
+		for _, passthrough := range []string{"1", ""} {
+			env := map[string]string{"MICROPOD_DOCKER_PASSTHROUGH": passthrough}
+			maps.Copy(env, tc.env)
+			r := f.run(env, append(tc.args, "pull", "private.example/team/app:1")...)
+			if r.code != 1 || !strings.Contains(r.err, ": TLS to the engine is not supported yet\n") ||
+				!strings.Contains(r.err, "a docker CLI that speaks TLS for it, or "+tc.hint+" for the Micropod engine") {
+				t.Errorf("%s, passthrough %q: %+v", tc.name, passthrough, r)
+			}
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) > 0 {
+		t.Fatalf("sent in plain text to a TLS endpoint:\n%s", strings.Join(received, "\n"))
 	}
 }
 
