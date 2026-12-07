@@ -56,7 +56,7 @@ func withPing(c *cassette.Cassette, version string) *cassette.Cassette {
 
 func TestNegotiatesTheLowerOfBothVersionsAndPrefixesRequests(t *testing.T) {
 	for _, tc := range []struct{ server, want string }{
-		{"1.47", "1.47"}, {"1.52", "1.47"}, {"1.45", "1.45"}, {"", "1.44"},
+		{"1.47", "1.47"}, {"1.52", "1.47"}, {"1.45", "1.45"}, {"", "1.47"}, {"not-a-version", "1.47"},
 	} {
 		s := serve(t, withPing(load(t, "micropod-engine"), tc.server))
 		c, err := New(s.Host, Options{})
@@ -88,6 +88,34 @@ func TestNegotiatesTheLowerOfBothVersionsAndPrefixesRequests(t *testing.T) {
 	}
 }
 
+// A ping the engine refuses (a socket proxy that denies /_ping) fails
+// nothing, as with docker's client: the version is what the refusal named,
+// else this client's maximum, and the engine is no Micropod engine.
+func TestARefusedPingFailsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		header map[string]string
+		want   string
+	}{
+		{map[string]string{"Api-Version": "1.45"}, "1.45"},
+		{nil, "1.47"},
+	} {
+		s := serve(t, &cassette.Cassette{Name: "denied ping", Interactions: []cassette.Interaction{
+			{Method: "HEAD", Path: "/_ping", Status: 403, Headers: tc.header},
+			{Method: "GET", Path: "/_ping", Status: 403, Headers: tc.header, Body: []byte(`{"message":"denied"}`)},
+		}})
+		c, _ := New(s.Host, Options{})
+		got, err := c.APIVersion(context.Background())
+		if err != nil || got != tc.want {
+			t.Fatalf("%v: negotiated %q, %v; want %q", tc.header, got, err, tc.want)
+		}
+		c, _ = New(s.Host, Options{})
+		id, err := c.Identify(context.Background())
+		if v, _ := c.Negotiated(); err != nil || id.Micropod || v != tc.want {
+			t.Fatalf("%v: identified %+v, %v, version %q", tc.header, id, err, v)
+		}
+	}
+}
+
 func TestDockerAPIVersionSkipsNegotiation(t *testing.T) {
 	s := serve(t, load(t, "micropod-engine"))
 	c, err := New(s.Host, Options{APIVersion: "v1.44"})
@@ -111,15 +139,18 @@ func TestDockerAPIVersionSkipsNegotiation(t *testing.T) {
 	}
 }
 
-func TestIdentifiesAMicropodEngineByHeaderThenByVersion(t *testing.T) {
+// A Micropod engine is known by its ping header alone: identification asks
+// nothing but /_ping, so an engine that is not Micropod's (or a fixture
+// that answers only what docker asks) gets no other request from it. An
+// engine from before the header (0.14) counts as another engine.
+func TestIdentifiesAMicropodEngineByItsPingHeaderAlone(t *testing.T) {
 	for _, tc := range []struct {
 		cassette string
 		micropod bool
-		via      string
 	}{
-		{"micropod-engine", true, "ping header"},
-		{"micropod-engine-before-identity-header", true, "version"},
-		{"other-engine", false, "version"},
+		{"micropod-engine", true},
+		{"micropod-engine-before-identity-header", false},
+		{"other-engine", false},
 	} {
 		s := serve(t, load(t, tc.cassette))
 		c, err := New(s.Host, Options{})
@@ -130,11 +161,52 @@ func TestIdentifiesAMicropodEngineByHeaderThenByVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if id.Micropod != tc.micropod || id.Via != tc.via {
-			t.Fatalf("%s: %+v, want micropod=%v via %q", tc.cassette, id, tc.micropod, tc.via)
+		if id.Micropod != tc.micropod {
+			t.Fatalf("%s: %+v, want micropod=%v", tc.cassette, id, tc.micropod)
 		}
 		if _, ok := c.Negotiated(); !ok {
 			t.Fatalf("%s: identification negotiates too", tc.cassette)
+		}
+		for _, r := range s.Requests() {
+			if r.Path != "/_ping" {
+				t.Fatalf("%s: identification asked %s %s", tc.cassette, r.Method, r.Path)
+			}
+		}
+	}
+}
+
+// The ping is docker's client's: HEAD, and GET only when HEAD fails or
+// answers anything but 200, whose headers then negotiate.
+func TestPingFallsBackToGETAsDockersClientDoes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		head  int
+		want  string
+		pings []string
+	}{
+		{"HEAD answered", 200, "1.45", []string{"HEAD"}},
+		{"HEAD 204 without headers", 204, "1.46", []string{"HEAD", "GET"}},
+		{"HEAD not allowed", 405, "1.46", []string{"HEAD", "GET"}},
+	} {
+		headHeaders := map[string]string{"Api-Version": "1.45"}
+		if tc.head != 200 {
+			headHeaders = nil
+		}
+		s := serve(t, &cassette.Cassette{Name: tc.name, Interactions: []cassette.Interaction{
+			{Method: "HEAD", Path: "/_ping", Status: tc.head, Headers: headHeaders},
+			{Method: "GET", Path: "/_ping", Headers: map[string]string{"Api-Version": "1.46"}, Text: "OK"},
+		}})
+		c, _ := New(s.Host, Options{})
+		got, err := c.APIVersion(context.Background())
+		if err != nil || got != tc.want {
+			t.Fatalf("%s: negotiated %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+		var methods []string
+		for _, r := range s.Requests() {
+			methods = append(methods, r.Method)
+		}
+		if strings.Join(methods, " ") != strings.Join(tc.pings, " ") {
+			t.Fatalf("%s: pinged %v, want %v", tc.name, methods, tc.pings)
 		}
 	}
 }

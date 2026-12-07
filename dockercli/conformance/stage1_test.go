@@ -29,10 +29,11 @@ func anyRequests(why string, s Step) Step { s.AnyRequests = why; return s }
 
 const whyVersion = "the Client section names Micropod and its own version"
 
-// gamma64 is read paths against a cassette recorded from a real Micropod
-// engine (a Micropod-only rig, engine 2baaf607f69d), sanitized: times moved to
-// 2019, the home directory and host renamed.
-var gamma64 = Case{Name: "micropod-engine-reads", Engine: "micropod-gamma64", Recorded: true, Steps: onEngine(
+// engineRecorded is read paths against a cassette recorded from a real
+// Micropod engine (a Micropod-only rig, engine 2baaf607f69d), sanitized:
+// times moved to 2019, the home directory and host renamed; and edited
+// (the cassette's "edited" says how).
+var engineRecorded = Case{Name: "micropod-engine-reads", Engine: "micropod-engine-with-ping-header", Recorded: true, Steps: onEngine(
 	exact("ps", "-a", "--filter", "label=io.micropod.conformance=1"),
 	exact("ps", "-a", "--filter", "label=io.micropod.conformance=1", "--format", "json"),
 	exact("ps", "-a", "--filter", "label=io.micropod.conformance=1", "--format",
@@ -61,7 +62,7 @@ var gamma64 = Case{Name: "micropod-engine-reads", Engine: "micropod-gamma64", Re
 )}
 
 var stage1 = []Case{
-	gamma64,
+	engineRecorded,
 	fake("ps",
 		exact("ps"),
 		exact("ps", "-a"),

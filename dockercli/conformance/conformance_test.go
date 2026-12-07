@@ -130,6 +130,10 @@ type Output struct {
 	// Requests are what the command asked the fake engine (pings,
 	// /version and /info left out), normalized and sorted.
 	Requests []string `json:"requests,omitempty"`
+	// asked is every request the command made of the case's engine, fake
+	// or cassette, as "METHOD /path" without the version prefix: what the
+	// guards below check (not recorded).
+	asked []string
 }
 
 type printedOutput struct {
@@ -215,7 +219,6 @@ const (
 	whyClient      = "the Client section names Micropod and its own version"
 	whyDefaultHost = "the default context's endpoint is the Micropod machine's socket, not /var/run/docker.sock"
 	whyNotYet      = "Micropod's docker does not serve this yet; it says so, with docker's exit code"
-	whyNotMicropod = "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so"
 )
 
 // cases is the Stage 0 matrix.
@@ -270,15 +273,13 @@ var cases = []Case{
 		{Args: []string{"info", "--format", "{{.ServerVersion}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}"}, Mode: Exact},
 	}},
 	{Name: "engine-other", Engine: "other-engine", Steps: []Step{
-		{Args: []string{"-H", "{ENGINE}", "version"}, Mode: Divergent,
-			Why: whyClient + "; an explicit endpoint that is not a Micropod engine is used, with one stderr line"},
-		{Args: []string{"-H", "{ENGINE}", "version", "--format", "{{json .Server}}"}, Mode: Stdout, Why: whyNotMicropod},
-		{Args: []string{"-H", "{ENGINE}", "info"}, Mode: Divergent,
-			Why: whyClient + "; an explicit endpoint that is not a Micropod engine is used, with one stderr line"},
+		{Args: []string{"-H", "{ENGINE}", "version"}, Mode: Server, Why: whyClient},
+		{Args: []string{"-H", "{ENGINE}", "version", "--format", "{{json .Server}}"}, Mode: Exact},
+		{Args: []string{"-H", "{ENGINE}", "info"}, Mode: Server, Why: whyClient},
 		{Args: []string{"version", "--format", "{{json .Server}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}"},
-			Mode: Stdout, Why: whyNotMicropod},
+			Mode: Exact},
 		{Args: []string{"info", "--format", "{{.ServerVersion}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}"},
-			Mode: Stdout, Why: whyNotMicropod},
+			Mode: Exact},
 		{Args: []string{"info", "--format", "{{.ServerVersion}}"}, Env: map[string]string{"DOCKER_HOST": "{ENGINE}", "MICROPOD_DOCKER_PASSTHROUGH": "1"},
 			Mode: Exact},
 	}},
@@ -386,6 +387,10 @@ func runMicropod(e runEnv, st Step) Output {
 		args[i] = e.expand(a)
 	}
 	e.resetRequests()
+	before := 0
+	if e.engine != nil {
+		before = len(e.engine.Requests())
+	}
 	restore := setenv(env)
 	if e.creds != nil {
 		credentials.TestSockets = &credentials.Sockets{Registry: e.creds.Registry, API: e.creds.API}
@@ -417,7 +422,70 @@ func runMicropod(e runEnv, st Step) Output {
 	// expectation (only Micropod's own output names it).
 	stdout := sortLines(strings.ReplaceAll(out.String(), runtime.Version(), "<GO-VERSION>"), st.SortLines)
 	return Output{Stdout: e.normalize(stdout, st.Loose), Stderr: e.normalize(sortLines(errOut.String(), st.SortStderr), st.Loose), Code: code,
-		Requests: e.requests()}
+		Requests: e.requests(), asked: e.asked(before)}
+}
+
+// asked is every request made of the case's engine since the cassette had
+// served before of them (the fake's are reset per command).
+func (e runEnv) asked(before int) []string {
+	var out []string
+	if e.fake != nil {
+		for _, r := range e.fake.Requests() {
+			out = append(out, r.Method+" "+r.Path)
+		}
+	}
+	if e.engine != nil {
+		for _, r := range e.engine.Requests()[before:] {
+			path := r.Path
+			if r.Version != "" {
+				path = strings.TrimPrefix(path, "/v"+r.Version)
+			}
+			out = append(out, r.Method+" "+path)
+		}
+	}
+	return out
+}
+
+// commandOf is a step's docker command: its first word that is neither a
+// global flag nor a global flag's value, and for a management command the
+// subcommand too ("volume inspect").
+func commandOf(args []string) string {
+	var words []string
+	for i := 0; i < len(args) && len(words) < 2; i++ {
+		switch a := args[i]; {
+		case len(words) == 0 && (a == "-H" || a == "--host" || a == "-c" || a == "--context" || a == "--config" ||
+			a == "-l" || a == "--log-level"):
+			i++
+		case strings.HasPrefix(a, "-"):
+		case len(words) == 1 && !slices.Contains([]string{"container", "image", "volume", "network", "system"}, words[0]):
+			return words[0]
+		default:
+			words = append(words, a)
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// noVersionRequest are the commands docker 29.10.1 sends no GET /version
+// for, whatever the engine: those the plain-docker-engine case records
+// (info, inspect, volume inspect) and ps and images, checked by hand
+// against the same fixture. The recorded requests leave /version out (for
+// both clients, by construction), so this is how a probe of Micropod's
+// shows; other commands may ask it (buildx's docker driver asks the
+// server's version for build, buildx ls and buildx inspect).
+var noVersionRequest = map[string]bool{"info": true, "inspect": true, "volume inspect": true, "ps": true,
+	"images": true}
+
+// strayRequests are the GET /version requests of a step whose command
+// docker never asks it for.
+func strayRequests(st Step, o Output) []string {
+	var stray []string
+	for _, r := range o.asked {
+		if r == "GET /version" && noVersionRequest[commandOf(st.Args)] {
+			stray = append(stray, r)
+		}
+	}
+	return stray
 }
 
 // setenv sets the process environment the command also reads directly
@@ -701,6 +769,9 @@ func TestConformance(t *testing.T) {
 			}
 			for i, st := range c.Steps {
 				got := runMicropod(micropod, st)
+				if stray := strayRequests(st, got); len(stray) > 0 {
+					t.Errorf("%s %v: asks %v, which docker does not ask for this command", c.Name, st.Args, stray)
+				}
 				if *update {
 					st.Micropod = &got
 					if oracle != "" {

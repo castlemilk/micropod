@@ -1,0 +1,40 @@
+{
+  "name": "A plain Docker Engine API fixture (synthetic), as another repository's tests serve one: /_ping (HEAD and GET, API-Version 1.47), /info, one container's and one volume's inspect, and nothing else; no Micropod-Engine header",
+  "interactions": [
+    {
+      "method": "HEAD",
+      "path": "/_ping",
+      "status": 200,
+      "headers": {
+        "Api-Version": "1.47"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/_ping",
+      "status": 200,
+      "headers": {
+        "Api-Version": "1.47"
+      },
+      "text": "OK"
+    },
+    {
+      "method": "GET",
+      "path": "/info",
+      "status": 200,
+      "body": {"ID":"fixture","Name":"fixture-host","ServerVersion":"28.5.2","OperatingSystem":"Fixture Linux","OSType":"linux","Architecture":"aarch64","NCPU":4,"MemTotal":8589934592,"Containers":1,"ContainersRunning":1,"Images":1,"Driver":"overlayfs","DockerRootDir":"/var/lib/docker","Swarm":{"LocalNodeState":"inactive","ControlAvailable":false}}
+    },
+    {
+      "method": "GET",
+      "path": "/containers/fixture-app/json",
+      "status": 200,
+      "body": {"Id":"4f7c0a4e1b2d3c4b5a69788766554433221100ffeeddccbbaa99887766554433","Name":"/fixture-app","Created":"2019-06-01T00:00:00Z","State":{"Status":"running","Running":true,"Paused":false,"Restarting":false,"OOMKilled":false,"Dead":false,"Pid":42,"ExitCode":0,"Error":"","StartedAt":"2019-06-01T00:00:01Z","FinishedAt":"0001-01-01T00:00:00Z"},"Image":"sha256:1e2d3c4b5a69788766554433221100ffeeddccbbaa998877665544332211ff00","Config":{"Image":"alpine:3.20","Labels":{"app":"fixture"}},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[{"Type":"volume","Name":"fixture-data","Source":"/var/lib/docker/volumes/fixture-data/_data","Destination":"/data","Driver":"local","Mode":"z","RW":true,"Propagation":""}]}
+    },
+    {
+      "method": "GET",
+      "path": "/volumes/fixture-data",
+      "status": 200,
+      "body": {"CreatedAt":"2019-06-01T00:00:00Z","Driver":"local","Labels":{"app":"fixture"},"Mountpoint":"/var/lib/docker/volumes/fixture-data/_data","Name":"fixture-data","Options":null,"Scope":"local"}
+    }
+  ]
+}

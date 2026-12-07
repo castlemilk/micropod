@@ -56,7 +56,10 @@ type Interaction struct {
 // Cassette is a recorded engine.
 type Cassette struct {
 	// Name says what was recorded, where and when.
-	Name         string        `json:"name"`
+	Name string `json:"name"`
+	// Edited says what was changed by hand after recording ("" for a pure
+	// recording).
+	Edited       string        `json:"edited,omitempty"`
 	Interactions []Interaction `json:"interactions"`
 }
 

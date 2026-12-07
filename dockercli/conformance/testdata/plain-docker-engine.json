@@ -1,0 +1,135 @@
+{
+  "name": "plain-docker-engine",
+  "engine": "plain-docker-engine",
+  "steps": [
+    {
+      "args": [
+        "-H",
+        "{ENGINE}",
+        "info",
+        "--format",
+        "{{.ServerVersion}} {{.Name}} {{.OSType}}/{{.Architecture}}"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "28.5.2 fixture-host linux/aarch64\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "28.5.2 fixture-host linux/aarch64\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "-H",
+        "{ENGINE}",
+        "inspect",
+        "--format",
+        "{{.Name}} {{.State.Status}} {{.Config.Image}}",
+        "fixture-app"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "/fixture-app running alpine:3.20\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "/fixture-app running alpine:3.20\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "-H",
+        "{ENGINE}",
+        "volume",
+        "inspect",
+        "--format",
+        "{{.Name}} {{.Driver}} {{.Mountpoint}}",
+        "fixture-data"
+      ],
+      "mode": "exact",
+      "micropod": {
+        "stdout": "fixture-data local /var/lib/docker/volumes/fixture-data/_data\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "fixture-data local /var/lib/docker/volumes/fixture-data/_data\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "info",
+        "--format",
+        "{{.ServerVersion}}"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "28.5.2\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "28.5.2\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "inspect",
+        "--format",
+        "{{json .Mounts}}",
+        "fixture-app"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "[{\"Type\":\"volume\",\"Name\":\"fixture-data\",\"Source\":\"/var/lib/docker/volumes/fixture-data/_data\",\"Destination\":\"/data\",\"Driver\":\"local\",\"Mode\":\"z\",\"RW\":true,\"Propagation\":\"\"}]\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "[{\"Type\":\"volume\",\"Name\":\"fixture-data\",\"Source\":\"/var/lib/docker/volumes/fixture-data/_data\",\"Destination\":\"/data\",\"Driver\":\"local\",\"Mode\":\"z\",\"RW\":true,\"Propagation\":\"\"}]\n",
+        "stderr": "",
+        "code": 0
+      }
+    },
+    {
+      "args": [
+        "volume",
+        "inspect",
+        "--format",
+        "{{json .Labels}}",
+        "fixture-data"
+      ],
+      "env": {
+        "DOCKER_HOST": "{ENGINE}"
+      },
+      "mode": "exact",
+      "micropod": {
+        "stdout": "{\"app\":\"fixture\"}\n",
+        "stderr": "",
+        "code": 0
+      },
+      "oracle": {
+        "stdout": "{\"app\":\"fixture\"}\n",
+        "stderr": "",
+        "code": 0
+      }
+    }
+  ]
+}

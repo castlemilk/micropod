@@ -20,18 +20,21 @@
 //     saying how to address the Micropod engine. A command that can change
 //     or remove something never lands on an engine nobody addressed (on a
 //     rig, the shared CI engine).
-//   - Every other endpoint, explicit or ambient (any tcp://, any unix
-//     socket that answers, another runtime): used as configured, with one
-//     stderr line saying it is not the Micropod engine.
+//   - Every other endpoint (any tcp://, any unix socket that answers,
+//     another runtime): used as configured. Named explicitly (-H,
+//     --context), silently, as docker would; chosen by the environment or
+//     the current context, with one stderr line saying it is not the
+//     Micropod engine, on a terminal only, so a script that reads stderr
+//     sees what docker prints.
 //   - An endpoint this command cannot reach at all (ssh://, npipe://, TLS):
 //     an error naming it. Nothing falls back to the local engine, and a TLS
 //     endpoint is refused under passthrough too: plain HTTP to it would
 //     carry what docker sends encrypted (a registry login among it).
 //   - A context that does not exist: docker's error.
 //
-// "Answers as a Micropod engine" is the Micropod-Engine header on /_ping,
-// or, from an engine older than the header, Platform.Name "Micropod" in
-// GET /version.
+// "Answers as a Micropod engine" is the Micropod-Engine header on /_ping:
+// the ping docker's client makes anyway, so no endpoint is asked anything
+// docker would not ask it.
 package endpoint
 
 import (
@@ -210,8 +213,11 @@ func MachineHost(getenv func(string) string, home string) string {
 type Decision struct {
 	Host    string
 	Context string
-	// Notice is the one stderr line, or "".
+	// Notice is the one stderr line, or "": the endpoint was replaced.
 	Notice string
+	// Aside is a stderr line for a terminal only, or "": an ambient
+	// endpoint that is not the Micropod engine, used as configured.
+	Aside string
 	// Identity is the identification of Host when one was made.
 	Identity *engine.Identity
 }
@@ -264,16 +270,12 @@ func Decide(ctx context.Context, r Resolved, passthrough, readOnly bool, machine
 	if err == nil {
 		d.Identity = &id
 	}
-	switch {
-	case r.Source.Explicit():
-		d.Notice = fmt.Sprintf("micropod docker: %s does not answer as a Micropod engine; using it because it was "+
-			"given explicitly", describe(r))
-	default:
+	if !r.Source.Explicit() {
 		hint := wayBack(r.Source) + " for the Micropod engine"
 		if r.Source == SourceConfig {
 			hint = "`docker context use default` switches to the Micropod engine"
 		}
-		d.Notice = fmt.Sprintf("micropod docker: %s does not answer as a Micropod engine; using it as configured "+
+		d.Aside = fmt.Sprintf("micropod docker: %s does not answer as a Micropod engine; using it as configured "+
 			"(%s; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)", describe(r), hint)
 	}
 	return d, nil

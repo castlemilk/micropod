@@ -108,7 +108,7 @@ func TestAPrunesQuestionNamesAnEngineThatIsNotMicropods(t *testing.T) {
 		Streams{In: strings.NewReader("n\n"), Out: &out, Err: &errOut}, func(k string) string { return env[k] })
 	want := "WARNING! This will remove all stopped containers.\nThis acts on the engine at " + other.Host +
 		", which is not a Micropod engine.\nAre you sure you want to continue? [y/N] "
-	if code != 0 || out.String() != want || !strings.Contains(errOut.String(), "does not answer as a Micropod engine") {
+	if code != 0 || out.String() != want || errOut.String() != "" {
 		t.Fatalf("exit %d\nstdout %q\nstderr %q\nwant stdout %q", code, out.String(), errOut.String(), want)
 	}
 	// On the Micropod engine, docker's question as docker asks it.

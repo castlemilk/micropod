@@ -108,7 +108,8 @@ and updates leave it unlinked until `install` is run again.
 
 Anything it does not serve fails with "not supported yet" and docker's exit code. A command reaches the machine's socket
 unless an endpoint was configured: one that answers as a Micropod engine (a Cuttlefish runner's socket, for example) is
-used silently; any other is used as configured with one stderr line saying it is not the Micropod engine; only a local
+used silently; any other is used as configured (named with `-H` or `--context`, silently, as docker uses it; chosen by
+the environment or the current context, with one stderr line on a terminal saying it is not the Micropod engine); only a local
 socket that is gone or refuses connections is replaced by the machine's, with one stderr line, and only for a command
 that changes nothing (`ps`, `images`, `inspect`, `logs`, …); any other command fails as docker fails, with a line naming
 `docker context use micropod`.

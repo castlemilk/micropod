@@ -233,18 +233,29 @@ rule, which never replaces an engine someone configured:
 | nothing chose one (the default) | the machine's socket, `~/.micropod/hvf/run/docker.sock` (`MICROPOD_HVF_ROOT` moves it), silently |
 | it answers as a Micropod engine | used, silently |
 | `DOCKER_HOST`, `DOCKER_CONTEXT` or the current context names a local unix socket that is missing or refuses connections (a removed runtime, a stale context) | a command that changes nothing (`ps`, `images`, `inspect`, `logs`, `events`, `stats`, `version`, `info`, `system df`, the `ls` and `inspect` of each object): replaced by the machine's socket, with one stderr line, `micropod docker: DOCKER_HOST=… is not answering (no such socket); using the Micropod engine at … instead`. Every other command (`run`, `create`, `start`, `stop`, `rm`, `rmi`, `tag`, `pull`, `cp`, `exec`, every prune, every create and rm of a volume or network, …): docker's failure to connect, exit 1, and one line saying how to address the Micropod engine (`docker context use micropod`, or unset `DOCKER_HOST` or `DOCKER_CONTEXT`). A command that can change or remove something never lands on an engine nobody addressed; on a rig that would be the shared CI engine. `dockercli/internal/cli/access.go` classifies every command, and a command it does not classify counts as one that changes things |
-| any other endpoint, from the command line or the environment: every `tcp://`, any unix socket that answers (another runtime) | used as configured, with one stderr line saying it is not the Micropod engine and how to reach it |
+| any other endpoint (every `tcp://`, any unix socket that answers, another runtime), named on the command line (`-H`, `--context`) | used as given, silently, as docker uses it |
+| any other endpoint chosen by `DOCKER_HOST`, `DOCKER_CONTEXT` or the current context | used as configured; when stderr is a terminal, one stderr line saying it is not the Micropod engine and how to reach it. On a pipe stderr is docker's, so a script that reads it sees what docker prints |
 | an endpoint this command cannot reach: `ssh://`, `npipe://`, a context with TLS material, a `tcp://` host (`-H`, `DOCKER_HOST`, the default context) under `DOCKER_TLS_VERIFY` or `DOCKER_TLS` | an error that names it, and for TLS a second line saying to use a docker CLI that speaks TLS or how to address the Micropod engine; nothing falls back to the local engine |
 | a context that does not exist | docker's error (`Failed to initialize: unable to resolve docker endpoint: …`) |
 | `MICROPOD_DOCKER_PASSTHROUGH=1` | used as docker resolved it, silently; an endpoint docker reaches over TLS is still refused, never sent plain HTTP (a pull's registry login would travel in the clear) |
 
-An endpoint answers as a Micropod engine when its `/_ping` carries the `Micropod-Engine` header, or, for an engine
-older than the header, when `GET /version` names the platform `Micropod`. That holds for the machine's socket, its
-canonical link `~/.micropod/docker.sock`, a container's family socket, and any proxy that forwards `/_ping`, such as a
-Cuttlefish runner's socket. So a runner whose Docker configuration selects its own socket keeps it, a shell that still
-points at a removed runtime's socket reaches the engine, and an engine someone chose on purpose (a build box over
-`tcp://`, another runtime) is used, with a line that says it is not Micropod's. The identity check is the ping that API
-version negotiation needs anyway, bounded by 3 s.
+An endpoint answers as a Micropod engine when its `/_ping` carries the `Micropod-Engine` header, which every Micropod
+engine since 0.15 sends. That holds for the machine's socket, its canonical link `~/.micropod/docker.sock`, a
+container's family socket, and any proxy that forwards `/_ping`, such as a Cuttlefish runner's socket. So a runner
+whose Docker configuration selects its own socket keeps it, a shell that still points at a removed runtime's socket
+reaches the engine, and an engine someone chose on purpose (a build box over `tcp://`, another runtime) is used as
+docker uses it. The identity check is the ping that API version negotiation needs anyway (HEAD,
+then GET when HEAD fails or answers anything but 200, as docker's client pings), bounded by 3 s, and nothing else: an
+engine that is not Micropod's is asked only what docker would ask it, so `docker info`, `inspect` and `volume inspect`
+against a test's fixture that answers just `/_ping`, `/info` and those inspects work as with docker
+(`conformance/plain_engine_test.go`). Through 0.16 an engine without the header was also asked `GET /version` for its
+platform name, which such a fixture answers 404. A ping the endpoint answers with an error status (a socket proxy that
+denies `/_ping`) fails nothing, as with docker's client: the command negotiates the version that answer names, else this
+client's maximum (1.47; also for an `API-Version` that is not a version), and runs. Only an endpoint that cannot be
+reached fails, in docker's words. The check decides only what the command says about the endpoint: Micropod's stored
+registry logins are released by Micropod's service, which verifies the socket's listener itself (see "Registry
+logins"), so an endpoint the check does not know as Micropod's (a refused ping included) gets none of them and still
+runs the command.
 
 A command that asks before it removes (each prune without `-f`) resolves the engine first: one that cannot be reached
 fails before the question, and the question names an engine that is not a Micropod engine (`This acts on the engine at
@@ -311,7 +322,8 @@ shell profile, which Micropod never edits. A docker that Micropod's links hide f
 directory first is named as `shadowedDocker`. A dangling link (a removed Docker Desktop) is no working docker.
 
 Micropod's `docker` honours the engine a person configured: a context or `DOCKER_HOST` naming Docker Desktop's socket
-is used, with one stderr line saying it is not the Micropod engine (see "Which engine a command reaches").
+is used, with one stderr line on a terminal saying it is not the Micropod engine (see "Which engine a command
+reaches").
 
 The links point at `Contents/MacOS/micropod-docker` in `/Applications/Micropod.app` or `~/.micropod/current/Micropod.app`
 (a headless install), paths that survive every update. When the app moves, the app at launch and `micropod update
@@ -667,10 +679,15 @@ MICROPOD_DOCKER_ORACLE="$scratch/docker" go test ./conformance           # check
 ```
 
 The recorded engines are `dockercli/testdata/cassettes/*.json`: the Micropod engine's `/_ping`, `/version` and `/info`
-(recorded read-only, IDs zeroed), the same engine from before the identity header, and a synthetic engine that is not
-Micropod. Tests replay them from a fake engine on a unix socket; none reaches a running engine. A request a cassette has
+(recorded read-only, IDs zeroed), the same engine from before the identity header, a synthetic engine that is not
+Micropod, and a plain Docker Engine API fixture that answers only `/_ping`, `/info` and one container's and one volume's
+inspect. Tests replay them from a fake engine on a unix socket; none reaches a running engine. A request a cassette has
 no answer for (answered 501), or a JSON body other than the recorded one, fails the test that sent it
-(`cassette.Server.Problems`).
+(`cassette.Server.Problems`). Whatever the engine, a step running `info`, `inspect`, `volume inspect`, `ps` or `images`
+fails if Micropod's command asks `GET /version` (`strayRequests`): docker 29.10.1 does not ask it for those (the
+plain-engine case records the first three; `ps` and `images` were checked by hand against the same fixture), and the
+recorded requests leave `/version` out for both clients, so a probe would not show otherwise. Other commands may ask
+it: buildx's docker driver asks the server's version for `build`, `buildx ls` and `buildx inspect`.
 
 Stage 1's cases (`conformance/stage1_test.go`) run against `conformance/fakeengine`: a small, deterministic Engine API
 1.47 in memory, answering in the Micropod engine's shapes (checked against a real one; one case answers as dockerd
@@ -705,10 +722,11 @@ the real one trusts Micropod's signed VMM.
   - `logout`.
   - `search`: formats, filters, limits and errors.
 
-All 508 recorded steps agree with docker as their modes say: 481 exact, 9 stdout, 2 stderr, 2 server, 7 exit code
-only, and 7 divergent, each with its reason.
+All 734 recorded steps agree with docker as their modes say: 696 exact, 16 stdout, 2 stderr, 4 server, 7 exit code
+only, and 9 divergent, each with its reason.
 
-`micropod-engine-reads` replays a cassette recorded from a real Micropod engine (`testdata/cassettes/micropod-gamma64.json`):
+`micropod-engine-reads` replays a cassette recorded from a real Micropod engine
+(`testdata/cassettes/micropod-engine-with-ping-header.json`; its `edited` field says what was changed by hand since):
 `ps`, `inspect` (raw and templates), `logs`, `images`, `image inspect`, `volume`, `network`, `top`, `port`, `diff` and
 `version` over labelled objects, recorded with the upstream CLI through `cassette-record` and sanitized with
 `cassette-record sanitize` (times moved to 2019, the home directory renamed); both clients replay it.
