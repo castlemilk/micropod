@@ -227,11 +227,12 @@ func holdStartLease(t *testing.T, err error) {
 }
 
 // dockerd answers a stop of a container that does not run 304 and a kill of
-// one 409, whatever the signal; a container its restart policy is about to
+// one 409, whatever the signal (one a failed start gave back created or
+// exited does not run either); a container its restart policy is about to
 // start again counts as running, and a stop or kill of it, with any signal,
 // answers 204 and cancels that restart.
 func TestDockerStopAndKillOfAContainerThatDoesNotRun(t *testing.T) {
-	for _, phase := range []string{"created", "exited", "dead", "restarting"} {
+	for _, phase := range []string{"created", "exited", "dead", "restarting", "start failed"} {
 		for _, tc := range []struct {
 			op, query string
 			status    int
@@ -246,6 +247,10 @@ func TestDockerStopAndKillOfAContainerThatDoesNotRun(t *testing.T) {
 				// A signal reaches the task service only for a running container.
 				engine := &dockerEngine{node: node{execTasks: stopSignalTasks{killed: make(chan *tasks.KillRequest, 1)}}}
 				c := &dockerContainer{dockerRecord: dockerRecord{ID: strings.Repeat("a", 64), Phase: phase}, changed: make(chan struct{})}
+				if phase == "start failed" {
+					// Given back exited after a start that failed (giveBackLocked).
+					c.Phase, c.Exit, c.Failure = "exited", 128, "exec: no such file or directory"
+				}
 				restarting := phase == "restarting"
 				if restarting {
 					c.Phase = "exited"

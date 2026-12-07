@@ -375,10 +375,13 @@ func (s *dockerEngine) restart(ctx context.Context, c *dockerContainer, timeout 
 }
 
 // endAutoRemoveRestart ends a restart of an AutoRemove c, however it went.
-// The last restart under way to end removes c unless it runs: an exit kept
-// for a restart that then failed (its stop erred, the exit left c dead, its
-// start failed), or the new run's own exit, would otherwise leave c until
-// the engine restarts. dockerd removes such a container too.
+// The last restart under way to end removes c unless it runs or is gone: an
+// exit kept for a restart that then failed (its stop erred, the exit left c
+// dead), a start whose command never ran (its give-back is such an exit), or
+// the new run's own exit would otherwise leave c until the engine restarts.
+// dockerd removes such a container too. A start that failed before it ran
+// was already removed by startWithContext's handler, as any failed start of
+// an AutoRemove container is: c is gone, and this does nothing.
 func (s *dockerEngine) endAutoRemoveRestart(ctx context.Context, c *dockerContainer) {
 	s.mu.Lock()
 	c.restarts--
