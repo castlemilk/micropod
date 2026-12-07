@@ -26,6 +26,8 @@ const (
 	CacheService_PruneCaches_FullMethodName           = "/micropod.v1.CacheService/PruneCaches"
 	CacheService_GetCachePolicy_FullMethodName        = "/micropod.v1.CacheService/GetCachePolicy"
 	CacheService_SetCachePolicy_FullMethodName        = "/micropod.v1.CacheService/SetCachePolicy"
+	CacheService_GetCachePressure_FullMethodName      = "/micropod.v1.CacheService/GetCachePressure"
+	CacheService_ExplainCacheUnit_FullMethodName      = "/micropod.v1.CacheService/ExplainCacheUnit"
 )
 
 // CacheServiceClient is the client API for CacheService service.
@@ -63,6 +65,15 @@ type CacheServiceClient interface {
 	// (PUT /v1/caches/policy). Only the fields set change; a request that
 	// sets none is `invalid_argument` and writes nothing.
 	SetCachePolicy(ctx context.Context, in *SetCachePolicyRequest, opts ...grpc.CallOption) (*SetCachePolicyResponse, error)
+	// The cache disk's pressure (GET /v1/caches/pressure): ok, warn or
+	// critical by the policy's floor and low-water target, what a pass could
+	// free now and what is pinned and why. Cheap unless `measure`: the disk is
+	// read now, the stores as last measured. For a caller that admits work by
+	// the cache disk's free space (a CI agent's admission gate).
+	GetCachePressure(ctx context.Context, in *GetCachePressureRequest, opts ...grpc.CallOption) (*CachePressure, error)
+	// Why one unit is or is not evictable now
+	// (GET /v1/caches/explain/{scope}/{unit}).
+	ExplainCacheUnit(ctx context.Context, in *ExplainCacheUnitRequest, opts ...grpc.CallOption) (*CacheUnitExplain, error)
 }
 
 type cacheServiceClient struct {
@@ -143,6 +154,26 @@ func (c *cacheServiceClient) SetCachePolicy(ctx context.Context, in *SetCachePol
 	return out, nil
 }
 
+func (c *cacheServiceClient) GetCachePressure(ctx context.Context, in *GetCachePressureRequest, opts ...grpc.CallOption) (*CachePressure, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CachePressure)
+	err := c.cc.Invoke(ctx, CacheService_GetCachePressure_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *cacheServiceClient) ExplainCacheUnit(ctx context.Context, in *ExplainCacheUnitRequest, opts ...grpc.CallOption) (*CacheUnitExplain, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CacheUnitExplain)
+	err := c.cc.Invoke(ctx, CacheService_ExplainCacheUnit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CacheServiceServer is the server API for CacheService service.
 // All implementations must embed UnimplementedCacheServiceServer
 // for forward compatibility.
@@ -178,6 +209,15 @@ type CacheServiceServer interface {
 	// (PUT /v1/caches/policy). Only the fields set change; a request that
 	// sets none is `invalid_argument` and writes nothing.
 	SetCachePolicy(context.Context, *SetCachePolicyRequest) (*SetCachePolicyResponse, error)
+	// The cache disk's pressure (GET /v1/caches/pressure): ok, warn or
+	// critical by the policy's floor and low-water target, what a pass could
+	// free now and what is pinned and why. Cheap unless `measure`: the disk is
+	// read now, the stores as last measured. For a caller that admits work by
+	// the cache disk's free space (a CI agent's admission gate).
+	GetCachePressure(context.Context, *GetCachePressureRequest) (*CachePressure, error)
+	// Why one unit is or is not evictable now
+	// (GET /v1/caches/explain/{scope}/{unit}).
+	ExplainCacheUnit(context.Context, *ExplainCacheUnitRequest) (*CacheUnitExplain, error)
 	mustEmbedUnimplementedCacheServiceServer()
 }
 
@@ -208,6 +248,12 @@ func (UnimplementedCacheServiceServer) GetCachePolicy(context.Context, *Empty) (
 }
 func (UnimplementedCacheServiceServer) SetCachePolicy(context.Context, *SetCachePolicyRequest) (*SetCachePolicyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetCachePolicy not implemented")
+}
+func (UnimplementedCacheServiceServer) GetCachePressure(context.Context, *GetCachePressureRequest) (*CachePressure, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCachePressure not implemented")
+}
+func (UnimplementedCacheServiceServer) ExplainCacheUnit(context.Context, *ExplainCacheUnitRequest) (*CacheUnitExplain, error) {
+	return nil, status.Error(codes.Unimplemented, "method ExplainCacheUnit not implemented")
 }
 func (UnimplementedCacheServiceServer) mustEmbedUnimplementedCacheServiceServer() {}
 func (UnimplementedCacheServiceServer) testEmbeddedByValue()                      {}
@@ -356,6 +402,42 @@ func _CacheService_SetCachePolicy_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CacheService_GetCachePressure_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCachePressureRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CacheServiceServer).GetCachePressure(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CacheService_GetCachePressure_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CacheServiceServer).GetCachePressure(ctx, req.(*GetCachePressureRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CacheService_ExplainCacheUnit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExplainCacheUnitRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CacheServiceServer).ExplainCacheUnit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CacheService_ExplainCacheUnit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CacheServiceServer).ExplainCacheUnit(ctx, req.(*ExplainCacheUnitRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CacheService_ServiceDesc is the grpc.ServiceDesc for CacheService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -390,6 +472,14 @@ var CacheService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetCachePolicy",
 			Handler:    _CacheService_SetCachePolicy_Handler,
+		},
+		{
+			MethodName: "GetCachePressure",
+			Handler:    _CacheService_GetCachePressure_Handler,
+		},
+		{
+			MethodName: "ExplainCacheUnit",
+			Handler:    _CacheService_ExplainCacheUnit_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

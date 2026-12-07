@@ -468,6 +468,14 @@ final class APIHandlers: Sendable {
             case ("caches", .put) where segments == ["v1", "caches", "policy"]:
                 return try encodeJSONResponse(200, try setCachePolicy(body: request.body))
 
+            case ("caches", .get) where segments == ["v1", "caches", "pressure"]:
+                return try encodeJSONResponse(200, try await cachePressure(measure: request.query["measure"] == "1"))
+
+            case ("caches", .get) where segments == ["v1", "caches", "explain"]:
+                return try encodeJSONResponse(
+                    200,
+                    try await explainCacheUnit(scope: request.query["scope"] ?? "", unit: request.query["unit"] ?? ""))
+
             case ("caches", .get) where segments.count == 4 && segments[2] == "explain":
                 let container = segments[3].removingPercentEncoding ?? segments[3]
                 return try encodeJSONResponse(200, try await explainCache(container))
@@ -1474,6 +1482,13 @@ struct RequestFields {
         return number
     }
 
+    /// A JSON object (nil for absent or null).
+    func object(_ key: String) throws -> [String: Any]? {
+        guard let raw = value(key) else { return nil }
+        guard let object = raw as? [String: Any] else { throw invalid(key, "an object") }
+        return object
+    }
+
     func uint64(_ key: String) throws -> UInt64? {
         guard value(key) != nil else { return nil }
         guard let text = integerText(key), let number = UInt64(text) else {
@@ -1488,14 +1503,16 @@ struct RequestFields {
 extension APIHandlers {
     static let cachePruneFields: Set<String> = [
         "dryRun", "all", "scope", "tool", "maxBytes", "olderThanSecs", "partialGoBuild", "safetyCutoffSecs",
-        "maxUnits", "reason",
+        "maxUnits", "reason", "unit", "targetFreeBytes", "live",
     ]
 
     /// `POST /v1/caches/prune`'s body. A prune is a dry run unless the body
-    /// says `"dryRun": false`, and an apply naming no scope, tool, maxBytes
-    /// or olderThanSecs — every idle unit in every scope — also needs
-    /// `"all": true`. An empty, malformed or mistyped body is a 400 and
-    /// never reaches the guest.
+    /// says `"dryRun": false`, and an apply naming no scope, tool, unit,
+    /// maxBytes, targetFreeBytes or olderThanSecs — every idle unit in every
+    /// scope — also needs `"all": true`. `targetFreeBytes` frees the cache
+    /// disk to that much free space (caps first, then least recently used),
+    /// `live` false keeps in-use units whole. An empty, malformed or mistyped
+    /// body is a 400 and never reaches the guest.
     static func cachePruneRequest(_ body: Data) throws -> HVFCachePruneRequest {
         let fields = try RequestFields(body, allowed: cachePruneFields, what: "cache prune")
         func positive<Number: BinaryInteger>(_ value: Number?, _ key: String) throws -> Number? {
@@ -1506,10 +1523,13 @@ extension APIHandlers {
         let request = HVFCachePruneRequest(
             scope: try fields.string("scope"),
             tool: try fields.string("tool"),
+            unit: try fields.string("unit"),
             olderThanSecs: try positive(fields.int64("olderThanSecs"), "olderThanSecs"),
             maxBytes: try positive(fields.uint64("maxBytes"), "maxBytes"),
+            targetFreeBytes: try positive(fields.uint64("targetFreeBytes"), "targetFreeBytes"),
             partialGoBuild: try fields.bool("partialGoBuild"),
             safetyCutoffSecs: try positive(fields.int64("safetyCutoffSecs"), "safetyCutoffSecs"),
+            live: try fields.bool("live"),
             maxUnits: try positive(fields.int64("maxUnits"), "maxUnits").map { Int($0) },
             dryRun: try fields.bool("dryRun") ?? true,
             reason: try fields.string("reason") ?? "api")
@@ -1522,8 +1542,13 @@ extension APIHandlers {
                 message: "cache prune: unknown tool '\(tool)' (known: "
                     + "\(HVFMachineCachePolicy.toolNames.joined(separator: ", ")))")
         }
+        if let unit = request.unit, !isCacheUnit(unit) {
+            throw BadRequest(
+                message: "cache prune: unit '\(unit)' must be a cache kind (gobuild) or kind.u<uid> (pip.u1000)")
+        }
         let selected =
-            request.scope != nil || request.tool != nil || request.maxBytes != nil || request.olderThanSecs != nil
+            request.scope != nil || request.tool != nil || request.unit != nil || request.maxBytes != nil
+            || request.olderThanSecs != nil || request.targetFreeBytes != nil
         if !request.dryRun, !selected, !all {
             throw BadRequest(
                 message: "cache prune: \"dryRun\": false with no scope, tool, maxBytes or olderThanSecs evicts "
@@ -1535,11 +1560,11 @@ extension APIHandlers {
     static let cachePolicyFields: Set<String> = [
         "mode", "defaultScope", "allowedScopes", "tools", "goTrimpath", "pnpmLegacyEnv", "sharedL0", "goProxy",
         "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "defaultTrust", "proxyUntrusted", "dockerSocket",
-        "defaultLimits", "imageNames",
+        "defaultLimits", "imageNames", "eviction",
     ]
     /// The optional settings `null` clears.
     static let cachePolicyClearableFields: Set<String> = [
-        "goProxy", "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes",
+        "goProxy", "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "eviction",
     ]
 
     /// `original` with the fields `PUT /v1/caches/policy` names, validated.
@@ -1604,6 +1629,21 @@ extension APIHandlers {
                 throw BadRequest(message: "cache policy: maxAgeDays must be at most 36500")
             }
             policy.maxAgeDays = days.flatMap { $0 == 0 ? nil : Int($0) }
+        }
+        if fields.contains("eviction") {
+            // The whole object, replacing machine.json's; null or {} is every default.
+            let eviction = try fields.object("eviction").map { object -> HVFMachineCachePolicy.Eviction in
+                do {
+                    let data = try JSONSerialization.data(withJSONObject: object)
+                    return try JSONDecoder().decode(HVFMachineCachePolicy.Eviction.self, from: data)
+                } catch {
+                    throw BadRequest(
+                        message: "cache policy: eviction must be an object of unitCapPct, unitCapBytes, lowWaterPct, "
+                            + "targetFreeBytes, liveTrim, liveTrimIdleSeconds, intervalSeconds, passBudgetSeconds, "
+                            + "protectedScopes, scopes and tools with their types")
+                }
+            }
+            policy.eviction = eviction.flatMap { $0.isEmpty ? nil : $0 }
         }
         do {
             try policy.validate()

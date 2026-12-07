@@ -230,6 +230,44 @@ What it reports (additive):
 
 Not covered: a cache disk out of inodes with bytes free (the target is in bytes); the sealed store above its own budget is the seeder's to trim.
 
+### Units in use, caps and the pressure signal
+
+A production rig's cache disk (94 GiB, a 28 GiB ceiling, a 6 GiB floor) filled in December 2026 because one Go build cache that idle CI runner containers kept mounted around the clock grew to 64.6 GiB: every pass skipped it as in use, a trim of an idle Go cache stopped at 10,000 files a pass, and the CI agent's admission gate (which reads the cache disk's free space) refused work for two hours. Since then, all on by default:
+
+| | |
+| --- | --- |
+| live trim | a Go build cache in use gives up the entries nobody used within the idle age (`eviction.liveTrimIdleSeconds`, 6 h; 2 h to 7 d). Go refreshes an entry's mtime when it uses it, at most once an hour (`mtimeInterval` in `cmd/go/internal/cache/cache.go`), reads a missing entry as a miss, and its own trim removes entries unused for 5 days plus an hour while other go commands use the same cache; 6 h is that hour plus five for the longest single go command. Only where every holder of the unit (its `LOCK_SH` holders in `/proc/locks`) is one the engine recorded as a writer bound to the store or a copy-on-write view: an old entry a view has copied up (its mtime refreshed in the view's upper, metadata only with the kernel's `metacopy=Y`) stays. A read-only bind, a holder in another process (a standalone scheduler job) or one the engine did not record (a legacy alias volume, `docker cp`) keeps the whole unit out, and `micropod cache explain <scope>/<unit>` says which. Only `gobuild` is live-trimmable: every other store is read in place by the install or build that uses it (`gomod`, `npm`, `pnpm`, `yarn`, `pip`, `uv`, `cargo`, `maven`, `gradle`, `bun`), runs from it (`corepack`, `playwright`), or is indexed in memory by its own server (`sccache`, which caps itself at `SCCACHE_CACHE_SIZE`). |
+| caps | no unit above `eviction.unitCapPct` (50) % of the budget (`maxBytes`, else the cache disk less its floor), or `unitCapBytes`; a per-kind cap (`eviction.tools.<kind>.capBytes`) and a per-scope cap (`eviction.scopes.<scope>.capBytes`). Every janitor pass takes a unit over its cap back to it, the furthest over first (`cap`): an idle Go cache oldest entries first, another idle kind whole, an in-use Go cache by live trim, any other in-use unit when it is let go. |
+| watermarks | below the floor (`minFreeBytes`, at least 5 % and 2 GiB) the janitor starts on its own within 2 s and frees up to `eviction.targetFreeBytes` (default: the floor again, at most a tenth of the disk, above it); over the ceiling it trims the stores to `eviction.lowWaterPct` (90) % of it, so the next write does not start another pass. |
+| a pass | runs to its target, in batches (an idle Go cache: 20 ms lock holds; live trim: 1,024 removals then 10 ms), until `eviction.passBudgetSeconds` (120) runs out, then reports what it left and why (`stoppedBy: time-budget`); the next pass goes on. The timer is `eviction.intervalSeconds` (300), read again after every pass. A requester's prune has the same budget. |
+| protected and priority | `eviction.protectedScopes` (names or `name*`): never evicted or trimmed, and never holding the other scopes back under the share rule. `eviction.scopes.<scope>.priority` (-100 to 100, 0): when a pass must free space, a lower-priority scope goes first. |
+
+What it reports (additive):
+
+- `GET /micropod/caches/pressure` (`GET /v1/caches/pressure`, Connect `CacheService.GetCachePressure`, MCP `cache_pressure`, `micropod cache pressure`): `state` `ok`, `warn` (free under `warnFreeBytes`, the low-water target, or the stores over `ceilingBytes`) or `critical` (free under `criticalFreeBytes`, the floor), `reason`, `totalBytes`, `freeBytes`, `storesBytes`, `reclaimableBytes` (idle units neither protected nor marked, plus the cold entries live trim could take from units in use), `pinnedBytes` and `pinnedByReason` (`in-use`, `in-use-recent`, `dirty`, `protected`), the largest `pinned` units with `why`, `needBytes` and `stuck` (reclaimable cannot cover need), and `measuredUnix`. The disk is read on every call; the stores as last measured (any `GET /micropod/caches` or pass measures them; `?measure=1` measures now). Polling it is not counted as API traffic.
+- `GET /micropod/caches` adds `pressure`, `janitor` (`intervalSeconds`, `passBudgetSeconds`, `nextRunUnix`, `running`, `last` and the latest 32 passes in `recent`: `{unix, trigger, durationMs, targetFreeBytes, targetStoresBytes, freedBytes, freedFiles, liveTrimmedBytes, units, skipped: {reason: {units, files, bytes}}, shortBytes, stoppedBy, freeAfterBytes}`) and, per unit, `coldBytes`, `capBytes`, `overCapBytes`, `protected` and `liveTrim`. `evictions.recent[]` marks a live trim `live: true`; `cap` joins the reasons. `GET /micropod/metrics` adds `cache_live_trims`, `cache_live_trimmed_files`, `cache_live_trimmed_bytes`.
+- `GET /micropod/caches/explain?scope=S&unit=U` (`GET /v1/caches/explain?scope=S&unit=U`, Connect `ExplainCacheUnit`, MCP `cache_explain` with `id: scope/unit`, `micropod cache explain scope/unit`): `evictable` (`whole`, `trim`, `live-trim`, `no`), a summary and reasons, the kind's live-trim rule, the policy's word on it and, for a unit in use, its holders (`direct`, `views`, `readOnly`, `foreign`) and whether they let a live trim in.
+- `POST /micropod/caches/prune` takes `targetFreeBytes` (free the cache disk to that much), `unit`, and `live` (`false` keeps in-use units whole; absent follows the policy). Its actions add `live-trimmed` / `would-live-trim`, `skipped-protected`, and for every skip `pin` and `why`; the result adds `liveTrimmedBytes`, `liveTrimmedFiles`, `skippedProtected`, `skipped` by reason, `targetFreeBytes` and `stoppedBy`.
+
+#### The cache disk is nearly full: what the engine does by itself, and what to tune
+
+By itself, with no configuration: within 2 s of free space falling under the floor a pass starts; it takes every unit over its cap back to it (a held Go build cache by live trim), then the least recently used idle units, until the disk is back at its low-water target or the pass's time budget runs out; the next pass (2 s later under pressure, at most one every 10 s) goes on. `micropod cache status` shows `PRESSURE`, what the last pass freed and when the next runs, and the units over their cap.
+
+A caller that admits work by the cache disk (a CI agent) reads `GET /v1/caches/pressure` (or Connect `GetCachePressure`) and tells the two cases apart: `critical` or `warn` with `stuck: false` is a disk full of cache the janitor is taking back (admit, or wait a pass); `stuck: true` means what is pinned (`pinnedByReason`, `pinned[].why`) must be let go first, such as long-lived containers holding stores that cannot be trimmed while in use. To make room for a job at once it asks for a pass to a target: `POST /v1/caches/prune {"dryRun": false, "targetFreeBytes": N}` (Connect `PruneCaches {apply: true, target_free_bytes: N}`), which frees no more than that, caps first.
+
+What to tune, each with `micropod cache policy` (or `PUT /v1/caches/policy` `eviction`, Connect `SetCachePolicy.eviction`, MCP `cache_policy_set`; applies within seconds, without a restart):
+
+| symptom | knob |
+| --- | --- |
+| one project's Go cache dominates the disk | `--tool-cap gobuild=20g`, or `--unit-cap 25%` |
+| live trim frees too little: builds reuse everything within 6 h | a ceiling that fits the working set (`--max-bytes`), or `--live-trim-idle 3h` (not under 2 h) |
+| a CI agent's gate trips before the janitor acts | `--min-free-bytes` at or above the gate's own threshold, `--target-free` well above it |
+| passes stop at their budget on a large store | `--janitor-budget 5m` |
+| a release scope must never lose its caches | `--protect-scopes release-*` (its bytes then count as pinned) |
+| one scope should give up space before the others | `--scope-priority sandbox=-10` |
+
+`micropod cache policy` lists every knob with its value and whether it is the default or set in machine.json; `default` restores one (`--unit-cap default`).
+
 ## Resource series: per-container and machine stats
 
 The engine samples every container's cgroup and its own kernel every 5 s and keeps the result, so a client draws CPU, memory and disk per container and for the whole machine, as sparklines, from one request instead of polling `docker stats` for each container. Nothing is asked of containerd or of the containers to answer: every answer comes from the engine's own store (`guest/runner/stats_*.go`). Schema `micropod.stats.v1`: within it a field is only ever added, never renamed, removed or given another unit; every answer carries `schema`, and the host's decoder refuses another major version rather than misread it.

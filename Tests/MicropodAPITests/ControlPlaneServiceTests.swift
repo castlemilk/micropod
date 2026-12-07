@@ -273,6 +273,137 @@ final class ControlPlaneServiceTests: XCTestCase {
         XCTAssertEqual(prunes.last?["scope"] as? String, "proj")
     }
 
+    /// The pressure a CI agent's admission gate reads and the unit explain,
+    /// over Connect and REST alike; prune's targets and live trim reach the
+    /// guest.
+    func testCachePressureUnitExplainAndPruneTargetsCarryWhatTheRESTRoutesAnswer() async throws {
+        let guest = try FakeCacheGuest(path: layout.dockerSocket.path)
+        defer { guest.stop() }
+        let api = await makeHandlers()
+
+        let pressure = try decoded(
+            Micropod_V1_CachePressure.self,
+            try await rpc(api, "CacheService", "GetCachePressure", Micropod_V1_GetCachePressureRequest()))
+        XCTAssertEqual(pressure.state, "critical")
+        XCTAssertTrue(pressure.stuck)
+        XCTAssertEqual(pressure.pinnedByReason["in-use"], 12345)
+        assertSameData(
+            await rest(api, .get, "/v1/caches/pressure").json, ControlPlaneJSON.pressure(pressure),
+            "GET /v1/caches/pressure")
+        _ = try decoded(
+            Micropod_V1_CachePressure.self,
+            try await rpc(
+                api, "CacheService", "GetCachePressure", Micropod_V1_GetCachePressureRequest.with { $0.measure = true })
+        )
+        XCTAssertEqual(
+            guest.requests.filter { $0.path == "/micropod/caches/pressure" }.map(\.query), ["", "", "measure=1"])
+
+        let explain = try decoded(
+            Micropod_V1_CacheUnitExplain.self,
+            try await rpc(
+                api, "CacheService", "ExplainCacheUnit",
+                Micropod_V1_ExplainCacheUnitRequest.with {
+                    $0.scope = "proj"
+                    $0.unit = "gobuild"
+                }))
+        XCTAssertEqual(explain.evictable, "live-trim")
+        XCTAssertTrue(explain.liveTrimGate.ok)
+        XCTAssertEqual(explain.usage.coldBytes, 2048)
+        assertSameData(
+            await rest(api, .get, "/v1/caches/explain", query: ["scope": "proj", "unit": "gobuild"]).json,
+            ControlPlaneJSON.unitExplain(explain), "GET /v1/caches/explain")
+        let combined = await rest(api, .get, "/v1/caches/explain", query: ["unit": "proj/gobuild"])
+        XCTAssertEqual(combined.status, 200, "scope/unit in one")
+        let bad = try await rpc(
+            api, "CacheService", "ExplainCacheUnit",
+            Micropod_V1_ExplainCacheUnitRequest.with {
+                $0.scope = "proj"
+                $0.unit = "nosuch"
+            })
+        XCTAssertEqual(bad.json["code"] as? String, "invalid_argument")
+
+        let pruned = try decoded(
+            Micropod_V1_PruneCachesResponse.self,
+            try await rpc(
+                api, "CacheService", "PruneCaches",
+                Micropod_V1_PruneCachesRequest.with {
+                    $0.apply = true
+                    $0.targetFreeBytes = 4_000_000
+                    $0.live = false
+                    $0.unit = "gobuild"
+                }))
+        XCTAssertEqual(pruned.liveTrimmedBytes, 10)
+        XCTAssertEqual(pruned.actions.last?.pin, "in-use")
+        XCTAssertEqual(pruned.stoppedBy, "time-budget")
+        let sent = try XCTUnwrap(guest.requests.last { $0.path == "/micropod/caches/prune" }?.json)
+        XCTAssertEqual(sent["targetFreeBytes"] as? Int, 4_000_000)
+        XCTAssertEqual(sent["live"] as? Bool, false)
+        XCTAssertEqual(sent["unit"] as? String, "gobuild")
+        XCTAssertEqual(sent["dryRun"] as? Bool, false, "a target selects: no all needed")
+    }
+
+    /// SetCachePolicy's eviction replaces machine.json's, is validated as the
+    /// CLI validates it, needs no owner socket, and GetCachePolicy lists every
+    /// knob with whether it is the default.
+    func testSetCachePolicyReplacesTheEvictionObjectAndValidatesIt() async throws {
+        let api = await makeHandlers()
+        let saved = try decoded(
+            Micropod_V1_SetCachePolicyResponse.self,
+            try await rpc(
+                api, "CacheService", "SetCachePolicy",
+                Micropod_V1_SetCachePolicyRequest.with {
+                    $0.eviction = .with {
+                        $0.unitCapPct = 40
+                        $0.liveTrimIdleSeconds = 28800
+                        $0.protectedScopes = ["main"]
+                        $0.scopes = ["ci": .with { $0.priority = -5 }]
+                    }
+                }))
+        XCTAssertEqual(saved.policy.eviction.unitCapPct, 40)
+        var stored = try XCTUnwrap(HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.eviction)
+        XCTAssertEqual(stored.unitCapPct, 40)
+        XCTAssertEqual(stored.scopes?["ci"]?.priority, -5)
+        XCTAssertEqual(stored.protectedScopes, ["main"])
+
+        let shown = try decoded(
+            Micropod_V1_CachePolicy.self, try await rpc(api, "CacheService", "GetCachePolicy", Micropod_V1_Empty()))
+        let idle = shown.evictionSettings.first { $0.key == "eviction.liveTrimIdleSeconds" }
+        XCTAssertEqual(idle?.value, "8h")
+        XCTAssertEqual(idle?.source, "machine.json")
+        XCTAssertEqual(shown.evictionSettings.first { $0.key == "eviction.lowWaterPct" }?.source, "default")
+        assertSameData(await rest(api, .get, "/v1/caches/policy").json, ControlPlaneJSON.policy(shown), "policy")
+
+        // The whole object: what a new one leaves out goes back to its default.
+        _ = try decoded(
+            Micropod_V1_SetCachePolicyResponse.self,
+            try await rpc(
+                api, "CacheService", "SetCachePolicy",
+                Micropod_V1_SetCachePolicyRequest.with { $0.eviction = .with { $0.liveTrim = false } }))
+        stored = try XCTUnwrap(HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.eviction)
+        XCTAssertNil(stored.unitCapPct)
+        XCTAssertEqual(stored.liveTrim, false)
+
+        // A value the guest would refuse never reaches machine.json, and the
+        // message names the command that fixes it.
+        let before = try Data(contentsOf: layout.config)
+        let refused = try await rpc(
+            api, "CacheService", "SetCachePolicy",
+            Micropod_V1_SetCachePolicyRequest.with { $0.eviction = .with { $0.liveTrimIdleSeconds = 600 } })
+        XCTAssertEqual(refused.json["code"] as? String, "invalid_argument")
+        XCTAssertTrue(
+            (refused.json["message"] as? String ?? "").contains("--live-trim-idle 6h"), "\(refused.json)")
+        XCTAssertEqual(try Data(contentsOf: layout.config), before)
+
+        // REST: null restores every default.
+        let cleared = reply(
+            await api.handle(
+                HTTPRequest(
+                    method: .put, path: "/v1/caches/policy", query: [:], body: Data(#"{"eviction":null}"#.utf8),
+                    headers: ["content-type": "application/json"])))
+        XCTAssertEqual(cleared.status, 200, String(decoding: cleared.body, as: UTF8.self))
+        XCTAssertNil(try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.eviction)
+    }
+
     func testSetCachePolicyChangesTheDockerSocketPolicyOnlyOnTheOwnersSocket() async throws {
         let api = await makeHandlers()
         let before = try Data(contentsOf: layout.config)
@@ -1190,13 +1321,17 @@ private final class FakeCacheGuest: @unchecked Sendable {
         {"root":"/micropod/cache","mountPoint":"/micropod/cache","mountL0Point":"/micropod/cache-l0",
          "policy":{"version":1,"mode":"auto","defaultScope":"default","allowedScopes":["*"],"tools":["gomod","gobuild"],
                    "goTrimpath":true,"pnpmLegacyEnv":true,"sharedL0":true,"maxAgeDays":30,"buildkit":{"registerBuildx":false,"x":1},
-                   "futureKey":{"nested":[1,2.5,"z",null,true]}},
+                   "futureKey":{"nested":[1,2.5,"z",null,true]},
+                   "eviction":{"unitCapPct":40,"liveTrimIdleSeconds":28800,"protectedScopes":["main"],
+                               "scopes":{"ci":{"priority":-5},"big":{"capBytes":1073741824}},"tools":{"gobuild":{"liveTrim":true}},
+                               "laterKnob":7}},
          "policyDigest":"75abc5e1efc67ade",
          "scopes":{"default":["gomod"],"proj":["gobuild"]},
          "units":[{"scope":"default","kind":"gomod","unit":"gomod","uid":0,"layer":"L0","path":"/micropod/cache/gomod",
                    "bytes":12345,"logicalBytes":20000,"files":3,"lastUsedUnix":1795700000,"inUse":false,"dirty":false},
                   {"scope":"proj","kind":"gobuild","unit":"gobuild","layer":"L1","path":"/micropod/cache/proj/gobuild",
-                   "bytes":4096,"logicalBytes":4096,"files":1,"lastUsedUnix":1795700100,"inUse":true}],
+                   "bytes":4096,"logicalBytes":4096,"files":1,"lastUsedUnix":1795700100,"inUse":true,
+                   "coldBytes":2048,"capBytes":3072,"overCapBytes":1024,"liveTrim":true}],
          "totals":{"totalBytes":16441,"logicalBytes":24096,"totalFiles":4,"scopeCount":2,"unitCount":2,"inUseCount":1,
                    "l0Bytes":12345,"l1Bytes":4096,"dirtyCount":0},
          "budget":{"maxBytes":0,"minFreeBytes":0,"maxAgeDays":30,"utilizationPct":12.5},
@@ -1204,7 +1339,35 @@ private final class FakeCacheGuest: @unchecked Sendable {
                       "lastSweepReason":"janitor"},
          "metrics":{"ignored":1},
          "discardedAtStart":null,"keptAtStart":["proj/gobuild"],
-         "cacheDisk":{"state":"mounted","device":"/dev/vdb","mounted":true,"sizeBytes":2212347904,"freeBytes":2195435520}}
+         "cacheDisk":{"state":"mounted","device":"/dev/vdb","mounted":true,"sizeBytes":2212347904,"freeBytes":2195435520},
+         "pressure":\#(pressure),
+         "janitor":{"intervalSeconds":300,"passBudgetSeconds":120,"nextRunUnix":1795700300,"running":false,
+                    "last":{"unix":1795700000,"trigger":"pressure","durationMs":4200,"targetFreeBytes":2000000,
+                            "freedBytes":9000,"freedFiles":7,"liveTrimmedBytes":2048,"units":1,
+                            "skipped":{"in-use":{"units":1,"files":0,"bytes":12345}},"stoppedBy":"time-budget",
+                            "freeAfterBytes":2195435520},
+                    "recent":[{"unix":1795600000,"trigger":"timer","durationMs":12,"freedBytes":0,"freedFiles":0,
+                               "units":0,"freeAfterBytes":2195435520}]}}
+        """#
+
+    static let pressure = #"""
+        {"state":"critical","reason":"1.2 GiB free, under the 6.0 GiB floor","totalBytes":2212347904,
+         "freeBytes":1000000,"criticalFreeBytes":2000000,"warnFreeBytes":4000000,"storesBytes":16441,
+         "reclaimableBytes":2048,"pinnedBytes":14393,"pinnedByReason":{"in-use":12345,"in-use-recent":2048},
+         "pinned":[{"scope":"default","unit":"gomod","bytes":12345,"reason":"in-use","why":"module source"},
+                   {"scope":"proj","unit":"gobuild","bytes":2048,"reason":"in-use-recent"}],
+         "needBytes":3000000,"stuck":true,"measuredUnix":1795700000}
+        """#
+
+    static let unitExplain = #"""
+        {"usage":{"scope":"proj","kind":"gobuild","unit":"gobuild","layer":"L1","path":"scopes/proj/gobuild",
+                  "bytes":4096,"logicalBytes":4096,"files":1,"lastUsedUnix":1795700100,"inUse":true,"coldBytes":2048,
+                  "capBytes":3072,"overCapBytes":1024,"liveTrim":true},
+         "evictable":"live-trim","summary":"in use; a pass can take the 2 KiB of it nobody used for 6h",
+         "reasons":["a container holds it, so no pass evicts it whole"],
+         "liveTrim":{"kind":true,"kindWhy":"Go's build cache reads a missing entry as a miss","policy":true,
+                     "idleSeconds":21600,"gate":{"ok":true,"holders":2,"direct":1,"views":1}},
+         "capFrom":"eviction.unitCapPct","priority":0,"maxAgeDays":30}
         """#
 
     private let path: String
@@ -1295,8 +1458,19 @@ private final class FakeCacheGuest: @unchecked Sendable {
             lock.withLock { seen.append(request) }
             let dryRun = request.json["dryRun"] as? Bool ?? false
             reply = Data(
-                #"{"dryRun":\#(dryRun),"reason":"api","freedBytes":10,"freedFiles":1,"evictedUnits":1,"skippedInUse":0,"beforeBytes":20,"afterBytes":10,"actions":[{"scope":"proj","unit":"gobuild","action":"evict","bytes":10}],"skippedDirty":0}"#
+                #"{"dryRun":\#(dryRun),"reason":"api","freedBytes":10,"freedFiles":1,"evictedUnits":1,"skippedInUse":1,"beforeBytes":20,"afterBytes":10,"actions":[{"scope":"proj","unit":"gobuild","action":"live-trimmed","files":1,"bytes":10,"reason":"prune"},{"scope":"default","unit":"gomod","action":"skipped-in-use","bytes":5,"pin":"in-use","why":"in use; module source"}],"skippedDirty":0,"liveTrimmedBytes":10,"liveTrimmedFiles":1,"skipped":{"in-use":{"units":1,"files":0,"bytes":5}},"needBytes":20,"shortBytes":10,"targetFreeBytes":4000000,"stoppedBy":"time-budget"}"#
                     .utf8)
+        case "/micropod/caches/pressure":
+            lock.withLock { seen.append(request) }
+            reply = Data(Self.pressure.utf8)
+        case "/micropod/caches/explain":
+            lock.withLock { seen.append(request) }
+            if request.query.contains("scope=proj"), request.query.contains("unit=gobuild") {
+                reply = Data(Self.unitExplain.utf8)
+            } else {
+                status = 404
+                reply = Data(#"{"message":"no cache unit"}"#.utf8)
+            }
         case "/containers/web-1/json":
             lock.withLock { seen.append(request) }
             reply = Data(

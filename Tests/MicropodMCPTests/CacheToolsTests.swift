@@ -431,3 +431,111 @@ final class CacheToolsTests: XCTestCase {
         XCTAssertEqual(try tcp.requests.first?.message(Micropod_V1_PruneCachesRequest.self).scope, "proj")
     }
 }
+
+/// The eviction surface of the cache tools: cache_pressure, cache_explain of
+/// a scope/unit, cache_prune's targets and live trim, and cache_policy_set's
+/// eviction settings (merged over machine.json's, since SetCachePolicy
+/// replaces the whole object).
+final class CacheEvictionToolsTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = URL(fileURLWithPath: "/tmp/mpmcp-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private var socketPath: String { directory.appendingPathComponent("api.sock").path }
+
+    func testPressureExplainPruneAndEvictionPolicy() async throws {
+        let fake = try FakeLocalAPI(unixSocket: socketPath)
+        defer { fake.stop() }
+        fake.respond { request in
+            switch request.rpc {
+            case "GetCachePressure":
+                return FakeLocalAPI.unary(
+                    Micropod_V1_CachePressure.with {
+                        $0.state = "critical"
+                        $0.stuck = false
+                        $0.reclaimableBytes = 60 << 30
+                        $0.pinnedByReason = ["in-use-recent": 8 << 30]
+                    })
+            case "ExplainCacheUnit":
+                return FakeLocalAPI.unary(
+                    Micropod_V1_CacheUnitExplain.with {
+                        $0.evictable = "live-trim"
+                        $0.liveTrimGate = .with { $0.ok = true }
+                    })
+            case "PruneCaches":
+                return FakeLocalAPI.unary(Micropod_V1_PruneCachesResponse.with { $0.liveTrimmedBytes = 1 })
+            case "GetCachePolicy":
+                return FakeLocalAPI.unary(
+                    Micropod_V1_CachePolicy.with {
+                        $0.eviction = .with {
+                            $0.lowWaterPct = 80
+                            $0.scopes = ["ci": .with { $0.priority = -5 }]
+                        }
+                    })
+            default:
+                return FakeLocalAPI.unary(Micropod_V1_SetCachePolicyResponse())
+            }
+        }
+        let server = MCPTestServer.make(
+            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 5, longCallSeconds: nil)
+
+        var reply = try await MCPTestServer.call(server, "cache_pressure", ["measure": true])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertTrue(reply.text.contains(#""state":"critical""#), reply.text)
+        XCTAssertTrue(reply.text.contains(#""in-use-recent":8589934592"#), reply.text)
+        XCTAssertTrue(try fake.requests.last!.message(Micropod_V1_GetCachePressureRequest.self).measure)
+
+        XCTAssertNil(CacheTools.unitReference("a/b"), "not a cache kind: a container id, refused as such")
+        XCTAssertNil(CacheTools.unitReference("../gobuild"))
+        XCTAssertNil(CacheTools.unitReference("ci/pip.x1"))
+        XCTAssertEqual(CacheTools.unitReference("ci/pip.u1000")?.1, "pip.u1000")
+        reply = try await MCPTestServer.call(server, "cache_explain", ["id": "ci/gobuild"])
+        XCTAssertTrue(reply.text.contains(#""evictable":"live-trim""#), reply.text)
+        let explain = try fake.requests.last!.message(Micropod_V1_ExplainCacheUnitRequest.self)
+        XCTAssertEqual(explain.scope, "ci")
+        XCTAssertEqual(explain.unit, "gobuild")
+
+        reply = try await MCPTestServer.call(
+            server, "cache_prune", ["apply": true, "target_free_bytes": "12g", "live": false, "unit": "gobuild"])
+        XCTAssertFalse(reply.isError, reply.text)
+        let prune = try fake.requests.last!.message(Micropod_V1_PruneCachesRequest.self)
+        XCTAssertEqual(prune.targetFreeBytes, 12 << 30)
+        XCTAssertFalse(prune.live)
+        XCTAssertTrue(prune.hasLive)
+        XCTAssertEqual(prune.unit, "gobuild")
+        XCTAssertFalse(prune.all, "a target selects")
+
+        reply = try await MCPTestServer.call(
+            server, "cache_policy_set",
+            [
+                "unit_cap": "40%", "live_trim_idle_seconds": "8h", "protected_scopes": ["main", "release-*"],
+                "scope_caps": ["big=10g"], "tool_live_trim": ["gobuild=off"], "eviction_defaults": ["low_water_pct"],
+            ])
+        XCTAssertFalse(reply.isError, reply.text)
+        let written = try XCTUnwrap(fake.requests.last { $0.rpc == "SetCachePolicy" })
+        let write = try written.message(Micropod_V1_SetCachePolicyRequest.self)
+        let e = write.eviction
+        XCTAssertEqual(e.unitCapPct, 40)
+        XCTAssertFalse(e.hasUnitCapBytes)
+        XCTAssertEqual(e.liveTrimIdleSeconds, 8 * 3600)
+        XCTAssertEqual(e.protectedScopes, ["main", "release-*"])
+        XCTAssertEqual(e.scopes["big"]?.capBytes, 10 << 30)
+        XCTAssertEqual(e.scopes["ci"]?.priority, -5, "machine.json's own override is sent back")
+        XCTAssertFalse(e.hasLowWaterPct, "eviction_defaults restored it")
+        XCTAssertEqual(e.tools["gobuild"]?.liveTrim, false)
+        XCTAssertFalse(write.hasMaxBytes, "only eviction was named")
+
+        reply = try await MCPTestServer.call(server, "cache_policy_set", ["unit_cap": "lots"])
+        XCTAssertTrue(reply.isError)
+        XCTAssertTrue(reply.text.contains("unit_cap wants a share such as 50%"), reply.text)
+        reply = try await MCPTestServer.call(server, "cache_policy_set", ["eviction_defaults": ["nope"]])
+        XCTAssertTrue(reply.text.contains("not an eviction setting"), reply.text)
+    }
+}

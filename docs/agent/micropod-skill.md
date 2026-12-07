@@ -4,7 +4,7 @@ The skills live in [`plugins/micropod/skills/`](../../plugins/micropod/skills/) 
 
 | Skill | For |
 | --- | --- |
-| [`micropod`](../../plugins/micropod/skills/micropod/SKILL.md) | the engine, the MCP server (81 tools), the Connect and REST API, and the CLI |
+| [`micropod`](../../plugins/micropod/skills/micropod/SKILL.md) | the engine, the MCP server (82 tools), the Connect and REST API, and the CLI |
 | [`micropod-setup`](../../plugins/micropod/skills/micropod-setup/SKILL.md) | installing, sizing, Docker wiring, MCP registration, updates |
 | [`micropod-container-optimizer`](../../plugins/micropod/skills/micropod-container-optimizer/SKILL.md) | Dockerfiles, compose, Testcontainers, mounts, `linux/amd64` |
 | [`micropod-cache-optimizer`](../../plugins/micropod/skills/micropod-cache-optimizer/SKILL.md) | dependency and build cache audits |

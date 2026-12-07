@@ -66,6 +66,20 @@ func (c *controlPlane) SetCachePolicy(_ context.Context, r *connect.Request[micr
 	return connect.NewResponse(&micropodv1.SetCachePolicyResponse{Policy: &micropodv1.CachePolicy{MaxAgeDays: proto32(int32(r.Msg.GetMaxAgeDays()))}}), nil
 }
 
+func (c *controlPlane) GetCachePressure(_ context.Context, r *connect.Request[micropodv1.GetCachePressureRequest]) (*connect.Response[micropodv1.CachePressure], error) {
+	c.saw(r.Spec().Procedure)
+	state := "ok"
+	if r.Msg.GetMeasure() {
+		state = "critical"
+	}
+	return connect.NewResponse(&micropodv1.CachePressure{State: state, ReclaimableBytes: 1 << 30}), nil
+}
+
+func (c *controlPlane) ExplainCacheUnit(_ context.Context, r *connect.Request[micropodv1.ExplainCacheUnitRequest]) (*connect.Response[micropodv1.CacheUnitExplain], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.CacheUnitExplain{Usage: &micropodv1.CacheUnit{Scope: r.Msg.GetScope(), Unit: r.Msg.GetUnit()}, Evictable: "live-trim"}), nil
+}
+
 func (c *controlPlane) GetRigHealth(_ context.Context, r *connect.Request[micropodv1.Empty]) (*connect.Response[micropodv1.RigHealth], error) {
 	c.saw(r.Spec().Procedure)
 	return connect.NewResponse(&micropodv1.RigHealth{Hvf: &micropodv1.RigHVFHealth{Phase: "running"}}), nil
@@ -295,6 +309,16 @@ func TestClientReachesEveryControlPlaneRPC(t *testing.T) {
 			must(err)
 			if saved.Msg.GetPolicy().GetMaxAgeDays() != 41 {
 				t.Fatalf("SetCachePolicy: %v", saved.Msg)
+			}
+			pressure, err := c.GetCachePressure(ctx, connect.NewRequest(&micropodv1.GetCachePressureRequest{Measure: true}))
+			must(err)
+			if pressure.Msg.GetState() != "critical" || pressure.Msg.GetReclaimableBytes() != 1<<30 {
+				t.Fatalf("GetCachePressure: %v", pressure.Msg)
+			}
+			unitExplain, err := c.ExplainCacheUnit(ctx, connect.NewRequest(&micropodv1.ExplainCacheUnitRequest{Scope: "ci", Unit: "gobuild"}))
+			must(err)
+			if unitExplain.Msg.GetUsage().GetUnit() != "gobuild" || unitExplain.Msg.GetEvictable() != "live-trim" {
+				t.Fatalf("ExplainCacheUnit: %v", unitExplain.Msg)
 			}
 
 			_, err = c.GetRigHealth(ctx, empty())

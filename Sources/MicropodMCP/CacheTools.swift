@@ -9,6 +9,7 @@ import SwiftProtobuf
 enum CacheTools {
     static let names: Set<String> = [
         "cache_status", "cache_ls", "cache_explain", "cache_dedupe", "cache_prune", "cache_policy", "cache_policy_set",
+        "cache_pressure",
         "runtime_mode", "rig_health", "update_hvf_status", "update_hvf_apply", "update_hvf_rollback",
         "machine_status", "machine_control", "rig_drain", "telemetry_health", "telemetry_issues", "telemetry_traces",
         "engine_stats",
@@ -34,6 +35,16 @@ enum CacheTools {
             ])
         case "cache_explain":
             let id = args.string("id")
+            // A container name never has a '/': scope/unit is a cache unit.
+            if let (scope, unit) = unitReference(id) {
+                let explain = try await api.unary(
+                    "CacheService", "ExplainCacheUnit",
+                    Micropod_V1_ExplainCacheUnitRequest.with {
+                        $0.scope = scope
+                        $0.unit = unit
+                    }, as: Micropod_V1_CacheUnitExplain.self, timeout: api.longCallSeconds)
+                return ControlPlaneJSON.text(ControlPlaneJSON.unitExplain(explain))
+            }
             _ = try LocalAPI.pathSegment(id, name: "id")
             let explain = try await api.unary(
                 "CacheService", "ExplainContainerCache", Micropod_V1_ContainerRef.with { $0.id = id },
@@ -54,9 +65,24 @@ enum CacheTools {
             let policy = try await api.unary("CacheService", "GetCachePolicy", empty, as: Micropod_V1_CachePolicy.self)
             return ControlPlaneJSON.text(ControlPlaneJSON.policy(policy))
         case "cache_policy_set":
+            let eviction = evictionArgs.contains(where: args.has)
+            var patch = try policyPatch(args, evictionNamed: eviction)
+            if eviction {
+                // SetCachePolicy replaces the whole eviction object: the
+                // knobs named change, the rest stay as machine.json has them.
+                let current = try await api.unary(
+                    "CacheService", "GetCachePolicy", empty, as: Micropod_V1_CachePolicy.self)
+                patch.eviction = try evictionPatch(args, current: current.eviction)
+            }
             let saved = try await api.unary(
-                "CacheService", "SetCachePolicy", try policyPatch(args), as: Micropod_V1_SetCachePolicyResponse.self)
+                "CacheService", "SetCachePolicy", patch, as: Micropod_V1_SetCachePolicyResponse.self)
             return ControlPlaneJSON.text(ControlPlaneJSON.policyUpdate(saved))
+        case "cache_pressure":
+            let pressure = try await api.unary(
+                "CacheService", "GetCachePressure",
+                Micropod_V1_GetCachePressureRequest.with { $0.measure = args.flag("measure") },
+                as: Micropod_V1_CachePressure.self, timeout: api.longCallSeconds)
+            return ControlPlaneJSON.text(ControlPlaneJSON.pressure(pressure))
         case "runtime_mode":
             guard let mode = args.optionalString("mode") else {
                 let shown = try await api.unary("RigService", "GetRigMode", empty, as: Micropod_V1_RigMode.self)
@@ -187,6 +213,31 @@ enum CacheTools {
         }
     }
 
+    /// The guest engine's cache kinds (its cacheTable; the host's
+    /// `HVFMachineCachePolicy.toolKinds`).
+    static let cacheKinds: Set<String> = [
+        "gomod", "gobuild", "npm", "pnpm", "yarn", "yarnberry", "pip", "uv", "cargo", "corepack", "maven", "gradle",
+        "bun", "sccache", "playwright",
+    ]
+
+    /// `scope/unit` (a scope name, then a cache kind or kind.u<uid>), or nil
+    /// for anything else, which is read as a container id.
+    static func unitReference(_ id: String) -> (String, String)? {
+        let parts = id.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, let first = parts[0].unicodeScalars.first, parts[0].count <= 63,
+            CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789").contains(first),
+            parts[0].unicodeScalars.allSatisfy({
+                CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789_-").contains($0)
+            })
+        else { return nil }
+        let unit = parts[1].split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard cacheKinds.contains(unit[0]) else { return nil }
+        if unit.count == 2 {
+            guard unit[1].hasPrefix("u"), UInt32(unit[1].dropFirst()) != nil else { return nil }
+        }
+        return (parts[0], parts[1])
+    }
+
     /// PruneCaches' request. A prune is a dry run unless the call says
     /// `apply: true`, and an apply that names no scope, tool, budget or age —
     /// a sweep of every idle unit in every scope — also needs `all: true`.
@@ -216,8 +267,16 @@ enum CacheTools {
             request.olderThanSecs = older
         }
         if let partial = args.bool("partial_go_build") { request.partialGoBuild = partial }
+        if let unit = args.optionalString("unit") { request.unit = unit }
+        if let target = args.bytes("target_free_bytes") {
+            guard target > 0 else { throw refuse("target_free_bytes must be positive (the free space to reach)") }
+            request.targetFreeBytes = target
+        }
+        if let live = args.bool("live") { request.live = live }
         if args.flag("all") { request.all = true }
-        let selected = request.hasScope || request.hasTool || request.hasMaxBytes || request.hasOlderThanSecs
+        let selected =
+            request.hasScope || request.hasTool || request.hasUnit || request.hasMaxBytes || request.hasOlderThanSecs
+            || request.hasTargetFreeBytes
         if apply, !selected, !args.flag("all") {
             throw refuse(
                 "apply with no scope, tool, max_bytes or older_than_secs evicts every idle cache unit in every "
@@ -232,7 +291,9 @@ enum CacheTools {
     /// For go_proxy, npm_registry and default_scope an explicit `""` is a
     /// clear (as REST and earlier releases read it), like "off"/"none" —
     /// never silently dropped while another setting is written.
-    static func policyPatch(_ args: MCPArguments) throws -> Micropod_V1_SetCachePolicyRequest {
+    static func policyPatch(_ args: MCPArguments, evictionNamed: Bool = false) throws
+        -> Micropod_V1_SetCachePolicyRequest
+    {
         /// "off" and "none" clear a URL, as `micropod cache policy` reads them.
         func url(_ raw: String) -> String { ["off", "none"].contains(raw.lowercased()) ? "" : raw }
         var patch = Micropod_V1_SetCachePolicyRequest()
@@ -294,13 +355,141 @@ enum CacheTools {
             patch.maxAgeDays = UInt32(clamping: days)
             named = true
         }
-        guard named else {
+        if let free = args.bytes("min_free_bytes") {
+            patch.minFreeBytes = free
+            named = true
+        }
+        guard named || evictionNamed else {
             throw MCPArgumentError(
                 message: "cache_policy_set: name at least one setting to change (mode, shared_l0, default_trust, "
                     + "proxy_untrusted, docker_socket, default_limits, image_names, go_proxy, npm_registry, default_scope, "
-                    + "max_bytes, max_age_days); "
-                    + "nothing was written")
+                    + "max_bytes, max_age_days, min_free_bytes, or an eviction setting: "
+                    + evictionArgs.joined(separator: ", ") + "); nothing was written")
         }
         return patch
+    }
+
+    /// The eviction settings cache_policy_set takes, with the
+    /// `micropod cache policy` flag each mirrors.
+    static let evictionArgs = [
+        "unit_cap", "low_water_pct", "target_free_bytes", "live_trim", "live_trim_idle_seconds", "interval_seconds",
+        "pass_budget_seconds", "protected_scopes", "scope_caps", "scope_priorities", "tool_caps", "tool_live_trim",
+        "eviction_defaults",
+    ]
+
+    /// `current` (machine.json's eviction) with the settings the call names:
+    /// SetCachePolicy replaces the whole object, so what the call leaves out
+    /// is sent back as it was. `eviction_defaults` restores the knobs it
+    /// names (by their argument names) to their defaults first.
+    static func evictionPatch(_ args: MCPArguments, current: Micropod_V1_CacheEvictionPolicy) throws
+        -> Micropod_V1_CacheEvictionPolicy
+    {
+        func refuse(_ detail: String) -> MCPArgumentError {
+            MCPArgumentError(message: "cache_policy_set: \(detail); nothing was written")
+        }
+        var e = current
+        for name in args.list("eviction_defaults") {
+            switch name {
+            case "unit_cap":
+                e.clearUnitCapPct()
+                e.clearUnitCapBytes()
+            case "low_water_pct": e.clearLowWaterPct()
+            case "target_free_bytes": e.clearTargetFreeBytes()
+            case "live_trim": e.clearLiveTrim()
+            case "live_trim_idle_seconds": e.clearLiveTrimIdleSeconds()
+            case "interval_seconds": e.clearIntervalSeconds()
+            case "pass_budget_seconds": e.clearPassBudgetSeconds()
+            case "protected_scopes": e.protectedScopes = []
+            case "scope_caps", "scope_priorities": e.scopes = [:]
+            case "tool_caps", "tool_live_trim": e.tools = [:]
+            default:
+                throw refuse(
+                    "eviction_defaults names '\(name)', not an eviction setting ("
+                        + evictionArgs.filter { $0 != "eviction_defaults" }.joined(separator: ", ") + ")")
+            }
+        }
+        if let raw = args.optionalString("unit_cap") {
+            let text = raw.trimmingCharacters(in: .whitespaces).lowercased()
+            if ["off", "none", "0"].contains(text) {
+                e.unitCapPct = 0
+                e.clearUnitCapBytes()
+            } else if text.hasSuffix("%"), let pct = Int32(text.dropLast()) {
+                e.unitCapPct = pct
+                e.clearUnitCapBytes()
+            } else if let bytes = MCPArguments.parseSize(text) {
+                e.unitCapBytes = bytes
+                e.clearUnitCapPct()
+            } else {
+                throw refuse("unit_cap wants a share such as 50%, a size such as 20g, or off, got '\(raw)'")
+            }
+        }
+        if let pct = args.integer("low_water_pct") { e.lowWaterPct = Int32(clamping: pct) }
+        if let target = args.bytes("target_free_bytes") {
+            if target == 0 { e.clearTargetFreeBytes() } else { e.targetFreeBytes = target }
+        }
+        if let live = args.bool("live_trim") { e.liveTrim = live }
+        if let idle = args.integer("live_trim_idle_seconds") { e.liveTrimIdleSeconds = idle }
+        if let interval = args.integer("interval_seconds") { e.intervalSeconds = interval }
+        if let budget = args.integer("pass_budget_seconds") { e.passBudgetSeconds = budget }
+        if args.has("protected_scopes") {
+            let scopes = args.list("protected_scopes")
+            e.protectedScopes = scopes == ["none"] ? [] : scopes
+        }
+        func pairs(_ key: String) throws -> [(String, String)] {
+            try args.list(key).map { item in
+                let parts = item.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+                    throw refuse("\(key) wants NAME=VALUE items, got '\(item)'")
+                }
+                return (parts[0], parts[1])
+            }
+        }
+        func clears(_ value: String) -> Bool { ["off", "none", "default", "0"].contains(value.lowercased()) }
+        for (scope, value) in try pairs("scope_caps") {
+            var o = e.scopes[scope] ?? .init()
+            if clears(value) {
+                o.clearCapBytes()
+            } else if let bytes = MCPArguments.parseSize(value) {
+                o.capBytes = bytes
+            } else {
+                throw refuse("scope_caps wants SCOPE=SIZE (such as main=10g) or SCOPE=off, got '\(scope)=\(value)'")
+            }
+            e.scopes[scope] = o
+        }
+        for (scope, value) in try pairs("scope_priorities") {
+            var o = e.scopes[scope] ?? .init()
+            if value.lowercased() == "default" {
+                o.clearPriority()
+            } else if let priority = Int32(value) {
+                o.priority = priority
+            } else {
+                throw refuse("scope_priorities wants SCOPE=N (-100 to 100), got '\(scope)=\(value)'")
+            }
+            e.scopes[scope] = o
+        }
+        e.scopes = e.scopes.filter { $0.value.hasCapBytes || $0.value.hasPriority }
+        for (kind, value) in try pairs("tool_caps") {
+            var o = e.tools[kind] ?? .init()
+            if clears(value) {
+                o.clearCapBytes()
+            } else if let bytes = MCPArguments.parseSize(value) {
+                o.capBytes = bytes
+            } else {
+                throw refuse("tool_caps wants KIND=SIZE (such as gobuild=20g) or KIND=off, got '\(kind)=\(value)'")
+            }
+            e.tools[kind] = o
+        }
+        for (kind, value) in try pairs("tool_live_trim") {
+            var o = e.tools[kind] ?? .init()
+            switch value.lowercased() {
+            case "on", "true": o.liveTrim = true
+            case "off", "false": o.liveTrim = false
+            case "default": o.clearLiveTrim()
+            default: throw refuse("tool_live_trim wants KIND=on, off or default, got '\(kind)=\(value)'")
+            }
+            e.tools[kind] = o
+        }
+        e.tools = e.tools.filter { $0.value.hasCapBytes || $0.value.hasLiveTrim }
+        return e
     }
 }

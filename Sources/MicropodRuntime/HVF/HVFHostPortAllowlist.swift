@@ -247,8 +247,10 @@ public struct HVFCachePolicyReadResponse: Encodable, Sendable {
 
     public func encode(to encoder: any Encoder) throws {
         try policy.encode(to: encoder)
-        guard let imageNamesApplied else { return }
         var c = encoder.container(keyedBy: HVFJSONKey.self)
+        // Every eviction knob in force and whether it is the default.
+        try c.encode(policy.evictionSettings, forKey: HVFJSONKey("evictionSettings"))
+        guard let imageNamesApplied else { return }
         try c.encode(imageNamesApplied.rawValue, forKey: HVFJSONKey("imageNamesApplied"))
     }
 }

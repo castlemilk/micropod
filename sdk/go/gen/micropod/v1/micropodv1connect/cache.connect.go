@@ -54,6 +54,12 @@ const (
 	// CacheServiceSetCachePolicyProcedure is the fully-qualified name of the CacheService's
 	// SetCachePolicy RPC.
 	CacheServiceSetCachePolicyProcedure = "/micropod.v1.CacheService/SetCachePolicy"
+	// CacheServiceGetCachePressureProcedure is the fully-qualified name of the CacheService's
+	// GetCachePressure RPC.
+	CacheServiceGetCachePressureProcedure = "/micropod.v1.CacheService/GetCachePressure"
+	// CacheServiceExplainCacheUnitProcedure is the fully-qualified name of the CacheService's
+	// ExplainCacheUnit RPC.
+	CacheServiceExplainCacheUnitProcedure = "/micropod.v1.CacheService/ExplainCacheUnit"
 )
 
 // CacheServiceClient is a client for the micropod.v1.CacheService service.
@@ -79,6 +85,15 @@ type CacheServiceClient interface {
 	// (PUT /v1/caches/policy). Only the fields set change; a request that
 	// sets none is `invalid_argument` and writes nothing.
 	SetCachePolicy(context.Context, *connect.Request[v1.SetCachePolicyRequest]) (*connect.Response[v1.SetCachePolicyResponse], error)
+	// The cache disk's pressure (GET /v1/caches/pressure): ok, warn or
+	// critical by the policy's floor and low-water target, what a pass could
+	// free now and what is pinned and why. Cheap unless `measure`: the disk is
+	// read now, the stores as last measured. For a caller that admits work by
+	// the cache disk's free space (a CI agent's admission gate).
+	GetCachePressure(context.Context, *connect.Request[v1.GetCachePressureRequest]) (*connect.Response[v1.CachePressure], error)
+	// Why one unit is or is not evictable now
+	// (GET /v1/caches/explain/{scope}/{unit}).
+	ExplainCacheUnit(context.Context, *connect.Request[v1.ExplainCacheUnitRequest]) (*connect.Response[v1.CacheUnitExplain], error)
 }
 
 // NewCacheServiceClient constructs a client for the micropod.v1.CacheService service. By default,
@@ -134,6 +149,18 @@ func NewCacheServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(cacheServiceMethods.ByName("SetCachePolicy")),
 			connect.WithClientOptions(opts...),
 		),
+		getCachePressure: connect.NewClient[v1.GetCachePressureRequest, v1.CachePressure](
+			httpClient,
+			baseURL+CacheServiceGetCachePressureProcedure,
+			connect.WithSchema(cacheServiceMethods.ByName("GetCachePressure")),
+			connect.WithClientOptions(opts...),
+		),
+		explainCacheUnit: connect.NewClient[v1.ExplainCacheUnitRequest, v1.CacheUnitExplain](
+			httpClient,
+			baseURL+CacheServiceExplainCacheUnitProcedure,
+			connect.WithSchema(cacheServiceMethods.ByName("ExplainCacheUnit")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -146,6 +173,8 @@ type cacheServiceClient struct {
 	pruneCaches           *connect.Client[v1.PruneCachesRequest, v1.PruneCachesResponse]
 	getCachePolicy        *connect.Client[v1.Empty, v1.CachePolicy]
 	setCachePolicy        *connect.Client[v1.SetCachePolicyRequest, v1.SetCachePolicyResponse]
+	getCachePressure      *connect.Client[v1.GetCachePressureRequest, v1.CachePressure]
+	explainCacheUnit      *connect.Client[v1.ExplainCacheUnitRequest, v1.CacheUnitExplain]
 }
 
 // GetCacheStatus calls micropod.v1.CacheService.GetCacheStatus.
@@ -183,6 +212,16 @@ func (c *cacheServiceClient) SetCachePolicy(ctx context.Context, req *connect.Re
 	return c.setCachePolicy.CallUnary(ctx, req)
 }
 
+// GetCachePressure calls micropod.v1.CacheService.GetCachePressure.
+func (c *cacheServiceClient) GetCachePressure(ctx context.Context, req *connect.Request[v1.GetCachePressureRequest]) (*connect.Response[v1.CachePressure], error) {
+	return c.getCachePressure.CallUnary(ctx, req)
+}
+
+// ExplainCacheUnit calls micropod.v1.CacheService.ExplainCacheUnit.
+func (c *cacheServiceClient) ExplainCacheUnit(ctx context.Context, req *connect.Request[v1.ExplainCacheUnitRequest]) (*connect.Response[v1.CacheUnitExplain], error) {
+	return c.explainCacheUnit.CallUnary(ctx, req)
+}
+
 // CacheServiceHandler is an implementation of the micropod.v1.CacheService service.
 type CacheServiceHandler interface {
 	// The guest's cache inventory (GET /v1/caches): policy and digest, scopes,
@@ -206,6 +245,15 @@ type CacheServiceHandler interface {
 	// (PUT /v1/caches/policy). Only the fields set change; a request that
 	// sets none is `invalid_argument` and writes nothing.
 	SetCachePolicy(context.Context, *connect.Request[v1.SetCachePolicyRequest]) (*connect.Response[v1.SetCachePolicyResponse], error)
+	// The cache disk's pressure (GET /v1/caches/pressure): ok, warn or
+	// critical by the policy's floor and low-water target, what a pass could
+	// free now and what is pinned and why. Cheap unless `measure`: the disk is
+	// read now, the stores as last measured. For a caller that admits work by
+	// the cache disk's free space (a CI agent's admission gate).
+	GetCachePressure(context.Context, *connect.Request[v1.GetCachePressureRequest]) (*connect.Response[v1.CachePressure], error)
+	// Why one unit is or is not evictable now
+	// (GET /v1/caches/explain/{scope}/{unit}).
+	ExplainCacheUnit(context.Context, *connect.Request[v1.ExplainCacheUnitRequest]) (*connect.Response[v1.CacheUnitExplain], error)
 }
 
 // NewCacheServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -257,6 +305,18 @@ func NewCacheServiceHandler(svc CacheServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(cacheServiceMethods.ByName("SetCachePolicy")),
 		connect.WithHandlerOptions(opts...),
 	)
+	cacheServiceGetCachePressureHandler := connect.NewUnaryHandler(
+		CacheServiceGetCachePressureProcedure,
+		svc.GetCachePressure,
+		connect.WithSchema(cacheServiceMethods.ByName("GetCachePressure")),
+		connect.WithHandlerOptions(opts...),
+	)
+	cacheServiceExplainCacheUnitHandler := connect.NewUnaryHandler(
+		CacheServiceExplainCacheUnitProcedure,
+		svc.ExplainCacheUnit,
+		connect.WithSchema(cacheServiceMethods.ByName("ExplainCacheUnit")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/micropod.v1.CacheService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case CacheServiceGetCacheStatusProcedure:
@@ -273,6 +333,10 @@ func NewCacheServiceHandler(svc CacheServiceHandler, opts ...connect.HandlerOpti
 			cacheServiceGetCachePolicyHandler.ServeHTTP(w, r)
 		case CacheServiceSetCachePolicyProcedure:
 			cacheServiceSetCachePolicyHandler.ServeHTTP(w, r)
+		case CacheServiceGetCachePressureProcedure:
+			cacheServiceGetCachePressureHandler.ServeHTTP(w, r)
+		case CacheServiceExplainCacheUnitProcedure:
+			cacheServiceExplainCacheUnitHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -308,4 +372,12 @@ func (UnimplementedCacheServiceHandler) GetCachePolicy(context.Context, *connect
 
 func (UnimplementedCacheServiceHandler) SetCachePolicy(context.Context, *connect.Request[v1.SetCachePolicyRequest]) (*connect.Response[v1.SetCachePolicyResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.CacheService.SetCachePolicy is not implemented"))
+}
+
+func (UnimplementedCacheServiceHandler) GetCachePressure(context.Context, *connect.Request[v1.GetCachePressureRequest]) (*connect.Response[v1.CachePressure], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.CacheService.GetCachePressure is not implemented"))
+}
+
+func (UnimplementedCacheServiceHandler) ExplainCacheUnit(context.Context, *connect.Request[v1.ExplainCacheUnitRequest]) (*connect.Response[v1.CacheUnitExplain], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.CacheService.ExplainCacheUnit is not implemented"))
 }
