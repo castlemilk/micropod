@@ -867,27 +867,42 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func (s *dockerEngine) lookup(key string) (*dockerContainer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c := s.containers[key]; c != nil {
+	return s.resolveContainerLocked("", key)
+}
+
+// resolveContainerLocked is the container key names among those viewer sees
+// (seesContainer; all of them for the host's ""), in dockerd's order
+// (GetContainer): the full ID, then the name, then an ID prefix of at least
+// 4 characters that only one container has. A name wins over any prefix
+// match, whichever the map yields first, so ambiguity is decided after the
+// loop. On the machine's socket a buildx builder made through a job's socket
+// is that job's by its name (builderOfAnotherSocket): it is named by its ID.
+// Caller holds s.mu.
+func (s *dockerEngine) resolveContainerLocked(viewer, key string) (*dockerContainer, error) {
+	if c := s.containers[key]; c != nil && seesContainer(viewer, c) {
 		return c, nil
 	}
-	var found *dockerContainer
+	var prefixed *dockerContainer
+	ambiguous := false
 	for _, c := range s.containers {
-		// A buildx builder made through a job's socket is that job's by its
-		// name (builderOfAnotherSocket): this socket names it by its ID.
-		if c.Name == key && (c.StandIn != standInBuildkitd || c.CreatedBy == "") {
+		if !seesContainer(viewer, c) {
+			continue
+		}
+		if c.Name == key && (viewer != "" || c.StandIn != standInBuildkitd || c.CreatedBy == "") {
 			return c, nil
 		}
 		if len(key) >= 4 && strings.HasPrefix(c.ID, key) {
-			if found != nil {
-				return nil, fail(409, "ambiguous container ID")
-			}
-			found = c
+			ambiguous = ambiguous || prefixed != nil
+			prefixed = c
 		}
 	}
-	if found == nil {
+	switch {
+	case ambiguous:
+		return nil, fail(409, "ambiguous container ID")
+	case prefixed == nil:
 		return nil, fail(404, "no such container: "+key)
 	}
-	return found, nil
+	return prefixed, nil
 }
 func (s *dockerEngine) create(ctx context.Context, spec dockerConfig, name string) (*dockerContainer, error) {
 	return s.createFor(ctx, spec, name, nil)

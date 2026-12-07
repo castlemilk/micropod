@@ -173,34 +173,9 @@ func (c *dockerContainer) mountsVolumeSubpathWritable(name, sub string) bool {
 // lookupFor is lookup among the containers the request's viewer may see, so
 // a name or ID prefix never resolves to, or is ambiguous with, another job's.
 func (s *dockerEngine) lookupFor(ctx context.Context, key string) (*dockerContainer, error) {
-	viewer := viewerOf(ctx)
-	if viewer == "" {
-		return s.lookup(key)
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c := s.containers[key]; c != nil && seesContainer(viewer, c) {
-		return c, nil
-	}
-	var found *dockerContainer
-	for _, c := range s.containers {
-		if !seesContainer(viewer, c) {
-			continue
-		}
-		if c.Name == key {
-			return c, nil
-		}
-		if len(key) >= 4 && strings.HasPrefix(c.ID, key) {
-			if found != nil {
-				return nil, fail(409, "ambiguous container ID")
-			}
-			found = c
-		}
-	}
-	if found == nil {
-		return nil, fail(404, "no such container: "+key)
-	}
-	return found, nil
+	return s.resolveContainerLocked(viewerOf(ctx), key)
 }
 
 // delegatedAPI is the engine as a delegated socket serves it: the routes a

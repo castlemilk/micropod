@@ -694,3 +694,71 @@ func TestPluginInspectOfANameTheEngineDoesNotHoldIsNotFound(t *testing.T) {
 		}
 	}
 }
+
+// A container key resolves as dockerd's GetContainer resolves it: the full
+// ID, then the name, then an ID prefix only one container has, whatever
+// order the engine's map yields them in; a delegated socket and a --link
+// resolve among the containers their socket sees, so another job's
+// container is neither found nor ambiguous with one of theirs.
+func TestContainerKeysResolveAsDockerd(t *testing.T) {
+	owner := strings.Repeat("0", 64)
+	for range 32 { // map order differs between runs
+		mk := func(id, name, createdBy string) *dockerContainer {
+			return &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, CreatedBy: createdBy}}
+		}
+		one := mk("abcd"+strings.Repeat("1", 60), "one", "")
+		two := mk("abcd"+strings.Repeat("2", 60), "two", "")
+		named := mk(strings.Repeat("f", 64), "abcd", "")
+		impostor := mk(strings.Repeat("e", 64), one.ID, "")
+		mine := mk("dddd"+strings.Repeat("1", 60), "db", owner)
+		theirs := mk("dddd"+strings.Repeat("2", 60), "db", strings.Repeat("9", 64))
+		s := &dockerEngine{containers: map[string]*dockerContainer{}}
+		for _, c := range []*dockerContainer{one, two, named, impostor, mine, theirs, mk(owner, "job", "")} {
+			s.containers[c.ID] = c
+		}
+		host := context.Background()
+		job := withViewer(host, owner)
+		for _, tc := range []struct {
+			ctx    context.Context
+			key    string
+			want   *dockerContainer
+			status int
+		}{
+			{host, "abcd", named, 0}, // a name over two ID prefixes
+			{host, one.ID, one, 0},   // an ID over a container named so
+			{host, "abcd1", one, 0},
+			{host, "abc", nil, http.StatusNotFound},
+			{host, "dddd", nil, http.StatusConflict},
+			{job, "dddd", mine, 0},
+			{job, "db", mine, 0},
+			{job, theirs.ID, nil, http.StatusNotFound},
+			{job, "abcd", nil, http.StatusNotFound},
+		} {
+			got, err := s.lookupFor(tc.ctx, tc.key)
+			if got != tc.want || apiCode(err) != tc.status {
+				t.Fatalf("lookup %q (viewer %q) = %v, %v; want %v, status %d", tc.key, viewerOf(tc.ctx), got, err, tc.want, tc.status)
+			}
+		}
+		if got, err := s.lookup("abcd"); got != named || err != nil {
+			t.Fatalf("host lookup of a name = %v, %v", got, err)
+		}
+		s.mu.Lock()
+		linkMine, errMine := s.findLinkTargetLocked(mk("c1", "app", owner), "dddd")
+		linkHost, errHost := s.findLinkTargetLocked(mk("c2", "app", ""), "dddd")
+		linkNone, errNone := s.findLinkTargetLocked(mk("c3", "app", ""), "missing")
+		s.mu.Unlock()
+		if linkMine != mine || errMine != nil {
+			t.Fatalf("a job's --link dddd = %v, %v; want its own db", linkMine, errMine)
+		}
+		if linkHost != nil || apiCode(errHost) != http.StatusConflict {
+			t.Fatalf("the host's --link dddd = %v, %v; want ambiguous", linkHost, errHost)
+		}
+		if linkNone != nil || errNone != nil {
+			t.Fatalf("--link to nothing = %v, %v", linkNone, errNone)
+		}
+		delete(s.containers, named.ID)
+		if got, err := s.lookup("abcd"); got != nil || apiCode(err) != http.StatusConflict {
+			t.Fatalf("two containers' ID prefix = %v, %v; want ambiguous", got, err)
+		}
+	}
+}
