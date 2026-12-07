@@ -183,9 +183,11 @@ type dockerContainer struct {
 	paused bool
 	// dropVolumes: its removal takes its anonymous volumes (`rm -v`).
 	dropVolumes bool
-	// manualRestart: a restart is stopping c, so an AutoRemove c is kept at
-	// that exit (removedAtExit), as dockerd's HasBeenManuallyRestarted.
-	manualRestart bool
+	// restarts: the restarts of an AutoRemove c under way. Its exits keep it
+	// meanwhile (removedAtExit), as dockerd's HasBeenManuallyRestarted, and
+	// the last one to end removes it unless it runs (endAutoRemoveRestart).
+	// A count, as such restarts take no lifecycle lock and may overlap.
+	restarts int
 }
 type dockerEngine struct {
 	// anonymous is what the engine knows of the anonymous volumes no
@@ -390,9 +392,9 @@ func (c *dockerContainer) signal() {
 func (c *dockerContainer) busy() bool { return c.Phase == "starting" || c.Phase == "running" }
 
 // removedAtExit reports whether c's exit removes it: an AutoRemove c, unless
-// a restart is what stops it.
+// a restart of it is under way.
 func (c *dockerContainer) removedAtExit() bool {
-	return c.Config.HostConfig.AutoRemove && !c.manualRestart
+	return c.Config.HostConfig.AutoRemove && c.restarts == 0
 }
 
 // save makes c's record durable before it returns (only whole, for an

@@ -340,28 +340,25 @@ func (s *dockerEngine) restartable(c *dockerContainer) error {
 	return nil
 }
 
-// restart stops c and starts it again. An AutoRemove c is kept at the exit
-// the restart causes and removed at the next, as dockerd does
-// (monitor.go, HasBeenManuallyRestarted); its writable layer is the
-// runtime's scratch, so the new run starts from the image's files.
+// restart stops c and starts it again. An AutoRemove c is kept at the exits
+// that come while a restart of it is under way and removed at the next, as
+// dockerd does (monitor.go, HasBeenManuallyRestarted); its writable layer is
+// the runtime's scratch, so the new run starts from the image's files.
 func (s *dockerEngine) restart(ctx context.Context, c *dockerContainer, timeout int64) error {
 	if err := s.restartable(c); err != nil {
 		return err
 	}
-	autoRemove := c.Config.HostConfig.AutoRemove
-	s.mu.Lock()
-	c.manualRestart = autoRemove && c.busy()
-	s.mu.Unlock()
+	if c.Config.HostConfig.AutoRemove {
+		s.mu.Lock()
+		c.restarts++
+		s.mu.Unlock()
+		defer s.endAutoRemoveRestart(ctx, c)
+	}
 	// Complete an accepted restart after client disconnect. Allow the requested
 	// grace and a separate minute for CRI teardown (worker cleanup allows 45s).
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(timeout)*time.Second+time.Minute)
 	err := s.stop(stopCtx, c, timeout, "stop")
 	cancel()
-	// The exit the stop waited for has read it; a stop that failed leaves c
-	// running, and its own exit removes it.
-	s.mu.Lock()
-	c.manualRestart = false
-	s.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("stop container before restart: %w", err)
 	}
@@ -371,12 +368,24 @@ func (s *dockerEngine) restart(ctx context.Context, c *dockerContainer, timeout 
 	s.mu.Lock()
 	c.manualStop = false
 	s.mu.Unlock()
-	err = s.startWithContext(ctx, c, true, viewerOf(ctx))
-	if err != nil && autoRemove && s.idle(c) {
-		// As dockerd: an AutoRemove container whose start fails is removed.
-		if rmErr := s.remove(context.WithoutCancel(ctx), c, false); rmErr != nil {
-			log.Printf("remove Docker container %s after its restart failed: %v", c.ID, rmErr)
-		}
+	return s.startWithContext(ctx, c, true, viewerOf(ctx))
+}
+
+// endAutoRemoveRestart ends a restart of an AutoRemove c, however it went.
+// The last restart under way to end removes c unless it runs: an exit kept
+// for a restart that then failed (its stop erred, the exit left c dead, its
+// start failed), or the new run's own exit, would otherwise leave c until
+// the engine restarts. dockerd removes such a container too.
+func (s *dockerEngine) endAutoRemoveRestart(ctx context.Context, c *dockerContainer) {
+	s.mu.Lock()
+	c.restarts--
+	leftOver := c.restarts == 0 && !c.busy() && !c.removed
+	s.mu.Unlock()
+	if !leftOver {
+		return
 	}
-	return err
+	// Not with the request: a client that went away still gets c removed.
+	if err := s.remove(context.WithoutCancel(ctx), c, false); err != nil {
+		log.Printf("remove Docker container %s after its restart: %v", c.ID, err)
+	}
 }

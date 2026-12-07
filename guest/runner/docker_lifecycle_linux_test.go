@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,47 +84,146 @@ func TestDockerRestartRejectsUnsupportedInputsBeforeMutation(t *testing.T) {
 	}
 }
 
-// A restart of a running AutoRemove container keeps it at the exit it
-// causes (dockerd's HasBeenManuallyRestarted) instead of refusing it; when
-// the start after it fails, the container is removed, as dockerd removes it.
+// A restart of a running AutoRemove container keeps it at the exit the
+// restart causes (dockerd's HasBeenManuallyRestarted) instead of refusing
+// it. Whatever then ends the restart short of a running container removes
+// it, as that exit would have: its start fails; the record cannot be saved
+// at that exit (a full disk leaves it dead, and the restart refuses a dead
+// container); or the stop answers an error once the exit came.
 func TestDockerRestartOfAnAutoRemoveContainer(t *testing.T) {
+	refused := errors.New("start refused")
+	stopFailed := errors.New("CRI stop answered after the exit")
+	for _, tc := range []struct {
+		name    string
+		phase   string // at the kept exit
+		stopErr error
+		want    func(error) bool
+	}{
+		{"start fails", "exited", nil, func(err error) bool { return errors.Is(err, refused) }},
+		{"save fails at the exit", "dead", nil, func(err error) bool { return apiCode(err) == http.StatusConflict }},
+		{"stop fails after the exit", "exited", stopFailed, func(err error) bool { return errors.Is(err, stopFailed) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c := startFixture(t, 'd', "running")
+			c.Config.HostConfig.AutoRemove = true
+			c.RuntimeID = "first"
+			keptAtExit := false
+			s.node.runtime = restartTestRuntime{stop: func(context.Context, *cri.StopContainerRequest) (*cri.StopContainerResponse, error) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				keptAtExit = !c.removedAtExit()
+				c.Phase, c.RuntimeID = tc.phase, ""
+				if tc.phase == "dead" {
+					c.Exit, c.Failure = -1, "save Docker container: no space left on device"
+				}
+				c.Exits++
+				c.signal()
+				return &cri.StopContainerResponse{}, tc.stopErr
+			}}
+			holdStartLease(t, refused)
+			r := httptest.NewRequest(http.MethodPost, "/restart?t=1", nil)
+			if err := s.containerLifecycle(httptest.NewRecorder(), r, c, "restart"); !tc.want(err) {
+				t.Fatalf("restart = %v", err)
+			}
+			s.mu.Lock()
+			removed, restarts := c.removed, c.restarts
+			s.mu.Unlock()
+			if !keptAtExit || restarts != 0 {
+				t.Fatalf("the restart's exit removed the container (%v), or %d restarts are left under way", !keptAtExit, restarts)
+			}
+			if !removed {
+				t.Fatal("an AutoRemove container whose restart ended short of running was left behind")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		autoRemove bool
+		restarts   int
+		removed    bool
+	}{{true, 0, true}, {true, 1, false}, {true, 2, false}, {false, 0, false}} {
+		c := &dockerContainer{restarts: tc.restarts}
+		c.Config.HostConfig.AutoRemove = tc.autoRemove
+		if c.removedAtExit() != tc.removed {
+			t.Errorf("AutoRemove %v, %d restarts: removed at exit %v", tc.autoRemove, tc.restarts, !tc.removed)
+		}
+	}
+}
+
+// Two restarts of an AutoRemove container may overlap (it takes no
+// lifecycle lock). One whose stop fails while the other waits for the exit
+// leaves that exit kept, and does not remove the container under it: the
+// other restart goes on to its start.
+func TestDockerOverlappingRestartsOfAnAutoRemoveContainer(t *testing.T) {
 	s, c := startFixture(t, 'd', "running")
 	c.Config.HostConfig.AutoRemove = true
 	c.RuntimeID = "first"
-	keptAtExit := false
+	stopFailed := errors.New("CRI stop failed")
+	refused := errors.New("start refused")
+	var calls atomic.Int32
+	bothStopping, firstEnded := make(chan struct{}), make(chan struct{})
+	kept := make(chan bool, 1)
 	s.node.runtime = restartTestRuntime{stop: func(context.Context, *cri.StopContainerRequest) (*cri.StopContainerResponse, error) {
+		if calls.Add(1) == 1 {
+			<-bothStopping
+			return nil, stopFailed // c runs on
+		}
+		close(bothStopping)
+		<-firstEnded
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		keptAtExit = !c.removedAtExit()
+		kept <- !c.removedAtExit() && !c.removed
 		c.Phase, c.RuntimeID = "exited", ""
 		c.Exits++
 		c.signal()
 		return &cri.StopContainerResponse{}, nil
 	}}
-	refused := errors.New("start refused")
-	old := startLease
-	startLease = func() (io.Closer, error) { return nil, refused }
-	t.Cleanup(func() { startLease = old })
-	r := httptest.NewRequest(http.MethodPost, "/restart?t=1", nil)
-	if err := s.containerLifecycle(httptest.NewRecorder(), r, c, "restart"); !errors.Is(err, refused) {
-		t.Fatalf("restart = %v, want the start's failure", err)
+	holdStartLease(t, refused)
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			results <- s.containerLifecycle(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/restart?t=1", nil), c, "restart")
+		}()
 	}
-	s.mu.Lock()
-	removed, flagged := c.removed, c.manualRestart
-	s.mu.Unlock()
-	if !keptAtExit || flagged {
-		t.Fatalf("the restart's exit removed the container (%v) or left it kept for the next (%v)", !keptAtExit, flagged)
-	}
-	if !removed {
-		t.Fatal("an AutoRemove container whose restart failed to start was kept")
-	}
-	for _, tc := range []struct{ autoRemove, restarting, removed bool }{{true, false, true}, {true, true, false}, {false, false, false}} {
-		c := &dockerContainer{manualRestart: tc.restarting}
-		c.Config.HostConfig.AutoRemove = tc.autoRemove
-		if c.removedAtExit() != tc.removed {
-			t.Errorf("AutoRemove %v, restarting %v: removed at exit %v", tc.autoRemove, tc.restarting, !tc.removed)
+	next := func(what string) error {
+		t.Helper()
+		select {
+		case err := <-results:
+			return err
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s did not return", what)
+			return nil
 		}
 	}
+	if err := next("the restart whose stop failed"); !errors.Is(err, stopFailed) {
+		t.Fatalf("first restart = %v, want its stop's failure", err)
+	}
+	s.mu.Lock()
+	removed := c.removed
+	s.mu.Unlock()
+	if removed {
+		t.Fatal("the failed restart removed the container under the other")
+	}
+	close(firstEnded)
+	if err := next("the other restart"); !errors.Is(err, refused) {
+		t.Fatalf("other restart = %v, want its start's failure", err)
+	}
+	if !<-kept {
+		t.Fatal("the failed restart let the other restart's exit remove the container")
+	}
+	s.mu.Lock()
+	removed = c.removed
+	s.mu.Unlock()
+	if !removed {
+		t.Fatal("the container was left behind after both restarts ended")
+	}
+}
+
+// holdStartLease makes every start fail with err where it takes its lease.
+func holdStartLease(t *testing.T, err error) {
+	t.Helper()
+	old := startLease
+	startLease = func() (io.Closer, error) { return nil, err }
+	t.Cleanup(func() { startLease = old })
 }
 
 // dockerd answers a stop of a container that does not run 304 and a kill of
