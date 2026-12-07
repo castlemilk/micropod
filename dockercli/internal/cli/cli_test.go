@@ -215,10 +215,12 @@ func TestContextsWithTLSMaterial(t *testing.T) {
 	}
 }
 
+// The list holds run, build and compose: Micropod links this build as
+// `docker` onto PATH by default (DockerCommandInstall.defaultLinkCapabilities).
 func TestServesListsTheCommandsThisBuildServes(t *testing.T) {
 	f := newFixture(t, "")
 	r := f.run(nil, ServesFlag)
-	want := `["attach","build","builder","buildx","commit","container","context","cp","create","diff","events","exec",` +
+	want := `["attach","build","builder","buildx","commit","compose","container","context","cp","create","diff","events","exec",` +
 		`"export","history","image","images","import","info","inspect","kill","load","login","logout","logs","network",` +
 		`"pause","port","ps","pull","push","rename","restart","rm","rmi","run","save","search","start","stats","stop",` +
 		`"system","tag","top","unpause","version","volume","wait"]` + "\n"

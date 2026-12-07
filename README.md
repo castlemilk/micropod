@@ -643,16 +643,23 @@ A Mac with Micropod needs nothing from Docker: Micropod ships its own `docker` c
 engine through its Engine API. It is not Docker's CLI and contains none of it.
 
 ```bash
-micropod docker cli install            # link it as docker and docker-compose in ~/.micropod/bin (--on-path: ~/.local/bin too)
+micropod docker cli install            # link it as docker and docker-compose in ~/.micropod/bin and ~/.local/bin
 micropod docker cli status --json      # installed, serves, path, version, winsOnPath, otherDocker, shadowedDocker, …
-~/.micropod/bin/docker version         # Client: Micropod … Server: Micropod
+docker version                         # Client: Micropod … Server: Micropod
+docker compose up -d                   # built in, no plugin
+micropod docker cli uninstall          # remove the links and keep them off
 ```
 
-It serves `version`, `info` and `context` today, so nothing puts it on PATH by itself, and `install` refuses while
-another working docker is installed (it would hide it) unless `--force`. Every other command fails with "not supported
-yet" and docker's exit code, never quietly doing something else; containers, images, `build`, `buildx` and `compose`
-follow in stages. A configured endpoint is used as configured (with one stderr line when it is not the Micropod engine);
-only a local socket that is gone or refuses connections is replaced by the machine's.
+It serves containers, images, volumes, networks, registry logins, `build`, `buildx build` and `compose`, and
+`micropod setup --docker` (the app's first run), the app at launch and updates link it into `~/.local/bin` as `docker`
+only when no other container engine (Docker Desktop, OrbStack, Rancher Desktop, Colima, a podman machine) is installed
+and `micropod docker cli uninstall` did not opt out; a typed `micropod docker cli install` links it regardless. Another
+program's `docker` there is left
+alone unless `install --force`; Homebrew's or Docker Desktop's elsewhere is never touched, and a note names the one
+command that makes `docker` Micropod's when another still comes first on PATH. Every command it does not serve yet
+(`buildx bake`, `compose watch`, `manifest`, …) fails with "not supported yet" and docker's exit code, never quietly
+doing something else. A configured endpoint is used as configured (with one stderr line when it is not the Micropod
+engine); only a local socket that is gone or refuses connections is replaced by the machine's.
 [docs/docker-cli.md](docs/docker-cli.md) has the rules, the conformance suite against the upstream CLI, and the
 no-Docker-dependency checks.
 

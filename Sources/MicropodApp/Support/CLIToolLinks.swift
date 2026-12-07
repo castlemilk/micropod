@@ -44,15 +44,24 @@ enum CLIToolLinks {
                 }
             }
             // Micropod's docker links (micropod docker cli install) follow
-            // the app when it moved; nothing is created here.
-            for path
-                in (try? DockerCommandInstall(
-                    environment: ProcessInfo.processInfo.environment,
-                    engineSocket: HVFMachineLayout().dockerSocket,
-                    current: bundle.appendingPathComponent("Contents/MacOS/micropod-cli")
-                ).refreshLinks()) ?? []
-            {
+            // the app when it moved. Where docker is wired to the engine
+            // (the `micropod` context: first-run setup, `micropod docker
+            // install`), `docker` on PATH is Micropod's by default while no
+            // other container engine is installed, unless someone removed it
+            // on purpose (`micropod docker cli uninstall`). Only what changed
+            // is logged, so a launch repeats nothing.
+            let environment = ProcessInfo.processInfo.environment
+            let layout = HVFMachineLayout()
+            let dockerCommand = DockerCommandInstall(
+                environment: environment, engineSocket: layout.dockerSocket,
+                current: bundle.appendingPathComponent("Contents/MacOS/micropod-cli"))
+            for path in (try? dockerCommand.refreshLinks()) ?? [] {
                 AppLog.shared.log("cli", "repointed \(path) → \(bundle.path)")
+            }
+            if (try? HVFDockerWiring(layout: layout, docker: nil, environment: environment).loadRecord()) != nil,
+                let linked = try? dockerCommand.linkByDefault()
+            {
+                for line in linked.actions where !line.hasSuffix("(unchanged)") { AppLog.shared.log("cli", line) }
             }
             lastError = nil
         } catch {

@@ -39,21 +39,31 @@ enum DockerCommands {
           micropod docker cli install [--on-path] [--force] [--json]
                                     links Micropod's own docker command (micropod-docker, in the
                                     app bundle; no part of Docker's) as `docker` and
-                                    `docker-compose` in ~/.micropod/bin (Micropod's links only).
-                                    Until it serves run, build and compose (`serves` in status),
-                                    nothing links it by itself, and --on-path also links
-                                    ~/.local/bin (MICROPOD_DOCKER_LINK_DIR) where the name is free
-                                    or already Micropod's; once it serves all three, that is the
-                                    default (and `setup --docker` installs it). Refused while another working docker is installed
-                                    (it would be hidden), unless --force. Idempotent; downloads
-                                    nothing.
+                                    `docker-compose` in ~/.micropod/bin (Micropod's links only)
+                                    and ~/.local/bin (MICROPOD_DOCKER_LINK_DIR), where the name is
+                                    free or already Micropod's (--on-path is the default; a build
+                                    that does not serve run, build and compose links ~/.local/bin
+                                    only with it). Another program's docker there is left alone
+                                    unless --force, which keeps a file as <name>.pre-micropod.bak.
+                                    A docker elsewhere is never touched: a note says which docker
+                                    a shell with this PATH runs and the one command that changes
+                                    it. `setup --docker`, the app at launch and updates link the
+                                    same way only while no other container engine is installed
+                                    (Docker Desktop, OrbStack, Rancher Desktop, Colima, a podman
+                                    machine; a bare docker client such as Homebrew's does not
+                                    count) and `uninstall` did not remove it; this command, typed,
+                                    links it whatever engines are installed. Idempotent;
+                                    downloads nothing.
           micropod docker cli status [--json]
                                     whether it is installed, what it serves, the `docker` PATH
                                     reaches, any docker before it (otherDocker) or hidden by it
-                                    (shadowedDocker), its version, the engine it uses, and whether
-                                    a link or the binary was changed (`modified`); always exits 0
+                                    (shadowedDocker), its version, the engine it uses, whether
+                                    a link or the binary was changed (`modified`), and whether it
+                                    was removed on purpose (`optedOut`); always exits 0
           micropod docker cli uninstall [--json]
-                                    removes the links that point at micropod-docker, nothing else
+                                    removes the links that point at micropod-docker, nothing else,
+                                    and remembers it: setup, the app and updates leave it unlinked
+                                    until `micropod docker cli install`
 
         None of these starts the machine (`micropod machine start`). Contexts change only
         through a docker command (MICROPOD_DOCKER_CLI, else `docker` on PATH, else Micropod's
@@ -188,11 +198,25 @@ enum DockerCommands {
         let docker: String
         if s.installed {
             docker = "Micropod's \(s.version ?? "") at \(s.path ?? "?")" + (s.winsOnPath ? " (first on PATH)" : "")
+        } else if s.optedOut == true {
+            docker = "removed on purpose (`micropod docker cli install` links it again)"
         } else {
             docker = "not installed (`micropod docker cli install`)"
         }
+        // What setup, the app and updates do unasked.
+        let byDefault: String
+        if s.defaultOnPath == true {
+            byDefault = "on PATH (setup, the app and updates link it)"
+        } else if let engine = s.otherEngine {
+            byDefault = "off: \(engine.name) is installed (\(engine.path))"
+        } else if s.optedOut == true {
+            byDefault = "off: removed on purpose"
+        } else {
+            byDefault = "off"
+        }
         var lines: [(String, String)] = [
             ("docker:", docker),
+            ("default:", byDefault),
             ("serves:", s.serves.isEmpty ? "unknown" : s.serves.joined(separator: ", ")),
             ("other docker:", s.otherDocker.map { "\($0) (comes first on PATH)" } ?? "none before it"),
             ("shadowed:", s.shadowedDocker.map { "\($0) (hidden by Micropod's links)" } ?? "none"),

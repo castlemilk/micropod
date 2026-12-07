@@ -31,7 +31,9 @@ enum SetupCommands {
         --autostart starts the machine at login (`micropod machine autostart on`; launchd then
         starts it now too, instead of step 4), --docker adds the docker context `micropod`
         (`micropod docker install`; with no docker command on the Mac it uses Micropod's own from
-        the app bundle and links nothing onto PATH), --use also selects that docker context (only
+        the app bundle) and links Micropod's docker as `docker` and `docker-compose` in
+        ~/.local/bin (`micropod docker cli install`), unless another container engine is installed
+        or `micropod docker cli uninstall` removed it, --use also selects that docker context (only
         the docker CLI's: it does not change the default runtime). --headless implies --autostart,
         --docker and --use, installs the `com.skunkworq.micropod.api` LaunchAgent, refreshes
         ~/.local/bin/{micropod,micropod-mcp} symlinks, and refreshes the sandbox kernel if
@@ -412,11 +414,13 @@ enum SetupCommands {
 
     /// `micropod docker install [--use]` as a step. With no docker command
     /// on the Mac, the context is made through Micropod's own, by its path
-    /// in the app bundle. Nothing is linked onto PATH until Micropod's
-    /// docker serves run, build and compose
-    /// (`DockerCommandInstall.defaultLinkCapabilities`); then, with no other
-    /// working docker installed, it is linked as `micropod docker cli
-    /// install` links it.
+    /// in the app bundle. Then Micropod's docker is linked as `micropod
+    /// docker cli install` links it by default (`docker` in ~/.local/bin),
+    /// once it serves run, build and compose
+    /// (`DockerCommandInstall.defaultLinkCapabilities`), while no other
+    /// container engine is installed (else one note says which, and how to
+    /// link it anyway), and unless someone removed it on purpose (`micropod
+    /// docker cli uninstall`).
     static func dockerStep(
         _ layout: HVFMachineLayout, use: Bool, force: Bool = false, environment: [String: String]
     ) async -> Extra {
@@ -428,14 +432,17 @@ enum SetupCommands {
             var actions = outcome.actions
             var notes = outcome.notes
             let command = DockerCommandInstall(environment: environment, engineSocket: layout.dockerSocket)
-            if command.linksOnPathByDefault() {
-                do {
-                    let linked = try command.install(onPath: nil, force: false)
+            do {
+                if let linked = try command.linkByDefault() {
                     actions += linked.actions
                     notes += linked.notes
-                } catch {
-                    notes.append("Micropod's docker command was not linked: \(HVFMachineBootstrap.errorText(error))")
+                } else if command.optedOut {
+                    notes.append(
+                        "Micropod's docker command stays unlinked: it was removed on purpose (`micropod docker cli "
+                            + "install` links it again)")
                 }
+            } catch {
+                notes.append("Micropod's docker command was not linked: \(HVFMachineBootstrap.errorText(error))")
             }
             return Extra(
                 id: "docker", state: .done, detail: actions.first ?? "docker context micropod",

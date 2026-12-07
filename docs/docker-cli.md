@@ -6,15 +6,16 @@ built from `dockercli/` in this repository and signed inside Micropod.app. It is
 and needs nothing from Docker Inc. at run time: a Mac with Micropod and no Docker Desktop, no docker CLI, no buildx or
 compose plugin and no `docker-credential-desktop` is fully served.
 
-`micropod docker cli install` links it as `docker` and `docker-compose`. Every update of the app updates it, because the
-links point into the bundle. Nothing links it onto PATH by itself until it serves `run`, `build` and `compose` (all
-three: `DockerCommandInstall.defaultLinkCapabilities`, read from the binary's own `serves`): a `docker` on PATH would let
-tools that check `command -v docker`, `docker version` or `docker info` (test suites that skip without Docker, kind,
-devcontainers, Testcontainers' compose module, anything calling `docker-compose`) go on and then fail at the one that is
-missing. Stage 1 serves `run` and `build`. `compose` runs (see "Compose") but is not yet among what the binary
-`serves`, so the link stays off until it is reviewed and switched on. Once a build serves all three,
-`micropod docker cli install` links `~/.local/bin` by default and `micropod setup --docker` installs it, with no code
-change.
+The rule: setup, the app and updates link Micropod's docker as `docker` and `docker-compose` in `~/.local/bin` only
+when no other container engine (Docker Desktop, OrbStack, Rancher Desktop, Colima, a podman machine) is installed on
+the Mac; `micropod docker cli install`, typed, links it regardless, and `micropod docker cli uninstall` keeps it off
+(see "Installing it"). A bare docker client such as Homebrew's `docker` formula is not an engine and does not block
+it. Every update of the app updates the command, because the links point into the bundle. The default is also keyed on
+what the binary serves: only a build whose `serves`
+holds `run`, `build` and `compose` (`DockerCommandInstall.defaultLinkCapabilities`) goes on PATH unasked, because a
+`docker` on PATH lets tools that check `command -v docker`, `docker version` or `docker info` (test suites that skip
+without Docker, kind, devcontainers, Testcontainers' compose module, anything calling `docker-compose`) go on and then
+fail at the one that is missing. Since stage 1 PR 4 it serves all three.
 
 ## What it serves
 
@@ -27,11 +28,24 @@ It is being built in stages. Anything it does not serve yet fails loudly, with d
 | 1, PR 1 | containers: `run`, `create`, `start` (`-a`, `-i`), `attach`, `stop`, `restart`, `kill`, `rm`, `ps`, `logs`, `exec`, `inspect`, `wait`, `cp`, `stats` (streaming and `--no-stream`), `port`, `top`, `rename`, `pause`, `unpause`, `diff`, `container ls\|rm\|prune\|inspect\|attach\|…`; images: `pull`, `images` (tree and classic), `rmi`, `tag`, `image inspect\|ls\|rm\|prune\|pull\|tag`; `volume ls\|create\|rm\|inspect\|prune`; `network ls\|create\|rm\|inspect\|connect\|disconnect\|prune`; `system df [-v]\|prune\|events\|info`, `events`, `inspect` | served |
 | 1, PR 2 | `login`, `logout` (Micropod's own login store, in the login keychain), `push` (`-a`, `-q`, `--platform`), `image push`, the login a `pull`, `run`, `create`, `push` and `search` send, `search` | served |
 | 1, PR 3 | `build` and `image build` through the engine's BuildKit (see "Building"), `builder build\|prune`, `buildx build\|ls\|inspect\|version\|use\|prune` (`create`, `rm` and `stop` refused: there is one builder), `save`, `load`, `import`, `export`, `commit`, `history` | served |
-| 1, PR 4 | `compose config\|version\|up\|down\|ps\|ls\|logs\|exec\|run\|build\|pull\|start\|stop\|restart\|kill\|pause\|unpause\|rm`, and `docker-compose` for each (see "Compose") | served |
-| later | `buildx bake`, `compose watch\|create\|images\|top\|port\|events\|cp\|wait\|push\|attach\|stats\|scale\|…`, `manifest`, `context export\|import\|update`, `update` | not yet |
+| 1, PR 4 | `compose config\|version\|up\|down\|ps\|ls\|logs\|exec\|run\|build\|pull\|push\|create\|start\|stop\|restart\|kill\|pause\|unpause\|rm\|images\|top\|port\|events\|cp\|wait`, and `docker-compose` for each (see "Compose") | served |
+| later | `buildx bake\|imagetools\|du\|history`, `compose watch\|attach\|stats\|scale\|commit\|export\|volumes\|publish\|bridge`, `manifest`, `context export\|import\|update`, `update` and `container update` | not yet |
 | never | `swarm`, `stack`, `service`, `node`, `secret`, `config`, `plugin`, `trust`, `checkpoint` | refused by name: Micropod engines run no swarm or plugins |
 
 `docker --help` marks what is not served yet with `*` and what is refused with `-`.
+
+What a CI job or a developer commonly runs, as this build serves it:
+
+| Commands | |
+| --- | --- |
+| `run`, `exec`, `ps`, `logs`, `inspect`, `cp`, `images`, `pull`, `push`, `login`, `logout`, `version`, `info` | served |
+| `build`, `buildx build\|ls\|inspect\|version\|use\|prune`, `builder build\|prune` | served |
+| `compose up\|down\|run\|logs\|ps\|build\|pull\|exec\|config` (and the rest of PR 4's list), `docker-compose …` | served, built in: `docker compose` needs no CLI plugin |
+| `network ls\|create\|rm\|inspect\|connect\|disconnect\|prune`, `volume ls\|create\|rm\|inspect\|prune` | served |
+| `system df\|prune\|events\|info`, `context ls\|show\|inspect\|use\|create\|rm` | served |
+| `buildx create\|rm\|stop` | refused, exit 1: Micropod engines build with their own BuildKit, so there is no other builder |
+| `buildx bake\|imagetools`, `compose watch`, `manifest`, `update`, `context export\|import\|update` | not yet: the command says it is not supported yet and lists what is, exit 1 |
+| Docker Desktop's own plugins (`scout`, `init`, `debug`, …) | docker's `unknown command`, exit 1, as docker without the plugin |
 
 `run` and `create` take every docker 29 flag and send it as docker does; the engine decides what a shared machine
 allows, and a refusal is the engine's own message with docker's exit code (125), for example
@@ -87,9 +101,9 @@ Measured against docker 29.10.1 by the conformance suite (below); every step tha
 `docker compose` and `docker-compose` load a project with compose-go v2.17.0, the Compose specification's reference
 loader. It is the same version docker compose v5.8.1 links. Interpolation, `.env` and `env_file`, profiles,
 `extends`, `include` from files, the merging of several `-f` files, and the schema all come from there. The
-orchestration is Micropod's own, over the Engine API; no code of docker compose's is linked or ported. Until it is
-reviewed, `compose` is registered but left out of `--micropod-serves`: it runs when called, and it does not yet turn
-on the `docker` link onto PATH.
+orchestration is Micropod's own, over the Engine API; no code of docker compose's is linked or ported. `compose` is
+in `--micropod-serves`, which turns on the `docker` link onto PATH (see "Installing it"). It is built in:
+`docker compose` reaches it without a CLI plugin, and so does `docker-compose` (the same binary under that name).
 
 **One project, labelled as docker compose labels it.** Containers carry `com.docker.compose.project`, `.service`,
 `.container-number`, `.oneoff`, `.config-hash`, `.depends_on`, `.image`, `.project.config_files`,
@@ -248,8 +262,8 @@ docker does; `context create` refuses to copy a context that has some (TLS is no
 | `docker version` Client | `Client: Micropod`, `Version: 27.5.1+micropod.<release>` | The same |
 | `{{.Client.Version}}` | `27.5.1+micropod.<release>` | semver build metadata, which version comparisons ignore |
 | `{{.Client.APIVersion}}` | the negotiated Engine API version, at most 1.47 | The engine speaks 1.44 to 1.47 |
-| `docker info` Client | `Client: Micropod`, no plugins | compose and buildx will be built in, not plugins |
-| `micropod-docker --micropod-serves` (hidden) | the served commands, e.g. `["container","context","cp",…,"run",…,"wait"]` | what this build serves, for `micropod docker cli status` and the default-link switch |
+| `docker info` Client | `Client: Micropod`, no plugins | compose and buildx are built in, not plugins |
+| `micropod-docker --micropod-serves` (hidden) | the served commands, e.g. `["build",…,"compose",…,"run",…,"wait"]` | what this build serves, for `micropod docker cli status` and the default-link switch |
 
 27.5.1 is the newest Docker release whose Engine API level this client speaks: its maximum is API 1.47, which Docker
 Engine 27.2 to 27.5 speak ([Docker's API version matrix](https://docs.docker.com/reference/api/engine/#api-version-matrix);
@@ -264,34 +278,83 @@ that version to decide which flags to pass. That stage's change will name the ex
 ## Installing it
 
 ```bash
-micropod docker cli install            # ~/.micropod/bin (and ~/.local/bin once it serves run, build and compose)
-micropod docker cli install --on-path  # also ~/.local/bin (MICROPOD_DOCKER_LINK_DIR), where the name is free
+micropod docker cli install            # ~/.micropod/bin and ~/.local/bin, where the name is free or Micropod's
+micropod docker cli install --force    # also replaces another program's docker in ~/.local/bin (a file is kept)
 micropod docker cli status [--json]    # always exits 0
-micropod docker cli uninstall          # removes only Micropod's links
+micropod docker cli uninstall          # removes only Micropod's links, and keeps them off
 ```
+
+`--on-path` is still accepted; it is the default. It matters only for a build whose `serves` lacks `run`, `build` or
+`compose`, which is otherwise linked into `~/.micropod/bin` alone.
 
 | Link | When | Why |
 | --- | --- | --- |
-| `~/.micropod/bin/docker`, `~/.micropod/bin/docker-compose` | `install`; something there that is not Micropod's is refused | the directory holds only Micropod's links |
-| `~/.local/bin/docker`, `~/.local/bin/docker-compose` (`MICROPOD_DOCKER_LINK_DIR`) | `install --on-path`, or `install` once the binary serves `run`, `build` and `compose`; only where the name is free or already Micropod's | interactive shells; another program's `docker` is never replaced |
+| `~/.micropod/bin/docker`, `~/.micropod/bin/docker-compose` | always; something there that is not Micropod's is refused | the directory holds only Micropod's links |
+| `~/.local/bin/docker`, `~/.local/bin/docker-compose` (`MICROPOD_DOCKER_LINK_DIR`) | by default; where the name is free or already Micropod's | interactive shells and scripts: `docker` and `docker compose` are Micropod's |
 
-`install` refuses, changing nothing, while another working docker is installed: anywhere on PATH, the login PATH
-(`/etc/paths`, `/etc/paths.d`, which launchd jobs do not get), `/usr/local/bin`, `/opt/homebrew/bin`, `~/.docker/bin`,
-`~/.orbstack/bin` or `~/.rd/bin`. A Micropod link earlier on some caller's PATH would hide it. The refusal names it;
-`--force` links anyway, and `status` then names it as `shadowedDocker`. A dangling link (a removed Docker Desktop) is no
-working docker. Its output says which commands Micropod's docker serves today.
+What `~/.local/bin/docker` can be, and what `install` does:
+
+| There | `install` | `install --force` |
+| --- | --- | --- |
+| nothing | links it | links it |
+| Micropod's link | leaves it (`unchanged`); a link to another Micropod.app is repointed | the same |
+| a link Micropod made that now points elsewhere, or is gone | puts it back, and says so (see "Trust") | the same |
+| another program's link | leaves it, and one note says what it points at and that `--force` replaces it | repoints it; what it pointed at stays where it is |
+| another program's file | leaves it, with the same note | keeps it as `docker.pre-micropod.bak` (a hard link: nothing is copied or lost), then replaces it; leaves it when that name is taken |
+| a directory | leaves it | leaves it |
+
+A docker anywhere else (Homebrew's `/opt/homebrew/bin/docker`, Docker Desktop's `/usr/local/bin/docker`, OrbStack's,
+Rancher Desktop's) is never touched, and does not stop a typed `install`. When a shell with the PATH `install` sees
+would still not run Micropod's `docker`, one note says which docker it runs and the one command that changes that: for
+Homebrew's, `brew uninstall docker` (the formula it came from); otherwise `export PATH="$HOME/.local/bin:$PATH"` in the
+shell profile, which Micropod never edits. A docker that Micropod's links hide from callers whose PATH lists their
+directory first is named as `shadowedDocker`. A dangling link (a removed Docker Desktop) is no working docker.
+
+Micropod's `docker` honours the engine a person configured: a context or `DOCKER_HOST` naming Docker Desktop's socket
+is used, with one stderr line saying it is not the Micropod engine (see "Which engine a command reaches").
 
 The links point at `Contents/MacOS/micropod-docker` in `/Applications/Micropod.app` or `~/.micropod/current/Micropod.app`
 (a headless install), paths that survive every update. When the app moves, the app at launch and `micropod update
 replace` repoint the links that are Micropod's. Links are made with `symlink(2)`, so a file that appeared since the check
 is never overwritten.
 
-Nothing else links it until it serves `run`, `build` and `compose`. `micropod setup --docker` (and `--headless`),
-`micropod docker install` (the `micropod` context) and `micropod machine builder` use the binary by its path in the
-bundle, unlinked, when no other docker command is found: the context commands are served, and the builder step finds no
-buildx and is skipped with a note. Once the binary serves all three, `setup --docker` also links it as `install` does
-(refused, with a note, while another working docker is installed).
-`MICROPOD_DOCKER_CLI` still names the docker command they use.
+**What links it without anyone asking.** `micropod setup --docker` (the app's first run and `--headless` pass it), the
+app at launch and `micropod update replace` link it as `install` does by default, never with `--force`, and only when
+no other container engine is installed; a link must never hide another engine's working docker. The app and `update
+replace` do so only where docker is wired to the engine (the `micropod` context's record,
+`<machine root>/docker-wiring.json`, which `setup --docker` and `micropod docker install` write). None of them links a
+build whose `serves` lacks `run`, `build` or `compose`.
+
+| On this Mac | setup, the app, updates (`linkByDefault`) | `micropod docker cli install`, typed |
+| --- | --- | --- |
+| no other engine, no docker | link `~/.micropod/bin` and `~/.local/bin` | the same |
+| a bare docker client: Homebrew's `docker` formula (it resolves into a Homebrew Cellar), a binary dropped in `/usr/local/bin` | link both; a note names the docker a shell still runs first and `brew uninstall docker` or the PATH line | the same |
+| another engine installed (below) | link nothing; setup and `cli status` say in one line which engine and that `micropod docker cli install` links it anyway; the app and updates log nothing | link both; `status` names the engine's docker as `shadowedDocker` where it is hidden |
+| opted out (`uninstall`) | link nothing; setup says so in one line | link both, and clear the opt-out |
+| something not Micropod's at `~/.local/bin/docker` | leave it (one note) | leave it (one note); `--force` replaces it, keeping a file |
+
+Another engine is installed when any of these is on disk (`DockerCommandInstall.engines`, one list, a test per entry;
+nothing is run to find out):
+
+| Engine | Where |
+| --- | --- |
+| Docker Desktop | `/Applications/Docker.app`, `~/Applications/Docker.app`, `~/.docker/bin/docker`, or a working `docker` on PATH (or in `/usr/local/bin`, `/opt/homebrew/bin`, the login PATH) that resolves into a `Docker.app` |
+| OrbStack | `/Applications/OrbStack.app`, `~/Applications/OrbStack.app`, `~/.orbstack/bin`, or a `docker` that resolves into an `OrbStack.app` |
+| Rancher Desktop | `/Applications/Rancher Desktop.app`, `~/Applications/Rancher Desktop.app`, `~/.rd/bin`, or a `docker` that resolves into a `Rancher Desktop.app` |
+| Colima | `/opt/homebrew/bin/colima`, `/usr/local/bin/colima`, `~/.colima` |
+| Podman | `/Applications/Podman Desktop.app`, a podman machine (`~/.config/containers/podman/machine`, `~/.local/share/containers/podman/machine`) |
+
+An engine installed after Micropod linked `docker` does not remove the link: `status` names the hidden docker, and
+`micropod docker cli uninstall` gives `docker` back to it.
+
+**Opting out.** `micropod docker cli uninstall` removes Micropod's links and records `removedAt` in
+`~/.micropod/docker-command.json`. From then on setup, the app and updates link nothing (setup says so in one note),
+and `status` reports `optedOut: true`, until `micropod docker cli install` is run again. A link removed by hand is not
+an opt-out: the next `install` or update treats it as changed and puts it back.
+
+`micropod setup --docker`, `micropod docker install` (the `micropod` context) and `micropod machine builder` use the
+binary by its path in the bundle when no other docker command is found. `MICROPOD_DOCKER_CLI` still names the docker
+command they use.
 
 `status --json` prints one object with at least these fields:
 
@@ -300,15 +363,19 @@ buildx and is skipped with a note. Once the binary serves all three, `setup --do
 | `installed` | `~/.micropod/bin/docker` is Micropod's and its binary runs |
 | `path` | the `docker` this PATH reaches when it is Micropod's, else `~/.micropod/bin/docker` |
 | `version` | `docker --version`'s version |
-| `serves` | the docker commands this build serves, e.g. `["container","context","cp",…,"run",…]`; every other docker command fails with "not supported yet" |
+| `serves` | the docker commands this build serves, e.g. `["build",…,"compose",…,"run",…]`; every other docker command fails with "not supported yet" |
 | `winsOnPath` | the first `docker` on PATH is Micropod's |
 | `otherDocker` | the `docker` that comes before Micropod's on PATH, or the only one when Micropod's is not on PATH (null when none) |
 | `shadowedDocker` | a working docker that Micropod's links hide from a caller whose PATH lists their directory first (null when none) |
 | `engine`, `endpoint` | the machine's socket, as a path and as `unix://…` |
 | `modified` | a link Micropod made now points anywhere but a Micropod.app bundle's command with a valid signature, or is gone, or the binary's code signature no longer validates (or is not by the app's team) |
+| `optedOut` | `micropod docker cli uninstall` removed the links on purpose and nobody ran `install` since: setup, the app and updates leave them off |
+| `defaultOnPath` | the default is in force: setup, the app and updates link `docker` onto PATH here (the binary serves `run`, `build` and `compose`, nobody opted out, no other engine is installed) |
+| `otherEngine` | the other engine that keeps the default off, `{"name": "Docker Desktop", "path": "/Applications/Docker.app"}` (null when none) |
 
-`path`, `version`, `otherDocker` and `shadowedDocker` are null, not absent, when there is none. `signature` is the
-binary's code signature: `valid`, `invalid`, `wrong team` (Developer ID, not the app's team) or `missing`.
+`path`, `version`, `otherDocker`, `shadowedDocker` and `otherEngine` are null, not absent, when there is none.
+`signature` is the binary's code signature: `valid`, `invalid`, `wrong team` (Developer ID, not the app's team) or
+`missing`.
 
 The signature is checked before anything runs the binary. One that is not `valid` is never run: `status` reports
 `serves: []`, `version: null` and `modified: true`, says why in `signature`, and `install` refuses to link it. The binary
@@ -323,8 +390,10 @@ answers `micropod docker cli …` with `usage: docker install|uninstall|status �
 ### CI runners started by launchd
 
 A launchd job does not read your shell's PATH. Cuttlefish never uses Micropod's docker as its own Docker CLI. A runner
-whose PATH lists `$HOME/.micropod/bin` reaches it once `micropod docker cli install` ran; `status --json`'s `serves` says
-what it can do. A runner's own Docker configuration (a context on its socket) keeps working, since its socket answers as
+whose PATH lists `$HOME/.micropod/bin` or `$HOME/.local/bin` reaches it once it is linked (on a rig set up with
+`micropod setup --headless` and no other engine, at setup or the next `micropod update replace`); `status --json`'s
+`serves` says what it
+can do. A runner's own Docker configuration (a context on its socket) keeps working, since its socket answers as
 Micropod.
 
 ### Trust
