@@ -334,9 +334,6 @@ func parseDockerConfigWith(body []byte, privileged bool) (dockerConfig, error) {
 	if err := spec.normalizeDockerMounts(body); err != nil {
 		return spec, err
 	}
-	// "NAME" with no value is one the client's environment does not set:
-	// dockerd sets nothing for it.
-	spec.Env = slices.DeleteFunc(spec.Env, func(kv string) bool { return !strings.Contains(kv, "=") })
 	if _, err := spec.requestedPorts(); err != nil {
 		return spec, err
 	}
@@ -442,9 +439,9 @@ func parseDockerConfigWith(body []byte, privileged bool) (dockerConfig, error) {
 		return spec, errors.New("invalid requested resources")
 	}
 	for _, kv := range spec.Env {
-		name, _, ok := strings.Cut(kv, "=")
-		if !ok || name == "" {
-			return spec, errors.New("expected KEY=VALUE in environment")
+		// A bare NAME is kept: it unsets NAME (dockerEnvUnset).
+		if name, _, _ := strings.Cut(kv, "="); name == "" {
+			return spec, errors.New("expected KEY=VALUE or KEY in environment")
 		}
 	}
 	if err := validateDockerUser(spec.User); err != nil {
@@ -2485,7 +2482,12 @@ func (s dockerConfig) configure(c *cri.ContainerConfig, mounts []*cri.Mount, ext
 	// The plan only sets variables the request left unset, except GOFLAGS,
 	// whose merged value already contains the request's flags.
 	for _, kv := range mergeEnv(s.Env, extra.Env) {
-		k, v, _ := strings.Cut(kv, "=")
+		k, v, set := strings.Cut(kv, "=")
+		if !set {
+			// A bare NAME: CRI would set it empty. It is unset in the OCI
+			// spec instead, with the image's value (specWithoutEnv).
+			continue
+		}
 		c.Envs = append(c.Envs, &cri.KeyValue{Key: k, Value: v})
 	}
 	sec := c.Linux.SecurityContext
@@ -2533,4 +2535,33 @@ func (s dockerConfig) configure(c *cri.ContainerConfig, mounts []*cri.Mount, ext
 		}
 	}
 	return nil
+}
+
+// specWithoutEnv drops names from the OCI process's environment: a bare
+// `-e NAME` the client does not set removes the image's NAME, as dockerd's
+// ReplaceOrAppendEnvValues does. CRI has no way to unset a variable, so the
+// spec it wrote is edited (installDockerOCI); exec inherits the result.
+func specWithoutEnv(original []byte, names []string) ([]byte, error) {
+	var spec map[string]json.RawMessage
+	if err := json.Unmarshal(original, &spec); err != nil {
+		return nil, err
+	}
+	var process map[string]json.RawMessage
+	if err := json.Unmarshal(spec["process"], &process); err != nil {
+		return nil, fmt.Errorf("decode OCI process: %w", err)
+	}
+	var env []string
+	if raw := process["env"]; raw != nil {
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return nil, fmt.Errorf("decode OCI env: %w", err)
+		}
+	}
+	var err error
+	if process["env"], err = json.Marshal(withoutEnv(env, names)); err != nil {
+		return nil, err
+	}
+	if spec["process"], err = json.Marshal(process); err != nil {
+		return nil, err
+	}
+	return json.Marshal(spec)
 }

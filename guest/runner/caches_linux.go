@@ -1465,11 +1465,12 @@ func cacheLabel(labels map[string]string, keys ...string) (string, bool) {
 }
 
 // envLookup returns the last value of key; fold compares names case-insensitively.
+// A bare KEY there (a request's `-e KEY` the client does not set) unsets it.
 func envLookup(env []string, key string, fold bool) (string, bool) {
 	for i := len(env) - 1; i >= 0; i-- {
-		k, v, _ := strings.Cut(env[i], "=")
+		k, v, set := strings.Cut(env[i], "=")
 		if k == key || fold && strings.EqualFold(k, key) {
-			return v, true
+			return v, set
 		}
 	}
 	return "", false
@@ -1516,7 +1517,34 @@ func mergeGoflags(flags string) (string, bool) {
 	return strings.TrimRight(flags, " ") + " -trimpath", true
 }
 
-// mergeEnv appends extra after base; a key extra sets replaces base's entries.
+// envUnset is the names env ends with a bare NAME: those the container's
+// process must not have, from the image or anywhere else (envLookup).
+func envUnset(env []string) []string {
+	bare := map[string]bool{}
+	var names []string
+	for _, kv := range env {
+		k, _, set := strings.Cut(kv, "=")
+		if _, seen := bare[k]; !seen {
+			names = append(names, k)
+		}
+		bare[k] = !set
+	}
+	return slices.DeleteFunc(names, func(k string) bool { return !bare[k] })
+}
+
+// withoutEnv is env without its entries for names.
+func withoutEnv(env, names []string) []string {
+	if len(names) == 0 {
+		return env
+	}
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(names, k)
+	})
+}
+
+// mergeEnv appends extra after base; a key extra names (a bare NAME too)
+// replaces base's entries.
 func mergeEnv(base, extra []string) []string {
 	if len(extra) == 0 {
 		return base
@@ -1683,6 +1711,10 @@ func decideCaches(pol cachePolicy, spec dockerConfig, facts imageFacts) (cachePl
 // every plan, attached or not: alias volumes and docker cp follow it too.
 func decideCachesFor(pol cachePolicy, spec dockerConfig, facts imageFacts, req cacheRequest) (cachePlan, error) {
 	plan := cachePlan{Tools: map[string]cacheToolState{}, PolicyDigest: pol.digest()}
+	// What the image sets and the request unsets (a bare -e NAME) is not in
+	// the container's environment: the plan decides as if the image did not
+	// set it either.
+	facts.Env = withoutEnv(facts.Env, envUnset(spec.Env))
 	tier, from, err := resolveCacheTrust(pol, spec, req.origin)
 	if err != nil {
 		return plan, err

@@ -1505,7 +1505,8 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		var bridgeRetireErr error
 		hooks := processHooks{
 			created: func(ctx context.Context, podID, id string) error {
-				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 && !c.Config.needsOCISpec() && !c.Config.HostConfig.Privileged {
+				unset := envUnset(mergeEnv(c.Config.Env, caches.env))
+				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 && !c.Config.needsOCISpec() && !c.Config.HostConfig.Privileged && len(unset) == 0 {
 					return nil
 				}
 				if jobParent != "" {
@@ -1514,7 +1515,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 					}
 					parentHeld = true
 				}
-				return s.node.installDockerOCI(ctx, podID, id, c.Config, jobParent, console)
+				return s.node.installDockerOCI(ctx, podID, id, c.Config, jobParent, console, unset)
 			},
 			retire: func() error {
 				if bridgeEnabled {
@@ -2133,7 +2134,10 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	}, nil
 }
 
-func (n node) installDockerOCI(ctx context.Context, podID, id string, config dockerConfig, jobParent string, console *dockerPID1) error {
+// installDockerOCI edits the OCI spec CRI wrote for the container: what CRI
+// cannot ask for. unset are the variables its process must not have
+// (envUnset of its request's and its cache plan's environment).
+func (n node) installDockerOCI(ctx context.Context, podID, id string, config dockerConfig, jobParent string, console *dockerPID1, unset []string) error {
 	// CRI creates this owned container in k8s.io. The task service reads the
 	// OCI spec from container metadata when CRI subsequently starts the task.
 	ctx = metadata.AppendToOutgoingContext(ctx, "containerd-namespace", dockerRuntimeNamespace)
@@ -2182,6 +2186,13 @@ func (n node) installDockerOCI(ctx context.Context, podID, id string, config doc
 		record.Spec.Value, err = console.spec(record.Spec.Value)
 		if err != nil {
 			return fmt.Errorf("configure OCI console: %w", err)
+		}
+	}
+	// Last, so a bare TERM unsets the console's TERM=xterm too, as dockerd's.
+	if len(unset) != 0 {
+		record.Spec.Value, err = specWithoutEnv(record.Spec.Value, unset)
+		if err != nil {
+			return fmt.Errorf("configure OCI environment: %w", err)
 		}
 	}
 	_, err = n.containers.Update(ctx, &containers.UpdateContainerRequest{

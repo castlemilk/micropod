@@ -37,8 +37,8 @@ func TestCreateAcceptsTheOptionsJobsPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := spec.HostConfig
-	if !slices.Equal(spec.Env, []string{"A=1"}) {
-		t.Errorf("env %q: a name the client does not set is no variable", spec.Env)
+	if !slices.Equal(spec.Env, []string{"A=1", "UNSET_IN_CLIENT"}) {
+		t.Errorf("env %q: a name the client does not set is kept, to unset the image's", spec.Env)
 	}
 	if h.RestartPolicy != (dockerRestartPolicy{"on-failure", 2}) || h.Init == nil || !*h.Init || h.ShmSize != 128<<20 || h.OomScoreAdj != 100 {
 		t.Errorf("host config %+v", h)

@@ -147,6 +147,67 @@ func TestDockerEntrypointOwnsPIDNamespace(t *testing.T) {
 	}
 }
 
+// A bare `-e NAME` (one the client does not set) unsets NAME, as dockerd's
+// ReplaceOrAppendEnvValues does: the image's value leaves the process's
+// environment and inspect's Config.Env (which keeps the bare name, as
+// dockerd's does), and CRI is never asked to set NAME empty.
+func TestDockerBareEnvUnsetsTheImageValue(t *testing.T) {
+	spec, err := parseDockerConfig([]byte(`{"Image":"qa","Env":["A=1","LANG","GOFLAGS","TERM"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(spec.Env, []string{"A=1", "LANG", "GOFLAGS", "TERM"}) {
+		t.Fatalf("request env %q", spec.Env)
+	}
+	if _, err := parseDockerConfig([]byte(`{"Image":"qa","Env":["=x"]}`)); err == nil {
+		t.Fatal("accepted a variable with no name")
+	}
+	// The cache plan's GOFLAGS replaces the request's bare name.
+	plan := []string{"GOFLAGS=-trimpath"}
+	_, c, err := config("docker-env", t.TempDir(), "qa", job{Trust: "trusted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Envs = nil
+	if err := spec.configure(c, nil, containerExtras{Env: plan}); err != nil {
+		t.Fatal(err)
+	}
+	var sent []string
+	for _, kv := range c.Envs {
+		sent = append(sent, kv.Key+"="+kv.Value)
+	}
+	if !slices.Equal(sent, []string{"A=1", "GOFLAGS=-trimpath"}) {
+		t.Fatalf("CRI envs %q", sent)
+	}
+	unset := envUnset(mergeEnv(spec.Env, plan))
+	if !slices.Equal(unset, []string{"LANG", "TERM"}) {
+		t.Fatalf("unset %q", unset)
+	}
+	if got := envUnset([]string{"X=1", "X", "Y", "Y=2"}); !slices.Equal(got, []string{"X"}) {
+		t.Fatalf("the last word decides: unset %q, want X", got)
+	}
+	// The spec CRI wrote: the image's environment, the request's and the
+	// console's TERM. Only the unset names go; nothing else changes.
+	const written = `{"ociVersion":"1.2.1","process":{"args":["sh"],"cwd":"/","env":["PATH=/usr/bin","HOSTNAME=x","LANG=C.UTF-8","A=1","GOFLAGS=-trimpath","TERM=xterm"]},"vendorKey":[1,true]}`
+	edited, err := specWithoutEnv([]byte(written), unset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(written, `"LANG=C.UTF-8",`, "", 1); string(edited) != strings.Replace(want, `,"TERM=xterm"`, "", 1) {
+		t.Fatalf("edited spec %s", edited)
+	}
+	ctr := &dockerContainer{dockerRecord: dockerRecord{ImageEnv: []string{"PATH=/usr/bin", "LANG=C.UTF-8", "GOFLAGS=-mod=mod"}, Config: spec}}
+	if got := ctr.inspect()["Config"].(dockerConfig).Env; !slices.Equal(got, []string{"PATH=/usr/bin", "A=1", "LANG", "GOFLAGS", "TERM"}) {
+		t.Fatalf("inspect Config.Env %q", got)
+	}
+	if v, ok := envLookup(append(slices.Clone(ctr.ImageEnv), spec.Env...), "LANG", false); ok || v != "" {
+		t.Fatalf("LANG after a bare LANG = %q, %v; want unset", v, ok)
+	}
+	if v, ok := envLookup([]string{"X", "X=2"}, "X", false); !ok || v != "2" {
+		t.Fatalf("X set after a bare X = %q, %v", v, ok)
+	}
+}
+
 func TestDockerCPUGroupNetwork(t *testing.T) {
 	n := &workerNetwork{Name: "ci-private", ID: strings.Repeat("a", 64), Subnet: netip.MustParsePrefix("10.90.0.0/24")}
 	s := &dockerEngine{namedNetworks: map[string]*workerNetwork{n.ID: n}}
