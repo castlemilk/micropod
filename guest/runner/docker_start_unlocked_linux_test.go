@@ -1104,7 +1104,7 @@ func TestAStartWhoseCommandNeverRanGivesCBack(t *testing.T) {
 		{name: "rm", phase: "created", autoRemove: true, cause: notFound, status: 400, wantExit: 127},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, c := startFixture(t, 'g', tc.phase)
+			s, c := startFixture(t, 'b', tc.phase)
 			useEngineGate(t)
 			s.node.images = failedRunImages{err: tc.cause}
 			c.Config.HostConfig.RestartPolicy = dockerRestartPolicy{Name: "always"}
@@ -1152,7 +1152,7 @@ func TestAStartWhoseCommandNeverRanGivesCBack(t *testing.T) {
 // policy's restarts, as dockerd's restart manager does (daemon/monitor.go): c
 // stays exited with the failure and nothing is scheduled again.
 func TestAPolicyRestartWhoseCommandNeverRanStops(t *testing.T) {
-	s, c := startFixture(t, 'p', "exited")
+	s, c := startFixture(t, 'c', "exited")
 	useEngineGate(t)
 	s.node.images = failedRunImages{err: execFailure(`exec: "nosuchcmd": executable file not found in $PATH`)}
 	c.Config.HostConfig.RestartPolicy = dockerRestartPolicy{Name: "always"}
@@ -1177,7 +1177,7 @@ func TestAPolicyRestartWhoseCommandNeverRanStops(t *testing.T) {
 // A start refused before it claims c (here c's CPU placement) leaves c in
 // its phase with the failure and dockerd's exit code, and counts no exit.
 func TestAStartRefusedBeforeItsClaimRecordsTheFailure(t *testing.T) {
-	s, c := startFixture(t, 'q', "exited")
+	s, c := startFixture(t, 'd', "exited")
 	useEngineGate(t)
 	c.Config.HostConfig.CpusetCpus = "1023"
 	c.Exits = 1
