@@ -64,6 +64,8 @@ Phase B4 brought zero-`vmnet` egress to the Rust Hypervisor.framework VMM. The s
 | **1,000-file `ReadFile` + SHA-256 (Pass 3)** | `14.31 ms` | `111.11 ms` | **`99.61 ms`** | **12% faster than VZ** |
 | **1,000-file Bind-Mount `tar -xf` / `rm -rf`** | `80 ms` / `30 ms` | `430 ms` / `70 ms` | **`340 ms` / `60 ms`** | **26% / 17% faster than VZ** |
 
+> Correction (7 December 2026): the sequential 64 MiB rows do not measure bind-mount throughput. `scripts/bench_workspace_ci.py` timed each `dd` with `/proc/uptime`, which advances in 10 ms steps (64 MiB in 20 ms reads as 3,200 MiB/s, in 10 ms as 6,400 MiB/s), and the read followed the write, from the guest's page cache.
+
 ---
 
 ## Key Engineering Changes & Discoveries

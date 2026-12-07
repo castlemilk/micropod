@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Benchmarks: Micropod vs OrbStack and Apple VZ</title>
-  <meta name="description" content="Verified Apple M5 Max and 16-vCPU scale benchmarks for Micropod’s HVF container engine, Virtio-FS, Testcontainers, kind and docker-in-docker, networking, 15-tool caches, and linux/amd64 emulation." />
+  <meta name="description" content="Measured Apple M5 Max and 16-vCPU scale benchmarks for Micropod’s HVF container engine, Virtio-FS, Testcontainers, kind and docker-in-docker, networking, 15-tool caches, and linux/amd64 emulation." />
   <link rel="canonical" href="https://castlemilk.github.io/micropod/benchmarks/" />
   <link rel="icon" type="image/png" href="../icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -36,7 +36,7 @@
     <section class="page-intro field-band">
       <div class="container">
         <h1>Measured on Apple Silicon</h1>
-        <p class="lead">Every number on this page comes from reproducible benchmark harnesses in the repository. Hardware: Apple M5 Max (18 cores: 6 Super, 12 Performance), 128 GB unified memory, macOS 26.5.1, compared against OrbStack 2.2.5 (Docker 29.8.2) and Apple Virtualization.framework (VZ). Scale tests ran on a 16 vCPU, 48 GiB shared HVF VM.</p>
+        <p class="lead">These numbers were measured on an Apple M5 Max (18 CPU cores, 128 GB memory, macOS 26.5.1) between 20 November and 3 December 2026, on development builds that predate the 0.15.0 release and are named in each section, in VMs whose size differs from section to section. The comparisons are OrbStack 2.2.5 (Docker 29.8.2), Apple Virtualization.framework (VZ) and, for kind, Docker Desktop 4.101.0 and Colima 0.10.3. Most rows come from receipts in the repository’s <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks">docs/benchmarks</a>; figures marked “reported, no published receipt” come from a doc or blog post that has no raw data behind it in the repository.</p>
       </div>
     </section>
 
@@ -57,7 +57,7 @@
           </div>
           <div class="figure-cell">
             <span class="figure-num">1,000</span>
-            <span class="figure-cap">Concurrent containers at 7 MiB idle each</span>
+            <span class="figure-cap">Concurrent containers at 7 MiB idle each (reported, no published receipt)</span>
           </div>
         </div>
 
@@ -76,7 +76,7 @@
         <div class="bench-section" data-cat="virtiofs" style="margin-top: var(--space-xl)">
           <div class="band-head">
             <h2>Virtio-FS host mounts and Git workflows</h2>
-            <p>1,317-file Go repository mounted from macOS into a 4 vCPU guest. Micropod 7.3.5-micropod-b8 (kernel notification invalidation and keep-cache) vs OrbStack 2.2.5.</p>
+            <p>1,317-file Go repository mounted from macOS into a 4 vCPU guest. Micropod 7.3.5-micropod-b8 (kernel notification invalidation and keep-cache) vs OrbStack 2.2.5, 26 November 2026 (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-11-26/phase-b8-virtiofs-notify-and-keep-cache.json">receipt</a>). The hard POSIX edge-case row is reported in the <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-11-26/phase-b8-virtiofs-notify-and-keep-cache.md">phase B8 write-up</a> with no raw data. Sequential bind-mount throughput is not yet measured: the figure shown here before timed each 64 MiB transfer with a 10 ms clock, and its read came from the guest’s page cache.</p>
           </div>
           <div class="table-wrap">
             <table class="ruled-table">
@@ -147,13 +147,7 @@
                   <td>Hard POSIX edge cases (9 checks, 0 .fseventsd files)</td>
                   <td class="num win">9/9 PASS (0.11 to 0.17 ms)</td>
                   <td class="num">Not tested</td>
-                  <td class="num">Verified</td>
-                </tr>
-                <tr>
-                  <td>Sequential bind-mount I/O (64 MiB, bs=256k)</td>
-                  <td class="num">3,200 W / 6,400 R MiB/s</td>
-                  <td class="num">3,200 W / 6,400 R MiB/s</td>
-                  <td class="num">Tied #1</td>
+                  <td class="num">Reported, no published receipt</td>
                 </tr>
               </tbody>
             </table>
@@ -357,7 +351,7 @@
           </div>
           <div class="band-head" style="margin-top: var(--space-xl)">
             <h3>Post-optimization stock kind &amp; <code>micropod kind</code> (c50af6850)</h3>
-            <p>Medians of 5 interleaved rounds on the same Apple M5 Max (8 vCPU / 16 GiB, median host load1 11.06, commit c50af6850). PRs #266 and #276 added in-process detached snapshot copy-up, direct local containerd blob export, targeted sysctl restore, zero-vsock guest-native image import (<code>POST /micropod/containers/{id}/import-image</code>), and <code>micropod kind</code> (tuned k3s + static CNI + tmpfs datastore). Stock 3-node kind delete dropped from 1.8 s to 0.51 s, and <code>micropod kind load</code> works on both <code>micropod kind</code> and stock <code>kind</code> clusters.</p>
+            <p>Reported, no published receipt: this table comes from the blog post <a href="../blog/kind-and-docker-in-docker-on-a-shared-engine/">kind and docker-in-docker on a shared engine</a> (3 December 2026), and no raw data for it is in the repository. Medians of 5 interleaved rounds on the same Apple M5 Max (8 vCPU / 16 GiB, median host load1 11.06, commit c50af6850). PRs #266 and #276 added in-process detached snapshot copy-up, direct local containerd blob export, targeted sysctl restore, zero-vsock guest-native image import (<code>POST /micropod/containers/{id}/import-image</code>), and <code>micropod kind</code> (tuned k3s + static CNI + tmpfs datastore). Stock 3-node kind delete dropped from 1.8 s to 0.51 s, and <code>micropod kind load</code> works on both <code>micropod kind</code> and stock <code>kind</code> clusters.</p>
           </div>
           <div class="table-wrap">
             <table class="ruled-table">
@@ -426,7 +420,7 @@
         <div class="bench-section" data-cat="boot" style="margin-top: var(--space-2xl)">
           <div class="band-head">
             <h2>Cold boot and APFS CoW VM snapshot forks</h2>
-            <p>Full guest VM snapshots use mincore(2) sparse saves (258.9 MiB of a 4 GiB VM in 166.3 ms) and clone in milliseconds on APFS.</p>
+            <p>Full guest VM snapshots use mincore(2) sparse saves (258.9 MiB of a 4 GiB VM in 166.3 ms) and clone in milliseconds on APFS. Phase B5 build, 25 November 2026; the fork rows and their cold-boot baseline are one run (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-11-25/phase-b5-snapshot-fork.json">receipt</a>).</p>
           </div>
           <div class="table-wrap">
             <table class="ruled-table">
@@ -448,7 +442,7 @@
                 <tr>
                   <td>Serial APFS CoW fork to Docker /_ping (5 rounds)</td>
                   <td class="num win">10.68 ms median</td>
-                  <td class="num">271 ms cold HVF / 680+ ms VZ</td>
+                  <td class="num">328 ms cold HVF in the same run / 680+ ms VZ</td>
                   <td class="num win">31x / 63x+</td>
                 </tr>
                 <tr>
@@ -477,7 +471,7 @@
         <div class="bench-section" data-cat="net" style="margin-top: var(--space-2xl)">
           <div class="band-head">
             <h2>Networking and service DNS</h2>
-            <p>Host-to-container published ports, 6 GiB sibling bulk throughput over CUBIC, and 32-client concurrent service DNS resolution.</p>
+            <p>Host-to-container published ports, 6 GiB sibling bulk throughput over CUBIC, and 32-client concurrent service DNS resolution. Phase B5 build, 25 November 2026, except the 512 KiB row: a later B4 build measured in alternating pairs with OrbStack (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-11-25/phase-b4-managed-performance.json">receipt</a>).</p>
           </div>
           <div class="table-wrap">
             <table class="ruled-table">
@@ -497,10 +491,10 @@
                   <td class="num win">+51.1%</td>
                 </tr>
                 <tr>
-                  <td>Published TCP (512 KiB frozen build)</td>
+                  <td>Published TCP (B4 build with a 512 KiB send buffer, paired)</td>
                   <td class="num win">11,768 MiB/s (3.62 ms p95)</td>
-                  <td class="num">7,559.0 MiB/s</td>
-                  <td class="num win">+55.7%</td>
+                  <td class="num">7,517 MiB/s (5.02 ms p95)</td>
+                  <td class="num win">+56.5%</td>
                 </tr>
                 <tr>
                   <td>Published TCP fresh connection p95 (240 requests)</td>
@@ -546,7 +540,7 @@
         <div class="bench-section" data-cat="scale" style="margin-top: var(--space-2xl)">
           <div class="band-head">
             <h2>1,000-container scale rig</h2>
-            <p>Measured with scripts/gates/scale.sh on a single 16 vCPU, 48 GiB HVF shared VM. Containerd group commit, volatile layers, and CRI CPU weight 100 eliminate tail-latency spikes.</p>
+            <p>Reported, no published receipt: measured with scripts/gates/scale.sh on a single 16 vCPU, 48 GiB HVF shared VM and reported in <a href="https://github.com/castlemilk/micropod/blob/master/docs/shared-engine-rig.md">docs/shared-engine-rig.md</a> (“Measured”, 28 November 2026); the script keeps its receipt on the machine that ran it. The CPU-weight row (a pod sandbox’s CPU weight raised from 1 to 100) is reported in <a href="https://github.com/castlemilk/micropod/blob/master/docs/performance.md">docs/performance.md</a> and the capacity RPC in docs/shared-engine-rig.md, also with no raw data in the repository.</p>
           </div>
           <div class="table-wrap">
             <table class="ruled-table">
@@ -575,13 +569,13 @@
                 </tr>
                 <tr>
                   <td>500 short runs over 16 streams</td>
-                  <td class="num win">53/s (churn500: 64/s)</td>
+                  <td class="num win">53/s</td>
                   <td class="num">0.40 s p95, 0.5 s total engine CPU</td>
                 </tr>
                 <tr>
                   <td>16 concurrent docker build / 20-service Compose up --wait</td>
                   <td class="num win">1.9 s / 3.8 s</td>
-                  <td class="num">Zero syncfs stalls</td>
+                  <td class="num">Wall time</td>
                 </tr>
                 <tr>
                   <td>CRI CPU weight fix under 32 busy loops (max sequential run)</td>
@@ -646,7 +640,7 @@
         <div class="bench-section" data-cat="amd64" style="margin-top: var(--space-2xl)">
           <div class="band-head">
             <h2>linux/amd64 emulation (QEMU 10.0.13)</h2>
-            <p>Registered via binfmt_misc with POCF flags inside the HVF VM. Micropod intentionally avoids Rosetta for Linux because it depends on undocumented Apple virtiofs ioctls.</p>
+            <p>Registered via binfmt_misc with POCF flags inside the HVF VM. Micropod intentionally avoids Rosetta for Linux because it depends on undocumented Apple virtiofs ioctls. Reported, no published receipt: these figures come from <a href="https://github.com/castlemilk/micropod/blob/master/docs/amd64-emulation.md#measurements">docs/amd64-emulation.md</a> (28 November 2026), with no raw data in the repository.</p>
           </div>
           <div class="table-wrap">
             <table class="ruled-table">
@@ -672,8 +666,8 @@
                   <td class="num">4.9x</td>
                 </tr>
                 <tr>
-                  <td>CPU-bound Go and JavaScript compiles</td>
-                  <td class="num">11x to 13x native</td>
+                  <td>CPU-bound: a cold Go build, a JavaScript loop</td>
+                  <td class="num">13x / 11x native</td>
                   <td class="num">1.0x</td>
                   <td class="num">QEMU TCG</td>
                 </tr>
@@ -688,14 +682,14 @@
       <div class="container">
         <div class="band-head">
           <h2>Honest caveats</h2>
-          <p>Benchmarks only help when they also report where you lose. These are the measured regressions and tradeoffs in the current build.</p>
+          <p>Benchmarks only help when they also report where you lose. These are the measured regressions and tradeoffs in the builds measured here, which predate 0.15.0.</p>
         </div>
 
         <div class="ledger">
           <div class="ledger-row">
             <h3>Dense 32-compiler sibling bulk</h3>
-            <p>Under simultaneous 32-compiler CPU saturation, in-guest sibling bulk throughput favored OrbStack at 9,492 MiB/s vs Micropod at 7,132 MiB/s.</p>
-            <div class="ledger-meta">OrbStack +33%</div>
+            <p>With 32 compilers running in the guest, in-guest sibling bulk throughput favored OrbStack in all 4 pairs: a median paired change of −11.7% for Micropod (medians 7,132 MiB/s against OrbStack’s 9,492 MiB/s). Measured on the earlier B4 VMM build, 25 November 2026 (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-11-25/phase-b4-managed-performance.md">scorecard</a>).</p>
+            <div class="ledger-meta">Micropod −11.7% (paired)</div>
           </div>
           <div class="ledger-row">
             <h3>Quiet unrestricted in-guest HTTP</h3>
@@ -704,12 +698,12 @@
           </div>
           <div class="ledger-row">
             <h3>Testcontainers core outlier</h3>
-            <p>In the core Testcontainers qualification run, one initial container start hit a 2.78 s outlier while the remaining 50 starts averaged 66.37 ms.</p>
+            <p>In the core Testcontainers qualification run, one initial container start hit a 2.78 s outlier while the remaining 50 starts averaged 66.37 ms (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-11-26/testcontainers-ryuk-and-observability.json">receipt</a>: POST /containers/{id}/start, 51 calls).</p>
             <div class="ledger-meta">1 of 51 starts</div>
           </div>
           <div class="ledger-row">
             <h3>CPU-heavy linux/amd64 builds</h3>
-            <p>Because Micropod uses upstream QEMU 10.0.13 user-mode translation rather than undocumented Apple Rosetta hooks, heavy x86_64 compiles run 11x to 13x slower than native arm64.</p>
+            <p>Because Micropod uses upstream QEMU 10.0.13 user-mode translation rather than undocumented Apple Rosetta hooks, a cold Go build and a JavaScript loop ran 13x and 11x slower than native arm64 (reported in docs/amd64-emulation.md, no published receipt).</p>
             <div class="ledger-meta">Use arm64 when available</div>
           </div>
           <div class="ledger-row">
