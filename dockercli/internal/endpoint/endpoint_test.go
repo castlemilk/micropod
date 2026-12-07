@@ -168,6 +168,7 @@ func TestDecide(t *testing.T) {
 		readOnly    bool
 		host        string
 		notice      string // a substring; "" means no notice
+		aside       string // the same, for the terminal-only line
 		err         string
 	}{
 		{name: "nothing chosen: the machine, silently", r: Resolved{Source: SourceDefault, Host: DockerDefaultHost, Context: "default"},
@@ -178,16 +179,16 @@ func TestDecide(t *testing.T) {
 			host: runner},
 		{name: "the current context on a Micropod proxy: kept, silently",
 			r: Resolved{Source: SourceConfig, Host: runner, Value: "cuttlefish-rig", Context: "cuttlefish-rig"}, host: runner},
-		{name: "ambient other runtime that answers: used as configured, with a line",
+		{name: "ambient other runtime that answers: used as configured, with a line on a terminal",
 			r: Resolved{Source: SourceEnvHost, Host: orb, Value: orb}, host: orb,
-			notice: "micropod docker: DOCKER_HOST=" + orb + " does not answer as a Micropod engine; using it as configured (unset DOCKER_HOST for the Micropod engine; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)"},
+			aside: "micropod docker: DOCKER_HOST=" + orb + " does not answer as a Micropod engine; using it as configured (unset DOCKER_HOST for the Micropod engine; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)"},
 		{name: "the current context of another runtime: used, with the way back",
 			r:    Resolved{Source: SourceConfig, Host: orb, Value: "orbstack", Context: "orbstack"},
-			host: orb, notice: "`docker context use default` switches to the Micropod engine"},
+			host: orb, aside: "`docker context use default` switches to the Micropod engine"},
 		{name: "ambient tcp:// that does not answer: used as configured, never replaced",
-			r: Resolved{Source: SourceEnvHost, Host: remote, Value: remote}, host: remote, notice: "using it as configured"},
+			r: Resolved{Source: SourceEnvHost, Host: remote, Value: remote}, host: remote, aside: "using it as configured"},
 		{name: "ambient socket that answers slowly: used as configured",
-			r: Resolved{Source: SourceEnvHost, Host: slow, Value: slow}, host: slow, notice: "using it as configured"},
+			r: Resolved{Source: SourceEnvHost, Host: slow, Value: slow}, host: slow, aside: "using it as configured"},
 		{name: "ambient socket that does not exist: replaced for a command that changes nothing",
 			r: Resolved{Source: SourceEnvContext, Host: gone, Value: "desktop-linux"}, readOnly: true, host: machine,
 			notice: "micropod docker: DOCKER_CONTEXT=desktop-linux (" + gone + ") is not answering (no such socket); using the Micropod engine at " + machine + " instead (MICROPOD_DOCKER_PASSTHROUGH=1 keeps it)"},
@@ -224,10 +225,10 @@ func TestDecide(t *testing.T) {
 			err: "Failed to initialize: unable to resolve docker endpoint: context \"gone\": context not found"},
 		{name: "explicit Micropod: silent", r: Resolved{Source: SourceFlagContext, Host: runner, Value: "cuttlefish-rig"},
 			host: runner},
-		{name: "explicit other runtime: honoured, with a line", r: Resolved{Source: SourceFlagHost, Host: orb, Value: orb},
-			host: orb, notice: "micropod docker: -H " + orb + " does not answer as a Micropod engine; using it because it was given explicitly"},
+		{name: "explicit other runtime: honoured, silently, as docker", r: Resolved{Source: SourceFlagHost, Host: orb, Value: orb},
+			host: orb},
 		{name: "explicit dead socket: honoured, never replaced", r: Resolved{Source: SourceFlagContext, Host: gone, Value: "desktop-linux"},
-			host: gone, notice: "--context desktop-linux (" + gone + ") does not answer"},
+			host: gone},
 		{name: "explicit context that does not exist: docker's error",
 			r:   Resolved{Source: SourceFlagContext, Value: "gone", Err: missing},
 			err: "Failed to initialize: unable to resolve docker endpoint: context \"gone\": context not found"},
@@ -255,7 +256,10 @@ func TestDecide(t *testing.T) {
 		if (tc.notice == "") != (d.Notice == "") || !strings.Contains(d.Notice, tc.notice) {
 			t.Errorf("%s: notice %q, want %q", tc.name, d.Notice, tc.notice)
 		}
-		if strings.Contains(d.Notice, "\n") {
+		if (tc.aside == "") != (d.Aside == "") || !strings.Contains(d.Aside, tc.aside) {
+			t.Errorf("%s: terminal line %q, want %q", tc.name, d.Aside, tc.aside)
+		}
+		if strings.Contains(d.Notice+d.Aside, "\n") {
 			t.Errorf("%s: a notice is one line", tc.name)
 		}
 	}

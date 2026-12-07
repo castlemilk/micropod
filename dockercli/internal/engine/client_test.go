@@ -56,7 +56,7 @@ func withPing(c *cassette.Cassette, version string) *cassette.Cassette {
 
 func TestNegotiatesTheLowerOfBothVersionsAndPrefixesRequests(t *testing.T) {
 	for _, tc := range []struct{ server, want string }{
-		{"1.47", "1.47"}, {"1.52", "1.47"}, {"1.45", "1.45"}, {"", "1.47"},
+		{"1.47", "1.47"}, {"1.52", "1.47"}, {"1.45", "1.45"}, {"", "1.47"}, {"not-a-version", "1.47"},
 	} {
 		s := serve(t, withPing(load(t, "micropod-engine"), tc.server))
 		c, err := New(s.Host, Options{})
@@ -84,6 +84,34 @@ func TestNegotiatesTheLowerOfBothVersionsAndPrefixesRequests(t *testing.T) {
 		}
 		if pings != 1 {
 			t.Fatalf("%d pings for one negotiation", pings)
+		}
+	}
+}
+
+// A ping the engine refuses (a socket proxy that denies /_ping) fails
+// nothing, as with docker's client: the version is what the refusal named,
+// else this client's maximum, and the engine is no Micropod engine.
+func TestARefusedPingFailsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		header map[string]string
+		want   string
+	}{
+		{map[string]string{"Api-Version": "1.45"}, "1.45"},
+		{nil, "1.47"},
+	} {
+		s := serve(t, &cassette.Cassette{Name: "denied ping", Interactions: []cassette.Interaction{
+			{Method: "HEAD", Path: "/_ping", Status: 403, Headers: tc.header},
+			{Method: "GET", Path: "/_ping", Status: 403, Headers: tc.header, Body: []byte(`{"message":"denied"}`)},
+		}})
+		c, _ := New(s.Host, Options{})
+		got, err := c.APIVersion(context.Background())
+		if err != nil || got != tc.want {
+			t.Fatalf("%v: negotiated %q, %v; want %q", tc.header, got, err, tc.want)
+		}
+		c, _ = New(s.Host, Options{})
+		id, err := c.Identify(context.Background())
+		if v, _ := c.Negotiated(); err != nil || id.Micropod || v != tc.want {
+			t.Fatalf("%v: identified %+v, %v, version %q", tc.header, id, err, v)
 		}
 	}
 }

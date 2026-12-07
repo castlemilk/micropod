@@ -1,5 +1,6 @@
 {
-  "name": "recorded from a Micropod engine; times moved to the suite's 2019 epoch; the Micropod-Engine ping header (which every engine since 0.15 sends) added, because the engine is known by it alone",
+  "name": "recorded from a Micropod engine; times moved to the suite's 2019 epoch",
+  "edited": "not a pure recording: the Micropod-Engine ping header, which every engine since 0.15 sends, added to each /_ping by hand (the engine recorded was older), because a Micropod engine is known by it alone",
   "interactions": [
     {
       "method": "GET",

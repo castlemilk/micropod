@@ -76,3 +76,26 @@ func TestAPlainDockerEngineIsAskedOnlyWhatDockerAsks(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// An engine behind a proxy that denies /_ping: the command still runs, at
+// the version the refusal named, as docker's does.
+func TestAnEngineThatDeniesThePingStillServesTheCommand(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_ping":
+			w.Header().Set("API-Version", "1.46")
+			w.WriteHeader(http.StatusForbidden)
+		case "/v1.46/info":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ServerVersion":"28.5.2"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	f := newFixture(t, "")
+	r := f.run(nil, "--host", "tcp://"+srv.Listener.Addr().String(), "info", "--format", "{{.ServerVersion}}")
+	if r.code != 0 || r.out != "28.5.2\n" {
+		t.Fatalf("%+v", r)
+	}
+}

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/creack/pty"
+
 	"github.com/castlemilk/micropod/dockercli/internal/cassette"
 	"github.com/castlemilk/micropod/dockercli/internal/config"
 )
@@ -97,6 +99,33 @@ func (f *fixture) run(extra map[string]string, args ...string) result {
 
 const serverFormat = "{{.Server.Platform.Name}} {{.Server.Version}}"
 
+// terminalErr runs a command whose stderr is a terminal and returns what
+// it printed there.
+func (f *fixture) terminalErr(t *testing.T, extra map[string]string, args ...string) string {
+	t.Helper()
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ptmx.Close()
+	env := map[string]string{}
+	for k, v := range f.env {
+		env[k] = v
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	read := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(ptmx)
+		read <- string(b)
+	}()
+	Main(context.Background(), append([]string{"docker"}, args...),
+		Streams{In: strings.NewReader(""), Out: io.Discard, Err: tty}, func(k string) string { return env[k] })
+	tty.Close()
+	return strings.ReplaceAll(<-read, "\r\n", "\n")
+}
+
 func TestNothingConfiguredUsesTheMachineSilently(t *testing.T) {
 	f := newFixture(t, "micropod-engine")
 	r := f.run(nil, "version", "--format", serverFormat)
@@ -108,8 +137,8 @@ func TestNothingConfiguredUsesTheMachineSilently(t *testing.T) {
 // An ambient endpoint that answers as Micropod is kept, without a word:
 // a Cuttlefish runner's socket (a proxy in front of the engine). An engine
 // from before the identity header (0.14, older than this command) is used
-// too, and named as another engine: knowing it would take a request docker
-// does not make.
+// too, as another engine (knowing it would take a request docker does not
+// make), and named only on a terminal.
 func TestAnAmbientMicropodEndpointIsKeptSilently(t *testing.T) {
 	f := newFixture(t, "")
 	s := f.engine("micropod-engine")
@@ -122,8 +151,7 @@ func TestAnAmbientMicropodEndpointIsKeptSilently(t *testing.T) {
 	}
 	s = f.engine("micropod-engine-before-identity-header")
 	r = f.run(map[string]string{"DOCKER_HOST": s.Host}, "version", "--format", serverFormat)
-	if r.code != 0 || r.out != "Micropod micropod\n" ||
-		!strings.Contains(r.err, "does not answer as a Micropod engine; using it as configured") {
+	if r.code != 0 || r.out != "Micropod micropod\n" || r.err != "" {
 		t.Fatalf("an engine from before the header: %+v", r)
 	}
 	// The same through a context the runner's configuration selects.
@@ -144,16 +172,20 @@ func TestAnAmbientMicropodEndpointIsKeptSilently(t *testing.T) {
 
 // An engine someone configured is never replaced: another runtime's
 // DOCKER_HOST or current context is used as configured, with one line on
-// stderr. Only a local socket that is gone or refuses connections is
-// replaced by the machine.
+// stderr when that is a terminal (on a pipe, stderr is docker's). Only a
+// local socket that is gone or refuses connections is replaced by the
+// machine, with one line always: the engine is not the one configured.
 func TestAConfiguredEngineIsUsedAndOnlyADeadSocketIsReplaced(t *testing.T) {
 	f := newFixture(t, "micropod-engine")
 	other := f.engine("other-engine")
 	r := f.run(map[string]string{"DOCKER_HOST": other.Host}, "version", "--format", serverFormat)
+	if r.code != 0 || r.out != "Docker Engine - Community 29.1.0\n" || r.err != "" {
+		t.Fatalf("on a pipe: %+v", r)
+	}
 	want := "micropod docker: DOCKER_HOST=" + other.Host + " does not answer as a Micropod engine; using it as " +
 		"configured (unset DOCKER_HOST for the Micropod engine; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)\n"
-	if r.code != 0 || r.out != "Docker Engine - Community 29.1.0\n" || r.err != want {
-		t.Fatalf("%+v\nwant stderr %q", r, want)
+	if got := f.terminalErr(t, map[string]string{"DOCKER_HOST": other.Host}, "version", "--format", serverFormat); got != want {
+		t.Fatalf("on a terminal: %q\nwant %q", got, want)
 	}
 	// The current context of another runtime too, with the way back.
 	store := config.NewStore(f.config)
@@ -162,9 +194,12 @@ func TestAConfiguredEngineIsUsedAndOnlyADeadSocketIsReplaced(t *testing.T) {
 	cfg.SetCurrentContext("orbstack")
 	_ = cfg.Save()
 	r = f.run(nil, "info", "--format", "{{.ServerVersion}}")
-	if r.code != 0 || r.out != "29.1.0\n" || !strings.Contains(r.err, "`docker context use default` switches") ||
-		strings.Count(r.err, "\n") != 1 {
+	if r.code != 0 || r.out != "29.1.0\n" || r.err != "" {
 		t.Fatalf("%+v", r)
+	}
+	if got := f.terminalErr(t, nil, "info", "--format", "{{.ServerVersion}}"); !strings.Contains(got,
+		"`docker context use default` switches") || strings.Count(got, "\n") != 1 {
+		t.Fatalf("on a terminal: %q", got)
 	}
 	cfg.SetCurrentContext("default")
 	_ = cfg.Save()
@@ -238,14 +273,17 @@ func TestServesListsTheCommandsThisBuildServes(t *testing.T) {
 	}
 }
 
-func TestAnExplicitOtherRuntimeIsHonouredWithALine(t *testing.T) {
+// An endpoint named on the command line is used as docker uses it, without
+// a word, on a terminal too.
+func TestAnExplicitOtherRuntimeIsHonouredSilently(t *testing.T) {
 	f := newFixture(t, "micropod-engine")
 	other := f.engine("other-engine")
 	r := f.run(nil, "-H", other.Host, "version", "--format", serverFormat)
-	want := "micropod docker: -H " + other.Host + " does not answer as a Micropod engine; using it because it was " +
-		"given explicitly\n"
-	if r.code != 0 || r.out != "Docker Engine - Community 29.1.0\n" || r.err != want {
+	if r.code != 0 || r.out != "Docker Engine - Community 29.1.0\n" || r.err != "" {
 		t.Fatalf("%+v", r)
+	}
+	if got := f.terminalErr(t, nil, "-H", other.Host, "version", "--format", serverFormat); got != "" {
+		t.Fatalf("on a terminal: %q", got)
 	}
 	s := f.engine("micropod-engine")
 	if r := f.run(nil, "-H", s.Host, "version", "--format", serverFormat); r.err != "" || r.code != 0 {
@@ -378,14 +416,13 @@ func TestPassthroughNeverSendsATLSEndpointPlainText(t *testing.T) {
 // command asks for its client.
 func TestTheNoticeIsPrintedOnce(t *testing.T) {
 	f := newFixture(t, "micropod-engine")
-	other := f.engine("other-engine")
-	env := map[string]string{"DOCKER_HOST": other.Host}
+	env := map[string]string{"DOCKER_HOST": "unix://" + filepath.Join(f.home, "gone.sock")}
 	for k, v := range f.env {
 		env[k] = v
 	}
 	var errOut bytes.Buffer
 	c := &CLI{streams: Streams{Out: &bytes.Buffer{}, Err: &errOut}, getenv: func(k string) string { return env[k] },
-		home: f.home}
+		home: f.home, readOnly: true}
 	c.identify = defaultIdentify(c.getenv)
 	for i := 0; i < 3; i++ {
 		if _, err := c.Client(context.Background()); err != nil {

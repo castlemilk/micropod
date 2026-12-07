@@ -10,11 +10,10 @@
         "--format",
         "{{.ServerVersion}} {{.Name}} {{.OSType}}/{{.Architecture}}"
       ],
-      "mode": "stdout",
-      "why": "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so",
+      "mode": "exact",
       "micropod": {
         "stdout": "28.5.2 fixture-host linux/aarch64\n",
-        "stderr": "micropod docker: -H unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it because it was given explicitly\n",
+        "stderr": "",
         "code": 0
       },
       "oracle": {
@@ -32,11 +31,10 @@
         "{{.Name}} {{.State.Status}} {{.Config.Image}}",
         "fixture-app"
       ],
-      "mode": "stdout",
-      "why": "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so",
+      "mode": "exact",
       "micropod": {
         "stdout": "/fixture-app running alpine:3.20\n",
-        "stderr": "micropod docker: -H unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it because it was given explicitly\n",
+        "stderr": "",
         "code": 0
       },
       "oracle": {
@@ -55,11 +53,10 @@
         "{{.Name}} {{.Driver}} {{.Mountpoint}}",
         "fixture-data"
       ],
-      "mode": "stdout",
-      "why": "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so",
+      "mode": "exact",
       "micropod": {
         "stdout": "fixture-data local /var/lib/docker/volumes/fixture-data/_data\n",
-        "stderr": "micropod docker: -H unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it because it was given explicitly\n",
+        "stderr": "",
         "code": 0
       },
       "oracle": {
@@ -77,11 +74,10 @@
       "env": {
         "DOCKER_HOST": "{ENGINE}"
       },
-      "mode": "stdout",
-      "why": "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so",
+      "mode": "exact",
       "micropod": {
         "stdout": "28.5.2\n",
-        "stderr": "micropod docker: DOCKER_HOST=unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it as configured (unset DOCKER_HOST for the Micropod engine; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)\n",
+        "stderr": "",
         "code": 0
       },
       "oracle": {
@@ -100,11 +96,10 @@
       "env": {
         "DOCKER_HOST": "{ENGINE}"
       },
-      "mode": "stdout",
-      "why": "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so",
+      "mode": "exact",
       "micropod": {
         "stdout": "[{\"Type\":\"volume\",\"Name\":\"fixture-data\",\"Source\":\"/var/lib/docker/volumes/fixture-data/_data\",\"Destination\":\"/data\",\"Driver\":\"local\",\"Mode\":\"z\",\"RW\":true,\"Propagation\":\"\"}]\n",
-        "stderr": "micropod docker: DOCKER_HOST=unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it as configured (unset DOCKER_HOST for the Micropod engine; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)\n",
+        "stderr": "",
         "code": 0
       },
       "oracle": {
@@ -124,11 +119,10 @@
       "env": {
         "DOCKER_HOST": "{ENGINE}"
       },
-      "mode": "stdout",
-      "why": "an endpoint that is not a Micropod engine is used as configured, with one stderr line saying so",
+      "mode": "exact",
       "micropod": {
         "stdout": "{\"app\":\"fixture\"}\n",
-        "stderr": "micropod docker: DOCKER_HOST=unix://\u003cENGINE\u003e does not answer as a Micropod engine; using it as configured (unset DOCKER_HOST for the Micropod engine; MICROPOD_DOCKER_PASSTHROUGH=1 silences this)\n",
+        "stderr": "",
         "code": 0
       },
       "oracle": {

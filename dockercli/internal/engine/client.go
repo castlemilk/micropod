@@ -173,7 +173,10 @@ func (c *Client) Negotiated() (string, bool) {
 
 // APIVersion is the version requests use: DOCKER_API_VERSION, else the
 // lower of this client's maximum and the engine's. It pings at most once
-// per call while not yet negotiated, outside the lock.
+// per call while not yet negotiated, outside the lock. A ping the engine
+// answers with an error status (a socket proxy that denies /_ping) fails
+// nothing, as with docker's client: the version is what its answer named,
+// else this client's maximum. Only an engine that cannot be reached fails.
 func (c *Client) APIVersion(ctx context.Context) (string, error) {
 	if v, ok := c.Negotiated(); ok {
 		return v, nil
@@ -181,7 +184,7 @@ func (c *Client) APIVersion(ctx context.Context) (string, error) {
 	pctx, cancel := context.WithTimeout(ctx, PingTimeout)
 	defer cancel()
 	p, err := c.Ping(pctx)
-	if err != nil {
+	if err != nil && !pingRefused(err) {
 		return "", err
 	}
 	c.Seed(p)
@@ -189,16 +192,19 @@ func (c *Client) APIVersion(ctx context.Context) (string, error) {
 	return v, nil
 }
 
+// pingRefused is a ping the engine answered with an error status.
+func pingRefused(err error) bool {
+	var api *APIError
+	return errors.As(err, &api)
+}
+
 // negotiate picks the version for an engine that announces server: the
 // lower of the two, and this client's maximum for an engine that announces
-// none, as docker's client picks.
+// none or one that is not a version, as docker's client picks.
 func negotiate(server string) string {
 	server = strings.TrimPrefix(server, "v")
-	if server == "" {
+	if server == "" || !validVersion(server) {
 		return buildinfo.MaxAPIVersion
-	}
-	if !validVersion(server) {
-		return buildinfo.MinAPIVersion
 	}
 	if Less(server, buildinfo.MaxAPIVersion) {
 		return server
@@ -477,7 +483,7 @@ func (c *Client) Identify(ctx context.Context) (Identity, error) {
 	ctx, cancel := context.WithTimeout(ctx, PingTimeout)
 	defer cancel()
 	p, err := c.Ping(ctx)
-	if err != nil {
+	if err != nil && !pingRefused(err) {
 		return Identity{}, err
 	}
 	c.Seed(p)
