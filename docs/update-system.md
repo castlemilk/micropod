@@ -151,7 +151,8 @@ upgrade`) moves all of them in one operation.
 Micropod's own docker command (`micropod-docker`, [docker-cli.md](docker-cli.md)) is in the app bundle, and
 `micropod docker cli install` links it from the bundle's stable path, so it moves with the app on every path above.
 Where docker is wired to the engine, the app at launch and `micropod update replace` also make its default links
-(`docker` in `~/.local/bin`), unless `micropod docker cli uninstall` opted out.
+(`docker` in `~/.local/bin`) only when no other container engine is installed and `micropod docker cli uninstall` did
+not opt out.
 `micropod update status` shows its version (`Docker command — …`).
 
 ## Rollback

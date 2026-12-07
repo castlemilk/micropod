@@ -45,11 +45,15 @@ enum DockerCommands {
                                     that does not serve run, build and compose links ~/.local/bin
                                     only with it). Another program's docker there is left alone
                                     unless --force, which keeps a file as <name>.pre-micropod.bak.
-                                    A docker elsewhere (Homebrew's, Docker Desktop's) is never
-                                    touched: a note says which docker a shell with this PATH runs
-                                    and the one command that changes it. `setup --docker`, the app
-                                    at launch and updates link the same way, unless `uninstall`
-                                    removed it. Idempotent; downloads nothing.
+                                    A docker elsewhere is never touched: a note says which docker
+                                    a shell with this PATH runs and the one command that changes
+                                    it. `setup --docker`, the app at launch and updates link the
+                                    same way only while no other container engine is installed
+                                    (Docker Desktop, OrbStack, Rancher Desktop, Colima, a podman
+                                    machine; a bare docker client such as Homebrew's does not
+                                    count) and `uninstall` did not remove it; this command, typed,
+                                    links it whatever engines are installed. Idempotent;
+                                    downloads nothing.
           micropod docker cli status [--json]
                                     whether it is installed, what it serves, the `docker` PATH
                                     reaches, any docker before it (otherDocker) or hidden by it
@@ -199,8 +203,20 @@ enum DockerCommands {
         } else {
             docker = "not installed (`micropod docker cli install`)"
         }
+        // What setup, the app and updates do unasked.
+        let byDefault: String
+        if s.defaultOnPath == true {
+            byDefault = "on PATH (setup, the app and updates link it)"
+        } else if let engine = s.otherEngine {
+            byDefault = "off: \(engine.name) is installed (\(engine.path))"
+        } else if s.optedOut == true {
+            byDefault = "off: removed on purpose"
+        } else {
+            byDefault = "off"
+        }
         var lines: [(String, String)] = [
             ("docker:", docker),
+            ("default:", byDefault),
             ("serves:", s.serves.isEmpty ? "unknown" : s.serves.joined(separator: ", ")),
             ("other docker:", s.otherDocker.map { "\($0) (comes first on PATH)" } ?? "none before it"),
             ("shadowed:", s.shadowedDocker.map { "\($0) (hidden by Micropod's links)" } ?? "none"),

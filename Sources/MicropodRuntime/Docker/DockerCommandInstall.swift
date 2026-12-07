@@ -24,14 +24,18 @@ import Security
 ///   free or already Micropod's. Another program's file or link there is
 ///   left alone, with a note naming it, unless `force`, which moves a file
 ///   aside to `<name>.pre-micropod.bak` and repoints a link.
-/// - Another docker elsewhere (Homebrew's, Docker Desktop's) blocks
-///   nothing and is never touched: the notes say which docker a shell with
-///   this PATH runs, what Micropod's hides, and the one command that
-///   changes it.
+/// - Another docker elsewhere is never touched: the notes say which docker
+///   a shell with this PATH runs, what Micropod's hides, and the one
+///   command that changes it.
 ///
 /// What runs unasked (`setup --docker`, the app at launch, `update
-/// replace`) calls `linkByDefault`, which links nothing after someone ran
-/// `uninstall`: the record remembers that until `install` is run again.
+/// replace`) calls `linkByDefault`. It links only while no other container
+/// engine is installed (`engines`: Docker Desktop, OrbStack, …), because a
+/// link must never hide another engine's working docker; a bare docker
+/// client (Homebrew's formula, a binary in /usr/local/bin) does not count.
+/// It links nothing after someone ran `uninstall` either: the record
+/// remembers that until `install` is run again. `install`, typed by a
+/// person, links whatever engines are installed: they asked.
 /// `uninstall` removes only Micropod's links and restores nothing.
 ///
 /// Trust: a CI job on a rig runs as the rig's user and can replace any of
@@ -87,12 +91,15 @@ public struct DockerCommandInstall: Sendable {
     /// Where another docker is looked for besides PATH; nil for the
     /// defaults (`defaultSearchDirectories`).
     let searchDirectories: [URL]?
+    /// Where the engines' absolute install paths are looked for: `/`, or a
+    /// directory standing in for it in tests.
+    let systemRoot: URL
 
     public init(
         environment: [String: String], engineSocket: URL, current: URL = CLIInstall.currentExecutable(),
         runner: any HVFCommandRunning = HVFProcessRunner(timeout: .seconds(10)),
         signatureCheck: @escaping @Sendable (URL) -> String = DockerCommandInstall.signature,
-        searchDirectories: [URL]? = nil
+        searchDirectories: [URL]? = nil, systemRoot: URL = URL(fileURLWithPath: "/")
     ) {
         let home = URL(fileURLWithPath: environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory())
         self.home = home
@@ -109,6 +116,7 @@ public struct DockerCommandInstall: Sendable {
         self.runner = runner
         self.signatureCheck = signatureCheck
         self.searchDirectories = searchDirectories
+        self.systemRoot = systemRoot
     }
 
     public var recordURL: URL { micropodHome.appendingPathComponent(Self.recordName) }
@@ -231,6 +239,84 @@ public struct DockerCommandInstall: Sendable {
         return found
     }
 
+    // MARK: Other container engines
+
+    /// A container engine with a docker of its own.
+    public struct Engine: Sendable, Equatable {
+        public var name: String
+        /// Where it is installed: `/…` under the system root, `~/…` under the
+        /// home directory. Being there on disk is enough; nothing is run.
+        public var paths: [String]
+        /// The app bundle its docker resolves into, wherever it is linked.
+        public var bundle: String?
+    }
+
+    /// Every other engine that keeps Micropod's docker off PATH unasked.
+    public static let engines: [Engine] = [
+        Engine(
+            name: "Docker Desktop",
+            paths: ["/Applications/Docker.app", "~/Applications/Docker.app", "~/.docker/bin/docker"],
+            bundle: "Docker.app"),
+        Engine(
+            name: "OrbStack", paths: ["/Applications/OrbStack.app", "~/Applications/OrbStack.app", "~/.orbstack/bin"],
+            bundle: "OrbStack.app"),
+        Engine(
+            name: "Rancher Desktop",
+            paths: ["/Applications/Rancher Desktop.app", "~/Applications/Rancher Desktop.app", "~/.rd/bin"],
+            bundle: "Rancher Desktop.app"),
+        // Colima runs dockerd in its own VM; it is installed by Homebrew,
+        // and keeps its instances in ~/.colima.
+        Engine(name: "Colima", paths: ["/opt/homebrew/bin/colima", "/usr/local/bin/colima", "~/.colima"], bundle: nil),
+        // A podman machine is made by `podman machine init` (or Podman
+        // Desktop); a podman CLI without one runs nothing.
+        Engine(
+            name: "Podman",
+            paths: [
+                "/Applications/Podman Desktop.app", "~/.config/containers/podman/machine",
+                "~/.local/share/containers/podman/machine",
+            ],
+            bundle: nil),
+    ]
+
+    /// An engine found, and the path that shows it.
+    public struct EngineFound: Codable, Sendable, Equatable {
+        public var name: String
+        public var path: String
+    }
+
+    /// The first other engine installed here: at one of its install paths,
+    /// or a working docker on PATH (or in the usual places) that resolves
+    /// into its app bundle. nil for none, and for a bare docker client
+    /// (Homebrew's formula, a binary in /usr/local/bin). Nothing is run.
+    public func otherEngine() -> EngineFound? {
+        let fm = FileManager.default
+        for engine in Self.engines {
+            for path in engine.paths {
+                let url =
+                    path.hasPrefix("~/")
+                    ? home.appendingPathComponent(String(path.dropFirst(2)))
+                    : systemRoot.appendingPathComponent(String(path.dropFirst()))
+                if fm.fileExists(atPath: url.path) { return EngineFound(name: engine.name, path: url.path) }
+            }
+        }
+        for dir in pathDirectories + (searchDirectories ?? defaultSearchDirectories()).map(\.path) {
+            let candidate = URL(fileURLWithPath: dir).appendingPathComponent("docker")
+            guard fm.isExecutableFile(atPath: candidate.path) else { continue }
+            let parts = URL(fileURLWithPath: Self.resolved(candidate)).pathComponents
+            if let engine = Self.engines.first(where: { known in known.bundle.map { parts.contains($0) } ?? false }) {
+                return EngineFound(name: engine.name, path: candidate.path)
+            }
+        }
+        return nil
+    }
+
+    /// The one line that says another engine keeps `docker` on PATH, and
+    /// how a person links Micropod's anyway.
+    static func engineNote(_ engine: EngineFound) -> String {
+        "\(engine.name) is installed (\(engine.path)), so setup, the app and updates leave `docker` on PATH to it: "
+            + "`micropod docker cli install` links Micropod's anyway"
+    }
+
     // MARK: Links
 
     public enum LinkState: String, Codable, Sendable, Equatable {
@@ -312,7 +398,8 @@ public struct DockerCommandInstall: Sendable {
 
     /// Links `docker` and `docker-compose` to the binary in
     /// `~/.micropod/bin`, and in the user link directory too when `onPath`
-    /// (nil: when the binary serves `defaultLinkCapabilities`).
+    /// (nil: when the binary serves `defaultLinkCapabilities`), whatever
+    /// other engines are installed: a person asked for it.
     /// Idempotent; clears an earlier `uninstall`'s opt-out. Refuses,
     /// changing nothing, when the binary is missing or its code signature
     /// does not validate, or `~/.micropod/bin` holds something not
@@ -336,13 +423,18 @@ public struct DockerCommandInstall: Sendable {
     /// What runs without anyone asking: `micropod setup --docker` (the
     /// app's first run, `--headless`), the app at launch and `micropod
     /// update replace`. Links as `install` does by default, once the binary
-    /// serves `defaultLinkCapabilities`; nothing after someone removed the
-    /// links on purpose (`optedOut`), and never with `force`. nil when it
-    /// linked nothing.
+    /// serves `defaultLinkCapabilities`, and never with `force`. Nothing
+    /// after someone removed the links on purpose (`optedOut`): nil. Nothing
+    /// while another engine is installed: an outcome with no actions and
+    /// `engineNote` as its one note, for setup to show (the app and updates
+    /// show only actions, so the line is not repeated at every launch).
     public func linkByDefault() throws -> Outcome? {
         guard !optedOut, let binary = trustedBinary() else { return nil }
         let served = serves(binary)
         guard Self.linksOnPathByDefault(serves: served) else { return nil }
+        if let engine = otherEngine() {
+            return Outcome(actions: [], notes: [Self.engineNote(engine)], serves: served)
+        }
         return try makeLinks(binary, served: served, onPath: nil, force: false)
     }
 
@@ -595,10 +687,18 @@ public struct DockerCommandInstall: Sendable {
         /// app and updates leave them unlinked until `install`. Encoded as
         /// false when unknown (a status from before the field).
         public var optedOut: Bool?
+        /// The default is in force: what runs unasked (setup, the app,
+        /// updates) links `docker` onto PATH here, because the binary
+        /// serves run, build and compose, nobody opted out and no other
+        /// engine is installed. False when the binary was not asked.
+        /// Encoded as false when unknown.
+        public var defaultOnPath: Bool?
+        /// The other container engine that keeps the default off (`engines`).
+        public var otherEngine: EngineFound?
         public var notes: [String]
 
-        /// `path`, `version`, `otherDocker` and `shadowedDocker` are null,
-        /// not absent, when there is none.
+        /// `path`, `version`, `otherDocker`, `shadowedDocker` and
+        /// `otherEngine` are null, not absent, when there is none.
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(installed, forKey: .installed)
@@ -617,6 +717,8 @@ public struct DockerCommandInstall: Sendable {
             try c.encode(micropodBinOnPath, forKey: .micropodBinOnPath)
             try c.encode(userBinOnPath, forKey: .userBinOnPath)
             try c.encode(optedOut ?? false, forKey: .optedOut)
+            try c.encode(defaultOnPath ?? false, forKey: .defaultOnPath)
+            try c.encode(otherEngine, forKey: .otherEngine)
             try c.encode(notes, forKey: .notes)
         }
     }
@@ -673,6 +775,8 @@ public struct DockerCommandInstall: Sendable {
                 ours == nil || !before.contains(Self.resolved(URL(fileURLWithPath: $0)))
             }
             : nil
+        let removed = optedOut
+        let blocking = otherEngine()
         var status = Status(
             installed: installed, path: path, version: version, winsOnPath: first != nil && first == ours,
             otherDocker: other, shadowedDocker: shadowed, engine: engineSocket.path,
@@ -680,7 +784,9 @@ public struct DockerCommandInstall: Sendable {
             modified: !changed.isEmpty || (binary != nil && signature != "valid"), serves: served,
             binary: binary?.path,
             signature: signature, links: links, micropodBinOnPath: onPath(micropodBin), userBinOnPath: onPath(userBin),
-            optedOut: optedOut, notes: [])
+            optedOut: removed,
+            defaultOnPath: Self.linksOnPathByDefault(serves: served) && !removed && blocking == nil,
+            otherEngine: blocking, notes: [])
         status.notes = notes(status, changed: changed, recorded: recorded)
         return status
     }
@@ -718,6 +824,12 @@ public struct DockerCommandInstall: Sendable {
                 "\(shadowed) is a working docker that Micropod's `docker` hides from callers whose PATH lists "
                     + "\(s.userBinOnPath ? userBin.path : micropodBin.path) first; `micropod docker cli uninstall` "
                     + "removes Micropod's links")
+        }
+        let onPathLink = userBin.appendingPathComponent("docker").path
+        if let engine = s.otherEngine, s.optedOut != true,
+            !s.links.contains(where: { $0.path == onPathLink && $0.state == .ours })
+        {
+            notes.append(Self.engineNote(engine))
         }
         if let line = pathNote(s) { notes.append(line) }
         return notes

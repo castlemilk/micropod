@@ -32,8 +32,8 @@ enum SetupCommands {
         starts it now too, instead of step 4), --docker adds the docker context `micropod`
         (`micropod docker install`; with no docker command on the Mac it uses Micropod's own from
         the app bundle) and links Micropod's docker as `docker` and `docker-compose` in
-        ~/.local/bin (`micropod docker cli install`; not after `micropod docker cli uninstall`),
-        --use also selects that docker context (only
+        ~/.local/bin (`micropod docker cli install`), unless another container engine is installed
+        or `micropod docker cli uninstall` removed it, --use also selects that docker context (only
         the docker CLI's: it does not change the default runtime). --headless implies --autostart,
         --docker and --use, installs the `com.skunkworq.micropod.api` LaunchAgent, refreshes
         ~/.local/bin/{micropod,micropod-mcp} symlinks, and refreshes the sandbox kernel if
@@ -417,8 +417,10 @@ enum SetupCommands {
     /// in the app bundle. Then Micropod's docker is linked as `micropod
     /// docker cli install` links it by default (`docker` in ~/.local/bin),
     /// once it serves run, build and compose
-    /// (`DockerCommandInstall.defaultLinkCapabilities`), and unless someone
-    /// removed it on purpose (`micropod docker cli uninstall`).
+    /// (`DockerCommandInstall.defaultLinkCapabilities`), while no other
+    /// container engine is installed (else one note says which, and how to
+    /// link it anyway), and unless someone removed it on purpose (`micropod
+    /// docker cli uninstall`).
     static func dockerStep(
         _ layout: HVFMachineLayout, use: Bool, force: Bool = false, environment: [String: String]
     ) async -> Extra {

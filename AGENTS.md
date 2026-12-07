@@ -22,7 +22,7 @@ Read before you change a host:
 | Docker endpoint (`DOCKER_HOST`) | `unix://$HOME/.micropod/hvf/run/docker.sock`; `micropod machine docker-endpoint` prints it |
 | Canonical Docker link | `~/.micropod/docker.sock`, a link to the endpoint above once `machine start` or `machine link-socket` made it |
 | docker context | `micropod` (`micropod docker install --use` selects it) |
-| Micropod's own `docker` | `Micropod.app/Contents/MacOS/micropod-docker`, `docker` and `docker-compose` on PATH by default: linked into `~/.micropod/bin` and `~/.local/bin` by `micropod docker cli install`, `setup --docker`, and the app at launch and `update replace` where docker is wired; never over another program's docker without `--force`; `micropod docker cli uninstall` keeps it off. Serves run, build, compose and the rest of `serves` ([docs/docker-cli.md](docs/docker-cli.md)) |
+| Micropod's own `docker` | `Micropod.app/Contents/MacOS/micropod-docker`, linked as `docker` and `docker-compose` into `~/.micropod/bin` and `~/.local/bin` by `setup --docker`, the app at launch and `update replace` only when no other container engine (Docker Desktop, OrbStack, Rancher Desktop, Colima, podman machine) is installed, and by a typed `micropod docker cli install` regardless; never over another program's docker without `--force`; `micropod docker cli uninstall` keeps it off. Serves run, build, compose and the rest of `serves` ([docs/docker-cli.md](docs/docker-cli.md)) |
 | Micropod API | `~/.micropod/api.sock` (the owner's socket) and `http://127.0.0.1:45454` |
 | Machine root | `~/.micropod/hvf` (`MICROPOD_HVF_ROOT`): `machine.json`, `disk.ext4`, `caches.ext4`, `logs/` |
 | Logs | `micropod machine logs`, `~/.micropod/hvf/logs/supervisor.log`, `~/.micropod/logs/api.log` |
@@ -39,7 +39,7 @@ Read before you change a host:
 | `micropod update status`, `micropod update hvf status` | app, CLI and engine payload versions; running vs current |
 | `micropod cache status`, `ls`, `explain <id>`, `policy` | dependency caches and the policy |
 | `micropod docker status`, `micropod machine autostart status` | docker CLI wiring; the machine's LaunchAgent |
-| `micropod docker cli status [--json]` | Micropod's own docker command: installed, `serves`, which `docker` PATH reaches, `otherDocker`, `shadowedDocker`, its version, `modified`, `optedOut` |
+| `micropod docker cli status [--json]` | Micropod's own docker command: installed, `serves`, which `docker` PATH reaches, `otherDocker`, `shadowedDocker`, its version, `modified`, `optedOut`, `defaultOnPath`, `otherEngine` |
 | `micropod ps -a`, `images`, `df`, `runtime ls` | containers, images, disk use, engines |
 | `micropod setup --dry-run`, `machine resize … --dry-run`, `cache prune --dry-run` | what a change would do |
 

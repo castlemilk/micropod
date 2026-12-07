@@ -650,9 +650,11 @@ docker compose up -d                   # built in, no plugin
 micropod docker cli uninstall          # remove the links and keep them off
 ```
 
-It serves containers, images, volumes, networks, registry logins, `build`, `buildx build` and `compose`, so it is
-`docker` on PATH by default: `micropod setup --docker` (the app's first run), the app at launch and updates link it
-into `~/.local/bin` too, unless `micropod docker cli uninstall` opted out. Another program's `docker` there is left
+It serves containers, images, volumes, networks, registry logins, `build`, `buildx build` and `compose`, and
+`micropod setup --docker` (the app's first run), the app at launch and updates link it into `~/.local/bin` as `docker`
+only when no other container engine (Docker Desktop, OrbStack, Rancher Desktop, Colima, a podman machine) is installed
+and `micropod docker cli uninstall` did not opt out; a typed `micropod docker cli install` links it regardless. Another
+program's `docker` there is left
 alone unless `install --force`; Homebrew's or Docker Desktop's elsewhere is never touched, and a note names the one
 command that makes `docker` Micropod's when another still comes first on PATH. Every command it does not serve yet
 (`buildx bake`, `compose watch`, `manifest`, …) fails with "not supported yet" and docker's exit code, never quietly

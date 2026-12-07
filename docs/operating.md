@@ -89,11 +89,13 @@ container, image, volume, network and system commands, registry logins, builds a
 are kept in the login keychain through Micropod's API, never in `config.json`; builds run on the engine's BuildKit;
 `docker compose` is built in, no plugin).
 
-It is `docker` and `docker-compose` on PATH by default: `micropod setup --docker` (the app's first run, `--headless`)
-and `micropod docker cli install` link it in `~/.micropod/bin` (Micropod's links only) and `~/.local/bin`, and the app
-at launch and `micropod update replace` do the same where docker is wired to the engine. Another program's `docker` in
-`~/.local/bin` is left alone, with a note naming it, unless `install --force` (a file is kept as
-`docker.pre-micropod.bak`). Homebrew's or Docker Desktop's docker elsewhere is never touched; when it still comes first
+The rule: `micropod setup --docker` (the app's first run, `--headless`), the app at launch and `micropod update
+replace` (where docker is wired to the engine) link it as `docker` and `docker-compose` in `~/.micropod/bin` and
+`~/.local/bin` only when no other container engine (Docker Desktop, OrbStack, Rancher Desktop, Colima, a podman
+machine) is installed (setup and `micropod docker cli status` name the engine that keeps it off); `micropod docker
+cli install`, typed, links it regardless, and a bare docker client such as Homebrew's formula is not an engine.
+Another program's `docker` in `~/.local/bin` is left alone, with a note naming it, unless `install --force` (a file
+is kept as `docker.pre-micropod.bak`). Homebrew's or Docker Desktop's docker elsewhere is never touched; when it still comes first
 on PATH, one note names it and the one command that changes that (`brew uninstall docker`, or
 `export PATH="$HOME/.local/bin:$PATH"` in the shell profile). `micropod docker cli uninstall` opts out: setup, the app
 and updates leave it unlinked until `install` is run again.
@@ -101,7 +103,7 @@ and updates leave it unlinked until `install` is run again.
 | Command | What it does |
 | --- | --- |
 | `micropod docker cli install [--force]` | links it; idempotent, downloads nothing (`--on-path` is accepted; it is the default) |
-| `micropod docker cli status [--json]` | installed, what it serves, the `docker` PATH reaches and any other before it or hidden by it, its version, the engine, `modified`, `optedOut`; exits 0 |
+| `micropod docker cli status [--json]` | installed, what it serves, the `docker` PATH reaches and any other before it or hidden by it, its version, the engine, `modified`, `optedOut`, `defaultOnPath` and the `otherEngine` that keeps it off; exits 0 |
 | `micropod docker cli uninstall` | removes Micropod's links, nothing else, and keeps them off |
 
 Anything it does not serve fails with "not supported yet" and docker's exit code. A command reaches the machine's socket

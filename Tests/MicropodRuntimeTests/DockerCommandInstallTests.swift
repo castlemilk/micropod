@@ -15,11 +15,15 @@ final class DockerCommandInstallTests: XCTestCase {
     private var socket: URL!
     /// Stands in for /usr/local/bin, /opt/homebrew/bin and the like.
     private var elsewhere: URL!
+    /// Stands in for `/`, where other engines are looked for: the Mac
+    /// running the tests may have Docker Desktop or OrbStack installed.
+    private var system: URL!
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("mpdc-\(UUID().uuidString.prefix(8))")
         home = root.appendingPathComponent("home")
         elsewhere = root.appendingPathComponent("usr-local-bin")
+        system = root.appendingPathComponent("system")
         let bundle = root.appendingPathComponent("Micropod.app/Contents/MacOS")
         for dir in [bundle, home!, elsewhere!] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -53,7 +57,7 @@ final class DockerCommandInstallTests: XCTestCase {
         ]
         return DockerCommandInstall(
             environment: environment, engineSocket: socket, current: URL(fileURLWithPath: "/usr/bin/true"),
-            signatureCheck: { _ in signature }, searchDirectories: [elsewhere])
+            signatureCheck: { _ in signature }, searchDirectories: [elsewhere], systemRoot: system)
     }
 
     private var micropodBin: URL { home.appendingPathComponent(".micropod/bin") }
@@ -402,6 +406,114 @@ final class DockerCommandInstallTests: XCTestCase {
         XCTAssertFalse(status.notes.contains { $0.contains("a shell here runs") }, "\(status.notes)")
     }
 
+    /// Every engine in the one list is found at each of its install paths,
+    /// by presence alone; one with an app bundle is also found by a docker
+    /// that resolves into it, wherever that bundle is.
+    func testEveryOtherEngineIsFoundWhereItIsInstalled() throws {
+        let fm = FileManager.default
+        XCTAssertNil(command().otherEngine())
+        for engine in DockerCommandInstall.engines {
+            XCTAssertFalse(engine.paths.isEmpty, engine.name)
+            for path in engine.paths {
+                let url =
+                    path.hasPrefix("~/")
+                    ? home.appendingPathComponent(String(path.dropFirst(2)))
+                    : system.appendingPathComponent(String(path.dropFirst()))
+                try fm.createDirectory(at: url, withIntermediateDirectories: true)
+                XCTAssertEqual(
+                    command().otherEngine(), DockerCommandInstall.EngineFound(name: engine.name, path: url.path), path)
+                try fm.removeItem(at: url)
+            }
+            guard let bundle = engine.bundle else { continue }
+            let inside = root.appendingPathComponent("vendor/\(bundle)/Contents/Resources/bin/docker")
+            try script("#!/bin/sh\n", at: inside)
+            let onPath = elsewhere.appendingPathComponent("docker")
+            try fm.createSymbolicLink(atPath: onPath.path, withDestinationPath: inside.path)
+            XCTAssertEqual(
+                command().otherEngine(), DockerCommandInstall.EngineFound(name: engine.name, path: onPath.path), bundle)
+            try fm.removeItem(at: onPath)
+        }
+        XCTAssertEqual(
+            Set(DockerCommandInstall.engines.map(\.name)),
+            ["Docker Desktop", "OrbStack", "Rancher Desktop", "Colima", "Podman"])
+    }
+
+    /// A bare docker client is no engine: Homebrew's formula, a binary
+    /// someone dropped in /usr/local/bin, a dangling link left by a removed
+    /// Docker Desktop. The default stays in force and links ~/.local/bin;
+    /// the note says which docker a shell runs.
+    func testABareDockerClientDoesNotBlockTheDefault() throws {
+        try servesRunBuildAndCompose()
+        let brew = root.appendingPathComponent("homebrew")
+        try script("#!/bin/sh\n", at: brew.appendingPathComponent("Cellar/docker/29.1.0/bin/docker"))
+        try FileManager.default.createDirectory(
+            at: brew.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: brew.appendingPathComponent("bin/docker").path,
+            withDestinationPath: "../Cellar/docker/29.1.0/bin/docker")
+        let dropped = elsewhere.appendingPathComponent("docker")
+        try script("#!/bin/sh\n", at: dropped)
+        let gone = root.appendingPathComponent("vendor/Docker.app/Contents/Resources/bin/docker")
+        let dangling = root.appendingPathComponent("old-bin/docker")
+        try FileManager.default.createDirectory(
+            at: dangling.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: dangling.path, withDestinationPath: gone.path)
+        let path = [brew.appendingPathComponent("bin").path, dangling.deletingLastPathComponent().path, localBin.path]
+        XCTAssertNil(command(path: path).otherEngine())
+
+        let linked = try XCTUnwrap(try command(path: path).linkByDefault())
+        XCTAssertEqual(target(localBin.appendingPathComponent("docker")), binary.path)
+        XCTAssertTrue(linked.notes.contains { $0.contains("`brew uninstall docker`") }, "\(linked.notes)")
+        let status = command(path: path).status()
+        XCTAssertEqual(status.defaultOnPath, true)
+        XCTAssertNil(status.otherEngine)
+    }
+
+    /// The default never hides another engine's working docker: with Docker
+    /// Desktop installed and ~/.local/bin first on PATH, an app update
+    /// (`linkByDefault`) links nothing, and says why once, as a note the
+    /// app does not log. Typed, `install` links all the same: a person
+    /// asked.
+    func testWithDockerDesktopInstalledAnUpdateLinksNothing() throws {
+        try servesRunBuildAndCompose()
+        let app = system.appendingPathComponent("Applications/Docker.app")
+        let desktopDocker = app.appendingPathComponent("Contents/Resources/bin/docker")
+        try script("#!/bin/sh\necho desktop\n", at: desktopDocker)
+        let usrLocal = elsewhere.appendingPathComponent("docker")
+        try FileManager.default.createSymbolicLink(atPath: usrLocal.path, withDestinationPath: desktopDocker.path)
+        let path = [localBin.path, elsewhere.path]
+
+        let update = try XCTUnwrap(try command(path: path).linkByDefault())
+        XCTAssertEqual(update.actions, [], "nothing linked, so the app and updates log nothing")
+        XCTAssertEqual(
+            update.notes,
+            [
+                "Docker Desktop is installed (\(app.path)), so setup, the app and updates leave `docker` on PATH to "
+                    + "it: `micropod docker cli install` links Micropod's anyway"
+            ])
+        for dir in [localBin, micropodBin] {
+            for name in ["docker", "docker-compose"] {
+                XCTAssertNil(target(dir.appendingPathComponent(name)), "\(dir.path)/\(name)")
+            }
+        }
+        var status = command(path: path).status()
+        XCTAssertEqual(status.defaultOnPath, false)
+        XCTAssertEqual(status.otherEngine, DockerCommandInstall.EngineFound(name: "Docker Desktop", path: app.path))
+        XCTAssertEqual(status.otherDocker, usrLocal.path, "a shell here runs Docker Desktop's")
+        XCTAssertTrue(status.notes.contains { $0.hasPrefix("Docker Desktop is installed") }, "\(status.notes)")
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any]
+        XCTAssertEqual(json?["defaultOnPath"] as? Bool, false)
+        XCTAssertEqual((json?["otherEngine"] as? [String: Any])?["name"] as? String, "Docker Desktop")
+
+        // Typed by a person: linked, and the hidden docker is named.
+        _ = try command(path: path).install()
+        XCTAssertEqual(target(localBin.appendingPathComponent("docker")), binary.path)
+        status = command(path: path).status()
+        XCTAssertTrue(status.winsOnPath)
+        XCTAssertEqual(status.shadowedDocker, usrLocal.path)
+        XCTAssertFalse(status.notes.contains { $0.hasPrefix("Docker Desktop is installed") }, "\(status.notes)")
+    }
+
     /// A link to another Micropod.app bundle's command with a valid
     /// signature is stale (Micropod's) and repointed; a link to any other
     /// micropod-docker is modified.
@@ -504,6 +616,8 @@ final class DockerCommandInstallTests: XCTestCase {
         XCTAssertTrue(json?["shadowedDocker"] is NSNull, "none is null, not absent")
         XCTAssertEqual(json?["serves"] as? [String], ["context", "info", "version"])
         XCTAssertEqual(json?["optedOut"] as? Bool, false)
+        XCTAssertEqual(json?["defaultOnPath"] as? Bool, false, "this build does not serve compose")
+        XCTAssertTrue(json?["otherEngine"] is NSNull, "none is null, not absent")
     }
 
     func testStatusReportsAModifiedLinkOrBinary() throws {
@@ -547,7 +661,7 @@ final class DockerCommandInstallTests: XCTestCase {
             DockerCommandInstall(
                 environment: ["HOME": home.path, "PATH": micropodBin.path], engineSocket: socket,
                 current: app.appendingPathComponent("micropod-cli"), signatureCheck: { _ in signature },
-                searchDirectories: [])
+                searchDirectories: [], systemRoot: system)
         }
         XCTAssertEqual(found("invalid").binary()?.path, planted.path, "the fixture finds the planted binary")
 

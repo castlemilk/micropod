@@ -243,8 +243,9 @@ enum HardReplaceUpgrade {
         _ = try? CLIInstall.linkTools(from: installedBundle, into: targetBin)
         // Micropod's docker links follow the bundle when it moved; where
         // docker is wired to the engine (the `micropod` context), `docker`
-        // on PATH is Micropod's by default unless someone removed it on
-        // purpose (`micropod docker cli uninstall`).
+        // on PATH is Micropod's by default while no other container engine
+        // is installed, unless someone removed it on purpose (`micropod
+        // docker cli uninstall`).
         var dockerEnvironment = ProcessInfo.processInfo.environment
         dockerEnvironment["HOME"] = home.path
         if binDirectory != nil || !isRealHome { dockerEnvironment["MICROPOD_DOCKER_LINK_DIR"] = targetBin.path }

@@ -6,10 +6,12 @@ built from `dockercli/` in this repository and signed inside Micropod.app. It is
 and needs nothing from Docker Inc. at run time: a Mac with Micropod and no Docker Desktop, no docker CLI, no buildx or
 compose plugin and no `docker-credential-desktop` is fully served.
 
-It is `docker` and `docker-compose` on PATH by default: `micropod docker cli install`, `micropod setup --docker` (the
-app's first run and `--headless` included), the app at launch and `micropod update replace` link it into `~/.local/bin`
-(see "Installing it"), and `micropod docker cli uninstall` opts out for good. Every update of the app updates it,
-because the links point into the bundle. The default is keyed on what the binary serves: only a build whose `serves`
+The rule: setup, the app and updates link Micropod's docker as `docker` and `docker-compose` in `~/.local/bin` only
+when no other container engine (Docker Desktop, OrbStack, Rancher Desktop, Colima, a podman machine) is installed on
+the Mac; `micropod docker cli install`, typed, links it regardless, and `micropod docker cli uninstall` keeps it off
+(see "Installing it"). A bare docker client such as Homebrew's `docker` formula is not an engine and does not block
+it. Every update of the app updates the command, because the links point into the bundle. The default is also keyed on
+what the binary serves: only a build whose `serves`
 holds `run`, `build` and `compose` (`DockerCommandInstall.defaultLinkCapabilities`) goes on PATH unasked, because a
 `docker` on PATH lets tools that check `command -v docker`, `docker version` or `docker info` (test suites that skip
 without Docker, kind, devcontainers, Testcontainers' compose module, anything calling `docker-compose`) go on and then
@@ -302,11 +304,11 @@ What `~/.local/bin/docker` can be, and what `install` does:
 | a directory | leaves it | leaves it |
 
 A docker anywhere else (Homebrew's `/opt/homebrew/bin/docker`, Docker Desktop's `/usr/local/bin/docker`, OrbStack's,
-Rancher Desktop's) blocks nothing and is never touched. When a shell with the PATH `install` sees would still not run
-Micropod's `docker`, one note says which docker it runs and the one command that changes that: for Homebrew's,
-`brew uninstall docker` (the formula it came from); otherwise `export PATH="$HOME/.local/bin:$PATH"` in the shell
-profile, which Micropod never edits. A docker that Micropod's links hide from callers whose PATH lists their directory
-first is named as `shadowedDocker`. A dangling link (a removed Docker Desktop) is no working docker.
+Rancher Desktop's) is never touched, and does not stop a typed `install`. When a shell with the PATH `install` sees
+would still not run Micropod's `docker`, one note says which docker it runs and the one command that changes that: for
+Homebrew's, `brew uninstall docker` (the formula it came from); otherwise `export PATH="$HOME/.local/bin:$PATH"` in the
+shell profile, which Micropod never edits. A docker that Micropod's links hide from callers whose PATH lists their
+directory first is named as `shadowedDocker`. A dangling link (a removed Docker Desktop) is no working docker.
 
 Micropod's `docker` honours the engine a person configured: a context or `DOCKER_HOST` naming Docker Desktop's socket
 is used, with one stderr line saying it is not the Micropod engine (see "Which engine a command reaches").
@@ -317,10 +319,33 @@ replace` repoint the links that are Micropod's. Links are made with `symlink(2)`
 is never overwritten.
 
 **What links it without anyone asking.** `micropod setup --docker` (the app's first run and `--headless` pass it), the
-app at launch and `micropod update replace` link it as `install` does by default, never with `--force`. The app and
-`update replace` do so only where docker is wired to the engine (the `micropod` context's record,
-`<machine root>/docker-wiring.json`, which `setup --docker` and `micropod docker install` write). None of them links
-a build whose `serves` lacks `run`, `build` or `compose`.
+app at launch and `micropod update replace` link it as `install` does by default, never with `--force`, and only when
+no other container engine is installed; a link must never hide another engine's working docker. The app and `update
+replace` do so only where docker is wired to the engine (the `micropod` context's record,
+`<machine root>/docker-wiring.json`, which `setup --docker` and `micropod docker install` write). None of them links a
+build whose `serves` lacks `run`, `build` or `compose`.
+
+| On this Mac | setup, the app, updates (`linkByDefault`) | `micropod docker cli install`, typed |
+| --- | --- | --- |
+| no other engine, no docker | link `~/.micropod/bin` and `~/.local/bin` | the same |
+| a bare docker client: Homebrew's `docker` formula (it resolves into a Homebrew Cellar), a binary dropped in `/usr/local/bin` | link both; a note names the docker a shell still runs first and `brew uninstall docker` or the PATH line | the same |
+| another engine installed (below) | link nothing; setup and `cli status` say in one line which engine and that `micropod docker cli install` links it anyway; the app and updates log nothing | link both; `status` names the engine's docker as `shadowedDocker` where it is hidden |
+| opted out (`uninstall`) | link nothing; setup says so in one line | link both, and clear the opt-out |
+| something not Micropod's at `~/.local/bin/docker` | leave it (one note) | leave it (one note); `--force` replaces it, keeping a file |
+
+Another engine is installed when any of these is on disk (`DockerCommandInstall.engines`, one list, a test per entry;
+nothing is run to find out):
+
+| Engine | Where |
+| --- | --- |
+| Docker Desktop | `/Applications/Docker.app`, `~/Applications/Docker.app`, `~/.docker/bin/docker`, or a working `docker` on PATH (or in `/usr/local/bin`, `/opt/homebrew/bin`, the login PATH) that resolves into a `Docker.app` |
+| OrbStack | `/Applications/OrbStack.app`, `~/Applications/OrbStack.app`, `~/.orbstack/bin`, or a `docker` that resolves into an `OrbStack.app` |
+| Rancher Desktop | `/Applications/Rancher Desktop.app`, `~/Applications/Rancher Desktop.app`, `~/.rd/bin`, or a `docker` that resolves into a `Rancher Desktop.app` |
+| Colima | `/opt/homebrew/bin/colima`, `/usr/local/bin/colima`, `~/.colima` |
+| Podman | `/Applications/Podman Desktop.app`, a podman machine (`~/.config/containers/podman/machine`, `~/.local/share/containers/podman/machine`) |
+
+An engine installed after Micropod linked `docker` does not remove the link: `status` names the hidden docker, and
+`micropod docker cli uninstall` gives `docker` back to it.
 
 **Opting out.** `micropod docker cli uninstall` removes Micropod's links and records `removedAt` in
 `~/.micropod/docker-command.json`. From then on setup, the app and updates link nothing (setup says so in one note),
@@ -345,9 +370,12 @@ command they use.
 | `engine`, `endpoint` | the machine's socket, as a path and as `unix://…` |
 | `modified` | a link Micropod made now points anywhere but a Micropod.app bundle's command with a valid signature, or is gone, or the binary's code signature no longer validates (or is not by the app's team) |
 | `optedOut` | `micropod docker cli uninstall` removed the links on purpose and nobody ran `install` since: setup, the app and updates leave them off |
+| `defaultOnPath` | the default is in force: setup, the app and updates link `docker` onto PATH here (the binary serves `run`, `build` and `compose`, nobody opted out, no other engine is installed) |
+| `otherEngine` | the other engine that keeps the default off, `{"name": "Docker Desktop", "path": "/Applications/Docker.app"}` (null when none) |
 
-`path`, `version`, `otherDocker` and `shadowedDocker` are null, not absent, when there is none. `signature` is the
-binary's code signature: `valid`, `invalid`, `wrong team` (Developer ID, not the app's team) or `missing`.
+`path`, `version`, `otherDocker`, `shadowedDocker` and `otherEngine` are null, not absent, when there is none.
+`signature` is the binary's code signature: `valid`, `invalid`, `wrong team` (Developer ID, not the app's team) or
+`missing`.
 
 The signature is checked before anything runs the binary. One that is not `valid` is never run: `status` reports
 `serves: []`, `version: null` and `modified: true`, says why in `signature`, and `install` refuses to link it. The binary
@@ -363,7 +391,8 @@ answers `micropod docker cli …` with `usage: docker install|uninstall|status �
 
 A launchd job does not read your shell's PATH. Cuttlefish never uses Micropod's docker as its own Docker CLI. A runner
 whose PATH lists `$HOME/.micropod/bin` or `$HOME/.local/bin` reaches it once it is linked (on a rig set up with
-`micropod setup --headless`, at setup or the next `micropod update replace`); `status --json`'s `serves` says what it
+`micropod setup --headless` and no other engine, at setup or the next `micropod update replace`); `status --json`'s
+`serves` says what it
 can do. A runner's own Docker configuration (a context on its socket) keeps working, since its socket answers as
 Micropod.
 

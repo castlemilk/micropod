@@ -46,8 +46,10 @@ enum CLIToolLinks {
             // Micropod's docker links (micropod docker cli install) follow
             // the app when it moved. Where docker is wired to the engine
             // (the `micropod` context: first-run setup, `micropod docker
-            // install`), `docker` on PATH is Micropod's by default, unless
-            // someone removed it on purpose (`micropod docker cli uninstall`).
+            // install`), `docker` on PATH is Micropod's by default while no
+            // other container engine is installed, unless someone removed it
+            // on purpose (`micropod docker cli uninstall`). Only what changed
+            // is logged, so a launch repeats nothing.
             let environment = ProcessInfo.processInfo.environment
             let layout = HVFMachineLayout()
             let dockerCommand = DockerCommandInstall(
