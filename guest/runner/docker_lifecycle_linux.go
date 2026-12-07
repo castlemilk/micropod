@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -111,24 +113,51 @@ func dockerRestartTimeout(q url.Values) (int64, error) {
 	}
 }
 
+// dockerStopTimeout is the grace of a stop (10 s) or of a SIGKILL kill
+// (none) unless t names one. A negative t waits for the exit and never
+// kills, as dockerd's stop does.
 func dockerStopTimeout(op string, q url.Values) (int64, error) {
 	timeout := int64(defaultDockerStopTimeout)
 	if op == "kill" {
-		switch strings.TrimPrefix(strings.ToUpper(q.Get("signal")), "SIG") {
-		case "", "KILL", "9":
-			timeout = 0
-		default:
-			return 0, fail(400, "only SIGKILL is supported by the CRI kill operation")
-		}
+		timeout = 0
 	}
 	if raw := q.Get("t"); raw != "" {
-		t, err := strconv.ParseUint(raw, 10, 16)
-		if err != nil {
+		t, err := strconv.ParseInt(raw, 10, 64)
+		switch {
+		case err != nil || t > math.MaxUint16:
 			return 0, fail(400, "invalid stop timeout")
+		case t < 0:
+			timeout = math.MaxInt32 // as dockerDefaultStopTimeout's -1
+		default:
+			timeout = t
 		}
-		timeout = int64(t)
 	}
 	return timeout, nil
+}
+
+// dockerStopRequestSignal is the signal a stop's `signal` names (API 1.42,
+// `docker stop --signal`); 0 when it names none.
+func dockerStopRequestSignal(raw string) (unix.Signal, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	if sig, ok := linuxSignal(raw); ok {
+		return sig, nil
+	}
+	return 0, fail(400, fmt.Sprintf("invalid stop signal %q", raw))
+}
+
+// idle reports whether c neither runs nor is about to: not starting or
+// running, and no restart of its policy pending (dockerd counts a container
+// it is restarting as running, so a stop or kill of one cancels the restart).
+func (s *dockerEngine) idle(c *dockerContainer) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !c.busy() && c.restartPending == nil
+}
+
+func errNotRunning(c *dockerContainer) error {
+	return fail(http.StatusConflict, "container "+c.ID+" is not running")
 }
 
 func dockerPID1Signal(raw string) (unix.Signal, error) {
@@ -150,7 +179,7 @@ func (s *dockerEngine) signalPID1(ctx context.Context, c *dockerContainer, signa
 	s.mu.Lock()
 	if c.Phase != "running" || c.RuntimeID == "" {
 		s.mu.Unlock()
-		return fail(409, "container is not running")
+		return errNotRunning(c)
 	}
 	// Hold exit publication until the runtime acknowledges this generation's
 	// signal, just as the synchronous SIGKILL path does.
@@ -171,7 +200,7 @@ func (s *dockerEngine) signalPID1(ctx context.Context, c *dockerContainer, signa
 	close(done)
 	s.mu.Unlock()
 	if status.Code(err) == codes.NotFound || status.Code(err) == codes.FailedPrecondition {
-		return fail(409, "container is not running")
+		return errNotRunning(c)
 	}
 	return err
 }
@@ -235,16 +264,34 @@ func (s *dockerEngine) containerLifecycle(w http.ResponseWriter, r *http.Request
 			mutate = func() error { return s.signalPID1(ctx, c, signal) }
 			break
 		}
-		fallthrough
+		timeout, err := dockerStopTimeout(op, q)
+		if err != nil {
+			return err
+		}
+		mutate = func() error {
+			// As dockerd, whatever the signal: nothing runs to kill.
+			if s.idle(c) {
+				return errNotRunning(c)
+			}
+			return s.stop(ctx, c, timeout, op)
+		}
 	case "stop":
 		timeout, err := dockerStopTimeout(op, q)
 		if err != nil {
 			return err
 		}
-		if op == "stop" {
-			timeout = c.dockerDefaultStopTimeout(q, timeout)
+		signal, err := dockerStopRequestSignal(q.Get("signal"))
+		if err != nil {
+			return err
 		}
-		mutate = func() error { return s.stop(ctx, c, timeout, op) }
+		timeout = c.dockerDefaultStopTimeout(q, timeout)
+		mutate = func() error {
+			// dockerd's 304: clients take it as stopped.
+			if s.idle(c) {
+				return fail(http.StatusNotModified, "container is already stopped")
+			}
+			return s.stopWith(ctx, c, timeout, op, signal)
+		}
 	case "restart":
 		timeout, err := dockerRestartTimeout(q)
 		if err != nil {
@@ -287,23 +334,34 @@ func (s *dockerEngine) restartable(c *dockerContainer) error {
 	switch {
 	case c.removed || c.Phase == "removing":
 		return fail(404, "container removed")
-	case c.Config.HostConfig.AutoRemove:
-		return fail(409, "restart requires a retained container")
 	case c.Phase == "dead":
 		return fail(409, "container cannot restart from its failed runtime state: "+c.Failure)
 	}
 	return nil
 }
 
+// restart stops c and starts it again. An AutoRemove c is kept at the exit
+// the restart causes and removed at the next, as dockerd does
+// (monitor.go, HasBeenManuallyRestarted); its writable layer is the
+// runtime's scratch, so the new run starts from the image's files.
 func (s *dockerEngine) restart(ctx context.Context, c *dockerContainer, timeout int64) error {
 	if err := s.restartable(c); err != nil {
 		return err
 	}
+	autoRemove := c.Config.HostConfig.AutoRemove
+	s.mu.Lock()
+	c.manualRestart = autoRemove && c.busy()
+	s.mu.Unlock()
 	// Complete an accepted restart after client disconnect. Allow the requested
 	// grace and a separate minute for CRI teardown (worker cleanup allows 45s).
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(timeout)*time.Second+time.Minute)
 	err := s.stop(stopCtx, c, timeout, "stop")
 	cancel()
+	// The exit the stop waited for has read it; a stop that failed leaves c
+	// running, and its own exit removes it.
+	s.mu.Lock()
+	c.manualRestart = false
+	s.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("stop container before restart: %w", err)
 	}
@@ -313,5 +371,12 @@ func (s *dockerEngine) restart(ctx context.Context, c *dockerContainer, timeout 
 	s.mu.Lock()
 	c.manualStop = false
 	s.mu.Unlock()
-	return s.startWithContext(ctx, c, true, viewerOf(ctx))
+	err = s.startWithContext(ctx, c, true, viewerOf(ctx))
+	if err != nil && autoRemove && s.idle(c) {
+		// As dockerd: an AutoRemove container whose start fails is removed.
+		if rmErr := s.remove(context.WithoutCancel(ctx), c, false); rmErr != nil {
+			log.Printf("remove Docker container %s after its restart failed: %v", c.ID, rmErr)
+		}
+	}
+	return err
 }

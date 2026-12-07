@@ -183,6 +183,9 @@ type dockerContainer struct {
 	paused bool
 	// dropVolumes: its removal takes its anonymous volumes (`rm -v`).
 	dropVolumes bool
+	// manualRestart: a restart is stopping c, so an AutoRemove c is kept at
+	// that exit (removedAtExit), as dockerd's HasBeenManuallyRestarted.
+	manualRestart bool
 }
 type dockerEngine struct {
 	// anonymous is what the engine knows of the anonymous volumes no
@@ -385,6 +388,12 @@ func (c *dockerContainer) signal() {
 	c.changed = make(chan struct{})
 }
 func (c *dockerContainer) busy() bool { return c.Phase == "starting" || c.Phase == "running" }
+
+// removedAtExit reports whether c's exit removes it: an AutoRemove c, unless
+// a restart is what stops it.
+func (c *dockerContainer) removedAtExit() bool {
+	return c.Config.HostConfig.AutoRemove && !c.manualRestart
+}
 
 // save makes c's record durable before it returns (only whole, for an
 // AutoRemove container: commitIn).
@@ -1736,7 +1745,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			})
 		}
 		var finalizeRemove func() error
-		if c.Config.HostConfig.AutoRemove {
+		if c.removedAtExit() {
 			var err error
 			if finalizeRemove, err = s.retireContainerLocked(c); err != nil {
 				c.Phase = "dead"
@@ -2267,6 +2276,12 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 	}, nil
 }
 func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int64, action string) error {
+	return s.stopWith(ctx, c, timeout, action, 0)
+}
+
+// stopWith is stop sending signal first (`docker stop --signal`) in place of
+// c's stop signal; 0 sends c's.
+func (s *dockerEngine) stopWith(ctx context.Context, c *dockerContainer, timeout int64, action string, signal unix.Signal) error {
 	s.thawForStop(ctx, c)
 	s.mu.Lock()
 	// Asked for: no restart policy starts c again after this exit.
@@ -2295,7 +2310,7 @@ func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int
 		}
 		s.mu.Unlock()
 		if !requested && id != "" {
-			if err := s.requestContainerStop(ctx, c, id, timeout, killDone); err != nil {
+			if err := s.requestContainerStop(ctx, c, id, timeout, signal, killDone); err != nil {
 				return err
 			}
 			requested = true
@@ -2314,7 +2329,7 @@ func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int
 	return nil
 }
 
-func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContainer, id string, timeout int64, killDone chan struct{}) error {
+func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContainer, id string, timeout int64, sig unix.Signal, killDone chan struct{}) error {
 	if killDone != nil {
 		// Exit publication is waiting for this response. A stalled CRI RPC
 		// must not hold the container in its running phase indefinitely.
@@ -2322,9 +2337,12 @@ func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContai
 		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
 	}
-	// A stop signal of c's own (--stop-signal, compose's stop_signal) goes
-	// first; CRI's stop sends the image's.
-	if sig := c.stopSignal(); sig != 0 && killDone == nil && timeout > 0 {
+	// The stop's own signal, else c's (--stop-signal, compose's stop_signal),
+	// goes first; CRI's stop sends the image's.
+	if sig == 0 {
+		sig = c.stopSignal()
+	}
+	if sig != 0 && killDone == nil && timeout > 0 {
 		if s.stopWithSignal(ctx, c, id, sig, timeout) {
 			return nil
 		}
