@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// The volume list's name filter is Docker's (dockerNameFilterMatch), as the
+// The volume list's name filter is Docker's (dockerNameFilter), as the
 // network list's: the name itself, or a regular expression found in it, so
 // compose's and kind's anchored lookups find their volume and only it.
 func TestDockerVolumeListNameFilter(t *testing.T) {
