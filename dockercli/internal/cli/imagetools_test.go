@@ -211,6 +211,123 @@ func TestImagetoolsInspectPrintsNothingOfAnImageItCannotRead(t *testing.T) {
 	}
 }
 
+// registryPut adds a manifest or index to the fake registry under repo,
+// by tag when one is given and by digest, and returns its descriptor JSON.
+func registryPut(reg *fakeengine.Registry, repo, tag, mediaType, text, extra string) string {
+	obj := fakeengine.RegistryObject{MediaType: mediaType, Data: []byte(text)}
+	reg.Manifests[repo+"@"+sha256Of(text)] = obj
+	if tag != "" {
+		reg.Manifests[repo+":"+tag] = obj
+	}
+	return fmt.Sprintf(`{"mediaType":%q,"digest":%q,"size":%d%s}`, mediaType, sha256Of(text), len(text), extra)
+}
+
+func emptyRegistry() *fakeengine.Registry {
+	return &fakeengine.Registry{Manifests: map[string]fakeengine.RegistryObject{}, Blobs: map[string][]byte{},
+		Private: map[string]bool{}}
+}
+
+const (
+	ociIndex    = "application/vnd.oci.image.index.v1+json"
+	ociManifest = "application/vnd.oci.image.manifest.v1+json"
+)
+
+// An index that lists many copies of an index that lists many copies of a
+// manifest costs a read of each, not of their product; past a bound on
+// reads, or on how deep indexes nest, the command says so.
+func TestImagetoolsInspectReadsEachManifestOnce(t *testing.T) {
+	f := newRegistryFixture(t)
+	reg := emptyRegistry()
+	repo := "registry.example/team/copies"
+	config := `{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}`
+	reg.Blobs[repo+"@"+sha256Of(config)] = []byte(config)
+	manifest := fmt.Sprintf(`{"schemaVersion":2,"mediaType":%q,"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":%q,"size":%d},"layers":[]}`,
+		ociManifest, sha256Of(config), len(config))
+	entry := registryPut(reg, repo, "", ociManifest, manifest, `,"platform":{"architecture":"amd64","os":"linux"}`)
+	inner := `{"schemaVersion":2,"mediaType":"` + ociIndex + `","manifests":[` + strings.TrimSuffix(strings.Repeat(entry+",", 50), ",") + `]}`
+	child := registryPut(reg, repo, "", ociIndex, inner, "")
+	registryPut(reg, repo, "1", ociIndex, `{"schemaVersion":2,"mediaType":"`+ociIndex+`","manifests":[`+
+		strings.TrimSuffix(strings.Repeat(child+",", 50), ",")+`]}`, "")
+	f.engine.SetRegistry(reg)
+	r := f.run("", "buildx", "imagetools", "inspect", "--format", "{{.Image.Architecture}}", repo+":1")
+	if r.code != 0 || r.out != "amd64" {
+		t.Fatalf("%+v", r)
+	}
+	reads := 0
+	for _, req := range f.engine.Requests() {
+		if strings.HasPrefix(req.Path, "/micropod/registry/") {
+			reads++
+		}
+	}
+	if reads != 4 {
+		t.Fatalf("%d reads: the root, the inner index, the manifest and its config", reads)
+	}
+
+	// More distinct manifests than a command reads.
+	old := maxImageReads
+	maxImageReads = 5
+	t.Cleanup(func() { maxImageReads = old })
+	var many []string
+	for i := 0; i < 6; i++ {
+		m := fmt.Sprintf(`{"schemaVersion":2,"mediaType":%q,"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":%q,"size":%d},"layers":[],"annotations":{"n":"%d"}}`,
+			ociManifest, sha256Of(config), len(config), i)
+		many = append(many, registryPut(reg, repo, "", ociManifest, m, fmt.Sprintf(`,"platform":{"architecture":"arm","variant":"v%d","os":"linux"}`, i)))
+	}
+	registryPut(reg, repo, "many", ociIndex, `{"schemaVersion":2,"mediaType":"`+ociIndex+`","manifests":[`+strings.Join(many, ",")+`]}`, "")
+	r = f.run("", "buildx", "imagetools", "inspect", "--format", "{{json .Image}}", repo+":many")
+	if r.code != 1 || r.out != "" || !strings.Contains(r.err, "the image reaches more than 5 manifests and blobs") {
+		t.Fatalf("%+v", r)
+	}
+	maxImageReads = old
+
+	// Indexes nested deeper than the command reads.
+	next := entry
+	for i := 0; i < 9; i++ {
+		next = registryPut(reg, repo, "", ociIndex, fmt.Sprintf(`{"schemaVersion":2,"mediaType":%q,"manifests":[%s],"annotations":{"level":"%d"}}`,
+			ociIndex, next, i), "")
+	}
+	var top struct{ Digest string }
+	if err := json.Unmarshal([]byte(next), &top); err != nil {
+		t.Fatal(err)
+	}
+	r = f.run("", "buildx", "imagetools", "inspect", "--format", "{{json .Image}}", repo+"@"+top.Digest)
+	if r.code != 1 || !strings.Contains(r.err, "the image nests indexes more than 8 deep") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// An attestation larger than the engine reads is an error that names the
+// bound, never an empty .Provenance or .SBOM.
+func TestImagetoolsInspectNamesAnAttestationTooLargeToRead(t *testing.T) {
+	f := newRegistryFixture(t)
+	reg := emptyRegistry()
+	repo := "registry.example/team/attested"
+	config := `{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}`
+	reg.Blobs[repo+"@"+sha256Of(config)] = []byte(config)
+	configDesc := fmt.Sprintf(`{"mediaType":"application/vnd.oci.image.config.v1+json","digest":%q,"size":%d}`, sha256Of(config), len(config))
+	image := registryPut(reg, repo, "", ociManifest, `{"schemaVersion":2,"mediaType":"`+ociManifest+`","config":`+configDesc+`,"layers":[]}`,
+		`,"platform":{"architecture":"amd64","os":"linux"}`)
+	var imageDesc struct{ Digest string }
+	if err := json.Unmarshal([]byte(image), &imageDesc); err != nil {
+		t.Fatal(err)
+	}
+	huge := 5 << 20
+	attestation := fmt.Sprintf(`{"schemaVersion":2,"mediaType":%q,"config":%s,"layers":[`+
+		`{"mediaType":"application/vnd.in-toto+json","digest":"sha256:%s","size":%d,"annotations":{"in-toto.io/predicate-type":"https://slsa.dev/provenance/v0.2"}},`+
+		`{"mediaType":"application/vnd.in-toto+json","digest":"sha256:%s","size":%d,"annotations":{"in-toto.io/predicate-type":"https://spdx.dev/Document"}}]}`,
+		ociManifest, configDesc, strings.Repeat("a", 64), huge, strings.Repeat("b", 64), huge)
+	att := registryPut(reg, repo, "", ociManifest, attestation, fmt.Sprintf(`,"annotations":{"vnd.docker.reference.digest":%q,`+
+		`"vnd.docker.reference.type":"attestation-manifest"},"platform":{"architecture":"unknown","os":"unknown"}`, imageDesc.Digest))
+	registryPut(reg, repo, "1", ociIndex, `{"schemaVersion":2,"mediaType":"`+ociIndex+`","manifests":[`+image+","+att+`]}`, "")
+	f.engine.SetRegistry(reg)
+	for _, field := range []string{".Provenance", ".SBOM"} {
+		r := f.run("", "buildx", "imagetools", "inspect", "--format", "{{json "+field+"}}", repo+":1")
+		if r.code != 1 || r.out != "" || !strings.Contains(r.err, fmt.Sprintf("is %d bytes; the engine reads registry blobs of 1 to 4194304 bytes", huge)) {
+			t.Fatalf("%s: %+v", field, r)
+		}
+	}
+}
+
 // A private repository: without a login the registry's refusal, in its
 // words; with Micropod's stored login (sent only to this Mac's verified
 // engine) the image; an engine that is not verified gets no stored login.

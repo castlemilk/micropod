@@ -558,14 +558,22 @@ because Docker's `GET /distribution/{name}/json` returns a descriptor and platfo
 | `GET /micropod/registry/blob?ref=REPO@DIGEST&size=N` | a blob of the repository (an image config, an attestation's statement) by digest |
 
 Both only read. Each answer is checked against its digest and is at most 4 MiB, Docker's limit for a manifest. A
-container's family socket serves them as it serves a pull, with the request's own login. A refusal is the registry's
-own words, as buildx prints them (`ERROR: registry.example/team/app:1: not found`), with the login hint when it may be
-for want of a login.
+container's family socket serves them as it serves a pull, with the request's own login. They are no stronger than a
+pull: the engine follows no redirect from HTTPS to plain HTTP or to a loopback, link-local or unspecified address, reads
+no answer beyond 4 MiB, and answers only a manifest or index on the manifest route (502 otherwise). It serves at most 8
+reads at once, 2 per socket owner (429 or 503 past that, after 5 s), and cuts off an answer its client does not read
+within 30 s. A refusal is the registry's own words, as buildx prints them (`ERROR: registry.example/team/app:1: not
+found`), with the login hint when it may be for want of a login. If URL sources in builds (`ADD <url>`) are ever
+restricted for job sockets, these routes must be restricted the same way.
+
+A command reads each manifest and blob of an image once, however many index entries name it, and at most 1,000 of
+them, through at most 8 levels of nested indexes; past either it says so and prints nothing. An attestation larger
+than 4 MiB makes `.Provenance` or `.SBOM` fail with that bound named, never print empty.
 
 **What `--format` reads.** `.Name` is the name as given. `.Manifest` is a single manifest's descriptor, or an index's
 descriptor with its `manifests` and `annotations`. `.Image` is the image's config, or a map of configs by platform for
 an image of more than one platform. `.Provenance` and `.SBOM` are the SLSA and SPDX predicates of its attestations,
-read only up to 4 MiB each. `json` indents by two spaces, as buildx's does. `{{json .}}`, `{{json .Manifest}}`,
+each read only up to 4 MiB. `json` indents by two spaces, as buildx's does. `{{json .}}`, `{{json .Manifest}}`,
 `{{json .Image}}`, `{{.Manifest.Digest}}` and `{{.Manifest}}` (the default output) print as buildx prints them. A
 template reads the images, configs and attestations only when it asks for `.Image`, `.SBOM` or `.Provenance`, so
 `{{.Manifest.Digest}}` costs one read. buildx reads them all first.

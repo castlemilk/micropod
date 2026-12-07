@@ -43,6 +43,8 @@ const (
 	// registryReadLimit is the most the engine reads of one manifest or
 	// blob (registryManifestLimit), Docker's limit for a manifest.
 	registryReadLimit = 4 << 20
+	// maxIndexDepth is how deep indexes may nest in one image.
+	maxIndexDepth = 8
 
 	mediaTypeDockerManifest = "application/vnd.docker.distribution.manifest.v2+json"
 	mediaTypeDockerList     = "application/vnd.docker.distribution.manifest.list.v2+json"
@@ -50,6 +52,10 @@ const (
 	predicateSPDX           = "https://spdx.dev/Document"
 	predicateSLSA           = "https://slsa.dev/provenance/"
 )
+
+// maxImageReads is the most manifests and blobs one command reads: an index
+// may list any number of entries (each read once).
+var maxImageReads = 1000
 
 // The annotations that name the image an attestation manifest is about.
 var attestationReferences = []string{"com.docker.reference.digest", "vnd.docker.reference.digest"}
@@ -183,12 +189,18 @@ type registryReader struct {
 	// blobs are the blobs read so far: a config is read for a platform and
 	// again for the image.
 	blobs map[digest.Digest][]byte
+	// reads counts the engine reads, at most maxImageReads.
+	reads int
 }
 
 // read asks the engine for what named names (path: the manifest or blob
 // route), with the login a pull sends for its registry (registryRequest),
 // and checks it against its digest.
 func (r *registryReader) read(path string, named reference.Named, q url.Values) (registryContent, error) {
+	if r.reads++; r.reads > maxImageReads {
+		return registryContent{}, fmt.Errorf("micropod docker: the image reaches more than %d manifests and blobs; "+
+			"imagetools reads at most that many", maxImageReads)
+	}
 	if q == nil {
 		q = url.Values{}
 	}
@@ -253,8 +265,7 @@ func (r *registryReader) manifest(d digest.Digest) (registryContent, error) {
 // statement) by its descriptor.
 func (r *registryReader) blob(desc ocispec.Descriptor) ([]byte, error) {
 	if desc.Size <= 0 || desc.Size > registryReadLimit {
-		return nil, fmt.Errorf("micropod docker: %s is %d bytes; the engine reads registry blobs of 1 to %d bytes",
-			desc.Digest, desc.Size, registryReadLimit)
+		return nil, &readLimitError{digest: desc.Digest, size: desc.Size}
 	}
 	if data, ok := r.blobs[desc.Digest]; ok {
 		return data, nil
@@ -272,6 +283,17 @@ func (r *registryReader) blob(desc ocispec.Descriptor) ([]byte, error) {
 	}
 	r.blobs[desc.Digest] = content.data
 	return content.data, nil
+}
+
+// readLimitError is a blob larger than the engine reads.
+type readLimitError struct {
+	digest digest.Digest
+	size   int64
+}
+
+func (e *readLimitError) Error() string {
+	return fmt.Sprintf("micropod docker: %s is %d bytes; the engine reads registry blobs of 1 to %d bytes",
+		e.digest, e.size, registryReadLimit)
 }
 
 func isManifestType(mediaType string) bool {
@@ -396,7 +418,10 @@ func (in imagetoolsInput) Provenance() (any, error) {
 		return all, err
 	}
 	// One platform: buildx gives an empty stub for an attestation it could
-	// not read.
+	// not read; one larger than the engine reads is said, not left out.
+	if limit := (*readLimitError)(nil); errors.As(err, &limit) {
+		return nil, err
+	}
 	if err != nil {
 		return provenanceStub{}, nil
 	}
@@ -415,6 +440,9 @@ func (in imagetoolsInput) SBOM() (any, error) {
 	all, err := in.load.sbom()
 	if len(in.load.platforms) > 1 {
 		return all, err
+	}
+	if limit := (*readLimitError)(nil); errors.As(err, &limit) {
+		return nil, err
 	}
 	if err != nil {
 		return sbomStub{}, nil
@@ -469,6 +497,7 @@ type imageLoad struct {
 	done      bool
 	err       error
 	manifests map[digest.Digest]ocispec.Manifest
+	indexes   map[digest.Digest]bool            // walked already
 	images    map[string]digest.Digest          // platform -> image manifest
 	refs      map[digest.Digest][]digest.Digest // image manifest -> its attestation manifests
 	platforms []string
@@ -483,8 +512,9 @@ func (l *imageLoad) run() error {
 	l.manifests = map[digest.Digest]ocispec.Manifest{}
 	l.images = map[string]digest.Digest{}
 	l.refs = map[digest.Digest][]digest.Digest{}
+	l.indexes = map[digest.Digest]bool{}
 	root := ocispec.Descriptor{MediaType: l.root.mediaType, Digest: l.root.digest, Size: int64(len(l.root.data))}
-	if l.err = l.walk(root, l.root.data); l.err != nil {
+	if l.err = l.walk(root, l.root.data, 0); l.err != nil {
 		return l.err
 	}
 	l.platforms = slices.Sorted(maps.Keys(l.images))
@@ -507,29 +537,36 @@ func (l *imageLoad) run() error {
 }
 
 // walk reads what desc names (data, when the caller has it) and what it
-// reaches.
-func (l *imageLoad) walk(desc ocispec.Descriptor, data []byte) error {
+// reaches, depth indexes down. Each manifest is read once and each index
+// walked once, however many entries name it (buildx keeps what it fetched
+// too): an index of many copies of an index of many copies costs a read
+// each, not their product.
+func (l *imageLoad) walk(desc ocispec.Descriptor, data []byte, depth int) error {
 	switch {
 	case isManifestType(desc.MediaType):
-		if data == nil {
-			content, err := l.r.manifest(desc.Digest)
-			if err != nil {
+		m, ok := l.manifests[desc.Digest]
+		if !ok {
+			if data == nil {
+				content, err := l.r.manifest(desc.Digest)
+				if err != nil {
+					return err
+				}
+				data = content.data
+			}
+			if err := json.Unmarshal(data, &m); err != nil {
 				return err
 			}
-			data = content.data
+			l.manifests[desc.Digest] = m
 		}
-		var m ocispec.Manifest
-		if err := json.Unmarshal(data, &m); err != nil {
-			return err
-		}
-		l.manifests[desc.Digest] = m
 		for _, key := range attestationReferences {
 			if ref, ok := desc.Annotations[key]; ok {
 				d, err := digest.Parse(ref)
 				if err != nil {
 					return err
 				}
-				l.refs[d] = append(l.refs[d], desc.Digest)
+				if !slices.Contains(l.refs[d], desc.Digest) {
+					l.refs[d] = append(l.refs[d], desc.Digest)
+				}
 				return nil
 			}
 		}
@@ -547,6 +584,14 @@ func (l *imageLoad) walk(desc ocispec.Descriptor, data []byte) error {
 		}
 		l.images[platforms.Format(platforms.Normalize(*p))] = desc.Digest
 	case isIndexType(desc.MediaType):
+		if l.indexes[desc.Digest] {
+			return nil
+		}
+		l.indexes[desc.Digest] = true
+		if depth >= maxIndexDepth {
+			return fmt.Errorf("micropod docker: the image nests indexes more than %d deep; imagetools reads no deeper",
+				maxIndexDepth)
+		}
 		if data == nil {
 			content, err := l.r.manifest(desc.Digest)
 			if err != nil {
@@ -559,7 +604,7 @@ func (l *imageLoad) walk(desc ocispec.Descriptor, data []byte) error {
 			return err
 		}
 		for _, child := range index.Manifests {
-			if err := l.walk(child, nil); err != nil {
+			if err := l.walk(child, nil, depth+1); err != nil {
 				return err
 			}
 		}

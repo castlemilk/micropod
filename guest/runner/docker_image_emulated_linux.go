@@ -117,7 +117,7 @@ func (dockerRegistryResolver) resolve(ctx context.Context, ref string, auth *cri
 	if err != nil {
 		return ocispec.Descriptor{}, nil, err
 	}
-	resolver := newRegistryResolver(ctx, named, auth)
+	resolver := newRegistryResolver(ctx, named, auth, nil)
 	name, root, err := resolver.Resolve(ctx, named.String())
 	if err != nil {
 		return ocispec.Descriptor{}, nil, err
@@ -131,25 +131,12 @@ func (dockerRegistryResolver) resolve(ctx context.Context, ref string, auth *cri
 	}, nil
 }
 
-// fetcher fetches content of ref's repository by descriptor, resolving
-// nothing: an image config is a blob, with no manifest to resolve.
-func (dockerRegistryResolver) fetcher(ctx context.Context, ref string, auth *cri.AuthConfig) (registryFetch, error) {
-	named, err := reference.ParseNormalizedNamed(ref)
-	if err != nil {
-		return nil, err
-	}
-	fetcher, err := newRegistryResolver(ctx, named, auth).Fetcher(ctx, named.String())
-	if err != nil {
-		return nil, err
-	}
-	return func(ctx context.Context, desc ocispec.Descriptor) ([]byte, error) {
-		return fetchRegistryBlob(ctx, fetcher, desc)
-	}, nil
-}
-
 // newRegistryResolver is containerd's resolver for named's registry, the
-// request's credentials sent to that registry alone.
-func newRegistryResolver(ctx context.Context, named reference.Named, auth *cri.AuthConfig) remotes.Resolver {
+// request's credentials sent to that registry alone. update, when set,
+// changes each HTTP client the resolver makes (the registry reads harden
+// theirs; pulls keep containerd's).
+func newRegistryResolver(ctx context.Context, named reference.Named, auth *cri.AuthConfig,
+	update func(*http.Client) error) remotes.Resolver {
 	registry := pushRegistryHost(reference.Domain(named))
 	options := dockerconfig.HostOptions{
 		Credentials: func(host string) (string, string, error) {
@@ -165,6 +152,7 @@ func newRegistryResolver(ctx context.Context, named reference.Named, auth *cri.A
 	if dir := registryHostDir(); dir != "" {
 		options.HostDir = dockerconfig.HostDirFromRoot(dir)
 	}
+	options.UpdateClient = update
 	return docker.NewResolver(docker.ResolverOptions{Hosts: dockerconfig.ConfigureHosts(ctx, options)})
 }
 
