@@ -328,21 +328,41 @@ func (s *dockerEngine) dockerImageConfigs(ctx context.Context, ids []string) map
 	}
 	s.imageConfigs.mu.Unlock()
 	for _, id := range missing {
-		if !fullDockerImageID(id) {
-			continue
+		if config, ok := s.readDockerImageConfig(ctx, id); ok {
+			out[id] = config
 		}
-		status, err := s.node.dockerConfigImageStatus(ctx, id, true)
-		if err != nil || status.GetImage() == nil {
-			continue
-		}
-		var details dockerImageConfigSpec
-		if json.Unmarshal([]byte(status.GetInfo()["info"]), &details) != nil || details.ImageSpec == nil {
-			continue
-		}
-		out[id] = details.config()
-		s.imageConfigs.store(id, out[id])
 	}
 	return out
+}
+
+// imageConfigFor is one image's config facts, remembered or read now;
+// false when its config cannot be read. It forgets nothing (unlike
+// dockerImageConfigs, it is not given a whole listing).
+func (s *dockerEngine) imageConfigFor(ctx context.Context, id string) (dockerImageConfig, bool) {
+	s.imageConfigs.mu.Lock()
+	config, ok := s.imageConfigs.configs[id]
+	s.imageConfigs.mu.Unlock()
+	if ok {
+		return config, true
+	}
+	return s.readDockerImageConfig(ctx, id)
+}
+
+func (s *dockerEngine) readDockerImageConfig(ctx context.Context, id string) (dockerImageConfig, bool) {
+	if !fullDockerImageID(id) {
+		return dockerImageConfig{}, false
+	}
+	status, err := s.node.dockerConfigImageStatus(ctx, id, true)
+	if err != nil || status.GetImage() == nil {
+		return dockerImageConfig{}, false
+	}
+	var details dockerImageConfigSpec
+	if json.Unmarshal([]byte(status.GetInfo()["info"]), &details) != nil || details.ImageSpec == nil {
+		return dockerImageConfig{}, false
+	}
+	config := details.config()
+	s.imageConfigs.store(id, config)
+	return config, true
 }
 
 func (s *dockerEngine) listDockerImages(w http.ResponseWriter, r *http.Request, summary func(*cri.Image) map[string]any) error {

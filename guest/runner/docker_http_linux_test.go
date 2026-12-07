@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -106,6 +107,50 @@ func TestDockerContainerListNamePatternsMatchStockDocker(t *testing.T) {
 				t.Fatalf("selected %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// `docker ps -n N` lists the N newest containers, stopped ones too (a limit
+// implies all, as dockerd's does); `docker ps -l` is a limit of 1.
+func TestDockerContainerListLimit(t *testing.T) {
+	engine := &dockerEngine{containers: map[string]*dockerContainer{}}
+	id := func(i int) string { return strings.Repeat(string(rune('0'+i)), 64) }
+	for i, phase := range []string{"running", "exited", "running", "created"} {
+		engine.containers[id(i)] = &dockerContainer{dockerRecord: dockerRecord{ID: id(i), Name: "c" + id(i)[:1], Phase: phase,
+			Created: time.Unix(int64(100+i), 0)}}
+	}
+	for _, tc := range []struct {
+		query  url.Values
+		want   []string
+		status int
+	}{
+		{url.Values{"limit": {"2"}}, []string{id(3), id(2)}, 0},
+		{url.Values{"limit": {"1"}}, []string{id(3)}, 0},
+		{url.Values{"limit": {"0"}}, []string{id(2), id(0)}, 0},
+		{url.Values{"limit": {"-1"}}, []string{id(2), id(0)}, 0},
+		{url.Values{"limit": {"9"}, "all": {"1"}}, []string{id(3), id(2), id(1), id(0)}, 0},
+		{url.Values{"limit": {"1"}, "filters": {`{"status":["exited"]}`}}, []string{id(1)}, 0},
+		{url.Values{"limit": {"two"}}, nil, http.StatusBadRequest},
+	} {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1.47/containers/json?"+tc.query.Encode(), nil))
+		if tc.status != 0 {
+			if w.Code != tc.status {
+				t.Errorf("%s: HTTP %d, want %d", tc.query.Encode(), w.Code, tc.status)
+			}
+			continue
+		}
+		var rows []dockerContainerListRow
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rows) != nil {
+			t.Fatalf("%s: HTTP %d %s", tc.query.Encode(), w.Code, w.Body)
+		}
+		var got []string
+		for _, row := range rows {
+			got = append(got, row.ID)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: listed %v, want %v", tc.query.Encode(), got, tc.want)
+		}
 	}
 }
 

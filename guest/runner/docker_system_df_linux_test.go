@@ -327,6 +327,56 @@ func TestSystemDFContainersAndVolumes(t *testing.T) {
 	}
 }
 
+// `docker ps -s` (size=1) gives each listed container its writable layer
+// (SizeRw) and that plus its image's unpacked layers (SizeRootFs), as the
+// report measures them; without size both are absent, as on dockerd.
+func TestContainerListSizes(t *testing.T) {
+	f := newDFFixture(t)
+	retained, running, created := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	f.usage.sizes[dockerRootFSKey(retained)] = 4096
+	f.usage.sizes["cri-container"] = 512
+	f.engine.containers[retained] = &dockerContainer{dockerRecord: dockerRecord{ID: retained, Name: "kept", ImageID: f.app,
+		Phase: "exited", RootFS: &dockerRootFS{Ready: true}, Created: time.Unix(100, 0)}}
+	f.engine.containers[running] = &dockerContainer{dockerRecord: dockerRecord{ID: running, Name: "rm", ImageID: f.base,
+		Phase: "running", RuntimeID: "cri-container", Created: time.Unix(200, 0), Config: dockerConfig{HostConfig: dockerHost{AutoRemove: true}}}}
+	f.engine.containers[created] = &dockerContainer{dockerRecord: dockerRecord{ID: created, Name: "new", ImageID: f.app,
+		Phase: "created", Created: time.Unix(300, 0)}}
+	list := func(query string) []map[string]json.RawMessage {
+		t.Helper()
+		w := httptest.NewRecorder()
+		f.engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1.47/containers/json"+query, nil))
+		var rows []map[string]json.RawMessage
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rows) != nil {
+			t.Fatalf("list%s = %d %s", query, w.Code, w.Body)
+		}
+		return rows
+	}
+	want := map[string]string{created: `<nil> 30000`, running: `512 10512`, retained: `4096 34096`}
+	for _, row := range list("?all=1&size=1") {
+		var id string
+		_ = json.Unmarshal(row["Id"], &id)
+		got := "<nil>"
+		if row["SizeRw"] != nil {
+			got = string(row["SizeRw"])
+		}
+		if got += " " + string(row["SizeRootFs"]); got != want[id] {
+			t.Errorf("container %s sizes %q, want %q", id[:1], got, want[id])
+		}
+		delete(want, id)
+	}
+	if len(want) != 0 {
+		t.Fatalf("not listed: %v", want)
+	}
+	if rows := list("?size=1&limit=1"); len(rows) != 1 || string(rows[0]["SizeRootFs"]) != "30000" {
+		t.Fatalf("the newest container with its sizes: %v", rows)
+	}
+	for _, row := range list("?all=1") {
+		if row["SizeRw"] != nil || row["SizeRootFs"] != nil {
+			t.Fatalf("sizes listed without size=1: %v", row)
+		}
+	}
+}
+
 // Another job's delegated socket learns nothing of this job's containers or
 // volumes from the report: no container row, no volume row, and no count of
 // them on the images (which are the machine's and stay listed) or on a

@@ -642,14 +642,7 @@ func (s *dockerEngine) containerDiskUsage(ctx context.Context, viewer string, la
 			continue
 		}
 		row := s.containerListRowLocked(c)
-		p := pending{row: dockerDiskUsageContainer{dockerContainerListRow: row}, image: c.ImageID}
-		switch {
-		case c.RootFS != nil && c.RootFS.Ready:
-			p.layer = dockerRootFSKey(c.ID)
-		case c.busy() && c.RuntimeID != "":
-			p.layer = c.RuntimeID
-		}
-		rows = append(rows, p)
+		rows = append(rows, pending{row: dockerDiskUsageContainer{dockerContainerListRow: row}, image: c.ImageID, layer: c.writableLayer()})
 	}
 	s.mu.Unlock()
 	if len(rows) > 1 {
@@ -678,6 +671,53 @@ func (s *dockerEngine) containerDiskUsage(ctx context.Context, viewer string, la
 		return cmp.Compare(a.ID, b.ID)
 	})
 	return out
+}
+
+// writableLayer is the snapshot that holds c's writes: its retained rootfs,
+// else the runtime's own snapshot while it runs (an --rm or read-only
+// container); "" when it has none. Call with s.mu held.
+func (c *dockerContainer) writableLayer() string {
+	switch {
+	case c.RootFS != nil && c.RootFS.Ready:
+		return dockerRootFSKey(c.ID)
+	case c.busy() && c.RuntimeID != "":
+		return c.RuntimeID
+	}
+	return ""
+}
+
+// containerListSizes sets the SizeRw and SizeRootFs of rows (`docker ps -s`)
+// as the report measures a container: its writable layer (layer, by ID),
+// and that plus its image's unpacked layers. A layer or an image config
+// that cannot be read measures 0, as a listing does not fail for it.
+func (s *dockerEngine) containerListSizes(ctx context.Context, rows []dockerContainerListRow, layer map[string]string) {
+	layers := newLayerUsage(s.node)
+	chains := map[string][]string{}
+	var keys []string
+	for _, row := range rows {
+		if k := layer[row.ID]; k != "" {
+			keys = append(keys, k)
+		}
+		if _, done := chains[row.ImageID]; !done {
+			config, _ := s.imageConfigFor(ctx, row.ImageID)
+			chains[row.ImageID] = distinct(config.chains)
+			keys = append(keys, chains[row.ImageID]...)
+		}
+	}
+	_ = layers.prefetchSnapshots(ctx, keys)
+	unpacked := map[string]int64{}
+	for image, imageChains := range chains {
+		for _, chain := range imageChains {
+			n, _ := layers.snapshot(ctx, chain)
+			unpacked[image] += n
+		}
+	}
+	for i := range rows {
+		if k := layer[rows[i].ID]; k != "" {
+			rows[i].SizeRw, _ = layers.snapshot(ctx, k)
+		}
+		rows[i].SizeRootFs = rows[i].SizeRw + unpacked[rows[i].ImageID]
+	}
 }
 
 // volumeDiskUsage lists the volumes viewer sees with the disk their files
