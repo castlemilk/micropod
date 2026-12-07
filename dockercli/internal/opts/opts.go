@@ -362,22 +362,6 @@ func csvFields(s string) []string {
 	return append(out, cur.String())
 }
 
-// Env expands -e values: NAME=value as is; NAME alone takes the
-// environment's value, and is left out when the environment has none.
-func Env(values []string, getenv func(string) (string, bool)) []string {
-	var out []string
-	for _, v := range values {
-		if strings.Contains(v, "=") {
-			out = append(out, v)
-			continue
-		}
-		if val, ok := getenv(v); ok {
-			out = append(out, v+"="+val)
-		}
-	}
-	return out
-}
-
 // EnvFile reads a --env-file: NAME=value lines, # comments and blank
 // lines skipped, a NAME alone taken from the environment. A UTF-8 byte
 // order mark (an editor's "UTF-8 with BOM") is dropped from the first
@@ -433,19 +417,6 @@ func Labels(values []string) map[string]string {
 
 // Filters is --filter key=value, as the Engine API's filters query.
 type Filters map[string]map[string]bool
-
-// ParseFilters reads --filter values.
-func ParseFilters(values []string) (Filters, error) {
-	f := Filters{}
-	for _, v := range values {
-		k, val, ok := strings.Cut(v, "=")
-		if !ok {
-			return nil, fmt.Errorf("bad format of filter (expected name=value)")
-		}
-		f.Add(strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(val))
-	}
-	return f, nil
-}
 
 // Clone is a copy.
 func (f Filters) Clone() Filters {

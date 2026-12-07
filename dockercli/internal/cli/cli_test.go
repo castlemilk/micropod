@@ -69,6 +69,11 @@ func (f *fixture) engine(name string) *cassette.Server {
 		f.t.Fatal(err)
 	}
 	f.t.Cleanup(s.Close)
+	f.t.Cleanup(func() {
+		for _, p := range s.Problems() {
+			f.t.Errorf("cassette %s: %s", name, p)
+		}
+	})
 	return s
 }
 

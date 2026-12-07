@@ -599,7 +599,9 @@ MICROPOD_DOCKER_ORACLE="$scratch/docker" go test ./conformance           # check
 
 The recorded engines are `dockercli/testdata/cassettes/*.json`: the Micropod engine's `/_ping`, `/version` and `/info`
 (recorded read-only, IDs zeroed), the same engine from before the identity header, and a synthetic engine that is not
-Micropod. Tests replay them from a fake engine on a unix socket; none reaches a running engine.
+Micropod. Tests replay them from a fake engine on a unix socket; none reaches a running engine. A request a cassette has
+no answer for (answered 501), or a JSON body other than the recorded one, fails the test that sent it
+(`cassette.Server.Problems`).
 
 Stage 1's cases (`conformance/stage1_test.go`) run against `conformance/fakeengine`: a small, deterministic Engine API
 1.47 in memory, answering in the Micropod engine's shapes (checked against a real one; one case answers as dockerd

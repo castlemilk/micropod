@@ -30,6 +30,11 @@ func serve(t *testing.T, c *cassette.Cassette) *cassette.Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
+	t.Cleanup(func() {
+		for _, p := range s.Problems() {
+			t.Errorf("cassette %s: %s", c.Name, p)
+		}
+	})
 	return s
 }
 
