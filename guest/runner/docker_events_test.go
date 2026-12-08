@@ -168,7 +168,7 @@ func TestDockerEventAdmissionAndParallelPublish(t *testing.T) {
 		seen[event.Action] = true
 	}
 	owner := func(i int) string { return fmt.Sprintf("family job-%d", i/dockerEventStreamsPerOwner) }
-	for i := 1; i < dockerEventStreamLimit; i++ {
+	for i := range dockerEventJobStreams {
 		if _, err := log.subscribe(owner(i), false, true); err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +176,7 @@ func TestDockerEventAdmissionAndParallelPublish(t *testing.T) {
 	if _, err := log.subscribe("family another", false, true); !errors.Is(err, errDockerEventStreamLimit) {
 		t.Fatalf("excess client = %v", err)
 	}
-	for i := 1; i < dockerEventStreamLimit; i++ {
+	for i := range dockerEventJobStreams {
 		log.unsubscribe(owner(i))
 	}
 	if log.subscribers() != 1 {
@@ -347,25 +347,37 @@ func TestDockerEventStreamsAreSharedOutByOwner(t *testing.T) {
 	}
 }
 
-// The engine serves at most dockerEventStreamLimit streams in all, and says
-// so; a closed one makes room.
-func TestDockerEventStreamsAreBoundedOnTheEngine(t *testing.T) {
+// Jobs together hold at most dockerEventJobStreams streams, and a refusal
+// says so; the machine's own requests have theirs outside the jobs', so jobs
+// that fill the engine leave the Mac's own tools their streams. A closed
+// stream makes room.
+func TestDockerEventStreamsOfJobsLeaveTheMachinesShare(t *testing.T) {
 	t.Parallel()
 	var log dockerEventLog
-	for i := range dockerEventStreamLimit {
-		if _, err := log.subscribe(fmt.Sprintf("family job-%d", i/dockerEventStreamsPerOwner), false, true); err != nil {
+	for i := range dockerEventJobStreams {
+		if _, err := log.subscribe(fmt.Sprintf("viewer job-%d", i/dockerEventStreamsPerOwner), false, true); err != nil {
 			t.Fatal(err)
 		}
 	}
 	_, err := log.subscribe("family late", false, true)
-	if want := "too many active Docker event streams: the engine serves 256, the most it serves at once"; err == nil || err.Error() != want {
-		t.Fatalf("a stream past the engine's limit: %v, want %q", err, want)
+	if want := "too many active Docker event streams: jobs hold 256 open, the most the engine serves them"; err == nil || err.Error() != want {
+		t.Fatalf("a job's stream past the jobs' limit: %v, want %q", err, want)
 	}
-	log.unsubscribe("family job-0")
+	for range dockerEventStreamsMachineShare {
+		if _, err := log.subscribe("", false, true); err != nil {
+			t.Fatalf("the machine's own stream with the jobs' limit met: %v", err)
+		}
+	}
+	if _, err := log.subscribe("", false, true); !errors.Is(err, errDockerEventStreamLimit) {
+		t.Fatalf("the machine's stream past its share: %v", err)
+	}
+	log.unsubscribe("viewer job-0")
 	if _, err := log.subscribe("family late", false, true); err != nil {
-		t.Fatalf("a stream once one closed: %v", err)
+		t.Fatalf("a job's stream once one closed: %v", err)
 	}
-	if refused := log.streamMetrics()["refused"].(map[string]uint64); refused["engine"] != 1 || refused["owner"] != 0 {
-		t.Fatalf("refused %v", refused)
+	m := log.streamMetrics()
+	if refused := m["refused"].(map[string]uint64); refused["jobs"] != 1 || refused["owner"] != 1 ||
+		m["open"] != dockerEventStreamLimit || m["jobs_open"] != dockerEventJobStreams {
+		t.Fatalf("event_streams metrics %v", m)
 	}
 }

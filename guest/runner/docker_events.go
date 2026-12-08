@@ -18,16 +18,19 @@ const (
 	dockerEventWriteTimeout = 5 * time.Second
 )
 
-// The event streams open at once are bounded on the engine and for each
-// owner (requestOwner: a delegated socket's owner, the family a request on
-// the machine's socket names, or the machine's own requests, ""), so one job
-// holding streams open cannot keep every other job's compose and
-// Testcontainers watchers out. The machine's own requests may hold what the
-// whole engine could before the shares (64).
+// The event streams open at once are bounded for each owner (requestOwner:
+// a delegated socket's owner, the family a request on the machine's socket
+// names, or the machine's own requests, ""), so one job holding streams open
+// cannot keep every other job's compose and Testcontainers watchers out: 16
+// a job, and dockerEventJobStreams for all the jobs together. The machine's
+// own requests have a share of their own outside the jobs' (what the whole
+// engine allowed before the shares), so jobs that fill theirs leave the
+// Mac's own tools theirs. The engine serves dockerEventStreamLimit at most.
 const (
-	dockerEventStreamLimit         = 256
 	dockerEventStreamsPerOwner     = 16
+	dockerEventJobStreams          = 256
 	dockerEventStreamsMachineShare = 64
+	dockerEventStreamLimit         = dockerEventJobStreams + dockerEventStreamsMachineShare
 )
 
 var errDockerEventStreamLimit = errors.New("too many active Docker event streams")
@@ -126,7 +129,7 @@ type dockerEventLog struct {
 	bytes       int
 	readers     int
 	// owners counts each owner's open streams (dockerEventStreamShare);
-	// refused the streams refused, by the limit met ("owner", "engine").
+	// refused the streams refused, by the limit met ("owner", "jobs").
 	owners  map[string]int
 	refused map[string]uint64
 	changed chan struct{}
@@ -180,10 +183,10 @@ func (l *dockerEventLog) subscribe(owner string, replay, live bool) (dockerEvent
 		return dockerEventCursor{}, fmt.Errorf("%w: this job has %d open, the most one job may have",
 			errDockerEventStreamLimit, l.owners[owner])
 	}
-	if l.readers >= dockerEventStreamLimit {
-		l.refuse("engine")
-		return dockerEventCursor{}, fmt.Errorf("%w: the engine serves %d, the most it serves at once",
-			errDockerEventStreamLimit, l.readers)
+	if jobs := l.readers - l.owners[""]; owner != "" && jobs >= dockerEventJobStreams {
+		l.refuse("jobs")
+		return dockerEventCursor{}, fmt.Errorf("%w: jobs hold %d open, the most the engine serves them",
+			errDockerEventStreamLimit, jobs)
 	}
 	if l.owners == nil {
 		l.owners = map[string]int{}
@@ -224,8 +227,9 @@ func (l *dockerEventLog) streamMetrics() map[string]any {
 		refused[k] = v
 	}
 	return map[string]any{
-		"open": l.readers, "owners": len(l.owners), "limit": dockerEventStreamLimit,
-		"owner_limit": dockerEventStreamsPerOwner, "machine_limit": dockerEventStreamsMachineShare, "refused": refused,
+		"open": l.readers, "jobs_open": l.readers - l.owners[""], "owners": len(l.owners), "limit": dockerEventStreamLimit,
+		"jobs_limit": dockerEventJobStreams, "owner_limit": dockerEventStreamsPerOwner,
+		"machine_limit": dockerEventStreamsMachineShare, "refused": refused,
 	}
 }
 

@@ -39,10 +39,21 @@ import (
 // polling at any rate never meets the limit.
 //
 // The engine's table is relieved owner by owner instead, the one holding
-// the most first: its finished records, then its unstarted ones, and those
-// created a moment ago too while it holds more than execEngineFairShare. So
-// owners that fill the engine with execs they never start lose those, and
-// not another job's exec that has just ended and is about to be inspected.
+// the most first. An owner past execEngineFairShare gives its finished
+// records, then its unstarted ones however young; one within it only
+// finished records that ended execInspectGrace ago and unstarted ones older
+// than execStartGrace. So owners that crowd the engine lose their own
+// records, and a job within its share keeps the exec that has just ended
+// and is about to be inspected (a create meets the engine's limit instead).
+//
+// An owner holds at most execUnstartedShare execs created more than
+// execUnstartedGrace ago and not started: a client starts one as soon as it
+// has created it (docker exec, compose exec through it, Testcontainers'
+// Exec: one at a time, the start one round trip after the create), so only
+// a client that abandons its creates gets near it, and it cannot pin a table
+// with them. One created a moment ago is on its way to its start (a burst of
+// pollers while containers start can have hundreds so, waiting for the
+// engine's lock) and counts only toward execUnstartedBackstop.
 //
 // Every record is on one queue (unstarted, running, finished; in the order
 // it joined it) of each of its tables, so expiry and eviction take from a
@@ -59,11 +70,48 @@ const (
 	// execStartGrace is how long a created exec is not evicted: clients
 	// start one right after its create.
 	execStartGrace = 30 * time.Second
+	// execInspectGrace is how long a finished exec of an owner within its
+	// fair share stays when the engine is full: its client inspects it as
+	// soon as its stream ends.
+	execInspectGrace = 10 * time.Second
 )
 
 // execEngineFairShare is the records an owner holds past which the engine's
-// relief evicts its unstarted execs however young: 1/16 of the engine's.
+// relief takes any of its records but running ones: 1/16 of the engine's.
 var execEngineFairShare = execLimits[execEngine].records / 16
+
+// execUnstartedGrace is how long a created exec is taken to be on its way
+// to its start: two waits for the engine's lock and a client's round trip.
+const execUnstartedGrace = 2 * time.Second
+
+// execUnstartedShare is how many execs created execUnstartedGrace ago or
+// more and not started an owner may hold: 64 for a job, 256 for the
+// machine's own requests (every host process that names no family shares
+// them). execUnstartedBackstop bounds them with the younger ones: 512 and
+// 2048.
+func execUnstartedShare(owner string) int {
+	if owner == "" {
+		return 256
+	}
+	return 64
+}
+
+func execUnstartedBackstop(owner string) int {
+	if owner == "" {
+		return 2048
+	}
+	return 512
+}
+
+// oldUnstarted counts the execs of q (unstarted, oldest first) created
+// execUnstartedGrace before now or earlier, walking at most limit of them.
+func (q *execQueue) oldUnstarted(now time.Time, limit int) int {
+	n := 0
+	for e := q.head; e != nil && n < limit && now.Sub(e.created) >= execUnstartedGrace; e = e.links[execOwner].next {
+		n++
+	}
+	return n
+}
 
 // execLevel is one of the tables a record counts in, in the order a create
 // checks them.
@@ -222,6 +270,9 @@ func (s *dockerEngine) addExecLocked(id string, e *dockerExec, owner string) err
 	now := t.now()
 	e.id, e.created, e.payload = id, now, execPayload(e)
 	s.expireExecsLocked(now)
+	if err := s.admitUnstartedLocked(owner, now); err != nil {
+		return err
+	}
 	for level := range execLevels {
 		sc := s.execScopeLocked(level, e.container, owner)
 		limit := execLimits[level]
@@ -260,9 +311,42 @@ func (s *dockerEngine) addExecLocked(id string, e *dockerExec, owner string) err
 	return nil
 }
 
+// admitUnstartedLocked makes room for one more unstarted exec of owner, or
+// refuses the create: when execUnstartedShare of its execs created
+// execUnstartedGrace ago or more, or execUnstartedBackstop in all, are not
+// started, its oldest created execStartGrace ago or more go first.
+func (s *dockerEngine) admitUnstartedLocked(owner string, now time.Time) error {
+	t := &s.execTable
+	sc := t.owners[owner]
+	if sc == nil {
+		return nil
+	}
+	q, share, backstop := &sc.queues[execUnstarted], execUnstartedShare(owner), execUnstartedBackstop(owner)
+	for q.oldUnstarted(now, share) >= share || q.n >= backstop {
+		e := q.head
+		if e == nil || now.Sub(e.created) < execStartGrace {
+			holder, one := "this job has", "one job"
+			if owner == "" {
+				holder, one = "requests on the machine's socket that name no family have", "they"
+			}
+			if old := q.oldUnstarted(now, q.n); old >= share {
+				t.count(&t.refused, "owner_unstarted")
+				return fail(409, fmt.Sprintf("exec record limit reached: %s %d execs created more than %d s ago and not started, "+
+					"and %s may have %d; start an exec when you create it", holder, old, int(execUnstartedGrace/time.Second), one, share))
+			}
+			t.count(&t.refused, "owner_unstarted_young")
+			return fail(409, fmt.Sprintf("exec record limit reached: %s %d execs created and not yet started, the most %s may have at once",
+				holder, q.n, one))
+		}
+		s.dropExecLocked(e, "evicted_unstarted")
+	}
+	return nil
+}
+
 // execRefusal is why a create is refused at level, whose table sc is still
 // full: its reason for the metrics, and the message, naming the table and
-// what holds it. Everything sc holds is unfinished by then.
+// what holds it. Everything a container's or an owner's table holds is
+// unfinished by then.
 func execRefusal(level execLevel, sc *execScope, payload int, engine *execScope) (reason, message string) {
 	const prefix = "exec record limit reached: "
 	limit := execLimits[level]
@@ -287,7 +371,8 @@ func execRefusal(level execLevel, sc *execScope, payload int, engine *execScope)
 		return "engine_bytes", fmt.Sprintf(prefix+"the engine's %d unfinished execs' commands and environment take %s; %s more would pass its %s",
 			sc.records, size(sc.bytes), size(payload), size(limit.bytes))
 	}
-	return "engine", fmt.Sprintf(prefix+"the engine holds %d exec records, as many as it may, all of them unfinished", sc.records)
+	return "engine", fmt.Sprintf(prefix+"the engine holds %d exec records, as many as it may, and none it may take yet: "+
+		"they are running, just created, or just ended for a job within its share", sc.records)
 }
 
 // expireExecsLocked drops the records whose time is up when no table is
@@ -308,7 +393,7 @@ func (s *dockerEngine) expireExecsLocked(now time.Time) {
 // a record of payload bytes or nothing evictable is left.
 func (s *dockerEngine) relieveExecsLocked(sc *execScope, lw execLimit, payload int, now time.Time) {
 	for !lw.admits(sc, payload) {
-		e := sc.evictable(now, false)
+		e := sc.evictable(now, 0, false)
 		if e == nil {
 			return
 		}
@@ -322,8 +407,9 @@ func (s *dockerEngine) relieveExecsLocked(sc *execScope, lw execLimit, payload i
 
 // relieveEngineExecsLocked evicts from the full engine table, until lw
 // admits a record of payload bytes: each time from the owner holding the
-// most records that has one to give (execEvictable), its oldest finished
-// record, else its oldest unstarted one.
+// most records that has one to give, its oldest finished record, else its
+// oldest unstarted one (evictable; what an owner within
+// execEngineFairShare gives is the package comment's).
 func (s *dockerEngine) relieveEngineExecsLocked(lw execLimit, payload int, now time.Time) {
 	t := &s.execTable
 	for !lw.admits(&t.engine, payload) {
@@ -333,7 +419,11 @@ func (s *dockerEngine) relieveEngineExecsLocked(lw execLimit, payload int, now t
 			if o.records <= most {
 				continue
 			}
-			if e := o.evictable(now, o.records > execEngineFairShare); e != nil {
+			keep, young := execInspectGrace, false
+			if o.records > execEngineFairShare {
+				keep, young = 0, true
+			}
+			if e := o.evictable(now, keep, young); e != nil {
 				victim, most = e, o.records
 			}
 		}
@@ -349,10 +439,10 @@ func (s *dockerEngine) relieveEngineExecsLocked(lw execLimit, payload int, now t
 }
 
 // evictable is the record of sc a full table gives first: its oldest
-// finished one, else its oldest unstarted one if created execStartGrace ago
-// or young may go; nil when it has none to give.
-func (sc *execScope) evictable(now time.Time, young bool) *dockerExec {
-	if e := sc.queues[execFinished].head; e != nil {
+// finished one if it ended keep ago, else its oldest unstarted one if
+// created execStartGrace ago or young may go; nil when it has none to give.
+func (sc *execScope) evictable(now time.Time, keep time.Duration, young bool) *dockerExec {
+	if e := sc.queues[execFinished].head; e != nil && now.Sub(e.finished) >= keep {
 		return e
 	}
 	if e := sc.queues[execUnstarted].head; e != nil && (young || now.Sub(e.created) >= execStartGrace) {

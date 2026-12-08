@@ -408,7 +408,8 @@ func TestTheEngineRefusesOnlyWhenItsRecordsAreAllUnfinished(t *testing.T) {
 	}
 	late := x.container("late-db", "")
 	_, err := x.create(context.Background(), late, execTestPoll)
-	wantExecRefusal(t, err, "exec record limit reached: the engine holds 16384 exec records, as many as it may, all of them unfinished")
+	wantExecRefusal(t, err, "exec record limit reached: the engine holds 16384 exec records, as many as it may, and none it may take yet: "+
+		"they are running, just created, or just ended for a job within its share")
 
 	x.finish(first, 0)
 	x.mustCreate(t, context.Background(), late)
@@ -436,6 +437,7 @@ func TestAJobsExecsAreBoundedInBytes(t *testing.T) {
 		if id, err = x.create(asA, c, big); err != nil {
 			break
 		}
+		x.begin(t, id) // started, as a client does: never-started ones have a limit of their own
 		ids = append(ids, id)
 	}
 	var api apiError
@@ -450,7 +452,6 @@ func TestAJobsExecsAreBoundedInBytes(t *testing.T) {
 	if _, err := x.create(withRequestFamily(context.Background(), "job-b"), x.container("job-b-db", ""), big); err != nil {
 		t.Fatalf("another job's create: %v", err)
 	}
-	x.begin(t, ids[0])
 	x.finish(ids[0], 0)
 	if _, err := x.create(asA, c, big); err != nil {
 		t.Fatalf("a create after one finished: %v", err)
@@ -501,19 +502,18 @@ func TestPollingExecsOfEightContainersNeverMeetTheLimit(t *testing.T) {
 	}
 }
 
-// A full engine is relieved from the owner holding the most first, its
-// execs created a moment ago included while it holds more than 1/16 of the
-// table: owners that fill it with execs they never start lose those, and
-// another job's exec that has just ended, and is about to be inspected,
-// stays. Running execs stay, and so does a small owner's young one.
+// A full engine is relieved from the owner holding the most first: owners
+// past their fair share give any record but a running one, however young,
+// and a job within its share keeps its exec that has just ended (to be
+// inspected) and the one it has just created, though older than any of
+// theirs. Running execs stay.
 func TestTheEngineIsRelievedFromTheOwnerHoldingTheMost(t *testing.T) {
 	x := newExecTestEngine()
 	asVictim := withRequestFamily(context.Background(), "victim")
 	victimDB := x.container("victim-db", "")
-	ended := x.mustCreate(t, asVictim, victimDB)
-	x.begin(t, ended)
-	x.finish(ended, 5) // its stream ends; the inspect is still to come
+	ended := x.poll(t, asVictim, victimDB, 5) // its stream ended; the inspect is still to come
 	young := x.mustCreate(t, asVictim, victimDB)
+	x.advance(time.Millisecond)
 
 	engineLimit, share, perContainer := execLimits[execEngine].records, execLimits[execOwner].records, execLimits[execContainer].records
 	var hostile []string
@@ -528,10 +528,12 @@ func TestTheEngineIsRelievedFromTheOwnerHoldingTheMost(t *testing.T) {
 			if k%perContainer == 0 {
 				c = x.container("hostile-"+string(rune('a'+j))+"-"+string(rune('0'+k/perContainer)), owner)
 			}
-			id := x.mustCreate(t, ctx, c)
 			if j == 0 && k < perContainer {
+				id := x.mustCreate(t, ctx, c)
 				x.begin(t, id)
 				running = append(running, id)
+			} else {
+				x.poll(t, ctx, c, 0) // younger than the victim's
 			}
 			left--
 		}
@@ -540,6 +542,8 @@ func TestTheEngineIsRelievedFromTheOwnerHoldingTheMost(t *testing.T) {
 		t.Fatalf("%d records, want the engine full at %d", records, engineLimit)
 	}
 
+	// Past the inspect grace: only who holds the most keeps the victim's.
+	x.advance(execInspectGrace)
 	x.mustCreate(t, asVictim, victimDB)
 	if status, _, exit := x.inspect(t, ended); status != http.StatusOK || exit != 5 {
 		t.Fatalf("the victim's ended exec answers %d exit %d, want 200 exit 5", status, exit)
@@ -554,8 +558,8 @@ func TestTheEngineIsRelievedFromTheOwnerHoldingTheMost(t *testing.T) {
 		}
 	}
 	lowWater := execLimits[execEngine].lowWater().records
-	if _, dropped, records := x.counts(); dropped["evicted_unstarted"] != uint64(engineLimit-lowWater+1) ||
-		dropped["evicted_finished"] != 0 || records != lowWater {
+	if _, dropped, records := x.counts(); dropped["evicted_finished"] != uint64(engineLimit-lowWater+1) ||
+		dropped["evicted_unstarted"] != 0 || records != lowWater {
 		t.Fatalf("dropped %v, %d records", dropped, records)
 	}
 	// Taken evenly from the largest: what each hostile owner holds now
@@ -567,5 +571,139 @@ func TestTheEngineIsRelievedFromTheOwnerHoldingTheMost(t *testing.T) {
 	}
 	if most-least > 1 || most > share-(engineLimit-lowWater)/len(hostile)+1 {
 		t.Fatalf("hostile owners hold %d to %d records", least, most)
+	}
+}
+
+// A job within its fair share of a full engine keeps the exec that ended
+// less than execInspectGrace ago and the one it has just created: the
+// create that would need them meets the engine's limit instead. Once its
+// ended exec is older than that, it goes.
+func TestAJobWithinItsShareKeepsItsJustEndedExecs(t *testing.T) {
+	x := newExecTestEngine()
+	asVictim := withRequestFamily(context.Background(), "victim")
+	victimDB := x.container("victim-db", "")
+	ended := x.poll(t, asVictim, victimDB, 5)
+	young := x.mustCreate(t, asVictim, victimDB)
+
+	engineLimit, share, perContainer := execLimits[execEngine].records, execLimits[execOwner].records, execLimits[execContainer].records
+	left := engineLimit - 2
+	for j := 0; left > 0; j++ {
+		owner := engineID()
+		ctx := withViewer(context.Background(), owner)
+		var c *dockerContainer
+		for k := range min(share, left) {
+			if k%perContainer == 0 {
+				c = x.container("busy-"+string(rune('a'+j))+"-"+string(rune('0'+k/perContainer)), owner)
+			}
+			x.begin(t, x.mustCreate(t, ctx, c))
+			left--
+		}
+	}
+	other := x.container("other-db", "")
+	asOther := withRequestFamily(context.Background(), "other")
+	x.advance(execInspectGrace - time.Second)
+	_, err := x.create(asOther, other, execTestPoll)
+	wantExecRefusal(t, err, "exec record limit reached: the engine holds 16384 exec records, as many as it may, and none it may take yet: "+
+		"they are running, just created, or just ended for a job within its share")
+	if status, _, exit := x.inspect(t, ended); status != http.StatusOK || exit != 5 {
+		t.Fatalf("the job's just-ended exec answers %d exit %d", status, exit)
+	}
+
+	x.advance(time.Second)
+	x.mustCreate(t, asOther, other)
+	if status, _, _ := x.inspect(t, ended); status != http.StatusNotFound {
+		t.Fatalf("the job's exec ended %v ago answers %d, want it evicted", execInspectGrace, status)
+	}
+	x.begin(t, young)
+	if refused, dropped, _ := x.counts(); refused["engine"] != 1 || dropped["evicted_finished"] != 1 || dropped["evicted_unstarted"] != 0 {
+		t.Fatalf("refused %v dropped %v", refused, dropped)
+	}
+}
+
+// An owner holds at most execUnstartedShare execs created
+// execUnstartedGrace ago or more and not started; the next is refused, by a
+// message naming that limit, until one starts, its container exits, or one
+// is older than execStartGrace (evicted then). Younger ones are on their way
+// to their start (a burst of pollers) and count only toward
+// execUnstartedBackstop, which has a refusal of its own.
+func TestAnOwnersNeverStartedExecsAreBounded(t *testing.T) {
+	x := newExecTestEngine()
+	jobA := engineID()
+	asA := withViewer(context.Background(), jobA)
+	a := x.container("job-a-db", jobA)
+	wantUnstarted := func(owner, engine int) {
+		t.Helper()
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		got := 0
+		if sc := x.execTable.owners["viewer "+jobA]; sc != nil {
+			got = sc.queues[execUnstarted].n
+		}
+		if got != owner || x.execTable.engine.queues[execUnstarted].n != engine {
+			t.Fatalf("unstarted: the job %d, the engine %d; want %d and %d", got, x.execTable.engine.queues[execUnstarted].n, owner, engine)
+		}
+	}
+
+	// A burst of 200 within the grace: all on their way to their start.
+	var ids []string
+	for range 200 {
+		ids = append(ids, x.mustCreate(t, asA, a))
+	}
+	wantUnstarted(200, 200)
+
+	// Older than the grace, they count.
+	x.advance(execUnstartedGrace)
+	_, err := x.create(asA, a, execTestPoll)
+	wantExecRefusal(t, err, "exec record limit reached: this job has 200 execs created more than 2 s ago and not started, "+
+		"and one job may have 64; start an exec when you create it")
+
+	// Started ones no longer count: 63 old and young ones are admitted.
+	for _, id := range ids[:137] {
+		x.begin(t, id)
+	}
+	wantUnstarted(63, 63)
+	x.mustCreate(t, asA, a)
+	x.mustCreate(t, asA, a)
+	wantUnstarted(65, 65)
+
+	// Past execStartGrace the oldest go to make room: 65 old, two evicted.
+	x.advance(execStartGrace)
+	x.mustCreate(t, asA, a)
+	wantUnstarted(64, 64)
+	if status, _, _ := x.inspect(t, ids[137]); status != http.StatusNotFound {
+		t.Fatalf("the oldest never-started exec answers %d, want it evicted", status)
+	}
+
+	// Its container's exit finishes them: none is unstarted any more.
+	x.mu.Lock()
+	a.Phase, a.RuntimeID = "exited", ""
+	x.endContainerExecsLocked(a)
+	x.mu.Unlock()
+	wantUnstarted(0, 0)
+	x.mustCreate(t, asA, x.container("job-a-web", jobA))
+	wantUnstarted(1, 1)
+
+	// The backstop: 512 young ones of a job at once, then a refusal of its own.
+	asB := withRequestFamily(context.Background(), "job-b")
+	b := x.container("job-b-db", "")
+	for range execUnstartedBackstop("family job-b") {
+		x.mustCreate(t, asB, b)
+	}
+	_, err = x.create(asB, b, execTestPoll)
+	wantExecRefusal(t, err, "exec record limit reached: this job has 512 execs created and not yet started, the most one job may have at once")
+
+	// The machine's own requests have 256 old ones.
+	machine := x.container("machine-db", "")
+	for range execUnstartedShare("") {
+		x.mustCreate(t, context.Background(), machine)
+	}
+	x.advance(execUnstartedGrace)
+	_, err = x.create(context.Background(), machine, execTestPoll)
+	wantExecRefusal(t, err, "exec record limit reached: requests on the machine's socket that name no family have 256 execs "+
+		"created more than 2 s ago and not started, and they may have 256; start an exec when you create it")
+
+	refused, dropped, _ := x.counts()
+	if refused["owner_unstarted"] != 2 || refused["owner_unstarted_young"] != 1 || dropped["evicted_unstarted"] != 2 {
+		t.Fatalf("refused %v dropped %v", refused, dropped)
 	}
 }
