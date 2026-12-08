@@ -55,6 +55,11 @@
     "description": "Prune persistent caches down to a target size budget."
   },
   {
+    "method": "POST",
+    "path": "/v1/caches/trim",
+    "description": "One pass to a target (targetFreeBytes: free bytes on the cache disk; maxBytes: bytes the stores use), narrowed by scope, tool or unit; never past the target; a dry run unless dryRun is false."
+  },
+  {
     "method": "GET",
     "path": "/v1/caches/policy",
     "description": "Read the active shared cache retention and trust policy (imageNames as machine.json says, imageNamesApplied as the running guest applies it)."
@@ -63,6 +68,16 @@
     "method": "PUT",
     "path": "/v1/caches/policy",
     "description": "Update the shared cache retention and trust policy (fields that change trust or dependency sources on the owner API socket only)."
+  },
+  {
+    "method": "GET",
+    "path": "/v1/caches/pressure",
+    "description": "The cache disk's pressure (ok, warn, critical), what a pass could free now and what is pinned and why (?measure=1 measures the stores now)."
+  },
+  {
+    "method": "GET",
+    "path": "/v1/caches/explain",
+    "description": "Why one cache unit is or is not evictable now (?scope=S&unit=U): in use, live trim and its holders, dirty, protected, cap and age."
   },
   {
     "method": "GET",

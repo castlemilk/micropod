@@ -14,6 +14,65 @@
     }
   },
   "paths": {
+    "/api/micropod.v1.CacheService/ExplainCacheUnit": {
+      "post": {
+        "tags": [
+          "micropod.v1.CacheService"
+        ],
+        "summary": "ExplainCacheUnit",
+        "description": "Why one unit is or is not evictable now\n (GET /v1/caches/explain?scope=S&unit=U).",
+        "operationId": "micropod.v1.CacheService.ExplainCacheUnit",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.ExplainCacheUnitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.CacheUnitExplain"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/micropod.v1.CacheService/ExplainContainerCache": {
       "post": {
         "tags": [
@@ -125,6 +184,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.CachePolicy"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.CacheService/GetCachePressure": {
+      "post": {
+        "tags": [
+          "micropod.v1.CacheService"
+        ],
+        "summary": "GetCachePressure",
+        "description": "The cache disk's pressure (GET /v1/caches/pressure): ok, warn or\n critical by the policy's floor and low-water target, what a pass could\n free now and what is pinned and why. Cheap unless `measure`: the disk is\n read now, the stores as last measured. For a caller that admits work by\n the cache disk's free space (a CI agent's admission gate).",
+        "operationId": "micropod.v1.CacheService.GetCachePressure",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.GetCachePressureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.CachePressure"
                 }
               }
             }
@@ -420,6 +538,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.SetCachePolicyResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.CacheService/TrimCaches": {
+      "post": {
+        "tags": [
+          "micropod.v1.CacheService"
+        ],
+        "summary": "TrimCaches",
+        "description": "One pass to a target (POST /v1/caches/trim): the stores' total or the\n cache disk's free space, narrowed to a scope, a tool or a unit, freeing\n no more than the target takes. A dry run unless `apply`. Its own RPC so\n that a server that predates it answers `unimplemented` instead of\n reading a narrowed request as a wider prune; it is sent to the guest\n only when the guest names the `cache-trim` feature (`failed_precondition`\n otherwise, with nothing sent).",
+        "operationId": "micropod.v1.CacheService.TrimCaches",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.TrimCachesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.PruneCachesResponse"
                 }
               }
             }
@@ -753,6 +930,158 @@
         "additionalProperties": false,
         "description": "The persistent cache disk (caches.ext4) as the guest sees it."
       },
+      "micropod.v1.CacheEvictionPolicy": {
+        "type": "object",
+        "properties": {
+          "unitCapPct": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "unit_cap_pct",
+            "format": "int32",
+            "description": "No single unit above this share of the budget (50; 0 is no share cap):\n max_bytes, else the cache disk less its floor."
+          },
+          "unitCapBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "unit_cap_bytes",
+            "format": "int64",
+            "description": "No single unit above this many bytes (wins over unit_cap_pct)."
+          },
+          "lowWaterPct": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "low_water_pct",
+            "format": "int32",
+            "description": "A pass over the ceiling trims the stores to this share of it (90)."
+          },
+          "targetFreeBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "target_free_bytes",
+            "format": "int64",
+            "description": "What a pass started below the floor frees up to (the floor again, at\n most a tenth of the disk, above it)."
+          },
+          "liveTrim": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "live_trim",
+            "description": "In-use Go build caches give up entries nobody used within\n live_trim_idle_seconds (false: they stay whole while held).\n Experimental, and not yet effective for a unit held through\n copy-on-write views (every holder on a rig with the sealed Go store).\n Changed only on the owner's private socket, as are\n live_trim_idle_seconds, protected_scopes and tools' live_trim."
+          },
+          "liveTrimIdleSeconds": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "live_trim_idle_seconds",
+            "format": "int64",
+            "description": "6h to 7d (86400)."
+          },
+          "intervalSeconds": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "interval_seconds",
+            "format": "int64",
+            "description": "How often the janitor runs a pass on its own (300), and how long one\n pass may run (120)."
+          },
+          "passBudgetSeconds": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "pass_budget_seconds",
+            "format": "int64"
+          },
+          "protectedScopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "protected_scopes",
+            "description": "Scopes (or name* prefixes) no pass evicts or trims."
+          },
+          "scopes": {
+            "type": "object",
+            "title": "scopes",
+            "additionalProperties": {
+              "title": "value",
+              "$ref": "#/components/schemas/micropod.v1.CacheScopeEviction"
+            }
+          },
+          "tools": {
+            "type": "object",
+            "title": "tools",
+            "additionalProperties": {
+              "title": "value",
+              "$ref": "#/components/schemas/micropod.v1.CacheToolEviction"
+            }
+          },
+          "extra": {
+            "title": "extra",
+            "description": "Keys this server does not know, passed to the guest unchanged.\n SetCachePolicy refuses any (a typo is never kept).",
+            "$ref": "#/components/schemas/google.protobuf.Struct"
+          },
+          "capIdleSeconds": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cap_idle_seconds",
+            "format": "int64",
+            "description": "How long a unit that cannot be trimmed entry by entry must be unused\n before its cap evicts it on a pass with no space to free (21600)."
+          }
+        },
+        "title": "CacheEvictionPolicy",
+        "additionalProperties": false,
+        "description": "machine.json `cache.eviction`. Every field is optional; unset is its\n default (in parentheses)."
+      },
+      "micropod.v1.CacheEvictionPolicy.ScopesEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "title": "value",
+            "$ref": "#/components/schemas/micropod.v1.CacheScopeEviction"
+          }
+        },
+        "title": "ScopesEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.CacheEvictionPolicy.ToolsEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "title": "value",
+            "$ref": "#/components/schemas/micropod.v1.CacheToolEviction"
+          }
+        },
+        "title": "ToolsEntry",
+        "additionalProperties": false
+      },
       "micropod.v1.CacheEvictionReasonCount": {
         "type": "object",
         "properties": {
@@ -783,6 +1112,37 @@
         },
         "title": "CacheEvictionReasonCount",
         "additionalProperties": false
+      },
+      "micropod.v1.CacheEvictionSetting": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key",
+            "description": "The machine.json key (maxBytes, eviction.unitCapPct / unitCapBytes, ...)."
+          },
+          "flag": {
+            "type": "string",
+            "title": "flag",
+            "description": "The `micropod cache policy` flag that sets it."
+          },
+          "value": {
+            "type": "string",
+            "title": "value"
+          },
+          "source": {
+            "type": "string",
+            "title": "source",
+            "description": "default or machine.json."
+          },
+          "meaning": {
+            "type": "string",
+            "title": "meaning"
+          }
+        },
+        "title": "CacheEvictionSetting",
+        "additionalProperties": false,
+        "description": "One eviction knob in force."
       },
       "micropod.v1.CacheEvictionShortfall": {
         "type": "object",
@@ -924,6 +1284,229 @@
         "title": "ByReasonEntry",
         "additionalProperties": false
       },
+      "micropod.v1.CacheJanitor": {
+        "type": "object",
+        "properties": {
+          "intervalSeconds": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "interval_seconds",
+            "format": "int64"
+          },
+          "passBudgetSeconds": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "pass_budget_seconds",
+            "format": "int64"
+          },
+          "nextRunUnix": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "next_run_unix",
+            "format": "int64"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "running"
+          },
+          "last": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CacheJanitorPass"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "last"
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.CacheJanitorPass"
+            },
+            "title": "recent"
+          }
+        },
+        "title": "CacheJanitor",
+        "additionalProperties": false,
+        "description": "The janitor: its schedule, when it runs next and its latest passes."
+      },
+      "micropod.v1.CacheJanitorPass": {
+        "type": "object",
+        "properties": {
+          "unix": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "unix",
+            "format": "int64"
+          },
+          "trigger": {
+            "type": "string",
+            "title": "trigger",
+            "description": "timer, pressure, enospc or release."
+          },
+          "durationMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "duration_ms",
+            "format": "int64"
+          },
+          "targetFreeBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "target_free_bytes",
+            "format": "int64"
+          },
+          "targetStoresBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "target_stores_bytes",
+            "format": "int64"
+          },
+          "freedBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "freed_bytes",
+            "format": "int64"
+          },
+          "freedFiles": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "freed_files",
+            "format": "int64"
+          },
+          "liveTrimmedBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "live_trimmed_bytes",
+            "format": "int64",
+            "description": "Of freed_bytes, what live trims took from units in use."
+          },
+          "units": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "units",
+            "format": "int64"
+          },
+          "skipped": {
+            "type": "object",
+            "title": "skipped",
+            "additionalProperties": {
+              "title": "value",
+              "$ref": "#/components/schemas/micropod.v1.CacheEvictionReasonCount"
+            },
+            "description": "What its last round left, by why."
+          },
+          "shortBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "short_bytes",
+            "format": "int64"
+          },
+          "stoppedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "stopped_by",
+            "description": "time-budget or canceled when the pass ended before its targets."
+          },
+          "freeAfterBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "free_after_bytes",
+            "format": "int64"
+          }
+        },
+        "title": "CacheJanitorPass",
+        "additionalProperties": false,
+        "description": "One janitor pass."
+      },
+      "micropod.v1.CacheJanitorPass.SkippedEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "title": "value",
+            "$ref": "#/components/schemas/micropod.v1.CacheEvictionReasonCount"
+          }
+        },
+        "title": "SkippedEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.CacheLiveTrimGate": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "ok"
+          },
+          "why": {
+            "type": "string",
+            "title": "why"
+          },
+          "holders": {
+            "type": "integer",
+            "title": "holders",
+            "format": "int32"
+          },
+          "direct": {
+            "type": "integer",
+            "title": "direct",
+            "format": "int32"
+          },
+          "views": {
+            "type": "integer",
+            "title": "views",
+            "format": "int32"
+          },
+          "readOnly": {
+            "type": "integer",
+            "title": "read_only",
+            "format": "int32"
+          },
+          "foreign": {
+            "type": "integer",
+            "title": "foreign",
+            "format": "int32"
+          }
+        },
+        "title": "CacheLiveTrimGate",
+        "additionalProperties": false
+      },
       "micropod.v1.CacheMetrics": {
         "type": "object",
         "properties": {
@@ -1058,6 +1641,37 @@
           }
         },
         "title": "SkipEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.CachePinnedUnit": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "scope"
+          },
+          "unit": {
+            "type": "string",
+            "title": "unit"
+          },
+          "bytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "bytes",
+            "format": "int64"
+          },
+          "reason": {
+            "type": "string",
+            "title": "reason"
+          },
+          "why": {
+            "type": "string",
+            "title": "why"
+          }
+        },
+        "title": "CachePinnedUnit",
         "additionalProperties": false
       },
       "micropod.v1.CachePolicy": {
@@ -1196,11 +1810,190 @@
             ],
             "title": "image_names_applied",
             "description": "What the running machine's guest applies of image_names (shared or\n family), read from the policy file it reads; image_names is what\n machine.json says. Set only by GetCachePolicy, and only while a machine\n runs."
+          },
+          "eviction": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CacheEvictionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "eviction",
+            "description": "The janitor's caps, watermarks, live trim, schedule and protected\n scopes as machine.json says them; unset is every default."
+          },
+          "evictionSettings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.CacheEvictionSetting"
+            },
+            "title": "eviction_settings",
+            "description": "Every eviction knob in force (max_bytes, min_free_bytes and\n max_age_days included): its value, and whether that is the default or\n set in machine.json."
           }
         },
         "title": "CachePolicy",
         "additionalProperties": false,
         "description": "machine.json's `cache` section, as the guest applies it. Fields named\n optional are unset when the setting is off or cleared."
+      },
+      "micropod.v1.CachePressure": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "state",
+            "description": "ok; warn (free space under the low-water target, or the stores over the\n ceiling); critical (free space under the floor: the janitor already\n runs on its own)."
+          },
+          "reason": {
+            "type": "string",
+            "title": "reason"
+          },
+          "totalBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "total_bytes",
+            "format": "int64"
+          },
+          "freeBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "free_bytes",
+            "format": "int64"
+          },
+          "criticalFreeBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "critical_free_bytes",
+            "format": "int64",
+            "description": "The floor and the low-water target."
+          },
+          "warnFreeBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "warn_free_bytes",
+            "format": "int64"
+          },
+          "storesBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "stores_bytes",
+            "format": "int64",
+            "description": "The stores as last measured, and the ceiling (unset: none)."
+          },
+          "ceilingBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "ceiling_bytes",
+            "format": "int64"
+          },
+          "reclaimableBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "reclaimable_bytes",
+            "format": "int64",
+            "description": "What a pass could free now: idle units neither protected nor marked,\n and the cold entries live trim could take from units in use."
+          },
+          "pinnedBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "pinned_bytes",
+            "format": "int64",
+            "description": "The rest, by why (in-use, in-use-recent, dirty, protected), and the\n largest pinned units."
+          },
+          "pinnedByReason": {
+            "type": "object",
+            "title": "pinned_by_reason",
+            "additionalProperties": {
+              "type": [
+                "integer",
+                "string"
+              ],
+              "title": "value",
+              "format": "int64"
+            }
+          },
+          "pinned": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.CachePinnedUnit"
+            },
+            "title": "pinned"
+          },
+          "needBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "need_bytes",
+            "format": "int64",
+            "description": "What must go for the state to be ok; stuck: a pass could not free it\n even taking everything reclaimable."
+          },
+          "stuck": {
+            "type": "boolean",
+            "title": "stuck"
+          },
+          "measuredUnix": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "measured_unix",
+            "format": "int64",
+            "description": "When the stores were last measured."
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "features",
+            "description": "The guest's cache features (as CacheStatus.features)."
+          },
+          "liveTrim": {
+            "type": "string",
+            "title": "live_trim",
+            "description": "The policy's live-trim setting (as CacheStatus.live_trim)."
+          }
+        },
+        "title": "CachePressure",
+        "additionalProperties": false,
+        "description": "The cache disk's pressure by the policy's thresholds."
+      },
+      "micropod.v1.CachePressure.PinnedByReasonEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "value",
+            "format": "int64"
+          }
+        },
+        "title": "PinnedByReasonEntry",
+        "additionalProperties": false
       },
       "micropod.v1.CachePruneAction": {
         "type": "object",
@@ -1215,7 +2008,8 @@
           },
           "action": {
             "type": "string",
-            "title": "action"
+            "title": "action",
+            "description": "evicted, partial-evicted, live-trimmed, skipped-in-use, skipped-dirty,\n skipped-protected; a dry run's would-evict, would-partial-evict,\n would-live-trim."
           },
           "files": {
             "type": [
@@ -1233,9 +2027,58 @@
             ],
             "title": "bytes",
             "format": "int64"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "reason",
+            "description": "Why an evicted or trimmed unit went (age, budget, cap, pressure, quota,\n prune)."
+          },
+          "pin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "pin",
+            "description": "Why a skipped unit stayed (in-use, in-use-recent, dirty, protected), and\n the same in words."
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "why"
           }
         },
         "title": "CachePruneAction",
+        "additionalProperties": false
+      },
+      "micropod.v1.CacheScopeEviction": {
+        "type": "object",
+        "properties": {
+          "capBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cap_bytes",
+            "format": "int64",
+            "description": "A standing cap on everything the scope holds."
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "priority",
+            "format": "int32",
+            "description": "Lower goes first when a pass must free space (-100 to 100; 0)."
+          }
+        },
+        "title": "CacheScopeEviction",
         "additionalProperties": false
       },
       "micropod.v1.CacheScopeUnits": {
@@ -1357,6 +2200,43 @@
             ],
             "title": "sealed",
             "description": "Sealed rig-wide Go build store status (mode, usage, generations, batches)."
+          },
+          "pressure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CachePressure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "pressure",
+            "description": "The cache disk's pressure. Absent from guests that predate it."
+          },
+          "janitor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CacheJanitor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "janitor",
+            "description": "The janitor's schedule and latest passes. Absent from guests that\n predate it."
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "features",
+            "description": "What the guest's cache routes can do beyond the first release's:\n cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim.\n Capabilities, not settings (live_trim is the setting). Empty for a guest\n or host that predates them."
+          },
+          "liveTrim": {
+            "type": "string",
+            "title": "live_trim",
+            "description": "The policy's live-trim setting: \"on\" or \"off\" (the default). Empty for\n a guest that predates it."
           }
         },
         "title": "CacheStatus",
@@ -1391,6 +2271,31 @@
         "title": "CacheStringList",
         "additionalProperties": false,
         "description": "A list that can be set to empty, which an absent list cannot say."
+      },
+      "micropod.v1.CacheToolEviction": {
+        "type": "object",
+        "properties": {
+          "capBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cap_bytes",
+            "format": "int64",
+            "description": "The cap of each unit of the kind."
+          },
+          "liveTrim": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "live_trim",
+            "description": "false keeps the kind's in-use units whole (only gobuild can be\n live-trimmed at all)."
+          }
+        },
+        "title": "CacheToolEviction",
+        "additionalProperties": false
       },
       "micropod.v1.CacheTotals": {
         "type": "object",
@@ -1550,11 +2455,152 @@
             "title": "last_written_unix",
             "format": "int64",
             "description": "Newest file/dir modification timestamp observed when measuring the unit."
+          },
+          "coldBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cold_bytes",
+            "format": "int64",
+            "description": "What of a live-trimmable store (Go's build cache) nobody used within\n the live-trim idle age: what a live trim could take while it is in use."
+          },
+          "capBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "cap_bytes",
+            "format": "int64",
+            "description": "The unit's cap, and what it holds above it."
+          },
+          "overCapBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "over_cap_bytes",
+            "format": "int64"
+          },
+          "protected": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "protected",
+            "description": "The policy protects the unit's scope from every eviction."
+          },
+          "liveTrim": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "live_trim",
+            "description": "The unit's kind may lose cold entries while in use under the policy."
           }
         },
         "title": "CacheUnit",
         "additionalProperties": false,
         "description": "One unit: a tool's store in one scope."
+      },
+      "micropod.v1.CacheUnitExplain": {
+        "type": "object",
+        "properties": {
+          "usage": {
+            "title": "usage",
+            "$ref": "#/components/schemas/micropod.v1.CacheUnit"
+          },
+          "evictable": {
+            "type": "string",
+            "title": "evictable",
+            "description": "whole (idle), trim (an idle Go build cache), live-trim (in use: its\n cold entries) or no."
+          },
+          "summary": {
+            "type": "string",
+            "title": "summary"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "reasons"
+          },
+          "liveTrimKind": {
+            "type": "boolean",
+            "title": "live_trim_kind",
+            "description": "The kind's live-trim rule and why, the policy's word on it, the idle\n age, and (in use) who holds the unit and whether that lets a live trim\n in."
+          },
+          "liveTrimKindWhy": {
+            "type": "string",
+            "title": "live_trim_kind_why"
+          },
+          "liveTrimPolicy": {
+            "type": "boolean",
+            "title": "live_trim_policy"
+          },
+          "liveTrimPolicyWhy": {
+            "type": "string",
+            "title": "live_trim_policy_why"
+          },
+          "liveTrimIdleSeconds": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "live_trim_idle_seconds",
+            "format": "int64"
+          },
+          "liveTrimGate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CacheLiveTrimGate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "live_trim_gate"
+          },
+          "capFrom": {
+            "type": "string",
+            "title": "cap_from"
+          },
+          "protectedBy": {
+            "type": "string",
+            "title": "protected_by"
+          },
+          "priority": {
+            "type": "integer",
+            "title": "priority",
+            "format": "int32"
+          },
+          "scopeCapBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "scope_cap_bytes",
+            "format": "int64"
+          },
+          "ageEvictable": {
+            "type": "boolean",
+            "title": "age_evictable"
+          },
+          "maxAgeDays": {
+            "type": "integer",
+            "title": "max_age_days",
+            "format": "int32",
+            "description": "The policy's max_age_days (0: none)."
+          }
+        },
+        "title": "CacheUnitExplain",
+        "additionalProperties": false,
+        "description": "Why one unit is or is not evictable now."
       },
       "micropod.v1.ContainerCacheExplain": {
         "type": "object",
@@ -1780,6 +2826,36 @@
         "additionalProperties": false,
         "description": "The Micropod daemon API is grouped into per-domain services, one per file:\n\n   container.proto \u2014 ContainerService (lifecycle, logs, stats, exec)\n   image.proto     \u2014 ImageService (list, pull, delete)\n   volume.proto    \u2014 VolumeService (volumes + mount policy)\n   network.proto   \u2014 NetworkService\n   compose.proto   \u2014 Compose (up/down over a compose spec)\n   system.proto    \u2014 SystemService (snapshot, usage, app updates)\n\n Empty is shared by every service, so it lives here."
       },
+      "micropod.v1.ExplainCacheUnitRequest": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "scope",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+          },
+          "unit": {
+            "type": "string",
+            "title": "unit",
+            "minLength": 1,
+            "description": "A kind (gobuild) or kind.u<uid> (pip.u1000)."
+          }
+        },
+        "title": "ExplainCacheUnitRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.GetCachePressureRequest": {
+        "type": "object",
+        "properties": {
+          "measure": {
+            "type": "boolean",
+            "title": "measure",
+            "description": "Measure the stores now (a walk of every store) rather than use the last\n measurement."
+          }
+        },
+        "title": "GetCachePressureRequest",
+        "additionalProperties": false
+      },
       "micropod.v1.GetCacheStatusRequest": {
         "type": "object",
         "properties": {
@@ -2000,9 +3076,104 @@
             ],
             "title": "skipped_dirty",
             "format": "int64"
+          },
+          "liveTrimmedBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "live_trimmed_bytes",
+            "format": "int64",
+            "description": "Of freed_bytes, what live trims took from units in use."
+          },
+          "liveTrimmedFiles": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "live_trimmed_files",
+            "format": "int64"
+          },
+          "skippedProtected": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "skipped_protected",
+            "format": "int64"
+          },
+          "skipped": {
+            "type": "object",
+            "title": "skipped",
+            "additionalProperties": {
+              "title": "value",
+              "$ref": "#/components/schemas/micropod.v1.CacheEvictionReasonCount"
+            },
+            "description": "What skipped units held, by why."
+          },
+          "needBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "need_bytes",
+            "format": "int64"
+          },
+          "shortBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "short_bytes",
+            "format": "int64"
+          },
+          "targetFreeBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "target_free_bytes",
+            "format": "int64"
+          },
+          "stoppedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "stopped_by",
+            "description": "time-budget, canceled or max-units when the pass ended before its\n target for that."
+          },
+          "targetReached": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "target_reached",
+            "description": "The pass ended with nothing it set out to free left (short_bytes 0)."
           }
         },
         "title": "PruneCachesResponse",
+        "additionalProperties": false
+      },
+      "micropod.v1.PruneCachesResponse.SkippedEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "title": "value",
+            "$ref": "#/components/schemas/micropod.v1.CacheEvictionReasonCount"
+          }
+        },
+        "title": "SkippedEntry",
         "additionalProperties": false
       },
       "micropod.v1.SampleCacheDedupeRequest": {
@@ -2431,6 +3602,18 @@
               "family"
             ],
             "description": "shared or family. Changed only on the owner's private socket, like\n docker_socket."
+          },
+          "eviction": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CacheEvictionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "eviction",
+            "description": "The whole eviction object, replacing machine.json's (read it with\n GetCachePolicy, change what you need, send it back); an empty one\n restores every default. Validated as `micropod cache policy` validates\n it. Send it only when GetCacheStatus.features names `eviction-policy`:\n a host that predates it drops the unknown field silently (and answers\n with no features), so the call would change nothing it was asked to."
           }
         },
         "title": "SetCachePolicyRequest",
@@ -2455,6 +3638,76 @@
           }
         },
         "title": "SetCachePolicyResponse",
+        "additionalProperties": false
+      },
+      "micropod.v1.TrimCachesRequest": {
+        "type": "object",
+        "properties": {
+          "apply": {
+            "type": "boolean",
+            "title": "apply",
+            "description": "Free for real. The default (false) is a dry run."
+          },
+          "scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "scope"
+          },
+          "tool": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "tool",
+            "description": "A kind (gomod, gobuild, ...) or a group (go)."
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "unit",
+            "description": "One unit (gobuild, pip.u1000), of `scope` or of every scope."
+          },
+          "maxBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "max_bytes",
+            "format": "int64",
+            "description": "The target: the stores' total, or the cache disk's free space (one at\n least; each must be positive). The pass frees what reaching it takes,\n units over their cap first, and no more."
+          },
+          "targetFreeBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "target_free_bytes",
+            "format": "int64"
+          },
+          "live": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "live",
+            "description": "false keeps the pass's in-use units whole. A request can only make a\n pass more conservative than the policy: true changes nothing."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "reason",
+            "description": "Recorded with the pass; default \"api\"."
+          }
+        },
+        "title": "TrimCachesRequest",
         "additionalProperties": false
       }
     }

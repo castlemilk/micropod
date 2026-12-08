@@ -877,7 +877,23 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.CacheEvictionPolicy"><span class="badge">M</span>CacheEvictionPolicy</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheEvictionPolicy.ScopesEntry"><span class="badge">M</span>CacheEvictionPolicy.ScopesEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheEvictionPolicy.ToolsEntry"><span class="badge">M</span>CacheEvictionPolicy.ToolsEntry</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.CacheEvictionReasonCount"><span class="badge">M</span>CacheEvictionReasonCount</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheEvictionSetting"><span class="badge">M</span>CacheEvictionSetting</a>
                 </li>
               
                 <li>
@@ -890,6 +906,22 @@
               
                 <li>
                   <a href="#micropod.v1.CacheEvictions.ByReasonEntry"><span class="badge">M</span>CacheEvictions.ByReasonEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheJanitor"><span class="badge">M</span>CacheJanitor</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheJanitorPass"><span class="badge">M</span>CacheJanitorPass</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheJanitorPass.SkippedEntry"><span class="badge">M</span>CacheJanitorPass.SkippedEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheLiveTrimGate"><span class="badge">M</span>CacheLiveTrimGate</a>
                 </li>
               
                 <li>
@@ -909,11 +941,27 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.CachePinnedUnit"><span class="badge">M</span>CachePinnedUnit</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.CachePolicy"><span class="badge">M</span>CachePolicy</a>
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.CachePressure"><span class="badge">M</span>CachePressure</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CachePressure.PinnedByReasonEntry"><span class="badge">M</span>CachePressure.PinnedByReasonEntry</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.CachePruneAction"><span class="badge">M</span>CachePruneAction</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheScopeEviction"><span class="badge">M</span>CacheScopeEviction</a>
                 </li>
               
                 <li>
@@ -933,11 +981,19 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.CacheToolEviction"><span class="badge">M</span>CacheToolEviction</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.CacheTotals"><span class="badge">M</span>CacheTotals</a>
                 </li>
               
                 <li>
                   <a href="#micropod.v1.CacheUnit"><span class="badge">M</span>CacheUnit</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheUnitExplain"><span class="badge">M</span>CacheUnitExplain</a>
                 </li>
               
                 <li>
@@ -961,6 +1017,14 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.ExplainCacheUnitRequest"><span class="badge">M</span>ExplainCacheUnitRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.GetCachePressureRequest"><span class="badge">M</span>GetCachePressureRequest</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.GetCacheStatusRequest"><span class="badge">M</span>GetCacheStatusRequest</a>
                 </li>
               
@@ -978,6 +1042,10 @@
               
                 <li>
                   <a href="#micropod.v1.PruneCachesResponse"><span class="badge">M</span>PruneCachesResponse</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.PruneCachesResponse.SkippedEntry"><span class="badge">M</span>PruneCachesResponse.SkippedEntry</a>
                 </li>
               
                 <li>
@@ -1014,6 +1082,10 @@
               
                 <li>
                   <a href="#micropod.v1.SetCachePolicyResponse"><span class="badge">M</span>SetCachePolicyResponse</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.TrimCachesRequest"><span class="badge">M</span>TrimCachesRequest</a>
                 </li>
               
               
@@ -8651,6 +8723,186 @@ Fails with `not_found` when no container has that ID.</p></td>
 
         
       
+        <h3 id="micropod.v1.CacheEvictionPolicy">CacheEvictionPolicy</h3>
+        <p>machine.json `cache.eviction`. Every field is optional; unset is its</p><p>default (in parentheses).</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>unit_cap_pct</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td>optional</td>
+                  <td><p>No single unit above this share of the budget (50; 0 is no share cap):
+max_bytes, else the cache disk less its floor. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unit_cap_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>No single unit above this many bytes (wins over unit_cap_pct). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>low_water_pct</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td>optional</td>
+                  <td><p>A pass over the ceiling trims the stores to this share of it (90). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>target_free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>What a pass started below the floor frees up to (the floor again, at
+most a tenth of the disk, above it). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td>optional</td>
+                  <td><p>In-use Go build caches give up entries nobody used within
+live_trim_idle_seconds (false: they stay whole while held).
+Experimental, and not yet effective for a unit held through
+copy-on-write views (every holder on a rig with the sealed Go store).
+Changed only on the owner&#39;s private socket, as are
+live_trim_idle_seconds, protected_scopes and tools&#39; live_trim. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim_idle_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td>optional</td>
+                  <td><p>6h to 7d (86400). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>interval_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td>optional</td>
+                  <td><p>How often the janitor runs a pass on its own (300), and how long one
+pass may run (120). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pass_budget_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>protected_scopes</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>Scopes (or name* prefixes) no pass evicts or trims. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>scopes</td>
+                  <td><a href="#micropod.v1.CacheEvictionPolicy.ScopesEntry">CacheEvictionPolicy.ScopesEntry</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>tools</td>
+                  <td><a href="#micropod.v1.CacheEvictionPolicy.ToolsEntry">CacheEvictionPolicy.ToolsEntry</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>extra</td>
+                  <td><a href="#google.protobuf.Struct">google.protobuf.Struct</a></td>
+                  <td></td>
+                  <td><p>Keys this server does not know, passed to the guest unchanged.
+SetCachePolicy refuses any (a typo is never kept). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cap_idle_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td>optional</td>
+                  <td><p>How long a unit that cannot be trimmed entry by entry must be unused
+before its cap evicts it on a pass with no space to free (21600). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheEvictionPolicy.ScopesEntry">CacheEvictionPolicy.ScopesEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#micropod.v1.CacheScopeEviction">CacheScopeEviction</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheEvictionPolicy.ToolsEntry">CacheEvictionPolicy.ToolsEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#micropod.v1.CacheToolEviction">CacheToolEviction</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.CacheEvictionReasonCount">CacheEvictionReasonCount</h3>
         <p></p>
 
@@ -8678,6 +8930,58 @@ Fails with `not_found` when no container has that ID.</p></td>
                 <tr>
                   <td>bytes</td>
                   <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheEvictionSetting">CacheEvictionSetting</h3>
+        <p>One eviction knob in force.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>The machine.json key (maxBytes, eviction.unitCapPct / unitCapBytes, ...). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>flag</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>The `micropod cache policy` flag that sets it. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>source</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>default or machine.json. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>meaning</td>
+                  <td><a href="#string">string</a></td>
                   <td></td>
                   <td><p> </p></td>
                 </tr>
@@ -8852,6 +9156,270 @@ Fails with `not_found` when no container has that ID.</p></td>
 
         
       
+        <h3 id="micropod.v1.CacheJanitor">CacheJanitor</h3>
+        <p>The janitor: its schedule, when it runs next and its latest passes.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>interval_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pass_budget_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>next_run_unix</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>running</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last</td>
+                  <td><a href="#micropod.v1.CacheJanitorPass">CacheJanitorPass</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>recent</td>
+                  <td><a href="#micropod.v1.CacheJanitorPass">CacheJanitorPass</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheJanitorPass">CacheJanitorPass</h3>
+        <p>One janitor pass.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>unix</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>trigger</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>timer, pressure, enospc or release. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>duration_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>target_free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>target_stores_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>freed_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>freed_files</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trimmed_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>Of freed_bytes, what live trims took from units in use. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>units</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>skipped</td>
+                  <td><a href="#micropod.v1.CacheJanitorPass.SkippedEntry">CacheJanitorPass.SkippedEntry</a></td>
+                  <td>repeated</td>
+                  <td><p>What its last round left, by why. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>short_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>stopped_by</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>time-budget or canceled when the pass ended before its targets. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>free_after_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheJanitorPass.SkippedEntry">CacheJanitorPass.SkippedEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#micropod.v1.CacheEvictionReasonCount">CacheEvictionReasonCount</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheLiveTrimGate">CacheLiveTrimGate</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>ok</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>why</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>holders</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>direct</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>views</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>read_only</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>foreign</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.CacheMetrics">CacheMetrics</h3>
         <p></p>
 
@@ -9000,6 +9568,58 @@ Fails with `not_found` when no container has that ID.</p></td>
                 <tr>
                   <td>value</td>
                   <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CachePinnedUnit">CachePinnedUnit</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>scope</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unit</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reason</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>why</td>
+                  <td><a href="#string">string</a></td>
                   <td></td>
                   <td><p> </p></td>
                 </tr>
@@ -9178,6 +9798,195 @@ machine.json says. Set only by GetCachePolicy, and only while a machine
 runs. </p></td>
                 </tr>
               
+                <tr>
+                  <td>eviction</td>
+                  <td><a href="#micropod.v1.CacheEvictionPolicy">CacheEvictionPolicy</a></td>
+                  <td>optional</td>
+                  <td><p>The janitor&#39;s caps, watermarks, live trim, schedule and protected
+scopes as machine.json says them; unset is every default. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>eviction_settings</td>
+                  <td><a href="#micropod.v1.CacheEvictionSetting">CacheEvictionSetting</a></td>
+                  <td>repeated</td>
+                  <td><p>Every eviction knob in force (max_bytes, min_free_bytes and
+max_age_days included): its value, and whether that is the default or
+set in machine.json. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CachePressure">CachePressure</h3>
+        <p>The cache disk's pressure by the policy's thresholds.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>state</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>ok; warn (free space under the low-water target, or the stores over the
+ceiling); critical (free space under the floor: the janitor already
+runs on its own). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reason</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>total_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>critical_free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>The floor and the low-water target. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>warn_free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>stores_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>The stores as last measured, and the ceiling (unset: none). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>ceiling_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reclaimable_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>What a pass could free now: idle units neither protected nor marked,
+and the cold entries live trim could take from units in use. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pinned_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>The rest, by why (in-use, in-use-recent, dirty, protected), and the
+largest pinned units. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pinned_by_reason</td>
+                  <td><a href="#micropod.v1.CachePressure.PinnedByReasonEntry">CachePressure.PinnedByReasonEntry</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pinned</td>
+                  <td><a href="#micropod.v1.CachePinnedUnit">CachePinnedUnit</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>need_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>What must go for the state to be ok; stuck: a pass could not free it
+even taking everything reclaimable. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>stuck</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>measured_unix</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p>When the stores were last measured. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>features</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>The guest&#39;s cache features (as CacheStatus.features). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>The policy&#39;s live-trim setting (as CacheStatus.live_trim). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CachePressure.PinnedByReasonEntry">CachePressure.PinnedByReasonEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
             </tbody>
           </table>
 
@@ -9213,7 +10022,9 @@ runs. </p></td>
                   <td>action</td>
                   <td><a href="#string">string</a></td>
                   <td></td>
-                  <td><p> </p></td>
+                  <td><p>evicted, partial-evicted, live-trimmed, skipped-in-use, skipped-dirty,
+skipped-protected; a dry run&#39;s would-evict, would-partial-evict,
+would-live-trim. </p></td>
                 </tr>
               
                 <tr>
@@ -9228,6 +10039,60 @@ runs. </p></td>
                   <td><a href="#uint64">uint64</a></td>
                   <td></td>
                   <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reason</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Why an evicted or trimmed unit went (age, budget, cap, pressure, quota,
+prune). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pin</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Why a skipped unit stayed (in-use, in-use-recent, dirty, protected), and
+the same in words. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>why</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheScopeEviction">CacheScopeEviction</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>cap_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>A standing cap on everything the scope holds. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>priority</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td>optional</td>
+                  <td><p>Lower goes first when a pass must free space (-100 to 100; 0). </p></td>
                 </tr>
               
             </tbody>
@@ -9384,6 +10249,39 @@ unclean stop left them marked dirty. </p></td>
                   <td><p>Sealed rig-wide Go build store status (mode, usage, generations, batches). </p></td>
                 </tr>
               
+                <tr>
+                  <td>pressure</td>
+                  <td><a href="#micropod.v1.CachePressure">CachePressure</a></td>
+                  <td>optional</td>
+                  <td><p>The cache disk&#39;s pressure. Absent from guests that predate it. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>janitor</td>
+                  <td><a href="#micropod.v1.CacheJanitor">CacheJanitor</a></td>
+                  <td>optional</td>
+                  <td><p>The janitor&#39;s schedule and latest passes. Absent from guests that
+predate it. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>features</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>What the guest&#39;s cache routes can do beyond the first release&#39;s:
+cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim.
+Capabilities, not settings (live_trim is the setting). Empty for a guest
+or host that predates them. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>The policy&#39;s live-trim setting: &#34;on&#34; or &#34;off&#34; (the default). Empty for
+a guest that predates it. </p></td>
+                </tr>
+              
             </tbody>
           </table>
 
@@ -9437,6 +10335,38 @@ unclean stop left them marked dirty. </p></td>
                   <td><a href="#string">string</a></td>
                   <td>repeated</td>
                   <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheToolEviction">CacheToolEviction</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>cap_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>The cap of each unit of the kind. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td>optional</td>
+                  <td><p>false keeps the kind&#39;s in-use units whole (only gobuild can be
+live-trimmed at all). </p></td>
                 </tr>
               
             </tbody>
@@ -9626,6 +10556,174 @@ it alone. Absent from guests that predate the fence. </p></td>
                   <td><a href="#int64">int64</a></td>
                   <td>optional</td>
                   <td><p>Newest file/dir modification timestamp observed when measuring the unit. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cold_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>What of a live-trimmable store (Go&#39;s build cache) nobody used within
+the live-trim idle age: what a live trim could take while it is in use. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cap_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>The unit&#39;s cap, and what it holds above it. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>over_cap_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>protected</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td>optional</td>
+                  <td><p>The policy protects the unit&#39;s scope from every eviction. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td>optional</td>
+                  <td><p>The unit&#39;s kind may lose cold entries while in use under the policy. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheUnitExplain">CacheUnitExplain</h3>
+        <p>Why one unit is or is not evictable now.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>usage</td>
+                  <td><a href="#micropod.v1.CacheUnit">CacheUnit</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>evictable</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>whole (idle), trim (an idle Go build cache), live-trim (in use: its
+cold entries) or no. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>summary</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reasons</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim_kind</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>The kind&#39;s live-trim rule and why, the policy&#39;s word on it, the idle
+age, and (in use) who holds the unit and whether that lets a live trim
+in. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim_kind_why</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim_policy</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim_policy_why</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim_idle_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trim_gate</td>
+                  <td><a href="#micropod.v1.CacheLiveTrimGate">CacheLiveTrimGate</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>cap_from</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>protected_by</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>priority</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>scope_cap_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>age_evictable</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>max_age_days</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p>The policy&#39;s max_age_days (0: none). </p></td>
                 </tr>
               
             </tbody>
@@ -9909,6 +11007,62 @@ it alone. Absent from guests that predate the fence. </p></td>
 
         
       
+        <h3 id="micropod.v1.ExplainCacheUnitRequest">ExplainCacheUnitRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>scope</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unit</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>A kind (gobuild) or kind.u&lt;uid&gt; (pip.u1000). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.GetCachePressureRequest">GetCachePressureRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>measure</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Measure the stores now (a walk of every store) rather than use the last
+measurement. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.GetCacheStatusRequest">GetCacheStatusRequest</h3>
         <p></p>
 
@@ -10170,6 +11324,101 @@ be positive. </p></td>
                   <td>skipped_dirty</td>
                   <td><a href="#uint64">uint64</a></td>
                   <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trimmed_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>Of freed_bytes, what live trims took from units in use. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live_trimmed_files</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>skipped_protected</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>skipped</td>
+                  <td><a href="#micropod.v1.PruneCachesResponse.SkippedEntry">PruneCachesResponse.SkippedEntry</a></td>
+                  <td>repeated</td>
+                  <td><p>What skipped units held, by why. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>need_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>short_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>target_free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>stopped_by</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>time-budget, canceled or max-units when the pass ended before its
+target for that. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>target_reached</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td>optional</td>
+                  <td><p>The pass ended with nothing it set out to free left (short_bytes 0). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.PruneCachesResponse.SkippedEntry">PruneCachesResponse.SkippedEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#micropod.v1.CacheEvictionReasonCount">CacheEvictionReasonCount</a></td>
+                  <td></td>
                   <td><p> </p></td>
                 </tr>
               
@@ -10690,6 +11939,18 @@ docker_socket. </p></td>
 docker_socket. </p></td>
                 </tr>
               
+                <tr>
+                  <td>eviction</td>
+                  <td><a href="#micropod.v1.CacheEvictionPolicy">CacheEvictionPolicy</a></td>
+                  <td>optional</td>
+                  <td><p>The whole eviction object, replacing machine.json&#39;s (read it with
+GetCachePolicy, change what you need, send it back); an empty one
+restores every default. Validated as `micropod cache policy` validates
+it. Send it only when GetCacheStatus.features names `eviction-policy`:
+a host that predates it drops the unknown field silently (and answers
+with no features), so the call would change nothing it was asked to. </p></td>
+                </tr>
+              
             </tbody>
           </table>
 
@@ -10720,6 +11981,82 @@ docker_socket. </p></td>
                   <td>repeated</td>
                   <td><p>A policy URL opens no host port, or names one the running machine has
 not opened (it takes effect at the next start). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.TrimCachesRequest">TrimCachesRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>apply</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Free for real. The default (false) is a dry run. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>scope</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>tool</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>A kind (gomod, gobuild, ...) or a group (go). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unit</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>One unit (gobuild, pip.u1000), of `scope` or of every scope. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>max_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>The target: the stores&#39; total, or the cache disk&#39;s free space (one at
+least; each must be positive). The pass frees what reaching it takes,
+units over their cap first, and no more. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>target_free_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>live</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td>optional</td>
+                  <td><p>false keeps the pass&#39;s in-use units whole. A request can only make a
+pass more conservative than the policy: true changes nothing. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reason</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Recorded with the pass; default &#34;api&#34;. </p></td>
                 </tr>
               
             </tbody>
@@ -10797,6 +12134,38 @@ section with defaults filled in.</p></td>
                 <td><p>Patch the policy and hot-apply it to a running guest
 (PUT /v1/caches/policy). Only the fields set change; a request that
 sets none is `invalid_argument` and writes nothing.</p></td>
+              </tr>
+            
+              <tr>
+                <td>GetCachePressure</td>
+                <td><a href="#micropod.v1.GetCachePressureRequest">GetCachePressureRequest</a></td>
+                <td><a href="#micropod.v1.CachePressure">CachePressure</a></td>
+                <td><p>The cache disk&#39;s pressure (GET /v1/caches/pressure): ok, warn or
+critical by the policy&#39;s floor and low-water target, what a pass could
+free now and what is pinned and why. Cheap unless `measure`: the disk is
+read now, the stores as last measured. For a caller that admits work by
+the cache disk&#39;s free space (a CI agent&#39;s admission gate).</p></td>
+              </tr>
+            
+              <tr>
+                <td>ExplainCacheUnit</td>
+                <td><a href="#micropod.v1.ExplainCacheUnitRequest">ExplainCacheUnitRequest</a></td>
+                <td><a href="#micropod.v1.CacheUnitExplain">CacheUnitExplain</a></td>
+                <td><p>Why one unit is or is not evictable now
+(GET /v1/caches/explain?scope=S&amp;unit=U).</p></td>
+              </tr>
+            
+              <tr>
+                <td>TrimCaches</td>
+                <td><a href="#micropod.v1.TrimCachesRequest">TrimCachesRequest</a></td>
+                <td><a href="#micropod.v1.PruneCachesResponse">PruneCachesResponse</a></td>
+                <td><p>One pass to a target (POST /v1/caches/trim): the stores&#39; total or the
+cache disk&#39;s free space, narrowed to a scope, a tool or a unit, freeing
+no more than the target takes. A dry run unless `apply`. Its own RPC so
+that a server that predates it answers `unimplemented` instead of
+reading a narrowed request as a wider prune; it is sent to the guest
+only when the guest names the `cache-trim` feature (`failed_precondition`
+otherwise, with nothing sent).</p></td>
               </tr>
             
           </tbody>
