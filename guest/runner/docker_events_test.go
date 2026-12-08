@@ -89,33 +89,33 @@ func TestDockerEventTimeBounds(t *testing.T) {
 func TestDockerEventRetentionIsBoundedAndOrdered(t *testing.T) {
 	t.Parallel()
 	var log dockerEventLog
-	lagged, err := log.subscribe(false, true)
+	lagged, err := log.subscribe("", false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer log.unsubscribe()
+	defer log.unsubscribe("")
 	for n := range dockerEventHistorySize + 12 {
 		log.publish(dockerEventFixture(strconv.Itoa(n)))
 	}
 	if _, ok, notify := log.read(&lagged); ok || notify != nil {
 		t.Fatal("lagged client did not terminate")
 	}
-	cursor, err := log.subscribe(true, false)
+	cursor, err := log.subscribe("", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer log.unsubscribe()
+	defer log.unsubscribe("")
 	log.publish(dockerEventFixture("additional"))
 	// The additional event evicts the original replay position. A replay must
 	// either deliver its admission window in order or close at the loss.
 	if _, ok, notify := log.read(&cursor); ok || notify != nil {
 		t.Fatal("lagged replay advanced into a newer admission window")
 	}
-	cursor, err = log.subscribe(true, false)
+	cursor, err = log.subscribe("", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer log.unsubscribe()
+	defer log.unsubscribe("")
 	for n := 13; n < dockerEventHistorySize+12; n++ {
 		event, ok, notify := log.read(&cursor)
 		if !ok || notify != nil || event.Action != strconv.Itoa(n) {
@@ -142,11 +142,11 @@ func TestDockerEventRetentionIsBoundedAndOrdered(t *testing.T) {
 func TestDockerEventAdmissionAndParallelPublish(t *testing.T) {
 	t.Parallel()
 	var log dockerEventLog
-	cursor, err := log.subscribe(true, true)
+	cursor, err := log.subscribe("", true, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer log.unsubscribe()
+	defer log.unsubscribe("")
 	_, _, changed := log.read(&cursor)
 	var workers sync.WaitGroup
 	const count = 80
@@ -167,16 +167,17 @@ func TestDockerEventAdmissionAndParallelPublish(t *testing.T) {
 		}
 		seen[event.Action] = true
 	}
+	owner := func(i int) string { return fmt.Sprintf("family job-%d", i/dockerEventStreamsPerOwner) }
 	for i := 1; i < dockerEventStreamLimit; i++ {
-		if _, err := log.subscribe(false, true); err != nil {
+		if _, err := log.subscribe(owner(i), false, true); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := log.subscribe(false, true); !errors.Is(err, errDockerEventStreamLimit) {
+	if _, err := log.subscribe("family another", false, true); !errors.Is(err, errDockerEventStreamLimit) {
 		t.Fatalf("excess client = %v", err)
 	}
 	for i := 1; i < dockerEventStreamLimit; i++ {
-		log.unsubscribe()
+		log.unsubscribe(owner(i))
 	}
 	if log.subscribers() != 1 {
 		t.Fatalf("listeners = %d", log.subscribers())
@@ -191,7 +192,7 @@ func TestDockerEventUntilReplaysThenCloses(t *testing.T) {
 	for _, until := range []time.Time{time.Now(), time.Now().Add(30 * time.Millisecond)} {
 		recorder := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/events", nil).WithContext(t.Context())
-		if err := log.serve(recorder, req, dockerEventQuery{until: until}); err != nil {
+		if err := log.serve(recorder, req, "", dockerEventQuery{until: until}); err != nil {
 			t.Fatal(err)
 		}
 		var actions []string
@@ -233,7 +234,7 @@ func TestDockerEventStreamReadinessAndHalfClose(t *testing.T) {
 	served := make(chan error, 1)
 	httpListener := listen("http")
 	server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		served <- log.serve(w, r, dockerEventQuery{})
+		served <- log.serve(w, r, "", dockerEventQuery{})
 	})}
 	t.Cleanup(func() { server.Close() })
 	go server.Serve(httpListener)
@@ -307,5 +308,64 @@ func TestDockerEventStreamReadinessAndHalfClose(t *testing.T) {
 		}
 	case <-time.After(limit):
 		t.Fatal("half-close relay did not finish after the handler returned")
+	}
+}
+
+// Event streams are shared out by owner (requestOwner): one job holding its
+// share open leaves every other job, and the machine's own requests, theirs,
+// and a refusal says which limit it met.
+func TestDockerEventStreamsAreSharedOutByOwner(t *testing.T) {
+	t.Parallel()
+	var log dockerEventLog
+	open := func(owner string, n int) {
+		t.Helper()
+		for range n {
+			if _, err := log.subscribe(owner, false, true); err != nil {
+				t.Fatalf("stream of %q: %v", owner, err)
+			}
+		}
+	}
+	refused := func(owner, message string) {
+		t.Helper()
+		_, err := log.subscribe(owner, false, true)
+		if !errors.Is(err, errDockerEventStreamLimit) || err.Error() != message {
+			t.Fatalf("stream of %q past its share: %v, want %q", owner, err, message)
+		}
+	}
+	open("viewer a", dockerEventStreamsPerOwner)
+	refused("viewer a", "too many active Docker event streams: this job has 16 open, the most one job may have")
+	open("family b", dockerEventStreamsPerOwner)
+	open("", dockerEventStreamsMachineShare)
+	refused("", "too many active Docker event streams: requests on the machine's socket that name no family have 64 open, "+
+		"the most they may have")
+	log.unsubscribe("viewer a")
+	open("viewer a", 1)
+
+	m := log.streamMetrics()
+	if m["open"] != 96 || m["owners"] != 3 || m["refused"].(map[string]uint64)["owner"] != 2 {
+		t.Fatalf("event_streams metrics %v", m)
+	}
+}
+
+// The engine serves at most dockerEventStreamLimit streams in all, and says
+// so; a closed one makes room.
+func TestDockerEventStreamsAreBoundedOnTheEngine(t *testing.T) {
+	t.Parallel()
+	var log dockerEventLog
+	for i := range dockerEventStreamLimit {
+		if _, err := log.subscribe(fmt.Sprintf("family job-%d", i/dockerEventStreamsPerOwner), false, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := log.subscribe("family late", false, true)
+	if want := "too many active Docker event streams: the engine serves 256, the most it serves at once"; err == nil || err.Error() != want {
+		t.Fatalf("a stream past the engine's limit: %v, want %q", err, want)
+	}
+	log.unsubscribe("family job-0")
+	if _, err := log.subscribe("family late", false, true); err != nil {
+		t.Fatalf("a stream once one closed: %v", err)
+	}
+	if refused := log.streamMetrics()["refused"].(map[string]uint64); refused["engine"] != 1 || refused["owner"] != 0 {
+		t.Fatalf("refused %v", refused)
 	}
 }

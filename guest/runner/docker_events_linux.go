@@ -35,7 +35,7 @@ func (s *dockerEngine) serveEvents(w http.ResponseWriter, r *http.Request) error
 	query := dockerEventQuery{since: since, until: until, match: func(event dockerEvent) bool {
 		return (viewer == "" || event.family == viewer) && matchesDockerEvent(event, filters)
 	}}
-	if err := s.events.serve(w, r, query); err != nil {
+	if err := s.events.serve(w, r, requestOwner(r.Context()), query); err != nil {
 		return fail(503, err.Error())
 	}
 	return nil

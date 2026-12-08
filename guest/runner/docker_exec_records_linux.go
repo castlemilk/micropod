@@ -38,10 +38,17 @@ import (
 // holds it. One job's execs can so fill its own share and no more, and
 // polling at any rate never meets the limit.
 //
+// The engine's table is relieved owner by owner instead, the one holding
+// the most first: its finished records, then its unstarted ones, and those
+// created a moment ago too while it holds more than execEngineFairShare. So
+// owners that fill the engine with execs they never start lose those, and
+// not another job's exec that has just ended and is about to be inspected.
+//
 // Every record is on one queue (unstarted, running, finished; in the order
 // it joined it) of each of its tables, so expiry and eviction take from a
-// queue's head: a create's work is what it reclaims, never a scan. All of
-// it is under the engine mutex.
+// queue's head: a create's work is what it reclaims, never a scan of the
+// records (the engine's relief compares the owners). All of it is under the
+// engine mutex.
 
 const (
 	// execFinishedGrace is how long a finished exec's record stays when no
@@ -53,6 +60,10 @@ const (
 	// start one right after its create.
 	execStartGrace = 30 * time.Second
 )
+
+// execEngineFairShare is the records an owner holds past which the engine's
+// relief evicts its unstarted execs however young: 1/16 of the engine's.
+var execEngineFairShare = execLimits[execEngine].records / 16
 
 // execLevel is one of the tables a record counts in, in the order a create
 // checks them.
@@ -217,7 +228,11 @@ func (s *dockerEngine) addExecLocked(id string, e *dockerExec, owner string) err
 		if sc == nil || limit.admits(sc, e.payload) {
 			continue
 		}
-		s.relieveExecsLocked(sc, limit.lowWater(), e.payload, now)
+		if level == execEngine {
+			s.relieveEngineExecsLocked(limit.lowWater(), e.payload, now)
+		} else {
+			s.relieveExecsLocked(sc, limit.lowWater(), e.payload, now)
+		}
 		if !limit.admits(sc, e.payload) {
 			reason, message := execRefusal(level, sc, e.payload, &t.engine)
 			t.count(&t.refused, reason)
@@ -293,16 +308,57 @@ func (s *dockerEngine) expireExecsLocked(now time.Time) {
 // a record of payload bytes or nothing evictable is left.
 func (s *dockerEngine) relieveExecsLocked(sc *execScope, lw execLimit, payload int, now time.Time) {
 	for !lw.admits(sc, payload) {
-		if e := sc.queues[execFinished].head; e != nil {
-			s.dropExecLocked(e, "evicted_finished")
-			continue
-		}
-		e := sc.queues[execUnstarted].head
-		if e == nil || now.Sub(e.created) < execStartGrace {
+		e := sc.evictable(now, false)
+		if e == nil {
 			return
 		}
-		s.dropExecLocked(e, "evicted_unstarted")
+		reason := "evicted_finished"
+		if e.queue == execUnstarted {
+			reason = "evicted_unstarted"
+		}
+		s.dropExecLocked(e, reason)
 	}
+}
+
+// relieveEngineExecsLocked evicts from the full engine table, until lw
+// admits a record of payload bytes: each time from the owner holding the
+// most records that has one to give (execEvictable), its oldest finished
+// record, else its oldest unstarted one.
+func (s *dockerEngine) relieveEngineExecsLocked(lw execLimit, payload int, now time.Time) {
+	t := &s.execTable
+	for !lw.admits(&t.engine, payload) {
+		var victim *dockerExec
+		most := 0
+		for _, o := range t.owners {
+			if o.records <= most {
+				continue
+			}
+			if e := o.evictable(now, o.records > execEngineFairShare); e != nil {
+				victim, most = e, o.records
+			}
+		}
+		if victim == nil {
+			return
+		}
+		reason := "evicted_finished"
+		if victim.queue == execUnstarted {
+			reason = "evicted_unstarted"
+		}
+		s.dropExecLocked(victim, reason)
+	}
+}
+
+// evictable is the record of sc a full table gives first: its oldest
+// finished one, else its oldest unstarted one if created execStartGrace ago
+// or young may go; nil when it has none to give.
+func (sc *execScope) evictable(now time.Time, young bool) *dockerExec {
+	if e := sc.queues[execFinished].head; e != nil {
+		return e
+	}
+	if e := sc.queues[execUnstarted].head; e != nil && (young || now.Sub(e.created) >= execStartGrace) {
+		return e
+	}
+	return nil
 }
 
 // requeueExecLocked moves e to the back of its tables' queue of kind; a

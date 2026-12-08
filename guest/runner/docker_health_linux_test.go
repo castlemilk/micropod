@@ -309,11 +309,11 @@ func TestDockerHealthGraceThresholdHistoryAndEvents(t *testing.T) {
 	if !snapshot.Log[0].Start.Equal(begin.Add(4 * time.Second)) {
 		t.Fatal("API snapshot shared its result ring")
 	}
-	cursor, err := engine.events.subscribe(true, false)
+	cursor, err := engine.events.subscribe("", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer engine.events.unsubscribe()
+	defer engine.events.unsubscribe("")
 	var actions []string
 	for {
 		event, ok, _ := engine.events.read(&cursor)

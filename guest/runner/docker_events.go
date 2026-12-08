@@ -15,11 +15,30 @@ import (
 const (
 	dockerEventHistorySize  = 256
 	dockerEventHistoryBytes = 8 << 20
-	dockerEventStreamLimit  = 64
 	dockerEventWriteTimeout = 5 * time.Second
 )
 
+// The event streams open at once are bounded on the engine and for each
+// owner (requestOwner: a delegated socket's owner, the family a request on
+// the machine's socket names, or the machine's own requests, ""), so one job
+// holding streams open cannot keep every other job's compose and
+// Testcontainers watchers out. The machine's own requests may hold what the
+// whole engine could before the shares (64).
+const (
+	dockerEventStreamLimit         = 256
+	dockerEventStreamsPerOwner     = 16
+	dockerEventStreamsMachineShare = 64
+)
+
 var errDockerEventStreamLimit = errors.New("too many active Docker event streams")
+
+// dockerEventStreamShare is how many streams owner may hold open.
+func dockerEventStreamShare(owner string) int {
+	if owner == "" {
+		return dockerEventStreamsMachineShare
+	}
+	return dockerEventStreamsPerOwner
+}
 
 type dockerEventActor struct {
 	ID         string
@@ -106,7 +125,11 @@ type dockerEventLog struct {
 	first, next uint64
 	bytes       int
 	readers     int
-	changed     chan struct{}
+	// owners counts each owner's open streams (dockerEventStreamShare);
+	// refused the streams refused, by the limit met ("owner", "engine").
+	owners  map[string]int
+	refused map[string]uint64
+	changed chan struct{}
 }
 
 func (l *dockerEventLog) publish(event dockerEvent) {
@@ -142,12 +165,30 @@ type dockerEventCursor struct {
 	live          bool
 }
 
-func (l *dockerEventLog) subscribe(replay, live bool) (dockerEventCursor, error) {
+// subscribe opens a stream for owner (requestOwner), or refuses it with
+// errDockerEventStreamLimit, saying which limit it met and who holds it.
+// unsubscribe(owner) closes it.
+func (l *dockerEventLog) subscribe(owner string, replay, live bool) (dockerEventCursor, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.readers == dockerEventStreamLimit {
-		return dockerEventCursor{}, errDockerEventStreamLimit
+	if share := dockerEventStreamShare(owner); l.owners[owner] >= share {
+		l.refuse("owner")
+		if owner == "" {
+			return dockerEventCursor{}, fmt.Errorf("%w: requests on the machine's socket that name no family have %d open, the most they may have",
+				errDockerEventStreamLimit, l.owners[owner])
+		}
+		return dockerEventCursor{}, fmt.Errorf("%w: this job has %d open, the most one job may have",
+			errDockerEventStreamLimit, l.owners[owner])
 	}
+	if l.readers >= dockerEventStreamLimit {
+		l.refuse("engine")
+		return dockerEventCursor{}, fmt.Errorf("%w: the engine serves %d, the most it serves at once",
+			errDockerEventStreamLimit, l.readers)
+	}
+	if l.owners == nil {
+		l.owners = map[string]int{}
+	}
+	l.owners[owner]++
 	l.readers++
 	cursor := dockerEventCursor{position: l.next, end: l.next, live: live}
 	if replay {
@@ -156,10 +197,36 @@ func (l *dockerEventLog) subscribe(replay, live bool) (dockerEventCursor, error)
 	return cursor, nil
 }
 
-func (l *dockerEventLog) unsubscribe() {
+// Call with l.mu held.
+func (l *dockerEventLog) refuse(limit string) {
+	if l.refused == nil {
+		l.refused = map[string]uint64{}
+	}
+	l.refused[limit]++
+}
+
+func (l *dockerEventLog) unsubscribe(owner string) {
 	l.mu.Lock()
 	l.readers--
+	if l.owners[owner]--; l.owners[owner] <= 0 {
+		delete(l.owners, owner)
+	}
 	l.mu.Unlock()
+}
+
+// streamMetrics is the open streams and their limits for GET
+// /micropod/metrics.
+func (l *dockerEventLog) streamMetrics() map[string]any {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	refused := make(map[string]uint64, len(l.refused))
+	for k, v := range l.refused {
+		refused[k] = v
+	}
+	return map[string]any{
+		"open": l.readers, "owners": len(l.owners), "limit": dockerEventStreamLimit,
+		"owner_limit": dockerEventStreamsPerOwner, "machine_limit": dockerEventStreamsMachineShare, "refused": refused,
+	}
 }
 
 func (l *dockerEventLog) subscribers() int {
@@ -193,13 +260,14 @@ func (l *dockerEventLog) read(cursor *dockerEventCursor) (dockerEvent, bool, <-c
 	return dockerEvent{}, false, l.changed
 }
 
-func (l *dockerEventLog) serve(w http.ResponseWriter, r *http.Request, query dockerEventQuery) error {
+// serve streams the events query admits to owner (requestOwner).
+func (l *dockerEventLog) serve(w http.ResponseWriter, r *http.Request, owner string, query dockerEventQuery) error {
 	live := query.until.IsZero() || time.Now().Before(query.until)
-	cursor, err := l.subscribe(!query.since.IsZero() || !query.until.IsZero(), live)
+	cursor, err := l.subscribe(owner, !query.since.IsZero() || !query.until.IsZero(), live)
 	if err != nil {
 		return err
 	}
-	defer l.unsubscribe()
+	defer l.unsubscribe(owner)
 	var until <-chan time.Time
 	if live && !query.until.IsZero() {
 		timer := time.NewTimer(time.Until(query.until))
