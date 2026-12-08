@@ -247,6 +247,7 @@ type dockerEngine struct {
 	mu            sync.Mutex
 	containers    map[string]*dockerContainer
 	execs         map[string]*dockerExec
+	execTable     execRecords
 	execPipeDir   string
 	cachePolicy   policyLoader
 	volumesPolicy volumesPolicyLoader
@@ -1746,6 +1747,8 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		c.RuntimeID = ""
 		c.paused = false
 		c.console = nil
+		// Its execs can no longer start or run: they age out from now.
+		s.endContainerExecsLocked(c)
 		if logPersisted {
 			c.LogOffset = logOffset
 		}
@@ -2274,11 +2277,7 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 	dropped := s.volumeRemovalLocked()
 	s.dropAnonymousVolumesLocked(c, dropped)
 	copyUpLocks.Delete(c.ID)
-	for id, e := range s.execs {
-		if e.container == c {
-			delete(s.execs, id)
-		}
-	}
+	s.dropContainerExecsLocked(c)
 	if c.ownsFamily() {
 		// What its socket created goes with it (docker_family_linux.go). A
 		// removal on exit does not wait for it; every answer that c is

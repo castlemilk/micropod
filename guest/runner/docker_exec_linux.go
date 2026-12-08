@@ -33,6 +33,18 @@ type dockerExec struct {
 	privileged bool
 
 	// The engine mutex protects the mutable state below.
+
+	// Its record in the engine's exec table (docker_exec_records_linux.go):
+	// its ID there, when it was created, what its command holds
+	// (execPayload), the queue it is on and, for each of its tables, the
+	// table and its place on that queue.
+	id      string
+	created time.Time
+	payload int
+	queue   execQueueKind
+	scopes  [execLevels]*execScope
+	links   [execLevels]execLink
+
 	started  bool
 	running  bool
 	ready    chan struct{}
@@ -102,22 +114,14 @@ func (s *dockerEngine) createExec(w http.ResponseWriter, r *http.Request, c *doc
 		s.mu.Unlock()
 		return fail(409, "Container "+c.ID+" is paused, unpause the container before exec")
 	}
-	if len(s.execs) >= 4096 {
-		expired := time.Now().Add(-5 * time.Minute)
-		for id, old := range s.execs {
-			if !old.finished.IsZero() && old.finished.Before(expired) {
-				delete(s.execs, id)
-			}
-		}
-	}
-	if len(s.execs) >= 4096 {
-		s.mu.Unlock()
-		return fail(409, "exec record limit reached")
-	}
 	id := engineID()
-	s.execs[id] = &dockerExec{
+	e := &dockerExec{
 		container: c, target: c.RuntimeID, cmd: v.Cmd, env: v.Env, workdir: v.WorkingDir, size: v.ConsoleSize, user: user,
 		stdin: v.AttachStdin, stdout: v.AttachStdout, stderr: v.AttachStderr, tty: v.Tty, privileged: privileged,
+	}
+	if err := s.addExecLocked(id, e, requestOwner(r.Context())); err != nil {
+		s.mu.Unlock()
+		return err
 	}
 	s.containerEvent(c, dockerExecEventAction("exec_create", v.Cmd), map[string]string{"execID": id})
 	s.mu.Unlock()
@@ -195,14 +199,9 @@ func (s *dockerEngine) startExec(w http.ResponseWriter, r *http.Request, id stri
 	}
 	opts.ConsoleSize = size
 	s.mu.Lock()
-	if !s.execTargetRunning(id, e) || e.started {
+	if !s.beginExecLocked(id, e) {
 		s.mu.Unlock()
 		return fail(409, "exec is no longer startable")
-	}
-	e.started = true
-	e.running = true
-	if e.tty {
-		e.ready = make(chan struct{})
 	}
 	s.mu.Unlock()
 
@@ -264,6 +263,22 @@ func (s *dockerEngine) startExec(w http.ResponseWriter, r *http.Request, id stri
 // Call with the engine mutex held. A restart assigns a new runtime ID.
 func (s *dockerEngine) execTargetRunning(id string, e *dockerExec) bool {
 	return s.execs[id] == e && e.container.Phase == "running" && e.container.RuntimeID == e.target
+}
+
+// beginExecLocked marks e started and running, the start's to run; false
+// when it is no longer startable (started already, its container's run over,
+// or its record gone).
+func (s *dockerEngine) beginExecLocked(id string, e *dockerExec) bool {
+	if !s.execTargetRunning(id, e) || e.started {
+		return false
+	}
+	e.started = true
+	e.running = true
+	if e.tty {
+		e.ready = make(chan struct{})
+	}
+	s.requeueExecLocked(e, execRunning)
+	return true
 }
 
 func (s *dockerEngine) noteExecStart(id string, e *dockerExec) error {
@@ -362,9 +377,15 @@ func dockerExecRejected(err error) (int32, string) {
 func (s *dockerEngine) finishExec(id string, e *dockerExec, code int32, err error, exitObserved bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.finishExecLocked(id, e, code, err, exitObserved)
+}
+
+// finishExecLocked records e's end; its record, if still in the table,
+// joins the finished ones, to go execFinishedGrace from now.
+func (s *dockerEngine) finishExecLocked(id string, e *dockerExec, code int32, err error, exitObserved bool) {
 	e.running = false
 	e.failure = err
-	e.finished = time.Now()
+	e.finished = s.execTable.now()
 	if e.ready != nil {
 		close(e.ready)
 		e.ready = nil
@@ -372,6 +393,7 @@ func (s *dockerEngine) finishExec(id string, e *dockerExec, code int32, err erro
 	if err == nil {
 		e.exit = code
 	}
+	s.requeueExecLocked(e, execFinished)
 	if exitObserved && s.execs[id] == e {
 		s.containerEvent(e.container, "exec_die", map[string]string{
 			"execID": id, "exitCode": strconv.Itoa(int(e.exit)),

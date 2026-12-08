@@ -1248,6 +1248,19 @@ The guest raises these at boot, since each one stops containers well before CPU 
 | neighbour table (`gc_thresh3`) | 1024 | 8192 |
 | containers per delegated socket | 64 | 256 |
 | gateway relay connections | 128 a port, 128 a family, 512 in all | 512 a port, 512 a family, 4096 in all |
+| exec records | 4096 on the engine, refused while that many ended less than 5 minutes ago | 16384 on the engine, 4096 a job, 1024 a container, none refused while one has ended ([below](#exec-records)) |
+
+### Exec records
+
+Every `docker exec` leaves a record that `docker exec inspect` (and every client, for the exit code) reads. Until 8 Dec 2026 the engine kept at most 4096, freed only those that had ended more than 5 minutes before, and refused every other create with `exec record limit reached`: a job whose Testcontainers wait strategies polled 8 Postgres containers with one exec after another met it, and then so did every other job on the engine, until records aged out. A record of an exec that was never started, or whose container had exited, was never freed while its container lived.
+
+Now:
+
+- a container's removal frees its records, and its exit ends its execs (one still running reads exit 137, until containerd reports its own);
+- an exec never started is freed 5 minutes after its create, an ended one 5 minutes after its end while there is room;
+- each record counts in three tables: its container's (1024 records), its job's (4096 records and 16 MiB of commands and environment; a job is a delegated socket's owner or an `X-Micropod-Family`, and requests on the machine's socket with neither share one) and the engine's (16384 records, 64 MiB). A create that finds one full first frees that table's oldest ended records, however young, then its execs created more than 30 s ago and never started, down to 7/8 of the limit. It is refused (409) only when what is left is all running or just created, with a message naming the table: `this container has 1024 unfinished execs, …`, `this job's containers hold 4096 of the engine's 5120 exec records, …`, `the engine holds 16384 exec records, …`. One job can fill its own share and no more.
+
+A record of a typical exec is about 570 bytes (16384 of them about 9 MiB); a create's body can make one hold up to about 1.4 MiB, which is what the byte limits bound. `GET /micropod/metrics` reports the table as `exec_records`: `records`, `bytes`, `unstarted`, `running`, `finished`, `owners`, `containers`, the limits, `refused` by the limit met (`container`, `owner`, `owner_bytes`, `engine`, `engine_bytes`) and `dropped` by why (`evicted_finished`, `evicted_unstarted`, `expired_finished`, `expired_unstarted`, `container_removed`), counted since the engine started.
 
 ## A container that thrashes at its memory limit
 
