@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -104,6 +105,9 @@ func TestJanitorReclaimsWhatItsPassesFreed(t *testing.T) {
 func TestReclaimRoute(t *testing.T) {
 	r := newLiveRig(t, 64*mib, 4*mib, `{}`)
 	calls := useFitrim(t, 3<<20, nil)
+	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
 	post := func(body string) *httptest.ResponseRecorder {
 		t.Helper()
 		rr := httptest.NewRecorder()
@@ -156,6 +160,9 @@ func TestReclaimRoute(t *testing.T) {
 // filesystem or disk without discard skips.
 func TestFitrimOnARealFilesystem(t *testing.T) {
 	useFence(t, "boot-a")
+	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
 	n, err := fitrimDisk(cacheRoot, 0, 64<<20)
 	if err == unix.EOPNOTSUPP || err == unix.ENOTTY {
 		t.Skipf("no discard here: %v", err)
