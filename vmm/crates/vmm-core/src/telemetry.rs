@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use vmm_net::NetMetrics;
+use vmm_net::{NetMetrics, PublishedFlows};
 use vmm_virtio::virtiofs::FsMetrics;
 use vmm_virtio::{
     BLK_FLUSH_SYNC_USEC_BOUNDS, BLK_REQUEST_BYTES_BOUNDS, BalloonMetrics, BlkMetrics,
@@ -376,12 +376,63 @@ pub struct TelemetrySnapshot {
     pub net_rx_bytes: u64,
     pub published_binds: u64,
     pub published_conns: u64,
+    /// The published flow table, and its connections refused or reset by
+    /// why: the table full, a port at its share, a SYN the guest never
+    /// accepted, a guest that stopped answering.
+    pub published_flows: PublishedFlows,
+    pub published_refused_no_slot: u64,
+    pub published_refused_port_share: u64,
+    pub published_syn_timeouts: u64,
+    pub published_stalled: u64,
+    /// The port holding the most flows at the latest refusal, and its flows.
+    pub published_refusal_top: Option<(u16, u64)>,
+    /// When the latest connection was refused (Unix seconds; 0: none).
+    pub published_last_refusal_unix: u64,
+    /// This process's open descriptors and their limit (each published
+    /// connection holds one).
+    pub open_fds: u64,
+    pub open_fds_limit: u64,
     pub egress_host_refused: u64,
     pub egress_gateway_refused: u64,
     pub egress_host_network_refused: u64,
     pub mmio_exits: u64,
     pub wfi_exits: u64,
     pub timestamp_unix_ns: u64,
+}
+
+/// This process's open descriptors, and its open-file limit.
+fn open_fds() -> (u64, u64) {
+    let pid = unsafe { libc::getpid() };
+    let entry = std::mem::size_of::<libc::proc_fdinfo>();
+    // A first call sizes the table, a second lists what is open in it.
+    let size =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    let mut open = 0;
+    if size > 0 {
+        let mut table = vec![0u8; size as usize];
+        let used = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDLISTFDS,
+                0,
+                table.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if used > 0 {
+            open = used as u64 / entry as u64;
+        }
+    }
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let limit = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } == 0 {
+        rl.rlim_cur
+    } else {
+        0
+    };
+    (open, limit)
 }
 
 impl TelemetrySource {
@@ -396,6 +447,7 @@ impl TelemetrySource {
         let timestamp_unix_ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64);
+        let (open_fds, open_fds_limit) = open_fds();
         TelemetrySnapshot {
             pid: self.pid,
             state,
@@ -465,6 +517,21 @@ impl TelemetrySource {
             net_rx_bytes: self.net.rx_bytes.load(Ordering::Relaxed),
             published_binds: self.net.published_binds.load(Ordering::Relaxed),
             published_conns: self.net.published_conns.load(Ordering::Relaxed),
+            published_flows: self.net.published_flows.lock().unwrap().clone(),
+            published_refused_no_slot: self.net.published_refused_no_slot.load(Ordering::Relaxed),
+            published_refused_port_share: self
+                .net
+                .published_refused_port_share
+                .load(Ordering::Relaxed),
+            published_syn_timeouts: self.net.published_refused.load(Ordering::Relaxed),
+            published_stalled: self.net.published_stalled.load(Ordering::Relaxed),
+            published_refusal_top: *self.net.published_refusal_top.lock().unwrap(),
+            published_last_refusal_unix: self
+                .net
+                .published_last_refusal_unix
+                .load(Ordering::Relaxed),
+            open_fds,
+            open_fds_limit,
             egress_host_refused: self.net.egress_host_refused.load(Ordering::Relaxed),
             egress_gateway_refused: self.net.egress_gateway_refused.load(Ordering::Relaxed),
             egress_host_network_refused: self
@@ -744,6 +811,77 @@ impl TelemetrySource {
             "micropod_vmm_published_conns_total {}\n",
             s.published_conns
         ));
+        let f = &s.published_flows;
+        out.push_str("# HELP micropod_vmm_published_flows Published TCP flows in use, by state.\n");
+        out.push_str("# TYPE micropod_vmm_published_flows gauge\n");
+        for (state, n) in [
+            ("syn_sent", f.syn_sent),
+            ("established", f.established),
+            ("fin_wait", f.fin_wait),
+        ] {
+            out.push_str(&format!(
+                "micropod_vmm_published_flows{{state=\"{state}\"}} {n}\n"
+            ));
+        }
+        out.push_str(
+            "# HELP micropod_vmm_published_flows_max The published flow table's size (table), the most one host port may hold (port), and the most it has held since start (high_water).\n",
+        );
+        out.push_str("# TYPE micropod_vmm_published_flows_max gauge\n");
+        out.push_str(&format!(
+            "micropod_vmm_published_flows_max{{scope=\"table\"}} {}\n",
+            f.max
+        ));
+        out.push_str(&format!(
+            "micropod_vmm_published_flows_max{{scope=\"port\"}} {}\n",
+            f.port_share
+        ));
+        out.push_str(&format!(
+            "micropod_vmm_published_flows_max{{scope=\"high_water\"}} {}\n",
+            f.high_water
+        ));
+        out.push_str(
+            "# HELP micropod_vmm_published_port_flows Published flows of the host ports holding the most.\n",
+        );
+        out.push_str("# TYPE micropod_vmm_published_port_flows gauge\n");
+        for (port, n) in &f.top_ports {
+            out.push_str(&format!(
+                "micropod_vmm_published_port_flows{{port=\"{port}\"}} {n}\n"
+            ));
+        }
+        out.push_str(
+            "# HELP micropod_vmm_published_refused_total Published connections refused or reset: the flow table full (no_slot), the host port at its share (port_share), a SYN the guest never accepted (syn_timeout), a guest that stopped answering (retransmit_giveup).\n",
+        );
+        out.push_str("# TYPE micropod_vmm_published_refused_total counter\n");
+        for (reason, n) in [
+            ("no_slot", s.published_refused_no_slot),
+            ("port_share", s.published_refused_port_share),
+            ("syn_timeout", s.published_syn_timeouts),
+            ("retransmit_giveup", s.published_stalled),
+        ] {
+            out.push_str(&format!(
+                "micropod_vmm_published_refused_total{{reason=\"{reason}\"}} {n}\n"
+            ));
+        }
+        out.push_str(
+            "# HELP micropod_vmm_published_last_refusal_timestamp_seconds When a published connection was last refused (0: never).\n",
+        );
+        out.push_str("# TYPE micropod_vmm_published_last_refusal_timestamp_seconds gauge\n");
+        out.push_str(&format!(
+            "micropod_vmm_published_last_refusal_timestamp_seconds {}\n",
+            s.published_last_refusal_unix
+        ));
+        out.push_str(
+            "# HELP micropod_vmm_open_fds Open descriptors of micropod-vmm, and its limit.\n",
+        );
+        out.push_str("# TYPE micropod_vmm_open_fds gauge\n");
+        out.push_str(&format!(
+            "micropod_vmm_open_fds{{scope=\"open\"}} {}\n",
+            s.open_fds
+        ));
+        out.push_str(&format!(
+            "micropod_vmm_open_fds{{scope=\"limit\"}} {}\n",
+            s.open_fds_limit
+        ));
         out.push_str(
             "# HELP micropod_vmm_egress_refused_total Guest egress refused because it named this Mac: one of its own addresses (host_address), the host gateway on a port it does not forward (gateway_port), or a network only this Mac reaches, out of an interface other than the default route's (host_network).\n",
         );
@@ -804,6 +942,11 @@ impl TelemetrySource {
              \"fs_notify_events\":{},\"fs_notify_epoch_resets\":{},\"fs_errors\":{},\
              \"net_tx_packets\":{},\"net_tx_bytes\":{},\"net_rx_packets\":{},\"net_rx_bytes\":{},\
              \"published_binds\":{},\"published_conns\":{},\
+             \"published_flows_in_use\":{},\"published_flows_max\":{},\"published_flows_high_water\":{},\
+             \"published_refused_no_slot\":{},\"published_refused_port_share\":{},\"published_syn_timeouts\":{},\
+             \"published_stalled\":{},\"published_refusal_top_port\":{},\"published_refusal_top_port_flows\":{},\
+             \"published_last_refusal_unix_secs\":{},\
+             \"open_fds\":{},\"open_fds_limit\":{},\
              \"egress_host_refused\":{},\"egress_gateway_refused\":{},\"egress_host_network_refused\":{},\
              \"mmio_exits\":{},\"wfi_exits\":{},\"tracing_enabled\":{},\"sampled_unix_secs\":{}}}\n",
             s.pid,
@@ -840,6 +983,18 @@ impl TelemetrySource {
             s.net_rx_bytes,
             s.published_binds,
             s.published_conns,
+            s.published_flows.in_use,
+            s.published_flows.max,
+            s.published_flows.high_water,
+            s.published_refused_no_slot,
+            s.published_refused_port_share,
+            s.published_syn_timeouts,
+            s.published_stalled,
+            s.published_refusal_top.map_or(0, |(p, _)| p as u64),
+            s.published_refusal_top.map_or(0, |(_, n)| n),
+            s.published_last_refusal_unix,
+            s.open_fds,
+            s.open_fds_limit,
             s.egress_host_refused,
             s.egress_gateway_refused,
             s.egress_host_network_refused,
@@ -1725,6 +1880,77 @@ mod tests {
             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
         ));
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    /// The published flow table and its refusals reach Prometheus and
+    /// /healthz, and so do this process's descriptors against its limit.
+    #[test]
+    fn telemetry_reports_the_published_flow_table_and_open_descriptors() {
+        let src = dummy_source(Arc::new(Tracer::new(false, 5)), None);
+        *src.net.published_flows.lock().unwrap() = PublishedFlows {
+            in_use: 4100,
+            max: 16384,
+            port_share: 4096,
+            high_water: 4200,
+            syn_sent: 3,
+            established: 4000,
+            fin_wait: 97,
+            quarantined: 12,
+            top_ports: vec![(54321, 4096), (5432, 4)],
+        };
+        src.net
+            .published_refused_no_slot
+            .store(0, Ordering::Relaxed);
+        src.net
+            .published_refused_port_share
+            .store(31, Ordering::Relaxed);
+        src.net.published_refused.store(2, Ordering::Relaxed);
+        src.net.published_stalled.store(5, Ordering::Relaxed);
+        *src.net.published_refusal_top.lock().unwrap() = Some((54321, 4096));
+        src.net
+            .published_last_refusal_unix
+            .store(1_800_000_000, Ordering::Relaxed);
+        let prom = src.render_prometheus();
+        for line in [
+            "micropod_vmm_published_flows{state=\"established\"} 4000\n",
+            "micropod_vmm_published_flows_max{scope=\"table\"} 16384\n",
+            "micropod_vmm_published_flows_max{scope=\"port\"} 4096\n",
+            "micropod_vmm_published_flows_max{scope=\"high_water\"} 4200\n",
+            "micropod_vmm_published_port_flows{port=\"54321\"} 4096\n",
+            "micropod_vmm_published_refused_total{reason=\"no_slot\"} 0\n",
+            "micropod_vmm_published_refused_total{reason=\"port_share\"} 31\n",
+            "micropod_vmm_published_refused_total{reason=\"syn_timeout\"} 2\n",
+            "micropod_vmm_published_refused_total{reason=\"retransmit_giveup\"} 5\n",
+            "micropod_vmm_published_last_refusal_timestamp_seconds 1800000000\n",
+        ] {
+            assert!(prom.contains(line), "missing {line:?}");
+        }
+        let open: u64 = prom
+            .lines()
+            .find_map(|l| l.strip_prefix("micropod_vmm_open_fds{scope=\"open\"} "))
+            .expect("open descriptors")
+            .parse()
+            .unwrap();
+        let limit: u64 = prom
+            .lines()
+            .find_map(|l| l.strip_prefix("micropod_vmm_open_fds{scope=\"limit\"} "))
+            .expect("the descriptor limit")
+            .parse()
+            .unwrap();
+        assert!(open >= 3 && open <= limit, "{open} open of {limit}");
+        let health = src.render_health_json();
+        assert!(
+            health.contains("\"published_last_refusal_unix_secs\":1800000000,"),
+            "{health}"
+        );
+        assert!(
+            health.contains(
+                "\"published_flows_in_use\":4100,\"published_flows_max\":16384,\"published_flows_high_water\":4200,\
+                 \"published_refused_no_slot\":0,\"published_refused_port_share\":31,\"published_syn_timeouts\":2,\
+                 \"published_stalled\":5,\"published_refusal_top_port\":54321,\"published_refusal_top_port_flows\":4096,"
+            ),
+            "{health}"
+        );
     }
 
     #[test]
