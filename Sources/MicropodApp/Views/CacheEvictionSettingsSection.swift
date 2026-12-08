@@ -142,8 +142,8 @@ struct CacheEvictionSettingsSection: View {
             .toggleStyle(.checkbox)
             .help(
                 "Entries nobody used within the idle age go even while a container holds the cache (`--live-trim`). "
-                    + "Experimental: turn it on for one rig at a time, by the rollout guide in "
-                    + "docs/shared-engine-rig.md.")
+                    + "Experimental: turn it on for one rig at a time, by the rollout guide "
+                    + "in docs/shared-engine-rig.md.")
         Stepper(value: $form.liveTrimIdleHours, in: HVFCacheEvictionForm.idleHoursRange) {
             Text("Live-trim idle age: \(form.liveTrimIdleHours) h").font(Tokens.Typography.metadata)
         }
