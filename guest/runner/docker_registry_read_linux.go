@@ -58,7 +58,7 @@ const (
 var (
 	// registryReads bounds the reads in flight, each holding up to
 	// registryManifestLimit bytes until its answer is written: 8 on the
-	// engine and 2 for each socket's owner (registryReadOwner); a waiter is
+	// engine and 2 for each socket's owner (requestOwner); a waiter is
 	// turned away after 5 s.
 	registryReads = newRegistryReadSlots(8, 2, 5*time.Second)
 	// registryWriteTimeout bounds writing one answer: a client that stops
@@ -242,7 +242,7 @@ func registryReadRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return true, fail(http.StatusServiceUnavailable, "the engine cannot read registries: its registry client is unavailable")
 	}
-	release, err := registryReads.acquire(r.Context(), registryReadOwner(r.Context()))
+	release, err := registryReads.acquire(r.Context(), requestOwner(r.Context()))
 	if err != nil {
 		return true, err
 	}
@@ -253,19 +253,6 @@ func registryReadRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request,
 		return true, serveRegistryManifest(ctx, w, reader, named, auth)
 	}
 	return true, serveRegistryBlob(ctx, w, r, reader, named, auth)
-}
-
-// registryReadOwner is whom a read counts against: a family socket's
-// container, else the family a request on the machine's socket names, else
-// the machine's own requests ("").
-func registryReadOwner(ctx context.Context) string {
-	if v := viewerOf(ctx); v != "" {
-		return "viewer " + v
-	}
-	if f := requestFamilyOf(ctx); f != "" {
-		return "family " + f
-	}
-	return ""
 }
 
 func serveRegistryManifest(ctx context.Context, w http.ResponseWriter, reader registryReadResolver, named reference.Named,
