@@ -3,7 +3,7 @@
   "info": {
     "title": "Micropod API \u00b7 CacheService",
     "description": "## micropod.v1.CacheService\n\nThe hvf machine's dependency caches: the units the guest engine keeps per\n scope and tool, the policy it attaches them by, and bounded pruning. Every\n call reads the live guest (its Docker socket) or the machine's own\n machine.json; nothing is cached by the API. The REST routes under\n /v1/caches answer the same data from the same code.\n\n Errors: `failed_precondition` while the machine is not running (no guest\n to ask) or `machine install` runs; `invalid_argument` for a request the\n REST twin would answer 400; `not_found` for an unknown container.",
-    "version": "0.16.0",
+    "version": "0.17.0",
     "contact": {
       "name": "Micropod",
       "url": "https://github.com/castlemilk/micropod"
@@ -420,6 +420,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.PruneCachesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.CacheService/ReclaimCacheDisks": {
+      "post": {
+        "tags": [
+          "micropod.v1.CacheService"
+        ],
+        "summary": "ReclaimCacheDisks",
+        "description": "Give the Mac back the space the caches freed (POST /v1/caches/reclaim):\n FITRIM of the cache disk's filesystem, and of the OS disk's with\n `system`, so the machine's sparse disk images drop the blocks the guest\n holds free. Only blocks the filesystem reports free are discarded. One\n at a time (`failed_precondition` while another runs); it runs for at\n most its budget, and the next one resumes where it stopped. Sent to the\n guest only when the guest names the `cache-reclaim` feature\n (`failed_precondition` otherwise, with nothing sent).",
+        "operationId": "micropod.v1.CacheService.ReclaimCacheDisks",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.ReclaimCacheDisksRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.ReclaimCacheDisksResponse"
                 }
               }
             }
@@ -930,6 +989,61 @@
         "additionalProperties": false,
         "description": "The persistent cache disk (caches.ext4) as the guest sees it."
       },
+      "micropod.v1.CacheDiskReclaim": {
+        "type": "object",
+        "properties": {
+          "disk": {
+            "type": "string",
+            "title": "disk",
+            "description": "cache or system (the OS disk)."
+          },
+          "path": {
+            "type": "string",
+            "title": "path",
+            "description": "The filesystem's mount point in the guest."
+          },
+          "discardedBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "discarded_bytes",
+            "format": "int64",
+            "description": "What FITRIM discarded: free bytes in groups not trimmed since the\n filesystem was mounted or last freed into. The Mac frees up to that, in\n whole 4 KiB blocks."
+          },
+          "ranges": {
+            "type": "integer",
+            "title": "ranges",
+            "format": "int32",
+            "description": "The ranges (1 GiB each) trimmed."
+          },
+          "durationMs": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "duration_ms",
+            "format": "int64"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "complete",
+            "description": "Every range was trimmed; otherwise its budget or its requester ended\n it, and the next reclaim resumes at the first range left."
+          },
+          "error": {
+            "type": "string",
+            "title": "error"
+          },
+          "unsupported": {
+            "type": "boolean",
+            "title": "unsupported",
+            "description": "The filesystem or its disk takes no discards."
+          }
+        },
+        "title": "CacheDiskReclaim",
+        "additionalProperties": false,
+        "description": "One disk's reclaim."
+      },
       "micropod.v1.CacheEvictionPolicy": {
         "type": "object",
         "properties": {
@@ -977,7 +1091,7 @@
               "null"
             ],
             "title": "live_trim",
-            "description": "In-use Go build caches give up entries nobody used within\n live_trim_idle_seconds (false: they stay whole while held).\n Experimental, and not yet effective for a unit held through\n copy-on-write views (every holder on a rig with the sealed Go store).\n Changed only on the owner's private socket, as are\n live_trim_idle_seconds, protected_scopes and tools' live_trim."
+            "description": "In-use Go build caches give up entries nobody used within\n live_trim_idle_seconds (false: they stay whole while held).\n Experimental and off by default; only for units held by writers bound to\n the store, never through copy-on-write views (every holder on a rig with\n the sealed Go store).\n Changed only on the owner's private socket, as are\n live_trim_idle_seconds, protected_scopes and tools' live_trim."
           },
           "liveTrimIdleSeconds": {
             "type": [
@@ -1333,11 +1447,23 @@
               "$ref": "#/components/schemas/micropod.v1.CacheJanitorPass"
             },
             "title": "recent"
+          },
+          "lastReclaim": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CacheReclaim"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "last_reclaim",
+            "description": "The latest reclaim of freed space for the Mac, the janitor's or a\n requested one. Absent before the first this boot, and from guests that\n predate reclaims."
           }
         },
         "title": "CacheJanitor",
         "additionalProperties": false,
-        "description": "The janitor: its schedule, when it runs next and its latest passes."
+        "description": "The janitor: its schedule, when it runs next, its latest passes and the\n latest reclaim."
       },
       "micropod.v1.CacheJanitorPass": {
         "type": "object",
@@ -1446,6 +1572,15 @@
             ],
             "title": "free_after_bytes",
             "format": "int64"
+          },
+          "reclaimedBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "reclaimed_bytes",
+            "format": "int64",
+            "description": "What the reclaim after the pass discarded for the Mac to free, when one\n ran."
           }
         },
         "title": "CacheJanitorPass",
@@ -1915,7 +2050,7 @@
             ],
             "title": "pinned_bytes",
             "format": "int64",
-            "description": "The rest, by why (in-use, in-use-recent, dirty, protected), and the\n largest pinned units."
+            "description": "The rest, by why (in-use, in-use-recent, dirty, protected,\n view-upper), and the largest pinned units."
           },
           "pinnedByReason": {
             "type": "object",
@@ -2054,6 +2189,42 @@
         },
         "title": "CachePruneAction",
         "additionalProperties": false
+      },
+      "micropod.v1.CacheReclaim": {
+        "type": "object",
+        "properties": {
+          "unix": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "unix",
+            "format": "int64"
+          },
+          "trigger": {
+            "type": "string",
+            "title": "trigger",
+            "description": "janitor (on its own, once its passes have freed 1 GiB) or request."
+          },
+          "discardedBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "discarded_bytes",
+            "format": "int64"
+          },
+          "disks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.CacheDiskReclaim"
+            },
+            "title": "disks"
+          }
+        },
+        "title": "CacheReclaim",
+        "additionalProperties": false,
+        "description": "One reclaim: what FITRIM discarded on each disk, for the Mac to free."
       },
       "micropod.v1.CacheScopeEviction": {
         "type": "object",
@@ -2231,7 +2402,7 @@
               "type": "string"
             },
             "title": "features",
-            "description": "What the guest's cache routes can do beyond the first release's:\n cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim.\n Capabilities, not settings (live_trim is the setting). Empty for a guest\n or host that predates them."
+            "description": "What the guest's cache routes can do beyond the first release's:\n cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim,\n cache-reclaim.\n Capabilities, not settings (live_trim is the setting). Empty for a guest\n or host that predates them."
           },
           "liveTrim": {
             "type": "string",
@@ -2362,6 +2533,16 @@
             ],
             "title": "dirty_count",
             "format": "int32"
+          },
+          "viewUpperBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "view_upper_bytes",
+            "format": "int64",
+            "description": "The units' view_upper_bytes, beside total_bytes."
           }
         },
         "title": "CacheTotals",
@@ -2500,6 +2681,16 @@
             ],
             "title": "live_trim",
             "description": "The unit's kind may lose cold entries while in use under the policy."
+          },
+          "viewUpperBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "view_upper_bytes",
+            "format": "int64",
+            "description": "What the copy-on-write views of the unit hold in their uppers on the\n cache disk: trusted writers' new entries over the sealed store, which\n reach the store only when each container exits. Not in `bytes`, and no\n pass can free it (pinned as view-upper)."
           }
         },
         "title": "CacheUnit",
@@ -3174,6 +3365,55 @@
           }
         },
         "title": "SkippedEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.ReclaimCacheDisksRequest": {
+        "type": "object",
+        "properties": {
+          "system": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "system",
+            "description": "Also the OS disk (what images, containers and their writes free there)."
+          },
+          "budgetSeconds": {
+            "exclusiveMinimum": 0,
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "budget_seconds",
+            "format": "int64",
+            "description": "How long it may run; the default and the most is the policy's pass\n budget (eviction.pass_budget_seconds, 120 by default). A disk it does\n not finish is resumed where it stopped by the next reclaim."
+          }
+        },
+        "title": "ReclaimCacheDisksRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.ReclaimCacheDisksResponse": {
+        "type": "object",
+        "properties": {
+          "discardedBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "discarded_bytes",
+            "format": "int64",
+            "description": "What FITRIM discarded on every disk, for the Mac to free."
+          },
+          "disks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.CacheDiskReclaim"
+            },
+            "title": "disks"
+          }
+        },
+        "title": "ReclaimCacheDisksResponse",
         "additionalProperties": false
       },
       "micropod.v1.SampleCacheDedupeRequest": {

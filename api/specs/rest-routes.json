@@ -60,6 +60,11 @@
     "description": "One pass to a target (targetFreeBytes: free bytes on the cache disk; maxBytes: bytes the stores use), narrowed by scope, tool or unit; never past the target; a dry run unless dryRun is false."
   },
   {
+    "method": "POST",
+    "path": "/v1/caches/reclaim",
+    "description": "Give the Mac back the space the caches freed: FITRIM of the cache disk ({system: true} also the OS disk) within budgetSeconds (default and most: the janitor's pass budget); only blocks the filesystem reports free are discarded."
+  },
+  {
     "method": "GET",
     "path": "/v1/caches/policy",
     "description": "Read the active shared cache retention and trust policy (imageNames as machine.json says, imageNamesApplied as the running guest applies it)."

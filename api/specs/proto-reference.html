@@ -877,6 +877,10 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.CacheDiskReclaim"><span class="badge">M</span>CacheDiskReclaim</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.CacheEvictionPolicy"><span class="badge">M</span>CacheEvictionPolicy</a>
                 </li>
               
@@ -958,6 +962,10 @@
               
                 <li>
                   <a href="#micropod.v1.CachePruneAction"><span class="badge">M</span>CachePruneAction</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheReclaim"><span class="badge">M</span>CacheReclaim</a>
                 </li>
               
                 <li>
@@ -1046,6 +1054,14 @@
               
                 <li>
                   <a href="#micropod.v1.PruneCachesResponse.SkippedEntry"><span class="badge">M</span>PruneCachesResponse.SkippedEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.ReclaimCacheDisksRequest"><span class="badge">M</span>ReclaimCacheDisksRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.ReclaimCacheDisksResponse"><span class="badge">M</span>ReclaimCacheDisksResponse</a>
                 </li>
               
                 <li>
@@ -8723,6 +8739,82 @@ Fails with `not_found` when no container has that ID.</p></td>
 
         
       
+        <h3 id="micropod.v1.CacheDiskReclaim">CacheDiskReclaim</h3>
+        <p>One disk's reclaim.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>disk</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>cache or system (the OS disk). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>path</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>The filesystem&#39;s mount point in the guest. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>discarded_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>What FITRIM discarded: free bytes in groups not trimmed since the
+filesystem was mounted or last freed into. The Mac frees up to that, in
+whole 4 KiB blocks. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>ranges</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p>The ranges (1 GiB each) trimmed. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>duration_ms</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>complete</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Every range was trimmed; otherwise its budget or its requester ended
+it, and the next reclaim resumes at the first range left. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>error</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unsupported</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>The filesystem or its disk takes no discards. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.CacheEvictionPolicy">CacheEvictionPolicy</h3>
         <p>machine.json `cache.eviction`. Every field is optional; unset is its</p><p>default (in parentheses).</p>
 
@@ -8769,8 +8861,9 @@ most a tenth of the disk, above it). </p></td>
                   <td>optional</td>
                   <td><p>In-use Go build caches give up entries nobody used within
 live_trim_idle_seconds (false: they stay whole while held).
-Experimental, and not yet effective for a unit held through
-copy-on-write views (every holder on a rig with the sealed Go store).
+Experimental and off by default; only for units held by writers bound to
+the store, never through copy-on-write views (every holder on a rig with
+the sealed Go store).
 Changed only on the owner&#39;s private socket, as are
 live_trim_idle_seconds, protected_scopes and tools&#39; live_trim. </p></td>
                 </tr>
@@ -9157,7 +9250,7 @@ before its cap evicts it on a pass with no space to free (21600). </p></td>
         
       
         <h3 id="micropod.v1.CacheJanitor">CacheJanitor</h3>
-        <p>The janitor: its schedule, when it runs next and its latest passes.</p>
+        <p>The janitor: its schedule, when it runs next, its latest passes and the</p><p>latest reclaim.</p>
 
         
           <table class="field-table">
@@ -9206,6 +9299,15 @@ before its cap evicts it on a pass with no space to free (21600). </p></td>
                   <td><a href="#micropod.v1.CacheJanitorPass">CacheJanitorPass</a></td>
                   <td>repeated</td>
                   <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last_reclaim</td>
+                  <td><a href="#micropod.v1.CacheReclaim">CacheReclaim</a></td>
+                  <td>optional</td>
+                  <td><p>The latest reclaim of freed space for the Mac, the janitor&#39;s or a
+requested one. Absent before the first this boot, and from guests that
+predate reclaims. </p></td>
                 </tr>
               
             </tbody>
@@ -9314,6 +9416,14 @@ before its cap evicts it on a pass with no space to free (21600). </p></td>
                   <td><a href="#uint64">uint64</a></td>
                   <td></td>
                   <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reclaimed_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>What the reclaim after the pass discarded for the Mac to free, when one
+ran. </p></td>
                 </tr>
               
             </tbody>
@@ -9902,8 +10012,8 @@ and the cold entries live trim could take from units in use. </p></td>
                   <td>pinned_bytes</td>
                   <td><a href="#uint64">uint64</a></td>
                   <td></td>
-                  <td><p>The rest, by why (in-use, in-use-recent, dirty, protected), and the
-largest pinned units. </p></td>
+                  <td><p>The rest, by why (in-use, in-use-recent, dirty, protected,
+view-upper), and the largest pinned units. </p></td>
                 </tr>
               
                 <tr>
@@ -10061,6 +10171,51 @@ the same in words. </p></td>
                   <td>why</td>
                   <td><a href="#string">string</a></td>
                   <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheReclaim">CacheReclaim</h3>
+        <p>One reclaim: what FITRIM discarded on each disk, for the Mac to free.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>unix</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>trigger</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>janitor (on its own, once its passes have freed 1 GiB) or request. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>discarded_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>disks</td>
+                  <td><a href="#micropod.v1.CacheDiskReclaim">CacheDiskReclaim</a></td>
+                  <td>repeated</td>
                   <td><p> </p></td>
                 </tr>
               
@@ -10269,7 +10424,8 @@ predate it. </p></td>
                   <td><a href="#string">string</a></td>
                   <td>repeated</td>
                   <td><p>What the guest&#39;s cache routes can do beyond the first release&#39;s:
-cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim.
+cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim,
+cache-reclaim.
 Capabilities, not settings (live_trim is the setting). Empty for a guest
 or host that predates them. </p></td>
                 </tr>
@@ -10449,6 +10605,13 @@ live-trimmed at all). </p></td>
                   <td><p> </p></td>
                 </tr>
               
+                <tr>
+                  <td>view_upper_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>The units&#39; view_upper_bytes, beside total_bytes. </p></td>
+                </tr>
+              
             </tbody>
           </table>
 
@@ -10592,6 +10755,16 @@ the live-trim idle age: what a live trim could take while it is in use. </p></td
                   <td><a href="#bool">bool</a></td>
                   <td>optional</td>
                   <td><p>The unit&#39;s kind may lose cold entries while in use under the policy. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>view_upper_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>What the copy-on-write views of the unit hold in their uppers on the
+cache disk: trusted writers&#39; new entries over the sealed store, which
+reach the store only when each container exits. Not in `bytes`, and no
+pass can free it (pinned as view-upper). </p></td>
                 </tr>
               
             </tbody>
@@ -11429,6 +11602,70 @@ target for that. </p></td>
 
         
       
+        <h3 id="micropod.v1.ReclaimCacheDisksRequest">ReclaimCacheDisksRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>system</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td>optional</td>
+                  <td><p>Also the OS disk (what images, containers and their writes free there). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>budget_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td>optional</td>
+                  <td><p>How long it may run; the default and the most is the policy&#39;s pass
+budget (eviction.pass_budget_seconds, 120 by default). A disk it does
+not finish is resumed where it stopped by the next reclaim. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.ReclaimCacheDisksResponse">ReclaimCacheDisksResponse</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>discarded_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p>What FITRIM discarded on every disk, for the Mac to free. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>disks</td>
+                  <td><a href="#micropod.v1.CacheDiskReclaim">CacheDiskReclaim</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.SampleCacheDedupeRequest">SampleCacheDedupeRequest</h3>
         <p></p>
 
@@ -12166,6 +12403,20 @@ that a server that predates it answers `unimplemented` instead of
 reading a narrowed request as a wider prune; it is sent to the guest
 only when the guest names the `cache-trim` feature (`failed_precondition`
 otherwise, with nothing sent).</p></td>
+              </tr>
+            
+              <tr>
+                <td>ReclaimCacheDisks</td>
+                <td><a href="#micropod.v1.ReclaimCacheDisksRequest">ReclaimCacheDisksRequest</a></td>
+                <td><a href="#micropod.v1.ReclaimCacheDisksResponse">ReclaimCacheDisksResponse</a></td>
+                <td><p>Give the Mac back the space the caches freed (POST /v1/caches/reclaim):
+FITRIM of the cache disk&#39;s filesystem, and of the OS disk&#39;s with
+`system`, so the machine&#39;s sparse disk images drop the blocks the guest
+holds free. Only blocks the filesystem reports free are discarded. One
+at a time (`failed_precondition` while another runs); it runs for at
+most its budget, and the next one resumes where it stopped. Sent to the
+guest only when the guest names the `cache-reclaim` feature
+(`failed_precondition` otherwise, with nothing sent).</p></td>
               </tr>
             
           </tbody>
