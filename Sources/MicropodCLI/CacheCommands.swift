@@ -83,9 +83,9 @@ enum CacheCommands {
                                     idle age, another kind only once unused for --cap-idle,
                                     default 6h), --live-trim whether in-use Go build caches give
                                     up entries unused for --live-trim-idle (experimental, off by
-                                    default, and not yet effective under copy-on-write views,
-                                    which every holder is on a rig with the sealed Go store;
-                                    idle age 24h, at least 6h), --janitor-interval and --janitor-budget how
+                                    default; turn it on for one rig at a time, by the rollout
+                                    guide in docs/shared-engine-rig.md; idle age 24h, at least
+                                    6h), --janitor-interval and --janitor-budget how
                                     often a pass runs and how long it may take, --protect-scopes
                                     the scopes no pass touches, and per scope or tool kind a cap
                                     or priority. `default` restores a knob's default; `show`
@@ -372,7 +372,7 @@ enum CacheCommands {
     /// print it.
     static func liveTrimLine(_ state: String) -> String {
         state == "on"
-            ? "on (experimental; a unit held through copy-on-write views is not trimmed yet)"
+            ? "on (experimental; in-use Go caches give up entries unused for the idle age where their holders allow it)"
             : "\(state) (experimental; in-use units stay whole until their containers release them)"
     }
 

@@ -69,6 +69,8 @@ type cacheMetrics struct {
 	// liveTrimmedBytes count what live trims took from units in use.
 	janitor                                       []janitorPassRecord
 	liveTrims, liveTrimmedFiles, liveTrimmedBytes uint64
+	// What live trims' guards did (recordLiveTrimSafety).
+	liveTrimRestored, liveTrimOrphans, liveTrimStopped, liveTrimDrops uint64
 }
 
 // evictionsRecentMax bounds evictions.recent in GET /micropod/caches.
@@ -375,6 +377,10 @@ func (m *cacheMetrics) snapshot() map[string]any {
 		"cache_live_trims":          m.liveTrims,
 		"cache_live_trimmed_files":  m.liveTrimmedFiles,
 		"cache_live_trimmed_bytes":  m.liveTrimmedBytes,
+		"cache_live_trim_restored":  m.liveTrimRestored,
+		"cache_live_trim_orphans":   m.liveTrimOrphans,
+		"cache_live_trim_stopped":   m.liveTrimStopped,
+		"cache_live_trim_drops":     m.liveTrimDrops,
 		"cache_last_sweep_unix":     m.lastSweepUnix,
 		"cache_prune_skipped_dirty": m.pruneSkippedDirty,
 		"cache_discarded_at_start":  uint64(len(discarded)),

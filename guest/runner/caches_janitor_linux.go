@@ -304,6 +304,22 @@ func (m *cacheMetrics) recordLiveTrim(bytes, files uint64) {
 	m.liveTrimmedFiles += files
 }
 
+// recordLiveTrimSafety counts what a live trim's guards did: entries put
+// back from quarantine (cache_live_trim_restored), entries a view copied up
+// as they went (cache_live_trim_orphans: each is an EIO in that view), trims
+// stopped because their holders changed (cache_live_trim_stopped) and
+// dentry-cache drops (cache_live_trim_drops).
+func (m *cacheMetrics) recordLiveTrimSafety(o liveTrimOutcome) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.liveTrimRestored += o.restored
+	m.liveTrimOrphans += o.orphans
+	m.liveTrimDrops += uint64(o.drops)
+	if o.stopped != "" {
+		m.liveTrimStopped++
+	}
+}
+
 // janitorHasWork reports whether a pass could find anything to do without
 // measuring the stores: a budget, an age, the disk under its reserve, a scope
 // cap, or a unit that may be over its cap. The last is decided from the last
@@ -678,6 +694,7 @@ func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
 			}
 			run(why)
 		case <-poll.C:
+			cacheClock.observe() // a forward step of the wall clock (the Mac slept)
 			if iv := s.cachePolicy.get().eviction().interval(); iv != interval {
 				backoff = 0
 				rearm() // the policy changed the interval

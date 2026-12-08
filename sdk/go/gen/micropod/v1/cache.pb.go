@@ -1621,8 +1621,8 @@ type CacheEvictionPolicy struct {
 	TargetFreeBytes *uint64 `protobuf:"varint,4,opt,name=target_free_bytes,json=targetFreeBytes,proto3,oneof" json:"target_free_bytes,omitempty"`
 	// In-use Go build caches give up entries nobody used within
 	// live_trim_idle_seconds (false: they stay whole while held).
-	// Experimental, and not yet effective for a unit held through
-	// copy-on-write views (every holder on a rig with the sealed Go store).
+	// Experimental and off by default: on for one rig at a time, by the
+	// rollout guide in docs/shared-engine-rig.md.
 	// Changed only on the owner's private socket, as are
 	// live_trim_idle_seconds, protected_scopes and tools' live_trim.
 	LiveTrim *bool `protobuf:"varint,5,opt,name=live_trim,json=liveTrim,proto3,oneof" json:"live_trim,omitempty"`

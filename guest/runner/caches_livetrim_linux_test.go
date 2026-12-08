@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,9 @@ type liveRig struct {
 	eng   *dockerEngine
 	total uint64
 	file  string
+	// drops counts the dentry-cache drops of live trims (none reach the
+	// kernel unless a test puts the real one back).
+	drops int
 }
 
 func newLiveRig(t *testing.T, total, reserve uint64, policy string) *liveRig {
@@ -39,6 +43,9 @@ func newLiveRig(t *testing.T, total, reserve uint64, policy string) *liveRig {
 	}
 	r.setPolicy(policy)
 	r.eng = &dockerEngine{cachePolicy: policyLoader{path: r.file}}
+	origDrop := dropDentryCaches
+	dropDentryCaches = func() error { r.drops++; return nil }
+	t.Cleanup(func() { dropDentryCaches = origDrop })
 	cacheJanitor.setHeld(nil)
 	t.Cleanup(func() { cacheJanitor.setHeld(nil) })
 	return r
@@ -409,21 +416,12 @@ func TestLiveTrimHonoursViewsAndHoldersItCannotSee(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteTrimHolder("v", "gobuild", lock, trimHolder{mode: trimHolderView, upper: upper})
-	// Under live views a store is not trimmed until the view race is
-	// closed: the unit stays whole and says why.
-	if a := trim(); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "copy-on-write view(s) of the store are mounted") || !strings.Contains(a.Why, "not yet race-free") {
-		t.Fatalf("view holder with views refused: %+v", a)
-	}
-	if g := liveTrimGateFor(r.eng.cachePolicy.get(), "v", "gobuild"); g.OK || g.Views != 1 {
+	// A view's copied-up and whited-out entries are honoured (the guards
+	// around the removal: TestLiveTrimLooksAtHoldersThatAttachMidPass, and
+	// on a real overlay TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData).
+	if g := liveTrimGateFor(r.eng.cachePolicy.get(), "v", "gobuild"); !g.OK || g.Views != 1 {
 		t.Fatalf("gate under a view: %+v", g)
 	}
-	if p := r.eng.inspectCaches(true).Pressure; p == nil || p.PinnedByReason[pinInUse] == 0 {
-		t.Fatalf("pressure under a view: %+v", p)
-	}
-	// What the follow-up lifts it to: a view's copied-up and whited-out
-	// entries are honoured.
-	liveTrimUnderViews = true
-	defer func() { liveTrimUnderViews = false }()
 	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -496,13 +494,13 @@ func TestCapsPriorityAndProtectedScopes(t *testing.T) {
 	r := newLiveRig(t, 1<<40, 4*mib, `{"maxBytes":20971520,"eviction":{
 		"protectedScopes":["keep"],
 		"scopes":{"low":{"priority":-10},"capped":{"capBytes":67108864}}}}`)
-	// Unit cap: half of 20 MiB.
+	// Unit cap: half of 20 MiB. Released over a day ago (an idle Go build
+	// cache's entries count as unused for the idle age only once the unit
+	// has been).
 	for i := range 16 {
 		r.entry("gb", i, mib, time.Duration(25+i)*time.Hour)
 	}
-	if err := touchUsed("gb", "gobuild"); err != nil {
-		t.Fatal(err)
-	}
+	r.unit("gb", "gobuild", 0, 25*time.Hour)
 	r.unit("mods", "gomod", 12*mib, time.Minute)
 	r.unit("keep", "npm", 11*mib, 100*time.Hour)
 	r.unit("low", "npm", mib, time.Minute)
@@ -558,9 +556,7 @@ func TestCapsPriorityAndProtectedScopes(t *testing.T) {
 	for i := range 3 {
 		r.entry("capped", 100+i, 32*mib, time.Duration(25+i)*time.Hour)
 	}
-	if err := touchUsed("capped", "gobuild"); err != nil {
-		t.Fatal(err)
-	}
+	r.unit("capped", "gobuild", 0, 25*time.Hour)
 	r.setPolicy(`{"eviction":{"unitCapPct":0,"scopes":{"capped":{"capBytes":67108864}}}}`)
 	res, err = r.eng.pruneCaches(context.Background(), cachePruneRequest{Reason: "test", janitor: true}, 0)
 	if err != nil {
@@ -774,5 +770,230 @@ func TestJanitorLiveTrimsTheHeldGoBuildCacheThatFilledTheDisk(t *testing.T) {
 	}
 	if !capLive {
 		t.Fatalf("no live trim for its cap in %+v", r.eng.metrics.cache.evictionSummary().Recent)
+	}
+}
+
+// useLiveTrimPace shortens a live trim's batches and its wait for a holder,
+// and clears the test hooks afterwards.
+func useLiveTrimPace(t *testing.T, batch int, wait time.Duration) {
+	t.Helper()
+	prevBatch, prevWait := liveTrimBatch, liveTrimHolderWait
+	liveTrimBatch, liveTrimHolderWait = batch, wait
+	t.Cleanup(func() {
+		liveTrimBatch, liveTrimHolderWait = prevBatch, prevWait
+		liveTrimBeforeTake, liveTrimBeforeRemoval = nil, nil
+	})
+}
+
+// A view is recorded with its upper, and the unit's generation moves, before
+// the view is mounted: a live trim that runs while a container starts knows
+// the upper before anything can be copied up into it.
+func TestAViewIsRecordedBeforeItIsMounted(t *testing.T) {
+	r := newLiveRig(t, 1<<40, 4*mib, `{"eviction":{"unitCapPct":0,"liveTrim":true}}`)
+	r.entry("rv", 1, 4096, 30*time.Hour)
+	if err := touchUsed("rv", "gobuild"); err != nil {
+		t.Fatal(err)
+	}
+	fakeViews(t)
+	inner := cacheOverlayMount
+	var atMount []trimHolder
+	var genAt uint64
+	cacheOverlayMount = func(lowers []string, base string, o cacheViewOptions) (string, error) {
+		if strings.HasSuffix(base, "-gobuild") {
+			atMount, genAt = recordedTrimHolders("rv", "gobuild"), trimHoldersGen("rv", "gobuild")
+		}
+		return inner(lowers, base, o)
+	}
+	before := trimHoldersGen("rv", "gobuild")
+	plan := untrustedGoPlan(t, "rv")
+	shim := filepath.Join(t.TempDir(), "c0ffee0reader", "shim")
+	a := openCacheMounts(&plan, shim)
+	defer a.close()
+	want := filepath.Join(shim, "cow-rv-gobuild", "upper")
+	if len(atMount) != 1 || atMount[0].mode != trimHolderView || atMount[0].upper != want || atMount[0].who != "c0ffee0reade" || genAt <= before {
+		t.Fatalf("recorded at the mount: %+v (gen %d -> %d), want the view with upper %s", atMount, before, genAt, want)
+	}
+	// Recorded again as what it became, which changes nothing.
+	if got := recordedTrimHolders("rv", "gobuild"); len(got) != 1 || got[0] != atMount[0] {
+		t.Fatalf("after the start: %+v", got)
+	}
+}
+
+// A holder that attaches during a pass is looked at before anything more is
+// removed: a read-only bind stops the trim and every entry it had taken out
+// goes back; a view the trim learns of before it takes the entry the view
+// copied up leaves that entry in place; a start between its lock and its view
+// is waited for; a holder that never shows up stops the trim.
+func TestLiveTrimLooksAtHoldersThatAttachMidPass(t *testing.T) {
+	setup := func(t *testing.T, scope string, n int) (*liveRig, []string) {
+		r := newLiveRig(t, 1<<40, 4*mib, `{"eviction":{"unitCapPct":0,"liveTrim":true}}`)
+		useLiveTrimPace(t, 2, 200*time.Millisecond)
+		r.hold(scope)
+		var entries []string
+		for i := range n {
+			entries = append(entries, r.entry(scope, i, 4096, time.Duration(40-i)*time.Hour))
+		}
+		return r, entries
+	}
+	prune := func(t *testing.T, r *liveRig, scope string) cachePruneAction {
+		t.Helper()
+		res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return actionOf(res, scope, "gobuild")
+	}
+	attach := func(t *testing.T, scope string, h *trimHolder) *os.File {
+		t.Helper()
+		lock, err := unitLock(scope, "gobuild", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { forgetTrimHolder(scope, "gobuild", lock); lock.Close() })
+		if h != nil {
+			noteTrimHolder(scope, "gobuild", lock, *h)
+		}
+		return lock
+	}
+
+	t.Run("read-only bind", func(t *testing.T) {
+		r, entries := setup(t, "mro", 6)
+		attached := false
+		liveTrimBeforeRemoval = func([]string) {
+			if !attached {
+				attached = true
+				attach(t, "mro", &trimHolder{mode: trimHolderReadOnly})
+			}
+		}
+		a := prune(t, r, "mro")
+		for _, p := range entries {
+			if !exists(p) {
+				t.Fatalf("%s went after a read-only holder attached", p)
+			}
+		}
+		if !strings.Contains(a.Why, "read-only") {
+			t.Fatalf("action %+v: want why the pass stopped", a)
+		}
+		m := r.eng.metrics.cache.snapshot()
+		if m["cache_live_trim_stopped"] != uint64(1) || m["cache_live_trim_restored"] != uint64(2) {
+			t.Fatalf("stopped %v restored %v", m["cache_live_trim_stopped"], m["cache_live_trim_restored"])
+		}
+	})
+
+	t.Run("a view it learns of", func(t *testing.T) {
+		r, entries := setup(t, "mview", 6)
+		upper := t.TempDir()
+		used := filepath.Base(entries[4])
+		writeAged(t, filepath.Join(upper, used[:2], used), 0, 0)
+		liveTrimBeforeTake = func(name string) {
+			if name == filepath.Base(entries[3]) {
+				attach(t, "mview", &trimHolder{mode: trimHolderView, upper: upper})
+			}
+		}
+		a := prune(t, r, "mview")
+		if !exists(entries[4]) || a.Files != 5 {
+			t.Fatalf("action %+v; the entry the new view copied up is there: %v", a, exists(entries[4]))
+		}
+		// Looked at before it was taken out: never in quarantine.
+		if m := r.eng.metrics.cache.snapshot(); m["cache_live_trim_restored"] != uint64(0) || r.drops == 0 {
+			t.Fatalf("restored %v, drops %d", m["cache_live_trim_restored"], r.drops)
+		}
+	})
+
+	t.Run("a start between its lock and its view", func(t *testing.T) {
+		r, entries := setup(t, "mstart", 4)
+		liveTrimBeforeRemoval = func([]string) {
+			if liveTrimBeforeRemoval == nil {
+				return
+			}
+			liveTrimBeforeRemoval = nil
+			lock := attach(t, "mstart", nil)
+			go func() {
+				time.Sleep(50 * time.Millisecond)
+				noteTrimHolder("mstart", "gobuild", lock, trimHolder{mode: trimHolderDirect})
+			}()
+		}
+		a := prune(t, r, "mstart")
+		if a.Action != "live-trimmed" || a.Files != 4 || a.Why != "" {
+			t.Fatalf("action %+v", a)
+		}
+		for _, p := range entries {
+			if exists(p) {
+				t.Fatalf("%s stayed", p)
+			}
+		}
+	})
+
+	t.Run("a holder that never shows up", func(t *testing.T) {
+		r, entries := setup(t, "mghost", 4)
+		liveTrimBeforeRemoval = func([]string) {
+			if liveTrimBeforeRemoval != nil {
+				liveTrimBeforeRemoval = nil
+				attach(t, "mghost", nil)
+			}
+		}
+		a := prune(t, r, "mghost")
+		if !strings.Contains(a.Why, "not ones the engine tracks") {
+			t.Fatalf("action %+v", a)
+		}
+		for _, p := range entries {
+			if !exists(p) {
+				t.Fatalf("%s went with an untracked holder", p)
+			}
+		}
+	})
+}
+
+// Only a trim with a view among its holders drops the dentry cache; a store
+// bound to writers alone needs none.
+func TestLiveTrimDropsDentriesOnlyForViews(t *testing.T) {
+	r := newLiveRig(t, 1<<40, 4*mib, `{"eviction":{"unitCapPct":0,"liveTrim":true}}`)
+	r.hold("dw")
+	r.entry("dw", 1, 4096, 30*time.Hour)
+	if _, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if r.drops != 0 {
+		t.Fatalf("%d drops for a store held by a writer", r.drops)
+	}
+	lock, err := unitLock("dw", "gobuild", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	noteTrimHolder("dw", "gobuild", lock, trimHolder{mode: trimHolderView, upper: t.TempDir()})
+	defer forgetTrimHolder("dw", "gobuild", lock)
+	r.entry("dw", 2, 4096, 30*time.Hour)
+	if _, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if r.drops != 1 {
+		t.Fatalf("%d drops for a store a view holds", r.drops)
+	}
+	// A drop that fails puts the batch back.
+	dropDentryCaches = func() error { return errors.New("denied") }
+	e3 := r.entry("dw", 3, 4096, 30*time.Hour)
+	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := actionOf(res, "dw", "gobuild"); !exists(e3) || !strings.Contains(a.Why, "dentry cache") {
+		t.Fatalf("with no drop: %+v, entry there %v", a, exists(e3))
+	}
+}
+
+// What a trim interrupted by a crash left in quarantine goes at the engine's
+// start, before any container.
+func TestLiveTrimQuarantineIsEmptiedAtStart(t *testing.T) {
+	useFence(t, "boot-a")
+	dir := filepath.Join(liveTrimQuarantineDir(), "s.gobuild.abc")
+	for _, n := range []string{"aa-d", "bb-a"} {
+		writeAged(t, filepath.Join(dir, n), 10, time.Hour)
+	}
+	if n := sweepLiveTrimQuarantine(); n != 2 {
+		t.Fatalf("swept %d", n)
+	}
+	if entries, _ := os.ReadDir(liveTrimQuarantineDir()); len(entries) != 0 {
+		t.Fatalf("left %d", len(entries))
 	}
 }
