@@ -831,6 +831,44 @@ struct HVFWorkerTests {
         #expect(evalOK.verdict == .healthy)
         #expect(evalOK.warnings.isEmpty)
 
+        // Published ports that refused connections since boot: one line says
+        // how many, why, and the port that held the most.
+        var refusing = hv
+        refusing.publishedRefusedNoSlot = 12
+        refusing.publishedRefusedPortShare = 30
+        refusing.publishedRefusalTopPort = 54321
+        refusing.publishedRefusalTopPortFlows = 4096
+        let evalRefusing = CIWorker.evaluateHealth(
+            vmm: .hvf, hypervisor: refusing, kernel: okKernel, nativeOCI: nil, thresholds: obs.health)
+        #expect(evalRefusing.verdict == .degraded)
+        #expect(
+            evalRefusing.warnings == [
+                "published ports refused 42 connection(s) since the machine started: the flow table was full (12), "
+                    + "a port held its share of the flow table (30); top port 54321 held 4096"
+            ])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let healthz = try decoder.decode(
+            CIWorker.HypervisorTelemetry.self,
+            from: Data(
+                #"""
+                {"pid":1,"state":"running","uptime_ms":1.0,"ipa_granule":"16KiB","num_vcpus":4,"vcpus_online":4,
+                 "memory_mib":4096,"guest_ctrl_connected":true,"clock_sync_count":1,"last_clock_sync_unix_secs":1,
+                 "host_phys_footprint_mib":1.0,"host_peak_footprint_mib":1.0,"balloon_reclaimed_mib":0.0,
+                 "blk_read_ops":0,"blk_write_ops":0,"blk_read_bytes":0,"blk_write_bytes":0,"fs_requests":0,
+                 "fs_bytes_read":0,"net_tx_packets":0,"net_tx_bytes":0,"net_rx_packets":0,"net_rx_bytes":0,
+                 "published_binds":1,"published_conns":900000,"published_flows_in_use":4100,
+                 "published_flows_max":16384,"published_flows_high_water":4200,"published_refused_no_slot":0,
+                 "published_refused_port_share":31,"published_syn_timeouts":2,"published_stalled":5,
+                 "published_refusal_top_port":54321,"published_refusal_top_port_flows":4096,"open_fds":4200,
+                 "open_fds_limit":122880,"mmio_exits":0,"wfi_exits":0,"tracing_enabled":false,"sampled_unix_secs":1}
+                """#.utf8))
+        #expect(healthz.publishedFlowsMax == 16384 && healthz.publishedStalled == 5 && healthz.openFdsLimit == 122880)
+        #expect(
+            CIWorker.publishedFlowsWarning(healthz)
+                == "published ports refused 31 connection(s) since the machine started: "
+                + "a port held its share of the flow table (31); top port 54321 held 4096")
+
         let oomKernel = CIWorker.KernelHealthSummary(
             uptimeSeconds: 10, memoryBytes: 4_000_000_000, availableBytes: 400_000_000,
             memoryUsedPct: 90.0, oomKills: 1, cpuPressureSomeUsec: 0, memoryPressureSomeUsec: 0,

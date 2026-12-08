@@ -21,7 +21,9 @@ import (
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
-const portBrokerSocket = "/var/lib/micropod/ports.sock"
+// portBrokerSocket is the Mac's port broker (the VMM), bridged into the
+// machine by guest init. A variable for tests.
+var portBrokerSocket = "/var/lib/micropod/ports.sock"
 
 func tcpPort(key string) (uint16, error) {
 	s, proto, ok := strings.Cut(key, "/")

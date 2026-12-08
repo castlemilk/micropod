@@ -48,6 +48,23 @@ extension CIWorker {
         public let wfiExits: UInt64
         public let tracingEnabled: Bool?
         public let sampledUnixSecs: UInt64
+        /// The published ports' flow table (a VMM before it sends none):
+        /// flows in use, its size and high-water mark, connections refused
+        /// because it was full or their port held its share, SYNs the guest
+        /// never accepted, flows reset because the guest stopped answering,
+        /// and the port holding the most at the latest refusal.
+        public var publishedFlowsInUse: UInt64? = nil
+        public var publishedFlowsMax: UInt64? = nil
+        public var publishedFlowsHighWater: UInt64? = nil
+        public var publishedRefusedNoSlot: UInt64? = nil
+        public var publishedRefusedPortShare: UInt64? = nil
+        public var publishedSynTimeouts: UInt64? = nil
+        public var publishedStalled: UInt64? = nil
+        public var publishedRefusalTopPort: UInt64? = nil
+        public var publishedRefusalTopPortFlows: UInt64? = nil
+        /// micropod-vmm's open descriptors and their limit.
+        public var openFds: UInt64? = nil
+        public var openFdsLimit: UInt64? = nil
 
         public init(
             pid: Int32, state: String, uptimeMs: Double, ipaGranule: String,
@@ -555,6 +572,25 @@ extension CIWorker {
         return String(decoding: body, as: UTF8.self)
     }
 
+    /// The published ports' refusals since the machine started, in one line:
+    /// how many, why, and which port held the most at the latest one; nil
+    /// when none were refused.
+    static func publishedFlowsWarning(_ hv: HypervisorTelemetry) -> String? {
+        let full = hv.publishedRefusedNoSlot ?? 0
+        let share = hv.publishedRefusedPortShare ?? 0
+        guard full + share > 0 else { return nil }
+        var why: [String] = []
+        if full > 0 { why.append("the flow table was full (\(full))") }
+        if share > 0 { why.append("a port held its share of the flow table (\(share))") }
+        var line =
+            "published ports refused \(full + share) connection(s) since the machine started: "
+            + why.joined(separator: ", ")
+        if let port = hv.publishedRefusalTopPort, port > 0, let flows = hv.publishedRefusalTopPortFlows {
+            line += "; top port \(port) held \(flows)"
+        }
+        return line
+    }
+
     static func evaluateHealth(
         vmm: CIWorkerVMM,
         hypervisor: HypervisorTelemetry?,
@@ -589,6 +625,9 @@ extension CIWorker {
                 }
                 if let epochs = hv.fsNotifyEpochResets, epochs > 0 {
                     escalate(.degraded, "Virtio-FS notification queue triggered \(epochs) epoch reset(s)")
+                }
+                if let line = publishedFlowsWarning(hv) {
+                    escalate(.degraded, line)
                 }
             } else {
                 escalate(.degraded, "HVF live telemetry socket is unreachable")

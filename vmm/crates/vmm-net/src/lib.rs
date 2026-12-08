@@ -62,7 +62,28 @@ pub(crate) const TCP_PSH: u8 = 0x08;
 pub(crate) const TCP_ACK: u8 = 0x10;
 
 const EPHEMERAL_BASE: u16 = 32768;
-const MAX_SLOTS: usize = 4096; // Ephemeral ports 32768..36864 -> O(1) direct index
+/// Published flows at once: each holds a slot, which is its source port
+/// toward the guest (`EPHEMERAL_BASE + slot`, 32768..49151) and its O(1)
+/// index. It was 4096 for every published port together, and one port's
+/// churn filled it: every published port then reset every new connection.
+const MAX_SLOTS: usize = 16384;
+/// The most flows one host port may hold: what the whole table held
+/// before, so no single service has less than it had, and a busy or leaking
+/// port leaves the other ports theirs (it is the one refused).
+const PORT_SHARE: usize = 4096;
+/// A flow owing the guest bytes or a FIN, its window open, whose guest has
+/// sent nothing for it this long is dead: it is reset on both sides and its
+/// slot freed. The guest's kernel acknowledges in-window data within its
+/// delayed-ACK time (200 ms at most) whatever its application does, and the
+/// flow retransmits every 200 ms, so a live guest answers about fifty times
+/// in this time; a guest whose VM is paused is not judged.
+const FLOW_STALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// A slot whose flow ended without a clean close (the guest may still hold
+/// the connection: FIN_WAIT2 and TIME_WAIT last 60 s) is not reused for this
+/// long, unless no other slot is free.
+const SLOT_QUARANTINE: Duration = Duration::from_secs(60);
+/// The least time between two log lines of refused or reset connections.
+const FLOW_LOG_EVERY: Duration = Duration::from_secs(10);
 pub(crate) const HOST_WS_SHIFT: u8 = 7; // Window scale 128x (allows up to 8 MiB advertised window)
 const DEFAULT_HOST_RCV_WND: usize = 512 * 1024; // 512 KiB backpressure buffer per flow
 const MAX_TX_INFLIGHT: usize = 512 * 1024; // 512 KiB Host->Guest pipeline (enables 60 KiB GUEST_TSO4 bursts)
@@ -84,6 +105,19 @@ pub struct NetMetrics {
     pub published_conns: AtomicU64,
     /// Published connections the guest never accepted within the handshake timeout.
     pub published_refused: AtomicU64,
+    /// Published connections refused because the flow table was full.
+    pub published_refused_no_slot: AtomicU64,
+    /// Published connections refused because their host port held its share
+    /// of the flow table (`PORT_SHARE`).
+    pub published_refused_port_share: AtomicU64,
+    /// Published flows reset after their guest stopped answering
+    /// (`FLOW_STALL_TIMEOUT`).
+    pub published_stalled: AtomicU64,
+    /// The published flow table as the latest timer pass left it.
+    pub published_flows: Mutex<PublishedFlows>,
+    /// The host port that held the most flows at the latest refusal, and how
+    /// many it held.
+    pub published_refusal_top: Mutex<Option<(u16, u64)>>,
     /// Guest egress connections (TCP connects, UDP datagrams, ICMP echoes)
     /// refused because their destination is one of this Mac's own addresses.
     pub egress_host_refused: AtomicU64,
@@ -94,6 +128,210 @@ pub struct NetMetrics {
     /// by an interface other than the default route's (a vmnet bridge, a
     /// VPN tunnel): a network only this Mac reaches.
     pub egress_host_network_refused: AtomicU64,
+}
+
+/// The published flow table: flows in use by state, its size and each
+/// port's share, the most it has held, slots in quarantine, and the host
+/// ports holding the most flows (most first, at most 5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishedFlows {
+    pub in_use: u64,
+    pub max: u64,
+    pub port_share: u64,
+    pub high_water: u64,
+    pub syn_sent: u64,
+    pub established: u64,
+    pub fin_wait: u64,
+    pub quarantined: u64,
+    pub top_ports: Vec<(u16, u64)>,
+}
+
+impl NetMetrics {
+    /// The published flows and their counters as JSON (the port broker's
+    /// stats answer, and the guest engine's `published_flows`).
+    pub fn published_flows_json(&self) -> String {
+        let f = self.published_flows.lock().unwrap().clone();
+        let top: Vec<String> = f
+            .top_ports
+            .iter()
+            .map(|(port, n)| format!("{{\"port\":{port},\"flows\":{n}}}"))
+            .collect();
+        let last = match *self.published_refusal_top.lock().unwrap() {
+            Some((port, n)) => {
+                format!(",\"refusal_top_port\":{port},\"refusal_top_port_flows\":{n}")
+            }
+            None => String::new(),
+        };
+        format!(
+            "{{\"in_use\":{},\"max\":{},\"port_share\":{},\"high_water\":{},\"syn_sent\":{},\"established\":{},\
+             \"fin_wait\":{},\"quarantined\":{},\"top_ports\":[{}],\"connections\":{},\"refused\":{{\"no_slot\":{},\
+             \"port_share\":{},\"syn_timeout\":{},\"retransmit_giveup\":{}}}{last}}}",
+            f.in_use,
+            f.max,
+            f.port_share,
+            f.high_water,
+            f.syn_sent,
+            f.established,
+            f.fin_wait,
+            f.quarantined,
+            top.join(","),
+            self.published_conns.load(Ordering::Relaxed),
+            self.published_refused_no_slot.load(Ordering::Relaxed),
+            self.published_refused_port_share.load(Ordering::Relaxed),
+            self.published_refused.load(Ordering::Relaxed),
+            self.published_stalled.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// Why a published connection got no flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlowRefusal {
+    /// Every slot is in use.
+    NoSlot,
+    /// Its host port holds `PORT_SHARE` flows.
+    PortShare,
+}
+
+/// The published flows' slots: the free ones, least recently released
+/// first, so a source port is reused as late as it can be; the ones waiting
+/// out `SLOT_QUARANTINE` after an unclean end; and what each host port
+/// holds. Taking and releasing are O(1). Its lock is taken with no flow's
+/// lock held.
+struct FlowSlots {
+    free: VecDeque<usize>,
+    quarantined: VecDeque<(usize, Instant)>,
+    taken: Vec<Option<u16>>,
+    by_port: HashMap<u16, usize>,
+    in_use: usize,
+    high_water: usize,
+    share: usize,
+}
+
+impl FlowSlots {
+    fn new(slots: usize, share: usize) -> Self {
+        Self {
+            free: (0..slots).collect(),
+            quarantined: VecDeque::new(),
+            taken: vec![None; slots],
+            by_port: HashMap::new(),
+            in_use: 0,
+            high_water: 0,
+            share,
+        }
+    }
+
+    /// A slot for a new flow of `port`: the free one released longest ago,
+    /// else, with none free, the one quarantined longest ago.
+    fn take(&mut self, port: u16, now: Instant) -> Result<usize, FlowRefusal> {
+        if self.by_port.get(&port).copied().unwrap_or(0) >= self.share {
+            return Err(FlowRefusal::PortShare);
+        }
+        while let Some(&(slot, until)) = self.quarantined.front() {
+            if until > now {
+                break;
+            }
+            self.quarantined.pop_front();
+            self.free.push_back(slot);
+        }
+        let slot = match self.free.pop_front() {
+            Some(slot) => slot,
+            None => match self.quarantined.pop_front() {
+                Some((slot, _)) => slot,
+                None => return Err(FlowRefusal::NoSlot),
+            },
+        };
+        self.claim(slot, port);
+        Ok(slot)
+    }
+
+    fn claim(&mut self, slot: usize, port: u16) {
+        self.taken[slot] = Some(port);
+        *self.by_port.entry(port).or_default() += 1;
+        self.in_use += 1;
+        self.high_water = self.high_water.max(self.in_use);
+    }
+
+    /// Give `slot` back: to the free ones after a clean close (the guest's
+    /// side is closed or reset), else into quarantine.
+    fn release(&mut self, slot: usize, clean: bool, now: Instant) {
+        let Some(port) = self.taken.get_mut(slot).and_then(Option::take) else {
+            return;
+        };
+        if let Some(n) = self.by_port.get_mut(&port) {
+            *n -= 1;
+            if *n == 0 {
+                self.by_port.remove(&port);
+            }
+        }
+        self.in_use -= 1;
+        if clean {
+            self.free.push_back(slot);
+        } else {
+            self.quarantined.push_back((slot, now + SLOT_QUARANTINE));
+        }
+    }
+
+    /// Take `slot` itself for `port` (a test's flow put in place by hand).
+    #[cfg(test)]
+    fn take_exact(&mut self, slot: usize, port: u16) {
+        self.free.retain(|&s| s != slot);
+        self.claim(slot, port);
+    }
+
+    /// The host ports holding the most flows, most first.
+    fn top_ports(&self, n: usize) -> Vec<(u16, u64)> {
+        let mut ports: Vec<(u16, u64)> =
+            self.by_port.iter().map(|(&p, &c)| (p, c as u64)).collect();
+        ports.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        ports.truncate(n);
+        ports
+    }
+}
+
+/// A log line at most every `FLOW_LOG_EVERY`, counting what happened since
+/// the last one.
+#[derive(Default)]
+struct FlowLog {
+    last: Option<Instant>,
+    pending: u64,
+}
+
+impl FlowLog {
+    /// Counts one; true when a line is due (`pending` then says how many).
+    fn note(&mut self, now: Instant) -> bool {
+        self.pending += 1;
+        if self
+            .last
+            .is_some_and(|at| now.saturating_duration_since(at) < FLOW_LOG_EVERY)
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
+/// Close `fd` with a reset (`SO_LINGER` 0): its client reads a refusal at
+/// once, never an empty answer.
+fn reset_fd(fd: RawFd) {
+    if fd < 0 {
+        return;
+    }
+    let linger = libc::linger {
+        l_onoff: 1,
+        l_linger: 0,
+    };
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            (&linger as *const libc::linger).cast(),
+            std::mem::size_of::<libc::linger>() as libc::socklen_t,
+        );
+        libc::close(fd);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -246,6 +484,11 @@ impl SynHandshake {
         self.targets[..self.count].contains(&ip)
     }
 
+    /// Every address the SYN may have gone to.
+    fn candidates(&self) -> &[Ipv4Addr] {
+        &self.targets[..self.count]
+    }
+
     /// `from` answered the current SYN with a reset: nothing listens there (yet).
     fn on_refused(&mut self, from: Ipv4Addr, now: Instant) -> SynAction {
         if from != self.target() || self.retry_at.is_some() {
@@ -349,11 +592,15 @@ enum BrokerCmd {
     },
 }
 
+/// The port broker frame asking for the published flows' stats: `0, 2`.
+const BROKER_STATS: u16 = 2;
+
 /// Thread-safe handle to register Micropod's `ports.sock` broker on VirtioVsock.
 #[derive(Clone)]
 pub struct PortBrokerHandle {
     cmd_tx: mpsc::Sender<BrokerCmd>,
     kq_fd: Arc<OwnedFd>,
+    metrics: Arc<NetMetrics>,
 }
 
 impl PortBrokerHandle {
@@ -479,6 +726,15 @@ impl PortBrokerHandle {
                 self.wake();
                 let released = matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
                 let _ = stream.write_all(&[if released { 0x52 } else { 0x00 }]);
+                break;
+            }
+            if first == 0 && second == BROKER_STATS {
+                // The published flows and their counters, for the guest
+                // engine's metrics: a 4-byte big-endian length, then JSON.
+                // A broker before this closes the stream (second < 1024).
+                let body = self.metrics.published_flows_json();
+                let _ = stream.write_all(&(body.len() as u32).to_be_bytes());
+                let _ = stream.write_all(body.as_bytes());
                 break;
             }
             if second < 1024 {
@@ -1048,6 +1304,8 @@ struct TcpFlow {
     guest_fin: bool,
     bytes_relayed: u64,
     last_tx: Instant,
+    /// When the guest last sent a segment for this flow (FLOW_STALL_TIMEOUT).
+    last_guest: Instant,
     fin_time: Option<Instant>,
 }
 
@@ -1090,6 +1348,7 @@ impl TcpFlow {
             guest_fin: false,
             bytes_relayed: 0,
             last_tx: Instant::now(),
+            last_guest: Instant::now(),
             fin_time: None,
         }
     }
@@ -1106,22 +1365,19 @@ impl TcpFlow {
     /// Close the host client with a reset (`SO_LINGER` 0) so a connection the
     /// guest never accepted reads as refused rather than as an empty response.
     fn reset_host(&mut self) {
-        if self.host_fd >= 0 {
-            let linger = libc::linger {
-                l_onoff: 1,
-                l_linger: 0,
-            };
-            unsafe {
-                libc::setsockopt(
-                    self.host_fd,
-                    libc::SOL_SOCKET,
-                    libc::SO_LINGER,
-                    (&linger as *const libc::linger).cast(),
-                    std::mem::size_of::<libc::linger>() as libc::socklen_t,
-                );
-            }
-        }
-        self.close_fd();
+        reset_fd(self.host_fd);
+        self.host_fd = -1;
+    }
+
+    /// The flow owes the guest bytes or a FIN it can send now, and the guest
+    /// has said nothing for it for FLOW_STALL_TIMEOUT. A zero window owes
+    /// nothing: the guest's application has not read yet.
+    fn stalled(&self, now: Instant) -> bool {
+        let owed =
+            self.snd_una != self.snd_nxt || (!self.tx_unacked.is_empty() && self.snd_wnd > 0);
+        self.state != TcpState::SynSent
+            && owed
+            && now.saturating_duration_since(self.last_guest) >= FLOW_STALL_TIMEOUT
     }
 
     #[inline]
@@ -1189,7 +1445,9 @@ struct NetShared {
     tx_states: Vec<(Mutex<TxQueueShared>, Condvar)>,
     flows: Vec<Mutex<Option<TcpFlow>>>,
     active_slots: Mutex<HashSet<usize>>,
-    next_slot: AtomicU32,
+    slots: Mutex<FlowSlots>,
+    refusal_log: Mutex<FlowLog>,
+    stall_log: Mutex<FlowLog>,
     next_iss: AtomicU32,
     /// Guest address that last accepted each published guest port, and the most
     /// recent such address overall (the first guess for a newly bound port).
@@ -1246,6 +1504,10 @@ impl NetShared {
         };
         drop(guard);
         self.active_slots.lock().unwrap().remove(&slot);
+        self.slots
+            .lock()
+            .unwrap()
+            .release(slot, true, Instant::now());
         self.send_tcp(
             Some(slot),
             flow.peer(),
@@ -1260,11 +1522,154 @@ impl NetShared {
         )
     }
 
-    /// Drop the flow in `slot` without telling the guest (it already closed or reset).
-    fn release_flow(&self, slot: usize, mut guard: MutexGuard<'_, Option<TcpFlow>>) {
+    /// Drop the flow in `slot` without telling the guest: it closed or reset
+    /// (`clean`), or it may still hold the connection, and the slot waits
+    /// out `SLOT_QUARANTINE` before its source port is used again.
+    fn release_flow(&self, slot: usize, mut guard: MutexGuard<'_, Option<TcpFlow>>, clean: bool) {
         *guard = None;
         drop(guard);
         self.active_slots.lock().unwrap().remove(&slot);
+        self.slots
+            .lock()
+            .unwrap()
+            .release(slot, clean, Instant::now());
+    }
+
+    /// Give up the handshake of the flow in `slot`: reset its host client
+    /// (a refusal), and reset the guest at every address the SYN went to,
+    /// so a SYN-ACK that comes late leaves no half-open connection on the
+    /// source port the slot's next flow uses.
+    fn give_up_handshake(&self, slot: usize, mut guard: MutexGuard<'_, Option<TcpFlow>>) -> u32 {
+        let Some(mut flow) = guard.take() else {
+            return 0;
+        };
+        drop(guard);
+        flow.reset_host();
+        let mut mask = 0;
+        for &guest_ip in flow.handshake.candidates() {
+            let peer = FlowPeer {
+                guest_ip,
+                local_port: flow.local_port,
+                guest_port: flow.guest_port,
+            };
+            mask |= self.send_tcp(
+                Some(slot),
+                peer,
+                flow.snd_nxt,
+                0,
+                TCP_RST,
+                0,
+                &[],
+                None,
+                true,
+                false,
+            );
+        }
+        self.active_slots.lock().unwrap().remove(&slot);
+        self.slots
+            .lock()
+            .unwrap()
+            .release(slot, true, Instant::now());
+        self.metrics
+            .published_refused
+            .fetch_add(1, Ordering::Relaxed);
+        mask
+    }
+
+    /// Take a slot for a connection a published listener accepted on
+    /// `host_port` (its socket `fd`) and send its SYN; or refuse it with a
+    /// reset, counted and logged (`note_refusal`). Returns the RX queues to
+    /// raise.
+    fn open_published_flow(
+        &self,
+        host_port: u16,
+        guest_port: u16,
+        fd: RawFd,
+    ) -> Result<(usize, u32), FlowRefusal> {
+        let taken = self.slots.lock().unwrap().take(host_port, Instant::now());
+        let slot = match taken {
+            Ok(slot) => slot,
+            Err(refusal) => {
+                reset_fd(fd);
+                self.note_refusal(refusal, host_port);
+                return Err(refusal);
+            }
+        };
+        let iss = self.next_iss.fetch_add(65537, Ordering::Relaxed);
+        let mut g = self.flows[slot].lock().unwrap();
+        *g = Some(TcpFlow::new(
+            slot,
+            host_port,
+            guest_port,
+            fd,
+            iss,
+            self.cfg.mtu,
+            self.new_handshake(guest_port, Instant::now()),
+        ));
+        self.active_slots.lock().unwrap().insert(slot);
+        let flow = g.as_mut().unwrap();
+        let target = flow.handshake.target();
+        let mask = self.send_syn(flow, target);
+        self.metrics.published_conns.fetch_add(1, Ordering::Relaxed);
+        Ok((slot, mask))
+    }
+
+    /// Count a refused connection, and log it at most every FLOW_LOG_EVERY:
+    /// which port, why, and who holds the table. Returns the line logged.
+    fn note_refusal(&self, refusal: FlowRefusal, host_port: u16) -> Option<String> {
+        let (counter, why) = match refusal {
+            FlowRefusal::NoSlot => (
+                &self.metrics.published_refused_no_slot,
+                "the flow table is full".to_string(),
+            ),
+            FlowRefusal::PortShare => (
+                &self.metrics.published_refused_port_share,
+                format!("the port holds its share of the flow table ({PORT_SHARE} flows)"),
+            ),
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        let (in_use, top) = {
+            let slots = self.slots.lock().unwrap();
+            (slots.in_use, slots.top_ports(3))
+        };
+        *self.metrics.published_refusal_top.lock().unwrap() = top.first().copied();
+        let mut log = self.refusal_log.lock().unwrap();
+        if !log.note(Instant::now()) {
+            return None;
+        }
+        let held: Vec<String> = top
+            .iter()
+            .map(|(p, n)| format!("127.0.0.1:{p} holds {n}"))
+            .collect();
+        let line = format!(
+            "[micropod-vmm] published: refused {} connection(s), the latest to 127.0.0.1:{host_port}: {why} \
+             ({in_use} of {MAX_SLOTS} flows in use; {})",
+            log.pending,
+            held.join(", ")
+        );
+        log.pending = 0;
+        eprintln!("{line}");
+        Some(line)
+    }
+
+    /// Count a flow reset for a silent guest, logged at most every FLOW_LOG_EVERY.
+    fn note_stall(&self, host_port: u16) -> Option<String> {
+        self.metrics
+            .published_stalled
+            .fetch_add(1, Ordering::Relaxed);
+        let mut log = self.stall_log.lock().unwrap();
+        if !log.note(Instant::now()) {
+            return None;
+        }
+        let line = format!(
+            "[micropod-vmm] published: reset {} connection(s), the latest on 127.0.0.1:{host_port}: the guest \
+             acknowledged nothing for {} s",
+            log.pending,
+            FLOW_STALL_TIMEOUT.as_secs()
+        );
+        log.pending = 0;
+        eprintln!("{line}");
+        Some(line)
     }
 
     /// Reset a guest-side segment that belongs to no live connection.
@@ -1765,15 +2170,15 @@ impl NetShared {
                 return match flow.handshake.on_refused(src_ip, Instant::now()) {
                     SynAction::Send(target) => self.send_syn(flow, target),
                     SynAction::Wait => 0,
-                    SynAction::GiveUp => {
-                        flow.reset_host();
-                        self.release_flow(slot, guard);
-                        self.metrics
-                            .published_refused
-                            .fetch_add(1, Ordering::Relaxed);
-                        0
-                    }
+                    SynAction::GiveUp => self.give_up_handshake(slot, guard),
                 };
+            }
+            if (flags & TCP_ACK) != 0 && seg_ack != flow.snd_nxt {
+                // RFC 9293 3.10.7.3: an ACK of nothing we sent (a connection the
+                // guest still holds on this source port from an earlier flow)
+                // is answered with a reset, which ends it; the SYN's next
+                // retransmit then opens this flow.
+                return self.send_stray_rst(slot, sender, seg_ack);
             }
             if (flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) && seg_ack == flow.snd_nxt {
                 flow.guest_ip = src_ip;
@@ -1829,9 +2234,12 @@ impl NetShared {
             return 0;
         }
 
+        // The guest answers for this flow (FLOW_STALL_TIMEOUT).
+        flow.last_guest = Instant::now();
+
         // RST from guest -> tear down immediately
         if (flags & TCP_RST) != 0 {
-            self.release_flow(slot, guard);
+            self.release_flow(slot, guard, true);
             return 0;
         }
 
@@ -2061,7 +2469,7 @@ impl NetShared {
             && flow.tx_unacked.is_empty()
             && flow.snd_una == flow.snd_nxt
         {
-            self.release_flow(slot, guard);
+            self.release_flow(slot, guard, true);
         }
 
         irq_mask
@@ -2311,37 +2719,13 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
                                 );
                             }
 
-                            // Find an unused O(1) slot
-                            let mut chosen: Option<usize> = None;
-                            for _ in 0..MAX_SLOTS {
-                                let cand = (shared.next_slot.fetch_add(1, Ordering::Relaxed)
-                                    as usize)
-                                    % MAX_SLOTS;
-                                let mut g = shared.flows[cand].lock().unwrap();
-                                if g.is_none() {
-                                    let iss = shared.next_iss.fetch_add(65537, Ordering::Relaxed);
-                                    *g = Some(TcpFlow::new(
-                                        cand,
-                                        entry.host_port,
-                                        entry.guest_port,
-                                        cfd,
-                                        iss,
-                                        shared.cfg.mtu,
-                                        shared.new_handshake(entry.guest_port, Instant::now()),
-                                    ));
-                                    chosen = Some(cand);
-                                    break;
-                                }
-                            }
-
-                            let Some(slot) = chosen else {
-                                unsafe {
-                                    libc::close(cfd);
-                                }
+                            // A slot from the free ones (O(1)), or a reset counted and logged.
+                            let Ok((slot, mask)) =
+                                shared.open_published_flow(entry.host_port, entry.guest_port, cfd)
+                            else {
                                 continue;
                             };
-
-                            shared.active_slots.lock().unwrap().insert(slot);
+                            accept_mask |= mask;
                             kq_ctl(
                                 kq,
                                 cfd,
@@ -2349,14 +2733,6 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
                                 libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
                                 UDATA_CONN_TAG | slot,
                             );
-                            if let Some(flow) = shared.flows[slot].lock().unwrap().as_mut() {
-                                let target = flow.handshake.target();
-                                accept_mask |= shared.send_syn(flow, target);
-                            }
-                            shared
-                                .metrics
-                                .published_conns
-                                .fetch_add(1, Ordering::Relaxed);
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                         Err(_) => break,
@@ -2395,7 +2771,7 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
                     if abort {
                         read_mask |= shared.abort_flow(slot, g);
                     } else if flow.is_fully_closed() {
-                        shared.release_flow(slot, g);
+                        shared.release_flow(slot, g, true);
                     }
                 }
                 if read_mask != 0 {
@@ -2415,7 +2791,7 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
                     if abort {
                         write_mask |= shared.abort_flow(slot, g);
                     } else if flow.is_fully_closed() {
-                        shared.release_flow(slot, g);
+                        shared.release_flow(slot, g, true);
                     }
                 }
                 if write_mask != 0 {
@@ -2427,88 +2803,124 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
         // 6. Periodic timer (5ms while active): SYN/data retransmit & self-healing window updates
         if last_timer_sweep.elapsed() >= Duration::from_millis(5) {
             last_timer_sweep = Instant::now();
-            let slots: Vec<usize> = shared
-                .active_slots
-                .lock()
-                .unwrap()
-                .iter()
-                .copied()
-                .collect();
-            let mut timer_mask = 0u32;
-            for slot in slots {
-                let mut g = shared.flows[slot].lock().unwrap();
-                let Some(flow) = g.as_mut() else {
-                    drop(g);
-                    shared.active_slots.lock().unwrap().remove(&slot);
-                    continue;
-                };
-                if flow.state == TcpState::SynSent {
-                    match flow.handshake.on_timer(Instant::now(), flow.last_tx) {
-                        SynAction::Send(target) => timer_mask |= shared.send_syn(flow, target),
-                        SynAction::Wait => {}
-                        SynAction::GiveUp => {
-                            flow.reset_host();
-                            shared.release_flow(slot, g);
-                            shared
-                                .metrics
-                                .published_refused
-                                .fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                } else if !flow.tx_unacked.is_empty()
-                    && flow.last_tx.elapsed() >= Duration::from_millis(200)
-                {
-                    // Retransmit unacked Host -> Guest bytes
-                    flow.tx_unsent_off = 0;
-                    flow.snd_nxt = flow.snd_una;
-                    timer_mask |= shared.flush_tx_to_guest(flow, false);
-                } else if flow.state == TcpState::Established {
-                    // Self-healing Host->Guest pump if EVFILT_READ left readable bytes buffered
-                    if flow.host_readable && flow.tx_unacked.len() < MAX_TX_INFLIGHT {
-                        let abort =
-                            shared.pump_host_to_guest(flow, &mut scratch, &mut timer_mask, false);
-                        if abort {
-                            timer_mask |= shared.abort_flow(slot, g);
-                            continue;
-                        }
-                    }
-                    // Self-healing backpressure & delayed-ACK safety net (eliminates zero-window stalls)
-                    if !flow.pending_to_host.is_empty() {
-                        flow.host_writable = true;
-                        let abort = shared.drain_pending_to_host(flow, &mut timer_mask, false);
-                        if abort {
-                            timer_mask |= shared.abort_flow(slot, g);
-                            continue;
-                        }
-                    } else if flow.bytes_since_ack > 0
-                        || flow.rcv_wnd_bytes(shared.max_rcv_buf) > flow.last_adv_wnd
-                    {
-                        flow.bytes_since_ack = 0;
-                        flow.last_adv_wnd = flow.rcv_wnd_bytes(shared.max_rcv_buf);
-                        let wnd = flow.encoded_rcv_wnd(shared.max_rcv_buf);
-                        timer_mask |= shared.send_tcp(
-                            Some(slot),
-                            flow.peer(),
-                            flow.snd_nxt,
-                            flow.rcv_nxt,
-                            TCP_ACK,
-                            wnd,
-                            &[],
-                            None,
-                            flow.is_fresh(),
-                            false,
-                        );
-                    }
-                } else if let Some(ft) = flow.fin_time
-                    && ft.elapsed() >= Duration::from_secs(2)
-                {
-                    shared.release_flow(slot, g);
-                }
-            }
+            let timer_mask = shared.sweep_timers(Instant::now(), &mut scratch);
             if timer_mask != 0 {
                 shared.raise_rx_irqs(timer_mask);
             }
         }
+    }
+}
+
+impl NetShared {
+    /// One pass of the published flows' timers at `now`: SYN retransmits and
+    /// give-ups, data retransmits, self-healing pumps and window updates, and
+    /// the FIN-wait release. Returns the RX queues to raise.
+    fn sweep_timers(&self, now: Instant, scratch: &mut [u8]) -> u32 {
+        let slots: Vec<usize> = self.active_slots.lock().unwrap().iter().copied().collect();
+        let mut timer_mask = 0u32;
+        let judge = !self.paused.load(Ordering::Acquire);
+        let mut by_state = [0u64; 3];
+        for slot in slots {
+            let mut g = self.flows[slot].lock().unwrap();
+            let Some(flow) = g.as_mut() else {
+                drop(g);
+                self.active_slots.lock().unwrap().remove(&slot);
+                continue;
+            };
+            by_state[match flow.state {
+                TcpState::SynSent => 0,
+                TcpState::Established => 1,
+                TcpState::FinWait => 2,
+            }] += 1;
+            if flow.state == TcpState::SynSent {
+                match flow.handshake.on_timer(now, flow.last_tx) {
+                    SynAction::Send(target) => timer_mask |= self.send_syn(flow, target),
+                    SynAction::Wait => {}
+                    SynAction::GiveUp => timer_mask |= self.give_up_handshake(slot, g),
+                }
+            } else if judge && flow.stalled(now) {
+                // Its guest is gone and nothing answers for it: before, it
+                // retransmitted every 200 ms for good and held its slot.
+                let port = flow.host_port;
+                flow.reset_host();
+                timer_mask |= self.abort_flow(slot, g);
+                self.note_stall(port);
+            } else if !flow.tx_unacked.is_empty()
+                && now.saturating_duration_since(flow.last_tx) >= Duration::from_millis(200)
+            {
+                // Retransmit unacked Host -> Guest bytes
+                flow.tx_unsent_off = 0;
+                flow.snd_nxt = flow.snd_una;
+                timer_mask |= self.flush_tx_to_guest(flow, false);
+            } else if flow.state == TcpState::Established {
+                // Self-healing Host->Guest pump if EVFILT_READ left readable bytes buffered
+                if flow.host_readable && flow.tx_unacked.len() < MAX_TX_INFLIGHT {
+                    let abort = self.pump_host_to_guest(flow, scratch, &mut timer_mask, false);
+                    if abort {
+                        timer_mask |= self.abort_flow(slot, g);
+                        continue;
+                    }
+                }
+                // Self-healing backpressure & delayed-ACK safety net (eliminates zero-window stalls)
+                if !flow.pending_to_host.is_empty() {
+                    flow.host_writable = true;
+                    let abort = self.drain_pending_to_host(flow, &mut timer_mask, false);
+                    if abort {
+                        timer_mask |= self.abort_flow(slot, g);
+                        continue;
+                    }
+                } else if flow.bytes_since_ack > 0
+                    || flow.rcv_wnd_bytes(self.max_rcv_buf) > flow.last_adv_wnd
+                {
+                    flow.bytes_since_ack = 0;
+                    flow.last_adv_wnd = flow.rcv_wnd_bytes(self.max_rcv_buf);
+                    let wnd = flow.encoded_rcv_wnd(self.max_rcv_buf);
+                    timer_mask |= self.send_tcp(
+                        Some(slot),
+                        flow.peer(),
+                        flow.snd_nxt,
+                        flow.rcv_nxt,
+                        TCP_ACK,
+                        wnd,
+                        &[],
+                        None,
+                        flow.is_fresh(),
+                        false,
+                    );
+                }
+            } else if let Some(ft) = flow.fin_time
+                && now.saturating_duration_since(ft) >= Duration::from_secs(2)
+            {
+                // The guest has not closed its side: its source port waits.
+                self.release_flow(slot, g, false);
+            }
+        }
+        self.publish_flows(by_state);
+        timer_mask
+    }
+
+    /// The table as this pass found it, for telemetry and the guest engine.
+    fn publish_flows(&self, by_state: [u64; 3]) {
+        let (in_use, high_water, quarantined, top_ports) = {
+            let slots = self.slots.lock().unwrap();
+            (
+                slots.in_use,
+                slots.high_water,
+                slots.quarantined.len(),
+                slots.top_ports(5),
+            )
+        };
+        *self.metrics.published_flows.lock().unwrap() = PublishedFlows {
+            in_use: in_use as u64,
+            max: MAX_SLOTS as u64,
+            port_share: PORT_SHARE as u64,
+            high_water: high_water as u64,
+            syn_sent: by_state[0],
+            established: by_state[1],
+            fin_wait: by_state[2],
+            quarantined: quarantined as u64,
+            top_ports,
+        };
     }
 }
 
@@ -2573,7 +2985,7 @@ fn run_write_drain_loop(shared: Arc<NetShared>, shard: usize) {
             if abort {
                 write_mask |= shared.abort_flow(slot, g);
             } else if flow.is_fully_closed() {
-                shared.release_flow(slot, g);
+                shared.release_flow(slot, g, true);
             }
         }
         if write_mask != 0 {
@@ -2869,6 +3281,7 @@ impl VirtioNetBridge {
             Some(PortBrokerHandle {
                 cmd_tx,
                 kq_fd: kq_fd.clone(),
+                metrics: metrics.clone(),
             })
         } else {
             None
@@ -2910,7 +3323,9 @@ impl VirtioNetBridge {
             tx_states,
             flows,
             active_slots: Mutex::new(HashSet::with_capacity(64)),
-            next_slot: AtomicU32::new(0),
+            slots: Mutex::new(FlowSlots::new(MAX_SLOTS, PORT_SHARE)),
+            refusal_log: Mutex::new(FlowLog::default()),
+            stall_log: Mutex::new(FlowLog::default()),
             next_iss: AtomicU32::new(0x1020_3040),
             accepted_targets,
             metrics,
@@ -3141,6 +3556,22 @@ impl VirtioBackend for VirtioNetBridge {
             .to_vec()
     }
     fn snapshot_resume(&mut self) {
+        // The guest said nothing while it was paused: its flows are judged
+        // from now (FLOW_STALL_TIMEOUT).
+        let now = Instant::now();
+        let active: Vec<usize> = self
+            .shared
+            .active_slots
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .collect();
+        for slot in active {
+            if let Some(flow) = self.shared.flows[slot].lock().unwrap().as_mut() {
+                flow.last_guest = now;
+            }
+        }
         self.shared.paused.store(false, Ordering::Release);
         for (mu, cv) in &self.shared.tx_states {
             mu.lock().unwrap().kicked = true;
@@ -3329,6 +3760,36 @@ mod tests {
         q2.read_exact(&mut qrep).unwrap();
         assert_eq!(qrep[0], 0x52);
         qt2.join().unwrap();
+    }
+
+    /// The broker answers the stats frame (0, 2) with the published flow
+    /// table as JSON after a 4-byte big-endian length, for the guest
+    /// engine's metrics.
+    #[test]
+    fn port_broker_answers_the_stats_frame() {
+        let bridge = published_bridge();
+        bridge.shared.open_published_flow(18090, 5432, -1).unwrap();
+        bridge.shared.note_refusal(FlowRefusal::NoSlot, 18090);
+        let mut scratch = vec![0u8; 4096];
+        bridge.shared.sweep_timers(Instant::now(), &mut scratch);
+        let broker = bridge.port_broker().unwrap();
+        let (mut guest, host) = UnixStream::pair().unwrap();
+        let h = broker.vsock_handler();
+        let t = thread::spawn(move || h(host));
+        guest.write_all(&[0, 0, 0, BROKER_STATS as u8]).unwrap();
+        let mut size = [0u8; 4];
+        guest.read_exact(&mut size).unwrap();
+        let mut body = vec![0u8; u32::from_be_bytes(size) as usize];
+        guest.read_exact(&mut body).unwrap();
+        t.join().unwrap();
+        let body = String::from_utf8(body).unwrap();
+        assert!(
+            body.starts_with("{\"in_use\":1,\"max\":16384,\"port_share\":4096,\"high_water\":1,\"syn_sent\":1,")
+                && body.contains("\"top_ports\":[{\"port\":18090,\"flows\":1}]")
+                && body.contains("\"refused\":{\"no_slot\":1,\"port_share\":0,\"syn_timeout\":0,\"retransmit_giveup\":0}")
+                && body.ends_with(",\"refusal_top_port\":18090,\"refusal_top_port_flows\":1}"),
+            "{body}"
+        );
     }
 
     const LINK_IP: Ipv4Addr = Ipv4Addr::new(10, 43, 0, 2);
@@ -3591,6 +4052,496 @@ mod tests {
             0,
             "client sees the close"
         );
+    }
+
+    /// A published flow in `slot` as a completed handshake leaves it:
+    /// established with the guest at the link address. Returns its host client.
+    fn established_flow(
+        bridge: &VirtioNetBridge,
+        slot: usize,
+        host_port: u16,
+        guest_port: u16,
+    ) -> UnixStream {
+        let shared = &bridge.shared;
+        let (client, host_end) = UnixStream::pair().unwrap();
+        host_end.set_nonblocking(true).unwrap();
+        let handshake = shared.new_handshake(guest_port, Instant::now());
+        let mut flow = TcpFlow::new(
+            slot,
+            host_port,
+            guest_port,
+            host_end.into_raw_fd(),
+            1000,
+            1500,
+            handshake,
+        );
+        flow.state = TcpState::Established;
+        flow.guest_ip = LINK_IP;
+        flow.snd_una = 1001;
+        flow.snd_nxt = 1001;
+        flow.rcv_nxt = 5001;
+        shared.slots.lock().unwrap().take_exact(slot, host_port);
+        *shared.flows[slot].lock().unwrap() = Some(flow);
+        shared.active_slots.lock().unwrap().insert(slot);
+        client
+    }
+
+    /// A1: the client sends a query and closes its side; the guest stops
+    /// acknowledging (its socket is gone and nothing answers for it). The
+    /// flow must not hold its slot for good: it is reset on both sides and
+    /// released within FLOW_STALL_TIMEOUT.
+    #[test]
+    fn a_flow_the_guest_stops_acknowledging_is_reset_and_released() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        let slot = 7;
+        let mut client = established_flow(&bridge, slot, 18080, 5432);
+        client.write_all(b"Q").unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut scratch = vec![0u8; 4096];
+        {
+            let mut g = shared.flows[slot].lock().unwrap();
+            let flow = g.as_mut().unwrap();
+            let mut mask = 0;
+            assert!(!shared.pump_host_to_guest(flow, &mut scratch, &mut mask, false));
+            assert!(flow.host_fin_sent, "the client's FIN went to the guest");
+            assert_eq!(
+                flow.tx_unacked.len(),
+                1,
+                "the query is in flight, unacknowledged"
+            );
+        }
+        take_frames_to_guest(&bridge);
+
+        // Ten minutes of timer passes, 200 ms apart; the guest says nothing.
+        let t0 = Instant::now();
+        let mut released = None;
+        for step in 1..=3000u64 {
+            let now = t0 + Duration::from_millis(200 * step);
+            shared.sweep_timers(now, &mut scratch);
+            if shared.flows[slot].lock().unwrap().is_none() {
+                released = Some(now - t0);
+                break;
+            }
+        }
+        let frames = take_frames_to_guest(&bridge);
+        let resets = frames.iter().filter(|(_, f)| f & TCP_RST != 0).count();
+        let Some(after) = released else {
+            panic!(
+                "the flow still held its slot after 600 s: {} segments retransmitted to the guest, {resets} resets",
+                frames.len()
+            );
+        };
+        assert!(
+            after >= FLOW_STALL_TIMEOUT && after <= FLOW_STALL_TIMEOUT + Duration::from_millis(400),
+            "released after {after:?}"
+        );
+        assert_eq!(
+            frames.last(),
+            Some(&(LINK_IP, TCP_RST | TCP_ACK)),
+            "the guest is reset"
+        );
+        assert_eq!(resets, 1);
+        let mut buf = [0u8; 8];
+        assert_eq!(
+            client.read(&mut buf).unwrap_or(0),
+            0,
+            "the client sees the close"
+        );
+        assert_eq!(shared.metrics.published_stalled.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            shared.slots.lock().unwrap().in_use,
+            0,
+            "the slot is free again"
+        );
+    }
+
+    /// A zero window owes the guest nothing: its application has not read
+    /// yet, so a silent guest is not a dead one, and the flow stays.
+    #[test]
+    fn a_flow_held_back_by_a_zero_window_is_not_reset() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        let _client = established_flow(&bridge, 9, 18080, 5432);
+        {
+            let mut g = shared.flows[9].lock().unwrap();
+            let flow = g.as_mut().unwrap();
+            flow.snd_wnd = 0;
+            flow.tx_unacked.extend(b"bulk");
+        }
+        let mut scratch = vec![0u8; 4096];
+        let t0 = Instant::now();
+        for step in 1..=600u64 {
+            shared.sweep_timers(t0 + Duration::from_millis(200 * step), &mut scratch);
+        }
+        assert!(
+            shared.flows[9].lock().unwrap().is_some(),
+            "a zero-window flow was reset"
+        );
+        assert_eq!(shared.metrics.published_stalled.load(Ordering::Relaxed), 0);
+    }
+
+    /// While the VM is paused (a snapshot) its guest cannot answer: no flow
+    /// is judged, and on resume each is judged from then.
+    #[test]
+    fn a_paused_guest_is_not_judged() {
+        let mut bridge = published_bridge();
+        let _client = established_flow(&bridge, 11, 18080, 5432);
+        {
+            let mut g = bridge.shared.flows[11].lock().unwrap();
+            let flow = g.as_mut().unwrap();
+            flow.tx_unacked.extend(b"Q");
+            flow.last_guest = Instant::now() - 2 * FLOW_STALL_TIMEOUT;
+        }
+        let mut scratch = vec![0u8; 4096];
+        bridge.shared.paused.store(true, Ordering::Release);
+        bridge.shared.sweep_timers(Instant::now(), &mut scratch);
+        assert!(
+            bridge.shared.flows[11].lock().unwrap().is_some(),
+            "judged while paused"
+        );
+        bridge.snapshot_resume();
+        bridge.shared.sweep_timers(Instant::now(), &mut scratch);
+        assert!(
+            bridge.shared.flows[11].lock().unwrap().is_some(),
+            "judged by its silence while paused"
+        );
+        bridge.shared.sweep_timers(
+            Instant::now() + FLOW_STALL_TIMEOUT + Duration::from_millis(10),
+            &mut scratch,
+        );
+        assert!(
+            bridge.shared.flows[11].lock().unwrap().is_none(),
+            "never judged after resume"
+        );
+    }
+
+    /// The guest still holds a connection on this source port from an
+    /// earlier flow, and answers the SYN with an ACK of it: per RFC 9293 the
+    /// ACK is reset, ending that connection, and the flow's next SYN opens.
+    /// A handshake given up resets the guest at every address it tried.
+    #[test]
+    fn a_stale_connection_on_the_source_port_is_reset_and_a_given_up_handshake_resets_the_guest() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        let mut backing = vec![0u8; 4096];
+        let ram_base = 0x4000_0000u64;
+        let mem = unsafe { GuestMemory::new(backing.as_mut_ptr(), ram_base, backing.len()) };
+        let mut scratch = vec![0u8; 4096];
+        let mut deliver = |segment: Vec<u8>| {
+            mem.write_slice(ram_base, segment.len())
+                .unwrap()
+                .copy_from_slice(&segment);
+            let bufs = [DescBuf {
+                addr: ram_base,
+                len: segment.len() as u32,
+                is_write: false,
+            }];
+            shared.handle_guest_tx_chain(&bufs, &mem, segment.len(), &mut scratch);
+        };
+        let (slot, _) = shared.open_published_flow(18082, 5432, -1).unwrap();
+        let (lport, iss) = {
+            let g = shared.flows[slot].lock().unwrap();
+            let flow = g.as_ref().unwrap();
+            (flow.local_port, flow.snd_una)
+        };
+        assert_eq!(take_frames_to_guest(&bridge), vec![(LINK_IP, TCP_SYN)]);
+        // An ACK of an old connection's bytes: reset, its sequence the ACK's.
+        deliver(guest_segment(
+            LINK_IP,
+            5432,
+            lport,
+            777,
+            iss.wrapping_add(90_000),
+            TCP_ACK,
+        ));
+        assert_eq!(take_frames_to_guest(&bridge), vec![(LINK_IP, TCP_RST)]);
+        assert_eq!(
+            shared.flows[slot].lock().unwrap().as_ref().unwrap().state,
+            TcpState::SynSent
+        );
+        // Nothing accepts: the handshake is given up, and the guest is reset
+        // at both addresses the SYN may have reached.
+        let mut later = Instant::now() + SYN_HANDSHAKE_TIMEOUT;
+        let mut scratch2 = vec![0u8; 4096];
+        while shared.flows[slot].lock().unwrap().is_some() {
+            shared.sweep_timers(later, &mut scratch2);
+            later += Duration::from_millis(5);
+        }
+        let resets: Vec<Ipv4Addr> = take_frames_to_guest(&bridge)
+            .into_iter()
+            .filter(|(_, f)| *f == TCP_RST)
+            .map(|(ip, _)| ip)
+            .collect();
+        assert_eq!(resets, vec![LINK_IP, ETH0_IP]);
+        assert_eq!(shared.metrics.published_refused.load(Ordering::Relaxed), 1);
+        assert_eq!(shared.slots.lock().unwrap().in_use, 0);
+    }
+
+    /// A port holding its share is refused, with a reset, a counter and a
+    /// log line naming it and who holds the table; another port still opens.
+    /// With the whole table in use, a connection is refused as no_slot.
+    #[test]
+    fn a_full_share_or_table_refuses_with_a_reset_a_counter_and_a_log_line() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        for _ in 0..PORT_SHARE {
+            shared.open_published_flow(18083, 5432, -1).unwrap();
+        }
+        let (client, host_end) = UnixStream::pair().unwrap();
+        let refused = shared.open_published_flow(18083, 5432, host_end.into_raw_fd());
+        assert_eq!(refused.err(), Some(FlowRefusal::PortShare));
+        let mut client = client;
+        let mut buf = [0u8; 1];
+        assert_eq!(
+            client.read(&mut buf).unwrap_or(0),
+            0,
+            "the client sees the close at once"
+        );
+        assert_eq!(
+            shared
+                .metrics
+                .published_refused_port_share
+                .load(Ordering::Relaxed),
+            1
+        );
+        // The log line of that refusal (the first is logged at once).
+        *shared.refusal_log.lock().unwrap() = FlowLog::default();
+        let line = shared
+            .note_refusal(FlowRefusal::PortShare, 18083)
+            .expect("a line is due");
+        assert!(
+            line.contains("refused 1 connection(s), the latest to 127.0.0.1:18083")
+                && line.contains("its share of the flow table (4096 flows)")
+                && line.contains(&format!(
+                    "4096 of {MAX_SLOTS} flows in use; 127.0.0.1:18083 holds 4096"
+                )),
+            "{line}"
+        );
+        // Within FLOW_LOG_EVERY the next ones are counted into the next line.
+        assert!(shared.note_refusal(FlowRefusal::PortShare, 18083).is_none());
+        // Another port is not held to it.
+        shared.open_published_flow(18084, 5432, -1).unwrap();
+        // The whole table: every slot held, a new port is refused as no_slot.
+        let mut port = 18085;
+        let mut full_ports = 0;
+        while shared.slots.lock().unwrap().in_use < MAX_SLOTS {
+            if shared.open_published_flow(port, 5432, -1).is_err() {
+                port += 1;
+                full_ports += 1;
+            }
+        }
+        assert_eq!(
+            shared.open_published_flow(19000, 5432, -1).err(),
+            Some(FlowRefusal::NoSlot)
+        );
+        assert_eq!(
+            shared
+                .metrics
+                .published_refused_no_slot
+                .load(Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            *shared.metrics.published_refusal_top.lock().unwrap(),
+            Some((18083, PORT_SHARE as u64))
+        );
+        let mut scratch = vec![0u8; 4096];
+        shared.sweep_timers(Instant::now(), &mut scratch);
+        let flows = shared.metrics.published_flows.lock().unwrap().clone();
+        assert_eq!(
+            (flows.in_use, flows.max, flows.high_water),
+            (MAX_SLOTS as u64, MAX_SLOTS as u64, MAX_SLOTS as u64)
+        );
+        assert_eq!(flows.top_ports[0], (18083, PORT_SHARE as u64));
+        let json = shared.metrics.published_flows_json();
+        // The two refusals above, and one for each port the fill took to its share.
+        let port_share = format!("\"port_share\":{}", 2 + full_ports);
+        assert!(
+            json.contains("\"no_slot\":1") && json.contains(&port_share),
+            "{json}"
+        );
+    }
+
+    /// Slots are reused least recently released first; one whose flow ended
+    /// without a clean close waits out SLOT_QUARANTINE unless none other is
+    /// free.
+    #[test]
+    fn slots_are_reused_least_recently_released_and_after_their_quarantine() {
+        let now = Instant::now();
+        let mut slots = FlowSlots::new(3, 3);
+        let a = slots.take(1, now).unwrap();
+        let b = slots.take(1, now).unwrap();
+        assert_eq!((a, b), (0, 1));
+        slots.release(a, false, now);
+        slots.release(b, true, now);
+        assert_eq!(slots.take(1, now), Ok(2), "the never used slot first");
+        assert_eq!(slots.take(1, now), Ok(1), "then the cleanly released one");
+        assert_eq!(
+            slots.take(1, now),
+            Ok(0),
+            "the quarantined one only when none other is free"
+        );
+        slots.release(0, false, now);
+        slots.release(1, true, now);
+        assert_eq!(slots.take(1, now), Ok(1));
+        assert_eq!(
+            slots.take(1, now + SLOT_QUARANTINE),
+            Ok(0),
+            "its quarantine over"
+        );
+        assert_eq!(slots.take(1, now), Err(FlowRefusal::PortShare));
+        slots.release(9, true, now); // a slot not taken changes nothing
+        assert_eq!(slots.in_use, 3);
+    }
+
+    /// The incident's shape: one port churns 100,000 connections at 1,000 a
+    /// second, one in a hundred of them to a guest that stops acknowledging
+    /// its bytes, while a second port must keep answering. Before, each
+    /// silent flow held its slot for good, and the 4,096 shared slots ran
+    /// out after about 410 s; now each is reset FLOW_STALL_TIMEOUT after the
+    /// guest went quiet, the busy port never holds more than its stalled
+    /// flows of the last few seconds, and nothing is refused.
+    #[test]
+    fn one_port_churning_connections_to_a_silent_guest_leaves_the_others_answering() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        let mut backing = vec![0u8; 4096];
+        let ram_base = 0x4000_0000u64;
+        let mem = unsafe { GuestMemory::new(backing.as_mut_ptr(), ram_base, backing.len()) };
+        let mut scratch = vec![0u8; 64 * 1024];
+        let mut seg_scratch = vec![0u8; 4096];
+        let mut deliver = |segment: Vec<u8>| {
+            mem.write_slice(ram_base, segment.len())
+                .unwrap()
+                .copy_from_slice(&segment);
+            let bufs = [DescBuf {
+                addr: ram_base,
+                len: segment.len() as u32,
+                is_write: false,
+            }];
+            shared.handle_guest_tx_chain(&bufs, &mem, segment.len(), &mut seg_scratch);
+        };
+        // A connection to `port` the guest accepts; returns its slot.
+        let connect = |port: u16, deliver: &mut dyn FnMut(Vec<u8>)| -> usize {
+            let (slot, _) = shared
+                .open_published_flow(port, port - 10000, -1)
+                .expect("refused");
+            let (lport, ack) = {
+                let g = shared.flows[slot].lock().unwrap();
+                let flow = g.as_ref().unwrap();
+                (flow.local_port, flow.snd_nxt)
+            };
+            deliver(guest_segment(
+                LINK_IP,
+                port - 10000,
+                lport,
+                5000,
+                ack,
+                TCP_SYN | TCP_ACK,
+            ));
+            slot
+        };
+        let t0 = Instant::now();
+        let mut most_held = 0;
+        let mut silent = 0;
+        for i in 0..100_000u64 {
+            let now = t0 + Duration::from_millis(i);
+            let slot = connect(15432, &mut deliver);
+            let (lport, seq, ack) = {
+                let mut g = shared.flows[slot].lock().unwrap();
+                let flow = g.as_mut().unwrap();
+                assert_eq!(flow.state, TcpState::Established);
+                if i % 100 == 99 {
+                    // A request the guest never acknowledges.
+                    flow.tx_unacked.extend(b"SELECT 1");
+                    shared.flush_tx_to_guest(flow, false);
+                    silent += 1;
+                    (0, 0, 0)
+                } else {
+                    (flow.local_port, flow.rcv_nxt, flow.snd_nxt)
+                }
+            };
+            if lport != 0 {
+                // The connection ends: the guest closes it.
+                deliver(guest_segment(
+                    LINK_IP,
+                    5432,
+                    lport,
+                    seq,
+                    ack,
+                    TCP_RST | TCP_ACK,
+                ));
+            }
+            if i % 1000 == 0 {
+                // The other port answers throughout.
+                let other = connect(15433, &mut deliver);
+                assert_eq!(
+                    shared.flows[other].lock().unwrap().as_ref().unwrap().state,
+                    TcpState::Established
+                );
+                let lport = shared.flows[other]
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .local_port;
+                deliver(guest_segment(LINK_IP, 5433, lport, 5001, 0, TCP_RST));
+            }
+            if i % 5 == 0 {
+                shared.sweep_timers(now, &mut scratch);
+                take_frames_to_guest(&bridge);
+            }
+            most_held = most_held.max(shared.slots.lock().unwrap().in_use);
+        }
+        // The last silent ones are reset once their time is up.
+        shared.sweep_timers(
+            t0 + Duration::from_millis(100_000) + FLOW_STALL_TIMEOUT,
+            &mut scratch,
+        );
+        let m = &shared.metrics;
+        assert_eq!(m.published_refused_no_slot.load(Ordering::Relaxed), 0);
+        assert_eq!(m.published_refused_port_share.load(Ordering::Relaxed), 0);
+        assert_eq!(m.published_stalled.load(Ordering::Relaxed), silent);
+        assert_eq!(
+            shared.slots.lock().unwrap().in_use,
+            0,
+            "every slot came back"
+        );
+        // About ten seconds of silent flows (10 a second) at most, never the table.
+        assert!(most_held <= 200, "the busy port held {most_held} slots");
+    }
+
+    /// What one timer pass costs with `n` idle established flows (run with
+    /// --ignored --nocapture in release).
+    fn sweep_cost(n: usize) -> Duration {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        for slot in 0..n {
+            let handshake = shared.new_handshake(5432, Instant::now());
+            let mut flow = TcpFlow::new(slot, 18080, 5432, -1, 1000, 1500, handshake);
+            flow.state = TcpState::Established;
+            flow.host_readable = false;
+            *shared.flows[slot].lock().unwrap() = Some(flow);
+            shared.active_slots.lock().unwrap().insert(slot);
+        }
+        let mut scratch = vec![0u8; 4096];
+        let rounds = 2000u32;
+        let start = Instant::now();
+        for _ in 0..rounds {
+            shared.sweep_timers(Instant::now(), &mut scratch);
+        }
+        start.elapsed() / rounds
+    }
+
+    #[test]
+    #[ignore]
+    fn timer_sweep_cost_by_active_flows() {
+        for n in [1024, 4096, 16384] {
+            if n <= MAX_SLOTS {
+                println!("sweep of {n} idle flows: {:?}", sweep_cost(n));
+            }
+        }
     }
 
     #[test]

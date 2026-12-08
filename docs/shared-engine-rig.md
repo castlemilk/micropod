@@ -1254,10 +1254,25 @@ The guest raises these at boot, since each one stops containers well before CPU 
 | neighbour table (`gc_thresh3`) | 1024 | 8192 |
 | containers per delegated socket | 64 | 256 |
 | gateway relay connections | 128 a port, 128 a family, 512 in all | 512 a port, 512 a family, 4096 in all |
+| connections to published ports on the Mac's loopback at once | 4096 for every published port together, and a connection whose guest stopped acknowledging held its place for good | 16384 in all, 4096 a port; one whose guest stops answering is reset after 10 s ([below](#published-ports-under-load)) |
 | exec records | 4096 on the engine, refused while that many ended less than 5 minutes ago | 16384 on the engine, 4096 a job, 1024 a container, none refused while one has ended ([below](#exec-records)) |
 | `docker events` streams open at once | 64 on the engine | 16 a job and 256 for all jobs, and 64 for the machine's own requests outside the jobs' (320 on the engine) ([below](#event-streams-and-build-refs)) |
 | builds running or ended in the last minute | 256 a delegated socket; a header family and the machine's own requests unbounded | 256 a job (a delegated socket or a header family) and 8192 for all jobs, and 2048 for the machine's own requests outside the jobs' (10240 on the engine) |
 | execs created and not started | bounded only by the exec records | 64 a job created more than 2 s ago, 512 in all (the machine's own requests: 256 and 2048) |
+
+### Published ports under load
+
+A connection to a published port on the Mac's loopback is accepted by micropod-vmm, which carries it into the machine as a TCP flow of its own: each flow holds a place in the VMM's flow table, whose index is also the flow's source port toward the guest. Until 8 Dec 2026 the table held 4096 flows for every published port of every container together, and a flow whose guest had stopped acknowledging what it sent (its connection gone, and nothing answering for it) was retransmitted every 200 ms for good and never gave its place back. One job's tests, opening hundreds of connections a second through one published port, filled it, and from then every new connection to every published port, other jobs' and new containers' included, was accepted and closed at once ("connection reset by peer"), with nothing counted or logged. Removing the job's containers made the guest answer those flows with a reset, which freed them.
+
+Now:
+
+- the table holds 16384 flows, and one host port at most 4096 (what the whole table held before): a busy port is the one refused at its share, and other ports keep theirs;
+- a flow that owes the guest bytes or a FIN, its window open, and has heard nothing from it for 10 s is reset on both sides and freed (`retransmit_giveup`). The guest's kernel acknowledges what it receives within its delayed-ACK time whatever its application does, and the flow retransmits every 200 ms, so a live guest answers about fifty times in that time. A flow held back by a zero window is a slow reader, not a dead guest, and is kept; while the machine is paused for a snapshot nothing is judged;
+- a handshake the guest never accepts is given up after 3 s as before (`syn_timeout`), and now also resets the guest at every address its SYN went to; an ACK of nothing the flow sent (a connection the guest still holds on that source port) is answered with a reset, as RFC 9293 says, so the next SYN opens;
+- a place is reused least recently freed first, and one whose flow ended without a clean close waits 60 s before its source port is used again, unless no other is free;
+- a refused connection is reset at once (`SO_LINGER` 0), so a client reads a refusal, never an empty answer, and is counted (`no_slot`: the table full; `port_share`: its port at its share). A log line in the machine's log says so at most every 10 s: `[micropod-vmm] published: refused N connection(s), the latest to 127.0.0.1:<port>: the flow table is full (<n> of 16384 flows in use; 127.0.0.1:<p> holds <k>, …)`.
+
+Where to read it: micropod-vmm's telemetry (`~/.micropod/hvf/run/vmm-telemetry.sock`): Prometheus `micropod_vmm_published_flows{state}`, `micropod_vmm_published_flows_max{scope="table"|"port"|"high_water"}`, `micropod_vmm_published_port_flows{port}` (the ports holding the most), `micropod_vmm_published_refused_total{reason="no_slot"|"port_share"|"syn_timeout"|"retransmit_giveup"}`, `micropod_vmm_open_fds{scope="open"|"limit"}`, and the same in `/healthz`; the engine's `GET /micropod/metrics` as `published_flows` (`in_use`, `max`, `port_share`, `high_water`, by state, `top_ports`, `refused` by reason, `refusal_top_port`); and `micropod telemetry health`, which turns degraded with `published ports refused N connection(s) since the machine started: the flow table was full (…); top port <p> held <n>`.
 
 ### Exec records
 

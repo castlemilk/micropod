@@ -143,6 +143,13 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		metrics["setup_wait_usec_total"] = s.metrics.setupWaitUS.Load()
 		metrics["exec_records"] = s.execRecordMetrics()
 		metrics["event_streams"] = s.events.streamMetrics()
+		// The Mac's side of the published ports: the VMM's flow table and
+		// the connections it refused or reset (absent from a VMM before it).
+		if flows, err := vmmPublishedFlows(r.Context()); err != nil {
+			log.Printf("published flows of the VMM: %v", err)
+		} else if flows != nil {
+			metrics["published_flows"] = flows
+		}
 		for k, v := range s.memoryPressure.metrics.snapshot(s.cachePolicy.get().memoryPressure()) {
 			metrics[k] = v
 		}
