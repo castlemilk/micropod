@@ -748,34 +748,39 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         withExtendedLifetime(raw) {}
     }
 
-    /// A reader far slower than the response, but one that keeps reading,
-    /// is not cut off: the response takes several `connectionWriteStall`s
-    /// and every chunk the client's socket takes restarts the clock.
+    /// A reader that keeps reading is not cut off, however long its
+    /// response takes: every send the client's socket completes restarts
+    /// the clock. The bridge's clock is the test's own. It stands still
+    /// while the test reads, however slowly a loaded machine runs either
+    /// side, and moves on by 0.9 of the stall bound each time the bridge
+    /// marks progress, so the response spans dozens of stall bounds with no
+    /// stall ever due.
     func testASlowReaderThatKeepsReadingIsNotCutOff() async throws {
+        let clock = ManualStallClock()
         var limits = HTTP2Limits(policy: Self.policy)
         limits.connectionWriteStall = .seconds(1)
+        limits.stallClock = clock.clock
         let served = try await serve(H2Fixture(), limits: limits)
         let http2 = try XCTUnwrap(served.server.http2)
         let size = 4 << 20
-        let started = Date()
         let (raw, taken, ended) = try await offPool { () -> (H2Raw, Int, Bool) in
             let raw = try Self.wideOpen(served, bytes: size)
             var taken = 0
             var bytes = [UInt8](repeating: 0, count: 64 * 1024)
             while taken < size {
                 var poller = pollfd(fd: raw.wire.fd, events: Int16(POLLIN), revents: 0)
-                guard poll(&poller, 1, 5_000) > 0 else { return (raw, taken, false) }
+                // Only a hang guard: no stall can come due while the test reads.
+                guard poll(&poller, 1, 60_000) > 0 else { return (raw, taken, false) }
                 let count = Darwin.read(raw.wire.fd, &bytes, bytes.count)
                 if count <= 0 { return (raw, taken, true) }
-                // A Unix socket hands over about 8 KiB a read: under 1 MiB/s.
                 taken += count
-                usleep(10_000)
+                clock.advanceAfterProgress(by: .milliseconds(900))
             }
             return (raw, taken, false)
         }
         XCTAssertFalse(ended, "the connection was closed after \(taken) bytes")
         XCTAssertGreaterThanOrEqual(taken, size, "the whole response arrived")
-        XCTAssertGreaterThan(Date().timeIntervalSince(started), 2.5, "over several stall bounds")
+        XCTAssertGreaterThanOrEqual(clock.elapsed, .seconds(10), "over many stall bounds")
         XCTAssertEqual(http2.openConnections, 1)
         XCTAssertEqual(http2.connections(.owner), 1)
         withExtendedLifetime(raw) {}
@@ -793,5 +798,62 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         XCTAssertEqual(answer.status, 200)
         XCTAssertEqual(answer.body.count, size)
         XCTAssertEqual(answer.body, Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31) }))
+    }
+}
+
+/// A stall clock only the test moves. Every read of `now` is the bridge
+/// marking progress (a send handed over with none outstanding, or a send
+/// completed) at the current time; a check armed for a deadline runs on its
+/// event loop once the time reaches it.
+final class ManualStallClock: @unchecked Sendable {
+    private struct Armed {
+        var id: Int
+        var deadline: NIODeadline
+        var loop: any EventLoop
+        var check: @Sendable () -> Void
+    }
+
+    private let lock = NSLock()
+    private let start = NIODeadline.uptimeNanoseconds(1_000_000_000)
+    private var time = NIODeadline.uptimeNanoseconds(1_000_000_000)
+    /// The time of the bridge's latest progress.
+    private var marked: NIODeadline?
+    private var armed: [Armed] = []
+    private var nextID = 0
+
+    var elapsed: TimeAmount { lock.withLock { time - start } }
+
+    var clock: HTTP2StallClock {
+        HTTP2StallClock(
+            now: { [self] in
+                lock.withLock {
+                    marked = time
+                    return time
+                }
+            },
+            schedule: { [self] loop, deadline, check in
+                let id = lock.withLock { () -> Int in
+                    nextID += 1
+                    armed.append(Armed(id: nextID, deadline: deadline, loop: loop, check: check))
+                    return nextID
+                }
+                return { [self] in lock.withLock { armed.removeAll { $0.id == id } } }
+            })
+    }
+
+    /// Moves the time on by amount if the bridge marked progress at the
+    /// current time, so the latest progress is never more than amount behind
+    /// it. (Advancing on any progress seen since the last advance would not
+    /// do: progress marked just before an advance, and seen after it, would
+    /// move the time on twice from one mark.)
+    func advanceAfterProgress(by amount: TimeAmount) {
+        let due = lock.withLock { () -> [Armed] in
+            guard marked == time else { return [] }
+            time = time + amount
+            let due = armed.filter { $0.deadline <= time }
+            armed.removeAll { $0.deadline <= time }
+            return due
+        }
+        for item in due { item.loop.execute(item.check) }
     }
 }

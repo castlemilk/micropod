@@ -88,6 +88,9 @@ struct HTTP2Limits: Sendable {
     /// long to take the bytes already written (the GOAWAY, a last
     /// response); then its connection is cancelled with the rest unsent.
     var closeDrain: TimeAmount = .seconds(5)
+    /// The time `connectionWriteStall` is measured in: the event loop's
+    /// own; tests move a manual one.
+    var stallClock: HTTP2StallClock = .system
 
     struct RateLimit: Sendable, Equatable {
         var count: Int
@@ -177,4 +180,25 @@ struct HTTP2Limits: Sendable {
         configuration.streamErrorRateLimit.windowLength = streamErrors.window
         return configuration
     }
+}
+
+/// The clock of the bridge's write-stall watch (`HTTP2Limits.connectionWriteStall`).
+///
+/// `now` is read only to mark progress (a send handed over with none
+/// outstanding, or a send completed); `schedule` runs a check on the
+/// event loop once `now` reached a deadline, and returns its cancel. A
+/// check compares the progress with the deadline it was armed for, never
+/// with `now`, so a clock that tests move by hand decides every stall.
+struct HTTP2StallClock: Sendable {
+    var now: @Sendable () -> NIODeadline
+    var schedule:
+        @Sendable (_ loop: any EventLoop, _ deadline: NIODeadline, _ check: @escaping @Sendable () -> Void) ->
+            @Sendable () -> Void
+
+    static let system = HTTP2StallClock(
+        now: { .now() },
+        schedule: { loop, deadline, check in
+            let task = loop.scheduleTask(deadline: deadline, check)
+            return { task.cancel() }
+        })
 }

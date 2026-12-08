@@ -79,11 +79,14 @@ final class HTTP2BridgeHandler: ChannelDuplexHandler {
     private var deadline: Deadline?
     /// How long sends to the client may be outstanding with none completing.
     private let stall: TimeAmount
+    /// The time `stall` is measured in.
+    private let clock: HTTP2StallClock
     /// Closes the server's channel when the client was cut off for a stall.
     private let onStall: @Sendable () -> Void
     /// When the oldest outstanding send was handed over, or a send last completed.
-    private var progress = NIODeadline.now()
-    private var stallTimer: Scheduled<Void>?
+    private var progress: NIODeadline
+    /// Cancels the armed stall check.
+    private var stallTimer: (@Sendable () -> Void)?
     /// The client was cut off for a stall: nothing more is sent to it.
     private var cut = false
 
@@ -95,12 +98,14 @@ final class HTTP2BridgeHandler: ChannelDuplexHandler {
 
     init(
         connection: NWConnection, initial: Data, drain: TimeAmount, stall: TimeAmount,
-        onStall: @escaping @Sendable () -> Void
+        clock: HTTP2StallClock = .system, onStall: @escaping @Sendable () -> Void
     ) {
         self.connection = connection
         self.initial = initial
         self.drain = drain
         self.stall = stall
+        self.clock = clock
+        self.progress = clock.now()
         self.onStall = onStall
     }
 
@@ -161,7 +166,7 @@ final class HTTP2BridgeHandler: ChannelDuplexHandler {
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let bytes = Data(unwrapInboundIn(data).readableBytesView)
         guard !cut else { return }
-        if sending == 0 { progress = .now() }
+        if sending == 0 { progress = clock.now() }
         sending += 1
         watch(context)
         let bound = NIOLoopBound((self, context), eventLoop: context.eventLoop)
@@ -172,7 +177,7 @@ final class HTTP2BridgeHandler: ChannelDuplexHandler {
                 bound.eventLoop.execute {
                     let (handler, context) = bound.value
                     handler.sending -= 1
-                    handler.progress = .now()
+                    handler.progress = handler.clock.now()
                     guard !handler.removed else { return }
                     if error != nil {
                         context.close(promise: nil)
@@ -202,15 +207,18 @@ final class HTTP2BridgeHandler: ChannelDuplexHandler {
     }
 
     /// One timer while sends are outstanding, re-armed from the last
-    /// progress when it fires: a send that completes costs no timer.
+    /// progress when it fires: a send that completes costs no timer. It
+    /// fires at or after the deadline it was armed for, so progress no
+    /// later than that deadline less `stall` is a stall.
     private func watch(_ context: ChannelHandlerContext) {
         guard stallTimer == nil, sending > 0, !ending, !cut else { return }
         let bound = NIOLoopBound((self, context), eventLoop: context.eventLoop)
-        stallTimer = context.eventLoop.scheduleTask(deadline: progress + stall) {
+        let deadline = progress + stall
+        stallTimer = clock.schedule(context.eventLoop, deadline) {
             let (handler, context) = bound.value
             handler.stallTimer = nil
             guard !handler.removed, !handler.ending, handler.sending > 0 else { return }
-            if NIODeadline.now() - handler.progress >= handler.stall {
+            if handler.progress + handler.stall <= deadline {
                 handler.stalled(context)
             } else {
                 handler.watch(context)
@@ -219,7 +227,7 @@ final class HTTP2BridgeHandler: ChannelDuplexHandler {
     }
 
     private func unwatch() {
-        stallTimer?.cancel()
+        stallTimer?()
         stallTimer = nil
     }
 
