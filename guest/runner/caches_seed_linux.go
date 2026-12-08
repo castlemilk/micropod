@@ -1806,6 +1806,9 @@ func (s *dockerEngine) recordGoViewExit(c *dockerContainer, v *goViewState) {
 	if v.Writer {
 		extra += fmt.Sprintf(" writer=true moved=%d", num(v.Moved))
 	}
+	if v.UsedCopied != nil {
+		extra += fmt.Sprintf(" used_copied=%d", *v.UsedCopied)
+	}
 	log.Printf("gobuild view exit container=%s scope=%s lowers=%s trim_stamp=%t upper_entries=%d upper_bytes=%d whiteouts=%d harvest=%s%s",
 		shortID(c.ID), scope, lowers, v.TrimStamp, num(v.UpperEntries), num(v.UpperBytes), num(v.Whiteouts), v.Harvest, extra)
 }

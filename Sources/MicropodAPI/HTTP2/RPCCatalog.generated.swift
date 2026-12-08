@@ -10,6 +10,7 @@ extension RPCCatalog {
             "GetCacheStatus": .unary,
             "ListCacheUnits": .unary,
             "PruneCaches": .unary,
+            "ReclaimCacheDisks": .unary,
             "SampleCacheDedupe": .unary,
             "SetCachePolicy": .unary,
             "TrimCaches": .unary,

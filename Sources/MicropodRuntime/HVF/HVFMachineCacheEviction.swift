@@ -60,9 +60,9 @@ extension HVFMachineCachePolicy {
         /// The free space a pass started by the floor frees up to.
         public var targetFreeBytes: UInt64?
         /// In-use units whose tool tolerates it give up entries nobody used
-        /// within `liveTrimIdleSeconds`. Experimental and off unless set; it
-        /// does nothing yet for a unit held through copy-on-write views
-        /// (every holder on a rig with the sealed Go store).
+        /// within `liveTrimIdleSeconds`. Experimental and off unless set; only
+        /// for units held by writers bound to the store, never through
+        /// copy-on-write views (every holder on a rig with the sealed Go store).
         public var liveTrim: Bool?
         public var liveTrimIdleSeconds: Int?
         /// How long a unit that cannot be trimmed entry by entry must have
@@ -337,8 +337,9 @@ extension HVFMachineCachePolicy {
                 set: e.targetFreeBytes != nil, "what a pass started below the floor frees up to (pressure warn below)"),
             row(
                 "eviction.liveTrim", "--live-trim", e.effectiveLiveTrim ? "on" : "off", set: e.liveTrim != nil,
-                "experimental: in-use Go build caches give up entries nobody used within the idle age; not yet "
-                    + "under copy-on-write views (off: they stay whole while held, pinned)"),
+                "experimental: in-use Go build caches give up entries nobody used within the idle age, where "
+                    + "writers bound to the store hold them, never through copy-on-write views (off: they stay "
+                    + "whole while held, pinned)"),
             row(
                 "eviction.liveTrimIdleSeconds", "--live-trim-idle", duration(e.effectiveLiveTrimIdleSeconds),
                 set: e.liveTrimIdleSeconds != nil, "how long an entry must have gone unused for a live trim"),

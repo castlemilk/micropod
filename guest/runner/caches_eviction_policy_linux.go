@@ -286,10 +286,11 @@ func (e cacheEvictionPolicy) liveTrimFor(kind string) (bool, string) {
 }
 
 // liveTrimOffWhy is why an in-use Go build cache is not trimmed while live
-// trim is off (the default in this release). It recommends nothing: live
-// trim is experimental, and under sealed-store views (every holder on a rig
-// with the sealed Go store) it does nothing yet.
-const liveTrimOffWhy = "live trim is off (eviction.liveTrim: experimental, off by default, and not yet effective under copy-on-write views of the store)"
+// trim is off (the default). It recommends nothing: live trim is
+// experimental, and applies only to units held by writers bound to the store
+// (never through copy-on-write views, as every holder is on a rig with the
+// sealed Go store).
+const liveTrimOffWhy = "live trim is off (eviction.liveTrim: experimental and off by default; it applies only to units held by writers bound to the store, never through copy-on-write views)"
 
 // liveTrimState is the policy's live-trim setting as reports carry it: "on"
 // or "off". On, a unit is still trimmed only when its holders allow it

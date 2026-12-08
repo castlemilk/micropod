@@ -57,6 +57,15 @@ service CacheService {
   // only when the guest names the `cache-trim` feature (`failed_precondition`
   // otherwise, with nothing sent).
   rpc TrimCaches(TrimCachesRequest) returns (PruneCachesResponse);
+  // Give the Mac back the space the caches freed (POST /v1/caches/reclaim):
+  // FITRIM of the cache disk's filesystem, and of the OS disk's with
+  // `system`, so the machine's sparse disk images drop the blocks the guest
+  // holds free. Only blocks the filesystem reports free are discarded. One
+  // at a time (`failed_precondition` while another runs); it runs for at
+  // most its budget, and the next one resumes where it stopped. Sent to the
+  // guest only when the guest names the `cache-reclaim` feature
+  // (`failed_precondition` otherwise, with nothing sent).
+  rpc ReclaimCacheDisks(ReclaimCacheDisksRequest) returns (ReclaimCacheDisksResponse);
 }
 
 message GetCacheStatusRequest {
@@ -98,6 +107,11 @@ message CacheUnit {
   optional bool protected = 17;
   // The unit's kind may lose cold entries while in use under the policy.
   optional bool live_trim = 18;
+  // What the copy-on-write views of the unit hold in their uppers on the
+  // cache disk: trusted writers' new entries over the sealed store, which
+  // reach the store only when each container exits. Not in `bytes`, and no
+  // pass can free it (pinned as view-upper).
+  optional uint64 view_upper_bytes = 19;
 }
 
 message CacheTotals {
@@ -110,6 +124,8 @@ message CacheTotals {
   uint64 l0_bytes = 7;
   uint64 l1_bytes = 8;
   optional int32 dirty_count = 9;
+  // The units' view_upper_bytes, beside total_bytes.
+  optional uint64 view_upper_bytes = 10;
 }
 
 message CacheBudget {
@@ -288,8 +304,9 @@ message CacheEvictionPolicy {
   optional uint64 target_free_bytes = 4;
   // In-use Go build caches give up entries nobody used within
   // live_trim_idle_seconds (false: they stay whole while held).
-  // Experimental, and not yet effective for a unit held through
-  // copy-on-write views (every holder on a rig with the sealed Go store).
+  // Experimental and off by default; only for units held by writers bound to
+  // the store, never through copy-on-write views (every holder on a rig with
+  // the sealed Go store).
   // Changed only on the owner's private socket, as are
   // live_trim_idle_seconds, protected_scopes and tools' live_trim.
   optional bool live_trim = 5;
@@ -367,7 +384,8 @@ message CacheStatus {
   // predate it.
   optional CacheJanitor janitor = 18;
   // What the guest's cache routes can do beyond the first release's:
-  // cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim.
+  // cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim,
+  // cache-reclaim.
   // Capabilities, not settings (live_trim is the setting). Empty for a guest
   // or host that predates them.
   repeated string features = 19;
@@ -400,8 +418,8 @@ message CachePressure {
   // What a pass could free now: idle units neither protected nor marked,
   // and the cold entries live trim could take from units in use.
   uint64 reclaimable_bytes = 9;
-  // The rest, by why (in-use, in-use-recent, dirty, protected), and the
-  // largest pinned units.
+  // The rest, by why (in-use, in-use-recent, dirty, protected,
+  // view-upper), and the largest pinned units.
   uint64 pinned_bytes = 10;
   map<string, uint64> pinned_by_reason = 11;
   repeated CachePinnedUnit pinned = 12;
@@ -425,7 +443,8 @@ message CachePinnedUnit {
   string why = 5;
 }
 
-// The janitor: its schedule, when it runs next and its latest passes.
+// The janitor: its schedule, when it runs next, its latest passes and the
+// latest reclaim.
 message CacheJanitor {
   int64 interval_seconds = 1;
   int64 pass_budget_seconds = 2;
@@ -433,6 +452,10 @@ message CacheJanitor {
   bool running = 4;
   optional CacheJanitorPass last = 5;
   repeated CacheJanitorPass recent = 6;
+  // The latest reclaim of freed space for the Mac, the janitor's or a
+  // requested one. Absent before the first this boot, and from guests that
+  // predate reclaims.
+  optional CacheReclaim last_reclaim = 7;
 }
 
 // One janitor pass.
@@ -454,6 +477,39 @@ message CacheJanitorPass {
   // time-budget or canceled when the pass ended before its targets.
   optional string stopped_by = 12;
   uint64 free_after_bytes = 13;
+  // What the reclaim after the pass discarded for the Mac to free, when one
+  // ran.
+  uint64 reclaimed_bytes = 14;
+}
+
+// One reclaim: what FITRIM discarded on each disk, for the Mac to free.
+message CacheReclaim {
+  int64 unix = 1;
+  // janitor (on its own, once its passes have freed 1 GiB) or request.
+  string trigger = 2;
+  uint64 discarded_bytes = 3;
+  repeated CacheDiskReclaim disks = 4;
+}
+
+// One disk's reclaim.
+message CacheDiskReclaim {
+  // cache or system (the OS disk).
+  string disk = 1;
+  // The filesystem's mount point in the guest.
+  string path = 2;
+  // What FITRIM discarded: free bytes in groups not trimmed since the
+  // filesystem was mounted or last freed into. The Mac frees up to that, in
+  // whole 4 KiB blocks.
+  uint64 discarded_bytes = 3;
+  // The ranges (1 GiB each) trimmed.
+  int32 ranges = 4;
+  int64 duration_ms = 5;
+  // Every range was trimmed; otherwise its budget or its requester ended
+  // it, and the next reclaim resumes at the first range left.
+  bool complete = 6;
+  string error = 7;
+  // The filesystem or its disk takes no discards.
+  bool unsupported = 8;
 }
 
 message ExplainCacheUnitRequest {
@@ -568,6 +624,21 @@ message TrimCachesRequest {
   optional bool live = 7;
   // Recorded with the pass; default "api".
   optional string reason = 8;
+}
+
+message ReclaimCacheDisksRequest {
+  // Also the OS disk (what images, containers and their writes free there).
+  optional bool system = 1;
+  // How long it may run; the default and the most is the policy's pass
+  // budget (eviction.pass_budget_seconds, 120 by default). A disk it does
+  // not finish is resumed where it stopped by the next reclaim.
+  optional int64 budget_seconds = 2 [(buf.validate.field).int64.gt = 0];
+}
+
+message ReclaimCacheDisksResponse {
+  // What FITRIM discarded on every disk, for the Mac to free.
+  uint64 discarded_bytes = 1;
+  repeated CacheDiskReclaim disks = 2;
 }
 
 message CachePruneAction {

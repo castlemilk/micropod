@@ -748,6 +748,9 @@ func serveEngine(ctx context.Context, n node) error {
 			// store's own recovery (caches_sealed_linux.go). The seed pods
 			// themselves went with the jobs' recovery (n.recover).
 			sweepWriterViews()
+			if restored, removed := sweepLiveTrimQuarantine(); restored+removed > 0 {
+				log.Printf("cache live trim: start-up put back %d entries an interrupted trim left in quarantine (%d could not go back and were removed)", restored, removed)
+			}
 			if removed := sweepSealedStore(); len(removed) > 0 {
 				log.Printf("sealed gobuild: start-up removed %s", strings.Join(removed, ", "))
 			}

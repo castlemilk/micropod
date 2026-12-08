@@ -25,6 +25,10 @@ public struct HVFCacheUnitUsage: Codable, Sendable, Equatable {
     /// What of a live-trimmable store nobody used within the live-trim idle
     /// age: what a live trim could take while it is in use.
     public var coldBytes: UInt64? = nil
+    /// What the copy-on-write views of the unit hold in their uppers on the
+    /// cache disk (trusted writers' new entries, which reach the store only
+    /// when each container exits): not in `bytes`, and no pass can free it.
+    public var viewUpperBytes: UInt64? = nil
     /// The unit's cap, and what it holds above it.
     public var capBytes: UInt64? = nil
     public var overCapBytes: UInt64? = nil
@@ -45,6 +49,8 @@ public struct HVFCacheTotals: Codable, Sendable, Equatable {
     public let l1Bytes: UInt64
     /// Units the crash fence has marked dirty.
     public var dirtyCount: Int? = nil
+    /// The units' `viewUpperBytes`, beside `totalBytes`.
+    public var viewUpperBytes: UInt64? = nil
 }
 
 public struct HVFCacheBudgetStatus: Codable, Sendable, Equatable {
@@ -138,7 +144,8 @@ public struct HVFCacheInspection: Codable, Sendable, Equatable {
     public var janitor: HVFCacheJanitorState? = nil
     /// What the guest's cache routes can do beyond the first release's
     /// (`cache-pressure`, `cache-trim`, `unit-explain`, `eviction-policy`,
-    /// `live-trim`: capabilities, not settings).
+    /// `live-trim`, `cache-reclaim`: capabilities, not
+    /// settings).
     /// A request that needs one is sent only when the guest names it.
     public var features: [String]? = nil
     /// The policy's live-trim setting, `on` or `off` (the default). Absent
@@ -212,7 +219,7 @@ public struct HVFCachePressure: Codable, Sendable, Equatable {
         public let scope: String
         public let unit: String
         public let bytes: UInt64
-        /// `in-use`, `in-use-recent`, `dirty` or `protected`.
+        /// `in-use`, `in-use-recent`, `dirty`, `protected` or `view-upper`.
         public let reason: String
         public var why: String? = nil
     }
@@ -253,9 +260,13 @@ public struct HVFCacheJanitorPass: Codable, Sendable, Equatable {
     /// `time-budget` or `canceled` when the pass ended before its targets.
     public var stoppedBy: String? = nil
     public let freeAfterBytes: UInt64
+    /// What the reclaim after the pass discarded for the Mac to free, when
+    /// one ran.
+    public var reclaimedBytes: UInt64? = nil
 }
 
-/// The janitor's schedule, when it runs next and its latest passes.
+/// The janitor's schedule, when it runs next, its latest passes and the
+/// latest reclaim.
 public struct HVFCacheJanitorState: Codable, Sendable, Equatable {
     public let intervalSeconds: Int64
     public let passBudgetSeconds: Int64
@@ -263,6 +274,44 @@ public struct HVFCacheJanitorState: Codable, Sendable, Equatable {
     public let running: Bool
     public var last: HVFCacheJanitorPass? = nil
     public var recent: [HVFCacheJanitorPass]? = nil
+    /// The latest reclaim, the janitor's or a requested one. Absent before
+    /// the first this boot, and from guests that predate reclaims.
+    public var lastReclaim: HVFCacheReclaimRecord? = nil
+}
+
+/// One disk's reclaim: what FITRIM discarded of the filesystem's free blocks
+/// (the Mac frees up to that, in whole 4 KiB blocks), and whether it got
+/// through the whole filesystem.
+public struct HVFCacheDiskReclaim: Codable, Sendable, Equatable {
+    /// `cache` or `system` (the OS disk).
+    public let disk: String
+    /// The filesystem's mount point in the guest.
+    public let path: String
+    public let discardedBytes: UInt64
+    /// The ranges (1 GiB each) trimmed.
+    public let ranges: Int
+    public let durationMs: Int64
+    /// Every range was trimmed; otherwise its budget or its requester ended
+    /// it, and the next reclaim resumes at the first range left.
+    public let complete: Bool
+    public var error: String? = nil
+    /// The filesystem or its disk takes no discards.
+    public var unsupported: Bool? = nil
+}
+
+/// One reclaim as `janitor.lastReclaim` records it.
+public struct HVFCacheReclaimRecord: Codable, Sendable, Equatable {
+    public let unix: Int64
+    /// `janitor` (on its own, once its passes have freed 1 GiB) or `request`.
+    public let trigger: String
+    public let discardedBytes: UInt64
+    public var disks: [HVFCacheDiskReclaim]? = nil
+}
+
+/// A reclaim's answer (`POST /micropod/caches/reclaim`).
+public struct HVFCacheReclaimResult: Codable, Sendable, Equatable {
+    public let discardedBytes: UInt64
+    public let disks: [HVFCacheDiskReclaim]
 }
 
 /// Why one unit is or is not evictable now (`GET /micropod/caches/explain`).
@@ -391,6 +440,33 @@ public struct HVFCacheTrimRequest: Sendable, Equatable {
 
 /// The guest cache feature a trim needs (`HVFCacheInspection.features`).
 public let hvfCacheTrimFeature = "cache-trim"
+
+/// A reclaim (`POST /micropod/caches/reclaim`): FITRIM of the cache disk's
+/// filesystem, and of the OS disk's with `system`, so the Mac's sparse disk
+/// images give back the blocks the guest holds free. Only blocks the
+/// filesystem reports free are discarded.
+public struct HVFCacheReclaimRequest: Sendable, Equatable {
+    /// Also the OS disk.
+    public var system: Bool
+    /// How long it may run; nil (and the most) is the policy's pass budget.
+    public var budgetSeconds: Int64?
+
+    public init(system: Bool = false, budgetSeconds: Int64? = nil) {
+        self.system = system
+        self.budgetSeconds = budgetSeconds
+    }
+
+    /// The JSON body: only what is set.
+    public var body: [String: Any] {
+        var out: [String: Any] = [:]
+        if system { out["system"] = true }
+        if let budgetSeconds { out["budgetSeconds"] = budgetSeconds }
+        return out
+    }
+}
+
+/// The guest cache feature a reclaim needs (`HVFCacheInspection.features`).
+public let hvfCacheReclaimFeature = "cache-reclaim"
 
 public struct HVFCachePruneAction: Codable, Sendable, Equatable {
     public let scope: String
@@ -559,6 +635,52 @@ extension HVFMachineClient {
                 "guest cache trim failed (HTTP \(resp.status)): \(String(decoding: resp.body, as: UTF8.self))")
         }
         return try JSONDecoder().decode(HVFCachePruneResult.self, from: resp.body)
+    }
+
+    /// Give the Mac back the space the caches freed (`HVFCacheReclaimRequest`),
+    /// sent only to a guest that names the `cache-reclaim` feature (an
+    /// engine that predates it has no such route; nothing is sent then).
+    /// `timeout` defaults to the reclaim's budget and a margin
+    /// (`cacheReclaimWait`).
+    public func reclaimCacheDisks(system: Bool = false, budgetSeconds: Int64? = nil, timeout: Duration? = nil)
+        async throws -> HVFCacheReclaimResult
+    {
+        if let budgetSeconds, budgetSeconds <= 0 {
+            throw MicropodError.message("invalidArgument: a reclaim's budgetSeconds must be positive")
+        }
+        guard try await cacheFeatures().contains(hvfCacheReclaimFeature) else {
+            throw MicropodError.message(
+                "failedPrecondition: the running engine predates cache reclaims (it names no `cache-reclaim` "
+                    + "feature); nothing was sent. Update the engine payload (`micropod update hvf status`); until "
+                    + "then the guest gives freed blocks back only when it trims its disks while idle")
+        }
+        let request = HVFCacheReclaimRequest(system: system, budgetSeconds: budgetSeconds)
+        let resp = try await docker.request(
+            "POST", "/micropod/caches/reclaim", json: request.body,
+            timeout: timeout ?? cacheReclaimWait(budgetSeconds: budgetSeconds))
+        let detail = String(decoding: resp.body, as: UTF8.self)
+        switch resp.status {
+        case 200:
+            return try JSONDecoder().decode(HVFCacheReclaimResult.self, from: resp.body)
+        case 400:
+            throw MicropodError.message("invalidArgument: guest cache reclaim refused the request: \(detail)")
+        case 409:
+            throw MicropodError.message("failedPrecondition: another cache reclaim is running: \(detail)")
+        case 503:
+            throw MicropodError.message("failedPrecondition: the guest has no cache disk to reclaim: \(detail)")
+        default:
+            throw MicropodError.message("guest cache reclaim failed (HTTP \(resp.status)): \(detail)")
+        }
+    }
+
+    /// How long a reclaim may take: its budget (the policy's pass budget,
+    /// eviction.passBudgetSeconds, or less when asked; the guest stops there
+    /// and answers) and 30 s.
+    public func cacheReclaimWait(budgetSeconds: Int64?) -> Duration {
+        let policy = Int64(
+            (try? HVFMachineConfig.loadKept(from: layout.config))?.effectiveCachePolicy.effectiveEviction
+                .effectivePassBudgetSeconds ?? HVFMachineCachePolicy.Eviction.defaultPassBudgetSeconds)
+        return .seconds(min(budgetSeconds ?? policy, policy) + 30)
     }
 
     /// The guest's cache features, from its pressure answer (one statfs; a

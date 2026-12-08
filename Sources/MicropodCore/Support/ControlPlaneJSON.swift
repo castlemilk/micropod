@@ -125,6 +125,7 @@ public enum ControlPlaneJSON {
         if u.hasDirty { out["dirty"] = u.dirty }
         if u.hasLastWrittenUnix { out["lastWrittenUnix"] = u.lastWrittenUnix }
         if u.hasColdBytes { out["coldBytes"] = u.coldBytes }
+        if u.hasViewUpperBytes { out["viewUpperBytes"] = u.viewUpperBytes }
         if u.hasCapBytes { out["capBytes"] = u.capBytes }
         if u.hasOverCapBytes { out["overCapBytes"] = u.overCapBytes }
         if u.hasProtected { out["protected"] = u.protected }
@@ -139,6 +140,7 @@ public enum ControlPlaneJSON {
             "l0Bytes": t.l0Bytes, "l1Bytes": t.l1Bytes,
         ]
         if t.hasDirtyCount { out["dirtyCount"] = Int(t.dirtyCount) }
+        if t.hasViewUpperBytes { out["viewUpperBytes"] = t.viewUpperBytes }
         return out
     }
 
@@ -337,6 +339,7 @@ public enum ControlPlaneJSON {
         if !r.skipped.isEmpty { out["skipped"] = r.skipped.mapValues(reasonCount) }
         if r.shortBytes > 0 { out["shortBytes"] = r.shortBytes }
         if r.hasStoppedBy { out["stoppedBy"] = r.stoppedBy }
+        if r.reclaimedBytes > 0 { out["reclaimedBytes"] = r.reclaimedBytes }
         return out
     }
 
@@ -348,7 +351,31 @@ public enum ControlPlaneJSON {
         if j.hasNextRunUnix { out["nextRunUnix"] = j.nextRunUnix }
         if j.hasLast { out["last"] = janitorPass(j.last) }
         if !j.recent.isEmpty { out["recent"] = j.recent.map(janitorPass) }
+        if j.hasLastReclaim {
+            let r = j.lastReclaim
+            out["lastReclaim"] = [
+                "unix": r.unix, "trigger": r.trigger, "discardedBytes": r.discardedBytes,
+                "disks": r.disks.map(diskReclaim),
+            ]
+        }
         return out
+    }
+
+    /// One disk of a reclaim (`disks` in POST /v1/caches/reclaim and in
+    /// `janitor.lastReclaim`).
+    public static func diskReclaim(_ d: Micropod_V1_CacheDiskReclaim) -> [String: Any] {
+        var out: [String: Any] = [
+            "disk": d.disk, "path": d.path, "discardedBytes": d.discardedBytes, "ranges": Int(d.ranges),
+            "durationMs": d.durationMs, "complete": d.complete,
+        ]
+        if !d.error.isEmpty { out["error"] = d.error }
+        if d.unsupported { out["unsupported"] = true }
+        return out
+    }
+
+    /// POST /v1/caches/reclaim.
+    public static func reclaim(_ r: Micropod_V1_ReclaimCacheDisksResponse) -> [String: Any] {
+        ["discardedBytes": r.discardedBytes, "disks": r.disks.map(diskReclaim)]
     }
 
     static func reasonCount(_ rc: Micropod_V1_CacheEvictionReasonCount) -> [String: Any] {
