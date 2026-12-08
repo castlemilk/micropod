@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "source": "31b6873eedbe59ebfd9d406a7ecdfdb7e5be991b",
+  "targetVersion": "0.18.0",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-08",
+  "host": "a 64 GB Apple silicon Mac (Micropod engine only, Cuttlefish rig)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.18.0 CHANNEL=qualification: release assets present, release-manifest.json Ed25519 signature valid, qualification feed item matches the signed manifest (signature and length), feed served 200.",
+    "upgradePassed": "cuttle micropod upgrade --channel qualification --version 0.18.0 --yes from 0.16.0: downloaded and verified, no work in flight, installed, running and verified in 59s; micropod update hvf status shows Current 0.18.0 (31b6873eedbe), nothing staged.",
+    "smokePassed": "on 0.18.0. The 0.16.0 suite again (28 checks through the Docker socket: start failures, lifecycle codes, env/list/filters, volumes, compose): 27 passed and 1 reported a failure that is the check's own expectation (it looks for the text 'No such' where the client prints 'no such object'); the property was confirmed directly (a --rm container is gone after stop: docker ps -a lists none). New in 0.18.0 (16 checks, all passed): docker buildx imagetools inspect prints Digest and Platform lines, --raw bytes hash to the digest --format reports, imagetools create is refused with a clear message; micropod cache pressure answers with reclaimable and pinned bytes and names what is pinned and why; cache status shows the janitor and live trim off; cache policy lists the unit cap; a trim dry run frees nothing; the engine socket's pressure answer lists the features cache-trim and pinned-holders and liveTrim off; the old prune route refuses trim fields with 400; 400 docker exec calls in a row are served with none refused; engine metrics carry exec_records and event_streams; micropod cache reclaim discarded 24.02 GiB of free blocks in 126 ranges in 0.2 s; the client reports 27.5.1+micropod.0.18.0, API 1.47.",
+    "rollbackPassed": "micropod update hvf rollback --previous --force: the 0.16.0 payload booted, passed the health probes and activated (switchover 480 ms); a container ran on it. Returning with cuttle micropod upgrade --channel qualification --version 0.18.0 --yes brought the engine back to 0.18.0; a container ran."
+  },
+  "notCovered": [
+    "a second rig: the upgrade was applied on one Mac only",
+    "the cache engine under real pressure: the cache disk was at 24 GiB free of 31.5 GiB, so no janitor pass had work and no unit was over its cap",
+    "live trim: it ships off and is refused while copy-on-write views hold a unit; it was not turned on",
+    "the automatic reclaim (mp.cache_reclaim=auto): off by default; only the on-demand reclaim was run, and its effect on running builds' IO latency was not measured",
+    "the per-owner limits on exec records, event streams and builds under contention from several jobs",
+    "imagetools inspect against a private registry with a stored login",
+    "kind and privileged containers on 0.18.0"
+  ]
+}
