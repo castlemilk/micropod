@@ -1224,7 +1224,7 @@ export type CacheStatus = Message<"micropod.v1.CacheStatus"> & {
   /**
    * What the guest's cache routes can do beyond the first release's:
    * cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim,
-   * live-trim-views, cache-reclaim.
+   * cache-reclaim.
    * Capabilities, not settings (live_trim is the setting). Empty for a guest
    * or host that predates them.
    *

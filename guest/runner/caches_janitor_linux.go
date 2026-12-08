@@ -290,6 +290,19 @@ func (m *cacheMetrics) recordJanitorRun(r janitorPassRecord) {
 	m.janitor = append(m.janitor, r)
 }
 
+// noteJanitorReclaim gives the record of the pass that started a reclaim
+// (by its start and trigger) what the reclaim discarded.
+func (m *cacheMetrics) noteJanitorReclaim(unix int64, trigger string, bytes uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.janitor) - 1; i >= 0; i-- {
+		if m.janitor[i].Unix == unix && m.janitor[i].Trigger == trigger {
+			m.janitor[i].ReclaimedBytes = bytes
+			return
+		}
+	}
+}
+
 // janitorPasses is the latest passes, oldest first.
 func (m *cacheMetrics) janitorPasses() []janitorPassRecord {
 	m.mu.Lock()
@@ -507,9 +520,10 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 		rec.StoppedBy = "canceled"
 	}
 	rec.DurationMs = time.Since(started).Milliseconds()
-	// Outside the pass and its locks: the Mac gets back what it freed.
-	rec.ReclaimedBytes = s.janitorReclaim(outer)
 	s.metrics.cache.recordJanitorRun(rec)
+	// After the pass and outside its locks, on a goroutine of its own: the
+	// Mac gets back what it freed, and the pass's record says so when done.
+	s.janitorReclaim(outer, func(n uint64) { s.metrics.cache.noteJanitorReclaim(rec.Unix, rec.Trigger, n) })
 	if out.freedBytes > 0 || out.units > 0 {
 		live := ""
 		if rec.LiveTrimmedBytes > 0 {
@@ -700,8 +714,8 @@ func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
 			}
 			run(why)
 		case <-poll.C:
-			cacheClock.observe()  // a forward step of the wall clock (the Mac slept)
-			s.janitorReclaim(ctx) // what requested passes freed
+			cacheClock.observe()       // a forward step of the wall clock (the Mac slept)
+			s.janitorReclaim(ctx, nil) // what requested passes freed
 			if iv := s.cachePolicy.get().eviction().interval(); iv != interval {
 				backoff = 0
 				rearm() // the policy changed the interval

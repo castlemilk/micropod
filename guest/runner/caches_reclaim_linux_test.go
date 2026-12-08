@@ -16,8 +16,8 @@ import (
 
 // fitrimCall is one FITRIM a test saw.
 type fitrimCall struct {
-	path          string
-	start, length uint64
+	path                  string
+	start, length, minlen uint64
 }
 
 // useFitrim replaces FITRIM: each call discards per bytes (or fails with
@@ -26,42 +26,72 @@ func useFitrim(t *testing.T, per uint64, err error) *[]fitrimCall {
 	t.Helper()
 	var mu sync.Mutex
 	var calls []fitrimCall
-	prev, prevRange, prevTrigger, prevGap, prevBudget := fitrimDisk, reclaimRange, reclaimTrigger, reclaimMinGap, reclaimBudget
-	fitrimDisk = func(path string, start, length uint64) (uint64, error) {
+	prev, prevRange, prevTrigger, prevGap, prevBudget, prevAuto := fitrimDisk, reclaimRange, reclaimTrigger, reclaimMinGap, reclaimBudget, cacheReclaimAuto
+	fitrimDisk = func(path string, start, length, minlen uint64) (uint64, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		calls = append(calls, fitrimCall{path, start, length})
+		calls = append(calls, fitrimCall{path, start, length, minlen})
 		return per, err
 	}
 	prevReclaim := cacheReclaim
 	cacheReclaim = &reclaimer{next: map[string]uint64{}}
 	t.Cleanup(func() {
-		fitrimDisk, reclaimRange, reclaimTrigger, reclaimMinGap, reclaimBudget = prev, prevRange, prevTrigger, prevGap, prevBudget
+		cacheReclaim.running.Lock() // a reclaim's goroutine has ended
+		cacheReclaim.running.Unlock()
+		fitrimDisk, reclaimRange, reclaimTrigger, reclaimMinGap, reclaimBudget, cacheReclaimAuto = prev, prevRange, prevTrigger, prevGap, prevBudget, prevAuto
 		cacheReclaim = prevReclaim
 	})
 	return &calls
 }
 
-// The janitor gives the Mac back what its passes freed: once they have freed
-// reclaimTrigger, it trims the cache disk's free space after its pass (and
-// says so in the pass's record), not again within reclaimMinGap, and a trim
-// its budget cut short resumes where it stopped.
+// The janitor's reclaim is opted in with the kernel argument
+// mp.cache_reclaim=auto, and off without it.
+func TestJanitorReclaimIsOptIn(t *testing.T) {
+	for cmdline, want := range map[string]bool{
+		"console=hvc0 mp.cache_reclaim=auto quiet": true,
+		"console=hvc0 mp.cache_reclaim=off":        false,
+		"console=hvc0":                             false,
+		"mp.cache_reclaim=on":                      false,
+	} {
+		if got := cmdlineReclaimAuto(cmdline); got != want {
+			t.Errorf("%q: %v", cmdline, got)
+		}
+	}
+	r := newLiveRig(t, 64*mib, 4*mib, `{}`)
+	calls := useFitrim(t, 1<<20, nil)
+	cacheReclaimAuto = false
+	cacheReclaim.noteFreed(1 << 40)
+	r.eng.janitorReclaim(context.Background(), nil)
+	janitorReclaims.Wait()
+	if len(*calls) != 0 {
+		t.Fatalf("a reclaim without the opt-in: %+v", *calls)
+	}
+}
+
+// The janitor gives the Mac back what its passes freed, opted in: once they
+// have freed reclaimTrigger, it trims the cache disk's free space after its
+// pass, on its own goroutine (the pass's record says what it discarded once
+// it is done), not again within reclaimMinGap, and a trim its budget cut
+// short resumes where it stopped.
 func TestJanitorReclaimsWhatItsPassesFreed(t *testing.T) {
 	r := newLiveRig(t, 64*mib, 4*mib, `{"maxAgeDays":1,"eviction":{"unitCapPct":0}}`)
 	calls := useFitrim(t, 1<<20, nil)
+	cacheReclaimAuto = true
 	reclaimTrigger, reclaimRange = 4*mib, 8*mib
 
 	// Too little freed yet (2 MiB, a unit past its age): no reclaim.
 	r.unit("a", "npm", 2*mib, 50*time.Hour)
 	r.unit("keep", "npm", 15*mib, time.Hour)
 	r.eng.runCacheJanitorPass(context.Background(), janitorTriggerTimer)
+	janitorReclaims.Wait()
 	if len(*calls) != 0 {
 		t.Fatalf("a reclaim after freeing 2 MiB: %+v", *calls)
 	}
 	// More: the pass's record says what the reclaim discarded.
 	r.unit("b", "npm", 4*mib, 40*time.Hour)
 	r.eng.runCacheJanitorPass(context.Background(), janitorTriggerTimer)
-	if len(*calls) == 0 || (*calls)[0].path != cacheRoot || (*calls)[0].start != 0 {
+	janitorReclaims.Wait()
+	if len(*calls) == 0 || (*calls)[0].path != cacheRoot || (*calls)[0].start != 0 || (*calls)[0].minlen != reclaimMinExtent {
 		t.Fatalf("no reclaim of the cache disk after freeing 6 MiB: %+v", *calls)
 	}
 	st := r.eng.janitorState(r.eng.cachePolicy.get())
@@ -74,29 +104,86 @@ func TestJanitorReclaimsWhatItsPassesFreed(t *testing.T) {
 	// Not again within the gap, however much more goes.
 	n := len(*calls)
 	cacheReclaim.noteFreed(1 << 30)
-	r.eng.janitorReclaim(context.Background())
+	r.eng.janitorReclaim(context.Background(), nil)
+	janitorReclaims.Wait()
 	if len(*calls) != n {
 		t.Fatal("a second reclaim within reclaimMinGap")
 	}
-	// Past it, from the poll; a budget that ends after one range leaves the
-	// next reclaim to resume at the second.
+	// Past it; a budget that ends after one range leaves the next reclaim
+	// to resume at the second.
 	reclaimMinGap, reclaimBudget = 0, 5*time.Millisecond
 	recorder := fitrimDisk
-	fitrimDisk = func(p string, start, length uint64) (uint64, error) {
+	fitrimDisk = func(p string, start, length, minlen uint64) (uint64, error) {
 		time.Sleep(10 * time.Millisecond)
-		return recorder(p, start, length)
+		return recorder(p, start, length, minlen)
 	}
-	r.eng.janitorReclaim(context.Background())
+	r.eng.janitorReclaim(context.Background(), nil)
+	janitorReclaims.Wait()
 	if len(*calls) != n+1 || cacheReclaim.resumeAt(cacheRoot) != reclaimRange {
 		t.Fatalf("calls %+v, resume at %d", (*calls)[n:], cacheReclaim.resumeAt(cacheRoot))
 	}
 	// The unfinished trim is resumed without anything more freed.
 	fitrimDisk = recorder
 	reclaimBudget = time.Minute
-	r.eng.janitorReclaim(context.Background())
+	r.eng.janitorReclaim(context.Background(), nil)
+	janitorReclaims.Wait()
 	if (*calls)[n+1].start != reclaimRange || cacheReclaim.resumeAt(cacheRoot) != 0 {
 		t.Fatalf("resumed at %d, then %d", (*calls)[n+1].start, cacheReclaim.resumeAt(cacheRoot))
 	}
+}
+
+// A reclaim never holds a pressure pass back: while one is under way the
+// janitor's pass still runs and frees space; and none starts while the disk
+// is under its floor.
+func TestAPressurePassRunsWhileAReclaimDoes(t *testing.T) {
+	r := newLiveRig(t, 64*mib, 8*mib, `{"eviction":{"unitCapPct":0}}`)
+	useFitrim(t, 0, nil)
+	cacheReclaimAuto = true
+	reclaimTrigger = 1
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	fitrimDisk = func(string, uint64, uint64, uint64) (uint64, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return 0, nil
+	}
+	cacheReclaim.noteFreed(1)
+	r.eng.janitorReclaim(context.Background(), nil)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reclaim did not start")
+	}
+	// The disk falls under its floor: a pressure pass runs meanwhile.
+	r.unit("filler", "npm", 60*mib, 30*time.Hour)
+	done := make(chan janitorOutcome, 1)
+	go func() { done <- r.eng.runCacheJanitorPass(context.Background(), janitorTriggerPressure) }()
+	select {
+	case out := <-done:
+		if !out.ran || out.units == 0 {
+			t.Fatalf("pressure pass %+v", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pressure pass waited for the reclaim")
+	}
+	close(release)
+	janitorReclaims.Wait()
+	// Under the floor no reclaim starts.
+	r.unit("filler2", "npm", 60*mib, time.Minute)
+	if !cacheDiskLow(r.eng.cachePolicy.get()) {
+		t.Fatal("the disk is not under its floor")
+	}
+	fitrimDisk = func(string, uint64, uint64, uint64) (uint64, error) {
+		t.Error("a reclaim under the floor")
+		return 0, nil
+	}
+	reclaimMinGap = 0
+	cacheReclaim.noteFreed(1 << 30)
+	r.eng.janitorReclaim(context.Background(), nil)
+	janitorReclaims.Wait()
 }
 
 // POST /micropod/caches/reclaim: the cache disk, and the OS disk with
@@ -141,7 +228,7 @@ func TestReclaimRoute(t *testing.T) {
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("while another runs: %d %s", rr.Code, rr.Body)
 	}
-	fitrimDisk = func(string, uint64, uint64) (uint64, error) { return 0, unix.EOPNOTSUPP }
+	fitrimDisk = func(string, uint64, uint64, uint64) (uint64, error) { return 0, unix.EOPNOTSUPP }
 	rr = post(``)
 	res = cacheReclaimResult{}
 	if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil || len(res.Disks) != 1 || !res.Disks[0].Unsupported {
@@ -163,7 +250,7 @@ func TestFitrimOnARealFilesystem(t *testing.T) {
 	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
 		t.Fatal(err)
 	}
-	n, err := fitrimDisk(cacheRoot, 0, 64<<20)
+	n, err := fitrimDisk(cacheRoot, 0, 64<<20, 0)
 	if err == unix.EOPNOTSUPP || err == unix.ENOTTY {
 		t.Skipf("no discard here: %v", err)
 	}

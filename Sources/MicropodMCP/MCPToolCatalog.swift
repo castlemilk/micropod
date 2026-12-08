@@ -357,9 +357,9 @@ enum MCPToolCatalog {
                 Give the Mac back the space the caches freed: FITRIM of the cache disk's filesystem (and the OS \
                 disk's with system), so the machine's sparse disk images drop the blocks the guest holds free. Safe: \
                 only blocks the filesystem reports free are discarded, and no cache is evicted. Runs for at most \
-                its budget; a disk it does not finish is resumed by the next reclaim. The janitor also does it on \
-                its own once its passes have freed 1 GiB (at most every 10 minutes, for 30 s). Needs an engine \
-                that names the cache-reclaim feature.
+                its budget; a disk it does not finish is resumed by the next reclaim. Only over the owner's API \
+                socket. The janitor does it on its own only when the machine opts in (kernel argument \
+                mp.cache_reclaim=auto). Needs an engine that names the cache-reclaim feature.
                 """,
             parameters: [
                 .boolean("system", "Also the OS disk (what images, containers and their writes freed there)."),

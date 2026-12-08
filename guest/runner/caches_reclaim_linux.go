@@ -9,6 +9,8 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,11 +29,18 @@ import (
 // Guest init trims every disk while the machine is idle (mp.idle_trim), which
 // a busy CI rig rarely is: after a prune that freed 60 GiB, a rig's cache disk
 // file stayed 88.6 GiB allocated with 28 GiB in use, and its console showed no
-// completed idle-trim pass for that boot. So the janitor trims the cache disk
-// itself once its passes have freed reclaimTrigger bytes (at most every
-// reclaimMinGap, for at most reclaimBudget, outside every lock, in the idle
-// I/O class), and an owner can ask for one (POST /micropod/caches/reclaim:
-// micropod cache reclaim), of the OS disk too.
+// completed idle-trim pass for that boot. So an owner can ask for one (POST
+// /micropod/caches/reclaim: micropod cache reclaim), of the OS disk too, and,
+// opted in with the kernel argument mp.cache_reclaim=auto (machine.json
+// kernelArguments), the janitor trims the cache disk itself once passes have
+// freed reclaimTrigger bytes: at most every reclaimMinGap, for at most
+// reclaimBudget, on a goroutine of its own outside every lock, in the idle
+// I/O class, never while the disk is under its floor (a pressure pass then
+// comes first). It is off by default: the VMM's one block worker punches each
+// discard synchronously (up to 16 x 32 MiB a request) and the guest's I/O
+// class does not order how the device serves requests, so what a reclaim
+// does to other I/O's p99 latency on a busy rig is to be measured before it
+// is on by default.
 
 // The janitor's reclaim (tests shorten them).
 var (
@@ -44,23 +53,44 @@ var (
 	// reclaimBudget bounds one reclaim of the janitor's: a disk not done by
 	// then is resumed where it stopped next time.
 	reclaimBudget = 30 * time.Second
-	// reclaimRange is how much of a filesystem one FITRIM covers (as guest
-	// init's idle trim): a pass checks its time and its context between
-	// ranges.
-	reclaimRange uint64 = 1 << 30
+	// reclaimRange is how much of a filesystem one FITRIM covers: a pass
+	// checks its time and its context between ranges, and the device's one
+	// worker serves other I/O between them.
+	reclaimRange uint64 = 256 << 20
+	// reclaimMinExtent is the janitor's FITRIM minlen: free extents smaller
+	// than it are left (fewer, larger discards); a requested reclaim takes
+	// every free block.
+	reclaimMinExtent uint64 = 1 << 20
 )
 
-// fitrimDisk discards the free blocks of [start, start+length) of the
-// filesystem mounted at path and returns the bytes discarded (tests replace
-// it).
-var fitrimDisk = func(path string, start, length uint64) (uint64, error) {
+// cacheReclaimAuto is whether the janitor reclaims by itself: the kernel
+// argument mp.cache_reclaim=auto (machine.json kernelArguments); off
+// otherwise. Read once (tests set it).
+var cacheReclaimAuto = func() bool {
+	raw, _ := os.ReadFile("/proc/cmdline")
+	return cmdlineReclaimAuto(string(raw))
+}()
+
+func cmdlineReclaimAuto(cmdline string) bool {
+	for _, f := range strings.Fields(cmdline) {
+		if v, ok := strings.CutPrefix(f, "mp.cache_reclaim="); ok {
+			return v == "auto"
+		}
+	}
+	return false
+}
+
+// fitrimDisk discards the free extents of at least minlen bytes in [start,
+// start+length) of the filesystem mounted at path and returns the bytes
+// discarded (tests replace it).
+var fitrimDisk = func(path string, start, length, minlen uint64) (uint64, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return 0, err
 	}
 	defer unix.Close(fd)
 	// struct fstrim_range: start, len, minlen; FITRIM is _IOWR('X', 121, it).
-	r := struct{ start, len, minlen uint64 }{start, length, 0}
+	r := struct{ start, len, minlen uint64 }{start, length, minlen}
 	const fitrim = 0xc0185879
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), fitrim, uintptr(unsafe.Pointer(&r))); errno != 0 {
 		return 0, errno
@@ -121,6 +151,10 @@ var errReclaimRunning = errors.New("a reclaim is running")
 // wait for every other request to the disk). janitor marks the janitor's own
 // run (it restarts the count of what passes freed).
 func (r *reclaimer) reclaim(ctx context.Context, disks []diskReclaim, budget time.Duration, janitor bool) ([]diskReclaim, error) {
+	var minlen uint64
+	if janitor {
+		minlen = reclaimMinExtent
+	}
 	if !r.running.TryLock() {
 		return nil, errReclaimRunning
 	}
@@ -135,7 +169,7 @@ func (r *reclaimer) reclaim(ctx context.Context, disks []diskReclaim, budget tim
 	out := make([]diskReclaim, len(disks))
 	withIdleIO(func() {
 		for i, d := range disks {
-			out[i] = r.trimDisk(ctx, d, deadline)
+			out[i] = r.trimDisk(ctx, d, deadline, minlen)
 		}
 	})
 	return out, nil
@@ -157,7 +191,7 @@ func (r *reclaimer) stoppedAt(path string, pos uint64, done bool) {
 	}
 }
 
-func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.Time) (out diskReclaim) {
+func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.Time, minlen uint64) (out diskReclaim) {
 	began := time.Now()
 	defer func() { out.DurationMs = time.Since(began).Milliseconds() }()
 	total, _, ok := statfsBytes(d.Path)
@@ -181,7 +215,7 @@ func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.T
 			// data blocks only; ext4 ends a range at its last block).
 			length = math.MaxUint64 - pos
 		}
-		n, err := fitrimDisk(d.Path, pos, length)
+		n, err := fitrimDisk(d.Path, pos, length, minlen)
 		if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EROFS) {
 			d.Unsupported, d.Error = true, fmt.Sprintf("the filesystem takes no discards (%v)", err)
 			return d
@@ -202,20 +236,32 @@ func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.T
 	}
 }
 
-// janitorReclaim runs the janitor's reclaim of the cache disk when passes
-// have freed reclaimTrigger since its last one and reclaimMinGap has passed
-// (after its own pass, and on its poll for what requested passes freed), and
-// records it; it returns what it discarded.
-func (s *dockerEngine) janitorReclaim(ctx context.Context) uint64 {
-	if !cacheReclaim.due(time.Now()) || cacheDiskUnavailable() != "" {
-		return 0
+// janitorReclaim starts the janitor's reclaim of the cache disk, on a
+// goroutine of its own, when it is opted in (cacheReclaimAuto), passes have
+// freed reclaimTrigger since its last one (or that one stopped short),
+// reclaimMinGap has passed and the disk is not under its floor; done, if
+// given, gets what it discarded. It never waits: a pressure pass is never
+// held behind a reclaim.
+func (s *dockerEngine) janitorReclaim(ctx context.Context, done func(uint64)) {
+	if !cacheReclaimAuto || !cacheReclaim.due(time.Now()) || cacheDiskUnavailable() != "" || cacheDiskLow(s.cachePolicy.get()) {
+		return
 	}
-	res, err := cacheReclaim.reclaim(ctx, []diskReclaim{{Disk: "cache", Path: cacheRoot}}, reclaimBudget, true)
-	if err != nil {
-		return 0 // a requested reclaim runs, and covers this
-	}
-	return s.recordReclaim("janitor", res)
+	janitorReclaims.Add(1)
+	go func() {
+		defer janitorReclaims.Done()
+		res, err := cacheReclaim.reclaim(ctx, []diskReclaim{{Disk: "cache", Path: cacheRoot}}, reclaimBudget, true)
+		if err != nil {
+			return // another reclaim runs, and covers this
+		}
+		n := s.recordReclaim("janitor", res)
+		if done != nil {
+			done(n)
+		}
+	}()
 }
+
+// janitorReclaims counts the janitor's reclaims under way (tests wait).
+var janitorReclaims sync.WaitGroup
 
 // recordReclaim logs a reclaim and keeps it as the janitor's latest
 // (janitor.lastReclaim in GET /micropod/caches) and in the metrics.

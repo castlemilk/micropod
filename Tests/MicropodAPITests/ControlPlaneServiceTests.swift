@@ -420,11 +420,14 @@ final class ControlPlaneServiceTests: XCTestCase {
         let action = try XCTUnwrap((trimmed.json["actions"] as? [[String: Any]])?.last)
         XCTAssertEqual(Set(action.keys), ["scope", "unit", "action", "bytes", "pin", "why"])
 
+        // A reclaim is the owner's (its socket).
         let reclaimed = reply(
-            await api.handle(
-                HTTPRequest(
-                    method: .post, path: "/v1/caches/reclaim", query: [:], body: Data("{}".utf8),
-                    headers: ["content-type": "application/json"])))
+            await RequestOrigin.$ownerSocket.withValue(true) {
+                await api.handle(
+                    HTTPRequest(
+                        method: .post, path: "/v1/caches/reclaim", query: [:], body: Data("{}".utf8),
+                        headers: ["content-type": "application/json"]))
+            })
         XCTAssertEqual(reclaimed.status, 200)
         XCTAssertEqual(Set(reclaimed.json.keys), ["discardedBytes", "disks"])
         let disk = try XCTUnwrap((reclaimed.json["disks"] as? [[String: Any]])?.first)
@@ -444,6 +447,24 @@ final class ControlPlaneServiceTests: XCTestCase {
         defer { guest.stop() }
         let api = await makeHandlers()
         func sent() -> [[String: Any]] { guest.requests.filter { $0.path == "/micropod/caches/reclaim" }.map(\.json) }
+
+        // Over loopback TCP: refused, nothing sent.
+        let tcp = try await rpc(
+            api, "CacheService", "ReclaimCacheDisks", Micropod_V1_ReclaimCacheDisksRequest.with { $0.system = true })
+        XCTAssertEqual(tcp.json["code"] as? String, "permission_denied", "\(tcp.json)")
+        let tcpRest = reply(
+            await api.handle(
+                HTTPRequest(
+                    method: .post, path: "/v1/caches/reclaim", query: [:], body: Data(),
+                    headers: ["content-type": "application/json"])))
+        XCTAssertEqual(tcpRest.status, 403, String(decoding: tcpRest.body, as: UTF8.self))
+        XCTAssertTrue(sent().isEmpty, "a reclaim over loopback TCP reached the engine")
+        try await RequestOrigin.$ownerSocket.withValue(true) { try await reclaimsOnTheOwnerSocket(api, guest, sent) }
+    }
+
+    private func reclaimsOnTheOwnerSocket(
+        _ api: APIHandlers, _ guest: FakeCacheGuest, _ sent: () -> [[String: Any]]
+    ) async throws {
 
         let reclaimed = try decoded(
             Micropod_V1_ReclaimCacheDisksResponse.self,
@@ -529,6 +550,10 @@ final class ControlPlaneServiceTests: XCTestCase {
     /// cache features but not cache-reclaim, and has no reclaim route): a
     /// reclaim is refused before anything is sent.
     func testAReclaimIsNeverSentToAnEngineWithoutTheFeature() async throws {
+        try await RequestOrigin.$ownerSocket.withValue(true) { try await reclaimNeverSentWithoutTheFeature() }
+    }
+
+    private func reclaimNeverSentWithoutTheFeature() async throws {
         let guest = try FakeCacheGuest(path: layout.dockerSocket.path, reclaim: false)
         defer { guest.stop() }
         let api = await makeHandlers()

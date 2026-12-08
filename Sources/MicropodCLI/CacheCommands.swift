@@ -65,8 +65,9 @@ enum CacheCommands {
                                     discarded, and no cache is evicted. Runs for at most --budget
                                     (the default and the most: the janitor's pass budget); a disk
                                     it does not finish is resumed by the next reclaim. The
-                                    janitor also does it by itself once its passes have freed
-                                    1 GiB (at most every 10 min, for 30 s)
+                                    janitor does it by itself only when the machine opts in
+                                    (machine.json kernelArguments mp.cache_reclaim=auto: once
+                                    passes have freed 1 GiB, at most every 10 min, for 30 s)
           micropod cache policy [show] [--mode auto|off] [--default-scope S|none]
                                 [--allow-scopes a,b*] [--tools go,npm,…|all]
                                 [--share-l0 on|off] [--go-proxy URL|off]

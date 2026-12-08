@@ -1017,6 +1017,8 @@ struct BlkQueueState {
 struct BlkShared {
     file: File,
     read_only: bool,
+    /// The disk's size in 512-byte sectors: a discard segment past it fails.
+    capacity_sectors: u64,
     /// How guest flushes (and the device's own) reach the host disk.
     flush: FlushPolicy,
     metrics: Arc<BlkMetrics>,
@@ -1073,11 +1075,34 @@ fn blk_data_direction_valid(req_type: u32, data_descs: &[DescBuf]) -> bool {
     }
 }
 
+/// The bytes one discard segment covers, `(offset, length)`, or `None` when
+/// it overflows or ends past the disk's `capacity_sectors`: the request then
+/// fails with an I/O error, and nothing of it is punched.
+fn discard_segment_bytes(seg_sec: u64, num_sec: u32, capacity_sectors: u64) -> Option<(u64, u64)> {
+    let end = seg_sec.checked_add(u64::from(num_sec))?;
+    if end > capacity_sectors {
+        return None;
+    }
+    Some((
+        seg_sec.checked_mul(512)?,
+        u64::from(num_sec).checked_mul(512)?,
+    ))
+}
+
 #[cfg(target_vendor = "apple")]
 fn darwin_punch_hole(fd: std::os::fd::RawFd, byte_off: u64, byte_len: u64) -> u64 {
     const APFS_BLOCK: u64 = 4096;
-    let aligned_start = (byte_off + APFS_BLOCK - 1) & !(APFS_BLOCK - 1);
-    let end = byte_off.saturating_add(byte_len);
+    // Whole blocks inside the range only; a range whose arithmetic would
+    // overflow punches nothing (a guest chooses these numbers).
+    let Some(aligned_start) = byte_off
+        .checked_add(APFS_BLOCK - 1)
+        .map(|v| v & !(APFS_BLOCK - 1))
+    else {
+        return 0;
+    };
+    let Some(end) = byte_off.checked_add(byte_len) else {
+        return 0;
+    };
     let aligned_end = end & !(APFS_BLOCK - 1);
     if aligned_end <= aligned_start {
         return 0;
@@ -1346,7 +1371,11 @@ fn run_blk_io_loop(shared: Arc<BlkShared>) {
                             if shared.read_only {
                                 status = 1;
                             } else {
-                                let mut punched = 0u64;
+                                // Every segment is checked before any is
+                                // punched: one past the disk (or whose
+                                // arithmetic overflows) fails the request
+                                // and nothing of it is discarded.
+                                let mut ranges = Vec::new();
                                 for d in data_descs {
                                     if let Some(raw) = mem.read_slice(d.addr, d.len as usize) {
                                         for seg in raw.as_chunks::<16>().0 {
@@ -1354,10 +1383,21 @@ fn run_blk_io_loop(shared: Arc<BlkShared>) {
                                                 u64::from_le_bytes(seg[0..8].try_into().unwrap());
                                             let num_sec =
                                                 u32::from_le_bytes(seg[8..12].try_into().unwrap());
-                                            let off = seg_sec.saturating_mul(512);
-                                            let len = (num_sec as u64).saturating_mul(512);
-                                            punched += darwin_punch_hole(fd, off, len);
+                                            match discard_segment_bytes(
+                                                seg_sec,
+                                                num_sec,
+                                                shared.capacity_sectors,
+                                            ) {
+                                                Some(r) => ranges.push(r),
+                                                None => status = 1,
+                                            }
                                         }
+                                    }
+                                }
+                                let mut punched = 0u64;
+                                if status == 0 {
+                                    for (off, len) in ranges {
+                                        punched += darwin_punch_hole(fd, off, len);
                                     }
                                 }
                                 if punched > 0 {
@@ -1474,6 +1514,7 @@ impl VirtioBlk {
             shared: Arc::new(BlkShared {
                 file,
                 read_only,
+                capacity_sectors: len / 512,
                 flush,
                 metrics,
                 state: (
@@ -1946,6 +1987,44 @@ mod tests {
         assert_eq!(mem.write_u16_release(0x4000_0001, 1), None);
         assert!(mem.write_u16_release(0x4000_0002, 0x1234).is_some());
         assert_eq!(mem.read_u16_acquire(0x4000_0002), Some(0x1234));
+    }
+
+    /// A discard segment is checked against the disk before anything is
+    /// punched: one past its end, or whose sector arithmetic overflows, is
+    /// refused; a guest-chosen offset near u64::MAX punches nothing and
+    /// never overflows.
+    #[test]
+    fn virtio_blk_discard_segments_stay_within_the_disk() {
+        assert_eq!(discard_segment_bytes(8, 16, 64), Some((4096, 8192)));
+        assert_eq!(discard_segment_bytes(48, 16, 64), Some((24576, 8192)));
+        assert_eq!(
+            discard_segment_bytes(49, 16, 64),
+            None,
+            "ends past the disk"
+        );
+        assert_eq!(
+            discard_segment_bytes(u64::MAX - 1, 16, u64::MAX),
+            None,
+            "sector overflow"
+        );
+        assert_eq!(
+            discard_segment_bytes(1 << 56, 8, u64::MAX),
+            None,
+            "byte offset overflow"
+        );
+        let path =
+            std::env::temp_dir().join(format!("mp-blk-discard-edge-{}.img", std::process::id()));
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert_eq!(darwin_punch_hole(f.as_raw_fd(), u64::MAX - 100, 4096), 0);
+        assert_eq!(darwin_punch_hole(f.as_raw_fd(), 1 << 63, u64::MAX), 0);
+        drop(f);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

@@ -119,7 +119,16 @@ extension APIHandlers {
     /// then sent to a guest that names the `cache-reclaim` feature
     /// (`reclaimCacheDisks` refuses otherwise, sending nothing), waited for
     /// as long as a pass may run.
+    ///
+    /// Only on the owner's private socket: a reclaim sends discards to the
+    /// machine's disks (the OS disk's too, with `system`), which the Mac's
+    /// one block worker serves before other I/O.
     func reclaimCacheDisks(body: Data) async throws -> HVFCacheReclaimResult {
+        guard RequestOrigin.ownerSocket else {
+            throw OwnerSocketOnly(
+                message: "cache reclaim: only on the owner's private API socket "
+                    + "(or `micropod cache reclaim`); nothing was sent")
+        }
         let request = try Self.cacheReclaimRequest(body)
         // A guest without the feature is failedPrecondition (its message's
         // prefix), with nothing sent.
