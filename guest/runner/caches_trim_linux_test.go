@@ -352,7 +352,23 @@ func TestTheCIAgentContractShapes(t *testing.T) {
 		t.Fatalf("pressure keys %v, want %v", got, want)
 	}
 	if got := keys(p.Pinned[0]); !slices.Equal(got, []string{"bytes", "reason", "scope", "unit", "why"}) {
+		t.Fatalf("pinned keys of a unit nobody holds %v", got)
+	}
+	// pinned-holders: added keys, of a unit in use.
+	if !slices.Contains(cacheFeatures, "pinned-holders") {
+		t.Fatalf("features %v", cacheFeatures)
+	}
+	held := cachePinned{Scope: "s", Unit: "gobuild", Bytes: 1, Reason: pinInUse, Why: "w",
+		Holders:    &cacheHolders{Total: 2, Containers: 1, Views: 1, Foreign: 1},
+		Containers: []cacheHolderContainer{{ID: "0123456789ab", Name: "n", CreatedUnix: 1, Owner: "o"}}, MoreContainers: 1}
+	if got := keys(held); !slices.Equal(got, []string{"bytes", "containers", "holders", "moreContainers", "reason", "scope", "unit", "why"}) {
 		t.Fatalf("pinned keys %v", got)
+	}
+	if got := keys(*held.Holders); !slices.Equal(got, []string{"containers", "direct", "foreign", "readOnly", "total", "views"}) {
+		t.Fatalf("holders keys %v", got)
+	}
+	if got := keys(held.Containers[0]); !slices.Equal(got, []string{"createdUnix", "id", "name", "owner"}) {
+		t.Fatalf("holder container keys %v", got)
 	}
 	r := cachePruneResult{
 		DryRun: true, Reason: "trim", FreedBytes: 1, FreedFiles: 1, EvictedUnits: 1, SkippedInUse: 1, SkippedDirty: 1,

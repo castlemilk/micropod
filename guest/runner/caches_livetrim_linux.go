@@ -286,51 +286,106 @@ var liveTrimHolders = func(scope, unit string) ([]flockHolder, error) {
 	return flockHoldersOf(unitLockPath(scope, unit))
 }
 
+// unitHolders is who holds a unit this moment: its lock's LOCK_SH holders
+// (/proc/locks), those in another process, and the holders this engine
+// recorded (trimHolders: the kinds live trim may touch), by how each reaches
+// the store. The live-trim gate (explain's liveTrim.gate), the in-use report
+// (holdersOf) and the pressure answer's pinned holders all read it, so none
+// of them says otherwise than another.
+type unitHolders struct {
+	// err: the lock table could not be read (total and foreign unknown);
+	// exclusive: a janitor, recovery or probe holds the lock LOCK_EX now.
+	err       error
+	exclusive bool
+	// total counts the LOCK_SH holders and foreign those in another
+	// process; direct, views and readOnly the recorded holders by mode.
+	total, foreign          int
+	direct, views, readOnly int
+	recorded                []trimHolder
+}
+
+// readUnitHolders reads who holds scope/unit now: the lock table, then what
+// this engine recorded.
+func readUnitHolders(scope, unit string) unitHolders {
+	var u unitHolders
+	locks, err := liveTrimHolders(scope, unit)
+	u.err = err
+	self := os.Getpid()
+	for _, l := range locks {
+		if l.write {
+			u.exclusive = true
+			continue
+		}
+		u.total++
+		if l.pid != self {
+			u.foreign++
+		}
+	}
+	u.recorded = recordedTrimHolders(scope, unit)
+	for _, h := range u.recorded {
+		switch h.mode {
+		case trimHolderDirect:
+			u.direct++
+		case trimHolderView:
+			u.views++
+		case trimHolderReadOnly:
+			u.readOnly++
+		}
+	}
+	return u
+}
+
 // liveTrimGateFor decides whether an in-use unit may be live-trimmed under
 // pol now.
 func liveTrimGateFor(pol cachePolicy, scope, unit string) liveTrimGate {
-	kind, _, ok := parseCacheUnit(unit)
-	if !ok {
-		return liveTrimGate{Why: "not a cache unit"}
-	}
-	if ok, why := pol.eviction().liveTrimFor(kind); !ok {
-		return liveTrimGate{Why: why}
-	}
-	if p, why := pol.eviction().protected(scope); p {
-		return liveTrimGate{Why: "protected (" + why + ")"}
+	if g, refused := liveTrimRefused(pol, scope, unit); refused {
+		return g
 	}
 	// The generation first: whatever changes after it is read moves it.
 	g := liveTrimGate{gen: trimHoldersGen(scope, unit)}
-	holders, err := liveTrimHolders(scope, unit)
-	if err != nil {
-		g.Why = "cannot read who holds it: " + err.Error()
+	return g.decide(readUnitHolders(scope, unit))
+}
+
+// liveTrimGateWith is liveTrimGateFor with the unit's holders already read
+// (no generation: for a report, not a trim).
+func liveTrimGateWith(pol cachePolicy, scope, unit string, held unitHolders) liveTrimGate {
+	if g, refused := liveTrimRefused(pol, scope, unit); refused {
 		return g
 	}
-	self := os.Getpid()
-	for _, h := range holders {
-		if h.write {
-			g.Why = "a janitor, recovery or probe holds it exclusively this moment"
-			return g
-		}
-		g.Holders++
-		if h.pid != self {
-			g.Foreign++
-		}
+	return liveTrimGate{}.decide(held)
+}
+
+// liveTrimRefused is the gate of a unit the policy keeps out of live trim
+// whoever holds it: not a unit, its kind or the policy says no, protected.
+func liveTrimRefused(pol cachePolicy, scope, unit string) (liveTrimGate, bool) {
+	kind, _, ok := parseCacheUnit(unit)
+	if !ok {
+		return liveTrimGate{Why: "not a cache unit"}, true
 	}
-	for _, h := range recordedTrimHolders(scope, unit) {
-		switch h.mode {
-		case trimHolderDirect:
-			g.Direct++
-		case trimHolderView:
-			g.Views++
-			if h.upper != "" {
-				g.uppers = append(g.uppers, h.upper)
-			}
-		case trimHolderReadOnly:
-			g.ReadOnly++
+	if ok, why := pol.eviction().liveTrimFor(kind); !ok {
+		return liveTrimGate{Why: why}, true
+	}
+	if p, why := pol.eviction().protected(scope); p {
+		return liveTrimGate{Why: "protected (" + why + ")"}, true
+	}
+	return liveTrimGate{}, false
+}
+
+// decide fills the gate from held: its counts, the views' uppers, and
+// whether they let a live trim in.
+func (g liveTrimGate) decide(held unitHolders) liveTrimGate {
+	g.Holders, g.Foreign = held.total, held.foreign
+	g.Direct, g.Views, g.ReadOnly = held.direct, held.views, held.readOnly
+	for _, h := range held.recorded {
+		if h.mode == trimHolderView && h.upper != "" {
+			g.uppers = append(g.uppers, h.upper)
 		}
 	}
 	switch {
+	case held.err != nil:
+		g.Why = "cannot read who holds it: " + held.err.Error()
+	case held.exclusive:
+		g.Why = "a janitor, recovery or probe holds it exclusively this moment"
 	case g.Foreign > 0:
 		g.Why = fmt.Sprintf("%d holder(s) in another process (a scheduler job), whose use of entries the engine cannot see", g.Foreign)
 	case g.Views > 0 && !liveTrimUnderViews:
@@ -349,25 +404,12 @@ func liveTrimGateFor(pol cachePolicy, scope, unit string) liveTrimGate {
 // holdersOf says who holds an in-use unit: the containers the engine
 // recorded, by how they see the store, and holders in other processes.
 func holdersOf(scope, unit string) string {
-	var direct, views, readOnly, foreign int
-	for _, h := range recordedTrimHolders(scope, unit) {
-		switch h.mode {
-		case trimHolderDirect:
-			direct++
-		case trimHolderView:
-			views++
-		case trimHolderReadOnly:
-			readOnly++
-		}
-	}
-	if hs, err := liveTrimHolders(scope, unit); err == nil {
-		self := os.Getpid()
-		for _, h := range hs {
-			if h.pid != self {
-				foreign++
-			}
-		}
-	}
+	return holdersSentence(readUnitHolders(scope, unit))
+}
+
+// holdersSentence is holdersOf for holders already read.
+func holdersSentence(hs unitHolders) string {
+	direct, views, readOnly, foreign := hs.direct, hs.views, hs.readOnly, hs.foreign
 	var parts []string
 	if direct > 0 {
 		parts = append(parts, fmt.Sprintf("%d bound to the store", direct))
@@ -391,7 +433,12 @@ func holdersOf(scope, unit string) string {
 // inUseWhy is the report on an in-use unit a pass keeps whole: who holds it,
 // what lets it go, and why it is not trimmed while held.
 func inUseWhy(scope, unit, notTrimmed string) string {
-	return holdersOf(scope, unit) + "; it stays whole until they release it (on a CI rig, idle runners that keep it mounted can be recycled); " + notTrimmed
+	return inUseWhyOf(readUnitHolders(scope, unit), notTrimmed)
+}
+
+// inUseWhyOf is inUseWhy for holders already read.
+func inUseWhyOf(held unitHolders, notTrimmed string) string {
+	return holdersSentence(held) + "; it stays whole until they release it (on a CI rig, idle runners that keep it mounted can be recycled); " + notTrimmed
 }
 
 // liveTrimCandidate is one cold Go build-cache entry.

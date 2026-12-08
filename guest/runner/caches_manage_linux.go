@@ -543,7 +543,10 @@ func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
 		r := sealedSeed.report(pol, includeStats)
 		sealed = &r
 		if includeStats {
-			p := computeCachePressure(pol, units, totals.TotalBytes, diskTotal, diskFree, diskOK)
+			s.mu.Lock()
+			who := s.holderContainersLocked()
+			s.mu.Unlock()
+			p := computeCachePressure(pol, units, totals.TotalBytes, diskTotal, diskFree, diskOK, who)
 			w := cacheWalk{at: time.Now(), used: diskTotal - min(diskTotal, diskFree)}
 			for _, u := range units {
 				w.overCap = w.overCap || u.OverCapBytes > 0
@@ -910,6 +913,7 @@ var cacheFeatures = []string{
 	"eviction-policy", // the policy's eviction object
 	"live-trim",       // the engine can live-trim in-use Go build caches (whether it does: liveTrim)
 	"cache-reclaim",   // POST /micropod/caches/reclaim
+	"pinned-holders",  // the pressure answer's pinned units say who holds them (holders, containers)
 }
 
 // handleCacheTrim serves POST /micropod/caches/trim: one pass to a target, as

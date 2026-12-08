@@ -216,12 +216,43 @@ public struct HVFSealedGoReport: Codable, Sendable, Equatable {
 /// stuck.
 public struct HVFCachePressure: Codable, Sendable, Equatable {
     public struct Pinned: Codable, Sendable, Equatable {
+        /// Who holds a unit in use (the guest's `pinned-holders` feature),
+        /// as `GET /micropod/caches/explain`'s `liveTrim.gate` counts them:
+        /// its lock's shared holders, those in another process, and the
+        /// holding containers the guest recorded (for the Go build cache)
+        /// by how each reaches the store.
+        public struct Holders: Codable, Sendable, Equatable {
+            public let total: Int
+            public let containers: Int
+            public let views: Int
+            public let direct: Int
+            public let readOnly: Int
+            public let foreign: Int
+        }
+
+        /// A container holding the unit: its short ID, name, creation time
+        /// and the family it counts under (absent for the host's own).
+        public struct HolderContainer: Codable, Sendable, Equatable {
+            public let id: String
+            public let name: String
+            public let createdUnix: Int64
+            public var owner: String? = nil
+        }
+
         public let scope: String
         public let unit: String
         public let bytes: UInt64
         /// `in-use`, `in-use-recent`, `dirty`, `protected` or `view-upper`.
         public let reason: String
+        /// For a person; a program reads `holders` and `containers`.
         public var why: String? = nil
+        /// Absent when nothing holds the unit, and from guests before the
+        /// feature.
+        public var holders: Holders? = nil
+        /// The holding containers the guest knows, oldest first, at most 16;
+        /// `moreContainers` counts the rest.
+        public var containers: [HolderContainer]? = nil
+        public var moreContainers: Int? = nil
     }
 
     public let state: String

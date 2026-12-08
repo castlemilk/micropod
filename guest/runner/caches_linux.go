@@ -1349,6 +1349,10 @@ func cacheRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request, method
 	case p == "micropod/caches" && method == "GET":
 		includeStats := r.URL.Query().Get("stats") != "0"
 		snap := s.inspectCaches(includeStats)
+		if snap.Pressure != nil {
+			p := snap.Pressure.forViewer(viewerOf(r.Context()))
+			snap.Pressure = &p
+		}
 		writeJSON(w, 200, snap)
 		return true, nil
 	case p == "micropod/caches/dedupe" && method == "GET":

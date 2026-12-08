@@ -462,6 +462,28 @@ final class CacheEvictionToolsTests: XCTestCase {
                         $0.stuck = false
                         $0.reclaimableBytes = 60 << 30
                         $0.pinnedByReason = ["in-use-recent": 8 << 30]
+                        $0.pinned = [
+                            .with {
+                                $0.scope = "ci"
+                                $0.unit = "gobuild"
+                                $0.bytes = 8 << 30
+                                $0.reason = "in-use"
+                                $0.holders = .with {
+                                    $0.total = 4
+                                    $0.containers = 3
+                                    $0.views = 3
+                                    $0.foreign = 1
+                                }
+                                $0.containers = [
+                                    .with {
+                                        $0.id = "0123456789ab"
+                                        $0.name = "runner-7"
+                                        $0.createdUnix = 1_796_000_000
+                                        $0.owner = "gha-runner-7"
+                                    }
+                                ]
+                            }
+                        ]
                     })
             case "ExplainCacheUnit":
                 return FakeLocalAPI.unary(
@@ -494,6 +516,13 @@ final class CacheEvictionToolsTests: XCTestCase {
         XCTAssertFalse(reply.isError, reply.text)
         XCTAssertTrue(reply.text.contains(#""state":"critical""#), reply.text)
         XCTAssertTrue(reply.text.contains(#""in-use-recent":8589934592"#), reply.text)
+        // pinned-holders, as REST answers it.
+        let answer = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(reply.text.utf8)) as? [String: Any])
+        let pinned = try XCTUnwrap((answer["pinned"] as? [[String: Any]])?.first)
+        XCTAssertEqual((pinned["holders"] as? [String: Any])?["total"] as? Int, 4)
+        XCTAssertEqual((pinned["holders"] as? [String: Any])?["foreign"] as? Int, 1)
+        XCTAssertEqual((pinned["containers"] as? [[String: Any]])?.first?["owner"] as? String, "gha-runner-7")
         XCTAssertTrue(try fake.requests.last!.message(Micropod_V1_GetCachePressureRequest.self).measure)
 
         XCTAssertNil(CacheTools.unitReference("a/b"), "not a cache kind: a container id, refused as such")

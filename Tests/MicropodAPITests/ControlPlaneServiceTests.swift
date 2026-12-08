@@ -380,6 +380,7 @@ final class ControlPlaneServiceTests: XCTestCase {
         let api = await makeHandlers()
         let features = [
             "cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim", "cache-reclaim",
+            "pinned-holders",
         ]
         let status = await rest(api, .get, "/v1/caches").json
         XCTAssertEqual(status["features"] as? [String], features)
@@ -400,8 +401,31 @@ final class ControlPlaneServiceTests: XCTestCase {
             ], "ceilingBytes is absent: no ceiling")
         XCTAssertEqual(pressure["liveTrim"] as? String, "off")
         XCTAssertEqual(pressure["features"] as? [String], features)
-        let pinned = try XCTUnwrap((pressure["pinned"] as? [[String: Any]])?.first)
-        XCTAssertEqual(Set(pinned.keys), ["scope", "unit", "bytes", "reason", "why"])
+        let pinnedItems = try XCTUnwrap(pressure["pinned"] as? [[String: Any]])
+        let pinned = try XCTUnwrap(pinnedItems.first)
+        // pinned-holders: keys added, none renamed; a guest that sends none
+        // (one before the feature, or a unit nothing holds) gets none back.
+        XCTAssertEqual(
+            Set(pinned.keys), ["scope", "unit", "bytes", "reason", "why", "holders", "containers", "moreContainers"])
+        XCTAssertEqual(Set(pinnedItems[1].keys), ["scope", "unit", "bytes", "reason"])
+        let holders = try XCTUnwrap(pinned["holders"] as? [String: Any])
+        XCTAssertEqual(Set(holders.keys), ["total", "containers", "views", "direct", "readOnly", "foreign"])
+        XCTAssertEqual(holders["total"] as? Int, 3)
+        XCTAssertEqual(holders["foreign"] as? Int, 1)
+        XCTAssertEqual(holders["readOnly"] as? Int, 0, "a zero count is still there")
+        let holding = try XCTUnwrap(pinned["containers"] as? [[String: Any]])
+        XCTAssertEqual(Set(holding[0].keys), ["id", "name", "createdUnix", "owner"])
+        XCTAssertEqual(Set(holding[1].keys), ["id", "name", "createdUnix"], "the host's own container has no owner")
+        XCTAssertEqual(holding[0]["owner"] as? String, "gha-runner-1")
+        XCTAssertEqual(pinned["moreContainers"] as? Int, 2)
+        let connectPressure = try decoded(
+            Micropod_V1_CachePressure.self,
+            try await rpc(api, "CacheService", "GetCachePressure", Micropod_V1_GetCachePressureRequest()))
+        XCTAssertTrue(connectPressure.pinned[0].hasHolders)
+        XCTAssertEqual(connectPressure.pinned[0].holders.containers, 2)
+        XCTAssertEqual(connectPressure.pinned[0].containers.map(\.name), ["runner-1", "build"])
+        XCTAssertEqual(connectPressure.pinned[0].moreContainers, 2)
+        XCTAssertFalse(connectPressure.pinned[1].hasHolders)
 
         let trimmed = reply(
             await api.handle(
@@ -1668,13 +1692,17 @@ private final class FakeCacheGuest: @unchecked Sendable {
         """#
 
     static let features =
-        #"["cache-pressure","cache-trim","unit-explain","eviction-policy","live-trim","cache-reclaim"]"#
+        #"["cache-pressure","cache-trim","unit-explain","eviction-policy","live-trim","cache-reclaim","pinned-holders"]"#
 
     static let pressure = #"""
         {"state":"critical","reason":"1.2 GiB free, under the 6.0 GiB floor","totalBytes":2212347904,
          "freeBytes":1000000,"criticalFreeBytes":2000000,"warnFreeBytes":4000000,"storesBytes":16441,
          "reclaimableBytes":2048,"pinnedBytes":14393,"pinnedByReason":{"in-use":12345,"in-use-recent":2048},
-         "pinned":[{"scope":"default","unit":"gomod","bytes":12345,"reason":"in-use","why":"module source"},
+         "pinned":[{"scope":"default","unit":"gomod","bytes":12345,"reason":"in-use","why":"module source",
+                    "holders":{"total":3,"containers":2,"views":1,"direct":1,"readOnly":0,"foreign":1},
+                    "containers":[{"id":"0123456789ab","name":"runner-1","createdUnix":1795600000,"owner":"gha-runner-1"},
+                                  {"id":"abcdef012345","name":"build","createdUnix":1795650000}],
+                    "moreContainers":2},
                    {"scope":"proj","unit":"gobuild","bytes":2048,"reason":"in-use-recent"}],
          "needBytes":3000000,"stuck":true,"measuredUnix":1795700000,
          "features":\#(features),"liveTrim":"off"}

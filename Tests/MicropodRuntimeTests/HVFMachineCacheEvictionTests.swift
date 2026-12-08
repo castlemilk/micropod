@@ -112,13 +112,24 @@ final class HVFMachineCacheEvictionTests: XCTestCase {
              "freeBytes":1288490188,"criticalFreeBytes":6442450944,"warnFreeBytes":12884901888,
              "storesBytes":98568000000,"ceilingBytes":30064771072,"reclaimableBytes":60000000000,
              "pinnedBytes":38568000000,"pinnedByReason":{"in-use-recent":8000000000},
-             "pinned":[{"scope":"ci","unit":"gobuild","bytes":8000000000,"reason":"in-use-recent"}],
+             "pinned":[{"scope":"ci","unit":"gobuild","bytes":8000000000,"reason":"in-use-recent"},
+                       {"scope":"ci","unit":"gomod","bytes":1,"reason":"in-use","why":"w",
+                        "holders":{"total":2,"containers":1,"views":0,"direct":1,"readOnly":0,"foreign":1},
+                        "containers":[{"id":"0123456789ab","name":"runner","createdUnix":1795000000,"owner":"ci"}],
+                        "moreContainers":3,"laterKey":true}],
              "needBytes":71510000000,"stuck":true,"measuredUnix":1796000000}
             """#
         let p = try JSONDecoder().decode(HVFCachePressure.self, from: Data(body.utf8))
         XCTAssertEqual(p.state, "critical")
         XCTAssertTrue(p.stuck)
         XCTAssertEqual(p.pinned?.first?.reason, "in-use-recent")
+        XCTAssertNil(p.pinned?.first?.holders, "a guest before pinned-holders sends none")
+        let held = try XCTUnwrap(p.pinned?.last)
+        XCTAssertEqual(
+            held.holders, .init(total: 2, containers: 1, views: 0, direct: 1, readOnly: 0, foreign: 1))
+        XCTAssertEqual(
+            held.containers?.first, .init(id: "0123456789ab", name: "runner", createdUnix: 1_795_000_000, owner: "ci"))
+        XCTAssertEqual(held.moreContainers, 3)
         let janitor = #"""
             {"intervalSeconds":300,"passBudgetSeconds":120,"nextRunUnix":1796000300,"running":false,
              "last":{"unix":1796000000,"trigger":"pressure","durationMs":4200,"targetFreeBytes":12884901888,

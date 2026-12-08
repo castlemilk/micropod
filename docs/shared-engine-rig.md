@@ -317,10 +317,10 @@ A CI agent that admits work by the cache disk reads its pressure and, to make ro
 **Feature list.** An engine that serves these routes names them; check before calling, never infer from a version:
 
 ```json
-{"features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim", "cache-reclaim"]}
+{"features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim", "cache-reclaim", "pinned-holders"]}
 ```
 
-The list names what the engine can do, not what it has on: `cache-pressure`: the pressure read exists. `live-trim`: the engine can live-trim units held by writers bound to the store (whether it does is `liveTrim`, below). `cache-trim`: the trim route exists; an engine without it answers `POST /micropod/caches/trim` with 501 (an API without it: 404, Connect `unimplemented`), never as a prune. The host's API checks the engine's list itself and refuses a trim the engine cannot take (`failed_precondition`, nothing sent).
+The list names what the engine can do, not what it has on: `cache-pressure`: the pressure read exists. `pinned-holders`: each pinned unit in use says who holds it (`holders`, `containers`, below); read those, never the `why` sentence, which is for people. `live-trim`: the engine can live-trim units held by writers bound to the store (whether it does is `liveTrim`, below). `cache-trim`: the trim route exists; an engine without it answers `POST /micropod/caches/trim` with 501 (an API without it: 404, Connect `unimplemented`), never as a prune. The host's API checks the engine's list itself and refuses a trim the engine cannot take (`failed_precondition`, nothing sent).
 
 **Pressure.** `GET /micropod/caches/pressure` (add `?measure=1` to walk the stores first; at most one walk every 30 s, one at a time; otherwise the last measurement):
 
@@ -334,9 +334,13 @@ The list names what the engine can do, not what it has on: `cache-pressure`: the
   "reclaimableBytes": 28346000000, "pinnedBytes": 69042000000,
   "pinnedByReason": {"in-use": 69042000000},
   "pinned": [{"scope": "runner", "unit": "gobuild", "bytes": 69042000000, "reason": "in-use",
-              "why": "3 container(s) hold it (3 through copy-on-write views); it stays whole until they release it (on a CI rig, idle runners that keep it mounted can be recycled); live trim is off (eviction.liveTrim: experimental and off by default; it applies only to units held by writers bound to the store, never through copy-on-write views)"}],
+              "why": "3 container(s) hold it (3 through copy-on-write views), and 1 holder(s) in another process (a scheduler job); it stays whole until they release it (on a CI rig, idle runners that keep it mounted can be recycled); live trim is off (eviction.liveTrim: experimental and off by default; it applies only to units held by writers bound to the store, never through copy-on-write views)",
+              "holders": {"total": 4, "containers": 3, "views": 3, "direct": 0, "readOnly": 0, "foreign": 1},
+              "containers": [{"id": "3f9c2a7b1d04", "name": "gha-runner-1-job", "createdUnix": 1795990000, "owner": "gha-runner-1"},
+                             {"id": "8e41b6c0a2f5", "name": "gha-runner-2-job", "createdUnix": 1795993600, "owner": "gha-runner-2"},
+                             {"id": "c07d5e9f3b18", "name": "build", "createdUnix": 1795997200}]}],
   "needBytes": 70329706035, "stuck": true, "measuredUnix": 1796000000,
-  "features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim", "cache-reclaim"],
+  "features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim", "cache-reclaim", "pinned-holders"],
   "liveTrim": "off"
 }
 ```
@@ -351,7 +355,9 @@ The list names what the engine can do, not what it has on: `cache-pressure`: the
 | `storesBytes` | bytes | what the scopes' stores hold, as last measured |
 | `ceilingBytes` | bytes | the policy's `maxBytes`; absent: none |
 | `reclaimableBytes` | bytes | what a pass could free now: idle units neither protected nor marked, plus, with live trim on, the cold entries of in-use Go build caches writers hold bound to the store |
-| `pinnedBytes`, `pinnedByReason` | bytes | the rest of the stores, by reason (table above); `pinned[]` the largest 50 units with `scope`, `unit`, `bytes`, `reason`, `why` |
+| `pinnedBytes`, `pinnedByReason` | bytes | the rest of the stores, by reason (table above); `pinned[]` the largest 50 units with `scope`, `unit`, `bytes`, `reason`, `why` (for people), and for a unit in use `holders`, `containers` and `moreContainers` (below) |
+| `pinned[].holders` | counts | who holds a unit in use (feature `pinned-holders`; absent when nothing holds it, and from engines before it), as `GET /micropod/caches/explain`'s `liveTrim.gate` counts them, from the same read: `total`, its lock's shared holders; `foreign`, those in another process (a scheduler job); `containers`, the holding containers the engine recorded, and of those `direct` (writers bound to the store), `views` (copy-on-write views) and `readOnly` (bound read-only). The engine records containers for the Go build cache (`gobuild`), the kind live trim may touch; for another kind `containers` is 0 and `total` still counts every holder |
+| `pinned[].containers`, `pinned[].moreContainers` | | the holding containers the engine knows, oldest first, at most 16: `id` (short), `name`, `createdUnix`, and `owner`, the family it counts under as `GET /micropod/capacity` names it (absent for the host's own); `moreContainers` counts those past 16. Only the machine's own socket and the API serve the pressure: a job's socket is refused every `/micropod/…` route |
 | `needBytes` | bytes | what must go for the state to be `ok` (to `warnFreeBytes`, or the stores to 90 % of the ceiling); absent when `ok` |
 | `stuck` | bool | `state` is not `ok` and `reclaimableBytes` cannot cover `needBytes`: what is pinned must go first |
 | `measuredUnix` | Unix seconds | when the stores were last measured (`storesBytes`, `reclaimableBytes`, pinned); the disk's numbers are always now |
