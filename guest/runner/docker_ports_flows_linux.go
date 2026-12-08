@@ -22,20 +22,22 @@ const brokerStatsLimit = 1 << 20
 
 // The probe's cost, whatever the broker does: one at a time, at most
 // brokerStatsTimeout each, an answer reused for brokerStatsFresh, and none
-// at all once the broker said it has no stats (the VMM does not change under
-// a running engine). Variables for tests.
+// for brokerStatsRetry after the broker said it has no stats (a VMM before
+// them; asked again later, as a hiccup or a snapshot restored under a newer
+// VMM can change the answer). Variables for tests.
 var (
 	brokerStatsTimeout = 250 * time.Millisecond
 	brokerStatsFresh   = time.Second
+	brokerStatsRetry   = 10 * time.Minute
 )
 
 // brokerStats is the last probe of the port broker's stats.
 var brokerStats struct {
 	sync.Mutex
-	unsupported bool
-	probing     bool
-	flows       map[string]any
-	at          time.Time
+	unsupportedUntil time.Time
+	probing          bool
+	flows            map[string]any
+	at               time.Time
 }
 
 // vmmPublishedFlows is the VMM's published flow table, as its port broker
@@ -48,7 +50,7 @@ var brokerStats struct {
 func vmmPublishedFlows(ctx context.Context) (map[string]any, error) {
 	b := &brokerStats
 	b.Lock()
-	if b.unsupported || b.probing || (!b.at.IsZero() && time.Since(b.at) < brokerStatsFresh) {
+	if time.Now().Before(b.unsupportedUntil) || b.probing || (!b.at.IsZero() && time.Since(b.at) < brokerStatsFresh) {
 		flows := b.flows
 		b.Unlock()
 		return flows, nil
@@ -62,7 +64,7 @@ func vmmPublishedFlows(ctx context.Context) (map[string]any, error) {
 	b.at = time.Now()
 	switch {
 	case !supported:
-		b.unsupported, b.flows = true, nil
+		b.unsupportedUntil, b.flows = b.at.Add(brokerStatsRetry), nil
 	case err == nil:
 		b.flows = flows
 	}

@@ -86,8 +86,16 @@ const SLOT_QUARANTINE: Duration = Duration::from_secs(60);
 const FLOW_LOG_EVERY: Duration = Duration::from_secs(10);
 /// A gap this long between two timer passes means this process did not run
 /// (a debugger stop, SIGSTOP, App Nap): the guest had no chance to answer,
-/// so every flow is judged from the pass after it, as after a resume.
+/// so every flow's clocks move forward by the gap, and only the time both ran
+/// counts toward FLOW_STALL_TIMEOUT.
 const SWEEP_GAP_RESUME: Duration = Duration::from_secs(1);
+/// A flow is judged only while the guest is heard: it sent a frame (on any
+/// flow) within this long, and since the flow began owing. A guest starved
+/// of CPU, or one whose answer to this very flow may be what it is about to
+/// send, is not judged.
+const GUEST_HEARD_RECENT: Duration = Duration::from_secs(2);
+/// How often the timer pass runs while the loop runs.
+const SWEEP_EVERY: Duration = Duration::from_millis(5);
 pub(crate) const HOST_WS_SHIFT: u8 = 7; // Window scale 128x (allows up to 8 MiB advertised window)
 const DEFAULT_HOST_RCV_WND: usize = 512 * 1024; // 512 KiB backpressure buffer per flow
 const MAX_TX_INFLIGHT: usize = 512 * 1024; // 512 KiB Host->Guest pipeline (enables 60 KiB GUEST_TSO4 bursts)
@@ -1587,21 +1595,32 @@ impl NetShared {
         self.guest_heard_ns.fetch_max(ns, Ordering::Relaxed);
     }
 
-    /// Whether the guest has sent anything within FLOW_STALL_TIMEOUT of `now`.
-    fn guest_answering(&self, now: Instant) -> bool {
+    /// When the guest last sent a frame, if it has.
+    fn guest_heard(&self) -> Option<Instant> {
         let ns = self.guest_heard_ns.load(Ordering::Relaxed);
-        ns > 0
-            && now.saturating_duration_since(self.epoch + Duration::from_nanos(ns))
-                < FLOW_STALL_TIMEOUT
+        (ns > 0).then(|| self.epoch + Duration::from_nanos(ns))
     }
 
     /// Judge every flow from `now`: the guest could not answer before it
-    /// (a resume, or this process not running).
+    /// (a snapshot resume).
     fn restart_flow_clocks(&self, now: Instant) {
         let active: Vec<usize> = self.active_slots.lock().unwrap().iter().copied().collect();
         for slot in active {
             if let Some(flow) = self.flows[slot].lock().unwrap().as_mut() {
                 flow.last_guest = now;
+            }
+        }
+    }
+
+    /// Move every flow's clocks forward by `gap`, a time this process did not
+    /// run: the silence observed before it still counts, the gap does not, so
+    /// repeated short freezes cannot put a dead flow's judgement off for good.
+    fn shift_flow_clocks(&self, gap: Duration) {
+        let active: Vec<usize> = self.active_slots.lock().unwrap().iter().copied().collect();
+        for slot in active {
+            if let Some(flow) = self.flows[slot].lock().unwrap().as_mut() {
+                flow.last_guest += gap;
+                flow.owed_since = flow.owed_since.map(|since| since + gap);
             }
         }
     }
@@ -2901,7 +2920,7 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
         }
 
         // 6. Periodic timer (5ms while active): SYN/data retransmit & self-healing window updates
-        if last_timer_sweep.elapsed() >= Duration::from_millis(5) {
+        if last_timer_sweep.elapsed() >= SWEEP_EVERY {
             last_timer_sweep = Instant::now();
             let timer_mask = shared.sweep_timers(Instant::now(), &mut scratch);
             if timer_mask != 0 {
@@ -2924,14 +2943,17 @@ impl NetShared {
             .unwrap()
             .replace(now)
             .map(|last| now.saturating_duration_since(last));
-        if gap.is_some_and(|gap| gap >= SWEEP_GAP_RESUME) {
+        if let Some(gap) = gap.filter(|gap| *gap >= SWEEP_GAP_RESUME) {
             // This process did not run (a debugger, SIGSTOP, App Nap): nor
-            // could the guest answer. Judge every flow from now.
-            self.restart_flow_clocks(now);
+            // could the guest answer. That time, past one pass's, does not count.
+            self.shift_flow_clocks(gap.saturating_sub(SWEEP_EVERY));
         }
-        // Only flows of a guest that answers on some flow are judged: a
-        // guest starved of CPU as a whole is slow, not gone.
-        let judge = !self.paused.load(Ordering::Acquire) && self.guest_answering(now);
+        // Only while the guest is heard (GUEST_HEARD_RECENT): a guest starved
+        // of CPU as a whole is slow, not gone.
+        let heard = self
+            .guest_heard()
+            .filter(|at| now.saturating_duration_since(*at) < GUEST_HEARD_RECENT);
+        let judge = !self.paused.load(Ordering::Acquire) && heard.is_some();
         let mut by_state = [0u64; 3];
         for slot in slots {
             let mut g = self.flows[slot].lock().unwrap();
@@ -2951,7 +2973,12 @@ impl NetShared {
                     SynAction::Wait => {}
                     SynAction::GiveUp => timer_mask |= self.give_up_handshake(slot, g),
                 }
-            } else if judge && flow.stalled(now) {
+            } else if judge
+                && heard
+                    .zip(flow.owed_since)
+                    .is_some_and(|(at, since)| at > since)
+                && flow.stalled(now)
+            {
                 // Its guest is gone and nothing answers for it: before, it
                 // retransmitted every 200 ms for good and held its slot.
                 let port = flow.host_port;
@@ -4442,34 +4469,105 @@ mod tests {
     }
 
     /// #2: this process did not run for a while (a debugger, SIGSTOP, App
-    /// Nap), so neither could the guest answer: the pass after the gap judges
-    /// every flow from then, and a dead one is still reset FLOW_STALL_TIMEOUT
-    /// later.
+    /// Nap), so neither could the guest answer: the gap does not count, the
+    /// silence observed before it does. Three 2 s freezes inside 12 s, a
+    /// dead flow beside a live guest: it is reset after 10 s of observed
+    /// running time (at 16 s), not put off by each freeze.
     #[test]
-    fn a_pass_after_this_process_stood_still_judges_from_then() {
+    fn freezes_of_this_process_do_not_count_and_cannot_put_judgement_off() {
         let bridge = published_bridge();
         let shared = &bridge.shared;
         let mut client = established_flow(&bridge, 12, 18080, 5432);
         host_sends(&bridge, &mut client, 12, false);
         let t0 = Instant::now();
-        assert_eq!(
-            sweep_between(shared, 12, t0, t0 + Duration::from_secs(1)),
-            None
+        let mut scratch = vec![0u8; 4096];
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut reset = None;
+        let mut ms = 0;
+        while ms <= 20_000 && reset.is_none() {
+            let frozen = (2_000..4_000).contains(&ms)
+                || (6_000..8_000).contains(&ms)
+                || (10_000..12_000).contains(&ms);
+            if !frozen {
+                shared.note_guest_frame(at(ms)); // the guest, running, answers on other flows
+                shared.sweep_timers(at(ms), &mut scratch);
+                if shared.flows[12].lock().unwrap().is_none() {
+                    reset = Some(ms);
+                }
+            }
+            ms += 5;
+        }
+        let reset = reset.expect("a dead flow was never reset");
+        assert!(
+            (15_800..=16_400).contains(&reset),
+            "reset at {reset} ms, not after 10 s of observed running time"
         );
-        // Frozen for 30 s: the guest stood still with it.
-        let thawed = t0 + Duration::from_secs(31);
-        assert_eq!(
-            sweep_between(shared, 12, thawed, thawed + Duration::from_millis(9800)),
-            None,
-            "reset by the first pass after the process stood still"
+    }
+
+    /// A flow is judged only if the guest has been heard since it began
+    /// owing and within GUEST_HEARD_RECENT. The guest sends a frame, then is
+    /// silent 9.95 s while two flows owe from 50 ms before the silence: none
+    /// is reset (the live one's ACK may be what the guest sends next). It
+    /// resumes: the live flow's ACK arrives and it stays, while the dead one,
+    /// its guest now heard since it began owing and 10 s past, is reset.
+    #[test]
+    fn a_guest_silent_just_under_the_bound_loses_no_live_flow() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        let mut live_client = established_flow(&bridge, 31, 18080, 5432);
+        let mut dead_client = established_flow(&bridge, 32, 18080, 5432);
+        host_sends(&bridge, &mut live_client, 31, false);
+        host_sends(&bridge, &mut dead_client, 32, false);
+        let silence = Instant::now() + Duration::from_millis(100);
+        for slot in [31, 32] {
+            let mut g = shared.flows[slot].lock().unwrap();
+            let flow = g.as_mut().unwrap();
+            flow.owed_since = Some(silence - Duration::from_millis(50));
+            flow.last_guest = silence - Duration::from_secs(1);
+        }
+        shared.note_guest_frame(silence);
+        let mut scratch = vec![0u8; 4096];
+        let resumed = silence + Duration::from_millis(9950);
+        let mut now = silence;
+        while now <= resumed {
+            shared.sweep_timers(now, &mut scratch); // the guest says nothing
+            now += Duration::from_millis(50);
+        }
+        assert!(
+            shared.flows[31].lock().unwrap().is_some(),
+            "a live flow was reset while its guest was starved"
         );
-        let reset = sweep_between(
-            shared,
-            12,
-            thawed + Duration::from_millis(9800),
-            thawed + Duration::from_secs(11),
+        assert!(shared.flows[32].lock().unwrap().is_some());
+        // The guest resumes: its ACK of the live flow arrives.
+        shared.note_guest_frame(resumed);
+        let (lport, ack) = {
+            let g = shared.flows[31].lock().unwrap();
+            let flow = g.as_ref().unwrap();
+            (flow.local_port, flow.snd_nxt)
+        };
+        let mut backing = vec![0u8; 4096];
+        let ram_base = 0x4000_0000u64;
+        let mem = unsafe { GuestMemory::new(backing.as_mut_ptr(), ram_base, backing.len()) };
+        let segment = guest_segment(LINK_IP, 5432, lport, 5001, ack, TCP_ACK);
+        mem.write_slice(ram_base, segment.len())
+            .unwrap()
+            .copy_from_slice(&segment);
+        let bufs = [DescBuf {
+            addr: ram_base,
+            len: segment.len() as u32,
+            is_write: false,
+        }];
+        shared.handle_guest_tx_chain(&bufs, &mem, segment.len(), &mut scratch);
+        shared.sweep_timers(resumed + Duration::from_millis(50), &mut scratch);
+        assert!(
+            shared.flows[31].lock().unwrap().is_some(),
+            "the live flow did not survive"
         );
-        assert!(reset.is_some(), "a dead flow is still reset after a gap");
+        assert!(
+            shared.flows[32].lock().unwrap().is_none(),
+            "the dead flow beside it was kept"
+        );
+        assert_eq!(shared.metrics.published_stalled.load(Ordering::Relaxed), 1);
     }
 
     /// #2: a guest starved of CPU as a whole sends nothing on any flow: its

@@ -22,15 +22,15 @@ type fakeBroker struct {
 
 func newFakeBroker(t *testing.T, answer func(c net.Conn)) *fakeBroker {
 	t.Helper()
-	old, oldTimeout, oldFresh := portBrokerSocket, brokerStatsTimeout, brokerStatsFresh
+	old, oldTimeout, oldFresh, oldRetry := portBrokerSocket, brokerStatsTimeout, brokerStatsFresh, brokerStatsRetry
 	portBrokerSocket = filepath.Join(t.TempDir(), "ports.sock")
 	brokerStats.Lock()
-	brokerStats.unsupported, brokerStats.probing, brokerStats.flows, brokerStats.at = false, false, nil, time.Time{}
+	brokerStats.unsupportedUntil, brokerStats.probing, brokerStats.flows, brokerStats.at = time.Time{}, false, nil, time.Time{}
 	brokerStats.Unlock()
 	t.Cleanup(func() {
-		portBrokerSocket, brokerStatsTimeout, brokerStatsFresh = old, oldTimeout, oldFresh
+		portBrokerSocket, brokerStatsTimeout, brokerStatsFresh, brokerStatsRetry = old, oldTimeout, oldFresh, oldRetry
 		brokerStats.Lock()
-		brokerStats.unsupported, brokerStats.probing, brokerStats.flows, brokerStats.at = false, false, nil, time.Time{}
+		brokerStats.unsupportedUntil, brokerStats.probing, brokerStats.flows, brokerStats.at = time.Time{}, false, nil, time.Time{}
 		brokerStats.Unlock()
 	})
 	l, err := net.Listen("unix", portBrokerSocket)
@@ -99,17 +99,30 @@ func TestMetricsCarryTheVMMsPublishedFlows(t *testing.T) {
 }
 
 // A broker before the stats frame closes the stream at it: the metrics
-// leave published_flows out, and no later read dials the broker again.
-func TestMetricsStopAskingABrokerWithoutStats(t *testing.T) {
-	broker := newFakeBroker(t, func(c net.Conn) { c.Close() })
-	brokerStatsFresh = 0
+// leave published_flows out, and no read dials the broker again for
+// brokerStatsRetry. After it the broker is asked again, and one that now
+// answers (a snapshot restored under a newer VMM) is read.
+func TestMetricsAskABrokerWithoutStatsAgainOnlyLater(t *testing.T) {
+	var answered atomic.Int32
+	broker := newFakeBroker(t, func(c net.Conn) {
+		if answered.Add(1) == 1 {
+			c.Close() // no stats frame here
+			return
+		}
+		answerStats(c)
+	})
+	brokerStatsFresh, brokerStatsRetry = 0, 200*time.Millisecond
 	for range 5 {
 		if _, ok := engineMetrics(t)["published_flows"]; ok {
 			t.Fatal("published_flows from a VMM that closes the stream at the frame")
 		}
 	}
 	if n := broker.dials.Load(); n != 1 {
-		t.Fatalf("the broker was dialed %d times after it said it has no stats", n)
+		t.Fatalf("the broker was dialed %d times within %v of saying it has no stats", n, brokerStatsRetry)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if _, ok := engineMetrics(t)["published_flows"]; !ok || broker.dials.Load() != 2 {
+		t.Fatalf("not asked again after %v (%d dials)", brokerStatsRetry, broker.dials.Load())
 	}
 }
 
