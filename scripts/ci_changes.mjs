@@ -220,18 +220,32 @@ export function decide(io) {
 
 const gh = (args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] });
 
-export function githubIO() {
+// once(f) answers each argument once: every output's evidence asks for the
+// same runs' jobs, job images and recent runs, and each answer is a GitHub
+// API call of about a second on this job's critical path (every other job
+// waits for it).
+export function once(f) {
+    const answers = new Map();
+    return (arg) => {
+        if (!answers.has(arg)) answers.set(arg, f(arg));
+        return answers.get(arg);
+    };
+}
+
+export function githubIO(call = gh) {
     const repo = process.env.GITHUB_REPOSITORY || "castlemilk/micropod";
-    const jobs = (run) => JSON.parse(gh(["api", `repos/${repo}/actions/runs/${run}/jobs?per_page=100`,
-        "--jq", "[.jobs[] | {id, name, conclusion, status, labels, startedAt: .started_at}]"]));
-    const environment = (job) => gh(["api", `repos/${repo}/check-runs/${job}/annotations`,
-        "--jq", "[.[] | select(.title == \"ci-environment\") | .message][0] // \"\""]).trim();
+    const jobs = once((run) => JSON.parse(call(["api", `repos/${repo}/actions/runs/${run}/jobs?per_page=100`,
+        "--jq", "[.jobs[] | {id, name, conclusion, status, labels, startedAt: .started_at}]"])));
+    const environment = once((job) => call(["api", `repos/${repo}/check-runs/${job}/annotations`,
+        "--jq", "[.[] | select(.title == \"ci-environment\") | .message][0] // \"\""]).trim());
+    const recentRuns = once(() => JSON.parse(call(["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`,
+        "-f", "per_page=6", "--jq", "[.workflow_runs[] | .id]"])));
     return {
         event: process.env.GITHUB_EVENT_NAME,
         full: process.env.CI_FULL === "true",
         now: Date.now(),
         git: (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] }),
-        greenRuns: () => JSON.parse(gh(["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`,
+        greenRuns: () => JSON.parse(call(["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`,
             "-f", "branch=master", "-f", "event=push", "-f", "status=success", "-f", "per_page=100",
             "--jq", "[.workflow_runs[] | select(.conclusion == \"success\") | {id, sha: .head_sha, startedAt: (.run_started_at // .created_at)}]"])),
         jobs,
@@ -243,8 +257,7 @@ export function githubIO() {
         // different environments (on a rig, vmm-rust adds its Rust toolchain).
         currentEnvironment: (label, ofGroup = () => true) => {
             if (label === "ubuntu-latest") return environmentOfThisRunner();
-            const recent = JSON.parse(gh(["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`, "-f", "per_page=6",
-                "--jq", "[.workflow_runs[] | .id]"])).filter((id) => String(id) !== process.env.GITHUB_RUN_ID);
+            const recent = recentRuns().filter((id) => String(id) !== process.env.GITHUB_RUN_ID);
             const candidates = recent.flatMap(jobs)
                 .filter((job) => job.labels?.includes(label) && ofGroup(job.name) && job.status === "completed"
                     && job.conclusion !== "skipped" && job.startedAt)
