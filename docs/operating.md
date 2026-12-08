@@ -132,7 +132,7 @@ refused rather than sent plain HTTP.
 | `micropod machine docker-endpoint` | prints `unix://…/run/docker.sock` for `DOCKER_HOST` | no |
 | `micropod machine cache policy [--image-names …]` | the policy every container gets; see below | no; applies at once |
 | `micropod cache pressure`, `micropod cache explain <scope>/<unit>` | the cache disk's pressure (ok, warn, critical; what a pass could free and what is pinned), and why one unit is or is not evictable | no |
-| `micropod cache policy --unit-cap 50% --live-trim-idle 6h …` | the janitor's caps, watermarks, live trim and schedule ([shared-engine-rig.md](shared-engine-rig.md#units-in-use-caps-and-the-pressure-signal)) | no; applies at once |
+| `micropod cache policy --unit-cap 50% --cap-idle 6h …` | the janitor's caps, watermarks, live trim (off by default; `--live-trim on`, owner only) and schedule ([shared-engine-rig.md](shared-engine-rig.md#units-in-use-caps-and-the-pressure-signal)) | no; applies at once |
 | `micropod machine host-ports [show\|allow\|deny]` | the Mac's loopback ports containers reach; see below | no; at the next start |
 | `micropod machine host-reach [show\|refuse\|allow]` | whether containers reach the Mac's own addresses; see below | no; at the next start |
 

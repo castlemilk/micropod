@@ -28,6 +28,7 @@ const (
 	CacheService_SetCachePolicy_FullMethodName        = "/micropod.v1.CacheService/SetCachePolicy"
 	CacheService_GetCachePressure_FullMethodName      = "/micropod.v1.CacheService/GetCachePressure"
 	CacheService_ExplainCacheUnit_FullMethodName      = "/micropod.v1.CacheService/ExplainCacheUnit"
+	CacheService_TrimCaches_FullMethodName            = "/micropod.v1.CacheService/TrimCaches"
 )
 
 // CacheServiceClient is the client API for CacheService service.
@@ -72,8 +73,16 @@ type CacheServiceClient interface {
 	// the cache disk's free space (a CI agent's admission gate).
 	GetCachePressure(ctx context.Context, in *GetCachePressureRequest, opts ...grpc.CallOption) (*CachePressure, error)
 	// Why one unit is or is not evictable now
-	// (GET /v1/caches/explain/{scope}/{unit}).
+	// (GET /v1/caches/explain?scope=S&unit=U).
 	ExplainCacheUnit(ctx context.Context, in *ExplainCacheUnitRequest, opts ...grpc.CallOption) (*CacheUnitExplain, error)
+	// One pass to a target (POST /v1/caches/trim): the stores' total or the
+	// cache disk's free space, narrowed to a scope, a tool or a unit, freeing
+	// no more than the target takes. A dry run unless `apply`. Its own RPC so
+	// that a server that predates it answers `unimplemented` instead of
+	// reading a narrowed request as a wider prune; it is sent to the guest
+	// only when the guest names the `cache-trim` feature (`failed_precondition`
+	// otherwise, with nothing sent).
+	TrimCaches(ctx context.Context, in *TrimCachesRequest, opts ...grpc.CallOption) (*PruneCachesResponse, error)
 }
 
 type cacheServiceClient struct {
@@ -174,6 +183,16 @@ func (c *cacheServiceClient) ExplainCacheUnit(ctx context.Context, in *ExplainCa
 	return out, nil
 }
 
+func (c *cacheServiceClient) TrimCaches(ctx context.Context, in *TrimCachesRequest, opts ...grpc.CallOption) (*PruneCachesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PruneCachesResponse)
+	err := c.cc.Invoke(ctx, CacheService_TrimCaches_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CacheServiceServer is the server API for CacheService service.
 // All implementations must embed UnimplementedCacheServiceServer
 // for forward compatibility.
@@ -216,8 +235,16 @@ type CacheServiceServer interface {
 	// the cache disk's free space (a CI agent's admission gate).
 	GetCachePressure(context.Context, *GetCachePressureRequest) (*CachePressure, error)
 	// Why one unit is or is not evictable now
-	// (GET /v1/caches/explain/{scope}/{unit}).
+	// (GET /v1/caches/explain?scope=S&unit=U).
 	ExplainCacheUnit(context.Context, *ExplainCacheUnitRequest) (*CacheUnitExplain, error)
+	// One pass to a target (POST /v1/caches/trim): the stores' total or the
+	// cache disk's free space, narrowed to a scope, a tool or a unit, freeing
+	// no more than the target takes. A dry run unless `apply`. Its own RPC so
+	// that a server that predates it answers `unimplemented` instead of
+	// reading a narrowed request as a wider prune; it is sent to the guest
+	// only when the guest names the `cache-trim` feature (`failed_precondition`
+	// otherwise, with nothing sent).
+	TrimCaches(context.Context, *TrimCachesRequest) (*PruneCachesResponse, error)
 	mustEmbedUnimplementedCacheServiceServer()
 }
 
@@ -254,6 +281,9 @@ func (UnimplementedCacheServiceServer) GetCachePressure(context.Context, *GetCac
 }
 func (UnimplementedCacheServiceServer) ExplainCacheUnit(context.Context, *ExplainCacheUnitRequest) (*CacheUnitExplain, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExplainCacheUnit not implemented")
+}
+func (UnimplementedCacheServiceServer) TrimCaches(context.Context, *TrimCachesRequest) (*PruneCachesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TrimCaches not implemented")
 }
 func (UnimplementedCacheServiceServer) mustEmbedUnimplementedCacheServiceServer() {}
 func (UnimplementedCacheServiceServer) testEmbeddedByValue()                      {}
@@ -438,6 +468,24 @@ func _CacheService_ExplainCacheUnit_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CacheService_TrimCaches_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TrimCachesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CacheServiceServer).TrimCaches(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CacheService_TrimCaches_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CacheServiceServer).TrimCaches(ctx, req.(*TrimCachesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CacheService_ServiceDesc is the grpc.ServiceDesc for CacheService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -480,6 +528,10 @@ var CacheService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExplainCacheUnit",
 			Handler:    _CacheService_ExplainCacheUnit_Handler,
+		},
+		{
+			MethodName: "TrimCaches",
+			Handler:    _CacheService_TrimCaches_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

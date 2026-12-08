@@ -54,6 +54,10 @@ extension APIHandlers {
                 let req = try decode(Micropod_V1_GetCachePressureRequest.self, body, binary: binary)
                 return unary(CacheProto.pressure(try await cachePressure(measure: req.measure)), binary: binary)
 
+            case "TrimCaches":
+                let req = try decode(Micropod_V1_TrimCachesRequest.self, body, binary: binary)
+                return unary(CacheProto.prune(try await trimCaches(body: Self.trimBody(req))), binary: binary)
+
             case "ExplainCacheUnit":
                 let req = try decode(Micropod_V1_ExplainCacheUnitRequest.self, body, binary: binary)
                 return unary(
@@ -90,10 +94,29 @@ extension APIHandlers {
     }
 
     /// `POST /v1/caches/prune`'s body, validated (`cachePruneRequest`), then
-    /// sent to the guest.
+    /// sent to the guest, waited for as long as a pass may run.
     func pruneCaches(body: Data) async throws -> HVFCachePruneResult {
         let request = try Self.cachePruneRequest(body)
-        return try await hvfMachineClient().cachePrune(request)
+        return try await hvfMachineClient().cachePrune(request, timeout: passWait())
+    }
+
+    /// `POST /v1/caches/trim`'s body, validated (`cacheTrimRequest`), then
+    /// sent to a guest that names the `cache-trim` feature (`cacheTrim` refuses
+    /// otherwise, sending nothing).
+    func trimCaches(body: Data) async throws -> HVFCachePruneResult {
+        let request = try Self.cacheTrimRequest(body)
+        // A guest without the feature is failedPrecondition (its message's
+        // prefix), with nothing sent.
+        return try await hvfMachineClient().cacheTrim(request, timeout: passWait())
+    }
+
+    /// How long a prune or trim may take: the policy's pass budget (the
+    /// guest stops there and answers) and a margin.
+    func passWait() -> Duration {
+        let budget =
+            (try? cachePolicyInForce())?.effectiveEviction.effectivePassBudgetSeconds
+            ?? HVFMachineCachePolicy.Eviction.defaultPassBudgetSeconds
+        return .seconds(budget + 30)
     }
 
     /// A machine.json that does not load is an error, never the defaults
@@ -159,6 +182,14 @@ extension APIHandlers {
             var cfg = try HVFMachineConfig.load(from: layout.config)
             let before = cfg.effectiveCachePolicy
             let policy = try Self.cachePolicy(before, patchedWith: patch)
+            if !RequestOrigin.ownerSocket,
+                let (field, flag) = Self.ownerOnlyEvictionChange(
+                    from: before.effectiveEviction, to: policy.effectiveEviction)
+            {
+                throw OwnerSocketOnly(
+                    message: "cache policy: \(field) is changed only on the owner's private API socket (or with "
+                        + "`micropod cache policy \(flag)`); nothing was written")
+            }
             cfg.cache = policy
             try cfg.validate()
             try HVFMachineCachePolicy.write(policy, layout: layout)
@@ -233,9 +264,19 @@ extension APIHandlers {
         if req.hasPartialGoBuild { body["partialGoBuild"] = req.partialGoBuild }
         if req.hasSafetyCutoffSecs { body["safetyCutoffSecs"] = req.safetyCutoffSecs }
         if req.hasMaxUnits { body["maxUnits"] = req.maxUnits }
+        return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
+    }
+
+    /// TrimCachesRequest as `POST /v1/caches/trim`'s body: `apply` false (the
+    /// default) is `"dryRun": true`; `live` only when false.
+    static func trimBody(_ req: Micropod_V1_TrimCachesRequest) -> Data {
+        var body: [String: Any] = ["dryRun": !req.apply, "reason": req.hasReason ? req.reason : "api"]
+        if req.hasScope { body["scope"] = req.scope }
+        if req.hasTool { body["tool"] = req.tool }
         if req.hasUnit { body["unit"] = req.unit }
+        if req.hasMaxBytes { body["maxBytes"] = req.maxBytes }
         if req.hasTargetFreeBytes { body["targetFreeBytes"] = req.targetFreeBytes }
-        if req.hasLive { body["live"] = req.live }
+        if req.hasLive, !req.live { body["live"] = false }
         return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
     }
 
@@ -376,6 +417,7 @@ enum CacheProto {
                 }
             }
             if let pressure = s.pressure { $0.pressure = Self.pressure(pressure) }
+            $0.features = s.features ?? []
             if let janitor = s.janitor { $0.janitor = Self.janitor(janitor) }
             if let sealed = s.sealed {
                 $0.sealed = .with {
@@ -470,6 +512,7 @@ enum CacheProto {
             if let v = e.liveTrimIdleSeconds { $0.liveTrimIdleSeconds = Int64(v) }
             if let v = e.intervalSeconds { $0.intervalSeconds = Int64(v) }
             if let v = e.passBudgetSeconds { $0.passBudgetSeconds = Int64(v) }
+            if let v = e.capIdleSeconds { $0.capIdleSeconds = Int64(v) }
             $0.protectedScopes = e.protectedScopes ?? []
             $0.scopes = (e.scopes ?? [:]).mapValues { o in
                 .with {
@@ -512,6 +555,7 @@ enum CacheProto {
             $0.needBytes = p.needBytes ?? 0
             $0.stuck = p.stuck
             $0.measuredUnix = p.measuredUnix
+            $0.features = p.features ?? []
         }
     }
 
@@ -670,6 +714,7 @@ enum CacheProto {
             if let v = r.shortBytes { $0.shortBytes = v }
             if let v = r.targetFreeBytes { $0.targetFreeBytes = v }
             if let v = r.stoppedBy { $0.stoppedBy = v }
+            if let v = r.targetReached { $0.targetReached = v }
         }
     }
 

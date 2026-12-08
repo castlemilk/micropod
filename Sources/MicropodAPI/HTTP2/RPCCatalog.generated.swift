@@ -12,6 +12,7 @@ extension RPCCatalog {
             "PruneCaches": .unary,
             "SampleCacheDedupe": .unary,
             "SetCachePolicy": .unary,
+            "TrimCaches": .unary,
         ],
         "micropod.v1.ComposeService": [
             "ComposeDown": .unary,

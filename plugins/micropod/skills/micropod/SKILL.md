@@ -1,6 +1,6 @@
 ---
 name: micropod
-description: Drive the Micropod container engine on an Apple silicon Mac — the shared hvf Linux machine behind a Docker Engine socket — through its 82-tool MCP server, 12 Connect/gRPC services, REST /v1 API and CLI. Covers containers, compose, sandboxes, dependency caches, extra volumes, telemetry and updates, and which commands interrupt running work. Routes to micropod-setup, micropod-container-optimizer and micropod-cache-optimizer.
+description: Drive the Micropod container engine on an Apple silicon Mac — the shared hvf Linux machine behind a Docker Engine socket — through its 83-tool MCP server, 12 Connect/gRPC services, REST /v1 API and CLI. Covers containers, compose, sandboxes, dependency caches, extra volumes, telemetry and updates, and which commands interrupt running work. Routes to micropod-setup, micropod-container-optimizer and micropod-cache-optimizer.
 ---
 
 # Micropod
@@ -25,7 +25,7 @@ Install all four with `npx skills add castlemilk/micropod` (one: `--skill <name>
 
 | Surface | Endpoint | Best for |
 |---|---|---|
-| MCP server (82 tools) | `micropod-mcp` (`~/.local/bin/micropod-mcp`, STDIO JSON-RPC 2.0) | agents |
+| MCP server (83 tools) | `micropod-mcp` (`~/.local/bin/micropod-mcp`, STDIO JSON-RPC 2.0) | agents |
 | Connect / gRPC (12 services) | `unix://~/.micropod/api.sock`, `http://127.0.0.1:45454/api/micropod.v1.<Service>/<Method>` | typed SDKs (Go, TypeScript, Swift), streams |
 | REST | `unix://~/.micropod/api.sock`, `http://127.0.0.1:45454/v1/*` | scripts, curl |
 | Docker Engine API | `unix://$HOME/.micropod/hvf/run/docker.sock` (`micropod machine docker-endpoint`); docker context `micropod` | `docker`, compose, buildx, Testcontainers, GitHub runners |
@@ -71,7 +71,7 @@ the Micropod app running.
 | Containers (11) | `list_containers`, `run`, `start`, `stop`, `restart`, `kill`, `delete`, `inspect`, `exec`, `logs`, `stats` | `micropod ps`, `run`, `start`, … `rm --force` |
 | Engine and rig (9) | `machine_status`, `machine_control`, `rig_health`, `rig_drain`, `engine_stats`, `runtime_mode`, `runtimes`, `runtime_set_default`, `runtime_update` | `micropod machine status\|start\|stop\|restart\|drain\|top`, `micropod runtime …` |
 | Extra volumes (5) | `machine_volumes`, `machine_volume_share`, `machine_volume_grant`, `machine_volume_revoke`, `machine_volume_explain` | `micropod machine volume ls\|share\|grant\|revoke\|explain` |
-| Caches (9) | `cache_status`, `cache_ls`, `cache_explain`, `cache_pressure`, `cache_dedupe`, `cache_policy`, `cache_policy_set`, `cache_prune`, `build_cache_stats` | `micropod cache …`, `micropod build-cache stats` |
+| Caches (10) | `cache_status`, `cache_ls`, `cache_explain`, `cache_pressure`, `cache_trim`, `cache_dedupe`, `cache_policy`, `cache_policy_set`, `cache_prune`, `build_cache_stats` | `micropod cache …`, `micropod build-cache stats` |
 | Images, volumes, networks, compose (9) | `list_images`, `pull`, `push`, `list_volumes`, `list_networks`, `df`, `compose_up`, `compose_down`, `compose_ps` | `micropod images`, `pull`, `push`, `volumes`, `networks`, `df`, `compose …` |
 | Sandboxes (8) | `sandbox_run`, `sandbox_exec`, `sandbox_files`, `sandbox_status`, `sandbox_checkpoint`, `sandbox_checkpoints`, `sandbox_checkpoint_create`, `sandbox_checkpoint_delete` | `micropod sandbox …` |
 | Updates (6) | `update_status`, `update_check`, `update_apply`, `update_hvf_status`, `update_hvf_apply`, `update_hvf_rollback` | `micropod update …`, `micropod update hvf …` |

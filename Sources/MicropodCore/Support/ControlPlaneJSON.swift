@@ -260,6 +260,7 @@ public enum ControlPlaneJSON {
         if s.hasSealed { out["sealed"] = sealed(s.sealed) }
         if s.hasPressure { out["pressure"] = pressure(s.pressure) }
         if s.hasJanitor { out["janitor"] = janitor(s.janitor) }
+        if !s.features.isEmpty { out["features"] = s.features }
         return out
     }
 
@@ -276,6 +277,7 @@ public enum ControlPlaneJSON {
         if e.hasLiveTrimIdleSeconds { out["liveTrimIdleSeconds"] = e.liveTrimIdleSeconds }
         if e.hasIntervalSeconds { out["intervalSeconds"] = e.intervalSeconds }
         if e.hasPassBudgetSeconds { out["passBudgetSeconds"] = e.passBudgetSeconds }
+        if e.hasCapIdleSeconds { out["capIdleSeconds"] = e.capIdleSeconds }
         if !e.protectedScopes.isEmpty { out["protectedScopes"] = e.protectedScopes }
         if !e.scopes.isEmpty {
             out["scopes"] = e.scopes.mapValues { o -> [String: Any] in
@@ -317,6 +319,7 @@ public enum ControlPlaneJSON {
             }
         }
         if p.needBytes > 0 { out["needBytes"] = p.needBytes }
+        if !p.features.isEmpty { out["features"] = p.features }
         return out
     }
 
@@ -413,6 +416,7 @@ public enum ControlPlaneJSON {
         if r.hasShortBytes { out["shortBytes"] = r.shortBytes }
         if r.hasTargetFreeBytes { out["targetFreeBytes"] = r.targetFreeBytes }
         if r.hasStoppedBy { out["stoppedBy"] = r.stoppedBy }
+        if r.hasTargetReached { out["targetReached"] = r.targetReached }
         return out
     }
 

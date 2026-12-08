@@ -462,6 +462,9 @@ final class APIHandlers: Sendable {
             case ("caches", .post) where segments == ["v1", "caches", "prune"]:
                 return try encodeJSONResponse(200, try await pruneCaches(body: request.body))
 
+            case ("caches", .post) where segments == ["v1", "caches", "trim"]:
+                return try encodeJSONResponse(200, try await trimCaches(body: request.body))
+
             case ("caches", .get) where segments == ["v1", "caches", "policy"]:
                 return try encodeJSONResponse(200, try cachePolicyRead())
 
@@ -1503,16 +1506,15 @@ struct RequestFields {
 extension APIHandlers {
     static let cachePruneFields: Set<String> = [
         "dryRun", "all", "scope", "tool", "maxBytes", "olderThanSecs", "partialGoBuild", "safetyCutoffSecs",
-        "maxUnits", "reason", "unit", "targetFreeBytes", "live",
+        "maxUnits", "reason",
     ]
 
     /// `POST /v1/caches/prune`'s body. A prune is a dry run unless the body
-    /// says `"dryRun": false`, and an apply naming no scope, tool, unit,
-    /// maxBytes, targetFreeBytes or olderThanSecs — every idle unit in every
-    /// scope — also needs `"all": true`. `targetFreeBytes` frees the cache
-    /// disk to that much free space (caps first, then least recently used),
-    /// `live` false keeps in-use units whole. An empty, malformed or mistyped
-    /// body is a 400 and never reaches the guest.
+    /// says `"dryRun": false`, and an apply naming no scope, tool, maxBytes
+    /// or olderThanSecs — every idle unit in every scope — also needs
+    /// `"all": true`. An empty, malformed or mistyped body is a 400 and
+    /// never reaches the guest. The fields that narrow a pass to a target
+    /// are `POST /v1/caches/trim`'s (`cacheTrimRequest`).
     static func cachePruneRequest(_ body: Data) throws -> HVFCachePruneRequest {
         let fields = try RequestFields(body, allowed: cachePruneFields, what: "cache prune")
         func positive<Number: BinaryInteger>(_ value: Number?, _ key: String) throws -> Number? {
@@ -1523,13 +1525,10 @@ extension APIHandlers {
         let request = HVFCachePruneRequest(
             scope: try fields.string("scope"),
             tool: try fields.string("tool"),
-            unit: try fields.string("unit"),
             olderThanSecs: try positive(fields.int64("olderThanSecs"), "olderThanSecs"),
             maxBytes: try positive(fields.uint64("maxBytes"), "maxBytes"),
-            targetFreeBytes: try positive(fields.uint64("targetFreeBytes"), "targetFreeBytes"),
             partialGoBuild: try fields.bool("partialGoBuild"),
             safetyCutoffSecs: try positive(fields.int64("safetyCutoffSecs"), "safetyCutoffSecs"),
-            live: try fields.bool("live"),
             maxUnits: try positive(fields.int64("maxUnits"), "maxUnits").map { Int($0) },
             dryRun: try fields.bool("dryRun") ?? true,
             reason: try fields.string("reason") ?? "api")
@@ -1542,19 +1541,109 @@ extension APIHandlers {
                 message: "cache prune: unknown tool '\(tool)' (known: "
                     + "\(HVFMachineCachePolicy.toolNames.joined(separator: ", ")))")
         }
-        if let unit = request.unit, !isCacheUnit(unit) {
-            throw BadRequest(
-                message: "cache prune: unit '\(unit)' must be a cache kind (gobuild) or kind.u<uid> (pip.u1000)")
-        }
         let selected =
-            request.scope != nil || request.tool != nil || request.unit != nil || request.maxBytes != nil
-            || request.olderThanSecs != nil || request.targetFreeBytes != nil
+            request.scope != nil || request.tool != nil || request.maxBytes != nil || request.olderThanSecs != nil
         if !request.dryRun, !selected, !all {
             throw BadRequest(
                 message: "cache prune: \"dryRun\": false with no scope, tool, maxBytes or olderThanSecs evicts "
                     + "every idle cache unit in every scope; add \"all\": true to confirm")
         }
         return request
+    }
+
+    static let cacheTrimFields: Set<String> = [
+        "dryRun", "scope", "tool", "unit", "maxBytes", "targetFreeBytes", "live", "reason",
+    ]
+
+    /// `POST /v1/caches/trim`'s body: one pass to a target (maxBytes, the
+    /// stores' total, or targetFreeBytes, the cache disk's free space),
+    /// narrowed to a scope, tool or unit; a dry run unless `"dryRun": false`.
+    /// `live` false keeps in-use units whole; true changes nothing (a request
+    /// can only make a pass more conservative than the policy).
+    static func cacheTrimRequest(_ body: Data) throws -> HVFCacheTrimRequest {
+        let fields = try RequestFields(body, allowed: cacheTrimFields, what: "cache trim")
+        func positive(_ value: UInt64?, _ key: String) throws -> UInt64? {
+            guard let value else { return nil }
+            guard value > 0 else { throw BadRequest(message: "cache trim: \(key) must be positive") }
+            return value
+        }
+        let request = HVFCacheTrimRequest(
+            scope: try fields.string("scope"), tool: try fields.string("tool"), unit: try fields.string("unit"),
+            maxBytes: try positive(fields.uint64("maxBytes"), "maxBytes"),
+            targetFreeBytes: try positive(fields.uint64("targetFreeBytes"), "targetFreeBytes"),
+            live: try fields.bool("live") == false ? false : nil,
+            dryRun: try fields.bool("dryRun") ?? true, reason: try fields.string("reason") ?? "api")
+        guard request.maxBytes != nil || request.targetFreeBytes != nil else {
+            throw BadRequest(
+                message: "cache trim: name a target: maxBytes (the stores' total) or targetFreeBytes (the cache "
+                    + "disk's free space)")
+        }
+        if let scope = request.scope, !HVFMachineCachePolicy.isValidScope(scope) {
+            throw BadRequest(message: "cache trim: scope '\(scope)' must match ^[a-z0-9][a-z0-9_-]{0,62}$")
+        }
+        if let tool = request.tool, (try? HVFMachineCachePolicy.normalizedTools([tool])) == nil {
+            throw BadRequest(
+                message: "cache trim: unknown tool '\(tool)' (known: "
+                    + "\(HVFMachineCachePolicy.toolNames.joined(separator: ", ")))")
+        }
+        if let unit = request.unit, !isCacheUnit(unit) {
+            throw BadRequest(
+                message: "cache trim: unit '\(unit)' must be a cache kind (gobuild) or kind.u<uid> (pip.u1000)")
+        }
+        return request
+    }
+
+    /// The keys of `eviction` and of each of its scopes and tools: a key
+    /// outside them is refused by name, never kept or dropped.
+    static let evictionKeys: [String] = [
+        "unitCapPct", "unitCapBytes", "lowWaterPct", "targetFreeBytes", "liveTrim", "liveTrimIdleSeconds",
+        "capIdleSeconds", "intervalSeconds", "passBudgetSeconds", "protectedScopes", "scopes", "tools",
+    ]
+    static let evictionScopeKeys: [String] = ["capBytes", "priority"]
+    static let evictionToolKeys: [String] = ["capBytes", "liveTrim"]
+
+    static func checkEvictionKeys(_ object: [String: Any]) throws {
+        func check(_ keys: some Collection<String>, _ valid: [String], _ path: String) throws {
+            for key in keys.sorted() where !valid.contains(key) {
+                throw BadRequest(
+                    message: "cache policy: \(path)\(key) is not an eviction setting (valid: "
+                        + "\(valid.joined(separator: ", "))); nothing was written")
+            }
+        }
+        try check(object.keys, evictionKeys, "eviction.")
+        for (field, valid) in [("scopes", evictionScopeKeys), ("tools", evictionToolKeys)] {
+            guard let raw = object[field], !(raw is NSNull) else { continue }
+            guard let map = raw as? [String: Any] else {
+                throw BadRequest(message: "cache policy: eviction.\(field) must be an object; nothing was written")
+            }
+            for (name, entry) in map {
+                guard let entry = entry as? [String: Any] else {
+                    throw BadRequest(
+                        message: "cache policy: eviction.\(field).\(name) must be an object; nothing was written")
+                }
+                try check(entry.keys, valid, "eviction.\(field).\(name).")
+            }
+        }
+    }
+
+    /// The eviction settings only the machine's owner changes, with the flag
+    /// that changes each: whether in-use caches are trimmed, how old an entry
+    /// must be for it, and which scopes no pass touches. A request on
+    /// loopback TCP that changes one is refused; one that leaves them as they
+    /// are may change the rest.
+    static func ownerOnlyEvictionChange(
+        from before: HVFMachineCachePolicy.Eviction, to after: HVFMachineCachePolicy.Eviction
+    ) -> (field: String, flag: String)? {
+        if before.effectiveLiveTrim != after.effectiveLiveTrim { return ("eviction.liveTrim", "--live-trim on|off") }
+        if before.effectiveLiveTrimIdleSeconds != after.effectiveLiveTrimIdleSeconds {
+            return ("eviction.liveTrimIdleSeconds", "--live-trim-idle 24h")
+        }
+        if (before.protectedScopes ?? []) != (after.protectedScopes ?? []) {
+            return ("eviction.protectedScopes", "--protect-scopes a,b*")
+        }
+        let liveByKind = { (e: HVFMachineCachePolicy.Eviction) in (e.tools ?? [:]).compactMapValues(\.liveTrim) }
+        if liveByKind(before) != liveByKind(after) { return ("eviction.tools.<kind>.liveTrim", "--tool-live-trim") }
+        return nil
     }
 
     static let cachePolicyFields: Set<String> = [
@@ -1633,6 +1722,7 @@ extension APIHandlers {
         if fields.contains("eviction") {
             // The whole object, replacing machine.json's; null or {} is every default.
             let eviction = try fields.object("eviction").map { object -> HVFMachineCachePolicy.Eviction in
+                try checkEvictionKeys(object)
                 do {
                     let data = try JSONSerialization.data(withJSONObject: object)
                     return try JSONDecoder().decode(HVFMachineCachePolicy.Eviction.self, from: data)

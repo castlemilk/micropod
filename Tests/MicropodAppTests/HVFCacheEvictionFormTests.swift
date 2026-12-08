@@ -27,13 +27,13 @@ final class HVFCacheEvictionFormTests: XCTestCase {
         XCTAssertEqual(form.ceiling, "28g")
         XCTAssertEqual(form.minFree, "6g")
         XCTAssertEqual(form.unitCap, "40%")
-        XCTAssertTrue(form.liveTrim)
         XCTAssertEqual(form.liveTrimIdleHours, 8)
+        XCTAssertFalse(form.liveTrim, "live trim is off unless the policy turns it on")
         XCTAssertEqual(form.maxAgeDays, 30)
         XCTAssertEqual(form.protectedScopes, "main, release-*")
 
         form.unitCap = "20g"
-        form.liveTrim = false
+        form.liveTrim = true
         form.liveTrimIdleHours = HVFCacheEvictionForm.defaultIdleHours
         form.ceiling = "off"
         form.protectedScopes = "main"
@@ -44,8 +44,8 @@ final class HVFCacheEvictionFormTests: XCTestCase {
         let e = req.eviction
         XCTAssertEqual(e.unitCapBytes, 20 << 30)
         XCTAssertFalse(e.hasUnitCapPct)
-        XCTAssertEqual(e.liveTrim, false)
-        XCTAssertFalse(e.hasLiveTrimIdleSeconds, "the default idle age is left to its default")
+        XCTAssertEqual(e.liveTrim, true)
+        XCTAssertFalse(e.hasLiveTrimIdleSeconds, "the default idle age (24h) is left to its default")
         XCTAssertEqual(e.protectedScopes, ["main"])
         XCTAssertEqual(e.lowWaterPct, 80, "what the form does not show stays as it was")
         XCTAssertEqual(e.scopes["ci"]?.priority, -5)
@@ -75,7 +75,7 @@ final class HVFCacheEvictionFormTests: XCTestCase {
         XCTAssertTrue(req.apply)
         XCTAssertEqual(req.maxBytes, 28 << 30)
         XCTAssertEqual(req.targetFreeBytes, 12 << 30)
-        XCTAssertFalse(req.all)
+        XCTAssertFalse(req.hasLive, "the policy decides live trim")
         let freeOnly = try XCTUnwrap(HVFCacheModel.trimNowRequest(pressure: pressure, policy: nil))
         XCTAssertFalse(freeOnly.hasMaxBytes)
         XCTAssertNil(

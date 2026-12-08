@@ -9,7 +9,7 @@ import SwiftProtobuf
 enum CacheTools {
     static let names: Set<String> = [
         "cache_status", "cache_ls", "cache_explain", "cache_dedupe", "cache_prune", "cache_policy", "cache_policy_set",
-        "cache_pressure",
+        "cache_pressure", "cache_trim",
         "runtime_mode", "rig_health", "update_hvf_status", "update_hvf_apply", "update_hvf_rollback",
         "machine_status", "machine_control", "rig_drain", "telemetry_health", "telemetry_issues", "telemetry_traces",
         "engine_stats",
@@ -59,7 +59,7 @@ enum CacheTools {
         case "cache_prune":
             let result = try await api.unary(
                 "CacheService", "PruneCaches", try pruneRequest(args), as: Micropod_V1_PruneCachesResponse.self,
-                timeout: api.longCallSeconds)
+                timeout: max(api.longCallSeconds, passWaitSeconds))
             return ControlPlaneJSON.text(ControlPlaneJSON.prune(result))
         case "cache_policy":
             let policy = try await api.unary("CacheService", "GetCachePolicy", empty, as: Micropod_V1_CachePolicy.self)
@@ -77,6 +77,13 @@ enum CacheTools {
             let saved = try await api.unary(
                 "CacheService", "SetCachePolicy", patch, as: Micropod_V1_SetCachePolicyResponse.self)
             return ControlPlaneJSON.text(ControlPlaneJSON.policyUpdate(saved))
+        case "cache_trim":
+            // Its own RPC: an API daemon that predates it answers unimplemented,
+            // and nothing is pruned.
+            let result = try await api.unary(
+                "CacheService", "TrimCaches", try trimRequest(args), as: Micropod_V1_PruneCachesResponse.self,
+                timeout: max(api.longCallSeconds, passWaitSeconds))
+            return ControlPlaneJSON.text(ControlPlaneJSON.prune(result))
         case "cache_pressure":
             let pressure = try await api.unary(
                 "CacheService", "GetCachePressure",
@@ -267,21 +274,45 @@ enum CacheTools {
             request.olderThanSecs = older
         }
         if let partial = args.bool("partial_go_build") { request.partialGoBuild = partial }
-        if let unit = args.optionalString("unit") { request.unit = unit }
-        if let target = args.bytes("target_free_bytes") {
-            guard target > 0 else { throw refuse("target_free_bytes must be positive (the free space to reach)") }
-            request.targetFreeBytes = target
-        }
-        if let live = args.bool("live") { request.live = live }
         if args.flag("all") { request.all = true }
-        let selected =
-            request.hasScope || request.hasTool || request.hasUnit || request.hasMaxBytes || request.hasOlderThanSecs
-            || request.hasTargetFreeBytes
+        let selected = request.hasScope || request.hasTool || request.hasMaxBytes || request.hasOlderThanSecs
         if apply, !selected, !args.flag("all") {
             throw refuse(
                 "apply with no scope, tool, max_bytes or older_than_secs evicts every idle cache unit in every "
                     + "scope; pass all: true to confirm (nothing was pruned)")
         }
+        return request
+    }
+
+    /// The longest a prune or trim may take: the most a pass budget may be
+    /// (an hour) and a margin. The API daemon bounds it by the policy's own.
+    static let passWaitSeconds = 3660
+
+    /// TrimCaches' request: a dry run unless `apply: true`; a target
+    /// (target_free_bytes, the cache disk's free space, or max_bytes, the
+    /// stores' total) is required; `live: false` keeps in-use units whole.
+    static func trimRequest(_ args: MCPArguments) throws -> Micropod_V1_TrimCachesRequest {
+        func refuse(_ detail: String) -> MCPArgumentError { MCPArgumentError(message: "cache_trim: \(detail)") }
+        var request = Micropod_V1_TrimCachesRequest()
+        request.apply = args.flag("apply")
+        request.reason = "mcp"
+        if let scope = args.optionalString("scope") { request.scope = scope }
+        if let tool = args.optionalString("tool") { request.tool = tool }
+        if let unit = args.optionalString("unit") { request.unit = unit }
+        if let target = args.bytes("target_free_bytes") {
+            guard target > 0 else { throw refuse("target_free_bytes must be positive (the free space to reach)") }
+            request.targetFreeBytes = target
+        }
+        if let maxBytes = args.bytes("max_bytes") {
+            guard maxBytes > 0 else { throw refuse("max_bytes must be positive (the stores' total to reach)") }
+            request.maxBytes = maxBytes
+        }
+        guard request.hasTargetFreeBytes || request.hasMaxBytes else {
+            throw refuse(
+                "name a target: target_free_bytes (the cache disk's free space) or max_bytes (the stores' total); "
+                    + "nothing was trimmed")
+        }
+        if args.bool("live") == false { request.live = false }
         return request
     }
 
@@ -372,9 +403,9 @@ enum CacheTools {
     /// The eviction settings cache_policy_set takes, with the
     /// `micropod cache policy` flag each mirrors.
     static let evictionArgs = [
-        "unit_cap", "low_water_pct", "target_free_bytes", "live_trim", "live_trim_idle_seconds", "interval_seconds",
-        "pass_budget_seconds", "protected_scopes", "scope_caps", "scope_priorities", "tool_caps", "tool_live_trim",
-        "eviction_defaults",
+        "unit_cap", "low_water_pct", "target_free_bytes", "live_trim", "live_trim_idle_seconds", "cap_idle_seconds",
+        "interval_seconds", "pass_budget_seconds", "protected_scopes", "scope_caps", "scope_priorities", "tool_caps",
+        "tool_live_trim", "eviction_defaults",
     ]
 
     /// `current` (machine.json's eviction) with the settings the call names:
@@ -397,6 +428,7 @@ enum CacheTools {
             case "target_free_bytes": e.clearTargetFreeBytes()
             case "live_trim": e.clearLiveTrim()
             case "live_trim_idle_seconds": e.clearLiveTrimIdleSeconds()
+            case "cap_idle_seconds": e.clearCapIdleSeconds()
             case "interval_seconds": e.clearIntervalSeconds()
             case "pass_budget_seconds": e.clearPassBudgetSeconds()
             case "protected_scopes": e.protectedScopes = []
@@ -429,6 +461,7 @@ enum CacheTools {
         }
         if let live = args.bool("live_trim") { e.liveTrim = live }
         if let idle = args.integer("live_trim_idle_seconds") { e.liveTrimIdleSeconds = idle }
+        if let capIdle = args.integer("cap_idle_seconds") { e.capIdleSeconds = capIdle }
         if let interval = args.integer("interval_seconds") { e.intervalSeconds = interval }
         if let budget = args.integer("pass_budget_seconds") { e.passBudgetSeconds = budget }
         if args.has("protected_scopes") {

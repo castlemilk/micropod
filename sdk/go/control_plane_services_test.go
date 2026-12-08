@@ -75,6 +75,12 @@ func (c *controlPlane) GetCachePressure(_ context.Context, r *connect.Request[mi
 	return connect.NewResponse(&micropodv1.CachePressure{State: state, ReclaimableBytes: 1 << 30}), nil
 }
 
+func (c *controlPlane) TrimCaches(_ context.Context, r *connect.Request[micropodv1.TrimCachesRequest]) (*connect.Response[micropodv1.PruneCachesResponse], error) {
+	c.saw(r.Spec().Procedure)
+	reached := r.Msg.GetTargetFreeBytes() > 0
+	return connect.NewResponse(&micropodv1.PruneCachesResponse{DryRun: !r.Msg.GetApply(), TargetReached: &reached}), nil
+}
+
 func (c *controlPlane) ExplainCacheUnit(_ context.Context, r *connect.Request[micropodv1.ExplainCacheUnitRequest]) (*connect.Response[micropodv1.CacheUnitExplain], error) {
 	c.saw(r.Spec().Procedure)
 	return connect.NewResponse(&micropodv1.CacheUnitExplain{Usage: &micropodv1.CacheUnit{Scope: r.Msg.GetScope(), Unit: r.Msg.GetUnit()}, Evictable: "live-trim"}), nil
@@ -314,6 +320,12 @@ func TestClientReachesEveryControlPlaneRPC(t *testing.T) {
 			must(err)
 			if pressure.Msg.GetState() != "critical" || pressure.Msg.GetReclaimableBytes() != 1<<30 {
 				t.Fatalf("GetCachePressure: %v", pressure.Msg)
+			}
+			free := uint64(12 << 30)
+			trimmed, err := c.TrimCaches(ctx, connect.NewRequest(&micropodv1.TrimCachesRequest{TargetFreeBytes: &free}))
+			must(err)
+			if !trimmed.Msg.GetDryRun() || !trimmed.Msg.GetTargetReached() {
+				t.Fatalf("TrimCaches: %v", trimmed.Msg)
 			}
 			unitExplain, err := c.ExplainCacheUnit(ctx, connect.NewRequest(&micropodv1.ExplainCacheUnitRequest{Scope: "ci", Unit: "gobuild"}))
 			must(err)

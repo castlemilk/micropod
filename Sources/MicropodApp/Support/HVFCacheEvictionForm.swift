@@ -13,7 +13,7 @@ struct HVFCacheEvictionForm: Equatable {
     /// The most one unit may hold: "" (default, half the budget), "40%",
     /// "20g" or "off".
     var unitCap = ""
-    var liveTrim = true
+    var liveTrim = false
     /// Hours an entry must have gone unused for a live trim.
     var liveTrimIdleHours = HVFCacheEvictionForm.defaultIdleHours
     /// 0: no age limit.
@@ -21,8 +21,8 @@ struct HVFCacheEvictionForm: Equatable {
     /// Comma-separated scope names or name* prefixes.
     var protectedScopes = ""
 
-    static let defaultIdleHours = 6
-    static let idleHoursRange = 2...168
+    static let defaultIdleHours = 24
+    static let idleHoursRange = 6...168
 
     struct Invalid: Error, Equatable {
         let message: String
@@ -74,7 +74,7 @@ struct HVFCacheEvictionForm: Equatable {
             }
             e.unitCapBytes = bytes
         }
-        if liveTrim { e.clearLiveTrim() } else { e.liveTrim = false }
+        if liveTrim { e.liveTrim = true } else { e.clearLiveTrim() }
         if liveTrimIdleHours == Self.defaultIdleHours {
             e.clearLiveTrimIdleSeconds()
         } else {

@@ -1620,9 +1620,11 @@ type CacheEvictionPolicy struct {
 	// most a tenth of the disk, above it).
 	TargetFreeBytes *uint64 `protobuf:"varint,4,opt,name=target_free_bytes,json=targetFreeBytes,proto3,oneof" json:"target_free_bytes,omitempty"`
 	// In-use Go build caches give up entries nobody used within
-	// live_trim_idle_seconds (true).
+	// live_trim_idle_seconds (false: they stay whole while held). Changed only
+	// on the owner's private socket, as are live_trim_idle_seconds,
+	// protected_scopes and tools' live_trim.
 	LiveTrim *bool `protobuf:"varint,5,opt,name=live_trim,json=liveTrim,proto3,oneof" json:"live_trim,omitempty"`
-	// 2h to 7d (21600).
+	// 6h to 7d (86400).
 	LiveTrimIdleSeconds *int64 `protobuf:"varint,6,opt,name=live_trim_idle_seconds,json=liveTrimIdleSeconds,proto3,oneof" json:"live_trim_idle_seconds,omitempty"`
 	// How often the janitor runs a pass on its own (300), and how long one
 	// pass may run (120).
@@ -1633,9 +1635,13 @@ type CacheEvictionPolicy struct {
 	Scopes          map[string]*CacheScopeEviction `protobuf:"bytes,10,rep,name=scopes,proto3" json:"scopes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Tools           map[string]*CacheToolEviction  `protobuf:"bytes,11,rep,name=tools,proto3" json:"tools,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Keys this server does not know, passed to the guest unchanged.
-	Extra         *structpb.Struct `protobuf:"bytes,12,opt,name=extra,proto3" json:"extra,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// SetCachePolicy refuses any (a typo is never kept).
+	Extra *structpb.Struct `protobuf:"bytes,12,opt,name=extra,proto3" json:"extra,omitempty"`
+	// How long a unit that cannot be trimmed entry by entry must be unused
+	// before its cap evicts it on a pass with no space to free (21600).
+	CapIdleSeconds *int64 `protobuf:"varint,13,opt,name=cap_idle_seconds,json=capIdleSeconds,proto3,oneof" json:"cap_idle_seconds,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CacheEvictionPolicy) Reset() {
@@ -1750,6 +1756,13 @@ func (x *CacheEvictionPolicy) GetExtra() *structpb.Struct {
 		return x.Extra
 	}
 	return nil
+}
+
+func (x *CacheEvictionPolicy) GetCapIdleSeconds() int64 {
+	if x != nil && x.CapIdleSeconds != nil {
+		return *x.CapIdleSeconds
+	}
+	return 0
 }
 
 type CacheScopeEviction struct {
@@ -1969,7 +1982,11 @@ type CacheStatus struct {
 	Pressure *CachePressure `protobuf:"bytes,17,opt,name=pressure,proto3,oneof" json:"pressure,omitempty"`
 	// The janitor's schedule and latest passes. Absent from guests that
 	// predate it.
-	Janitor       *CacheJanitor `protobuf:"bytes,18,opt,name=janitor,proto3,oneof" json:"janitor,omitempty"`
+	Janitor *CacheJanitor `protobuf:"bytes,18,opt,name=janitor,proto3,oneof" json:"janitor,omitempty"`
+	// What the guest's cache routes do beyond the first release's:
+	// cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim.
+	// Empty for a guest that predates them.
+	Features      []string `protobuf:"bytes,19,rep,name=features,proto3" json:"features,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2130,6 +2147,13 @@ func (x *CacheStatus) GetJanitor() *CacheJanitor {
 	return nil
 }
 
+func (x *CacheStatus) GetFeatures() []string {
+	if x != nil {
+		return x.Features
+	}
+	return nil
+}
+
 type GetCachePressureRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Measure the stores now (a walk of every store) rather than use the last
@@ -2205,7 +2229,9 @@ type CachePressure struct {
 	NeedBytes uint64 `protobuf:"varint,13,opt,name=need_bytes,json=needBytes,proto3" json:"need_bytes,omitempty"`
 	Stuck     bool   `protobuf:"varint,14,opt,name=stuck,proto3" json:"stuck,omitempty"`
 	// When the stores were last measured.
-	MeasuredUnix  int64 `protobuf:"varint,15,opt,name=measured_unix,json=measuredUnix,proto3" json:"measured_unix,omitempty"`
+	MeasuredUnix int64 `protobuf:"varint,15,opt,name=measured_unix,json=measuredUnix,proto3" json:"measured_unix,omitempty"`
+	// The guest's cache features (as CacheStatus.features).
+	Features      []string `protobuf:"bytes,16,rep,name=features,proto3" json:"features,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2343,6 +2369,13 @@ func (x *CachePressure) GetMeasuredUnix() int64 {
 		return x.MeasuredUnix
 	}
 	return 0
+}
+
+func (x *CachePressure) GetFeatures() []string {
+	if x != nil {
+		return x.Features
+	}
+	return nil
 }
 
 type CachePinnedUnit struct {
@@ -3240,15 +3273,7 @@ type PruneCachesRequest struct {
 	SafetyCutoffSecs *int64 `protobuf:"varint,8,opt,name=safety_cutoff_secs,json=safetyCutoffSecs,proto3,oneof" json:"safety_cutoff_secs,omitempty"`
 	MaxUnits         *int64 `protobuf:"varint,9,opt,name=max_units,json=maxUnits,proto3,oneof" json:"max_units,omitempty"`
 	// Recorded with the sweep; default "api".
-	Reason *string `protobuf:"bytes,10,opt,name=reason,proto3,oneof" json:"reason,omitempty"`
-	// One unit (gobuild, pip.u1000), of `scope` or of every scope.
-	Unit *string `protobuf:"bytes,11,opt,name=unit,proto3,oneof" json:"unit,omitempty"`
-	// A target for the cache disk's free space: the pass frees what it takes
-	// to reach it (caps first) and no more; must be positive.
-	TargetFreeBytes *uint64 `protobuf:"varint,12,opt,name=target_free_bytes,json=targetFreeBytes,proto3,oneof" json:"target_free_bytes,omitempty"`
-	// Live trim of in-use Go build caches: unset as the policy says (on by
-	// default), true even where the policy has it off, false never.
-	Live          *bool `protobuf:"varint,13,opt,name=live,proto3,oneof" json:"live,omitempty"`
+	Reason        *string `protobuf:"bytes,10,opt,name=reason,proto3,oneof" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3353,25 +3378,113 @@ func (x *PruneCachesRequest) GetReason() string {
 	return ""
 }
 
-func (x *PruneCachesRequest) GetUnit() string {
+type TrimCachesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Free for real. The default (false) is a dry run.
+	Apply bool    `protobuf:"varint,1,opt,name=apply,proto3" json:"apply,omitempty"`
+	Scope *string `protobuf:"bytes,2,opt,name=scope,proto3,oneof" json:"scope,omitempty"`
+	// A kind (gomod, gobuild, ...) or a group (go).
+	Tool *string `protobuf:"bytes,3,opt,name=tool,proto3,oneof" json:"tool,omitempty"`
+	// One unit (gobuild, pip.u1000), of `scope` or of every scope.
+	Unit *string `protobuf:"bytes,4,opt,name=unit,proto3,oneof" json:"unit,omitempty"`
+	// The target: the stores' total, or the cache disk's free space (one at
+	// least; each must be positive). The pass frees what reaching it takes,
+	// units over their cap first, and no more.
+	MaxBytes        *uint64 `protobuf:"varint,5,opt,name=max_bytes,json=maxBytes,proto3,oneof" json:"max_bytes,omitempty"`
+	TargetFreeBytes *uint64 `protobuf:"varint,6,opt,name=target_free_bytes,json=targetFreeBytes,proto3,oneof" json:"target_free_bytes,omitempty"`
+	// false keeps the pass's in-use units whole. A request can only make a
+	// pass more conservative than the policy: true changes nothing.
+	Live *bool `protobuf:"varint,7,opt,name=live,proto3,oneof" json:"live,omitempty"`
+	// Recorded with the pass; default "api".
+	Reason        *string `protobuf:"bytes,8,opt,name=reason,proto3,oneof" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TrimCachesRequest) Reset() {
+	*x = TrimCachesRequest{}
+	mi := &file_micropod_v1_cache_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TrimCachesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TrimCachesRequest) ProtoMessage() {}
+
+func (x *TrimCachesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_cache_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TrimCachesRequest.ProtoReflect.Descriptor instead.
+func (*TrimCachesRequest) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *TrimCachesRequest) GetApply() bool {
+	if x != nil {
+		return x.Apply
+	}
+	return false
+}
+
+func (x *TrimCachesRequest) GetScope() string {
+	if x != nil && x.Scope != nil {
+		return *x.Scope
+	}
+	return ""
+}
+
+func (x *TrimCachesRequest) GetTool() string {
+	if x != nil && x.Tool != nil {
+		return *x.Tool
+	}
+	return ""
+}
+
+func (x *TrimCachesRequest) GetUnit() string {
 	if x != nil && x.Unit != nil {
 		return *x.Unit
 	}
 	return ""
 }
 
-func (x *PruneCachesRequest) GetTargetFreeBytes() uint64 {
+func (x *TrimCachesRequest) GetMaxBytes() uint64 {
+	if x != nil && x.MaxBytes != nil {
+		return *x.MaxBytes
+	}
+	return 0
+}
+
+func (x *TrimCachesRequest) GetTargetFreeBytes() uint64 {
 	if x != nil && x.TargetFreeBytes != nil {
 		return *x.TargetFreeBytes
 	}
 	return 0
 }
 
-func (x *PruneCachesRequest) GetLive() bool {
+func (x *TrimCachesRequest) GetLive() bool {
 	if x != nil && x.Live != nil {
 		return *x.Live
 	}
 	return false
+}
+
+func (x *TrimCachesRequest) GetReason() string {
+	if x != nil && x.Reason != nil {
+		return *x.Reason
+	}
+	return ""
 }
 
 type CachePruneAction struct {
@@ -3397,7 +3510,7 @@ type CachePruneAction struct {
 
 func (x *CachePruneAction) Reset() {
 	*x = CachePruneAction{}
-	mi := &file_micropod_v1_cache_proto_msgTypes[34]
+	mi := &file_micropod_v1_cache_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3409,7 +3522,7 @@ func (x *CachePruneAction) String() string {
 func (*CachePruneAction) ProtoMessage() {}
 
 func (x *CachePruneAction) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_cache_proto_msgTypes[34]
+	mi := &file_micropod_v1_cache_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3422,7 +3535,7 @@ func (x *CachePruneAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CachePruneAction.ProtoReflect.Descriptor instead.
 func (*CachePruneAction) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{34}
+	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *CachePruneAction) GetScope() string {
@@ -3504,14 +3617,16 @@ type PruneCachesResponse struct {
 	TargetFreeBytes *uint64                              `protobuf:"varint,17,opt,name=target_free_bytes,json=targetFreeBytes,proto3,oneof" json:"target_free_bytes,omitempty"`
 	// time-budget, canceled or max-units when the pass ended before its
 	// target for that.
-	StoppedBy     *string `protobuf:"bytes,18,opt,name=stopped_by,json=stoppedBy,proto3,oneof" json:"stopped_by,omitempty"`
+	StoppedBy *string `protobuf:"bytes,18,opt,name=stopped_by,json=stoppedBy,proto3,oneof" json:"stopped_by,omitempty"`
+	// The pass ended with nothing it set out to free left (short_bytes 0).
+	TargetReached *bool `protobuf:"varint,19,opt,name=target_reached,json=targetReached,proto3,oneof" json:"target_reached,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PruneCachesResponse) Reset() {
 	*x = PruneCachesResponse{}
-	mi := &file_micropod_v1_cache_proto_msgTypes[35]
+	mi := &file_micropod_v1_cache_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3523,7 +3638,7 @@ func (x *PruneCachesResponse) String() string {
 func (*PruneCachesResponse) ProtoMessage() {}
 
 func (x *PruneCachesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_cache_proto_msgTypes[35]
+	mi := &file_micropod_v1_cache_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3536,7 +3651,7 @@ func (x *PruneCachesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PruneCachesResponse.ProtoReflect.Descriptor instead.
 func (*PruneCachesResponse) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{35}
+	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *PruneCachesResponse) GetDryRun() bool {
@@ -3665,6 +3780,13 @@ func (x *PruneCachesResponse) GetStoppedBy() string {
 	return ""
 }
 
+func (x *PruneCachesResponse) GetTargetReached() bool {
+	if x != nil && x.TargetReached != nil {
+		return *x.TargetReached
+	}
+	return false
+}
+
 // A list that can be set to empty, which an absent list cannot say.
 type CacheStringList struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -3675,7 +3797,7 @@ type CacheStringList struct {
 
 func (x *CacheStringList) Reset() {
 	*x = CacheStringList{}
-	mi := &file_micropod_v1_cache_proto_msgTypes[36]
+	mi := &file_micropod_v1_cache_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3687,7 +3809,7 @@ func (x *CacheStringList) String() string {
 func (*CacheStringList) ProtoMessage() {}
 
 func (x *CacheStringList) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_cache_proto_msgTypes[36]
+	mi := &file_micropod_v1_cache_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3700,7 +3822,7 @@ func (x *CacheStringList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CacheStringList.ProtoReflect.Descriptor instead.
 func (*CacheStringList) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{36}
+	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *CacheStringList) GetValues() []string {
@@ -3754,7 +3876,7 @@ type SetCachePolicyRequest struct {
 
 func (x *SetCachePolicyRequest) Reset() {
 	*x = SetCachePolicyRequest{}
-	mi := &file_micropod_v1_cache_proto_msgTypes[37]
+	mi := &file_micropod_v1_cache_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3766,7 +3888,7 @@ func (x *SetCachePolicyRequest) String() string {
 func (*SetCachePolicyRequest) ProtoMessage() {}
 
 func (x *SetCachePolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_cache_proto_msgTypes[37]
+	mi := &file_micropod_v1_cache_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3779,7 +3901,7 @@ func (x *SetCachePolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCachePolicyRequest.ProtoReflect.Descriptor instead.
 func (*SetCachePolicyRequest) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{37}
+	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *SetCachePolicyRequest) GetMode() string {
@@ -3921,7 +4043,7 @@ type SetCachePolicyResponse struct {
 
 func (x *SetCachePolicyResponse) Reset() {
 	*x = SetCachePolicyResponse{}
-	mi := &file_micropod_v1_cache_proto_msgTypes[38]
+	mi := &file_micropod_v1_cache_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3933,7 +4055,7 @@ func (x *SetCachePolicyResponse) String() string {
 func (*SetCachePolicyResponse) ProtoMessage() {}
 
 func (x *SetCachePolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_cache_proto_msgTypes[38]
+	mi := &file_micropod_v1_cache_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3946,7 +4068,7 @@ func (x *SetCachePolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCachePolicyResponse.ProtoReflect.Descriptor instead.
 func (*SetCachePolicyResponse) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{38}
+	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *SetCachePolicyResponse) GetPolicy() *CachePolicy {
@@ -3978,7 +4100,7 @@ type ContainerCacheExplain struct {
 
 func (x *ContainerCacheExplain) Reset() {
 	*x = ContainerCacheExplain{}
-	mi := &file_micropod_v1_cache_proto_msgTypes[39]
+	mi := &file_micropod_v1_cache_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3990,7 +4112,7 @@ func (x *ContainerCacheExplain) String() string {
 func (*ContainerCacheExplain) ProtoMessage() {}
 
 func (x *ContainerCacheExplain) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_cache_proto_msgTypes[39]
+	mi := &file_micropod_v1_cache_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4003,7 +4125,7 @@ func (x *ContainerCacheExplain) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerCacheExplain.ProtoReflect.Descriptor instead.
 func (*ContainerCacheExplain) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{39}
+	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ContainerCacheExplain) GetContainerId() string {
@@ -4065,7 +4187,7 @@ type ContainerCachePlan struct {
 
 func (x *ContainerCachePlan) Reset() {
 	*x = ContainerCachePlan{}
-	mi := &file_micropod_v1_cache_proto_msgTypes[40]
+	mi := &file_micropod_v1_cache_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4077,7 +4199,7 @@ func (x *ContainerCachePlan) String() string {
 func (*ContainerCachePlan) ProtoMessage() {}
 
 func (x *ContainerCachePlan) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_cache_proto_msgTypes[40]
+	mi := &file_micropod_v1_cache_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4090,7 +4212,7 @@ func (x *ContainerCachePlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerCachePlan.ProtoReflect.Descriptor instead.
 func (*ContainerCachePlan) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{40}
+	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ContainerCachePlan) GetScope() string {
@@ -4193,7 +4315,7 @@ type ContainerCacheTool struct {
 
 func (x *ContainerCacheTool) Reset() {
 	*x = ContainerCacheTool{}
-	mi := &file_micropod_v1_cache_proto_msgTypes[41]
+	mi := &file_micropod_v1_cache_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4205,7 +4327,7 @@ func (x *ContainerCacheTool) String() string {
 func (*ContainerCacheTool) ProtoMessage() {}
 
 func (x *ContainerCacheTool) ProtoReflect() protoreflect.Message {
-	mi := &file_micropod_v1_cache_proto_msgTypes[41]
+	mi := &file_micropod_v1_cache_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4218,7 +4340,7 @@ func (x *ContainerCacheTool) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerCacheTool.ProtoReflect.Descriptor instead.
 func (*ContainerCacheTool) Descriptor() ([]byte, []int) {
-	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{41}
+	return file_micropod_v1_cache_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ContainerCacheTool) GetMode() string {
@@ -4508,7 +4630,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x0f_default_limitsB\x0e\n" +
 	"\f_image_namesB\x16\n" +
 	"\x14_image_names_appliedB\v\n" +
-	"\t_eviction\"\xbd\a\n" +
+	"\t_eviction\"\x81\b\n" +
 	"\x13CacheEvictionPolicy\x12%\n" +
 	"\funit_cap_pct\x18\x01 \x01(\x05H\x00R\n" +
 	"unitCapPct\x88\x01\x01\x12)\n" +
@@ -4523,7 +4645,8 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x06scopes\x18\n" +
 	" \x03(\v2,.micropod.v1.CacheEvictionPolicy.ScopesEntryR\x06scopes\x12A\n" +
 	"\x05tools\x18\v \x03(\v2+.micropod.v1.CacheEvictionPolicy.ToolsEntryR\x05tools\x12-\n" +
-	"\x05extra\x18\f \x01(\v2\x17.google.protobuf.StructR\x05extra\x1aZ\n" +
+	"\x05extra\x18\f \x01(\v2\x17.google.protobuf.StructR\x05extra\x12-\n" +
+	"\x10cap_idle_seconds\x18\r \x01(\x03H\bR\x0ecapIdleSeconds\x88\x01\x01\x1aZ\n" +
 	"\vScopesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
 	"\x05value\x18\x02 \x01(\v2\x1f.micropod.v1.CacheScopeEvictionR\x05value:\x028\x01\x1aX\n" +
@@ -4539,7 +4662,8 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"_live_trimB\x19\n" +
 	"\x17_live_trim_idle_secondsB\x13\n" +
 	"\x11_interval_secondsB\x16\n" +
-	"\x14_pass_budget_seconds\"r\n" +
+	"\x14_pass_budget_secondsB\x13\n" +
+	"\x11_cap_idle_seconds\"r\n" +
 	"\x12CacheScopeEviction\x12 \n" +
 	"\tcap_bytes\x18\x01 \x01(\x04H\x00R\bcapBytes\x88\x01\x01\x12\x1f\n" +
 	"\bpriority\x18\x02 \x01(\x05H\x01R\bpriority\x88\x01\x01B\f\n" +
@@ -4558,7 +4682,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x04flag\x18\x02 \x01(\tR\x04flag\x12\x14\n" +
 	"\x05value\x18\x03 \x01(\tR\x05value\x12\x16\n" +
 	"\x06source\x18\x04 \x01(\tR\x06source\x12\x18\n" +
-	"\ameaning\x18\x05 \x01(\tR\ameaning\"\x96\b\n" +
+	"\ameaning\x18\x05 \x01(\tR\ameaning\"\xb2\b\n" +
 	"\vCacheStatus\x12\x12\n" +
 	"\x04root\x18\x01 \x01(\tR\x04root\x12\x1f\n" +
 	"\vmount_point\x18\x02 \x01(\tR\n" +
@@ -4580,7 +4704,8 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\ametrics\x18\x0f \x01(\v2\x19.micropod.v1.CacheMetricsH\x02R\ametrics\x88\x01\x01\x128\n" +
 	"\x06sealed\x18\x10 \x01(\v2\x1b.micropod.v1.SealedGoStatusH\x03R\x06sealed\x88\x01\x01\x12;\n" +
 	"\bpressure\x18\x11 \x01(\v2\x1a.micropod.v1.CachePressureH\x04R\bpressure\x88\x01\x01\x128\n" +
-	"\ajanitor\x18\x12 \x01(\v2\x19.micropod.v1.CacheJanitorH\x05R\ajanitor\x88\x01\x01\x1aW\n" +
+	"\ajanitor\x18\x12 \x01(\v2\x19.micropod.v1.CacheJanitorH\x05R\ajanitor\x88\x01\x01\x12\x1a\n" +
+	"\bfeatures\x18\x13 \x03(\tR\bfeatures\x1aW\n" +
 	"\vScopesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x122\n" +
 	"\x05value\x18\x02 \x01(\v2\x1c.micropod.v1.CacheScopeUnitsR\x05value:\x028\x01B\x11\n" +
@@ -4593,7 +4718,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\n" +
 	"\b_janitor\"3\n" +
 	"\x17GetCachePressureRequest\x12\x18\n" +
-	"\ameasure\x18\x01 \x01(\bR\ameasure\"\xb1\x05\n" +
+	"\ameasure\x18\x01 \x01(\bR\ameasure\"\xcd\x05\n" +
 	"\rCachePressure\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1f\n" +
@@ -4613,7 +4738,8 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\n" +
 	"need_bytes\x18\r \x01(\x04R\tneedBytes\x12\x14\n" +
 	"\x05stuck\x18\x0e \x01(\bR\x05stuck\x12#\n" +
-	"\rmeasured_unix\x18\x0f \x01(\x03R\fmeasuredUnix\x1aA\n" +
+	"\rmeasured_unix\x18\x0f \x01(\x03R\fmeasuredUnix\x12\x1a\n" +
+	"\bfeatures\x18\x10 \x03(\tR\bfeatures\x1aA\n" +
 	"\x13PinnedByReasonEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01B\x10\n" +
@@ -4708,7 +4834,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x0eunique_objects\x18\x04 \x01(\x04R\runiqueObjects\x12+\n" +
 	"\x11duplicate_objects\x18\x05 \x01(\x04R\x10duplicateObjects\x12'\n" +
 	"\x0fduplicate_bytes\x18\x06 \x01(\x04R\x0eduplicateBytes\x12C\n" +
-	"\x1eestimated_full_duplicate_bytes\x18\a \x01(\x04R\x1bestimatedFullDuplicateBytes\"\xe5\x04\n" +
+	"\x1eestimated_full_duplicate_bytes\x18\a \x01(\x04R\x1bestimatedFullDuplicateBytes\"\xda\x03\n" +
 	"\x12PruneCachesRequest\x12\x14\n" +
 	"\x05apply\x18\x01 \x01(\bR\x05apply\x12\x10\n" +
 	"\x03all\x18\x02 \x01(\bR\x03all\x12\x19\n" +
@@ -4720,11 +4846,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x12safety_cutoff_secs\x18\b \x01(\x03H\x05R\x10safetyCutoffSecs\x88\x01\x01\x12 \n" +
 	"\tmax_units\x18\t \x01(\x03H\x06R\bmaxUnits\x88\x01\x01\x12\x1b\n" +
 	"\x06reason\x18\n" +
-	" \x01(\tH\aR\x06reason\x88\x01\x01\x12\x17\n" +
-	"\x04unit\x18\v \x01(\tH\bR\x04unit\x88\x01\x01\x12/\n" +
-	"\x11target_free_bytes\x18\f \x01(\x04H\tR\x0ftargetFreeBytes\x88\x01\x01\x12\x17\n" +
-	"\x04live\x18\r \x01(\bH\n" +
-	"R\x04live\x88\x01\x01B\b\n" +
+	" \x01(\tH\aR\x06reason\x88\x01\x01B\b\n" +
 	"\x06_scopeB\a\n" +
 	"\x05_toolB\x12\n" +
 	"\x10_older_than_secsB\f\n" +
@@ -4734,10 +4856,24 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x13_safety_cutoff_secsB\f\n" +
 	"\n" +
 	"_max_unitsB\t\n" +
-	"\a_reasonB\a\n" +
-	"\x05_unitB\x14\n" +
+	"\a_reason\"\xd3\x02\n" +
+	"\x11TrimCachesRequest\x12\x14\n" +
+	"\x05apply\x18\x01 \x01(\bR\x05apply\x12\x19\n" +
+	"\x05scope\x18\x02 \x01(\tH\x00R\x05scope\x88\x01\x01\x12\x17\n" +
+	"\x04tool\x18\x03 \x01(\tH\x01R\x04tool\x88\x01\x01\x12\x17\n" +
+	"\x04unit\x18\x04 \x01(\tH\x02R\x04unit\x88\x01\x01\x12 \n" +
+	"\tmax_bytes\x18\x05 \x01(\x04H\x03R\bmaxBytes\x88\x01\x01\x12/\n" +
+	"\x11target_free_bytes\x18\x06 \x01(\x04H\x04R\x0ftargetFreeBytes\x88\x01\x01\x12\x17\n" +
+	"\x04live\x18\a \x01(\bH\x05R\x04live\x88\x01\x01\x12\x1b\n" +
+	"\x06reason\x18\b \x01(\tH\x06R\x06reason\x88\x01\x01B\b\n" +
+	"\x06_scopeB\a\n" +
+	"\x05_toolB\a\n" +
+	"\x05_unitB\f\n" +
+	"\n" +
+	"_max_bytesB\x14\n" +
 	"\x12_target_free_bytesB\a\n" +
-	"\x05_live\"\xf5\x01\n" +
+	"\x05_liveB\t\n" +
+	"\a_reason\"\xf5\x01\n" +
 	"\x10CachePruneAction\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x12\n" +
 	"\x04unit\x18\x02 \x01(\tR\x04unit\x12\x16\n" +
@@ -4750,7 +4886,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x06_filesB\t\n" +
 	"\a_reasonB\x06\n" +
 	"\x04_pinB\x06\n" +
-	"\x04_why\"\xf7\a\n" +
+	"\x04_why\"\xb6\b\n" +
 	"\x13PruneCachesResponse\x12\x17\n" +
 	"\adry_run\x18\x01 \x01(\bR\x06dryRun\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1f\n" +
@@ -4776,7 +4912,8 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"shortBytes\x88\x01\x01\x12/\n" +
 	"\x11target_free_bytes\x18\x11 \x01(\x04H\x06R\x0ftargetFreeBytes\x88\x01\x01\x12\"\n" +
 	"\n" +
-	"stopped_by\x18\x12 \x01(\tH\aR\tstoppedBy\x88\x01\x01\x1aa\n" +
+	"stopped_by\x18\x12 \x01(\tH\aR\tstoppedBy\x88\x01\x01\x12*\n" +
+	"\x0etarget_reached\x18\x13 \x01(\bH\bR\rtargetReached\x88\x01\x01\x1aa\n" +
 	"\fSkippedEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12;\n" +
 	"\x05value\x18\x02 \x01(\v2%.micropod.v1.CacheEvictionReasonCountR\x05value:\x028\x01B\x10\n" +
@@ -4787,7 +4924,8 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\v_need_bytesB\x0e\n" +
 	"\f_short_bytesB\x14\n" +
 	"\x12_target_free_bytesB\r\n" +
-	"\v_stopped_by\")\n" +
+	"\v_stopped_byB\x11\n" +
+	"\x0f_target_reached\")\n" +
 	"\x0fCacheStringList\x12\x16\n" +
 	"\x06values\x18\x01 \x03(\tR\x06values\"\xe9\b\n" +
 	"\x15SetCachePolicyRequest\x12\x17\n" +
@@ -4883,7 +5021,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\a_reasonB\b\n" +
 	"\x06_layerB\b\n" +
 	"\x06_scopeB\t\n" +
-	"\a_access2\x89\x06\n" +
+	"\a_access2\xd9\x06\n" +
 	"\fCacheService\x12N\n" +
 	"\x0eGetCacheStatus\x12\".micropod.v1.GetCacheStatusRequest\x1a\x18.micropod.v1.CacheStatus\x12Y\n" +
 	"\x0eListCacheUnits\x12\".micropod.v1.ListCacheUnitsRequest\x1a#.micropod.v1.ListCacheUnitsResponse\x12V\n" +
@@ -4893,7 +5031,9 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x0eGetCachePolicy\x12\x12.micropod.v1.Empty\x1a\x18.micropod.v1.CachePolicy\x12Y\n" +
 	"\x0eSetCachePolicy\x12\".micropod.v1.SetCachePolicyRequest\x1a#.micropod.v1.SetCachePolicyResponse\x12T\n" +
 	"\x10GetCachePressure\x12$.micropod.v1.GetCachePressureRequest\x1a\x1a.micropod.v1.CachePressure\x12W\n" +
-	"\x10ExplainCacheUnit\x12$.micropod.v1.ExplainCacheUnitRequest\x1a\x1d.micropod.v1.CacheUnitExplainBBZ@github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1b\x06proto3"
+	"\x10ExplainCacheUnit\x12$.micropod.v1.ExplainCacheUnitRequest\x1a\x1d.micropod.v1.CacheUnitExplain\x12N\n" +
+	"\n" +
+	"TrimCaches\x12\x1e.micropod.v1.TrimCachesRequest\x1a .micropod.v1.PruneCachesResponseBBZ@github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1b\x06proto3"
 
 var (
 	file_micropod_v1_cache_proto_rawDescOnce sync.Once
@@ -4907,7 +5047,7 @@ func file_micropod_v1_cache_proto_rawDescGZIP() []byte {
 	return file_micropod_v1_cache_proto_rawDescData
 }
 
-var file_micropod_v1_cache_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
+var file_micropod_v1_cache_proto_msgTypes = make([]protoimpl.MessageInfo, 57)
 var file_micropod_v1_cache_proto_goTypes = []any{
 	(*GetCacheStatusRequest)(nil),    // 0: micropod.v1.GetCacheStatusRequest
 	(*CacheUnit)(nil),                // 1: micropod.v1.CacheUnit
@@ -4943,52 +5083,53 @@ var file_micropod_v1_cache_proto_goTypes = []any{
 	(*SampleCacheDedupeRequest)(nil), // 31: micropod.v1.SampleCacheDedupeRequest
 	(*CacheDedupeSample)(nil),        // 32: micropod.v1.CacheDedupeSample
 	(*PruneCachesRequest)(nil),       // 33: micropod.v1.PruneCachesRequest
-	(*CachePruneAction)(nil),         // 34: micropod.v1.CachePruneAction
-	(*PruneCachesResponse)(nil),      // 35: micropod.v1.PruneCachesResponse
-	(*CacheStringList)(nil),          // 36: micropod.v1.CacheStringList
-	(*SetCachePolicyRequest)(nil),    // 37: micropod.v1.SetCachePolicyRequest
-	(*SetCachePolicyResponse)(nil),   // 38: micropod.v1.SetCachePolicyResponse
-	(*ContainerCacheExplain)(nil),    // 39: micropod.v1.ContainerCacheExplain
-	(*ContainerCachePlan)(nil),       // 40: micropod.v1.ContainerCachePlan
-	(*ContainerCacheTool)(nil),       // 41: micropod.v1.ContainerCacheTool
-	nil,                              // 42: micropod.v1.CacheEvictions.ByReasonEntry
-	nil,                              // 43: micropod.v1.CacheMetrics.AttachEntry
-	nil,                              // 44: micropod.v1.CacheMetrics.SkipEntry
-	nil,                              // 45: micropod.v1.CacheMetrics.JanitorPassesEntry
-	nil,                              // 46: micropod.v1.SealedGoKey.SeriesEntry
-	nil,                              // 47: micropod.v1.SealedGoStatus.OverlayEntry
-	nil,                              // 48: micropod.v1.CacheEvictionPolicy.ScopesEntry
-	nil,                              // 49: micropod.v1.CacheEvictionPolicy.ToolsEntry
-	nil,                              // 50: micropod.v1.CacheStatus.ScopesEntry
-	nil,                              // 51: micropod.v1.CachePressure.PinnedByReasonEntry
-	nil,                              // 52: micropod.v1.CacheJanitorPass.SkippedEntry
-	nil,                              // 53: micropod.v1.PruneCachesResponse.SkippedEntry
-	nil,                              // 54: micropod.v1.ContainerCachePlan.ToolsEntry
-	nil,                              // 55: micropod.v1.ContainerCachePlan.ProxyEntry
-	(*structpb.Struct)(nil),          // 56: google.protobuf.Struct
-	(*ContainerRef)(nil),             // 57: micropod.v1.ContainerRef
-	(*Empty)(nil),                    // 58: micropod.v1.Empty
+	(*TrimCachesRequest)(nil),        // 34: micropod.v1.TrimCachesRequest
+	(*CachePruneAction)(nil),         // 35: micropod.v1.CachePruneAction
+	(*PruneCachesResponse)(nil),      // 36: micropod.v1.PruneCachesResponse
+	(*CacheStringList)(nil),          // 37: micropod.v1.CacheStringList
+	(*SetCachePolicyRequest)(nil),    // 38: micropod.v1.SetCachePolicyRequest
+	(*SetCachePolicyResponse)(nil),   // 39: micropod.v1.SetCachePolicyResponse
+	(*ContainerCacheExplain)(nil),    // 40: micropod.v1.ContainerCacheExplain
+	(*ContainerCachePlan)(nil),       // 41: micropod.v1.ContainerCachePlan
+	(*ContainerCacheTool)(nil),       // 42: micropod.v1.ContainerCacheTool
+	nil,                              // 43: micropod.v1.CacheEvictions.ByReasonEntry
+	nil,                              // 44: micropod.v1.CacheMetrics.AttachEntry
+	nil,                              // 45: micropod.v1.CacheMetrics.SkipEntry
+	nil,                              // 46: micropod.v1.CacheMetrics.JanitorPassesEntry
+	nil,                              // 47: micropod.v1.SealedGoKey.SeriesEntry
+	nil,                              // 48: micropod.v1.SealedGoStatus.OverlayEntry
+	nil,                              // 49: micropod.v1.CacheEvictionPolicy.ScopesEntry
+	nil,                              // 50: micropod.v1.CacheEvictionPolicy.ToolsEntry
+	nil,                              // 51: micropod.v1.CacheStatus.ScopesEntry
+	nil,                              // 52: micropod.v1.CachePressure.PinnedByReasonEntry
+	nil,                              // 53: micropod.v1.CacheJanitorPass.SkippedEntry
+	nil,                              // 54: micropod.v1.PruneCachesResponse.SkippedEntry
+	nil,                              // 55: micropod.v1.ContainerCachePlan.ToolsEntry
+	nil,                              // 56: micropod.v1.ContainerCachePlan.ProxyEntry
+	(*structpb.Struct)(nil),          // 57: google.protobuf.Struct
+	(*ContainerRef)(nil),             // 58: micropod.v1.ContainerRef
+	(*Empty)(nil),                    // 59: micropod.v1.Empty
 }
 var file_micropod_v1_cache_proto_depIdxs = []int32{
-	42, // 0: micropod.v1.CacheEvictions.by_reason:type_name -> micropod.v1.CacheEvictions.ByReasonEntry
+	43, // 0: micropod.v1.CacheEvictions.by_reason:type_name -> micropod.v1.CacheEvictions.ByReasonEntry
 	5,  // 1: micropod.v1.CacheEvictions.shortfall:type_name -> micropod.v1.CacheEvictionShortfall
-	43, // 2: micropod.v1.CacheMetrics.attach:type_name -> micropod.v1.CacheMetrics.AttachEntry
-	44, // 3: micropod.v1.CacheMetrics.skip:type_name -> micropod.v1.CacheMetrics.SkipEntry
-	45, // 4: micropod.v1.CacheMetrics.janitor_passes:type_name -> micropod.v1.CacheMetrics.JanitorPassesEntry
-	46, // 5: micropod.v1.SealedGoKey.series:type_name -> micropod.v1.SealedGoKey.SeriesEntry
+	44, // 2: micropod.v1.CacheMetrics.attach:type_name -> micropod.v1.CacheMetrics.AttachEntry
+	45, // 3: micropod.v1.CacheMetrics.skip:type_name -> micropod.v1.CacheMetrics.SkipEntry
+	46, // 4: micropod.v1.CacheMetrics.janitor_passes:type_name -> micropod.v1.CacheMetrics.JanitorPassesEntry
+	47, // 5: micropod.v1.SealedGoKey.series:type_name -> micropod.v1.SealedGoKey.SeriesEntry
 	9,  // 6: micropod.v1.SealedGoKey.batches:type_name -> micropod.v1.SealedGoBatch
 	10, // 7: micropod.v1.SealedGoStatus.keys:type_name -> micropod.v1.SealedGoKey
-	47, // 8: micropod.v1.SealedGoStatus.overlay:type_name -> micropod.v1.SealedGoStatus.OverlayEntry
-	56, // 9: micropod.v1.CacheBuildKit.extra:type_name -> google.protobuf.Struct
+	48, // 8: micropod.v1.SealedGoStatus.overlay:type_name -> micropod.v1.SealedGoStatus.OverlayEntry
+	57, // 9: micropod.v1.CacheBuildKit.extra:type_name -> google.protobuf.Struct
 	14, // 10: micropod.v1.CachePolicy.buildkit:type_name -> micropod.v1.CacheBuildKit
-	56, // 11: micropod.v1.CachePolicy.extra:type_name -> google.protobuf.Struct
+	57, // 11: micropod.v1.CachePolicy.extra:type_name -> google.protobuf.Struct
 	16, // 12: micropod.v1.CachePolicy.eviction:type_name -> micropod.v1.CacheEvictionPolicy
 	19, // 13: micropod.v1.CachePolicy.eviction_settings:type_name -> micropod.v1.CacheEvictionSetting
-	48, // 14: micropod.v1.CacheEvictionPolicy.scopes:type_name -> micropod.v1.CacheEvictionPolicy.ScopesEntry
-	49, // 15: micropod.v1.CacheEvictionPolicy.tools:type_name -> micropod.v1.CacheEvictionPolicy.ToolsEntry
-	56, // 16: micropod.v1.CacheEvictionPolicy.extra:type_name -> google.protobuf.Struct
+	49, // 14: micropod.v1.CacheEvictionPolicy.scopes:type_name -> micropod.v1.CacheEvictionPolicy.ScopesEntry
+	50, // 15: micropod.v1.CacheEvictionPolicy.tools:type_name -> micropod.v1.CacheEvictionPolicy.ToolsEntry
+	57, // 16: micropod.v1.CacheEvictionPolicy.extra:type_name -> google.protobuf.Struct
 	15, // 17: micropod.v1.CacheStatus.policy:type_name -> micropod.v1.CachePolicy
-	50, // 18: micropod.v1.CacheStatus.scopes:type_name -> micropod.v1.CacheStatus.ScopesEntry
+	51, // 18: micropod.v1.CacheStatus.scopes:type_name -> micropod.v1.CacheStatus.ScopesEntry
 	1,  // 19: micropod.v1.CacheStatus.units:type_name -> micropod.v1.CacheUnit
 	2,  // 20: micropod.v1.CacheStatus.totals:type_name -> micropod.v1.CacheTotals
 	3,  // 21: micropod.v1.CacheStatus.budget:type_name -> micropod.v1.CacheBudget
@@ -4998,23 +5139,23 @@ var file_micropod_v1_cache_proto_depIdxs = []int32{
 	11, // 25: micropod.v1.CacheStatus.sealed:type_name -> micropod.v1.SealedGoStatus
 	22, // 26: micropod.v1.CacheStatus.pressure:type_name -> micropod.v1.CachePressure
 	24, // 27: micropod.v1.CacheStatus.janitor:type_name -> micropod.v1.CacheJanitor
-	51, // 28: micropod.v1.CachePressure.pinned_by_reason:type_name -> micropod.v1.CachePressure.PinnedByReasonEntry
+	52, // 28: micropod.v1.CachePressure.pinned_by_reason:type_name -> micropod.v1.CachePressure.PinnedByReasonEntry
 	23, // 29: micropod.v1.CachePressure.pinned:type_name -> micropod.v1.CachePinnedUnit
 	25, // 30: micropod.v1.CacheJanitor.last:type_name -> micropod.v1.CacheJanitorPass
 	25, // 31: micropod.v1.CacheJanitor.recent:type_name -> micropod.v1.CacheJanitorPass
-	52, // 32: micropod.v1.CacheJanitorPass.skipped:type_name -> micropod.v1.CacheJanitorPass.SkippedEntry
+	53, // 32: micropod.v1.CacheJanitorPass.skipped:type_name -> micropod.v1.CacheJanitorPass.SkippedEntry
 	1,  // 33: micropod.v1.CacheUnitExplain.usage:type_name -> micropod.v1.CacheUnit
 	28, // 34: micropod.v1.CacheUnitExplain.live_trim_gate:type_name -> micropod.v1.CacheLiveTrimGate
 	1,  // 35: micropod.v1.ListCacheUnitsResponse.units:type_name -> micropod.v1.CacheUnit
-	34, // 36: micropod.v1.PruneCachesResponse.actions:type_name -> micropod.v1.CachePruneAction
-	53, // 37: micropod.v1.PruneCachesResponse.skipped:type_name -> micropod.v1.PruneCachesResponse.SkippedEntry
-	36, // 38: micropod.v1.SetCachePolicyRequest.allowed_scopes:type_name -> micropod.v1.CacheStringList
-	36, // 39: micropod.v1.SetCachePolicyRequest.tools:type_name -> micropod.v1.CacheStringList
+	35, // 36: micropod.v1.PruneCachesResponse.actions:type_name -> micropod.v1.CachePruneAction
+	54, // 37: micropod.v1.PruneCachesResponse.skipped:type_name -> micropod.v1.PruneCachesResponse.SkippedEntry
+	37, // 38: micropod.v1.SetCachePolicyRequest.allowed_scopes:type_name -> micropod.v1.CacheStringList
+	37, // 39: micropod.v1.SetCachePolicyRequest.tools:type_name -> micropod.v1.CacheStringList
 	16, // 40: micropod.v1.SetCachePolicyRequest.eviction:type_name -> micropod.v1.CacheEvictionPolicy
 	15, // 41: micropod.v1.SetCachePolicyResponse.policy:type_name -> micropod.v1.CachePolicy
-	40, // 42: micropod.v1.ContainerCacheExplain.cache:type_name -> micropod.v1.ContainerCachePlan
-	54, // 43: micropod.v1.ContainerCachePlan.tools:type_name -> micropod.v1.ContainerCachePlan.ToolsEntry
-	55, // 44: micropod.v1.ContainerCachePlan.proxy:type_name -> micropod.v1.ContainerCachePlan.ProxyEntry
+	41, // 42: micropod.v1.ContainerCacheExplain.cache:type_name -> micropod.v1.ContainerCachePlan
+	55, // 43: micropod.v1.ContainerCachePlan.tools:type_name -> micropod.v1.ContainerCachePlan.ToolsEntry
+	56, // 44: micropod.v1.ContainerCachePlan.proxy:type_name -> micropod.v1.ContainerCachePlan.ProxyEntry
 	4,  // 45: micropod.v1.CacheEvictions.ByReasonEntry.value:type_name -> micropod.v1.CacheEvictionReasonCount
 	8,  // 46: micropod.v1.SealedGoKey.SeriesEntry.value:type_name -> micropod.v1.SealedGoSeries
 	17, // 47: micropod.v1.CacheEvictionPolicy.ScopesEntry.value:type_name -> micropod.v1.CacheScopeEviction
@@ -5022,27 +5163,29 @@ var file_micropod_v1_cache_proto_depIdxs = []int32{
 	13, // 49: micropod.v1.CacheStatus.ScopesEntry.value:type_name -> micropod.v1.CacheScopeUnits
 	4,  // 50: micropod.v1.CacheJanitorPass.SkippedEntry.value:type_name -> micropod.v1.CacheEvictionReasonCount
 	4,  // 51: micropod.v1.PruneCachesResponse.SkippedEntry.value:type_name -> micropod.v1.CacheEvictionReasonCount
-	41, // 52: micropod.v1.ContainerCachePlan.ToolsEntry.value:type_name -> micropod.v1.ContainerCacheTool
+	42, // 52: micropod.v1.ContainerCachePlan.ToolsEntry.value:type_name -> micropod.v1.ContainerCacheTool
 	0,  // 53: micropod.v1.CacheService.GetCacheStatus:input_type -> micropod.v1.GetCacheStatusRequest
 	29, // 54: micropod.v1.CacheService.ListCacheUnits:input_type -> micropod.v1.ListCacheUnitsRequest
-	57, // 55: micropod.v1.CacheService.ExplainContainerCache:input_type -> micropod.v1.ContainerRef
+	58, // 55: micropod.v1.CacheService.ExplainContainerCache:input_type -> micropod.v1.ContainerRef
 	31, // 56: micropod.v1.CacheService.SampleCacheDedupe:input_type -> micropod.v1.SampleCacheDedupeRequest
 	33, // 57: micropod.v1.CacheService.PruneCaches:input_type -> micropod.v1.PruneCachesRequest
-	58, // 58: micropod.v1.CacheService.GetCachePolicy:input_type -> micropod.v1.Empty
-	37, // 59: micropod.v1.CacheService.SetCachePolicy:input_type -> micropod.v1.SetCachePolicyRequest
+	59, // 58: micropod.v1.CacheService.GetCachePolicy:input_type -> micropod.v1.Empty
+	38, // 59: micropod.v1.CacheService.SetCachePolicy:input_type -> micropod.v1.SetCachePolicyRequest
 	21, // 60: micropod.v1.CacheService.GetCachePressure:input_type -> micropod.v1.GetCachePressureRequest
 	26, // 61: micropod.v1.CacheService.ExplainCacheUnit:input_type -> micropod.v1.ExplainCacheUnitRequest
-	20, // 62: micropod.v1.CacheService.GetCacheStatus:output_type -> micropod.v1.CacheStatus
-	30, // 63: micropod.v1.CacheService.ListCacheUnits:output_type -> micropod.v1.ListCacheUnitsResponse
-	39, // 64: micropod.v1.CacheService.ExplainContainerCache:output_type -> micropod.v1.ContainerCacheExplain
-	32, // 65: micropod.v1.CacheService.SampleCacheDedupe:output_type -> micropod.v1.CacheDedupeSample
-	35, // 66: micropod.v1.CacheService.PruneCaches:output_type -> micropod.v1.PruneCachesResponse
-	15, // 67: micropod.v1.CacheService.GetCachePolicy:output_type -> micropod.v1.CachePolicy
-	38, // 68: micropod.v1.CacheService.SetCachePolicy:output_type -> micropod.v1.SetCachePolicyResponse
-	22, // 69: micropod.v1.CacheService.GetCachePressure:output_type -> micropod.v1.CachePressure
-	27, // 70: micropod.v1.CacheService.ExplainCacheUnit:output_type -> micropod.v1.CacheUnitExplain
-	62, // [62:71] is the sub-list for method output_type
-	53, // [53:62] is the sub-list for method input_type
+	34, // 62: micropod.v1.CacheService.TrimCaches:input_type -> micropod.v1.TrimCachesRequest
+	20, // 63: micropod.v1.CacheService.GetCacheStatus:output_type -> micropod.v1.CacheStatus
+	30, // 64: micropod.v1.CacheService.ListCacheUnits:output_type -> micropod.v1.ListCacheUnitsResponse
+	40, // 65: micropod.v1.CacheService.ExplainContainerCache:output_type -> micropod.v1.ContainerCacheExplain
+	32, // 66: micropod.v1.CacheService.SampleCacheDedupe:output_type -> micropod.v1.CacheDedupeSample
+	36, // 67: micropod.v1.CacheService.PruneCaches:output_type -> micropod.v1.PruneCachesResponse
+	15, // 68: micropod.v1.CacheService.GetCachePolicy:output_type -> micropod.v1.CachePolicy
+	39, // 69: micropod.v1.CacheService.SetCachePolicy:output_type -> micropod.v1.SetCachePolicyResponse
+	22, // 70: micropod.v1.CacheService.GetCachePressure:output_type -> micropod.v1.CachePressure
+	27, // 71: micropod.v1.CacheService.ExplainCacheUnit:output_type -> micropod.v1.CacheUnitExplain
+	36, // 72: micropod.v1.CacheService.TrimCaches:output_type -> micropod.v1.PruneCachesResponse
+	63, // [63:73] is the sub-list for method output_type
+	53, // [53:63] is the sub-list for method input_type
 	53, // [53:53] is the sub-list for extension type_name
 	53, // [53:53] is the sub-list for extension extendee
 	0,  // [0:53] is the sub-list for field type_name
@@ -5078,16 +5221,17 @@ func file_micropod_v1_cache_proto_init() {
 	file_micropod_v1_cache_proto_msgTypes[33].OneofWrappers = []any{}
 	file_micropod_v1_cache_proto_msgTypes[34].OneofWrappers = []any{}
 	file_micropod_v1_cache_proto_msgTypes[35].OneofWrappers = []any{}
-	file_micropod_v1_cache_proto_msgTypes[37].OneofWrappers = []any{}
-	file_micropod_v1_cache_proto_msgTypes[40].OneofWrappers = []any{}
+	file_micropod_v1_cache_proto_msgTypes[36].OneofWrappers = []any{}
+	file_micropod_v1_cache_proto_msgTypes[38].OneofWrappers = []any{}
 	file_micropod_v1_cache_proto_msgTypes[41].OneofWrappers = []any{}
+	file_micropod_v1_cache_proto_msgTypes[42].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_micropod_v1_cache_proto_rawDesc), len(file_micropod_v1_cache_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   56,
+			NumMessages:   57,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
