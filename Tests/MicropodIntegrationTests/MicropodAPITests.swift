@@ -73,14 +73,16 @@ final class MicropodAPITests: XCTestCase {
         server.standardError = FileHandle.nullDevice
         try server.run()
 
-        // Wait for /health.
-        for _ in 0..<40 {
+        // Wait for /health: every test starts a server, and it answers within
+        // a few tens of milliseconds, so a 250 ms poll cost most tests a
+        // quarter of a second. Still at most 10 s.
+        for _ in 0..<500 {
             if let data = try? await URLSession.shared.data(from: baseURL.appendingPathComponent("health")).0,
                 String(data: data, encoding: .utf8)?.contains("ok") == true
             {
                 return
             }
-            try await Task.sleep(for: .milliseconds(250))
+            try await Task.sleep(for: .milliseconds(20))
         }
         // A failure, not a skip: the binary is built and the port is the
         // test's own, so a server that never answers is the test's to report
