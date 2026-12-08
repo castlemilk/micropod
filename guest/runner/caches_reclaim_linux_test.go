@@ -138,6 +138,9 @@ func TestJanitorReclaimsWhatItsPassesFreed(t *testing.T) {
 func TestAPressurePassRunsWhileAReclaimDoes(t *testing.T) {
 	r := newLiveRig(t, 64*mib, 8*mib, `{"eviction":{"unitCapPct":0}}`)
 	useFitrim(t, 0, nil)
+	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
 	cacheReclaimAuto = true
 	reclaimTrigger = 1
 	release := make(chan struct{})
