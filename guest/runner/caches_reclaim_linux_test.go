@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -246,19 +249,57 @@ func TestReclaimRoute(t *testing.T) {
 	}
 }
 
-// The real ioctl on the test's own filesystem: a range of it, as root. A
-// filesystem or disk without discard skips.
+// The real ioctl, as root, on an ext4 filesystem the test makes and
+// loop-mounts: a loop device passes discards to its file (punching holes),
+// so FITRIM is supported wherever the test can run, whatever the disk under
+// the test's temporary directory takes. Freshly mounted, ext4 has trimmed
+// nothing yet, so the range's free space is all discarded. It skips without
+// root, mkfs.ext4 or a loop mount, except where MICROPOD_REQUIRE_OVERLAY is
+// set (CI's guest-go job), where it fails instead.
 func TestFitrimOnARealFilesystem(t *testing.T) {
-	useFence(t, "boot-a")
-	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
+	unavailable := func(format string, args ...any) {
+		t.Helper()
+		if os.Getenv("MICROPOD_REQUIRE_OVERLAY") != "" {
+			t.Fatalf("MICROPOD_REQUIRE_OVERLAY is set, but "+format, args...)
+		}
+		t.Skipf(format, args...)
+	}
+	if os.Geteuid() != 0 {
+		unavailable("not root")
+	}
+	mkfs, err := exec.LookPath("mkfs.ext4")
+	if err != nil {
+		unavailable("no mkfs.ext4: %v", err)
+	}
+	dir := t.TempDir()
+	image, mnt := filepath.Join(dir, "fs.img"), filepath.Join(dir, "mnt")
+	if err := os.Mkdir(mnt, 0755); err != nil {
 		t.Fatal(err)
 	}
-	n, err := fitrimDisk(cacheRoot, 0, 64<<20, 0)
-	if err == unix.EOPNOTSUPP || err == unix.ENOTTY {
-		t.Skipf("no discard here: %v", err)
+	f, err := os.Create(image)
+	if err == nil {
+		err = errors.Join(f.Truncate(64<<20), f.Close())
 	}
 	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(mkfs, "-q", "-F", image).CombinedOutput(); err != nil {
+		t.Fatalf("mkfs.ext4: %v: %s", err, out)
+	}
+	if out, err := exec.Command("mount", "-o", "loop", image, mnt).CombinedOutput(); err != nil {
+		unavailable("no loop mount: %v: %s", err, out)
+	}
+	t.Cleanup(func() {
+		if out, err := exec.Command("umount", mnt).CombinedOutput(); err != nil {
+			t.Errorf("umount: %v: %s", err, out)
+		}
+	})
+	n, err := fitrimDisk(mnt, 0, 64<<20, 0)
+	if err != nil {
 		t.Fatalf("FITRIM: %v", err)
+	}
+	if n == 0 {
+		t.Fatal("FITRIM of a freshly mounted filesystem's first 64 MiB discarded nothing")
 	}
 	t.Logf("FITRIM of the first 64 MiB discarded %d bytes", n)
 }
