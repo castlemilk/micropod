@@ -290,6 +290,18 @@ Also, with live trim off: a reader's view copies the mtimes of what it used into
 3. Each `drop_caches` write of `2` logs a kernel line (`6` does not), and its cost is `drop_slab` over every memory cgroup and filesystem, once per batch, with no bound on batches per pass.
 4. The overlay test runs on the CI runner's kernel, not the shipped guest kernel: it must pass inside the guest first. And the clock-step handling assumes the guest's monotonic clock pauses while the Mac sleeps, which is unverified: a real sleep must show the "wall clock stepped forward" line.
 
+#### Giving freed space back to the Mac
+
+The machine's disks are sparse files on the Mac, and a block the guest frees stays allocated there until the guest discards it. After a prune that freed 60 GiB, a rig's cache disk file stayed 88.6 GiB allocated with 28 GiB in use. The pieces:
+
+- **The device.** The VMM's virtio-blk offers discard on every writable disk (`VIRTIO_BLK_F_DISCARD`; `max_discard_sectors` 65,536, i.e. 32 MiB per segment, 16 segments, 4 KiB alignment) and punches each discarded range out of the image file (`fcntl(F_PUNCHHOLE)`), rounded inward to whole 4 KiB blocks, so it never frees more than the guest asked. A read-only disk is not offered discard and refuses one. It does not offer write-zeroes. The guest kernel takes those limits as the disks' `discard_max_bytes` (32 MiB) and `discard_granularity` (4 KiB).
+- **The filesystems.** `/` and the cache disk are mounted without online `discard`, so nothing is discarded when a file is deleted: only `FITRIM` (fstrim) discards, and ext4 sends down only blocks it holds free.
+- **Guest init's idle trim** (`mp.idle_trim`, every 10 minutes) trims each filesystem 1 GiB at a time, and only while the machine is idle (under one CPU busy and under 10 % I/O stall over a second). A busy CI rig rarely is: on the rig above, no idle-trim pass completed in the boot during which the prune freed the 60 GiB.
+- **The janitor's reclaim (new).** Once passes (the janitor's or requested ones) have freed 1 GiB since its last reclaim, the janitor trims the cache disk's free space itself: at most every 10 minutes and for at most 30 s, outside every lock, in the idle I/O class (discards wait for every other request), resuming an unfinished trim where it stopped. A janitor pass that ran one says what it discarded (`reclaimedBytes` in its record); the latest reclaim is `janitor.lastReclaim` (`{unix, trigger, discardedBytes, disks}`), and `cache_reclaims`, `cache_reclaimed_bytes` count them in `GET /micropod/metrics`.
+- **On request:** `micropod cache reclaim [--system] [--budget 2m] [--json]` (`POST /v1/caches/reclaim`, Connect `ReclaimCacheDisks`, MCP `cache_reclaim`; engine `POST /micropod/caches/reclaim` `{"system": bool, "budgetSeconds": n}`, feature `cache-reclaim`) trims the cache disk now, and the OS disk with `--system`; one at a time (409 while another runs), within the policy's pass budget.
+
+`discardedBytes` is what ext4 sent down: the free bytes of every block group it had not trimmed since it was mounted or since blocks were freed in it. The Mac frees up to that (whole 4 KiB blocks); `du` of the disk image shows the result.
+
 #### Contract for CI agents
 
 A CI agent that admits work by the cache disk reads its pressure and, to make room for a job, asks for one pass to a target. Both are on the engine's own Docker socket (`~/.micropod/hvf/run/docker.sock`, as `micropod machine docker-endpoint` prints it) and on the Micropod API (`~/.micropod/api.sock`, or loopback TCP `:45454`; neither call is owner-only); a per-job (delegated) Docker socket refuses every `/micropod/…` route (403), these included.
@@ -303,7 +315,7 @@ A CI agent that admits work by the cache disk reads its pressure and, to make ro
 **Feature list.** An engine that serves these routes names them; check before calling, never infer from a version:
 
 ```json
-{"features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim"]}
+{"features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim", "cache-reclaim"]}
 ```
 
 The list names what the engine can do, not what it has on: `cache-pressure`: the pressure read exists. `live-trim`: the engine can live-trim units held by writers bound to the store (whether it does is `liveTrim`, below). `cache-trim`: the trim route exists; an engine without it answers `POST /micropod/caches/trim` with 501 (an API without it: 404, Connect `unimplemented`), never as a prune. The host's API checks the engine's list itself and refuses a trim the engine cannot take (`failed_precondition`, nothing sent).
@@ -322,7 +334,7 @@ The list names what the engine can do, not what it has on: `cache-pressure`: the
   "pinned": [{"scope": "runner", "unit": "gobuild", "bytes": 69042000000, "reason": "in-use",
               "why": "3 container(s) hold it (3 through copy-on-write views); it stays whole until they release it (on a CI rig, idle runners that keep it mounted can be recycled); live trim is off (eviction.liveTrim: experimental and off by default; it applies only to units held by writers bound to the store, never through copy-on-write views)"}],
   "needBytes": 70329706035, "stuck": true, "measuredUnix": 1796000000,
-  "features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim"],
+  "features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim", "cache-reclaim"],
   "liveTrim": "off"
 }
 ```

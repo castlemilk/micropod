@@ -58,6 +58,11 @@ extension APIHandlers {
                 let req = try decode(Micropod_V1_TrimCachesRequest.self, body, binary: binary)
                 return unary(CacheProto.prune(try await trimCaches(body: Self.trimBody(req))), binary: binary)
 
+            case "ReclaimCacheDisks":
+                let req = try decode(Micropod_V1_ReclaimCacheDisksRequest.self, body, binary: binary)
+                return unary(
+                    CacheProto.reclaim(try await reclaimCacheDisks(body: Self.reclaimBody(req))), binary: binary)
+
             case "ExplainCacheUnit":
                 let req = try decode(Micropod_V1_ExplainCacheUnitRequest.self, body, binary: binary)
                 return unary(
@@ -110,8 +115,20 @@ extension APIHandlers {
         return try await hvfMachineClient().cacheTrim(request, timeout: passWait())
     }
 
-    /// How long a prune or trim may take: the policy's pass budget (the
-    /// guest stops there and answers) and a margin.
+    /// `POST /v1/caches/reclaim`'s body, validated (`cacheReclaimRequest`),
+    /// then sent to a guest that names the `cache-reclaim` feature
+    /// (`reclaimCacheDisks` refuses otherwise, sending nothing), waited for
+    /// as long as a pass may run.
+    func reclaimCacheDisks(body: Data) async throws -> HVFCacheReclaimResult {
+        let request = try Self.cacheReclaimRequest(body)
+        // A guest without the feature is failedPrecondition (its message's
+        // prefix), with nothing sent.
+        return try await hvfMachineClient().reclaimCacheDisks(
+            system: request.system, budgetSeconds: request.budgetSeconds, timeout: passWait())
+    }
+
+    /// How long a prune, trim or reclaim may take: the policy's pass budget
+    /// (the guest stops there and answers) and a margin.
     func passWait() -> Duration {
         let budget =
             (try? cachePolicyInForce())?.effectiveEviction.effectivePassBudgetSeconds
@@ -277,6 +294,15 @@ extension APIHandlers {
         if req.hasMaxBytes { body["maxBytes"] = req.maxBytes }
         if req.hasTargetFreeBytes { body["targetFreeBytes"] = req.targetFreeBytes }
         if req.hasLive, !req.live { body["live"] = false }
+        return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
+    }
+
+    /// ReclaimCacheDisksRequest as `POST /v1/caches/reclaim`'s body: the
+    /// fields set, and nothing else.
+    static func reclaimBody(_ req: Micropod_V1_ReclaimCacheDisksRequest) -> Data {
+        var body: [String: Any] = [:]
+        if req.hasSystem { body["system"] = req.system }
+        if req.hasBudgetSeconds { body["budgetSeconds"] = req.budgetSeconds }
         return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
     }
 
@@ -486,6 +512,7 @@ enum CacheProto {
             if let dirty = u.dirty { $0.dirty = dirty }
             if let written = u.lastWrittenUnix { $0.lastWrittenUnix = written }
             if let cold = u.coldBytes { $0.coldBytes = cold }
+            if let upper = u.viewUpperBytes { $0.viewUpperBytes = upper }
             if let cap = u.capBytes { $0.capBytes = cap }
             if let over = u.overCapBytes { $0.overCapBytes = over }
             if let protected = u.protected { $0.protected = protected }
@@ -576,6 +603,7 @@ enum CacheProto {
             $0.shortBytes = r.shortBytes ?? 0
             if let v = r.stoppedBy { $0.stoppedBy = v }
             $0.freeAfterBytes = r.freeAfterBytes
+            $0.reclaimedBytes = r.reclaimedBytes ?? 0
         }
     }
 
@@ -587,6 +615,34 @@ enum CacheProto {
             $0.running = j.running
             if let last = j.last { $0.last = janitorPass(last) }
             $0.recent = (j.recent ?? []).map(janitorPass)
+            if let r = j.lastReclaim {
+                $0.lastReclaim = .with {
+                    $0.unix = r.unix
+                    $0.trigger = r.trigger
+                    $0.discardedBytes = r.discardedBytes
+                    $0.disks = (r.disks ?? []).map(diskReclaim)
+                }
+            }
+        }
+    }
+
+    static func diskReclaim(_ d: HVFCacheDiskReclaim) -> Micropod_V1_CacheDiskReclaim {
+        .with {
+            $0.disk = d.disk
+            $0.path = d.path
+            $0.discardedBytes = d.discardedBytes
+            $0.ranges = Int32(clamping: d.ranges)
+            $0.durationMs = d.durationMs
+            $0.complete = d.complete
+            $0.error = d.error ?? ""
+            $0.unsupported = d.unsupported ?? false
+        }
+    }
+
+    static func reclaim(_ r: HVFCacheReclaimResult) -> Micropod_V1_ReclaimCacheDisksResponse {
+        .with {
+            $0.discardedBytes = r.discardedBytes
+            $0.disks = r.disks.map(diskReclaim)
         }
     }
 
@@ -640,6 +696,7 @@ enum CacheProto {
             $0.l0Bytes = t.l0Bytes
             $0.l1Bytes = t.l1Bytes
             if let dirty = t.dirtyCount { $0.dirtyCount = Int32(clamping: dirty) }
+            if let upper = t.viewUpperBytes { $0.viewUpperBytes = upper }
         }
     }
 

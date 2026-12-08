@@ -71,6 +71,10 @@ type cacheMetrics struct {
 	liveTrims, liveTrimmedFiles, liveTrimmedBytes uint64
 	// What live trims' guards did (recordLiveTrimSafety).
 	liveTrimRestored, liveTrimOrphans, liveTrimStopped, liveTrimDrops uint64
+	// Reclaims of freed space for the Mac (caches_reclaim_linux.go): how
+	// many, what they discarded, the latest.
+	reclaims, reclaimedBytes uint64
+	lastReclaim              *cacheReclaimRecord
 }
 
 // evictionsRecentMax bounds evictions.recent in GET /micropod/caches.
@@ -381,6 +385,8 @@ func (m *cacheMetrics) snapshot() map[string]any {
 		"cache_live_trim_orphans":   m.liveTrimOrphans,
 		"cache_live_trim_stopped":   m.liveTrimStopped,
 		"cache_live_trim_drops":     m.liveTrimDrops,
+		"cache_reclaims":            m.reclaims,
+		"cache_reclaimed_bytes":     m.reclaimedBytes,
 		"cache_last_sweep_unix":     m.lastSweepUnix,
 		"cache_prune_skipped_dirty": m.pruneSkippedDirty,
 		"cache_discarded_at_start":  uint64(len(discarded)),

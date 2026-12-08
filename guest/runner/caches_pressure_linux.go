@@ -320,6 +320,9 @@ type cacheJanitorState struct {
 	// oldest first.
 	Last   *janitorPassRecord  `json:"last,omitempty"`
 	Recent []janitorPassRecord `json:"recent,omitempty"`
+	// LastReclaim is the latest reclaim of freed space for the Mac, the
+	// janitor's or a requested one (caches_reclaim_linux.go).
+	LastReclaim *cacheReclaimRecord `json:"lastReclaim,omitempty"`
 }
 
 func (s *dockerEngine) janitorState(pol cachePolicy) cacheJanitorState {
@@ -334,6 +337,7 @@ func (s *dockerEngine) janitorState(pol cachePolicy) cacheJanitorState {
 	}
 	st.Running = running
 	st.Recent = s.metrics.cache.janitorPasses()
+	st.LastReclaim = s.metrics.cache.latestReclaim()
 	if n := len(st.Recent); n > 0 {
 		last := st.Recent[n-1]
 		st.Last = &last
@@ -485,6 +489,8 @@ func init() { extraRoutes = append(extraRoutes, cachePressureRoutes) }
 //
 //	POST /micropod/caches/trim      one pass to a target (maxBytes or targetFreeBytes),
 //	                               narrowed to a scope, tool or unit (handleCacheTrim)
+//	POST /micropod/caches/reclaim   discard the cache disk's free space (and the OS
+//	                               disk's, with system) so the Mac frees it (handleCacheReclaim)
 //	GET /micropod/caches/pressure  the cache disk's state (ok, warn, critical), its
 //	                               thresholds, what a pass could free now and what is
 //	                               pinned and why: the disk read now, the stores as last
@@ -495,6 +501,8 @@ func cachePressureRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request
 	switch {
 	case p == "micropod/caches/trim" && method == "POST":
 		return true, s.handleCacheTrim(w, r)
+	case p == "micropod/caches/reclaim" && method == "POST":
+		return true, s.handleCacheReclaim(w, r)
 	case p == "micropod/caches/pressure" && method == "GET":
 		if why := cacheDiskUnavailable(); why != "" {
 			return true, fail(http.StatusServiceUnavailable, "no shared caches this boot: "+why)

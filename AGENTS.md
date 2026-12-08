@@ -86,7 +86,7 @@ Read before you change a host:
 
 ### MCP tools by task
 
-The MCP server (`micropod-mcp`, 83 tools) answers through the Micropod API daemon (`~/.micropod/api.sock`). Without
+The MCP server (`micropod-mcp`, 84 tools) answers through the Micropod API daemon (`~/.micropod/api.sock`). Without
 the daemon, the engine, cache, volume, payload and telemetry tools return an error, and the container, image and
 sandbox tools fall back to Apple's runtime and the `micropod` CLI.
 
@@ -100,7 +100,7 @@ sandbox tools fall back to Apple's runtime and the `micropod` CLI.
 | Images, volumes, networks | `list_images`, `pull`, `push`, `list_volumes`, `list_networks`, `df` | `micropod images`, `pull`, `push`, `volumes`, `networks`, `df` |
 | Compose | `compose_up`, `compose_down`, `compose_ps` | `micropod compose up\|down\|ps` |
 | Extra volumes | `machine_volumes`, `machine_volume_share`, `machine_volume_grant`, `machine_volume_revoke`, `machine_volume_explain` | `micropod machine volume ls\|share\|grant\|revoke\|explain` |
-| Dependency caches | `cache_status`, `cache_ls`, `cache_explain`, `cache_pressure`, `cache_dedupe`, `cache_prune` (a dry run unless `apply`), `cache_trim` (to a target; a dry run unless `apply`), `cache_policy`, `cache_policy_set` | `micropod cache status\|ls\|explain\|pressure\|dedupe\|prune\|policy` (`cache prune` evicts unless `--dry-run`) |
+| Dependency caches | `cache_status`, `cache_ls`, `cache_explain`, `cache_pressure`, `cache_dedupe`, `cache_prune` (a dry run unless `apply`), `cache_trim` (to a target; a dry run unless `apply`), `cache_reclaim` (gives the Mac back the space the caches freed), `cache_policy`, `cache_policy_set` | `micropod cache status\|ls\|explain\|pressure\|dedupe\|prune\|reclaim\|policy` (`cache prune` evicts unless `--dry-run`) |
 | Engine payload | `update_hvf_status`, `update_hvf_apply`, `update_hvf_rollback` | `micropod update hvf status\|apply\|rollback` (`--previous` has no tool) |
 | App updates (need the app running) | `update_status`, `update_check`, `update_apply` | `micropod update status\|check\|apply` |
 | Telemetry | `telemetry_health`, `telemetry_issues`, `telemetry_traces`, `metrics_history` | `micropod telemetry health\|issues\|trace dump`, `micropod metrics` |

@@ -43,9 +43,10 @@ func newLiveRig(t *testing.T, total, reserve uint64, policy string) *liveRig {
 	}
 	r.setPolicy(policy)
 	r.eng = &dockerEngine{cachePolicy: policyLoader{path: r.file}}
-	origDrop := dropDentryCaches
+	origDrop, origTrim := dropDentryCaches, fitrimDisk
 	dropDentryCaches = func() error { r.drops++; return nil }
-	t.Cleanup(func() { dropDentryCaches = origDrop })
+	fitrimDisk = func(string, uint64, uint64) (uint64, error) { return 0, nil }
+	t.Cleanup(func() { dropDentryCaches, fitrimDisk = origDrop, origTrim })
 	cacheJanitor.setHeld(nil)
 	t.Cleanup(func() { cacheJanitor.setHeld(nil) })
 	return r

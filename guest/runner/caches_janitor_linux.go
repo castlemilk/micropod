@@ -271,6 +271,9 @@ type janitorPassRecord struct {
 	// the pass ended before its targets for that.
 	StoppedBy      string `json:"stoppedBy,omitempty"`
 	FreeAfterBytes uint64 `json:"freeAfterBytes"`
+	// ReclaimedBytes: what the reclaim after the pass discarded for the Mac
+	// to free (caches_reclaim_linux.go), when one ran.
+	ReclaimedBytes uint64 `json:"reclaimedBytes,omitempty"`
 }
 
 // janitorPassesMax bounds janitor.recent in GET /micropod/caches.
@@ -430,6 +433,7 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 		return out
 	}
 	evp := pol.eviction()
+	outer := ctx
 	ctx, cancel := context.WithTimeout(ctx, evp.passBudget())
 	defer cancel()
 	s.janitorClock.run(true)
@@ -503,6 +507,8 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 		rec.StoppedBy = "canceled"
 	}
 	rec.DurationMs = time.Since(started).Milliseconds()
+	// Outside the pass and its locks: the Mac gets back what it freed.
+	rec.ReclaimedBytes = s.janitorReclaim(outer)
 	s.metrics.cache.recordJanitorRun(rec)
 	if out.freedBytes > 0 || out.units > 0 {
 		live := ""
@@ -694,7 +700,8 @@ func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
 			}
 			run(why)
 		case <-poll.C:
-			cacheClock.observe() // a forward step of the wall clock (the Mac slept)
+			cacheClock.observe()  // a forward step of the wall clock (the Mac slept)
+			s.janitorReclaim(ctx) // what requested passes freed
 			if iv := s.cachePolicy.get().eviction().interval(); iv != interval {
 				backoff = 0
 				rearm() // the policy changed the interval

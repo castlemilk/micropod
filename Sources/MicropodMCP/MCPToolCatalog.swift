@@ -352,6 +352,23 @@ enum MCPToolCatalog {
                 .boolean("live", "false keeps in-use units whole (a request can never turn live trim on)."),
             ]),
         MCPTool(
+            name: "cache_reclaim",
+            description: """
+                Give the Mac back the space the caches freed: FITRIM of the cache disk's filesystem (and the OS \
+                disk's with system), so the machine's sparse disk images drop the blocks the guest holds free. Safe: \
+                only blocks the filesystem reports free are discarded, and no cache is evicted. Runs for at most \
+                its budget; a disk it does not finish is resumed by the next reclaim. The janitor also does it on \
+                its own once its passes have freed 1 GiB (at most every 10 minutes, for 30 s). Needs an engine \
+                that names the cache-reclaim feature.
+                """,
+            parameters: [
+                .boolean("system", "Also the OS disk (what images, containers and their writes freed there)."),
+                .duration(
+                    "budget_seconds",
+                    "How long it may run (seconds, or e.g. 90s); the default and the most is the janitor's pass "
+                        + "budget."),
+            ]),
+        MCPTool(
             name: "cache_policy",
             description:
                 "Show the active HVF machine dependency cache policy (defaultTrust, dockerSocket, imageNames, sharedL0, goProxy, npmRegistry, tools, budget)."

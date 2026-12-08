@@ -55,6 +55,18 @@ enum CacheCommands {
                                     protected scope or a unit the
                                     crash fence has marked. --dry-run lists what would go and
                                     what stays and why
+          micropod cache reclaim [--system] [--budget 2m] [--json]
+                                    Gives the Mac back the space the caches freed: the machine's
+                                    disks are sparse files on the Mac, and a block the engine
+                                    frees stays allocated there until it is discarded. Discards
+                                    (FITRIM) the free blocks of the cache disk, and with --system
+                                    of the OS disk too, then prints one line per disk and the
+                                    total. Safe: only blocks the filesystem reports free are
+                                    discarded, and no cache is evicted. Runs for at most --budget
+                                    (the default and the most: the janitor's pass budget); a disk
+                                    it does not finish is resumed by the next reclaim. The
+                                    janitor also does it by itself once its passes have freed
+                                    1 GiB (at most every 10 min, for 30 s)
           micropod cache policy [show] [--mode auto|off] [--default-scope S|none]
                                 [--allow-scopes a,b*] [--tools go,npm,…|all]
                                 [--share-l0 on|off] [--go-proxy URL|off]
@@ -157,6 +169,9 @@ enum CacheCommands {
             case "prune":
                 try await handlePrune(rest, client: client, environment: environment, json: json)
                 return ExitCode.ok
+            case "reclaim":
+                try await handleReclaim(rest, client: client, environment: environment, json: json)
+                return ExitCode.ok
             default:
                 FileHandle.standardError.write(
                     Data("usage: unknown cache subcommand '\(sub)' — run `micropod cache --help`\n".utf8))
@@ -215,9 +230,10 @@ enum CacheCommands {
         }
         if let totals {
             let dirty = totals.dirtyCount.map { ", \($0) dirty" } ?? ""
+            let uppers = totals.viewUpperBytes.map { $0 > 0 ? ", \(formatBytes($0)) more in views' uppers" : "" } ?? ""
             print(
                 "USAGE:       \(formatBytes(totals.totalBytes)) across \(totals.unitCount) unit(s) in \(totals.scopeCount) scope(s) "
-                    + "(\(totals.totalFiles) files, \(totals.inUseCount) in-use\(dirty))")
+                    + "(\(totals.totalFiles) files, \(totals.inUseCount) in-use\(dirty)\(uppers))")
             print(
                 "LAYERS:      L0 (verified artifacts) = \(formatBytes(totals.l0Bytes)) | "
                     + "L1 (build artifacts) = \(formatBytes(totals.l1Bytes))")
@@ -347,8 +363,8 @@ enum CacheCommands {
         return lines
     }
 
-    /// `cache status`'s janitor line: its schedule, its last pass and when it
-    /// runs next.
+    /// `cache status`'s janitor line: its schedule, its last pass, the last
+    /// reclaim of freed space for the Mac and when it runs next.
     static func janitorLine(_ j: HVFCacheJanitorState, now: Int64) -> String {
         var line =
             "every \(HVFMachineCacheEvictionText.duration(Int(j.intervalSeconds))), each pass at most "
@@ -364,6 +380,11 @@ enum CacheCommands {
             line += pass
         } else {
             line += "; no pass yet this boot"
+        }
+        if let reclaim = j.lastReclaim {
+            line +=
+                "; last reclaim (\(reclaim.trigger)) \(formatAge(now - reclaim.unix)): discarded "
+                + "\(formatBytes(reclaim.discardedBytes)) for the Mac to free"
         }
         if let next = j.nextRunUnix { line += "; next in \(formatDuration(max(0, next - now)))" }
         return line
@@ -535,6 +556,11 @@ enum CacheCommands {
         }
         if let cold = u.coldBytes, live.kind {
             out.append("COLD:      \(formatBytes(cold)) unused for the live-trim idle age")
+        }
+        if let upper = u.viewUpperBytes, upper > 0 {
+            out.append(
+                "UPPERS:    \(formatBytes(upper)) in its views' uppers, apart from the store: new entries that reach "
+                    + "it when each container exits; no pass frees them")
         }
         if let cap = u.capBytes, cap > 0 {
             out.append(
@@ -825,6 +851,61 @@ enum CacheCommands {
             out.append("  [\(padRight(a.action, 19))] \(a.scope)/\(a.unit): \(formatBytes(a.bytes))\(files)\(why)")
         }
         return out
+    }
+
+    /// `cache reclaim`'s request: `--system` adds the OS disk; `--budget`
+    /// bounds it (the guest caps it at the policy's pass budget).
+    static func reclaimRequest(_ args: [String]) throws -> HVFCacheReclaimRequest {
+        let parsed = try parseArgs(
+            args, boolFlags: ["--system"], valueFlags: ["--budget"], commandName: "cache reclaim")
+        guard parsed.positionals.isEmpty else {
+            throw UsageError(message: "cache reclaim takes no positional arguments")
+        }
+        return HVFCacheReclaimRequest(
+            system: parsed.has("--system"),
+            budgetSeconds: try parsed.value("--budget").map { try parseDurationSeconds($0, flag: "--budget") })
+    }
+
+    private static func handleReclaim(
+        _ args: [String], client: HVFMachineClient, environment: [String: String], json: Bool
+    ) async throws {
+        let req = try reclaimRequest(args)
+        let active = resolveClient(client, environment: environment)
+        // The guest stops at its budget and answers; the client waits that
+        // long, and a little more.
+        let res = try await active.reclaimCacheDisks(system: req.system, budgetSeconds: req.budgetSeconds)
+        if json {
+            try printJSON(res)
+            return
+        }
+        reclaimLines(res).forEach { print($0) }
+    }
+
+    /// `cache reclaim`'s text: one line per disk, then the total.
+    static func reclaimLines(_ res: HVFCacheReclaimResult) -> [String] {
+        res.disks.map(diskReclaimLine) + [
+            "TOTAL: discarded \(formatBytes(res.discardedBytes)); the Mac frees up to that from the machine's disk "
+                + "images"
+        ]
+    }
+
+    /// One disk of a reclaim: what it discarded, in how many ranges and how
+    /// long, and whether it got through the filesystem.
+    static func diskReclaimLine(_ d: HVFCacheDiskReclaim) -> String {
+        let name = d.disk == "system" ? "OS disk" : "\(d.disk) disk"
+        let head = "\(name) (\(d.path)): "
+        if d.unsupported == true { return head + "takes no discards" }
+        var line =
+            head + "discarded \(formatBytes(d.discardedBytes)) in \(d.ranges) range(s), "
+            + String(format: "%.1f s", Double(d.durationMs) / 1000)
+        if let error = d.error, !error.isEmpty {
+            line += ", then failed: \(error)"
+        } else if d.complete {
+            line += ", complete"
+        } else {
+            line += ", stopped by its budget; the next reclaim resumes there"
+        }
+        return line
     }
 
     // MARK: Formatting & Parsing Helpers

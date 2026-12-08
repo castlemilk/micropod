@@ -42,6 +42,7 @@ REST_DESCRIPTIONS = {
     ("PUT", "/v1/caches/policy"): "Update the shared cache retention and trust policy (fields that change trust or dependency sources on the owner API socket only).",
     ("GET", "/v1/caches/explain/{arg}"): "Explain exact cache mounts and trust mode injected into a container.",
     ("POST", "/v1/caches/trim"): "One pass to a target (targetFreeBytes: free bytes on the cache disk; maxBytes: bytes the stores use), narrowed by scope, tool or unit; never past the target; a dry run unless dryRun is false.",
+    ("POST", "/v1/caches/reclaim"): "Give the Mac back the space the caches freed: FITRIM of the cache disk ({system: true} also the OS disk) within budgetSeconds (default and most: the janitor's pass budget); only blocks the filesystem reports free are discarded.",
     ("GET", "/v1/caches/pressure"): "The cache disk's pressure (ok, warn, critical), what a pass could free now and what is pinned and why (?measure=1 measures the stores now).",
     ("GET", "/v1/caches/explain"): "Why one cache unit is or is not evictable now (?scope=S&unit=U): in use, live trim and its holders, dirty, protected, cap and age.",
     ("GET", "/v1/rig/mode"): "Inspect current rig default mode (container or sandbox) and available modes.",

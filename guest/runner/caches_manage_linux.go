@@ -909,6 +909,7 @@ var cacheFeatures = []string{
 	"unit-explain",    // GET /micropod/caches/explain
 	"eviction-policy", // the policy's eviction object
 	"live-trim",       // the engine can live-trim in-use Go build caches (whether it does: liveTrim)
+	"cache-reclaim",   // POST /micropod/caches/reclaim
 }
 
 // handleCacheTrim serves POST /micropod/caches/trim: one pass to a target, as
@@ -1826,6 +1827,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	}
 	if !req.DryRun && (res.FreedBytes > 0 || res.EvictedUnits > 0 || res.FreedFiles > 0) {
 		s.metrics.cache.recordEviction(res.EvictedUnits, res.FreedFiles, res.FreedBytes, reason)
+		cacheReclaim.noteFreed(res.FreedBytes) // toward the janitor's next reclaim
 	}
 	if !req.DryRun && res.SkippedDirty > 0 {
 		s.metrics.cache.recordSkippedDirty(res.SkippedDirty)
