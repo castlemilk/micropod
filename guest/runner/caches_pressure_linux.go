@@ -93,14 +93,124 @@ type cachePinned struct {
 	Unit   string `json:"unit"`
 	Bytes  uint64 `json:"bytes"`
 	Reason string `json:"reason"`
-	Why    string `json:"why,omitempty"`
+	// Why says it for a person; a program reads Holders and Containers.
+	Why string `json:"why,omitempty"`
+	// Holders is who holds the unit when it is in use (feature
+	// pinned-holders), as explain's liveTrim.gate counts them
+	// (readUnitHolders). Containers are the holding containers the engine
+	// knows, oldest first, at most pinnedContainersMax; MoreContainers the
+	// rest of them.
+	Holders        *cacheHolders          `json:"holders,omitempty"`
+	Containers     []cacheHolderContainer `json:"containers,omitempty"`
+	MoreContainers int                    `json:"moreContainers,omitempty"`
 }
 
-const pinnedListMax = 50
+// cacheHolders counts who holds a unit in use: Total its lock's shared
+// holders, Foreign those in another process (a scheduler job), Containers
+// the holding containers the engine recorded and, of those, Direct (writers
+// bound to the store), Views (copy-on-write views) and ReadOnly (bound
+// read-only). The engine records containers for the kinds live trim may
+// touch (the Go build cache); for another kind Containers is 0 and Total
+// still counts every holder.
+type cacheHolders struct {
+	Total      int `json:"total"`
+	Containers int `json:"containers"`
+	Views      int `json:"views"`
+	Direct     int `json:"direct"`
+	ReadOnly   int `json:"readOnly"`
+	Foreign    int `json:"foreign"`
+}
+
+// cacheHolderContainer is a container holding a pinned unit: its short ID,
+// name, when it was created, and the family it counts under (as GET
+// /micropod/capacity names it; absent for the host's own).
+type cacheHolderContainer struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	CreatedUnix int64  `json:"createdUnix"`
+	Owner       string `json:"owner,omitempty"`
+}
+
+const (
+	pinnedListMax       = 50
+	pinnedContainersMax = 16
+)
+
+// holdersOfPinned is the pinned item's account of held: the counts, and the
+// containers known (who looks a short ID up; nil knows none).
+func holdersOfPinned(held unitHolders, who func(string) (cacheHolderContainer, bool)) (*cacheHolders, []cacheHolderContainer, int) {
+	counts := &cacheHolders{
+		Total: held.total, Containers: len(held.recorded), Views: held.views, Direct: held.direct,
+		ReadOnly: held.readOnly, Foreign: held.foreign,
+	}
+	if who == nil {
+		return counts, nil, 0
+	}
+	var list []cacheHolderContainer
+	seen := map[string]bool{}
+	for _, h := range held.recorded {
+		if c, ok := who(h.who); ok && !seen[c.ID] {
+			seen[c.ID] = true
+			list = append(list, c)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].CreatedUnix != list[j].CreatedUnix {
+			return list[i].CreatedUnix < list[j].CreatedUnix
+		}
+		return list[i].ID < list[j].ID
+	})
+	more := 0
+	if len(list) > pinnedContainersMax {
+		list, more = list[:pinnedContainersMax], len(list)-pinnedContainersMax
+	}
+	return counts, list, more
+}
+
+// holderContainersLocked is a look-up of the engine's containers by short
+// ID, for holdersOfPinned. Call with s.mu held.
+func (s *dockerEngine) holderContainersLocked() func(string) (cacheHolderContainer, bool) {
+	known := make(map[string]cacheHolderContainer, len(s.containers))
+	for _, c := range s.containers {
+		short := shortID(c.ID)
+		known[short] = cacheHolderContainer{ID: short, Name: c.Name, CreatedUnix: c.Created.Unix(), Owner: s.familyOfLocked(c)}
+	}
+	return func(short string) (cacheHolderContainer, bool) {
+		if short == "" {
+			return cacheHolderContainer{}, false
+		}
+		c, ok := known[short]
+		return c, ok
+	}
+}
+
+// forViewer is p as viewer may read it: the holding containers' families
+// only on the machine's own socket (a job's socket is refused every
+// /micropod route anyway).
+func (p cachePressure) forViewer(viewer string) cachePressure {
+	if viewer == "" {
+		return p
+	}
+	pinned := make([]cachePinned, len(p.Pinned))
+	for i, pin := range p.Pinned {
+		if len(pin.Containers) > 0 {
+			cs := append([]cacheHolderContainer(nil), pin.Containers...)
+			for j := range cs {
+				cs[j].Owner = ""
+			}
+			pin.Containers = cs
+		}
+		pinned[i] = pin
+	}
+	p.Pinned = pinned
+	return p
+}
 
 // computeCachePressure classifies the cache disk and splits the measured
-// stores into what a pass could free now and what is pinned.
-func computeCachePressure(pol cachePolicy, units []cacheUnitUsage, stores, total, free uint64, diskOK bool) cachePressure {
+// stores into what a pass could free now and what is pinned; who names the
+// containers holding a pinned unit (nil: none named).
+func computeCachePressure(pol cachePolicy, units []cacheUnitUsage, stores, total, free uint64, diskOK bool,
+	who func(string) (cacheHolderContainer, bool)) cachePressure {
 	p := cachePressure{
 		TotalBytes:   total,
 		FreeBytes:    free,
@@ -114,6 +224,7 @@ func computeCachePressure(pol cachePolicy, units []cacheUnitUsage, stores, total
 	}
 	evp := pol.eviction()
 	p.LiveTrim = evp.liveTrimState()
+	var held unitHolders
 	pin := func(u cacheUnitUsage, bytes uint64, reason, why string) {
 		if bytes == 0 {
 			return
@@ -123,9 +234,18 @@ func computeCachePressure(pol cachePolicy, units []cacheUnitUsage, stores, total
 			p.PinnedByReason = map[string]uint64{}
 		}
 		p.PinnedByReason[reason] += bytes
-		p.Pinned = append(p.Pinned, cachePinned{Scope: u.Scope, Unit: u.Unit, Bytes: bytes, Reason: reason, Why: why})
+		item := cachePinned{Scope: u.Scope, Unit: u.Unit, Bytes: bytes, Reason: reason, Why: why}
+		if u.InUse {
+			item.Holders, item.Containers, item.MoreContainers = holdersOfPinned(held, who)
+		}
+		p.Pinned = append(p.Pinned, item)
 	}
 	for _, u := range units {
+		// One read of who holds it, for its gate, its why and its holders.
+		held = unitHolders{}
+		if u.InUse {
+			held = readUnitHolders(u.Scope, u.Unit)
+		}
 		for _, v := range u.viewUppers {
 			who := "a container"
 			if v.who != "" {
@@ -141,7 +261,7 @@ func computeCachePressure(pol cachePolicy, units []cacheUnitUsage, stores, total
 		case u.InUse:
 			ok, why := evp.liveTrimFor(u.Kind)
 			if ok {
-				g := liveTrimGateFor(pol, u.Scope, u.Unit)
+				g := liveTrimGateWith(pol, u.Scope, u.Unit, held)
 				if ok, why = g.OK, g.Why; ok {
 					cold := min(u.ColdBytes, u.Bytes)
 					p.ReclaimableBytes += cold
@@ -149,7 +269,7 @@ func computeCachePressure(pol cachePolicy, units []cacheUnitUsage, stores, total
 					continue
 				}
 			}
-			pin(u, u.Bytes, pinInUse, inUseWhy(u.Scope, u.Unit, why))
+			pin(u, u.Bytes, pinInUse, inUseWhyOf(held, why))
 		case u.Dirty:
 			pin(u, u.Bytes, pinDirty, "marked by the crash fence until its writers' data is synced")
 		default:
@@ -532,7 +652,7 @@ func cachePressureRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request
 			s.cacheMeasured.measuring.Unlock()
 		}
 		pr.Features = cacheFeatures
-		writeJSON(w, 200, pr)
+		writeJSON(w, 200, pr.forViewer(viewerOf(r.Context())))
 		return true, nil
 	case p == "micropod/caches/explain" && method == "GET":
 		q := r.URL.Query()

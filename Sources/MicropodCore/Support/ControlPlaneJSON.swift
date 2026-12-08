@@ -318,6 +318,23 @@ public enum ControlPlaneJSON {
                     "scope": pin.scope, "unit": pin.unit, "bytes": pin.bytes, "reason": pin.reason,
                 ]
                 if !pin.why.isEmpty { item["why"] = pin.why }
+                // pinned-holders: who holds a unit in use; absent from guests
+                // before it, as for a unit nothing holds.
+                if pin.hasHolders {
+                    let h = pin.holders
+                    item["holders"] = [
+                        "total": h.total, "containers": h.containers, "views": h.views, "direct": h.direct,
+                        "readOnly": h.readOnly, "foreign": h.foreign,
+                    ]
+                }
+                if !pin.containers.isEmpty {
+                    item["containers"] = pin.containers.map { c -> [String: Any] in
+                        var container: [String: Any] = ["id": c.id, "name": c.name, "createdUnix": c.createdUnix]
+                        if !c.owner.isEmpty { container["owner"] = c.owner }
+                        return container
+                    }
+                }
+                if pin.moreContainers > 0 { item["moreContainers"] = pin.moreContainers }
                 return item
             }
         }

@@ -584,7 +584,7 @@ func TestPressureClassification(t *testing.T) {
 		{Scope: "mark", Unit: "pip.u0", Kind: "pip", Bytes: 5 * mib, Dirty: true},
 	}
 	// 70 MiB stores, 30 MiB free: ok (warn below 10 MiB, critical below 5).
-	p := computeCachePressure(pol, units, 65*mib, 100*mib, 30*mib, true)
+	p := computeCachePressure(pol, units, 65*mib, 100*mib, 30*mib, true, nil)
 	if p.State != pressureOK || p.CriticalFreeBytes != 5*mib || p.WarnFreeBytes != 10*mib || p.Stuck {
 		t.Fatalf("ok: %+v", p)
 	}
@@ -595,17 +595,17 @@ func TestPressureClassification(t *testing.T) {
 		t.Fatalf("pinned %+v", p.Pinned)
 	}
 	// 8 MiB free: warn, and 30 MiB reclaimable covers the 2 MiB it needs.
-	p = computeCachePressure(pol, units, 65*mib, 100*mib, 8*mib, true)
+	p = computeCachePressure(pol, units, 65*mib, 100*mib, 8*mib, true, nil)
 	if p.State != pressureWarn || p.NeedBytes != 2*mib || p.Stuck {
 		t.Fatalf("warn: %+v", p)
 	}
 	// 3 MiB free with nothing idle: critical and stuck.
-	p = computeCachePressure(pol, units[1:], 35*mib, 100*mib, 3*mib, true)
+	p = computeCachePressure(pol, units[1:], 35*mib, 100*mib, 3*mib, true, nil)
 	if p.State != pressureCritical || !p.Stuck || p.ReclaimableBytes != 0 || !strings.Contains(p.Reason, "under the 5 MiB floor") {
 		t.Fatalf("critical: %+v", p)
 	}
 	// Over the ceiling: warn, needing the stores down to their low water.
-	p = computeCachePressure(pol, units, 90*mib, 100*mib, 30*mib, true)
+	p = computeCachePressure(pol, units, 90*mib, 100*mib, 30*mib, true, nil)
 	if p.State != pressureWarn || p.NeedBytes != 90*mib-pol.eviction().lowWater(80*mib) {
 		t.Fatalf("over the ceiling: %+v", p)
 	}

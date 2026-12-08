@@ -587,6 +587,25 @@ enum CacheProto {
                     $0.bytes = pin.bytes
                     $0.reason = pin.reason
                     $0.why = pin.why ?? ""
+                    if let h = pin.holders {
+                        $0.holders = .with {
+                            $0.total = UInt32(clamping: h.total)
+                            $0.containers = UInt32(clamping: h.containers)
+                            $0.views = UInt32(clamping: h.views)
+                            $0.direct = UInt32(clamping: h.direct)
+                            $0.readOnly = UInt32(clamping: h.readOnly)
+                            $0.foreign = UInt32(clamping: h.foreign)
+                        }
+                    }
+                    $0.containers = (pin.containers ?? []).map { c in
+                        .with {
+                            $0.id = c.id
+                            $0.name = c.name
+                            $0.createdUnix = c.createdUnix
+                            $0.owner = c.owner ?? ""
+                        }
+                    }
+                    $0.moreContainers = UInt32(clamping: pin.moreContainers ?? 0)
                 }
             }
             $0.needBytes = p.needBytes ?? 0
