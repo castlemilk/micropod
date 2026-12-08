@@ -46,11 +46,14 @@ import (
 // records, and a job within its share keeps the exec that has just ended
 // and is about to be inspected (a create meets the engine's limit instead).
 //
-// An owner holds at most execUnstartedShare execs created and not started:
-// a client starts one as soon as it has created it (docker exec, compose
-// exec through it, Testcontainers' Exec: one at a time, the start one round
-// trip after the create), so only a client that abandons its creates gets
-// near it, and it cannot pin a table with them.
+// An owner holds at most execUnstartedShare execs created more than
+// execUnstartedGrace ago and not started: a client starts one as soon as it
+// has created it (docker exec, compose exec through it, Testcontainers'
+// Exec: one at a time, the start one round trip after the create), so only
+// a client that abandons its creates gets near it, and it cannot pin a table
+// with them. One created a moment ago is on its way to its start (a burst of
+// pollers while containers start can have hundreds so, waiting for the
+// engine's lock) and counts only toward execUnstartedBackstop.
 //
 // Every record is on one queue (unstarted, running, finished; in the order
 // it joined it) of each of its tables, so expiry and eviction take from a
@@ -77,14 +80,37 @@ const (
 // relief takes any of its records but running ones: 1/16 of the engine's.
 var execEngineFairShare = execLimits[execEngine].records / 16
 
-// execUnstartedShare is how many execs created and not started an owner may
-// hold: 64 for a job, 256 for the machine's own requests (every host process
-// that names no family shares them).
+// execUnstartedGrace is how long a created exec is taken to be on its way
+// to its start: two waits for the engine's lock and a client's round trip.
+const execUnstartedGrace = 2 * time.Second
+
+// execUnstartedShare is how many execs created execUnstartedGrace ago or
+// more and not started an owner may hold: 64 for a job, 256 for the
+// machine's own requests (every host process that names no family shares
+// them). execUnstartedBackstop bounds them with the younger ones: 512 and
+// 2048.
 func execUnstartedShare(owner string) int {
 	if owner == "" {
 		return 256
 	}
 	return 64
+}
+
+func execUnstartedBackstop(owner string) int {
+	if owner == "" {
+		return 2048
+	}
+	return 512
+}
+
+// oldUnstarted counts the execs of q (unstarted, oldest first) created
+// execUnstartedGrace before now or earlier, walking at most limit of them.
+func (q *execQueue) oldUnstarted(now time.Time, limit int) int {
+	n := 0
+	for e := q.head; e != nil && n < limit && now.Sub(e.created) >= execUnstartedGrace; e = e.links[execOwner].next {
+		n++
+	}
+	return n
 }
 
 // execLevel is one of the tables a record counts in, in the order a create
@@ -285,29 +311,36 @@ func (s *dockerEngine) addExecLocked(id string, e *dockerExec, owner string) err
 	return nil
 }
 
-// admitUnstartedLocked makes room for one more unstarted exec of owner,
-// evicting its unstarted ones older than execStartGrace, oldest first, or
-// refuses the create when it holds execUnstartedShare created a moment ago.
+// admitUnstartedLocked makes room for one more unstarted exec of owner, or
+// refuses the create: when execUnstartedShare of its execs created
+// execUnstartedGrace ago or more, or execUnstartedBackstop in all, are not
+// started, its oldest created execStartGrace ago or more go first.
 func (s *dockerEngine) admitUnstartedLocked(owner string, now time.Time) error {
 	t := &s.execTable
 	sc := t.owners[owner]
 	if sc == nil {
 		return nil
 	}
-	q, share := &sc.queues[execUnstarted], execUnstartedShare(owner)
-	for e := q.head; q.n >= share && e != nil && now.Sub(e.created) >= execStartGrace; e = q.head {
+	q, share, backstop := &sc.queues[execUnstarted], execUnstartedShare(owner), execUnstartedBackstop(owner)
+	for q.oldUnstarted(now, share) >= share || q.n >= backstop {
+		e := q.head
+		if e == nil || now.Sub(e.created) < execStartGrace {
+			holder, one := "this job has", "one job"
+			if owner == "" {
+				holder, one = "requests on the machine's socket that name no family have", "they"
+			}
+			if old := q.oldUnstarted(now, q.n); old >= share {
+				t.count(&t.refused, "owner_unstarted")
+				return fail(409, fmt.Sprintf("exec record limit reached: %s %d execs created more than %d s ago and not started, "+
+					"and %s may have %d; start an exec when you create it", holder, old, int(execUnstartedGrace/time.Second), one, share))
+			}
+			t.count(&t.refused, "owner_unstarted_young")
+			return fail(409, fmt.Sprintf("exec record limit reached: %s %d execs created and not yet started, the most %s may have at once",
+				holder, q.n, one))
+		}
 		s.dropExecLocked(e, "evicted_unstarted")
 	}
-	if q.n < share {
-		return nil
-	}
-	t.count(&t.refused, "owner_unstarted")
-	if owner == "" {
-		return fail(409, fmt.Sprintf("exec record limit reached: requests on the machine's socket that name no family have %d execs "+
-			"created and not started, the most they may have; start an exec when you create it", q.n))
-	}
-	return fail(409, fmt.Sprintf("exec record limit reached: this job has %d execs created and not started, "+
-		"the most one job may have; start an exec when you create it", q.n))
+	return nil
 }
 
 // execRefusal is why a create is refused at level, whose table sc is still
