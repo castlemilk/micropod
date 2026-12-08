@@ -418,6 +418,7 @@ enum CacheProto {
             }
             if let pressure = s.pressure { $0.pressure = Self.pressure(pressure) }
             $0.features = s.features ?? []
+            if let v = s.liveTrim { $0.liveTrim = v }
             if let janitor = s.janitor { $0.janitor = Self.janitor(janitor) }
             if let sealed = s.sealed {
                 $0.sealed = .with {
@@ -556,6 +557,7 @@ enum CacheProto {
             $0.stuck = p.stuck
             $0.measuredUnix = p.measuredUnix
             $0.features = p.features ?? []
+            if let v = p.liveTrim { $0.liveTrim = v }
         }
     }
 

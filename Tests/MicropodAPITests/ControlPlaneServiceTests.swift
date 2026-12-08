@@ -381,6 +381,12 @@ final class ControlPlaneServiceTests: XCTestCase {
         let features = ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim"]
         let status = await rest(api, .get, "/v1/caches").json
         XCTAssertEqual(status["features"] as? [String], features)
+        XCTAssertEqual(status["liveTrim"] as? String, "off", "the setting, apart from the capabilities")
+        let connectStatus = try decoded(
+            Micropod_V1_CacheStatus.self,
+            try await rpc(api, "CacheService", "GetCacheStatus", Micropod_V1_GetCacheStatusRequest()))
+        XCTAssertEqual(connectStatus.liveTrim, "off")
+        XCTAssertEqual(connectStatus.pressure.liveTrim, "off")
 
         let pressure = await rest(api, .get, "/v1/caches/pressure").json
         XCTAssertEqual(
@@ -388,8 +394,9 @@ final class ControlPlaneServiceTests: XCTestCase {
             [
                 "state", "reason", "totalBytes", "freeBytes", "criticalFreeBytes", "warnFreeBytes", "storesBytes",
                 "reclaimableBytes", "pinnedBytes", "pinnedByReason", "pinned", "needBytes", "stuck", "measuredUnix",
-                "features",
+                "features", "liveTrim",
             ], "ceilingBytes is absent: no ceiling")
+        XCTAssertEqual(pressure["liveTrim"] as? String, "off")
         XCTAssertEqual(pressure["features"] as? [String], features)
         let pinned = try XCTUnwrap((pressure["pinned"] as? [[String: Any]])?.first)
         XCTAssertEqual(Set(pinned.keys), ["scope", "unit", "bytes", "reason", "why"])
@@ -1490,7 +1497,7 @@ private final class FakeCacheGuest: @unchecked Sendable {
          "metrics":{"ignored":1},
          "discardedAtStart":null,"keptAtStart":["proj/gobuild"],
          "cacheDisk":{"state":"mounted","device":"/dev/vdb","mounted":true,"sizeBytes":2212347904,"freeBytes":2195435520},
-         "features":["cache-pressure","cache-trim","unit-explain","eviction-policy","live-trim"],
+         "features":["cache-pressure","cache-trim","unit-explain","eviction-policy","live-trim"],"liveTrim":"off",
          "pressure":\#(pressure),
          "janitor":{"intervalSeconds":300,"passBudgetSeconds":120,"nextRunUnix":1795700300,"running":false,
                     "last":{"unix":1795700000,"trigger":"pressure","durationMs":4200,"targetFreeBytes":2000000,
@@ -1508,7 +1515,7 @@ private final class FakeCacheGuest: @unchecked Sendable {
          "pinned":[{"scope":"default","unit":"gomod","bytes":12345,"reason":"in-use","why":"module source"},
                    {"scope":"proj","unit":"gobuild","bytes":2048,"reason":"in-use-recent"}],
          "needBytes":3000000,"stuck":true,"measuredUnix":1795700000,
-         "features":["cache-pressure","cache-trim","unit-explain","eviction-policy","live-trim"]}
+         "features":["cache-pressure","cache-trim","unit-explain","eviction-policy","live-trim"],"liveTrim":"off"}
         """#
 
     static let unitExplain = #"""

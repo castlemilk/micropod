@@ -138,9 +138,12 @@ struct CacheEvictionSettingsSection: View {
             TextField("50%", text: $form.unitCap).textFieldStyle(.roundedBorder).frame(maxWidth: 120)
         }
         .help("The most one unit may hold: a share of the budget (50%), a size (20g) or off (`--unit-cap`).")
-        Toggle("Trim in-use Go build caches", isOn: $form.liveTrim)
+        Toggle("Trim in-use Go build caches (experimental)", isOn: $form.liveTrim)
             .toggleStyle(.checkbox)
-            .help("Entries nobody used within the idle age go even while a container holds the cache (`--live-trim`).")
+            .help(
+                "Entries nobody used within the idle age go even while a container holds the cache (`--live-trim`). "
+                    + "Experimental, and not yet for a cache held through copy-on-write views, as every one is on "
+                    + "a rig with the sealed Go store.")
         Stepper(value: $form.liveTrimIdleHours, in: HVFCacheEvictionForm.idleHoursRange) {
             Text("Live-trim idle age: \(form.liveTrimIdleHours) h").font(Tokens.Typography.metadata)
         }

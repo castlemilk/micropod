@@ -1620,9 +1620,11 @@ type CacheEvictionPolicy struct {
 	// most a tenth of the disk, above it).
 	TargetFreeBytes *uint64 `protobuf:"varint,4,opt,name=target_free_bytes,json=targetFreeBytes,proto3,oneof" json:"target_free_bytes,omitempty"`
 	// In-use Go build caches give up entries nobody used within
-	// live_trim_idle_seconds (false: they stay whole while held). Changed only
-	// on the owner's private socket, as are live_trim_idle_seconds,
-	// protected_scopes and tools' live_trim.
+	// live_trim_idle_seconds (false: they stay whole while held).
+	// Experimental, and not yet effective for a unit held through
+	// copy-on-write views (every holder on a rig with the sealed Go store).
+	// Changed only on the owner's private socket, as are
+	// live_trim_idle_seconds, protected_scopes and tools' live_trim.
 	LiveTrim *bool `protobuf:"varint,5,opt,name=live_trim,json=liveTrim,proto3,oneof" json:"live_trim,omitempty"`
 	// 6h to 7d (86400).
 	LiveTrimIdleSeconds *int64 `protobuf:"varint,6,opt,name=live_trim_idle_seconds,json=liveTrimIdleSeconds,proto3,oneof" json:"live_trim_idle_seconds,omitempty"`
@@ -1983,10 +1985,14 @@ type CacheStatus struct {
 	// The janitor's schedule and latest passes. Absent from guests that
 	// predate it.
 	Janitor *CacheJanitor `protobuf:"bytes,18,opt,name=janitor,proto3,oneof" json:"janitor,omitempty"`
-	// What the guest's cache routes do beyond the first release's:
+	// What the guest's cache routes can do beyond the first release's:
 	// cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim.
-	// Empty for a guest that predates them.
-	Features      []string `protobuf:"bytes,19,rep,name=features,proto3" json:"features,omitempty"`
+	// Capabilities, not settings (live_trim is the setting). Empty for a guest
+	// or host that predates them.
+	Features []string `protobuf:"bytes,19,rep,name=features,proto3" json:"features,omitempty"`
+	// The policy's live-trim setting: "on" or "off" (the default). Empty for
+	// a guest that predates it.
+	LiveTrim      string `protobuf:"bytes,20,opt,name=live_trim,json=liveTrim,proto3" json:"live_trim,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2154,6 +2160,13 @@ func (x *CacheStatus) GetFeatures() []string {
 	return nil
 }
 
+func (x *CacheStatus) GetLiveTrim() string {
+	if x != nil {
+		return x.LiveTrim
+	}
+	return ""
+}
+
 type GetCachePressureRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Measure the stores now (a walk of every store) rather than use the last
@@ -2231,7 +2244,9 @@ type CachePressure struct {
 	// When the stores were last measured.
 	MeasuredUnix int64 `protobuf:"varint,15,opt,name=measured_unix,json=measuredUnix,proto3" json:"measured_unix,omitempty"`
 	// The guest's cache features (as CacheStatus.features).
-	Features      []string `protobuf:"bytes,16,rep,name=features,proto3" json:"features,omitempty"`
+	Features []string `protobuf:"bytes,16,rep,name=features,proto3" json:"features,omitempty"`
+	// The policy's live-trim setting (as CacheStatus.live_trim).
+	LiveTrim      string `protobuf:"bytes,17,opt,name=live_trim,json=liveTrim,proto3" json:"live_trim,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2376,6 +2391,13 @@ func (x *CachePressure) GetFeatures() []string {
 		return x.Features
 	}
 	return nil
+}
+
+func (x *CachePressure) GetLiveTrim() string {
+	if x != nil {
+		return x.LiveTrim
+	}
+	return ""
 }
 
 type CachePinnedUnit struct {
@@ -3868,7 +3890,9 @@ type SetCachePolicyRequest struct {
 	// The whole eviction object, replacing machine.json's (read it with
 	// GetCachePolicy, change what you need, send it back); an empty one
 	// restores every default. Validated as `micropod cache policy` validates
-	// it.
+	// it. Send it only when GetCacheStatus.features names `eviction-policy`:
+	// a host that predates it drops the unknown field silently (and answers
+	// with no features), so the call would change nothing it was asked to.
 	Eviction      *CacheEvictionPolicy `protobuf:"bytes,18,opt,name=eviction,proto3,oneof" json:"eviction,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4682,7 +4706,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x04flag\x18\x02 \x01(\tR\x04flag\x12\x14\n" +
 	"\x05value\x18\x03 \x01(\tR\x05value\x12\x16\n" +
 	"\x06source\x18\x04 \x01(\tR\x06source\x12\x18\n" +
-	"\ameaning\x18\x05 \x01(\tR\ameaning\"\xb2\b\n" +
+	"\ameaning\x18\x05 \x01(\tR\ameaning\"\xcf\b\n" +
 	"\vCacheStatus\x12\x12\n" +
 	"\x04root\x18\x01 \x01(\tR\x04root\x12\x1f\n" +
 	"\vmount_point\x18\x02 \x01(\tR\n" +
@@ -4705,7 +4729,8 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\x06sealed\x18\x10 \x01(\v2\x1b.micropod.v1.SealedGoStatusH\x03R\x06sealed\x88\x01\x01\x12;\n" +
 	"\bpressure\x18\x11 \x01(\v2\x1a.micropod.v1.CachePressureH\x04R\bpressure\x88\x01\x01\x128\n" +
 	"\ajanitor\x18\x12 \x01(\v2\x19.micropod.v1.CacheJanitorH\x05R\ajanitor\x88\x01\x01\x12\x1a\n" +
-	"\bfeatures\x18\x13 \x03(\tR\bfeatures\x1aW\n" +
+	"\bfeatures\x18\x13 \x03(\tR\bfeatures\x12\x1b\n" +
+	"\tlive_trim\x18\x14 \x01(\tR\bliveTrim\x1aW\n" +
 	"\vScopesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x122\n" +
 	"\x05value\x18\x02 \x01(\v2\x1c.micropod.v1.CacheScopeUnitsR\x05value:\x028\x01B\x11\n" +
@@ -4718,7 +4743,7 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"\n" +
 	"\b_janitor\"3\n" +
 	"\x17GetCachePressureRequest\x12\x18\n" +
-	"\ameasure\x18\x01 \x01(\bR\ameasure\"\xcd\x05\n" +
+	"\ameasure\x18\x01 \x01(\bR\ameasure\"\xea\x05\n" +
 	"\rCachePressure\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1f\n" +
@@ -4739,7 +4764,8 @@ const file_micropod_v1_cache_proto_rawDesc = "" +
 	"need_bytes\x18\r \x01(\x04R\tneedBytes\x12\x14\n" +
 	"\x05stuck\x18\x0e \x01(\bR\x05stuck\x12#\n" +
 	"\rmeasured_unix\x18\x0f \x01(\x03R\fmeasuredUnix\x12\x1a\n" +
-	"\bfeatures\x18\x10 \x03(\tR\bfeatures\x1aA\n" +
+	"\bfeatures\x18\x10 \x03(\tR\bfeatures\x12\x1b\n" +
+	"\tlive_trim\x18\x11 \x01(\tR\bliveTrim\x1aA\n" +
 	"\x13PinnedByReasonEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01B\x10\n" +

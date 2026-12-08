@@ -261,6 +261,7 @@ public enum ControlPlaneJSON {
         if s.hasPressure { out["pressure"] = pressure(s.pressure) }
         if s.hasJanitor { out["janitor"] = janitor(s.janitor) }
         if !s.features.isEmpty { out["features"] = s.features }
+        if !s.liveTrim.isEmpty { out["liveTrim"] = s.liveTrim }
         return out
     }
 
@@ -320,6 +321,7 @@ public enum ControlPlaneJSON {
         }
         if p.needBytes > 0 { out["needBytes"] = p.needBytes }
         if !p.features.isEmpty { out["features"] = p.features }
+        if !p.liveTrim.isEmpty { out["liveTrim"] = p.liveTrim }
         return out
     }
 

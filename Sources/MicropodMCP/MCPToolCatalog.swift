@@ -339,8 +339,8 @@ enum MCPToolCatalog {
                 One pass to a target, as the janitor runs it: the cache disk's free space (target_free_bytes) or \
                 the stores' total (max_bytes), units over their cap first, then least recently used, never past \
                 the target. Narrow it with scope, tool or unit. A dry run unless apply is true. In-use caches are \
-                never evicted; with live trim on (the policy's, off by default) an in-use Go build cache gives \
-                up entries unused for the idle age. Needs an engine that names the cache-trim feature.
+                never evicted, and with live trim off (the default; it is experimental) never trimmed: it goes \
+                when its containers release it. Needs an engine that names the cache-trim feature.
                 """,
             parameters: [
                 .boolean("apply", "Free for real (default false: a dry run)."),
@@ -404,8 +404,9 @@ enum MCPToolCatalog {
                 .size("target_free_bytes", "What a pass started below the floor frees up to; 0 is automatic."),
                 .boolean(
                     "live_trim",
-                    "Let in-use Go build caches give up entries unused for the idle age (off by default). Accepted "
-                        + "only over the owner's API socket."),
+                    "Experimental: let in-use Go build caches give up entries unused for the idle age (off by "
+                        + "default; not yet for a unit held through copy-on-write views, as on a rig with the sealed "
+                        + "Go store). Accepted only over the owner's API socket."),
                 .duration(
                     "live_trim_idle_seconds",
                     "How long an entry must be unused for a trim (6h to 7d; 24h). Accepted only over the owner's "

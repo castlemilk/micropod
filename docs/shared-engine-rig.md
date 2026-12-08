@@ -237,7 +237,7 @@ A production rig's cache disk (94 GiB, a 28 GiB ceiling, a 6 GiB floor) filled i
 | | |
 | --- | --- |
 | caps | no unit above `eviction.unitCapPct` (50) % of the budget (`maxBytes`, else the cache disk less its floor), or `unitCapBytes`; a per-kind cap (`eviction.tools.<kind>.capBytes`) and a per-scope cap (`eviction.scopes.<scope>.capBytes`). A unit over its cap is taken to `lowWaterPct` (90) % of it, the furthest over first (`cap`). An idle Go build cache loses only entries unused for the idle age (24 h), so a hot set larger than its cap is never thrashed; another idle kind is evicted whole only when the pass must free space, or once unused for `eviction.capIdleSeconds` (6 h), so a store used between ephemeral jobs is not wiped and rebuilt every pass. A unit the cap cannot take is reported, pinned as `recent`. |
-| live trim (off by default) | with `eviction.liveTrim` on (owner only: `micropod cache policy --live-trim on`), a Go build cache in use gives up the entries nobody used within the idle age (`eviction.liveTrimIdleSeconds`, 24 h; at least 6 h). Go's cache contract (`cmd/go/internal/cache/cache.go`) is that an output `Get` returned exists until the go command ends and that Go's own trim leaves anything used in the last day; Go refreshes an entry's mtime at most once an hour, so an entry hit at T0 has an mtime of T0-1h or later and may be opened later through the action's built file, and a go command is safe only if it ends within the idle age less that hour. Only where every holder of the unit (its `LOCK_SH` holders in `/proc/locks`) is one the engine recorded as a writer bound to the store or a copy-on-write view; an old entry a view has copied up stays. A read-only bind, a holder in another process or one the engine did not record keeps the whole unit out. Only `gobuild` is live-trimmable: every other store is read in place by the install or build that uses it (`gomod`, `npm`, `pnpm`, `yarn`, `pip`, `uv`, `cargo`, `maven`, `gradle`, `bun`), runs from it (`corepack`, `playwright`), or is indexed in memory by its own server (`sccache`). With live trim off, an in-use Go cache over its cap is pinned (`in-use`) and every report says so and how to turn it on. A request can only make a pass more conservative: `live: false` keeps in-use units whole; nothing in a request turns live trim on. |
+| live trim (experimental, off) | **Experimental and off by default; not yet effective under copy-on-write views.** On a rig with the sealed Go store every holder of a Go build cache is a view, so there it does nothing yet: trimming a store under live views is not race-free until a view mounted mid-pass can no longer keep an entry's metadata whose data the trim removed (a lasting EIO through that view). A follow-up lifts this once the race is closed and proven on a real overlay. With `eviction.liveTrim` on (owner only), a Go build cache in use gives up the entries nobody used within the idle age (`eviction.liveTrimIdleSeconds`, 24 h; at least 6 h). Go's cache contract (`cmd/go/internal/cache/cache.go`) is that an output `Get` returned exists until the go command ends and that Go's own trim leaves anything used in the last day; Go refreshes an entry's mtime at most once an hour, so an entry hit at T0 has an mtime of T0-1h or later and may be opened later through the action's built file, and a go command is safe only if it ends within the idle age less that hour. Only where every holder of the unit (its `LOCK_SH` holders in `/proc/locks`) is one the engine recorded as a writer bound to the store; a copy-on-write view (for now), a read-only bind, a holder in another process or one the engine did not record keeps the whole unit out. Only `gobuild` is live-trimmable: every other store is read in place by the install or build that uses it (`gomod`, `npm`, `pnpm`, `yarn`, `pip`, `uv`, `cargo`, `maven`, `gradle`, `bun`), runs from it (`corepack`, `playwright`), or is indexed in memory by its own server (`sccache`). With live trim off, an in-use Go cache over its cap is pinned (`in-use`), and every report says who holds it and that it goes when they release it. A request can only make a pass more conservative: `live: false` keeps in-use units whole; nothing in a request turns live trim on. |
 | watermarks | below the floor (`minFreeBytes`, at least 5 % of the disk and 2 GiB) the janitor starts on its own within 2 s and frees up to `eviction.targetFreeBytes` (default: the floor again, at most a tenth of the disk, above it); over the ceiling it trims the stores to `lowWaterPct` of it. |
 | a pass | runs to its target, in batches, until `eviction.passBudgetSeconds` (120) runs out, then reports what it left and why (`stoppedBy`). The timer is `eviction.intervalSeconds` (300), read again after every pass, and stretched up to 8x after passes that freed nothing (back to 1x when a pass frees something, the interval changes or the disk's use moves by 1 GiB). One walk of the stores per pass; a machine without a budget is walked only when the last walk found a unit over its cap, an hour has passed or the disk grew by 1 GiB. The janitor's thread is in the idle I/O class (`ioprio_set`), which mq-deadline, the default scheduler of a one-queue virtio-blk disk, honours from Linux 5.14 (the journal's writes for removals are jbd2's). A requester that goes away ends the pass before its next unit or batch; what it did is recorded (`stoppedBy: canceled`). |
 | protected and priority | `eviction.protectedScopes` (owner only): never evicted or trimmed, and never holding the other scopes back under the share rule. `eviction.scopes.<scope>.priority` (-100 to 100, 0): when a pass must free space, a lower-priority scope goes first. |
@@ -248,7 +248,7 @@ Also reported: `janitor` in `GET /micropod/caches` (`intervalSeconds`, `passBudg
 
 | `reason` (pressure `pinned[]`, prune `pin`) | what it means | what lets it go |
 | --- | --- | --- |
-| `in-use` | a container holds the unit, and it cannot be trimmed while held: not a Go build cache, live trim off, or a holder the engine cannot see refresh entries (read-only bind, another process, an alias volume) | the containers exit; for a Go build cache, `micropod cache policy --live-trim on` |
+| `in-use` | a container holds the unit, and it is not trimmed while held: not a Go build cache, live trim off (the default), copy-on-write views of the store mounted, or a holder the engine cannot see refresh entries (read-only bind, another process, an alias volume); `why` names the holders | its containers release it: on a CI rig, recycle idle runners that keep it mounted |
 | `in-use-recent` | a Go build cache in use with live trim on: these bytes are entries used within the idle age | they age past it |
 | `recent` | idle and over its cap, but its entries (Go build cache) or the unit (other kinds) were used too recently for the cap | the idle age or `capIdleSeconds` passes, or a pass that must free space takes it |
 | `dirty` | the crash fence marked it: a writer's data is not known to be on disk | the fence's sync after its writers exit |
@@ -262,7 +262,7 @@ What to tune, each with `micropod cache policy` (or `PUT /v1/caches/policy` `evi
 
 | symptom | knob |
 | --- | --- |
-| a held Go build cache fills the disk (`stuck`, pinned `in-use`) | `--live-trim on` (owner only), and a cap that fits it: `--tool-cap gobuild=20g` |
+| a held Go build cache fills the disk (`stuck`, pinned `in-use`) | release it: recycle the idle runners that keep it mounted (the pinned item's `why` names its holders), and a cap that fits it, `--tool-cap gobuild=20g`, which trims it toward the cap once it is idle (entries unused for the idle age). Not live trim: it is experimental and does nothing under the sealed store's views |
 | one project's store dominates the disk | `--tool-cap KIND=SIZE`, `--unit-cap 25%`, or `--scope-cap SCOPE=SIZE` |
 | a cap evicts stores that ephemeral jobs reuse | `--cap-idle 24h` |
 | a CI agent's gate trips before the janitor acts | `--min-free-bytes` at or above the gate's own threshold, `--target-free` well above it |
@@ -288,7 +288,7 @@ A CI agent that admits work by the cache disk reads its pressure and, to make ro
 {"features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim"]}
 ```
 
-`cache-pressure`: the pressure read exists. `cache-trim`: the trim route exists; an engine without it answers `POST /micropod/caches/trim` with 501 (an API without it: 404, Connect `unimplemented`), never as a prune. The host's API checks the engine's list itself and refuses a trim the engine cannot take (`failed_precondition`, nothing sent).
+The list names what the engine can do, not what it has on: `cache-pressure`: the pressure read exists. `live-trim`: the engine can live-trim (whether it does is `liveTrim`, below). `cache-trim`: the trim route exists; an engine without it answers `POST /micropod/caches/trim` with 501 (an API without it: 404, Connect `unimplemented`), never as a prune. The host's API checks the engine's list itself and refuses a trim the engine cannot take (`failed_precondition`, nothing sent).
 
 **Pressure.** `GET /micropod/caches/pressure` (add `?measure=1` to walk the stores first; at most one walk every 30 s, one at a time; otherwise the last measurement):
 
@@ -302,9 +302,10 @@ A CI agent that admits work by the cache disk reads its pressure and, to make ro
   "reclaimableBytes": 28346000000, "pinnedBytes": 69042000000,
   "pinnedByReason": {"in-use": 69042000000},
   "pinned": [{"scope": "runner", "unit": "gobuild", "bytes": 69042000000, "reason": "in-use",
-              "why": "live trim is off (eviction.liveTrim, off by default): …; `micropod cache policy --live-trim on` …"}],
+              "why": "3 container(s) hold it (3 through copy-on-write views); it stays whole until they release it (on a CI rig, idle runners that keep it mounted can be recycled); live trim is off (eviction.liveTrim: experimental, off by default, and not yet effective under copy-on-write views of the store)"}],
   "needBytes": 70329706035, "stuck": true, "measuredUnix": 1796000000,
-  "features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim"]
+  "features": ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim"],
+  "liveTrim": "off"
 }
 ```
 
@@ -322,6 +323,8 @@ A CI agent that admits work by the cache disk reads its pressure and, to make ro
 | `needBytes` | bytes | what must go for the state to be `ok` (to `warnFreeBytes`, or the stores to 90 % of the ceiling); absent when `ok` |
 | `stuck` | bool | `state` is not `ok` and `reclaimableBytes` cannot cover `needBytes`: what is pinned must go first |
 | `measuredUnix` | Unix seconds | when the stores were last measured (`storesBytes`, `reclaimableBytes`, pinned); the disk's numbers are always now |
+| `features` | | what the engine can do (above) |
+| `liveTrim` | `"on"` or `"off"` | the policy's live-trim setting (also in `GET /micropod/caches`, `GET /v1/caches`, Connect `GetCacheStatus.live_trim`, `micropod cache status`). Even `on`, a unit held through copy-on-write views stays whole |
 
 `critical` with `stuck: false` is a disk full of cache the janitor is taking back: admit, or wait a pass. `stuck: true` is a disk full of what nothing may take now.
 
@@ -353,12 +356,14 @@ The answer (the same object as a prune's):
   "actions": [
     {"scope": "p03", "unit": "gomod", "action": "evicted", "files": 58, "bytes": 2560000000, "reason": "prune"},
     {"scope": "runner", "unit": "gobuild", "action": "skipped-in-use", "bytes": 69042000000, "pin": "in-use",
-     "why": "in use; live trim is off (eviction.liveTrim, off by default): …"}
+     "why": "3 container(s) hold it (3 through copy-on-write views); it stays whole until they release it (…); live trim is off (…)"}
   ]
 }
 ```
 
 `beforeBytes`/`afterBytes`: the stores before and after; `freedBytes`/`freedFiles`: what went (`liveTrimmedBytes`/`liveTrimmedFiles`, when present, is the part live trim took from units in use); `targetReached`: nothing the pass set out to free is left (`shortBytes`, present when not, is what is); `stoppedBy`, when present: `time-budget` (the pass budget ran out; the janitor carries on) or `canceled` (the requester went away); `skipped` and each skipped action's `pin`/`why`: what stayed and why (`skippedProtected` counts protected units); `held`, when the target was not reached: who holds what the pass could not free. Keys may be added; none of these is renamed or removed (a test pins them on both sockets).
+
+A prune (`POST /micropod/caches/prune`) refuses the trim's keys, in its body or as `?unit=`, `?target_free_bytes=` or `?live=`, with 400: it never reads them as a wider prune.
 
 Guarantees: a trim stops as soon as its target is met; a Go build cache is trimmed entry by entry up to the bytes still needed, so the only overshoot is the last unit of another kind evicted whole (such a store cannot be cut in part). A trim never evicts a unit a container holds, and with live trim off it removes nothing from one. Units over their cap go first, then the least recently used.
 

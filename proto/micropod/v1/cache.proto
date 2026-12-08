@@ -287,9 +287,11 @@ message CacheEvictionPolicy {
   // most a tenth of the disk, above it).
   optional uint64 target_free_bytes = 4;
   // In-use Go build caches give up entries nobody used within
-  // live_trim_idle_seconds (false: they stay whole while held). Changed only
-  // on the owner's private socket, as are live_trim_idle_seconds,
-  // protected_scopes and tools' live_trim.
+  // live_trim_idle_seconds (false: they stay whole while held).
+  // Experimental, and not yet effective for a unit held through
+  // copy-on-write views (every holder on a rig with the sealed Go store).
+  // Changed only on the owner's private socket, as are
+  // live_trim_idle_seconds, protected_scopes and tools' live_trim.
   optional bool live_trim = 5;
   // 6h to 7d (86400).
   optional int64 live_trim_idle_seconds = 6;
@@ -364,10 +366,14 @@ message CacheStatus {
   // The janitor's schedule and latest passes. Absent from guests that
   // predate it.
   optional CacheJanitor janitor = 18;
-  // What the guest's cache routes do beyond the first release's:
+  // What the guest's cache routes can do beyond the first release's:
   // cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim.
-  // Empty for a guest that predates them.
+  // Capabilities, not settings (live_trim is the setting). Empty for a guest
+  // or host that predates them.
   repeated string features = 19;
+  // The policy's live-trim setting: "on" or "off" (the default). Empty for
+  // a guest that predates it.
+  string live_trim = 20;
 }
 
 message GetCachePressureRequest {
@@ -407,6 +413,8 @@ message CachePressure {
   int64 measured_unix = 15;
   // The guest's cache features (as CacheStatus.features).
   repeated string features = 16;
+  // The policy's live-trim setting (as CacheStatus.live_trim).
+  string live_trim = 17;
 }
 
 message CachePinnedUnit {
@@ -647,7 +655,9 @@ message SetCachePolicyRequest {
   // The whole eviction object, replacing machine.json's (read it with
   // GetCachePolicy, change what you need, send it back); an empty one
   // restores every default. Validated as `micropod cache policy` validates
-  // it.
+  // it. Send it only when GetCacheStatus.features names `eviction-policy`:
+  // a host that predates it drops the unknown field silently (and answers
+  // with no features), so the call would change nothing it was asked to.
   optional CacheEvictionPolicy eviction = 18;
 }
 
