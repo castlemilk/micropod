@@ -38,11 +38,11 @@ func testDockerExecCreateBody(t *testing.T, s *dockerEngine, body string) string
 
 func assertDockerExecEvents(t *testing.T, s *dockerEngine, id string, started bool, exit string) {
 	t.Helper()
-	cursor, err := s.events.subscribe(true, false)
+	cursor, err := s.events.subscribe("", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.events.unsubscribe()
+	defer s.events.unsubscribe("")
 	want := []string{"exec_create: sh -c exit 23"}
 	if started {
 		want = append(want, "exec_start: sh -c exit 23")

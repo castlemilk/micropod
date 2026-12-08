@@ -142,6 +142,7 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		metrics["setup_slots_in_use"] = len(s.startSlots)
 		metrics["setup_wait_usec_total"] = s.metrics.setupWaitUS.Load()
 		metrics["exec_records"] = s.execRecordMetrics()
+		metrics["event_streams"] = s.events.streamMetrics()
 		for k, v := range s.memoryPressure.metrics.snapshot(s.cachePolicy.get().memoryPressure()) {
 			metrics[k] = v
 		}

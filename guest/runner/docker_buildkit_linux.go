@@ -129,7 +129,8 @@ func (s *dockerEngine) serveDockerBuildControl(ctx context.Context, conn net.Con
 	viewer := viewerOf(ctx)
 	cacheNS := s.buildCacheNamespace(viewer)
 	solver := grpc.NewServer(grpc.MaxRecvMsgSize(buildkitMaxMessage), grpc.MaxSendMsgSize(buildkitMaxMessage))
-	control.RegisterControlServer(solver, dockerBuildSolver{backend: bk, node: s.node, viewer: viewer, builds: &s.builds, cacheNS: cacheNS, scope: s.imageScopeOf(ctx)})
+	control.RegisterControlServer(solver, dockerBuildSolver{backend: bk, node: s.node, viewer: viewer, owner: requestOwner(ctx),
+		builds: &s.builds, cacheNS: cacheNS, scope: s.imageScopeOf(ctx)})
 	if cacheNS != "" {
 		gwpb.RegisterLLBBridgeServer(solver, dockerBuildGateway{backend: gwpb.NewLLBBridgeClient(cc), cacheNS: cacheNS})
 	}
@@ -228,14 +229,27 @@ var buildkitRefWait = 10 * time.Second
 // has returned, for a client's trailing Status of it.
 const buildkitRefGrace = time.Minute
 
-// What a delegated socket can make the engine keep is bounded: its build
-// refs are at most buildkitMaxRef bytes (BuildKit's own are 25 characters),
-// and it holds at most buildkitRefsPerSocket of them in dockerBuildRefs (its
-// builds that run, or ended less than buildkitRefGrace ago).
+// What a socket can make the engine keep is bounded: a delegated socket's
+// build refs are at most buildkitMaxRef bytes (BuildKit's own are 25
+// characters), and dockerBuildRefs holds the builds that run or ended less
+// than buildkitRefGrace ago, at most buildkitRefsPerOwner of them for each
+// owner (requestOwner: a delegated socket's owner, a family a request on the
+// machine's socket names), buildkitRefsMachineShare for the machine's own
+// requests, and buildkitRefsLimit in all. A ref is a few hundred bytes.
 const (
-	buildkitMaxRef        = 64
-	buildkitRefsPerSocket = 256
+	buildkitMaxRef           = 64
+	buildkitRefsPerOwner     = 256
+	buildkitRefsMachineShare = 2048
+	buildkitRefsLimit        = 8192
 )
+
+// buildkitRefShare is how many refs owner may hold.
+func buildkitRefShare(owner string) int {
+	if owner == "" {
+		return buildkitRefsMachineShare
+	}
+	return buildkitRefsPerOwner
+}
 
 // delegatedBuildkitCall reports whether a delegated socket passes method
 // through as it is: the machine's cache, workers and version, a session the
@@ -251,42 +265,51 @@ func delegatedBuildkitCall(method string) bool {
 
 // dockerBuildRefs records whose each build solved through the Docker socket
 // proxy is (its Solve ref: BuildKit's job ID, the gateway's build ID): the
-// host's socket ("") or a delegated socket's owner.
+// host's socket ("") or a delegated socket's owner, which alone may follow
+// it; and whom it counts against (requestOwner).
 type dockerBuildRefs struct {
-	mu      sync.Mutex
-	viewers map[string]string
-	// held counts each delegated socket's refs in viewers.
+	mu   sync.Mutex
+	refs map[string]dockerBuildRef
+	// held counts each owner's refs.
 	held map[string]int
 	// claimed is closed and dropped when a build is recorded, for waiters.
 	claimed chan struct{}
 }
 
-// claim records ref as viewer's build for as long as its Solve runs (and
-// buildkitRefGrace after: call the returned release when it returns). It
-// refuses a ref that is another socket's build, and on a delegated socket
-// one past its buildkitRefsPerSocket.
-func (b *dockerBuildRefs) claim(ref, viewer string) (release func(), err error) {
+type dockerBuildRef struct{ viewer, owner string }
+
+// claim records ref as viewer's build, counted against owner (requestOwner),
+// for as long as its Solve runs (and buildkitRefGrace after: call the
+// returned release when it returns). It refuses a ref that is another
+// socket's build, and one past owner's share or the engine's limit.
+func (b *dockerBuildRefs) claim(ref, viewer, owner string) (release func(), err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	held, taken := b.viewers[ref]
-	if taken && held != viewer {
+	held, taken := b.refs[ref]
+	if taken && held.viewer != viewer {
 		return nil, status.Error(codes.AlreadyExists, "the build ref is another build's")
 	}
 	if !taken {
-		if viewer != "" && b.held[viewer] >= buildkitRefsPerSocket {
-			return nil, status.Errorf(codes.ResourceExhausted,
-				"this Docker socket has %d builds running or just finished; start the next once one has ended", buildkitRefsPerSocket)
+		if n := b.held[owner]; n >= buildkitRefShare(owner) {
+			if owner == "" {
+				return nil, status.Errorf(codes.ResourceExhausted, "the machine's own requests (no job's socket or family) have %d builds "+
+					"running or ended in the last minute, the most they may have; start the next once one has ended", n)
+			}
+			return nil, status.Errorf(codes.ResourceExhausted, "this job has %d builds running or ended in the last minute, "+
+				"the most one job may have; start the next once one has ended", n)
 		}
-		if b.viewers == nil {
-			b.viewers = map[string]string{}
+		if len(b.refs) >= buildkitRefsLimit {
+			return nil, status.Errorf(codes.ResourceExhausted, "the engine holds %d builds running or ended in the last minute, "+
+				"the most it keeps; start the next once one has ended", len(b.refs))
+		}
+		if b.refs == nil {
+			b.refs = map[string]dockerBuildRef{}
 		}
 		if b.held == nil {
 			b.held = map[string]int{}
 		}
-		b.viewers[ref] = viewer
-		if viewer != "" {
-			b.held[viewer]++
-		}
+		b.refs[ref] = dockerBuildRef{viewer: viewer, owner: owner}
+		b.held[owner]++
 		if b.claimed != nil {
 			close(b.claimed)
 			b.claimed = nil
@@ -299,14 +322,13 @@ func (b *dockerBuildRefs) claim(ref, viewer string) (release func(), err error) 
 func (b *dockerBuildRefs) forget(ref, viewer string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if held, known := b.viewers[ref]; !known || held != viewer {
+	held, known := b.refs[ref]
+	if !known || held.viewer != viewer {
 		return
 	}
-	delete(b.viewers, ref)
-	if viewer != "" {
-		if b.held[viewer]--; b.held[viewer] <= 0 {
-			delete(b.held, viewer)
-		}
+	delete(b.refs, ref)
+	if b.held[held.owner]--; b.held[held.owner] <= 0 {
+		delete(b.held, held.owner)
 	}
 }
 
@@ -320,10 +342,10 @@ func (b *dockerBuildRefs) owns(ctx context.Context, ref, viewer string, wait tim
 	defer timer.Stop()
 	for {
 		b.mu.Lock()
-		held, known := b.viewers[ref]
+		held, known := b.refs[ref]
 		if known {
 			b.mu.Unlock()
-			return held == viewer
+			return held.viewer == viewer
 		}
 		if b.claimed == nil {
 			b.claimed = make(chan struct{})
@@ -344,10 +366,11 @@ type dockerBuildSolver struct {
 	control.UnimplementedControlServer
 	backend control.ControlClient
 	node    node
-	// viewer is the delegated socket's owner ("" for the host's socket) and
-	// builds whose each build is.
-	viewer string
-	builds *dockerBuildRefs
+	// viewer is the delegated socket's owner ("" for the host's socket),
+	// owner whom its builds count against (requestOwner), and builds whose
+	// each build is.
+	viewer, owner string
+	builds        *dockerBuildRefs
 	// cacheNS: see buildCacheNamespace; "" leaves the request as it is.
 	cacheNS string
 	// scope is whose image names the build's image exporters write
@@ -564,7 +587,7 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 				return nil, status.Error(codes.AlreadyExists, "the build ref is another build's")
 			}
 		}
-		release, err := s.builds.claim(ref, s.viewer)
+		release, err := s.builds.claim(ref, s.viewer, s.owner)
 		if err != nil {
 			return nil, err
 		}

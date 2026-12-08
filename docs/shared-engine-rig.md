@@ -1249,6 +1249,8 @@ The guest raises these at boot, since each one stops containers well before CPU 
 | containers per delegated socket | 64 | 256 |
 | gateway relay connections | 128 a port, 128 a family, 512 in all | 512 a port, 512 a family, 4096 in all |
 | exec records | 4096 on the engine, refused while that many ended less than 5 minutes ago | 16384 on the engine, 4096 a job, 1024 a container, none refused while one has ended ([below](#exec-records)) |
+| `docker events` streams open at once | 64 on the engine | 256 on the engine, 16 a job, 64 for the machine's own requests ([below](#event-streams-and-build-refs)) |
+| builds running or ended in the last minute | 256 a delegated socket; a header family and the machine's own requests unbounded | 256 a job (a delegated socket or a header family), 2048 for the machine's own requests, 8192 on the engine |
 
 ### Exec records
 
@@ -1257,10 +1259,17 @@ Every `docker exec` leaves a record that `docker exec inspect` (and every client
 Now:
 
 - a container's removal frees its records, and its exit ends its execs (one still running reads exit 137, until containerd reports its own);
-- an exec never started is freed 5 minutes after its create, an ended one 5 minutes after its end while there is room;
+- an exec never started is freed 5 minutes after its create, an ended one 5 minutes after its end while there is room. Unlike dockerd, which keeps an exec that was never started for as long as its container lives, an exec created and not started goes after 5 minutes, or after 30 s when its table is full. An exec whose container exits while it runs reads exit 137 until its relay records the exit containerd reports, which is a moment later;
 - each record counts in three tables: its container's (1024 records), its job's (4096 records and 16 MiB of commands and environment; a job is a delegated socket's owner or an `X-Micropod-Family`, and requests on the machine's socket with neither share one) and the engine's (16384 records, 64 MiB). A create that finds one full first frees that table's oldest ended records, however young, then its execs created more than 30 s ago and never started, down to 7/8 of the limit. It is refused (409) only when what is left is all running or just created, with a message naming the table: `this container has 1024 unfinished execs, …`, `this job's containers hold 4096 of the engine's 5120 exec records, …`, `the engine holds 16384 exec records, …`. One job can fill its own share and no more.
+- the engine's own table is freed owner by owner, the owner holding the most records first: its ended records, then its never-started ones, those created a moment ago included while it holds more than 1/16 of the table (1024). Owners that fill the engine with execs they never start lose those, not another job's exec that has just ended and is about to be inspected.
 
 A record of a typical exec is about 570 bytes (16384 of them about 9 MiB); a create's body can make one hold up to about 1.4 MiB, which is what the byte limits bound. `GET /micropod/metrics` reports the table as `exec_records`: `records`, `bytes`, `unstarted`, `running`, `finished`, `owners`, `containers`, the limits, `refused` by the limit met (`container`, `owner`, `owner_bytes`, `engine`, `engine_bytes`) and `dropped` by why (`evicted_finished`, `evicted_unstarted`, `expired_finished`, `expired_unstarted`, `container_removed`), counted since the engine started.
+
+### Event streams and build refs
+
+`docker events` streams (compose, Testcontainers and other watchers hold one open) are bounded for each owner as exec records are: 16 open at once for a job, 64 for requests on the machine's socket that name no family (what the whole engine allowed before), 256 on the engine. A refusal names the limit: `too many active Docker event streams: this job has 16 open, the most one job may have`, or `…: the engine serves 256, the most it serves at once`. `GET /micropod/metrics` reports them as `event_streams`: `open`, `owners`, the limits and `refused` by the limit met (`owner`, `engine`).
+
+The engine remembers whose each build solved through its socket is, while it runs and for a minute after, so that only that job can follow it. Each job, a delegated socket's owner or a header family, may have 256 such builds; the machine's own requests 2048; the engine 8192. A build past one is refused (`ResourceExhausted`) with the limit named: `this job has 256 builds running or ended in the last minute, the most one job may have; …`. Before, only a delegated socket was counted, and the engine had no bound.
 
 ## A container that thrashes at its memory limit
 

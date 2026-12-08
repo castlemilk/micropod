@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,10 +57,10 @@ func TestDockerEventsRouteFiltersComposeActorHistory(t *testing.T) {
 			t.Fatalf("invalid query %s returned %d with %d subscribers", path, w.Code, engine.events.subscribers())
 		}
 	}
-	if _, err := engine.events.subscribe(false, true); err != nil {
+	if _, err := engine.events.subscribe("", false, true); err != nil {
 		t.Fatal(err)
 	}
-	defer engine.events.unsubscribe()
+	defer engine.events.unsubscribe("")
 	w := httptest.NewRecorder()
 	engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1.47/info", nil))
 	var info struct{ NEventsListener int }
@@ -92,11 +93,11 @@ func TestDockerKillPublishesOnlyAnAcknowledgedRequest(t *testing.T) {
 			}}
 			engine := &dockerEngine{node: node{runtime: runtime}}
 			c := &dockerContainer{dockerRecord: dockerRecord{ID: "docker-id", Phase: "running", RuntimeID: "runtime-id"}, changed: make(chan struct{})}
-			cursor, err := engine.events.subscribe(false, true)
+			cursor, err := engine.events.subscribe("", false, true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer engine.events.unsubscribe()
+			defer engine.events.unsubscribe("")
 			done := make(chan error, 1)
 			go func() { done <- engine.stop(ctx, c, 0, "kill") }()
 			select {
@@ -220,5 +221,48 @@ func TestComposeForegroundSubscribesFromTheDaemonClock(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Fatalf("stream %d: events %v, want %v", i, got, want)
 		}
+	}
+}
+
+// GET /events counts a stream against the request's owner: the family its
+// header names on the machine's socket, a delegated socket's owner, and its
+// refusal (503) names the job's limit.
+func TestDockerEventStreamsCountAgainstTheRequestsOwner(t *testing.T) {
+	engine := &dockerEngine{}
+	owner := strings.Repeat("a", 64)
+	for _, key := range []string{"family job-b", "viewer " + owner} {
+		for range dockerEventStreamsPerOwner {
+			if _, err := engine.events.subscribe(key, false, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A finite replay: the stream answers and closes.
+	replay := "/v1.47/events?since=1&until=2"
+	get := func(family string, viewer string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, replay, nil)
+		if family != "" {
+			r.Header.Set(familyHeader, family)
+		}
+		if viewer != "" {
+			r = r.WithContext(withViewer(r.Context(), viewer))
+		}
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, r)
+		return w
+	}
+	for _, tc := range []struct{ family, viewer string }{{"job-b", ""}, {"", owner}} {
+		if w := get(tc.family, tc.viewer); w.Code != http.StatusServiceUnavailable ||
+			!strings.Contains(w.Body.String(), "too many active Docker event streams: this job has 16 open, the most one job may have") {
+			t.Fatalf("a stream of %+v past its share: %d %s", tc, w.Code, w.Body)
+		}
+	}
+	for _, tc := range []struct{ family, viewer string }{{"job-c", ""}, {"", ""}, {"", strings.Repeat("b", 64)}} {
+		if w := get(tc.family, tc.viewer); w.Code != http.StatusOK {
+			t.Fatalf("a stream of %+v: %d %s", tc, w.Code, w.Body)
+		}
+	}
+	if n := engine.events.subscribers(); n != 2*dockerEventStreamsPerOwner {
+		t.Fatalf("%d streams open after the replays, want %d", n, 2*dockerEventStreamsPerOwner)
 	}
 }

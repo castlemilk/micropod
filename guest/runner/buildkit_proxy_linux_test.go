@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -705,7 +706,7 @@ func TestExtraRoutesAndVersionCapabilities(t *testing.T) {
 // What a delegated socket can make the engine keep of its builds is bounded:
 // a Solve the proxy refuses records no build (and so reaches no build's
 // progress), a ref longer than buildkitMaxRef is refused before anything,
-// and a socket holds at most buildkitRefsPerSocket refs, while another
+// and a socket holds at most buildkitRefsPerOwner refs, while another
 // socket and the host's are not held to its count.
 func TestADelegatedSocketsBuildRefsAreBounded(t *testing.T) {
 	old := buildkitRefWait
@@ -720,7 +721,7 @@ func TestADelegatedSocketsBuildRefsAreBounded(t *testing.T) {
 	refs := func() int {
 		host.engine.builds.mu.Lock()
 		defer host.engine.builds.mu.Unlock()
-		return len(host.engine.builds.viewers)
+		return len(host.engine.builds.refs)
 	}
 
 	bad := []*control.Exporter{{Type: "moby", Attrs: map[string]string{"name": "Bad Tag!"}}}
@@ -744,13 +745,13 @@ func TestADelegatedSocketsBuildRefsAreBounded(t *testing.T) {
 		t.Fatalf("refused Solves reached buildkitd %d times and left %d refs", n, refs())
 	}
 
-	for i := range buildkitRefsPerSocket {
+	for i := range buildkitRefsPerOwner {
 		if _, err := a.Solve(ctx, &control.SolveRequest{Ref: fmt.Sprintf("a-%d", i)}); err != nil {
 			t.Fatalf("build %d of a socket: %v", i, err)
 		}
 	}
 	if _, err := a.Solve(ctx, &control.SolveRequest{Ref: "one-too-many"}); code(err) != codes.ResourceExhausted {
-		t.Errorf("a socket's build past %d: %v", buildkitRefsPerSocket, err)
+		t.Errorf("a socket's build past %d: %v", buildkitRefsPerOwner, err)
 	}
 	if _, err := b.Solve(ctx, &control.SolveRequest{Ref: "b-1"}); err != nil {
 		t.Errorf("another socket's build: %v", err)
@@ -758,8 +759,8 @@ func TestADelegatedSocketsBuildRefsAreBounded(t *testing.T) {
 	if _, err := control.NewControlClient(host.client(t)).Solve(ctx, &control.SolveRequest{Ref: "host-1"}); err != nil {
 		t.Errorf("the host's build: %v", err)
 	}
-	if n := refs(); n != buildkitRefsPerSocket+2 {
-		t.Errorf("%d build refs recorded, want %d", n, buildkitRefsPerSocket+2)
+	if n := refs(); n != buildkitRefsPerOwner+2 {
+		t.Errorf("%d build refs recorded, want %d", n, buildkitRefsPerOwner+2)
 	}
 }
 
@@ -1042,5 +1043,104 @@ func TestAnUntrustedSocketsBuildsKeepTheirCacheMountsApart(t *testing.T) {
 	}
 	if c, _ := solved(); len(c) != 0 {
 		t.Errorf("a solve without a frontend got attributes: %v", c)
+	}
+}
+
+// Build refs count against their owner (requestOwner), a header family's as
+// a delegated socket's, and the engine keeps at most buildkitRefsLimit; each
+// refusal names the limit it met.
+func TestBuildRefsAreSharedOutByOwnerAndBoundedOnTheEngine(t *testing.T) {
+	refused := func(err error, message string) {
+		t.Helper()
+		if st, _ := status.FromError(err); st.Code() != codes.ResourceExhausted || st.Message() != message {
+			t.Fatalf("claim past a limit: %v, want ResourceExhausted %q", err, message)
+		}
+	}
+	var b dockerBuildRefs
+	claim := func(owner string, n int) {
+		t.Helper()
+		for range n {
+			if _, err := b.claim(engineID(), "", owner); err != nil {
+				t.Fatalf("build of %q: %v", owner, err)
+			}
+		}
+	}
+	claim("family job-c", buildkitRefsPerOwner)
+	_, err := b.claim("one-too-many", "", "family job-c")
+	refused(err, "this job has 256 builds running or ended in the last minute, the most one job may have; start the next once one has ended")
+	claim("family job-d", 1)
+	claim("", buildkitRefsMachineShare)
+	_, err = b.claim("one-too-many", "", "")
+	refused(err, "the machine's own requests (no job's socket or family) have 2048 builds running or ended in the last minute, "+
+		"the most they may have; start the next once one has ended")
+
+	for i := 0; len(b.refs) < buildkitRefsLimit; i++ {
+		claim(fmt.Sprintf("family filler-%d", i/buildkitRefsPerOwner), 1)
+	}
+	_, err = b.claim("past-the-engine", "", "family late")
+	refused(err, "the engine holds 8192 builds running or ended in the last minute, the most it keeps; start the next once one has ended")
+	b.forget(func() string {
+		for ref := range b.refs {
+			return ref
+		}
+		return ""
+	}(), "")
+	if _, err := b.claim("past-the-engine", "", "family late"); err != nil {
+		t.Fatalf("a build once one was forgotten: %v", err)
+	}
+}
+
+// A Solve on the machine's socket that names a family (X-Micropod-Family)
+// counts against that family, as a delegated socket's does against its
+// owner: its 257th build in a minute is refused, while the machine's own
+// and another family's are not.
+func TestAHeaderFamilysBuildRefsAreBounded(t *testing.T) {
+	oldKey := imageScopeSecretPath
+	imageScopeSecretPath = t.TempDir() + "/image-scope.key" // a header family's image names are keyed by it
+	t.Cleanup(func() { imageScopeSecretPath = oldKey })
+	host := newProxyHarness(t)
+	familyClient := func(family string) control.ControlClient {
+		t.Helper()
+		conn, _ := host.upgrade(t, "/grpc", http.Header{familyHeader: {family}})
+		if conn == nil {
+			t.Fatal("upgrade refused")
+		}
+		used := false
+		cc, err := grpc.NewClient("passthrough:///docker", grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+				if used {
+					return nil, errors.New("the hijacked connection is gone")
+				}
+				used = true
+				return conn, nil
+			}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cc.Close() })
+		return control.NewControlClient(cc)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := familyClient("job-c")
+	for i := range buildkitRefsPerOwner {
+		if _, err := c.Solve(ctx, &control.SolveRequest{Ref: fmt.Sprintf("c-%d", i)}); err != nil {
+			t.Fatalf("build %d of the family: %v", i, err)
+		}
+	}
+	if _, err := c.Solve(ctx, &control.SolveRequest{Ref: "one-too-many"}); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("the family's build past %d: %v", buildkitRefsPerOwner, err)
+	}
+	if _, err := familyClient("job-d").Solve(ctx, &control.SolveRequest{Ref: "d-1"}); err != nil {
+		t.Fatalf("another family's build: %v", err)
+	}
+	if _, err := control.NewControlClient(host.client(t)).Solve(ctx, &control.SolveRequest{Ref: "host-1"}); err != nil {
+		t.Fatalf("the machine's own build: %v", err)
+	}
+	host.engine.builds.mu.Lock()
+	held := maps.Clone(host.engine.builds.held)
+	host.engine.builds.mu.Unlock()
+	if held["family job-c"] != buildkitRefsPerOwner || held["family job-d"] != 1 || held[""] != 1 {
+		t.Fatalf("refs held by owner: %v", held)
 	}
 }

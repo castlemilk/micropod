@@ -23,8 +23,8 @@ func renameFixture(t *testing.T) (*dockerEngine, *dockerContainer, *dockerContai
 }
 
 func renameEvents(s *dockerEngine) []dockerEvent {
-	cursor, _ := s.events.subscribe(true, false)
-	defer s.events.unsubscribe()
+	cursor, _ := s.events.subscribe("", true, false)
+	defer s.events.unsubscribe("")
 	var out []dockerEvent
 	for {
 		e, ok, _ := s.events.read(&cursor)

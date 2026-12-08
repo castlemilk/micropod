@@ -500,3 +500,72 @@ func TestPollingExecsOfEightContainersNeverMeetTheLimit(t *testing.T) {
 		t.Fatalf("after %d polls: refused %v, %d records", polls, refused, records)
 	}
 }
+
+// A full engine is relieved from the owner holding the most first, its
+// execs created a moment ago included while it holds more than 1/16 of the
+// table: owners that fill it with execs they never start lose those, and
+// another job's exec that has just ended, and is about to be inspected,
+// stays. Running execs stay, and so does a small owner's young one.
+func TestTheEngineIsRelievedFromTheOwnerHoldingTheMost(t *testing.T) {
+	x := newExecTestEngine()
+	asVictim := withRequestFamily(context.Background(), "victim")
+	victimDB := x.container("victim-db", "")
+	ended := x.mustCreate(t, asVictim, victimDB)
+	x.begin(t, ended)
+	x.finish(ended, 5) // its stream ends; the inspect is still to come
+	young := x.mustCreate(t, asVictim, victimDB)
+
+	engineLimit, share, perContainer := execLimits[execEngine].records, execLimits[execOwner].records, execLimits[execContainer].records
+	var hostile []string
+	var running []string
+	left := engineLimit - 2
+	for j := 0; left > 0; j++ {
+		owner := engineID()
+		hostile = append(hostile, "viewer "+owner)
+		ctx := withViewer(context.Background(), owner)
+		var c *dockerContainer
+		for k := range min(share, left) {
+			if k%perContainer == 0 {
+				c = x.container("hostile-"+string(rune('a'+j))+"-"+string(rune('0'+k/perContainer)), owner)
+			}
+			id := x.mustCreate(t, ctx, c)
+			if j == 0 && k < perContainer {
+				x.begin(t, id)
+				running = append(running, id)
+			}
+			left--
+		}
+	}
+	if _, _, records := x.counts(); records != engineLimit {
+		t.Fatalf("%d records, want the engine full at %d", records, engineLimit)
+	}
+
+	x.mustCreate(t, asVictim, victimDB)
+	if status, _, exit := x.inspect(t, ended); status != http.StatusOK || exit != 5 {
+		t.Fatalf("the victim's ended exec answers %d exit %d, want 200 exit 5", status, exit)
+	}
+	if status, running, _ := x.inspect(t, young); status != http.StatusOK || running {
+		t.Fatalf("the victim's young exec answers %d running %v", status, running)
+	}
+	x.begin(t, young)
+	for _, id := range running {
+		if status, running, _ := x.inspect(t, id); status != http.StatusOK || !running {
+			t.Fatalf("a running exec answers %d running %v", status, running)
+		}
+	}
+	lowWater := execLimits[execEngine].lowWater().records
+	if _, dropped, records := x.counts(); dropped["evicted_unstarted"] != uint64(engineLimit-lowWater+1) ||
+		dropped["evicted_finished"] != 0 || records != lowWater {
+		t.Fatalf("dropped %v, %d records", dropped, records)
+	}
+	// Taken evenly from the largest: what each hostile owner holds now
+	// differs by one at most.
+	least, most := engineLimit, 0
+	for _, key := range hostile {
+		n := x.execTable.owners[key].records
+		least, most = min(least, n), max(most, n)
+	}
+	if most-least > 1 || most > share-(engineLimit-lowWater)/len(hostile)+1 {
+		t.Fatalf("hostile owners hold %d to %d records", least, most)
+	}
+}
