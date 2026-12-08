@@ -909,10 +909,6 @@ var cacheFeatures = []string{
 	"unit-explain",    // GET /micropod/caches/explain
 	"eviction-policy", // the policy's eviction object
 	"live-trim",       // the engine can live-trim in-use Go build caches (whether it does: liveTrim)
-	// Live trim also runs under copy-on-write views, behind the quarantine
-	// and its re-checks (caches_livetrim_linux.go); an engine without it
-	// keeps a unit held through a view whole.
-	"live-trim-views",
 }
 
 // handleCacheTrim serves POST /micropod/caches/trim: one pass to a target, as

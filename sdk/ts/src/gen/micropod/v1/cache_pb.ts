@@ -925,8 +925,9 @@ export type CacheEvictionPolicy = Message<"micropod.v1.CacheEvictionPolicy"> & {
   /**
    * In-use Go build caches give up entries nobody used within
    * live_trim_idle_seconds (false: they stay whole while held).
-   * Experimental and off by default: on for one rig at a time, by the
-   * rollout guide in docs/shared-engine-rig.md.
+   * Experimental and off by default; only for units held by writers bound to
+   * the store, never through copy-on-write views (every holder on a rig with
+   * the sealed Go store).
    * Changed only on the owner's private socket, as are
    * live_trim_idle_seconds, protected_scopes and tools' live_trim.
    *

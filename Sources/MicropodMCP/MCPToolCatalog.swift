@@ -405,8 +405,8 @@ enum MCPToolCatalog {
                 .boolean(
                     "live_trim",
                     "Experimental: let in-use Go build caches give up entries unused for the idle age (off by "
-                        + "default; on for one rig at a time, by the rollout guide in docs/shared-engine-rig.md). "
-                        + "Accepted only over the owner's API socket."),
+                        + "default; only units held by writers bound to the store, never through copy-on-write views, "
+                        + "as on a rig with the sealed Go store). Accepted only over the owner's API socket."),
                 .duration(
                     "live_trim_idle_seconds",
                     "How long an entry must be unused for a trim (6h to 7d; 24h). Accepted only over the owner's "

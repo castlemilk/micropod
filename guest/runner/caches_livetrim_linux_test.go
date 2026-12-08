@@ -416,12 +416,16 @@ func TestLiveTrimHonoursViewsAndHoldersItCannotSee(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteTrimHolder("v", "gobuild", lock, trimHolder{mode: trimHolderView, upper: upper})
-	// A view's copied-up and whited-out entries are honoured (the guards
-	// around the removal: TestLiveTrimLooksAtHoldersThatAttachMidPass, and
-	// on a real overlay TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData).
-	if g := liveTrimGateFor(r.eng.cachePolicy.get(), "v", "gobuild"); !g.OK || g.Views != 1 {
+	// A unit held through a view stays whole, and says why.
+	if a := trim(); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "copy-on-write view(s) of the store are mounted") || !strings.Contains(a.Why, "recycled") {
+		t.Fatalf("view holder with views refused: %+v", a)
+	}
+	if g := liveTrimGateFor(r.eng.cachePolicy.get(), "v", "gobuild"); g.OK || g.Views != 1 {
 		t.Fatalf("gate under a view: %+v", g)
 	}
+	// The groundwork behind the switch: a view's copied-up and whited-out
+	// entries are honoured.
+	useLiveTrimUnderViews(t)
 	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -773,6 +777,14 @@ func TestJanitorLiveTrimsTheHeldGoBuildCacheThatFilledTheDisk(t *testing.T) {
 	}
 }
 
+// useLiveTrimUnderViews turns the view path on for one test (the engine
+// never does).
+func useLiveTrimUnderViews(t *testing.T) {
+	t.Helper()
+	liveTrimUnderViews = true
+	t.Cleanup(func() { liveTrimUnderViews = false })
+}
+
 // useLiveTrimPace shortens a live trim's batches and its wait for a holder,
 // and clears the test hooks afterwards.
 func useLiveTrimPace(t *testing.T, batch int, wait time.Duration) {
@@ -882,6 +894,7 @@ func TestLiveTrimLooksAtHoldersThatAttachMidPass(t *testing.T) {
 
 	t.Run("a view it learns of", func(t *testing.T) {
 		r, entries := setup(t, "mview", 6)
+		useLiveTrimUnderViews(t)
 		upper := t.TempDir()
 		used := filepath.Base(entries[4])
 		writeAged(t, filepath.Join(upper, used[:2], used), 0, 0)
@@ -924,6 +937,35 @@ func TestLiveTrimLooksAtHoldersThatAttachMidPass(t *testing.T) {
 		}
 	})
 
+	t.Run("a holder in another process", func(t *testing.T) {
+		r, entries := setup(t, "mforeign", 200)
+		liveTrimBatch = 4096
+		orig := liveTrimHolders
+		t.Cleanup(func() { liveTrimHolders = orig })
+		taken := 0
+		liveTrimBeforeTake = func(string) {
+			if taken++; taken == 10 {
+				// A scheduler job binds the store: no generation moves.
+				liveTrimHolders = func(scope, unit string) ([]flockHolder, error) {
+					hs, err := orig(scope, unit)
+					return append(hs, flockHolder{pid: os.Getpid() + 100000}), err
+				}
+			}
+		}
+		a := prune(t, r, "mforeign")
+		if !strings.Contains(a.Why, "another process") {
+			t.Fatalf("action %+v", a)
+		}
+		for _, p := range entries {
+			if !exists(p) {
+				t.Fatalf("%s went with a holder in another process", p)
+			}
+		}
+		if m := r.eng.metrics.cache.snapshot(); m["cache_live_trim_restored"] == uint64(0) {
+			t.Fatal("nothing was taken out before the holder was seen")
+		}
+	})
+
 	t.Run("a holder that never shows up", func(t *testing.T) {
 		r, entries := setup(t, "mghost", 4)
 		liveTrimBeforeRemoval = func([]string) {
@@ -948,6 +990,7 @@ func TestLiveTrimLooksAtHoldersThatAttachMidPass(t *testing.T) {
 // bound to writers alone needs none.
 func TestLiveTrimDropsDentriesOnlyForViews(t *testing.T) {
 	r := newLiveRig(t, 1<<40, 4*mib, `{"eviction":{"unitCapPct":0,"liveTrim":true}}`)
+	useLiveTrimUnderViews(t)
 	r.hold("dw")
 	r.entry("dw", 1, 4096, 30*time.Hour)
 	if _, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0); err != nil {
@@ -982,16 +1025,29 @@ func TestLiveTrimDropsDentriesOnlyForViews(t *testing.T) {
 	}
 }
 
-// What a trim interrupted by a crash left in quarantine goes at the engine's
-// start, before any container.
-func TestLiveTrimQuarantineIsEmptiedAtStart(t *testing.T) {
-	useFence(t, "boot-a")
-	dir := filepath.Join(liveTrimQuarantineDir(), "s.gobuild.abc")
-	for _, n := range []string{"aa-d", "bb-a"} {
-		writeAged(t, filepath.Join(dir, n), 10, time.Hour)
+// What a trim interrupted by a crash left in quarantine goes back into its
+// store at the engine's start, before any container, never over an entry of
+// the same name; what cannot go back is removed.
+func TestLiveTrimQuarantineIsPutBackAtStart(t *testing.T) {
+	r := newLiveRig(t, 1<<40, 4*mib, `{}`)
+	kept := r.entry("qs", 1, 64, 30*time.Hour) // makes the store and shard 00
+	name := func(n int) string { return fmt.Sprintf("%064x-d", n) }
+	pass := filepath.Join(liveTrimQuarantineDir(), "qs.gobuild.abc123")
+	writeAged(t, filepath.Join(pass, name(2)), 64, 30*time.Hour)                          // goes back
+	writeAged(t, filepath.Join(pass, name(1)), 7, 30*time.Hour)                           // its name is taken
+	writeAged(t, filepath.Join(pass, "ff"+name(3)[2:]), 64, 30*time.Hour)                 // its shard is gone
+	writeAged(t, filepath.Join(pass, "README"), 1, 0)                                     // no entry's name
+	writeAged(t, filepath.Join(liveTrimQuarantineDir(), "gone.gobuild.x", name(4)), 1, 0) // no store
+	restored, removed := sweepLiveTrimQuarantine()
+	if restored != 1 || removed != 4 {
+		t.Fatalf("restored %d, removed %d", restored, removed)
 	}
-	if n := sweepLiveTrimQuarantine(); n != 2 {
-		t.Fatalf("swept %d", n)
+	back := filepath.Join(cacheRoot, "scopes/qs/gobuild/00", name(2))
+	if st, err := os.Stat(back); err != nil || st.Size() != 64 {
+		t.Fatalf("the entry did not go back: %v", err)
+	}
+	if st, _ := os.Stat(kept); st.Size() != 64 {
+		t.Fatal("an entry was put back over the store's own")
 	}
 	if entries, _ := os.ReadDir(liveTrimQuarantineDir()); len(entries) != 0 {
 		t.Fatalf("left %d", len(entries))

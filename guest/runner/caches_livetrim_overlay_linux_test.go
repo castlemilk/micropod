@@ -59,6 +59,8 @@ func requireGuestOverlay(t *testing.T) {
 	prev := cacheViewFeatureOptions
 	cacheViewFeatureOptions = guestOverlayFeatures
 	t.Cleanup(func() { cacheViewFeatureOptions = prev })
+	// The view path is off in the engine; these tests guard it.
+	useLiveTrimUnderViews(t)
 }
 
 // overlayCase is one view kind over a store with three old entries.

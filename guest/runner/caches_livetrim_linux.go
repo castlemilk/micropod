@@ -43,27 +43,32 @@ import (
 //     out of live trim.
 //
 // So a live trim needs every LOCK_SH holder of the unit's lock (/proc/locks)
-// to be one this engine recorded as a direct writer or a view
-// (noteTrimHolder), none of them read-only. Who holds a unit changes while a
-// trim runs, and a view's entries can be looked up before the trim and copied
-// up during it, so the removal is guarded (liveTrimGoBuild):
+// to be one this engine recorded as a direct writer, none of them read-only,
+// none in another process. A unit held through a copy-on-write view stays
+// whole (liveTrimUnderViews, off): it goes when its holders are recycled.
+// Who holds a unit changes while a trim runs, so the removal is guarded
+// (liveTrimGoBuild):
 //
-//   - a view is recorded with its upper before it is mounted, and every
-//     shared lock taken, holder recorded or holder dropped moves the unit's
-//     generation (trimHolders.gen): the trim compares it before every entry
-//     and runs its gate again when it moved, waiting a moment for a start
-//     between its lock and its view, and stops, putting back what it took
-//     out, when the gate no longer passes;
+//   - a holder is recorded before its view is mounted, and every shared lock
+//     taken, holder recorded or holder dropped moves the unit's generation
+//     (trimHolders.gen): the trim compares it before every entry and runs
+//     its gate again when it moved, waiting a moment for a start between its
+//     lock and its view; it reads /proc/locks again every
+//     liveTrimLocksEvery entries for holders in other processes, which move
+//     no generation; and it stops, putting back what it took out, when the
+//     gate no longer passes;
 //   - an entry is never unlinked from the store where it is: it is renamed
 //     into a quarantine directory on the same filesystem (a go command
-//     looking it up then misses, as for any trimmed entry), the dentry cache
-//     is dropped so no view keeps a stale dentry that could still copy it up,
-//     the gate is run again and every view's upper is looked at once more,
-//     and only then is it unlinked, or renamed back when a view copied it up
-//     or a writer refreshed it meanwhile. Entries a view copies up after
-//     their unlink through a dentry pinned by an open file (the only case
-//     the drop cannot reach) are counted as orphans
-//     (cache_live_trim_orphans) and logged.
+//     looking it up then misses, as for any trimmed entry), the gate is run
+//     again, and only then is it unlinked, or renamed back when a writer
+//     refreshed it meanwhile. Engine start puts back what a crash left there.
+//
+// The view path (a view's upper checked before and after, the dentry-cache
+// drop) is groundwork behind the switch: it does not close every window (a
+// dentry held by an open file, mapping, executable or cwd survives the drop,
+// and a later touch through it copies up an unlinked inode, which the
+// one-shot orphan check cannot see), and docs/shared-engine-rig.md lists what
+// would have to be true before it is enabled.
 
 // trimHolderMode is how a holder of a live-trimmable unit reaches its store.
 type trimHolderMode int
@@ -266,6 +271,16 @@ type liveTrimGate struct {
 	untracked bool
 }
 
+// liveTrimUnderViews lets a live trim run while copy-on-write views of the
+// store are mounted. It stays off, and nothing outside the engine's own tests
+// turns it on: live trim applies to units held by writers bound to the store
+// only, and a unit held through views is released by recycling its holders.
+// The view path below (holders recorded before their mount, the generation,
+// the quarantine and its settle) is groundwork that also guards the
+// direct-writer path; docs/shared-engine-rig.md lists what would have to be
+// true before it is enabled.
+var liveTrimUnderViews = false
+
 // liveTrimHolders reads who holds a unit (tests replace it).
 var liveTrimHolders = func(scope, unit string) ([]flockHolder, error) {
 	return flockHoldersOf(unitLockPath(scope, unit))
@@ -318,6 +333,8 @@ func liveTrimGateFor(pol cachePolicy, scope, unit string) liveTrimGate {
 	switch {
 	case g.Foreign > 0:
 		g.Why = fmt.Sprintf("%d holder(s) in another process (a scheduler job), whose use of entries the engine cannot see", g.Foreign)
+	case g.Views > 0 && !liveTrimUnderViews:
+		g.Why = fmt.Sprintf("%d copy-on-write view(s) of the store are mounted: live trim applies only to units held by writers bound to the store, and a unit held through views goes when its holders are recycled", g.Views)
 	case g.ReadOnly > 0:
 		g.Why = fmt.Sprintf("%d container(s) read it bound read-only, where Go cannot record what it uses", g.ReadOnly)
 	case g.Holders > g.Direct+g.Views:
@@ -397,6 +414,10 @@ var (
 	// it looks.
 	liveTrimHolderWait = 2 * time.Second
 	liveTrimHolderPoll = 20 * time.Millisecond
+	// liveTrimLocksEvery is how many entries a trim takes out between two
+	// readings of /proc/locks: a holder in another process (a scheduler job)
+	// moves no generation, and is seen only there.
+	liveTrimLocksEvery = 64
 )
 
 // liveTrimSafeRemoval is the quarantine, the dentry-cache drop and the
@@ -434,23 +455,54 @@ var dropDentryCaches = func() error {
 // reach. The engine's start empties it (sweepLiveTrimQuarantine).
 func liveTrimQuarantineDir() string { return filepath.Join(cacheRoot, ".livetrim") }
 
-// sweepLiveTrimQuarantine removes what a live trim interrupted by a crash or a
-// stop left in quarantine (engine start, before any container: no view any
-// longer refers to an entry there, and each was chosen to go). It returns how
-// many entries went.
-func sweepLiveTrimQuarantine() int {
+// sweepLiveTrimQuarantine puts back what a live trim interrupted by a crash
+// or a stop left in quarantine (engine start, before any container): each
+// pass directory is <scope>.<unit>.<random>, and each entry goes back into
+// its shard (the first two characters of its name) of that unit's store,
+// never over an entry of that name. What cannot go back (its store or shard
+// gone, the name taken, a name that is not an entry's) is removed. It
+// returns how many entries went back and how many were removed.
+func sweepLiveTrimQuarantine() (restored, removed int) {
 	dir := liveTrimQuarantineDir()
 	passes, err := os.ReadDir(dir)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	n := 0
 	for _, p := range passes {
-		entries, _ := os.ReadDir(filepath.Join(dir, p.Name()))
-		n += len(entries)
-		os.RemoveAll(filepath.Join(dir, p.Name()))
+		path := filepath.Join(dir, p.Name())
+		entries, _ := os.ReadDir(path)
+		q, qerr := openDirNoFollowPath(path)
+		var store *os.File
+		if scope, rest, ok := strings.Cut(p.Name(), "."); ok && qerr == nil && scopeName.MatchString(scope) {
+			if i := strings.LastIndex(rest, "."); i > 0 {
+				if kind, uid, ok := parseCacheUnit(rest[:i]); ok {
+					store, _ = openDirNoFollowPath(filepath.Join(cacheRoot, "scopes", scope, cacheStoreSub(kind, uid)))
+				}
+			}
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if store != nil && sealedEntryName.MatchString(name) {
+				if shard, err := openDirNoFollow(int(store.Fd()), name[:2], filepath.Join(store.Name(), name[:2])); err == nil {
+					err = unix.Renameat2(int(q.Fd()), name, int(shard.Fd()), name, unix.RENAME_NOREPLACE)
+					shard.Close()
+					if err == nil {
+						restored++
+						continue
+					}
+				}
+			}
+			removed++
+		}
+		if store != nil {
+			store.Close()
+		}
+		if q != nil {
+			q.Close()
+		}
+		os.RemoveAll(path)
 	}
-	return n
+	return restored, removed
 }
 
 // liveTrimJob is one live trim of one unit's Go build cache store.
@@ -553,7 +605,7 @@ func liveTrimGoBuild(ctx context.Context, job liveTrimJob) (liveTrimOutcome, err
 		q.Close()
 		os.RemoveAll(qPath)
 	}()
-	next := 0
+	next, looked := 0, 0
 	for next < len(cands) && lt.out.stopped == "" && ctx.Err() == nil && !lt.reached() {
 		var batch []liveTrimCandidate
 		var batchBytes uint64
@@ -565,6 +617,13 @@ func liveTrimGoBuild(ctx context.Context, job liveTrimJob) (liveTrimOutcome, err
 			}
 			if trimHoldersGen(job.scope, job.unit) != lt.gen && !lt.regate() {
 				break
+			}
+			if looked++; looked%liveTrimLocksEvery == 0 {
+				if g := liveTrimGateFor(job.pol, job.scope, job.unit); g.OK {
+					lt.adopt(g)
+				} else if !lt.regate() {
+					break
+				}
 			}
 			next++
 			if !lt.stillCold(c) || lt.inView(c) {

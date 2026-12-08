@@ -199,7 +199,7 @@ final class CacheEvictionCommandsTests: XCTestCase {
         )
         XCTAssertFalse(pinnedLine.contains("--live-trim on"), "live trim is experimental: never the advice")
         XCTAssertTrue(CacheCommands.liveTrimLine("off").hasPrefix("off (experimental"))
-        XCTAssertTrue(CacheCommands.liveTrimLine("on").contains("where their holders allow it"))
+        XCTAssertTrue(CacheCommands.liveTrimLine("on").contains("copy-on-write views"))
         XCTAssertTrue(
             CacheCommands.unitState(decoded[0]).hasPrefix("in-use,over-cap(+"), CacheCommands.unitState(decoded[0]))
         XCTAssertEqual(CacheCommands.unitState(decoded[1]), "idle,protected")
