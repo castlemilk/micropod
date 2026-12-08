@@ -96,6 +96,20 @@ func viewerOf(ctx context.Context) string {
 	return v
 }
 
+// requestOwner is whom a request counts against in what the engine shares
+// out by owner (registry reads, exec records): a delegated socket's owner,
+// else the family a request on the machine's socket names, else the
+// machine's own requests ("").
+func requestOwner(ctx context.Context) string {
+	if v := viewerOf(ctx); v != "" {
+		return "viewer " + v
+	}
+	if f := requestFamilyOf(ctx); f != "" {
+		return "family " + f
+	}
+	return ""
+}
+
 // family is the container that answers for c on a delegated socket: the
 // creator of a container made through one, else c itself.
 func (c *dockerContainer) family() string {
