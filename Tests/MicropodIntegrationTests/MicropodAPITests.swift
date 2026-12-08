@@ -77,7 +77,11 @@ final class MicropodAPITests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(250))
         }
-        throw XCTSkip("API server did not come up")
+        // A failure, not a skip: the binary is built and the port is the
+        // test's own, so a server that never answers is the test's to report
+        // (a skip counts as run, and hid it).
+        server.terminate()
+        throw APIServerDidNotStart(port: port)
     }
 
     /// Replaces the running server with one whose mock CLI emulates a stopped
@@ -2374,4 +2378,10 @@ enum RawHTTP {
         }
         return out
     }
+}
+
+/// The API server a test started never answered /health.
+private struct APIServerDidNotStart: Error, CustomStringConvertible {
+    let port: UInt16
+    var description: String { "the API server on 127.0.0.1:\(port) did not answer /health within 10 s" }
 }
