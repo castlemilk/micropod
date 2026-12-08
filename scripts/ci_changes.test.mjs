@@ -12,7 +12,7 @@ import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:pa
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
     CONTROL, JOB_INPUTS, MACOS_TESTS, OUTPUTS, SHELL_CHECKED, SWIFT_READS, SWIFT_UNREAD, chooseBase, classify, decide,
-    environmentOfThisRunner, parseNameStatus, runsOn, within,
+    environmentOfThisRunner, githubIO, parseNameStatus, runsOn, within,
 } from "./ci_changes.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -163,6 +163,24 @@ test("a record commit skips each suite on a recent run of it on today's image", 
 
 test("pull requests are decided the same way, from the base branch's history", () => {
     assert.equal(decide(io({ event: "pull_request", parents: "merge base pr" })).recordOnly, true);
+});
+
+test("GitHub is asked each question once, however many outputs need its answer", () => {
+    const calls = [];
+    const call = (args) => {
+        calls.push(args.slice(0, 3).join(" "));
+        if (args.some((a) => a.includes("/annotations"))) return "rig-image\n";
+        if (args.some((a) => a.includes("/jobs"))) return JSON.stringify([{ id: 7, name: "build-test (part 1)",
+            conclusion: "success", status: "completed", labels: ["micropod-ci-swift"], startedAt: "2026-12-08T00:00:00Z" }]);
+        return JSON.stringify([101, 102]);
+    };
+    const io = githubIO(call);
+    for (let i = 0; i < 3; i++) {
+        io.jobs(101);
+        io.environment(7);
+        io.currentEnvironment("micropod-ci-swift");
+    }
+    assert.deepEqual([...new Set(calls)].length, calls.length, `repeated: ${calls.join("; ")}`);
 });
 
 test("a skip needs a run of that job no older than 7 days", () => {
