@@ -465,6 +465,9 @@ final class APIHandlers: Sendable {
             case ("caches", .post) where segments == ["v1", "caches", "trim"]:
                 return try encodeJSONResponse(200, try await trimCaches(body: request.body))
 
+            case ("caches", .post) where segments == ["v1", "caches", "reclaim"]:
+                return try encodeJSONResponse(200, try await reclaimCacheDisks(body: request.body))
+
             case ("caches", .get) where segments == ["v1", "caches", "policy"]:
                 return try encodeJSONResponse(200, try cachePolicyRead())
 
@@ -1591,6 +1594,21 @@ extension APIHandlers {
                 message: "cache trim: unit '\(unit)' must be a cache kind (gobuild) or kind.u<uid> (pip.u1000)")
         }
         return request
+    }
+
+    static let cacheReclaimFields: Set<String> = ["system", "budgetSeconds"]
+
+    /// `POST /v1/caches/reclaim`'s body: `system` also reclaims the OS disk;
+    /// `budgetSeconds` bounds it (the default and the most: the policy's pass
+    /// budget). Both are optional, and an empty body is `{}`.
+    static func cacheReclaimRequest(_ body: Data) throws -> HVFCacheReclaimRequest {
+        let fields = try RequestFields(
+            body.isEmpty ? Data("{}".utf8) : body, allowed: cacheReclaimFields, what: "cache reclaim")
+        let budget = try fields.int64("budgetSeconds")
+        if let budget, budget <= 0 {
+            throw BadRequest(message: "cache reclaim: budgetSeconds must be positive")
+        }
+        return HVFCacheReclaimRequest(system: try fields.bool("system") ?? false, budgetSeconds: budget)
     }
 
     /// The keys of `eviction` and of each of its scopes and tools: a key

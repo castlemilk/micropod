@@ -587,6 +587,9 @@ func unitLock(scope, unit string, exclusive bool) (*os.File, error) {
 		f.Close()
 		return nil, err
 	}
+	if !exclusive {
+		noteUnitShared(scope, unit) // a holder a running live trim must look at
+	}
 	return f, nil
 }
 

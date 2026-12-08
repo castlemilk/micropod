@@ -207,8 +207,9 @@ struct MicropodCLI {
           ci docker|run|snapshot|job         run builds, compose stacks, cached & native OCI jobs
 
         Observability & configuration:
-          cache status|ls|explain|dedupe|prune|policy
-                                             unified L0/L1 cache usage, diagnosis, pruning & proxy policy
+          cache status|ls|explain|pressure|dedupe|prune|reclaim|policy
+                                             unified L0/L1 cache usage, diagnosis, pruning, space for the
+                                             Mac & proxy policy
           telemetry init|show|set|validate   manage YAML config (~/.micropod/observability.yaml)
           telemetry enable|disable <target>  toggle prometheus, otlp, or tracing (live on VM!)
           telemetry health|metrics           live engine/workload health, Prometheus & OTLP metrics

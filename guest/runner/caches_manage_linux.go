@@ -110,6 +110,12 @@ type cacheUnitUsage struct {
 	// live-trim idle age (with stats): what a live trim could take from it
 	// while it is in use.
 	ColdBytes uint64 `json:"coldBytes,omitempty"`
+	// ViewUpperBytes is what the views of the unit hold in their uppers on
+	// the cache disk (with stats): trusted writers' new entries over the
+	// sealed store, which reach the store only when each container exits.
+	// It is not in Bytes, and no pass can free it (pinned as view-upper).
+	ViewUpperBytes uint64 `json:"viewUpperBytes,omitempty"`
+	viewUppers     []viewUpper
 	// CapBytes is the most the unit may hold (cacheUnitCap; 0: no cap) and
 	// OverCapBytes what it holds above that.
 	CapBytes     uint64 `json:"capBytes,omitempty"`
@@ -137,6 +143,8 @@ type cacheTotals struct {
 	DirtyCount   int    `json:"dirtyCount"`
 	L0Bytes      uint64 `json:"l0Bytes"`
 	L1Bytes      uint64 `json:"l1Bytes"`
+	// ViewUpperBytes: the units' ViewUpperBytes, beside TotalBytes.
+	ViewUpperBytes uint64 `json:"viewUpperBytes,omitempty"`
 }
 
 type cacheBudgetStatus struct {
@@ -301,14 +309,16 @@ func unitLockHeld(scope, unit string) bool {
 }
 
 func walkDirUsage(dir string) (diskBytes, logicalBytes, files uint64, lastWritten int64) {
-	diskBytes, logicalBytes, files, lastWritten, _ = walkDirUsageCold(dir, time.Time{})
+	diskBytes, logicalBytes, files, lastWritten, _ = walkDirUsageCold(dir, time.Time{}, nil)
 	return
 }
 
 // walkDirUsageCold is walkDirUsage that also sums, when cutoff is set, the
 // bytes of the Go build-cache entries (<shard>/<hex>-a|-d) not used since
-// cutoff, as a live trim counts them (liveTrimGoBuild).
-func walkDirUsageCold(dir string, cutoff time.Time) (diskBytes, logicalBytes, files uint64, lastWritten int64, cold uint64) {
+// cutoff, as a live trim counts them (liveTrimGoBuild): an entry viewed
+// reports as copied up by a view of the store is not counted, since a live
+// trim leaves it.
+func walkDirUsageCold(dir string, cutoff time.Time, viewed func(shard, name string) bool) (diskBytes, logicalBytes, files uint64, lastWritten int64, cold uint64) {
 	coldDir := "" // an executable entry (a directory) that is cold
 	isEntry := func(p string) bool {
 		rel, err := filepath.Rel(dir, p)
@@ -316,7 +326,8 @@ func walkDirUsageCold(dir string, cutoff time.Time) (diskBytes, logicalBytes, fi
 			return false
 		}
 		shard, name, ok := strings.Cut(rel, "/")
-		return ok && len(shard) == 2 && !strings.Contains(name, "/") && (strings.HasSuffix(name, "-a") || strings.HasSuffix(name, "-d"))
+		ok = ok && len(shard) == 2 && !strings.Contains(name, "/") && (strings.HasSuffix(name, "-a") || strings.HasSuffix(name, "-d"))
+		return ok && (viewed == nil || !viewed(shard, name))
 	}
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -364,6 +375,22 @@ func walkDirUsageCold(dir string, cutoff time.Time) (diskBytes, logicalBytes, fi
 		return nil
 	})
 	return diskBytes, logicalBytes, files, lastWritten, cold
+}
+
+// unitLastUsed is when a container last attached to or let go of a unit (its
+// .used stamp, touched at both), else when its store last changed.
+func unitLastUsed(scope, unit string) int64 {
+	if st, err := os.Stat(filepath.Join(cacheRoot, ".meta", scope, unit+".used")); err == nil {
+		return st.ModTime().Unix()
+	}
+	kind, uid, ok := parseCacheUnit(unit)
+	if !ok {
+		return 0
+	}
+	if st, err := os.Stat(filepath.Join(cacheRoot, "scopes", scope, cacheStoreSub(kind, uid))); err == nil {
+		return st.ModTime().Unix()
+	}
+	return 0
 }
 
 func discoverCacheUnits() (map[string][]string, []cacheUnitUsage) {
@@ -432,13 +459,7 @@ func discoverCacheUnits() (map[string][]string, []cacheUnitUsage) {
 				continue
 			}
 			relSub := cacheStoreSub(kind, uid)
-			storeDir := filepath.Join(cacheRoot, "scopes", scope, relSub)
-			var lastUsed int64
-			if st, err := os.Stat(filepath.Join(cacheRoot, ".meta", scope, unit+".used")); err == nil {
-				lastUsed = st.ModTime().Unix()
-			} else if st, err := os.Stat(storeDir); err == nil {
-				lastUsed = st.ModTime().Unix()
-			}
+			lastUsed := unitLastUsed(scope, unit)
 			_, dirty := markedGuard(scope, cacheUnitGuards(scope, unit))
 			out = append(out, cacheUnitUsage{
 				Scope:        scope,
@@ -468,7 +489,7 @@ func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
 	totals.UnitCount = len(units)
 	evp := pol.eviction()
 	diskTotal, diskFree, diskOK := cacheDiskSpace()
-	coldCutoff := time.Now().Add(-evp.liveTrimIdle())
+	coldCutoff := cacheClock.cutoff(evp.liveTrimIdle())
 	if includeStats {
 		cacheWalks.Add(1)
 	}
@@ -477,12 +498,12 @@ func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
 		u.LiveTrim, _ = evp.liveTrimFor(u.Kind)
 		u.Protected, _ = evp.protected(u.Scope)
 		if includeStats {
-			dir := filepath.Join(cacheRoot, u.Path)
 			var cutoff time.Time
 			if u.LiveTrim {
 				cutoff = coldCutoff
 			}
-			u.Bytes, u.LogicalBytes, u.Files, u.LastWrittenUnix, u.ColdBytes = walkDirUsageCold(dir, cutoff)
+			measureUnit(u, cutoff)
+			totals.ViewUpperBytes += u.ViewUpperBytes
 		}
 		if c, _ := cacheUnitCap(pol, diskTotal, u.Kind); c > 0 {
 			u.CapBytes = c
@@ -888,6 +909,7 @@ var cacheFeatures = []string{
 	"unit-explain",    // GET /micropod/caches/explain
 	"eviction-policy", // the policy's eviction object
 	"live-trim",       // the engine can live-trim in-use Go build caches (whether it does: liveTrim)
+	"cache-reclaim",   // POST /micropod/caches/reclaim
 }
 
 // handleCacheTrim serves POST /micropod/caches/trim: one pass to a target, as
@@ -1241,7 +1263,8 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	// false keeps its in-use units whole; nothing turns live trim on.
 	liveOn := req.Live == nil || *req.Live
 	liveIdle := evp.liveTrimIdle()
-	liveCutoff := now.Add(-liveIdle)
+	// Idle ages leave out the time the Mac slept (cacheClock).
+	liveCutoff := cacheClock.cutoff(liveIdle)
 	// One measurement per janitor pass: a later round reuses what the last
 	// one left (pruneResult.after) instead of walking every store again.
 	var snap cacheInspection
@@ -1430,12 +1453,24 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		} else if g := liveTrimGateFor(pol, u.Scope, u.Unit); !g.OK {
 			pinWhy = inUseWhy(u.Scope, u.Unit, "no live trim now: "+g.Why)
 		} else {
-			fb, ff, err := liveTrimGoBuild(ctx, filepath.Join(cacheRoot, u.Path), g.uppers, liveCutoff, trim, req.DryRun)
+			lt, err := liveTrimGoBuild(ctx, liveTrimJob{
+				scope: u.Scope, unit: u.Unit, dir: filepath.Join(cacheRoot, u.Path), pol: pol, gate: g,
+				cutoff: liveCutoff, target: trim, dryRun: req.DryRun,
+			})
 			if err != nil {
 				log.Printf("cache prune %s/%s: live trim: %v", u.Scope, u.Unit, err)
 			}
+			fb, ff := lt.freedBytes, lt.freedFiles
+			if !req.DryRun {
+				s.metrics.cache.recordLiveTrimSafety(lt)
+			}
 			pin = pinInUseRecent
 			pinWhy = fmt.Sprintf("in use; every entry left was used within the live-trim idle age (%s)", shortDuration(liveIdle))
+			if lt.stopped != "" {
+				pin = pinInUse
+				pinWhy = inUseWhy(u.Scope, u.Unit, "the live trim stopped: "+lt.stopped)
+				log.Printf("cache prune %s/%s: live trim stopped after %d entries: %s", u.Scope, u.Unit, ff, lt.stopped)
+			}
 			if ff > 0 {
 				count(key)
 				res.FreedBytes += fb
@@ -1449,7 +1484,11 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 					s.metrics.cache.recordEvicted(cacheEvictionRecord{Unix: now.Unix(), Scope: u.Scope, Unit: u.Unit, Bytes: fb, Files: ff, Reason: reason, Partial: true, Live: true})
 					s.metrics.cache.recordLiveTrim(fb, ff)
 				}
-				addAction(cachePruneAction{Scope: u.Scope, Unit: u.Unit, Action: act, Files: ff, Bytes: fb, Reason: reason})
+				stopped := ""
+				if lt.stopped != "" {
+					stopped = "stopped: " + lt.stopped
+				}
+				addAction(cachePruneAction{Scope: u.Scope, Unit: u.Unit, Action: act, Files: ff, Bytes: fb, Reason: reason, Why: stopped})
 				if trim == 0 || fb < trim {
 					// What it kept: entries used within the idle age.
 					h := hold(u.Scope)
@@ -1563,6 +1602,15 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 			return fb
 		}
 
+		// A janitor pass's later rounds decide from its first round's
+		// measurement: a unit a container used (and let go) since then is not
+		// the idle unit it measured, and stays this pass. Read under the
+		// unit's locks, so no start can use it after.
+		if !explicitWipe && unitLastUsed(u.Scope, u.Unit) > u.LastUsedUnix {
+			closeMounts(locks)
+			skipped(u, "skipped-recent", pinRecent, "used since this pass measured it", u.Bytes)
+			return 0
+		}
 		act := "would-evict"
 		if req.DryRun {
 			closeMounts(locks)
@@ -1628,7 +1676,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		// unused for capIdle, so a store used between ephemeral jobs is not
 		// wiped and rebuilt every pass.
 		if capsMode || need > 0 {
-			capIdleCutoff := now.Add(-evp.capIdle()).Unix()
+			capIdleCutoff := cacheClock.cutoff(evp.capIdle()).Unix()
 			capOf := func(u cacheUnitUsage) uint64 { c, _ := cacheUnitCap(pol, diskTotal, u.Kind); return c }
 			over := func(u cacheUnitUsage) uint64 {
 				if c := capOf(u); c > 0 && u.Bytes > c {
@@ -1652,6 +1700,20 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 				}
 				mustFree := freed < need
 				switch {
+				case u.Kind == "gobuild" && !u.InUse && u.LastUsedUnix >= liveCutoff.Unix():
+					// Released within the idle age: a reader's view marked
+					// what it used in its own upper only (its exit copies
+					// that into the store, copyViewUseTimes, but not what a
+					// view of an older engine or a crash left), so no entry
+					// counts as unused for the idle age before the unit
+					// itself has been idle that long.
+					key := u.Scope + "/" + u.Unit
+					if !tried[key] {
+						tried[key] = true
+						skipped(u, "skipped-recent", pinRecent, fmt.Sprintf(
+							"over its %s cap, but released within the idle age (%s): its entries count as used until it has been idle that long",
+							gibs(cap), shortDuration(liveIdle)), u.Bytes)
+					}
 				case u.Kind == "gobuild":
 					// In use, evict hands it to live trim (inUse); idle, its
 					// partial trim takes only entries unused for the idle age.
@@ -1765,6 +1827,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	}
 	if !req.DryRun && (res.FreedBytes > 0 || res.EvictedUnits > 0 || res.FreedFiles > 0) {
 		s.metrics.cache.recordEviction(res.EvictedUnits, res.FreedFiles, res.FreedBytes, reason)
+		cacheReclaim.noteFreed(res.FreedBytes) // toward the janitor's next reclaim
 	}
 	if !req.DryRun && res.SkippedDirty > 0 {
 		s.metrics.cache.recordSkippedDirty(res.SkippedDirty)

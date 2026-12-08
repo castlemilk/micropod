@@ -190,6 +190,9 @@ final class MCPArgumentsTests: XCTestCase {
         XCTAssertEqual(property("cache_policy_set", "mode")["enum"], .array([.string("auto"), .string("off")]))
         XCTAssertEqual(property("cache_dedupe", "buckets")["type"], .string("integer"))
         XCTAssertEqual(property("cache_dedupe", "buckets")["maximum"], .number(256))
+        XCTAssertEqual(property("cache_reclaim", "system")["type"], .string("boolean"))
+        XCTAssertEqual(
+            property("cache_reclaim", "budget_seconds")["type"], .array([.string("integer"), .string("string")]))
         XCTAssertEqual(property("runtime_mode", "mode")["enum"], .array([.string("container"), .string("sandbox")]))
     }
 }

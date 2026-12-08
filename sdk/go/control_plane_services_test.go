@@ -81,6 +81,15 @@ func (c *controlPlane) TrimCaches(_ context.Context, r *connect.Request[micropod
 	return connect.NewResponse(&micropodv1.PruneCachesResponse{DryRun: !r.Msg.GetApply(), TargetReached: &reached}), nil
 }
 
+func (c *controlPlane) ReclaimCacheDisks(_ context.Context, r *connect.Request[micropodv1.ReclaimCacheDisksRequest]) (*connect.Response[micropodv1.ReclaimCacheDisksResponse], error) {
+	c.saw(r.Spec().Procedure)
+	disks := []*micropodv1.CacheDiskReclaim{{Disk: "cache", Ranges: int32(r.Msg.GetBudgetSeconds()), Complete: true}}
+	if r.Msg.GetSystem() {
+		disks = append(disks, &micropodv1.CacheDiskReclaim{Disk: "system"})
+	}
+	return connect.NewResponse(&micropodv1.ReclaimCacheDisksResponse{DiscardedBytes: 1 << 30, Disks: disks}), nil
+}
+
 func (c *controlPlane) ExplainCacheUnit(_ context.Context, r *connect.Request[micropodv1.ExplainCacheUnitRequest]) (*connect.Response[micropodv1.CacheUnitExplain], error) {
 	c.saw(r.Spec().Procedure)
 	return connect.NewResponse(&micropodv1.CacheUnitExplain{Usage: &micropodv1.CacheUnit{Scope: r.Msg.GetScope(), Unit: r.Msg.GetUnit()}, Evictable: "live-trim"}), nil
@@ -326,6 +335,12 @@ func TestClientReachesEveryControlPlaneRPC(t *testing.T) {
 			must(err)
 			if !trimmed.Msg.GetDryRun() || !trimmed.Msg.GetTargetReached() {
 				t.Fatalf("TrimCaches: %v", trimmed.Msg)
+			}
+			system, budget := true, int64(90)
+			reclaimed, err := c.ReclaimCacheDisks(ctx, connect.NewRequest(&micropodv1.ReclaimCacheDisksRequest{System: &system, BudgetSeconds: &budget}))
+			must(err)
+			if reclaimed.Msg.GetDiscardedBytes() != 1<<30 || len(reclaimed.Msg.GetDisks()) != 2 || reclaimed.Msg.GetDisks()[0].GetRanges() != 90 {
+				t.Fatalf("ReclaimCacheDisks: %v", reclaimed.Msg)
 			}
 			unitExplain, err := c.ExplainCacheUnit(ctx, connect.NewRequest(&micropodv1.ExplainCacheUnitRequest{Scope: "ci", Unit: "gobuild"}))
 			must(err)

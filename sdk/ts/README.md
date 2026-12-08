@@ -123,5 +123,8 @@ change, never a version: `CacheService.GetCacheStatus` answers `features`
   asked to.
 - `cache-trim` before `TrimCaches` (an older host answers `unimplemented`;
   the host itself refuses with `failed_precondition` for an older engine).
+- `cache-reclaim` before `ReclaimCacheDisks` (an older host answers
+  `unimplemented`; the host itself refuses with `failed_precondition` for an
+  older engine, and while another reclaim runs).
 - `live-trim` says the engine can live-trim; whether it does is the policy's
   `live_trim` setting (`GetCacheStatus.live_trim`, `"on"` or `"off"`).

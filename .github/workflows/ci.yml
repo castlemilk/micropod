@@ -528,7 +528,19 @@ jobs:
           go vet ./...
           # As root, with the module and build caches setup-go restored
           # (root's own are empty: every module downloaded, everything compiled).
-          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" go test ./...
+          # MICROPOD_REQUIRE_OVERLAY: the tests that need a real overlayfs
+          # with the guest's features (metacopy, index) and the right to drop
+          # the dentry cache fail here rather than skip.
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" MICROPOD_REQUIRE_OVERLAY=1 go test ./...
+      # Live trim under real overlayfs views (the EIO a metadata-only
+      # copy-up without its data gives, and the guards that prevent it),
+      # again verbosely, so the log shows each case ran and what it read.
+      - name: Live trim on a real overlay
+        run: |
+          set -euo pipefail
+          cd guest/runner
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" MICROPOD_REQUIRE_OVERLAY=1 \
+            go test -count=1 -v -run 'TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore' .
 
   # Micropod's docker command (dockercli/, a Go module of its own, shipped in
   # the app as micropod-docker): gofmt, vet, its tests (the no-Docker-

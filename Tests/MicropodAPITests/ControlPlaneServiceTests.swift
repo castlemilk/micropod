@@ -378,7 +378,9 @@ final class ControlPlaneServiceTests: XCTestCase {
         let guest = try FakeCacheGuest(path: layout.dockerSocket.path)
         defer { guest.stop() }
         let api = await makeHandlers()
-        let features = ["cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim"]
+        let features = [
+            "cache-pressure", "cache-trim", "unit-explain", "eviction-policy", "live-trim", "cache-reclaim",
+        ]
         let status = await rest(api, .get, "/v1/caches").json
         XCTAssertEqual(status["features"] as? [String], features)
         XCTAssertEqual(status["liveTrim"] as? String, "off", "the setting, apart from the capabilities")
@@ -417,6 +419,159 @@ final class ControlPlaneServiceTests: XCTestCase {
         XCTAssertEqual(trimmed.json["targetReached"] as? Bool, true)
         let action = try XCTUnwrap((trimmed.json["actions"] as? [[String: Any]])?.last)
         XCTAssertEqual(Set(action.keys), ["scope", "unit", "action", "bytes", "pin", "why"])
+
+        // A reclaim is the owner's (its socket).
+        let reclaimed = reply(
+            await RequestOrigin.$ownerSocket.withValue(true) {
+                await api.handle(
+                    HTTPRequest(
+                        method: .post, path: "/v1/caches/reclaim", query: [:], body: Data("{}".utf8),
+                        headers: ["content-type": "application/json"]))
+            })
+        XCTAssertEqual(reclaimed.status, 200)
+        XCTAssertEqual(Set(reclaimed.json.keys), ["discardedBytes", "disks"])
+        let disk = try XCTUnwrap((reclaimed.json["disks"] as? [[String: Any]])?.first)
+        XCTAssertEqual(Set(disk.keys), ["disk", "path", "discardedBytes", "ranges", "durationMs", "complete"])
+        let janitor = try XCTUnwrap(status["janitor"] as? [String: Any])
+        let lastReclaim = try XCTUnwrap(janitor["lastReclaim"] as? [String: Any])
+        XCTAssertEqual(Set(lastReclaim.keys), ["unix", "trigger", "discardedBytes", "disks"])
+    }
+
+    /// A reclaim gives the Mac back what the caches freed: Connect and REST
+    /// send the engine the body they were given and answer what it said, the
+    /// janitor's last reclaim and a pass's reclaimed bytes reach GET
+    /// /v1/caches, and a body the route does not take is refused by name
+    /// before the engine sees anything.
+    func testReclaimCacheDisksReachesTheEngineOverConnectAndREST() async throws {
+        let guest = try FakeCacheGuest(path: layout.dockerSocket.path)
+        defer { guest.stop() }
+        let api = await makeHandlers()
+        func sent() -> [[String: Any]] { guest.requests.filter { $0.path == "/micropod/caches/reclaim" }.map(\.json) }
+
+        // Over loopback TCP: refused, nothing sent.
+        let tcp = try await rpc(
+            api, "CacheService", "ReclaimCacheDisks", Micropod_V1_ReclaimCacheDisksRequest.with { $0.system = true })
+        XCTAssertEqual(tcp.json["code"] as? String, "permission_denied", "\(tcp.json)")
+        let tcpRest = reply(
+            await api.handle(
+                HTTPRequest(
+                    method: .post, path: "/v1/caches/reclaim", query: [:], body: Data(),
+                    headers: ["content-type": "application/json"])))
+        XCTAssertEqual(tcpRest.status, 403, String(decoding: tcpRest.body, as: UTF8.self))
+        XCTAssertTrue(sent().isEmpty, "a reclaim over loopback TCP reached the engine")
+        try await RequestOrigin.$ownerSocket.withValue(true) { try await reclaimsOnTheOwnerSocket(api, guest, sent) }
+    }
+
+    private func reclaimsOnTheOwnerSocket(
+        _ api: APIHandlers, _ guest: FakeCacheGuest, _ sent: () -> [[String: Any]]
+    ) async throws {
+
+        let reclaimed = try decoded(
+            Micropod_V1_ReclaimCacheDisksResponse.self,
+            try await rpc(
+                api, "CacheService", "ReclaimCacheDisks",
+                Micropod_V1_ReclaimCacheDisksRequest.with {
+                    $0.system = true
+                    $0.budgetSeconds = 90
+                }))
+        XCTAssertEqual(reclaimed.discardedBytes, 4 << 30)
+        XCTAssertEqual(reclaimed.disks.map(\.disk), ["cache", "system"])
+        XCTAssertEqual(reclaimed.disks.map(\.ranges), [95, 4])
+        XCTAssertEqual(reclaimed.disks.map(\.complete), [true, false])
+        XCTAssertEqual(reclaimed.disks.last?.path, "/var/lib/micropod/engine")
+        XCTAssertEqual(sent().last?["system"] as? Bool, true)
+        XCTAssertEqual(sent().last?["budgetSeconds"] as? Int, 90)
+        XCTAssertEqual(Set((sent().last ?? [:]).keys), ["system", "budgetSeconds"])
+
+        // An empty request (and REST's empty body) sends an empty one: the
+        // cache disk, within the policy's pass budget.
+        _ = try decoded(
+            Micropod_V1_ReclaimCacheDisksResponse.self,
+            try await rpc(
+                api, "CacheService", "ReclaimCacheDisks", Micropod_V1_ReclaimCacheDisksRequest(), binary: false))
+        XCTAssertEqual(sent().last?.isEmpty, true, "\(sent())")
+        for body in [Data(), Data(#"{"system":true,"budgetSeconds":90}"#.utf8)] {
+            let restReclaim = reply(
+                await api.handle(
+                    HTTPRequest(
+                        method: .post, path: "/v1/caches/reclaim", query: [:], body: body,
+                        headers: ["content-type": "application/json"])))
+            XCTAssertEqual(restReclaim.status, 200, String(decoding: restReclaim.body, as: UTF8.self))
+            if !body.isEmpty {
+                assertSameData(restReclaim.json, ControlPlaneJSON.reclaim(reclaimed), "POST /v1/caches/reclaim")
+            }
+        }
+        XCTAssertEqual(sent().count, 4)
+        XCTAssertEqual(sent()[2].isEmpty, true, "an empty body: \(sent()[2])")
+        XCTAssertEqual(sent()[3]["budgetSeconds"] as? Int, 90)
+
+        for (body, message) in [
+            (#"{"budget":90}"#, "unknown field 'budget'"),
+            (#"{"system":true,"disks":["cache"]}"#, "unknown field 'disks'"),
+            (#"{"budgetSeconds":0}"#, "budgetSeconds must be positive"),
+            (#"{"system":"yes"}"#, "system must be a boolean"),
+        ] {
+            let refused = reply(
+                await api.handle(
+                    HTTPRequest(
+                        method: .post, path: "/v1/caches/reclaim", query: [:], body: Data(body.utf8),
+                        headers: ["content-type": "application/json"])))
+            XCTAssertEqual(refused.status, 400, body)
+            XCTAssertTrue(String(decoding: refused.body, as: UTF8.self).contains(message), body)
+        }
+        let negative = try await rpc(
+            api, "CacheService", "ReclaimCacheDisks",
+            Micropod_V1_ReclaimCacheDisksRequest.with { $0.budgetSeconds = -1 })
+        XCTAssertEqual(negative.json["code"] as? String, "invalid_argument", "\(negative.json)")
+        XCTAssertEqual(sent().count, 4, "a refused request never reaches the engine")
+
+        // The janitor's side: a pass's reclaimed bytes, its last reclaim and
+        // the views' uppers.
+        let status = try decoded(
+            Micropod_V1_CacheStatus.self,
+            try await rpc(api, "CacheService", "GetCacheStatus", Micropod_V1_GetCacheStatusRequest()))
+        XCTAssertEqual(status.janitor.last.reclaimedBytes, 1 << 30)
+        XCTAssertTrue(status.janitor.hasLastReclaim)
+        XCTAssertEqual(status.janitor.lastReclaim.trigger, "janitor")
+        XCTAssertEqual(status.janitor.lastReclaim.discardedBytes, 1 << 30)
+        XCTAssertEqual(status.janitor.lastReclaim.disks.first?.ranges, 2)
+        XCTAssertFalse(status.janitor.lastReclaim.disks.first?.complete ?? true)
+        XCTAssertEqual(status.units.last?.viewUpperBytes, 512)
+        XCTAssertFalse(status.units.first?.hasViewUpperBytes ?? true, "absent where the engine sent none")
+        XCTAssertEqual(status.totals.viewUpperBytes, 512)
+        let restStatus = await rest(api, .get, "/v1/caches").json
+        assertSameData(restStatus, ControlPlaneJSON.status(status), "GET /v1/caches")
+        let janitor = try XCTUnwrap(restStatus["janitor"] as? [String: Any])
+        XCTAssertEqual((janitor["last"] as? [String: Any])?["reclaimedBytes"] as? Int, 1 << 30)
+        XCTAssertEqual((janitor["lastReclaim"] as? [String: Any])?["trigger"] as? String, "janitor")
+    }
+
+    /// Version skew, a new host and an engine before reclaims (it names the
+    /// cache features but not cache-reclaim, and has no reclaim route): a
+    /// reclaim is refused before anything is sent.
+    func testAReclaimIsNeverSentToAnEngineWithoutTheFeature() async throws {
+        try await RequestOrigin.$ownerSocket.withValue(true) { try await reclaimNeverSentWithoutTheFeature() }
+    }
+
+    private func reclaimNeverSentWithoutTheFeature() async throws {
+        let guest = try FakeCacheGuest(path: layout.dockerSocket.path, reclaim: false)
+        defer { guest.stop() }
+        let api = await makeHandlers()
+        let refused = try await rpc(
+            api, "CacheService", "ReclaimCacheDisks", Micropod_V1_ReclaimCacheDisksRequest.with { $0.system = true })
+        XCTAssertEqual(refused.json["code"] as? String, "failed_precondition", "\(refused.json)")
+        let message = refused.json["message"] as? String ?? ""
+        XCTAssertTrue(message.contains("nothing was sent") && message.contains("cache-reclaim"), message)
+        let rest = reply(
+            await api.handle(
+                HTTPRequest(
+                    method: .post, path: "/v1/caches/reclaim", query: [:], body: Data("{}".utf8),
+                    headers: ["content-type": "application/json"])))
+        XCTAssertNotEqual(rest.status, 200)
+        XCTAssertTrue(String(decoding: rest.body, as: UTF8.self).contains("cache-reclaim"))
+        XCTAssertEqual(
+            Set(guest.requests.map(\.path)), ["/micropod/caches/pressure"],
+            "only the feature list was asked for: no reclaim reached the engine")
     }
 
     /// Version skew, a new host and an older engine: the engine names no
@@ -1488,25 +1643,32 @@ private final class FakeCacheGuest: @unchecked Sendable {
                    "bytes":12345,"logicalBytes":20000,"files":3,"lastUsedUnix":1795700000,"inUse":false,"dirty":false},
                   {"scope":"proj","kind":"gobuild","unit":"gobuild","layer":"L1","path":"/micropod/cache/proj/gobuild",
                    "bytes":4096,"logicalBytes":4096,"files":1,"lastUsedUnix":1795700100,"inUse":true,
-                   "coldBytes":2048,"capBytes":3072,"overCapBytes":1024,"liveTrim":true}],
+                   "coldBytes":2048,"viewUpperBytes":512,"capBytes":3072,"overCapBytes":1024,"liveTrim":true}],
          "totals":{"totalBytes":16441,"logicalBytes":24096,"totalFiles":4,"scopeCount":2,"unitCount":2,"inUseCount":1,
-                   "l0Bytes":12345,"l1Bytes":4096,"dirtyCount":0},
+                   "l0Bytes":12345,"l1Bytes":4096,"dirtyCount":0,"viewUpperBytes":512},
          "budget":{"maxBytes":0,"minFreeBytes":0,"maxAgeDays":30,"utilizationPct":12.5},
          "evictions":{"evictions":2,"evictedUnits":1,"evictedFiles":7,"evictedBytes":9000,"lastSweepUnix":1795600000,
                       "lastSweepReason":"janitor"},
          "metrics":{"ignored":1},
          "discardedAtStart":null,"keptAtStart":["proj/gobuild"],
          "cacheDisk":{"state":"mounted","device":"/dev/vdb","mounted":true,"sizeBytes":2212347904,"freeBytes":2195435520},
-         "features":["cache-pressure","cache-trim","unit-explain","eviction-policy","live-trim"],"liveTrim":"off",
+         "features":\#(features),"liveTrim":"off",
          "pressure":\#(pressure),
          "janitor":{"intervalSeconds":300,"passBudgetSeconds":120,"nextRunUnix":1795700300,"running":false,
                     "last":{"unix":1795700000,"trigger":"pressure","durationMs":4200,"targetFreeBytes":2000000,
                             "freedBytes":9000,"freedFiles":7,"liveTrimmedBytes":2048,"units":1,
                             "skipped":{"in-use":{"units":1,"files":0,"bytes":12345}},"stoppedBy":"time-budget",
-                            "freeAfterBytes":2195435520},
+                            "freeAfterBytes":2195435520,"reclaimedBytes":1073741824},
                     "recent":[{"unix":1795600000,"trigger":"timer","durationMs":12,"freedBytes":0,"freedFiles":0,
-                               "units":0,"freeAfterBytes":2195435520}]}}
+                               "units":0,"freeAfterBytes":2195435520}],
+                    "lastReclaim":{"unix":1795700005,"trigger":"janitor","discardedBytes":1073741824,
+                                   "disks":[{"disk":"cache","path":"/var/lib/micropod/caches",
+                                             "discardedBytes":1073741824,"ranges":2,"durationMs":1500,
+                                             "complete":false}]}}}
         """#
+
+    static let features =
+        #"["cache-pressure","cache-trim","unit-explain","eviction-policy","live-trim","cache-reclaim"]"#
 
     static let pressure = #"""
         {"state":"critical","reason":"1.2 GiB free, under the 6.0 GiB floor","totalBytes":2212347904,
@@ -1515,7 +1677,7 @@ private final class FakeCacheGuest: @unchecked Sendable {
          "pinned":[{"scope":"default","unit":"gomod","bytes":12345,"reason":"in-use","why":"module source"},
                    {"scope":"proj","unit":"gobuild","bytes":2048,"reason":"in-use-recent"}],
          "needBytes":3000000,"stuck":true,"measuredUnix":1795700000,
-         "features":["cache-pressure","cache-trim","unit-explain","eviction-policy","live-trim"],"liveTrim":"off"}
+         "features":\#(features),"liveTrim":"off"}
         """#
 
     static let unitExplain = #"""
@@ -1537,15 +1699,25 @@ private final class FakeCacheGuest: @unchecked Sendable {
     /// An engine before the cache features: no `features` in its inventory,
     /// and no trim route (it answers 404 there).
     private let old: Bool
+    /// An engine with the cache features but before reclaims (0.17.0): no
+    /// `cache-reclaim` in its features, and no
+    /// reclaim route (it answers 404 there).
+    private let reclaim: Bool
 
     /// The inventory without the feature list.
     static var oldInventory: String {
         inventory.replacingOccurrences(of: #""features":["cache-pressure","cache-trim","#, with: #""ignored":["#)
     }
 
-    init(path: String, old: Bool = false) throws {
+    /// The features of an engine before reclaims.
+    static func withoutReclaim(_ json: String) -> String {
+        json.replacingOccurrences(of: #","cache-reclaim""#, with: "")
+    }
+
+    init(path: String, old: Bool = false, reclaim: Bool = true) throws {
         self.path = path
         self.old = old
+        self.reclaim = reclaim
         unlink(path)
         fd = socket(AF_UNIX, SOCK_STREAM, 0)
         var address = try RuntimeUnixSocket.address(path)
@@ -1615,7 +1787,8 @@ private final class FakeCacheGuest: @unchecked Sendable {
             reply = Data("OK".utf8)
         case "/micropod/caches":
             lock.withLock { seen.append(request) }
-            reply = Data((old ? Self.oldInventory : Self.inventory).utf8)
+            let inventory = old ? Self.oldInventory : Self.inventory
+            reply = Data((reclaim ? inventory : Self.withoutReclaim(inventory)).utf8)
         case "/micropod/caches/trim" where !old:
             lock.withLock { seen.append(request) }
             let dryRun = request.json["dryRun"] as? Bool ?? true
@@ -1636,7 +1809,21 @@ private final class FakeCacheGuest: @unchecked Sendable {
                     .utf8)
         case "/micropod/caches/pressure" where !old:
             lock.withLock { seen.append(request) }
-            reply = Data(Self.pressure.utf8)
+            reply = Data((reclaim ? Self.pressure : Self.withoutReclaim(Self.pressure)).utf8)
+        case "/micropod/caches/reclaim" where !old && reclaim:
+            lock.withLock { seen.append(request) }
+            // The cache disk, then the OS disk with system: one finished, one
+            // stopped by its budget.
+            var disks = [
+                #"{"disk":"cache","path":"/var/lib/micropod/caches","discardedBytes":3221225472,"ranges":95,"durationMs":3400,"complete":true}"#
+            ]
+            if request.json["system"] as? Bool == true {
+                disks.append(
+                    #"{"disk":"system","path":"/var/lib/micropod/engine","discardedBytes":1073741824,"ranges":4,"durationMs":90000,"complete":false}"#
+                )
+            }
+            let total = request.json["system"] as? Bool == true ? 4_294_967_296 : 3_221_225_472
+            reply = Data(#"{"discardedBytes":\#(total),"disks":[\#(disks.joined(separator: ","))]}"#.utf8)
         case "/micropod/caches/explain":
             lock.withLock { seen.append(request) }
             if request.query.contains("scope=proj"), request.query.contains("unit=gobuild") {

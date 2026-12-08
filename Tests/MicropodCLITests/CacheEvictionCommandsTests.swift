@@ -177,6 +177,18 @@ final class CacheEvictionCommandsTests: XCTestCase {
         XCTAssertTrue(line.contains("last pressure pass 1m ago: freed 50.00 GiB (50.00 GiB live-trimmed)"), line)
         XCTAssertTrue(line.contains("stopped by its time-budget"), line)
         XCTAssertTrue(line.hasSuffix("next in 3m"), line)
+        XCTAssertFalse(line.contains("reclaim"), "no reclaim yet: \(line)")
+        var reclaimed = j
+        reclaimed.lastReclaim = try JSONDecoder().decode(
+            HVFCacheReclaimRecord.self,
+            from: Data(
+                #"{"unix":1795999940,"trigger":"janitor","discardedBytes":12884901888,"disks":[{"disk":"cache","path":"/var/lib/micropod/caches","discardedBytes":12884901888,"ranges":95,"durationMs":3400,"complete":true}]}"#
+                    .utf8))
+        let withReclaim = CacheCommands.janitorLine(reclaimed, now: 1_796_000_060)
+        XCTAssertTrue(
+            withReclaim.contains("; last reclaim (janitor) 2m ago: discarded 12.00 GiB for the Mac to free"),
+            withReclaim)
+        XCTAssertTrue(withReclaim.hasSuffix("next in 3m"), withReclaim)
 
         let units = #"""
             [{"scope":"ci","kind":"gobuild","unit":"gobuild","layer":"L1","path":"scopes/ci/gobuild","bytes":69363000000,
@@ -225,5 +237,81 @@ final class CacheEvictionCommandsTests: XCTestCase {
             text.contains("HOLDERS:   3 (1 bound to the store, 2 copy-on-write view(s)); a live trim may run"), text)
         XCTAssertTrue(text.contains("CAP:       14.00 GiB (default (half the budget)), 50.60 GiB over"), text)
         XCTAssertTrue(text.contains("  - a container holds it"), text)
+        XCTAssertFalse(text.contains("UPPERS:"), "no view uppers reported: \(text)")
+        let upperInfo = try JSONDecoder().decode(
+            HVFCacheUnitExplain.self,
+            from: Data(
+                body.replacingOccurrences(of: #""coldBytes":60000000000,"#, with: #""viewUpperBytes":3221225472,"#)
+                    .utf8))
+        XCTAssertEqual(upperInfo.usage.viewUpperBytes, 3 << 30)
+        XCTAssertTrue(
+            CacheCommands.unitExplainLines(upperInfo).contains {
+                $0.hasPrefix("UPPERS:    3.00 GiB in its views' uppers") && $0.contains("no pass frees them")
+            })
+    }
+
+    /// `cache reclaim`: --system adds the OS disk, --budget bounds it, and
+    /// the body names only what was given.
+    func testReclaimFlags() throws {
+        let plain = try CacheCommands.reclaimRequest([])
+        XCTAssertFalse(plain.system)
+        XCTAssertNil(plain.budgetSeconds)
+        XCTAssertTrue(plain.body.isEmpty, "the cache disk, within the policy's pass budget: \(plain.body)")
+        let both = try CacheCommands.reclaimRequest(["--system", "--budget", "90s"])
+        XCTAssertTrue(both.system)
+        XCTAssertEqual(both.budgetSeconds, 90)
+        XCTAssertEqual(both.body["system"] as? Bool, true)
+        XCTAssertEqual(both.body["budgetSeconds"] as? Int64, 90)
+        XCTAssertEqual(try CacheCommands.reclaimRequest(["--budget=2m"]).budgetSeconds, 120)
+        for (bad, message) in [
+            (["--budget", "soon"], "--budget wants a duration"),
+            (["--budget", "0"], "--budget wants a duration"),
+            (["--all"], "unknown flag"),
+            (["cache"], "takes no positional arguments"),
+        ] {
+            XCTAssertThrowsError(try CacheCommands.reclaimRequest(bad), "\(bad)") { error in
+                XCTAssertTrue(error is UsageError, "\(bad): \(error)")
+                XCTAssertTrue("\(error)".contains(message), "\(message): \(error)")
+            }
+        }
+    }
+
+    /// `cache reclaim`'s text: one line per disk (finished, stopped by its
+    /// budget, failed, or taking no discards), then the total.
+    func testReclaimLinesSayWhatEachDiskGaveBack() throws {
+        let body = #"""
+            {"discardedBytes":14495514624,"disks":[
+             {"disk":"cache","path":"/var/lib/micropod/caches","discardedBytes":13207024435,"ranges":95,"durationMs":3400,
+              "complete":true},
+             {"disk":"system","path":"/var/lib/micropod/engine","discardedBytes":1288490189,"ranges":4,"durationMs":120000,
+              "complete":false}]}
+            """#
+        let res = try JSONDecoder().decode(HVFCacheReclaimResult.self, from: Data(body.utf8))
+        let lines = CacheCommands.reclaimLines(res)
+        XCTAssertEqual(lines.count, 3)
+        XCTAssertEqual(
+            lines[0], "cache disk (/var/lib/micropod/caches): discarded 12.30 GiB in 95 range(s), 3.4 s, complete")
+        XCTAssertEqual(
+            lines[1],
+            "OS disk (/var/lib/micropod/engine): discarded 1.20 GiB in 4 range(s), 120.0 s, stopped by its budget; "
+                + "the next reclaim resumes there")
+        XCTAssertTrue(lines[2].hasPrefix("TOTAL: discarded 13.50 GiB"), lines[2])
+
+        let failed = try JSONDecoder().decode(
+            HVFCacheDiskReclaim.self,
+            from: Data(
+                #"{"disk":"cache","path":"/var/lib/micropod/caches","discardedBytes":1073741824,"ranges":1,"durationMs":400,"complete":false,"error":"input/output error"}"#
+                    .utf8))
+        XCTAssertEqual(
+            CacheCommands.diskReclaimLine(failed),
+            "cache disk (/var/lib/micropod/caches): discarded 1.00 GiB in 1 range(s), 0.4 s, then failed: "
+                + "input/output error")
+        let unsupported = try JSONDecoder().decode(
+            HVFCacheDiskReclaim.self,
+            from: Data(
+                #"{"disk":"system","path":"/var/lib/micropod/engine","discardedBytes":0,"ranges":0,"durationMs":1,"complete":false,"error":"the filesystem takes no discards (operation not supported)","unsupported":true}"#
+                    .utf8))
+        XCTAssertEqual(
+            CacheCommands.diskReclaimLine(unsupported), "OS disk (/var/lib/micropod/engine): takes no discards")
     }
 }

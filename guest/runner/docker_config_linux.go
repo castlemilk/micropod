@@ -1270,6 +1270,10 @@ func (a *cacheAttachment) release() {
 		a.goView.store.Close()
 		a.goView.store = nil
 	}
+	if a.goView != nil && a.goView.readerStore != nil {
+		a.goView.readerStore.Close()
+		a.goView.readerStore = nil
+	}
 	releaseSealedPins(a.sealedPins)
 	a.sealedPins = nil
 	for _, p := range a.scratch {
@@ -1430,6 +1434,9 @@ func mountCacheOverlay(lowers []string, baseDir string, o cacheViewOptions) (str
 		}
 	}
 	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", strings.Join(lowers, ":"), upper, work)
+	if cacheViewFeatureOptions != "" {
+		opts += "," + cacheViewFeatureOptions
+	}
 	// volatile: a view's upper is discarded with the view and never mounted
 	// again (a view an earlier start left is removed above), so nothing in it
 	// needs to reach the disk. Without it every view's unmount syncs the
@@ -1450,6 +1457,13 @@ func mountCacheOverlay(lowers []string, baseDir string, o cacheViewOptions) (str
 	}
 	return merged, nil
 }
+
+// cacheViewFeatureOptions are overlay options every view is mounted with
+// beyond its directories. None: the guest kernel's module defaults are what
+// views run with (metacopy=Y, index=Y, redirect_dir=Y, xino_auto=Y,
+// /sys/module/overlay/parameters). A test on a host kernel whose defaults
+// differ sets them, so its views behave as the guest's.
+var cacheViewFeatureOptions = ""
 
 // writeTrimStamp writes Go's trim.txt (the time of the last trim, in Unix
 // seconds) into a view's upper directory, 0666 so any uid's go command can
@@ -1541,7 +1555,11 @@ type cacheUnitView struct {
 // lower.
 //
 // scopeDir nil is a reader's scope that does not exist: no store to read.
-func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st cacheStoreRef, storeScope, shimRoot string) (cacheUnitView, string) {
+// lock is the start's hold of the store (nil without one): the view is
+// recorded with its upper under it before it is mounted (noteTrimHolder), so
+// a live trim of the store knows the upper before anything can be copied up
+// into it.
+func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st cacheStoreRef, storeScope, shimRoot string, lock *os.File) (cacheUnitView, string) {
 	var lower *os.File
 	if scopeDir != nil {
 		var err error
@@ -1573,6 +1591,7 @@ func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st 
 		}
 		stamp := st.Kind == "gobuild" && plan.views.trimStamp
 		base := filepath.Join(shimRoot, "cow-"+storeScope+"-"+st.Unit)
+		noteTrimHolder(storeScope, st.Unit, lock, trimHolder{mode: trimHolderView, upper: filepath.Join(base, "upper"), who: shimContainer(shimRoot)})
 		merged, err := cacheOverlayMount(lowers, base, cacheViewOptions{stamp: stamp})
 		if err == nil {
 			root, openErr := openDirNoFollow(unix.AT_FDCWD, merged, merged)
@@ -1584,6 +1603,13 @@ func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st 
 				if st.Kind == "gobuild" {
 					a.sealedPins = append(a.sealedPins, sealed...)
 					a.goViewMounted(labels, stamp, merged, filepath.Join(base, "upper"))
+					if lower != nil {
+						// Its exit copies what it used into the store
+						// (copyViewUseTimes).
+						if fd, err := unix.Dup(int(lower.Fd())); err == nil {
+							a.goView.readerStore = os.NewFile(uintptr(fd), lower.Name())
+						}
+					}
 				}
 				return cacheUnitView{base: root, reader: true, cow: true}, ""
 			}
@@ -1801,7 +1827,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 				}
 			}
 			if !exists {
-				view, reason := a.openReaderView(plan, nil, st, storeScope, shimRoot)
+				view, reason := a.openReaderView(plan, nil, st, storeScope, shimRoot, nil)
 				if reason != "" {
 					a.skip(st.Kind, reason)
 					continue
@@ -1864,7 +1890,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 			if st.Kind == "gobuild" {
 				// The sealed store's generations below its own writes,
 				// which reach the store at its exit (openWriterView).
-				if wv, ok := a.openWriterView(plan, dir, storeScope, st, shimRoot); ok {
+				if wv, ok := a.openWriterView(plan, dir, storeScope, st, shimRoot, pin.lock); ok {
 					view = wv
 				}
 			}
@@ -1872,7 +1898,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 			// The view is made while the store is held; a reader that gets
 			// none lets go of the store at once.
 			var reason string
-			if view, reason = a.openReaderView(plan, scopeDir, st, storeScope, shimRoot); reason != "" {
+			if view, reason = a.openReaderView(plan, scopeDir, st, storeScope, shimRoot, pin.lock); reason != "" {
 				releasePins([]cachePin{pin})
 				a.skip(st.Kind, reason)
 				continue
@@ -1883,7 +1909,7 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 		views[storeScope+"/"+st.Unit] = view
 		// How Go reaches the store decides whether a live trim may take its
 		// cold entries while this start holds it (caches_livetrim_linux.go).
-		a.noteViewHolder(storeScope, st, pin, view)
+		a.noteViewHolder(storeScope, st, pin, view, shimRoot)
 		a.units = append(a.units, st.Unit)
 		a.stamped = append(a.stamped, cacheUnitPin{Scope: storeScope, Unit: st.Unit})
 	}

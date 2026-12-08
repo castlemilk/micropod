@@ -9,7 +9,7 @@ import SwiftProtobuf
 enum CacheTools {
     static let names: Set<String> = [
         "cache_status", "cache_ls", "cache_explain", "cache_dedupe", "cache_prune", "cache_policy", "cache_policy_set",
-        "cache_pressure", "cache_trim",
+        "cache_pressure", "cache_trim", "cache_reclaim",
         "runtime_mode", "rig_health", "update_hvf_status", "update_hvf_apply", "update_hvf_rollback",
         "machine_status", "machine_control", "rig_drain", "telemetry_health", "telemetry_issues", "telemetry_traces",
         "engine_stats",
@@ -84,6 +84,13 @@ enum CacheTools {
                 "CacheService", "TrimCaches", try trimRequest(args), as: Micropod_V1_PruneCachesResponse.self,
                 timeout: max(api.longCallSeconds, passWaitSeconds))
             return ControlPlaneJSON.text(ControlPlaneJSON.prune(result))
+        case "cache_reclaim":
+            // The API daemon sends it only to an engine that names the
+            // cache-reclaim feature (failed_precondition otherwise).
+            let result = try await api.unary(
+                "CacheService", "ReclaimCacheDisks", try reclaimRequest(args),
+                as: Micropod_V1_ReclaimCacheDisksResponse.self, timeout: max(api.longCallSeconds, passWaitSeconds))
+            return ControlPlaneJSON.text(ControlPlaneJSON.reclaim(result))
         case "cache_pressure":
             let pressure = try await api.unary(
                 "CacheService", "GetCachePressure",
@@ -284,8 +291,9 @@ enum CacheTools {
         return request
     }
 
-    /// The longest a prune or trim may take: the most a pass budget may be
-    /// (an hour) and a margin. The API daemon bounds it by the policy's own.
+    /// The longest a prune, trim or reclaim may take: the most a pass budget
+    /// may be (an hour) and a margin. The API daemon bounds it by the
+    /// policy's own.
     static let passWaitSeconds = 3660
 
     /// TrimCaches' request: a dry run unless `apply: true`; a target
@@ -313,6 +321,22 @@ enum CacheTools {
                     + "nothing was trimmed")
         }
         if args.bool("live") == false { request.live = false }
+        return request
+    }
+
+    /// ReclaimCacheDisks' request: the cache disk, and the OS disk with
+    /// `system: true`; `budget_seconds` bounds it (the policy's pass budget
+    /// by default, and at most).
+    static func reclaimRequest(_ args: MCPArguments) throws -> Micropod_V1_ReclaimCacheDisksRequest {
+        var request = Micropod_V1_ReclaimCacheDisksRequest()
+        if args.flag("system") { request.system = true }
+        if let budget = args.integer("budget_seconds") {
+            guard budget > 0 else {
+                throw MCPArgumentError(
+                    message: "cache_reclaim: budget_seconds must be positive (how long it may run); nothing was sent")
+            }
+            request.budgetSeconds = budget
+        }
         return request
     }
 

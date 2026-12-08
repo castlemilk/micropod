@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -41,6 +42,10 @@ type goViewState struct {
 	Whiteouts    *uint64 `json:"whiteouts,omitempty"`
 	// Moved: a writer's entries moved into its store.
 	Moved *uint64 `json:"moved,omitempty"`
+	// UsedCopied: entries a reader's view copied up metadata-only (Go
+	// marking them used) whose mtime its exit gave the store's entry
+	// (copyViewUseTimes).
+	UsedCopied *uint64 `json:"usedCopied,omitempty"`
 	// Harvest: what the sealed store's seeder made of this reader's exit
 	// (caches_seed_linux.go).
 	Harvest string `json:"harvest,omitempty"`
@@ -50,6 +55,8 @@ type goViewState struct {
 	// the view's directory there); store: the writer's store.
 	writerUpper string
 	store       *os.File
+	// readerStore: a reader view's store (its lower), for copyViewUseTimes.
+	readerStore *os.File
 }
 
 func (a *cacheAttachment) goViewReason(why string) {
@@ -99,7 +106,11 @@ func (a *cacheAttachment) sealedLowers(plan *cachePlan, shimRoot string) []seale
 // and its own writes go to its store at its exit (closeGoView), where it
 // holds the store pinned and marked as before. ok is false when there is no
 // sealed generation (or no overlay): the store is then bound as before.
-func (a *cacheAttachment) openWriterView(plan *cachePlan, store *os.File, storeScope string, st cacheStoreRef, shimRoot string) (cacheUnitView, bool) {
+//
+// lock is the start's hold of the unit: the view is recorded with its upper
+// under it before it is mounted (noteTrimHolder), so a live trim of the store
+// knows the upper before anything can be copied up into it.
+func (a *cacheAttachment) openWriterView(plan *cachePlan, store *os.File, storeScope string, st cacheStoreRef, shimRoot string, lock *os.File) (cacheUnitView, bool) {
 	sealed := a.sealedLowers(plan, shimRoot)
 	if len(sealed) == 0 {
 		return cacheUnitView{}, false
@@ -130,6 +141,7 @@ func (a *cacheAttachment) openWriterView(plan *cachePlan, store *os.File, storeS
 	}
 	var merged string
 	if err == nil {
+		noteTrimHolder(storeScope, st.Unit, lock, trimHolder{mode: trimHolderView, upper: upper, who: shimContainer(shimRoot)})
 		merged, err = cacheOverlayMount(lowers, filepath.Join(shimRoot, "cow-"+storeScope+"-"+st.Unit), cacheViewOptions{upperDir: upper, workDir: work})
 	}
 	var root *os.File
@@ -193,13 +205,90 @@ func (a *cacheAttachment) closeGoView(exit func(*goViewState) string) *goViewSta
 				log.Printf("cache view %s: move into the store: %v", v.merged, err)
 			}
 			v.Moved = &moved
-		case exit != nil:
-			v.Harvest = exit(v)
+		default:
+			// What the reader used, for the store's idle ages, before the
+			// exit hook may take the upper away and before release lets go
+			// of the store (and the live trim's record of this view).
+			if v.readerStore != nil {
+				n := copyViewUseTimes(v.upper, v.readerStore)
+				v.UsedCopied = &n
+			}
+			if exit != nil {
+				v.Harvest = exit(v)
+			}
 		}
 	}
 	out := *v
-	out.store = nil
+	out.store, out.readerStore = nil, nil
 	return &out
+}
+
+// copyViewUseTimes gives a reader view's store what the view used: every
+// <64 hex>-a|-d entry its upper holds as a metadata-only copy (Go marking it
+// used, which reaches only the view) gives the store's entry of that name
+// its mtime, when newer, and never later than now. Nothing is created and no
+// data is touched; the store's shards are opened without following
+// symlinks. It stops after goUpperCountLimit entries and returns how many
+// mtimes it copied.
+func copyViewUseTimes(upper string, store *os.File) uint64 {
+	up, err := openDirNoFollowPath(upper)
+	if err != nil {
+		return 0
+	}
+	defer up.Close()
+	names, _ := readDirFd(up)
+	now := time.Now()
+	var copied uint64
+	seen := 0
+	for _, name := range names {
+		if !sealedShardName.MatchString(name) || seen >= goUpperCountLimit {
+			continue
+		}
+		shard, err := openDirNoFollow(int(up.Fd()), name, filepath.Join(upper, name))
+		if err != nil {
+			continue
+		}
+		entries, _ := readDirFd(shard)
+		var dst *os.File
+		for _, e := range entries {
+			if seen >= goUpperCountLimit {
+				break
+			}
+			seen++
+			if !sealedEntryName.MatchString(e) || e[:2] != name {
+				continue
+			}
+			var est unix.Stat_t
+			if unix.Fstatat(int(shard.Fd()), e, &est, unix.AT_SYMLINK_NOFOLLOW) != nil || est.Mode&unix.S_IFMT != unix.S_IFREG || !isMetacopy(int(shard.Fd()), e) {
+				continue
+			}
+			if dst == nil {
+				if dst, err = openDirNoFollow(int(store.Fd()), name, filepath.Join(store.Name(), name)); err != nil {
+					break
+				}
+			}
+			var sst unix.Stat_t
+			if unix.Fstatat(int(dst.Fd()), e, &sst, unix.AT_SYMLINK_NOFOLLOW) != nil || sst.Mode&unix.S_IFMT != unix.S_IFREG {
+				continue
+			}
+			mt := time.Unix(est.Mtim.Unix())
+			if mt.After(now) {
+				mt = now
+			}
+			if !mt.After(time.Unix(sst.Mtim.Unix())) {
+				continue
+			}
+			ts := unix.NsecToTimespec(mt.UnixNano())
+			if unix.UtimesNanoAt(int(dst.Fd()), e, []unix.Timespec{ts, ts}, unix.AT_SYMLINK_NOFOLLOW) == nil {
+				copied++
+			}
+		}
+		if dst != nil {
+			dst.Close()
+		}
+		shard.Close()
+	}
+	return copied
 }
 
 // countGoUpper counts a Go build-cache view's upper: entry files, the bytes
@@ -290,8 +379,12 @@ func harvestWriterUpper(upper string, store *os.File, sealed []*os.File) (uint64
 	move := func(from *os.File, to *os.File, name string, st unix.Stat_t) {
 		rel := name
 		if isMetacopy(int(from.Fd()), name) {
-			ts := []unix.Timespec{st.Atim, st.Mtim}
-			_ = unix.UtimesNanoAt(int(to.Fd()), rel, ts, unix.AT_SYMLINK_NOFOLLOW)
+			// Go marking a store entry used; never later than now.
+			mt := st.Mtim
+			if now := unix.NsecToTimespec(time.Now().UnixNano()); mt.Nano() > now.Nano() {
+				mt = now
+			}
+			_ = unix.UtimesNanoAt(int(to.Fd()), rel, []unix.Timespec{mt, mt}, unix.AT_SYMLINK_NOFOLLOW)
 			return
 		}
 		if err := stripOverlayXattrs(int(from.Fd()), name); err != nil {

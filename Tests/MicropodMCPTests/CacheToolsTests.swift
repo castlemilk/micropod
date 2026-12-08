@@ -567,4 +567,71 @@ final class CacheEvictionToolsTests: XCTestCase {
         XCTAssertTrue(reply.isError, reply.text)
         XCTAssertEqual(fake.requests.map(\.rpc), ["TrimCaches"])
     }
+
+    /// cache_reclaim sends the disks and the budget it was given, answers the
+    /// engine's per-disk report, and refuses a budget that is not positive
+    /// before sending anything.
+    func testReclaimSendsTheDisksAndTheBudget() async throws {
+        let fake = try FakeLocalAPI(unixSocket: socketPath)
+        defer { fake.stop() }
+        fake.respond { _ in
+            FakeLocalAPI.unary(
+                Micropod_V1_ReclaimCacheDisksResponse.with {
+                    $0.discardedBytes = 3 << 30
+                    $0.disks = [
+                        .with {
+                            $0.disk = "cache"
+                            $0.path = "/var/lib/micropod/caches"
+                            $0.discardedBytes = 3 << 30
+                            $0.ranges = 95
+                            $0.durationMs = 3400
+                            $0.complete = true
+                        }
+                    ]
+                })
+        }
+        let server = MCPTestServer.make(
+            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 5, longCallSeconds: nil)
+
+        var reply = try await MCPTestServer.call(server, "cache_reclaim", ["system": true, "budget_seconds": "90s"])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertTrue(reply.text.contains(#""discardedBytes":3221225472"#), reply.text)
+        XCTAssertTrue(reply.text.contains(#""complete":true"#), reply.text)
+        var sent = try fake.requests.last!.message(Micropod_V1_ReclaimCacheDisksRequest.self)
+        XCTAssertEqual(fake.requests.last?.rpc, "ReclaimCacheDisks")
+        XCTAssertTrue(sent.system)
+        XCTAssertEqual(sent.budgetSeconds, 90)
+
+        reply = try await MCPTestServer.call(server, "cache_reclaim", [:])
+        XCTAssertFalse(reply.isError, reply.text)
+        sent = try fake.requests.last!.message(Micropod_V1_ReclaimCacheDisksRequest.self)
+        XCTAssertFalse(sent.hasSystem, "the cache disk alone")
+        XCTAssertFalse(sent.hasBudgetSeconds, "the policy's pass budget")
+
+        reply = try await MCPTestServer.call(server, "cache_reclaim", ["budget_seconds": 0])
+        XCTAssertTrue(reply.isError && reply.text.contains("budget_seconds must be positive"), reply.text)
+        XCTAssertEqual(fake.requests.count, 2, "nothing was sent")
+    }
+
+    /// An engine without the cache-reclaim feature (the daemon refuses with
+    /// failed_precondition, sending it nothing) or a daemon that predates
+    /// ReclaimCacheDisks: the tool fails and says why.
+    func testAReclaimTheEngineOrDaemonCannotTakeFails() async throws {
+        let fake = try FakeLocalAPI(unixSocket: socketPath)
+        defer { fake.stop() }
+        let refusal =
+            "failedPrecondition: the running engine predates cache reclaims (it names no `cache-reclaim` feature); "
+            + "nothing was sent"
+        fake.respond { _ in .error(status: 412, code: "failed_precondition", message: refusal) }
+        let server = MCPTestServer.make(
+            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 5, longCallSeconds: nil)
+        var reply = try await MCPTestServer.call(server, "cache_reclaim", ["system": true])
+        XCTAssertTrue(reply.isError, reply.text)
+        XCTAssertTrue(reply.text.contains("cache-reclaim") && reply.text.contains("nothing was sent"), reply.text)
+
+        fake.respond { _ in .error(status: 404, code: "unimplemented", message: "no such procedure") }
+        reply = try await MCPTestServer.call(server, "cache_reclaim", [:])
+        XCTAssertTrue(reply.isError, reply.text)
+        XCTAssertEqual(fake.requests.map(\.rpc), ["ReclaimCacheDisks", "ReclaimCacheDisks"])
+    }
 }

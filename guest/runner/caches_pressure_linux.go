@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +32,10 @@ const (
 	pinDirty = "dirty"
 	// The policy protects its scope.
 	pinProtected = "protected"
+	// New entries in a view's upper on the cache disk (a trusted writer's
+	// over the sealed store): they reach the store when its container exits,
+	// and nothing frees them before.
+	pinViewUpper = "view-upper"
 	// Idle, but over its cap with nothing the cap may take: a Go build
 	// cache whose entries were all used within the idle age, or another
 	// kind used within capIdleSeconds. A pass that must free space still
@@ -60,8 +63,10 @@ type cachePressure struct {
 	CeilingBytes uint64 `json:"ceilingBytes,omitempty"`
 	// ReclaimableBytes is what a pass could free now: idle units neither
 	// protected nor marked, and the cold entries live trim could take from
-	// units in use. PinnedBytes is the rest of the stores, by unit in
-	// Pinned (largest first, at most pinnedListMax).
+	// units in use (not those a view has copied up). PinnedBytes is the rest
+	// of the stores, and what views hold in their uppers on the cache disk
+	// (view-upper), by unit in Pinned (largest first, at most
+	// pinnedListMax).
 	ReclaimableBytes uint64            `json:"reclaimableBytes"`
 	PinnedBytes      uint64            `json:"pinnedBytes"`
 	PinnedByReason   map[string]uint64 `json:"pinnedByReason,omitempty"`
@@ -121,6 +126,13 @@ func computeCachePressure(pol cachePolicy, units []cacheUnitUsage, stores, total
 		p.Pinned = append(p.Pinned, cachePinned{Scope: u.Scope, Unit: u.Unit, Bytes: bytes, Reason: reason, Why: why})
 	}
 	for _, u := range units {
+		for _, v := range u.viewUppers {
+			who := "a container"
+			if v.who != "" {
+				who = "container " + v.who
+			}
+			pin(u, v.bytes, pinViewUpper, fmt.Sprintf("new entries in %s's Go view, outside the store until it exits", who))
+		}
 		if prot, why := evp.protected(u.Scope); prot {
 			pin(u, u.Bytes, pinProtected, why)
 			continue
@@ -308,6 +320,9 @@ type cacheJanitorState struct {
 	// oldest first.
 	Last   *janitorPassRecord  `json:"last,omitempty"`
 	Recent []janitorPassRecord `json:"recent,omitempty"`
+	// LastReclaim is the latest reclaim of freed space for the Mac, the
+	// janitor's or a requested one (caches_reclaim_linux.go).
+	LastReclaim *cacheReclaimRecord `json:"lastReclaim,omitempty"`
 }
 
 func (s *dockerEngine) janitorState(pol cachePolicy) cacheJanitorState {
@@ -322,6 +337,7 @@ func (s *dockerEngine) janitorState(pol cachePolicy) cacheJanitorState {
 	}
 	st.Running = running
 	st.Recent = s.metrics.cache.janitorPasses()
+	st.LastReclaim = s.metrics.cache.latestReclaim()
 	if n := len(st.Recent); n > 0 {
 		last := st.Recent[n-1]
 		st.Last = &last
@@ -384,9 +400,9 @@ func (s *dockerEngine) explainCacheUnit(scope, unit string) (cacheUnitExplain, e
 	u.Protected, protectedBy = evp.protected(scope)
 	var cutoff time.Time
 	if u.LiveTrim {
-		cutoff = time.Now().Add(-evp.liveTrimIdle())
+		cutoff = cacheClock.cutoff(evp.liveTrimIdle())
 	}
-	u.Bytes, u.LogicalBytes, u.Files, u.LastWrittenUnix, u.ColdBytes = walkDirUsageCold(filepath.Join(cacheRoot, u.Path), cutoff)
+	measureUnit(u, cutoff)
 	total, _, _ := cacheDiskSpace()
 	c, from := cacheUnitCap(pol, total, kind)
 	if c > 0 {
@@ -448,6 +464,9 @@ func (s *dockerEngine) explainCacheUnit(scope, unit string) (cacheUnitExplain, e
 		out.Evictable = "whole"
 		out.Summary = "idle: a pass may evict it whole"
 	}
+	for _, v := range u.viewUppers {
+		add("%s of new entries are in container %s's Go view, outside the store until it exits: no pass can free them", gibs(v.bytes), v.who)
+	}
 	if u.OverCapBytes > 0 {
 		add("it is %s over its %s cap (%s): every janitor pass takes that back where it can", gibs(u.OverCapBytes), gibs(u.CapBytes), from)
 	} else if u.CapBytes > 0 {
@@ -470,6 +489,8 @@ func init() { extraRoutes = append(extraRoutes, cachePressureRoutes) }
 //
 //	POST /micropod/caches/trim      one pass to a target (maxBytes or targetFreeBytes),
 //	                               narrowed to a scope, tool or unit (handleCacheTrim)
+//	POST /micropod/caches/reclaim   discard the cache disk's free space (and the OS
+//	                               disk's, with system) so the Mac frees it (handleCacheReclaim)
 //	GET /micropod/caches/pressure  the cache disk's state (ok, warn, critical), its
 //	                               thresholds, what a pass could free now and what is
 //	                               pinned and why: the disk read now, the stores as last
@@ -480,6 +501,8 @@ func cachePressureRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request
 	switch {
 	case p == "micropod/caches/trim" && method == "POST":
 		return true, s.handleCacheTrim(w, r)
+	case p == "micropod/caches/reclaim" && method == "POST":
+		return true, s.handleCacheReclaim(w, r)
 	case p == "micropod/caches/pressure" && method == "GET":
 		if why := cacheDiskUnavailable(); why != "" {
 			return true, fail(http.StatusServiceUnavailable, "no shared caches this boot: "+why)

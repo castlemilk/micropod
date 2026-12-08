@@ -62,6 +62,9 @@ const (
 	CacheServiceExplainCacheUnitProcedure = "/micropod.v1.CacheService/ExplainCacheUnit"
 	// CacheServiceTrimCachesProcedure is the fully-qualified name of the CacheService's TrimCaches RPC.
 	CacheServiceTrimCachesProcedure = "/micropod.v1.CacheService/TrimCaches"
+	// CacheServiceReclaimCacheDisksProcedure is the fully-qualified name of the CacheService's
+	// ReclaimCacheDisks RPC.
+	CacheServiceReclaimCacheDisksProcedure = "/micropod.v1.CacheService/ReclaimCacheDisks"
 )
 
 // CacheServiceClient is a client for the micropod.v1.CacheService service.
@@ -104,6 +107,15 @@ type CacheServiceClient interface {
 	// only when the guest names the `cache-trim` feature (`failed_precondition`
 	// otherwise, with nothing sent).
 	TrimCaches(context.Context, *connect.Request[v1.TrimCachesRequest]) (*connect.Response[v1.PruneCachesResponse], error)
+	// Give the Mac back the space the caches freed (POST /v1/caches/reclaim):
+	// FITRIM of the cache disk's filesystem, and of the OS disk's with
+	// `system`, so the machine's sparse disk images drop the blocks the guest
+	// holds free. Only blocks the filesystem reports free are discarded. One
+	// at a time (`failed_precondition` while another runs); it runs for at
+	// most its budget, and the next one resumes where it stopped. Sent to the
+	// guest only when the guest names the `cache-reclaim` feature
+	// (`failed_precondition` otherwise, with nothing sent).
+	ReclaimCacheDisks(context.Context, *connect.Request[v1.ReclaimCacheDisksRequest]) (*connect.Response[v1.ReclaimCacheDisksResponse], error)
 }
 
 // NewCacheServiceClient constructs a client for the micropod.v1.CacheService service. By default,
@@ -177,6 +189,12 @@ func NewCacheServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(cacheServiceMethods.ByName("TrimCaches")),
 			connect.WithClientOptions(opts...),
 		),
+		reclaimCacheDisks: connect.NewClient[v1.ReclaimCacheDisksRequest, v1.ReclaimCacheDisksResponse](
+			httpClient,
+			baseURL+CacheServiceReclaimCacheDisksProcedure,
+			connect.WithSchema(cacheServiceMethods.ByName("ReclaimCacheDisks")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -192,6 +210,7 @@ type cacheServiceClient struct {
 	getCachePressure      *connect.Client[v1.GetCachePressureRequest, v1.CachePressure]
 	explainCacheUnit      *connect.Client[v1.ExplainCacheUnitRequest, v1.CacheUnitExplain]
 	trimCaches            *connect.Client[v1.TrimCachesRequest, v1.PruneCachesResponse]
+	reclaimCacheDisks     *connect.Client[v1.ReclaimCacheDisksRequest, v1.ReclaimCacheDisksResponse]
 }
 
 // GetCacheStatus calls micropod.v1.CacheService.GetCacheStatus.
@@ -244,6 +263,11 @@ func (c *cacheServiceClient) TrimCaches(ctx context.Context, req *connect.Reques
 	return c.trimCaches.CallUnary(ctx, req)
 }
 
+// ReclaimCacheDisks calls micropod.v1.CacheService.ReclaimCacheDisks.
+func (c *cacheServiceClient) ReclaimCacheDisks(ctx context.Context, req *connect.Request[v1.ReclaimCacheDisksRequest]) (*connect.Response[v1.ReclaimCacheDisksResponse], error) {
+	return c.reclaimCacheDisks.CallUnary(ctx, req)
+}
+
 // CacheServiceHandler is an implementation of the micropod.v1.CacheService service.
 type CacheServiceHandler interface {
 	// The guest's cache inventory (GET /v1/caches): policy and digest, scopes,
@@ -284,6 +308,15 @@ type CacheServiceHandler interface {
 	// only when the guest names the `cache-trim` feature (`failed_precondition`
 	// otherwise, with nothing sent).
 	TrimCaches(context.Context, *connect.Request[v1.TrimCachesRequest]) (*connect.Response[v1.PruneCachesResponse], error)
+	// Give the Mac back the space the caches freed (POST /v1/caches/reclaim):
+	// FITRIM of the cache disk's filesystem, and of the OS disk's with
+	// `system`, so the machine's sparse disk images drop the blocks the guest
+	// holds free. Only blocks the filesystem reports free are discarded. One
+	// at a time (`failed_precondition` while another runs); it runs for at
+	// most its budget, and the next one resumes where it stopped. Sent to the
+	// guest only when the guest names the `cache-reclaim` feature
+	// (`failed_precondition` otherwise, with nothing sent).
+	ReclaimCacheDisks(context.Context, *connect.Request[v1.ReclaimCacheDisksRequest]) (*connect.Response[v1.ReclaimCacheDisksResponse], error)
 }
 
 // NewCacheServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -353,6 +386,12 @@ func NewCacheServiceHandler(svc CacheServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(cacheServiceMethods.ByName("TrimCaches")),
 		connect.WithHandlerOptions(opts...),
 	)
+	cacheServiceReclaimCacheDisksHandler := connect.NewUnaryHandler(
+		CacheServiceReclaimCacheDisksProcedure,
+		svc.ReclaimCacheDisks,
+		connect.WithSchema(cacheServiceMethods.ByName("ReclaimCacheDisks")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/micropod.v1.CacheService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case CacheServiceGetCacheStatusProcedure:
@@ -375,6 +414,8 @@ func NewCacheServiceHandler(svc CacheServiceHandler, opts ...connect.HandlerOpti
 			cacheServiceExplainCacheUnitHandler.ServeHTTP(w, r)
 		case CacheServiceTrimCachesProcedure:
 			cacheServiceTrimCachesHandler.ServeHTTP(w, r)
+		case CacheServiceReclaimCacheDisksProcedure:
+			cacheServiceReclaimCacheDisksHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -422,4 +463,8 @@ func (UnimplementedCacheServiceHandler) ExplainCacheUnit(context.Context, *conne
 
 func (UnimplementedCacheServiceHandler) TrimCaches(context.Context, *connect.Request[v1.TrimCachesRequest]) (*connect.Response[v1.PruneCachesResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.CacheService.TrimCaches is not implemented"))
+}
+
+func (UnimplementedCacheServiceHandler) ReclaimCacheDisks(context.Context, *connect.Request[v1.ReclaimCacheDisksRequest]) (*connect.Response[v1.ReclaimCacheDisksResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.CacheService.ReclaimCacheDisks is not implemented"))
 }

@@ -128,6 +128,63 @@ final class HVFMachineCacheEvictionTests: XCTestCase {
         let j = try JSONDecoder().decode(HVFCacheJanitorState.self, from: Data(janitor.utf8))
         XCTAssertEqual(j.last?.liveTrimmedBytes, 50 << 30)
         XCTAssertEqual(j.last?.skipped?["in-use"]?.units, 1)
+        XCTAssertNil(j.last?.reclaimedBytes)
+        XCTAssertNil(j.lastReclaim, "a guest before reclaims")
+    }
+
+    /// A reclaim's answer, the janitor's last reclaim, a pass's reclaimed
+    /// bytes and a unit's view uppers decode; a reclaim's body names only
+    /// what was asked; the wait is the budget (no more than the policy's
+    /// pass budget) and 30 s.
+    func testReclaimDecodesAndWaitsItsBudget() throws {
+        let janitor = #"""
+            {"intervalSeconds":300,"passBudgetSeconds":120,"running":false,
+             "last":{"unix":1796000000,"trigger":"timer","durationMs":4200,"freedBytes":2147483648,"freedFiles":10,
+                     "units":1,"freeAfterBytes":60000000000,"reclaimedBytes":1073741824},
+             "lastReclaim":{"unix":1796000010,"trigger":"janitor","discardedBytes":1073741824,
+                            "disks":[{"disk":"cache","path":"/var/lib/micropod/caches","discardedBytes":1073741824,
+                                      "ranges":3,"durationMs":30000,"complete":false}]}}
+            """#
+        let j = try JSONDecoder().decode(HVFCacheJanitorState.self, from: Data(janitor.utf8))
+        XCTAssertEqual(j.last?.reclaimedBytes, 1 << 30)
+        XCTAssertEqual(j.lastReclaim?.trigger, "janitor")
+        XCTAssertEqual(j.lastReclaim?.disks?.first?.ranges, 3)
+        XCTAssertEqual(j.lastReclaim?.disks?.first?.complete, false)
+        let answer = #"""
+            {"discardedBytes":0,"disks":[{"disk":"system","path":"/var/lib/micropod/engine","discardedBytes":0,
+              "ranges":0,"durationMs":1,"complete":false,"error":"the filesystem takes no discards","unsupported":true}]}
+            """#
+        let res = try JSONDecoder().decode(HVFCacheReclaimResult.self, from: Data(answer.utf8))
+        XCTAssertEqual(res.disks.first?.unsupported, true)
+        XCTAssertEqual(res.disks.first?.error, "the filesystem takes no discards")
+        let unit = try JSONDecoder().decode(
+            HVFCacheUnitUsage.self,
+            from: Data(
+                #"{"scope":"ci","kind":"gobuild","unit":"gobuild","layer":"L1","path":"p","bytes":1,"logicalBytes":1,"files":1,"lastUsedUnix":0,"inUse":true,"viewUpperBytes":4096}"#
+                    .utf8))
+        XCTAssertEqual(unit.viewUpperBytes, 4096)
+
+        XCTAssertTrue(HVFCacheReclaimRequest().body.isEmpty)
+        let body = HVFCacheReclaimRequest(system: true, budgetSeconds: 30).body
+        XCTAssertEqual(body["system"] as? Bool, true)
+        XCTAssertEqual(body["budgetSeconds"] as? Int64, 30)
+        XCTAssertEqual(hvfCacheReclaimFeature, "cache-reclaim")
+
+        let root = URL(fileURLWithPath: "/tmp/mp-reclaim-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let layout = HVFMachineLayout(root: root)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let client = HVFMachineClient(layout: layout, environment: [:])
+        XCTAssertEqual(client.cacheReclaimWait(budgetSeconds: nil), .seconds(150), "the default pass budget")
+        XCTAssertEqual(client.cacheReclaimWait(budgetSeconds: 30), .seconds(60))
+        XCTAssertEqual(client.cacheReclaimWait(budgetSeconds: 3600), .seconds(150), "the guest stops at the policy's")
+        var policy = HVFMachineCachePolicy()
+        policy.eviction = .init(passBudgetSeconds: 600)
+        var config = HVFMachineConfig()
+        config.cache = policy
+        try config.save(to: layout.config)
+        XCTAssertEqual(client.cacheReclaimWait(budgetSeconds: nil), .seconds(630))
+        XCTAssertEqual(client.cacheReclaimWait(budgetSeconds: 3600), .seconds(630))
     }
 
     /// The floor a target must clear follows the cache disk's size, as the
