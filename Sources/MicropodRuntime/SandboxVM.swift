@@ -136,6 +136,35 @@ public enum SandboxVM {
         public var contentPath: String
         public var initfsPaths: [String]
         public var standaloneReady: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case root, kernelOrigin, kernelPath, kernelSource, vminit, contentOrigin, contentPath, initfsPaths
+            case standaloneReady
+        }
+
+        private enum SourceKeys: String, CodingKey { case origin, path, sha256 }
+
+        /// `sandbox status --json` prints what the API's `SandboxStatus`
+        /// carries: the kernel's source is where it came from and its
+        /// digest. The stat fields setup records beside them (to tell an
+        /// unchanged file without hashing it) stay in the record.
+        public func encode(to encoder: any Encoder) throws {
+            var out = encoder.container(keyedBy: CodingKeys.self)
+            try out.encode(root, forKey: .root)
+            try out.encode(kernelOrigin, forKey: .kernelOrigin)
+            try out.encodeIfPresent(kernelPath, forKey: .kernelPath)
+            if let kernelSource {
+                var source = out.nestedContainer(keyedBy: SourceKeys.self, forKey: .kernelSource)
+                try source.encode(kernelSource.origin, forKey: .origin)
+                try source.encode(kernelSource.path, forKey: .path)
+                try source.encode(kernelSource.sha256, forKey: .sha256)
+            }
+            try out.encode(vminit, forKey: .vminit)
+            try out.encode(contentOrigin, forKey: .contentOrigin)
+            try out.encode(contentPath, forKey: .contentPath)
+            try out.encode(initfsPaths, forKey: .initfsPaths)
+            try out.encode(standaloneReady, forKey: .standaloneReady)
+        }
     }
 
     /// Base disk + the image whose config (env, cwd, entrypoint) applies.

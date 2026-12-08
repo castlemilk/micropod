@@ -198,7 +198,7 @@ extension APIHandlers {
                 return unary(try await system.diskUsage(), binary: binary)
 
             case "GetSandboxStatus":
-                return unary(RigProto.sandboxStatus(SandboxVM.assetStatus()), binary: binary)
+                return unary(RigProto.sandboxStatus(sandboxStatus()), binary: binary)
 
             default:
                 return nil
