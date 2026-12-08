@@ -62,6 +62,8 @@ extension CIWorker {
         public var publishedStalled: UInt64? = nil
         public var publishedRefusalTopPort: UInt64? = nil
         public var publishedRefusalTopPortFlows: UInt64? = nil
+        /// When the latest connection was refused (Unix seconds; 0: never).
+        public var publishedLastRefusalUnixSecs: UInt64? = nil
         /// micropod-vmm's open descriptors and their limit.
         public var openFds: UInt64? = nil
         public var openFdsLimit: UInt64? = nil
@@ -572,19 +574,27 @@ extension CIWorker {
         return String(decoding: body, as: UTF8.self)
     }
 
-    /// The published ports' refusals since the machine started, in one line:
-    /// how many, why, and which port held the most at the latest one; nil
-    /// when none were refused.
-    static func publishedFlowsWarning(_ hv: HypervisorTelemetry) -> String? {
+    /// How long a refused published connection keeps the health degraded.
+    /// Refusals before it are history: the totals stay in the hypervisor
+    /// telemetry, and no warning repeats them.
+    static let publishedRefusalRecent: TimeInterval = 10 * 60
+
+    /// The published ports' refusals, in one line, when the latest was
+    /// within `publishedRefusalRecent` of `now`: how many since the machine
+    /// started, why, how long ago the latest, and which port held the most
+    /// then; nil otherwise.
+    static func publishedFlowsWarning(_ hv: HypervisorTelemetry, now: Date = Date()) -> String? {
         let full = hv.publishedRefusedNoSlot ?? 0
         let share = hv.publishedRefusedPortShare ?? 0
-        guard full + share > 0 else { return nil }
+        guard full + share > 0, let latest = hv.publishedLastRefusalUnixSecs, latest > 0 else { return nil }
+        let ago = max(0, now.timeIntervalSince1970 - TimeInterval(latest))
+        guard ago <= publishedRefusalRecent else { return nil }
         var why: [String] = []
         if full > 0 { why.append("the flow table was full (\(full))") }
         if share > 0 { why.append("a port held its share of the flow table (\(share))") }
         var line =
-            "published ports refused \(full + share) connection(s) since the machine started: "
-            + why.joined(separator: ", ")
+            "published ports refused \(full + share) connection(s) since the machine started, the latest "
+            + "\(Int(ago / 60)) min ago: " + why.joined(separator: ", ")
         if let port = hv.publishedRefusalTopPort, port > 0, let flows = hv.publishedRefusalTopPortFlows {
             line += "; top port \(port) held \(flows)"
         }

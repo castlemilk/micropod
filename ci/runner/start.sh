@@ -157,6 +157,10 @@ step="preparing the node"
 #   max_map_count      65530 by default; Elasticsearch and OpenSearch
 #                      refuse to start below 262144
 #   neighbour table    1024 entries by default: one per container on a bridge
+#   nf_conntrack_max   65536 on a guest of 4 GiB or less (262144 above): the
+#                      Mac's published connections alone can hold 16384 at
+#                      once, and each one closed stays 120 s in TIME_WAIT, so
+#                      a job churning 400 a second filled it
 # Only ever raised: a kernel or a profile that set more keeps it.
 raise_limit() {
     path="/proc/sys/$1"
@@ -171,6 +175,7 @@ raise_limit fs/inotify/max_user_watches 1048576
 raise_limit vm/max_map_count 262144
 raise_limit net/ipv4/neigh/default/gc_thresh2 4096
 raise_limit net/ipv4/neigh/default/gc_thresh3 8192
+raise_limit net/netfilter/nf_conntrack_max 327680
 mkdir -p /run/containerd /var/lib/micropod /etc/cni/net.d /etc/cni/micropod-private
 # kind binds the kernel's modules into each node (-v /lib/modules:/lib/modules:ro);
 # this kernel loads none, so the directory is empty, but it is there.

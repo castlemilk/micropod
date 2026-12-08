@@ -386,6 +386,8 @@ pub struct TelemetrySnapshot {
     pub published_stalled: u64,
     /// The port holding the most flows at the latest refusal, and its flows.
     pub published_refusal_top: Option<(u16, u64)>,
+    /// When the latest connection was refused (Unix seconds; 0: none).
+    pub published_last_refusal_unix: u64,
     /// This process's open descriptors and their limit (each published
     /// connection holds one).
     pub open_fds: u64,
@@ -524,6 +526,10 @@ impl TelemetrySource {
             published_syn_timeouts: self.net.published_refused.load(Ordering::Relaxed),
             published_stalled: self.net.published_stalled.load(Ordering::Relaxed),
             published_refusal_top: *self.net.published_refusal_top.lock().unwrap(),
+            published_last_refusal_unix: self
+                .net
+                .published_last_refusal_unix
+                .load(Ordering::Relaxed),
             open_fds,
             open_fds_limit,
             egress_host_refused: self.net.egress_host_refused.load(Ordering::Relaxed),
@@ -857,6 +863,14 @@ impl TelemetrySource {
             ));
         }
         out.push_str(
+            "# HELP micropod_vmm_published_last_refusal_timestamp_seconds When a published connection was last refused (0: never).\n",
+        );
+        out.push_str("# TYPE micropod_vmm_published_last_refusal_timestamp_seconds gauge\n");
+        out.push_str(&format!(
+            "micropod_vmm_published_last_refusal_timestamp_seconds {}\n",
+            s.published_last_refusal_unix
+        ));
+        out.push_str(
             "# HELP micropod_vmm_open_fds Open descriptors of micropod-vmm, and its limit.\n",
         );
         out.push_str("# TYPE micropod_vmm_open_fds gauge\n");
@@ -931,6 +945,7 @@ impl TelemetrySource {
              \"published_flows_in_use\":{},\"published_flows_max\":{},\"published_flows_high_water\":{},\
              \"published_refused_no_slot\":{},\"published_refused_port_share\":{},\"published_syn_timeouts\":{},\
              \"published_stalled\":{},\"published_refusal_top_port\":{},\"published_refusal_top_port_flows\":{},\
+             \"published_last_refusal_unix_secs\":{},\
              \"open_fds\":{},\"open_fds_limit\":{},\
              \"egress_host_refused\":{},\"egress_gateway_refused\":{},\"egress_host_network_refused\":{},\
              \"mmio_exits\":{},\"wfi_exits\":{},\"tracing_enabled\":{},\"sampled_unix_secs\":{}}}\n",
@@ -977,6 +992,7 @@ impl TelemetrySource {
             s.published_stalled,
             s.published_refusal_top.map_or(0, |(p, _)| p as u64),
             s.published_refusal_top.map_or(0, |(_, n)| n),
+            s.published_last_refusal_unix,
             s.open_fds,
             s.open_fds_limit,
             s.egress_host_refused,
@@ -1891,6 +1907,9 @@ mod tests {
         src.net.published_refused.store(2, Ordering::Relaxed);
         src.net.published_stalled.store(5, Ordering::Relaxed);
         *src.net.published_refusal_top.lock().unwrap() = Some((54321, 4096));
+        src.net
+            .published_last_refusal_unix
+            .store(1_800_000_000, Ordering::Relaxed);
         let prom = src.render_prometheus();
         for line in [
             "micropod_vmm_published_flows{state=\"established\"} 4000\n",
@@ -1902,6 +1921,7 @@ mod tests {
             "micropod_vmm_published_refused_total{reason=\"port_share\"} 31\n",
             "micropod_vmm_published_refused_total{reason=\"syn_timeout\"} 2\n",
             "micropod_vmm_published_refused_total{reason=\"retransmit_giveup\"} 5\n",
+            "micropod_vmm_published_last_refusal_timestamp_seconds 1800000000\n",
         ] {
             assert!(prom.contains(line), "missing {line:?}");
         }
@@ -1919,6 +1939,10 @@ mod tests {
             .unwrap();
         assert!(open >= 3 && open <= limit, "{open} open of {limit}");
         let health = src.render_health_json();
+        assert!(
+            health.contains("\"published_last_refusal_unix_secs\":1800000000,"),
+            "{health}"
+        );
         assert!(
             health.contains(
                 "\"published_flows_in_use\":4100,\"published_flows_max\":16384,\"published_flows_high_water\":4200,\

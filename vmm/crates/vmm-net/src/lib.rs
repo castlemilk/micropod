@@ -84,6 +84,10 @@ const FLOW_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const SLOT_QUARANTINE: Duration = Duration::from_secs(60);
 /// The least time between two log lines of refused or reset connections.
 const FLOW_LOG_EVERY: Duration = Duration::from_secs(10);
+/// A gap this long between two timer passes means this process did not run
+/// (a debugger stop, SIGSTOP, App Nap): the guest had no chance to answer,
+/// so every flow is judged from the pass after it, as after a resume.
+const SWEEP_GAP_RESUME: Duration = Duration::from_secs(1);
 pub(crate) const HOST_WS_SHIFT: u8 = 7; // Window scale 128x (allows up to 8 MiB advertised window)
 const DEFAULT_HOST_RCV_WND: usize = 512 * 1024; // 512 KiB backpressure buffer per flow
 const MAX_TX_INFLIGHT: usize = 512 * 1024; // 512 KiB Host->Guest pipeline (enables 60 KiB GUEST_TSO4 bursts)
@@ -118,6 +122,8 @@ pub struct NetMetrics {
     /// The host port that held the most flows at the latest refusal, and how
     /// many it held.
     pub published_refusal_top: Mutex<Option<(u16, u64)>>,
+    /// When the latest connection was refused (Unix seconds; 0: none yet).
+    pub published_last_refusal_unix: AtomicU64,
     /// Guest egress connections (TCP connects, UDP datagrams, ICMP echoes)
     /// refused because their destination is one of this Mac's own addresses.
     pub egress_host_refused: AtomicU64,
@@ -165,7 +171,7 @@ impl NetMetrics {
         format!(
             "{{\"in_use\":{},\"max\":{},\"port_share\":{},\"high_water\":{},\"syn_sent\":{},\"established\":{},\
              \"fin_wait\":{},\"quarantined\":{},\"top_ports\":[{}],\"connections\":{},\"refused\":{{\"no_slot\":{},\
-             \"port_share\":{},\"syn_timeout\":{},\"retransmit_giveup\":{}}}{last}}}",
+             \"port_share\":{},\"syn_timeout\":{},\"retransmit_giveup\":{}}},\"last_refusal_unix\":{}{last}}}",
             f.in_use,
             f.max,
             f.port_share,
@@ -180,6 +186,7 @@ impl NetMetrics {
             self.published_refused_port_share.load(Ordering::Relaxed),
             self.published_refused.load(Ordering::Relaxed),
             self.published_stalled.load(Ordering::Relaxed),
+            self.published_last_refusal_unix.load(Ordering::Relaxed),
         )
     }
 }
@@ -195,17 +202,22 @@ enum FlowRefusal {
 
 /// The published flows' slots: the free ones, least recently released
 /// first, so a source port is reused as late as it can be; the ones waiting
-/// out `SLOT_QUARANTINE` after an unclean end; and what each host port
-/// holds. Taking and releasing are O(1). Its lock is taken with no flow's
-/// lock held.
+/// out `SLOT_QUARANTINE` after an unclean end; and what each host port holds
+/// of the table, its quarantined slots included, so a port that ends its
+/// connections uncleanly uses up its own share, not the free slots every
+/// port reuses. Taking and releasing are O(1). Its lock is taken with no
+/// flow's lock held.
 struct FlowSlots {
     free: VecDeque<usize>,
-    quarantined: VecDeque<(usize, Instant)>,
+    quarantined: VecDeque<(usize, Instant, u16)>,
     taken: Vec<Option<u16>>,
     by_port: HashMap<u16, usize>,
     in_use: usize,
     high_water: usize,
     share: usize,
+    /// Debug builds: whether each slot is on `free` or `quarantined`.
+    #[cfg(debug_assertions)]
+    listed: Vec<bool>,
 }
 
 impl FlowSlots {
@@ -218,29 +230,39 @@ impl FlowSlots {
             in_use: 0,
             high_water: 0,
             share,
+            #[cfg(debug_assertions)]
+            listed: vec![true; slots],
         }
     }
 
     /// A slot for a new flow of `port`: the free one released longest ago,
     /// else, with none free, the one quarantined longest ago.
     fn take(&mut self, port: u16, now: Instant) -> Result<usize, FlowRefusal> {
-        if self.by_port.get(&port).copied().unwrap_or(0) >= self.share {
-            return Err(FlowRefusal::PortShare);
-        }
-        while let Some(&(slot, until)) = self.quarantined.front() {
+        while let Some(&(slot, until, held_by)) = self.quarantined.front() {
             if until > now {
                 break;
             }
             self.quarantined.pop_front();
+            self.unhold(held_by);
             self.free.push_back(slot);
+        }
+        if self.by_port.get(&port).copied().unwrap_or(0) >= self.share {
+            return Err(FlowRefusal::PortShare);
         }
         let slot = match self.free.pop_front() {
             Some(slot) => slot,
             None => match self.quarantined.pop_front() {
-                Some((slot, _)) => slot,
+                Some((slot, _, held_by)) => {
+                    self.unhold(held_by);
+                    slot
+                }
                 None => return Err(FlowRefusal::NoSlot),
             },
         };
+        #[cfg(debug_assertions)]
+        {
+            self.listed[slot] = false;
+        }
         self.claim(slot, port);
         Ok(slot)
     }
@@ -252,23 +274,34 @@ impl FlowSlots {
         self.high_water = self.high_water.max(self.in_use);
     }
 
-    /// Give `slot` back: to the free ones after a clean close (the guest's
-    /// side is closed or reset), else into quarantine.
-    fn release(&mut self, slot: usize, clean: bool, now: Instant) {
-        let Some(port) = self.taken.get_mut(slot).and_then(Option::take) else {
-            return;
-        };
+    fn unhold(&mut self, port: u16) {
         if let Some(n) = self.by_port.get_mut(&port) {
             *n -= 1;
             if *n == 0 {
                 self.by_port.remove(&port);
             }
         }
+    }
+
+    /// Give `slot` back: to the free ones after a clean close (the guest's
+    /// side is closed or reset), else into quarantine, still counted to its
+    /// port until the quarantine ends.
+    fn release(&mut self, slot: usize, clean: bool, now: Instant) {
+        let Some(port) = self.taken.get_mut(slot).and_then(Option::take) else {
+            return;
+        };
+        #[cfg(debug_assertions)]
+        {
+            assert!(!self.listed[slot], "slot {slot} released twice");
+            self.listed[slot] = true;
+        }
         self.in_use -= 1;
         if clean {
+            self.unhold(port);
             self.free.push_back(slot);
         } else {
-            self.quarantined.push_back((slot, now + SLOT_QUARANTINE));
+            self.quarantined
+                .push_back((slot, now + SLOT_QUARANTINE, port));
         }
     }
 
@@ -276,10 +309,14 @@ impl FlowSlots {
     #[cfg(test)]
     fn take_exact(&mut self, slot: usize, port: u16) {
         self.free.retain(|&s| s != slot);
+        #[cfg(debug_assertions)]
+        {
+            self.listed[slot] = false;
+        }
         self.claim(slot, port);
     }
 
-    /// The host ports holding the most flows, most first.
+    /// The host ports holding the most of the table, most first.
     fn top_ports(&self, n: usize) -> Vec<(u16, u64)> {
         let mut ports: Vec<(u16, u64)> =
             self.by_port.iter().map(|(&p, &c)| (p, c as u64)).collect();
@@ -1304,8 +1341,12 @@ struct TcpFlow {
     guest_fin: bool,
     bytes_relayed: u64,
     last_tx: Instant,
-    /// When the guest last sent a segment for this flow (FLOW_STALL_TIMEOUT).
+    /// When the guest last sent a segment for this flow, and since when the
+    /// flow has owed it bytes or a FIN it has not acknowledged (None: it owes
+    /// nothing). A flow is judged by the later of the two (FLOW_STALL_TIMEOUT):
+    /// a connection idle for an hour that then sends is judged from its send.
     last_guest: Instant,
+    owed_since: Option<Instant>,
     fin_time: Option<Instant>,
 }
 
@@ -1349,6 +1390,7 @@ impl TcpFlow {
             bytes_relayed: 0,
             last_tx: Instant::now(),
             last_guest: Instant::now(),
+            owed_since: None,
             fin_time: None,
         }
     }
@@ -1369,15 +1411,25 @@ impl TcpFlow {
         self.host_fd = -1;
     }
 
-    /// The flow owes the guest bytes or a FIN it can send now, and the guest
-    /// has said nothing for it for FLOW_STALL_TIMEOUT. A zero window owes
-    /// nothing: the guest's application has not read yet.
+    /// The flow has owed the guest bytes or a FIN, and the guest has said
+    /// nothing for it, for FLOW_STALL_TIMEOUT. A zero window owes nothing:
+    /// the guest acknowledged everything sent, and its application has not
+    /// read yet.
     fn stalled(&self, now: Instant) -> bool {
-        let owed =
-            self.snd_una != self.snd_nxt || (!self.tx_unacked.is_empty() && self.snd_wnd > 0);
+        let Some(since) = self.owed_since else {
+            return false;
+        };
         self.state != TcpState::SynSent
-            && owed
-            && now.saturating_duration_since(self.last_guest) >= FLOW_STALL_TIMEOUT
+            && now.saturating_duration_since(self.last_guest.max(since)) >= FLOW_STALL_TIMEOUT
+    }
+
+    /// The flow now owes the guest what it is about to send: its clock starts,
+    /// unless something was already outstanding.
+    #[inline]
+    fn start_owing(&mut self) {
+        if self.owed_since.is_none() {
+            self.owed_since = Some(Instant::now());
+        }
     }
 
     #[inline]
@@ -1448,6 +1500,13 @@ struct NetShared {
     slots: Mutex<FlowSlots>,
     refusal_log: Mutex<FlowLog>,
     stall_log: Mutex<FlowLog>,
+    /// When the last timer pass ran (SWEEP_GAP_RESUME).
+    last_sweep: Mutex<Option<Instant>>,
+    /// When the guest last sent any frame on this link, in nanoseconds
+    /// after `epoch` (0: never): flows are judged only while the guest
+    /// answers on some flow, not while it is starved of CPU as a whole.
+    guest_heard_ns: AtomicU64,
+    epoch: Instant,
     next_iss: AtomicU32,
     /// Guest address that last accepted each published guest port, and the most
     /// recent such address overall (the first guess for a newly bound port).
@@ -1522,10 +1581,36 @@ impl NetShared {
         )
     }
 
+    /// The guest sent a frame at `at` (any frame, on any flow).
+    fn note_guest_frame(&self, at: Instant) {
+        let ns = at.saturating_duration_since(self.epoch).as_nanos().max(1) as u64;
+        self.guest_heard_ns.fetch_max(ns, Ordering::Relaxed);
+    }
+
+    /// Whether the guest has sent anything within FLOW_STALL_TIMEOUT of `now`.
+    fn guest_answering(&self, now: Instant) -> bool {
+        let ns = self.guest_heard_ns.load(Ordering::Relaxed);
+        ns > 0
+            && now.saturating_duration_since(self.epoch + Duration::from_nanos(ns))
+                < FLOW_STALL_TIMEOUT
+    }
+
+    /// Judge every flow from `now`: the guest could not answer before it
+    /// (a resume, or this process not running).
+    fn restart_flow_clocks(&self, now: Instant) {
+        let active: Vec<usize> = self.active_slots.lock().unwrap().iter().copied().collect();
+        for slot in active {
+            if let Some(flow) = self.flows[slot].lock().unwrap().as_mut() {
+                flow.last_guest = now;
+            }
+        }
+    }
+
     /// Drop the flow in `slot` without telling the guest: it closed or reset
     /// (`clean`), or it may still hold the connection, and the slot waits
     /// out `SLOT_QUARANTINE` before its source port is used again.
     fn release_flow(&self, slot: usize, mut guard: MutexGuard<'_, Option<TcpFlow>>, clean: bool) {
+        debug_assert!(guard.is_some(), "release of an empty slot {slot}");
         *guard = None;
         drop(guard);
         self.active_slots.lock().unwrap().remove(&slot);
@@ -1628,6 +1713,12 @@ impl NetShared {
             ),
         };
         counter.fetch_add(1, Ordering::Relaxed);
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.metrics
+            .published_last_refusal_unix
+            .store(unix, Ordering::Relaxed);
         let (in_use, top) = {
             let slots = self.slots.lock().unwrap();
             (slots.in_use, slots.top_ports(3))
@@ -1898,6 +1989,9 @@ impl NetShared {
             if is_last_unsent {
                 flags |= TCP_PSH;
             }
+            if flow.owed_since.is_none() {
+                flow.owed_since = Some(Instant::now());
+            }
             let seq = flow.snd_nxt;
             flow.snd_nxt = flow.snd_nxt.wrapping_add(seg_len as u32);
             flow.tx_unsent_off += seg_len;
@@ -1935,6 +2029,7 @@ impl NetShared {
             flow.host_fin_sent = true;
             flow.state = TcpState::FinWait;
             flow.fin_time = Some(Instant::now());
+            flow.start_owing();
             let seq = flow.snd_nxt;
             flow.snd_nxt = flow.snd_nxt.wrapping_add(1);
             flow.last_tx = Instant::now();
@@ -2060,6 +2155,7 @@ impl NetShared {
         total_len: usize,
         scratch: &mut [u8],
     ) -> u32 {
+        self.note_guest_frame(Instant::now());
         if total_len <= VIRTIO_NET_HDR_LEN + 14 {
             return 0;
         }
@@ -2282,6 +2378,10 @@ impl NetShared {
                 // FIN acked if rem >= 1 and host_fin_sent
                 let _ = rem;
                 flow.snd_una = seg_ack;
+                if flow.snd_una == flow.snd_nxt {
+                    // Nothing outstanding: the flow owes the guest nothing.
+                    flow.owed_since = None;
+                }
             }
             if (acked > 0 || wnd_opened)
                 && (flow.tx_unsent_off < flow.tx_unacked.len() || flow.host_readable)
@@ -2818,7 +2918,20 @@ impl NetShared {
     fn sweep_timers(&self, now: Instant, scratch: &mut [u8]) -> u32 {
         let slots: Vec<usize> = self.active_slots.lock().unwrap().iter().copied().collect();
         let mut timer_mask = 0u32;
-        let judge = !self.paused.load(Ordering::Acquire);
+        let gap = self
+            .last_sweep
+            .lock()
+            .unwrap()
+            .replace(now)
+            .map(|last| now.saturating_duration_since(last));
+        if gap.is_some_and(|gap| gap >= SWEEP_GAP_RESUME) {
+            // This process did not run (a debugger, SIGSTOP, App Nap): nor
+            // could the guest answer. Judge every flow from now.
+            self.restart_flow_clocks(now);
+        }
+        // Only flows of a guest that answers on some flow are judged: a
+        // guest starved of CPU as a whole is slow, not gone.
+        let judge = !self.paused.load(Ordering::Acquire) && self.guest_answering(now);
         let mut by_state = [0u64; 3];
         for slot in slots {
             let mut g = self.flows[slot].lock().unwrap();
@@ -3326,6 +3439,9 @@ impl VirtioNetBridge {
             slots: Mutex::new(FlowSlots::new(MAX_SLOTS, PORT_SHARE)),
             refusal_log: Mutex::new(FlowLog::default()),
             stall_log: Mutex::new(FlowLog::default()),
+            last_sweep: Mutex::new(None),
+            guest_heard_ns: AtomicU64::new(0),
+            epoch: Instant::now(),
             next_iss: AtomicU32::new(0x1020_3040),
             accepted_targets,
             metrics,
@@ -3558,20 +3674,7 @@ impl VirtioBackend for VirtioNetBridge {
     fn snapshot_resume(&mut self) {
         // The guest said nothing while it was paused: its flows are judged
         // from now (FLOW_STALL_TIMEOUT).
-        let now = Instant::now();
-        let active: Vec<usize> = self
-            .shared
-            .active_slots
-            .lock()
-            .unwrap()
-            .iter()
-            .copied()
-            .collect();
-        for slot in active {
-            if let Some(flow) = self.shared.flows[slot].lock().unwrap().as_mut() {
-                flow.last_guest = now;
-            }
-        }
+        self.shared.restart_flow_clocks(Instant::now());
         self.shared.paused.store(false, Ordering::Release);
         for (mu, cv) in &self.shared.tx_states {
             mu.lock().unwrap().kicked = true;
@@ -4113,11 +4216,13 @@ mod tests {
         }
         take_frames_to_guest(&bridge);
 
-        // Ten minutes of timer passes, 200 ms apart; the guest says nothing.
+        // Ten minutes of timer passes, 200 ms apart; the guest says nothing
+        // for this flow while it answers on others (it is alive).
         let t0 = Instant::now();
         let mut released = None;
         for step in 1..=3000u64 {
             let now = t0 + Duration::from_millis(200 * step);
+            shared.note_guest_frame(now);
             shared.sweep_timers(now, &mut scratch);
             if shared.flows[slot].lock().unwrap().is_none() {
                 released = Some(now - t0);
@@ -4181,38 +4286,218 @@ mod tests {
         assert_eq!(shared.metrics.published_stalled.load(Ordering::Relaxed), 0);
     }
 
-    /// While the VM is paused (a snapshot) its guest cannot answer: no flow
-    /// is judged, and on resume each is judged from then.
-    #[test]
-    fn a_paused_guest_is_not_judged() {
-        let mut bridge = published_bridge();
-        let _client = established_flow(&bridge, 11, 18080, 5432);
-        {
-            let mut g = bridge.shared.flows[11].lock().unwrap();
-            let flow = g.as_mut().unwrap();
-            flow.tx_unacked.extend(b"Q");
-            flow.last_guest = Instant::now() - 2 * FLOW_STALL_TIMEOUT;
+    /// The host sends on `slot`'s flow (a query, then its FIN if `fin`): the
+    /// flow owes the guest from now. Returns the frames it sent.
+    fn host_sends(
+        bridge: &VirtioNetBridge,
+        client: &mut UnixStream,
+        slot: usize,
+        fin: bool,
+    ) -> Vec<(Ipv4Addr, u8)> {
+        let shared = &bridge.shared;
+        if fin {
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+        } else {
+            client.write_all(b"SELECT 1").unwrap();
         }
         let mut scratch = vec![0u8; 4096];
-        bridge.shared.paused.store(true, Ordering::Release);
-        bridge.shared.sweep_timers(Instant::now(), &mut scratch);
+        let mut g = shared.flows[slot].lock().unwrap();
+        let flow = g.as_mut().unwrap();
+        flow.host_readable = true;
+        let mut mask = 0;
+        assert!(!shared.pump_host_to_guest(flow, &mut scratch, &mut mask, false));
+        drop(g);
+        take_frames_to_guest(bridge)
+    }
+
+    /// Timer passes every 200 ms from `from` to `to`, the guest answering on
+    /// other flows throughout; stops early once `slot` is empty.
+    fn sweep_between(
+        shared: &NetShared,
+        slot: usize,
+        from: Instant,
+        to: Instant,
+    ) -> Option<Instant> {
+        let mut scratch = vec![0u8; 4096];
+        let mut now = from;
+        while now <= to {
+            shared.note_guest_frame(now);
+            shared.sweep_timers(now, &mut scratch);
+            if shared.flows[slot].lock().unwrap().is_none() {
+                return Some(now);
+            }
+            now += Duration::from_millis(200);
+        }
+        None
+    }
+
+    /// #1: a pooled connection idle for an hour (its guest silent all that
+    /// while, as it should be) on which the host sends: the flow owes from
+    /// the send, not from the guest's last word an hour ago. Its guest's ACK
+    /// 9.9 s later comes in time; the bytes are delivered.
+    #[test]
+    fn an_idle_connection_that_sends_is_judged_from_its_send() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        let mut client = established_flow(&bridge, 21, 18080, 5432);
+        shared.flows[21]
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .last_guest = Instant::now() - Duration::from_secs(3600);
+        let sent = host_sends(&bridge, &mut client, 21, false);
+        assert_eq!(
+            sent,
+            vec![(LINK_IP, TCP_ACK | TCP_PSH)],
+            "the query goes to the guest"
+        );
+        let t0 = Instant::now();
+        assert_eq!(
+            sweep_between(shared, 21, t0, t0 + Duration::from_millis(9900)),
+            None,
+            "a connection idle for an hour was reset as soon as it sent"
+        );
+        let (lport, ack) = {
+            let g = shared.flows[21].lock().unwrap();
+            let flow = g.as_ref().unwrap();
+            (flow.local_port, flow.snd_nxt)
+        };
+        let mut backing = vec![0u8; 4096];
+        let ram_base = 0x4000_0000u64;
+        let mem = unsafe { GuestMemory::new(backing.as_mut_ptr(), ram_base, backing.len()) };
+        let segment = guest_segment(LINK_IP, 5432, lport, 5001, ack, TCP_ACK);
+        mem.write_slice(ram_base, segment.len())
+            .unwrap()
+            .copy_from_slice(&segment);
+        let bufs = [DescBuf {
+            addr: ram_base,
+            len: segment.len() as u32,
+            is_write: false,
+        }];
+        let mut scratch = vec![0u8; 4096];
+        shared.handle_guest_tx_chain(&bufs, &mem, segment.len(), &mut scratch);
+        let g = shared.flows[21].lock().unwrap();
+        let flow = g.as_ref().unwrap();
         assert!(
-            bridge.shared.flows[11].lock().unwrap().is_some(),
+            flow.tx_unacked.is_empty() && flow.owed_since.is_none(),
+            "the query was delivered and acknowledged"
+        );
+        assert_eq!(shared.metrics.published_stalled.load(Ordering::Relaxed), 0);
+    }
+
+    /// #1: an idle connection whose client closes it: the guest gets the FIN,
+    /// never a reset, while its ACK is on its way.
+    #[test]
+    fn an_idle_connection_that_closes_sends_its_fin_not_a_reset() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        let mut client = established_flow(&bridge, 22, 18080, 5432);
+        shared.flows[22]
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .last_guest = Instant::now() - Duration::from_secs(3600);
+        let sent = host_sends(&bridge, &mut client, 22, true);
+        assert_eq!(sent, vec![(LINK_IP, TCP_FIN | TCP_ACK)]);
+        let t0 = Instant::now();
+        // Within the 2 s the FIN-wait allows, and long before the stall bound.
+        assert_eq!(
+            sweep_between(shared, 22, t0, t0 + Duration::from_millis(1800)),
+            None
+        );
+        assert!(
+            take_frames_to_guest(&bridge)
+                .iter()
+                .all(|(_, f)| f & TCP_RST == 0),
+            "the guest was reset instead of closed"
+        );
+    }
+
+    /// #2: while the VM is paused (a snapshot) no flow is judged; after the
+    /// resume each is judged from then.
+    #[test]
+    fn a_paused_guest_is_not_judged() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        let mut client = established_flow(&bridge, 11, 18080, 5432);
+        host_sends(&bridge, &mut client, 11, false);
+        let t0 = Instant::now();
+        shared.paused.store(true, Ordering::Release);
+        assert_eq!(
+            sweep_between(shared, 11, t0, t0 + Duration::from_secs(20)),
+            None,
             "judged while paused"
         );
-        bridge.snapshot_resume();
-        bridge.shared.sweep_timers(Instant::now(), &mut scratch);
+        let resumed = t0 + Duration::from_secs(20);
+        shared.restart_flow_clocks(resumed); // as snapshot_resume does
+        shared.paused.store(false, Ordering::Release);
+        let reset = sweep_between(shared, 11, resumed, resumed + Duration::from_secs(12))
+            .expect("never judged after resume");
         assert!(
-            bridge.shared.flows[11].lock().unwrap().is_some(),
+            reset >= resumed + FLOW_STALL_TIMEOUT,
             "judged by its silence while paused"
         );
-        bridge.shared.sweep_timers(
-            Instant::now() + FLOW_STALL_TIMEOUT + Duration::from_millis(10),
-            &mut scratch,
+    }
+
+    /// #2: this process did not run for a while (a debugger, SIGSTOP, App
+    /// Nap), so neither could the guest answer: the pass after the gap judges
+    /// every flow from then, and a dead one is still reset FLOW_STALL_TIMEOUT
+    /// later.
+    #[test]
+    fn a_pass_after_this_process_stood_still_judges_from_then() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        let mut client = established_flow(&bridge, 12, 18080, 5432);
+        host_sends(&bridge, &mut client, 12, false);
+        let t0 = Instant::now();
+        assert_eq!(
+            sweep_between(shared, 12, t0, t0 + Duration::from_secs(1)),
+            None
         );
+        // Frozen for 30 s: the guest stood still with it.
+        let thawed = t0 + Duration::from_secs(31);
+        assert_eq!(
+            sweep_between(shared, 12, thawed, thawed + Duration::from_millis(9800)),
+            None,
+            "reset by the first pass after the process stood still"
+        );
+        let reset = sweep_between(
+            shared,
+            12,
+            thawed + Duration::from_millis(9800),
+            thawed + Duration::from_secs(11),
+        );
+        assert!(reset.is_some(), "a dead flow is still reset after a gap");
+    }
+
+    /// #2: a guest starved of CPU as a whole sends nothing on any flow: its
+    /// flows are not judged until it answers on some flow again.
+    #[test]
+    fn a_guest_that_sends_nothing_at_all_is_slow_not_gone() {
+        let bridge = published_bridge();
+        let shared = &bridge.shared;
+        let mut client = established_flow(&bridge, 13, 18080, 5432);
+        host_sends(&bridge, &mut client, 13, false);
+        let t0 = Instant::now();
+        shared.note_guest_frame(t0);
+        let mut scratch = vec![0u8; 4096];
+        let mut now = t0;
+        while now <= t0 + Duration::from_secs(30) {
+            shared.sweep_timers(now, &mut scratch); // no frame from the guest at all
+            now += Duration::from_millis(200);
+        }
         assert!(
-            bridge.shared.flows[11].lock().unwrap().is_none(),
-            "never judged after resume"
+            shared.flows[13].lock().unwrap().is_some(),
+            "a starved guest's flow was reset"
+        );
+        // It answers again, on another flow: this one, still silent, is judged.
+        shared.note_guest_frame(now);
+        shared.sweep_timers(now, &mut scratch);
+        assert!(
+            shared.flows[13].lock().unwrap().is_none(),
+            "the dead flow beside a live guest was kept"
         );
     }
 
@@ -4369,7 +4654,7 @@ mod tests {
     #[test]
     fn slots_are_reused_least_recently_released_and_after_their_quarantine() {
         let now = Instant::now();
-        let mut slots = FlowSlots::new(3, 3);
+        let mut slots = FlowSlots::new(3, 8);
         let a = slots.take(1, now).unwrap();
         let b = slots.take(1, now).unwrap();
         assert_eq!((a, b), (0, 1));
@@ -4378,21 +4663,49 @@ mod tests {
         assert_eq!(slots.take(1, now), Ok(2), "the never used slot first");
         assert_eq!(slots.take(1, now), Ok(1), "then the cleanly released one");
         assert_eq!(
-            slots.take(1, now),
+            slots.take(2, now),
             Ok(0),
             "the quarantined one only when none other is free"
         );
         slots.release(0, false, now);
         slots.release(1, true, now);
-        assert_eq!(slots.take(1, now), Ok(1));
+        assert_eq!(slots.take(3, now), Ok(1));
         assert_eq!(
-            slots.take(1, now + SLOT_QUARANTINE),
+            slots.take(3, now + SLOT_QUARANTINE),
             Ok(0),
             "its quarantine over"
         );
-        assert_eq!(slots.take(1, now), Err(FlowRefusal::PortShare));
         slots.release(9, true, now); // a slot not taken changes nothing
         assert_eq!(slots.in_use, 3);
+    }
+
+    /// #3: quarantined slots count toward their port's share until their
+    /// quarantine ends, so a port that ends its connections uncleanly uses
+    /// up its own share and is the one refused; the free slots other ports
+    /// take are never quarantined ones reused early.
+    #[test]
+    fn a_port_ending_connections_uncleanly_spends_its_own_share() {
+        let now = Instant::now();
+        let mut slots = FlowSlots::new(8, 4);
+        for _ in 0..4 {
+            let slot = slots.take(1, now).unwrap();
+            slots.release(slot, false, now);
+        }
+        assert_eq!(
+            slots.take(1, now),
+            Err(FlowRefusal::PortShare),
+            "its quarantined slots are its share"
+        );
+        for _ in 0..4 {
+            let slot = slots.take(2, now).unwrap();
+            assert!(
+                slot >= 4,
+                "port 2 got slot {slot}, quarantined by port 1 a moment ago"
+            );
+        }
+        assert_eq!(slots.top_ports(2), vec![(1, 4), (2, 4)]);
+        // Their quarantine over, port 1 has its share back.
+        assert!(slots.take(1, now + SLOT_QUARANTINE).is_ok());
     }
 
     /// The incident's shape: one port churns 100,000 connections at 1,000 a
@@ -4447,6 +4760,7 @@ mod tests {
         let mut silent = 0;
         for i in 0..100_000u64 {
             let now = t0 + Duration::from_millis(i);
+            shared.note_guest_frame(now); // the guest answers on its other flows
             let slot = connect(15432, &mut deliver);
             let (lport, seq, ack) = {
                 let mut g = shared.flows[slot].lock().unwrap();
@@ -4495,10 +4809,13 @@ mod tests {
             most_held = most_held.max(shared.slots.lock().unwrap().in_use);
         }
         // The last silent ones are reset once their time is up.
-        shared.sweep_timers(
-            t0 + Duration::from_millis(100_000) + FLOW_STALL_TIMEOUT,
-            &mut scratch,
-        );
+        let end = t0 + Duration::from_millis(100_000);
+        let mut now = end;
+        while now <= end + FLOW_STALL_TIMEOUT {
+            shared.note_guest_frame(now);
+            shared.sweep_timers(now, &mut scratch);
+            now += Duration::from_millis(200);
+        }
         let m = &shared.metrics;
         assert_eq!(m.published_refused_no_slot.load(Ordering::Relaxed), 0);
         assert_eq!(m.published_refused_port_share.load(Ordering::Relaxed), 0);

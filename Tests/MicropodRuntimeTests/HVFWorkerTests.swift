@@ -831,21 +831,32 @@ struct HVFWorkerTests {
         #expect(evalOK.verdict == .healthy)
         #expect(evalOK.warnings.isEmpty)
 
-        // Published ports that refused connections since boot: one line says
-        // how many, why, and the port that held the most.
+        // Published ports that refused connections in the last ten minutes:
+        // one line says how many since boot, why, how long ago the latest, and
+        // the port that held the most. Older refusals are history: no warning.
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
         var refusing = hv
         refusing.publishedRefusedNoSlot = 12
         refusing.publishedRefusedPortShare = 30
         refusing.publishedRefusalTopPort = 54321
         refusing.publishedRefusalTopPortFlows = 4096
+        refusing.publishedLastRefusalUnixSecs = 1_800_000_000 - 120
+        #expect(
+            CIWorker.publishedFlowsWarning(refusing, now: now)
+                == "published ports refused 42 connection(s) since the machine started, the latest 2 min ago: "
+                + "the flow table was full (12), a port held its share of the flow table (30); top port 54321 held 4096"
+        )
+        refusing.publishedLastRefusalUnixSecs = UInt64(Date().timeIntervalSince1970) - 3600
         let evalRefusing = CIWorker.evaluateHealth(
             vmm: .hvf, hypervisor: refusing, kernel: okKernel, nativeOCI: nil, thresholds: obs.health)
-        #expect(evalRefusing.verdict == .degraded)
-        #expect(
-            evalRefusing.warnings == [
-                "published ports refused 42 connection(s) since the machine started: the flow table was full (12), "
-                    + "a port held its share of the flow table (30); top port 54321 held 4096"
-            ])
+        #expect(evalRefusing.verdict == .healthy, "a refusal an hour ago is history")
+        refusing.publishedLastRefusalUnixSecs = UInt64(Date().timeIntervalSince1970) - 60
+        let evalRecent = CIWorker.evaluateHealth(
+            vmm: .hvf, hypervisor: refusing, kernel: okKernel, nativeOCI: nil, thresholds: obs.health)
+        #expect(evalRecent.verdict == .degraded)
+        #expect(evalRecent.warnings.count == 1 && evalRecent.warnings[0].contains("the latest 1 min ago"))
+        refusing.publishedLastRefusalUnixSecs = 1_800_000_000 - 11 * 60
+        #expect(CIWorker.publishedFlowsWarning(refusing, now: now) == nil, "refusals 11 minutes old still degrade")
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let healthz = try decoder.decode(
@@ -860,13 +871,14 @@ struct HVFWorkerTests {
                  "published_binds":1,"published_conns":900000,"published_flows_in_use":4100,
                  "published_flows_max":16384,"published_flows_high_water":4200,"published_refused_no_slot":0,
                  "published_refused_port_share":31,"published_syn_timeouts":2,"published_stalled":5,
-                 "published_refusal_top_port":54321,"published_refusal_top_port_flows":4096,"open_fds":4200,
+                 "published_refusal_top_port":54321,"published_refusal_top_port_flows":4096,
+                 "published_last_refusal_unix_secs":1799999700,"open_fds":4200,
                  "open_fds_limit":122880,"mmio_exits":0,"wfi_exits":0,"tracing_enabled":false,"sampled_unix_secs":1}
                 """#.utf8))
         #expect(healthz.publishedFlowsMax == 16384 && healthz.publishedStalled == 5 && healthz.openFdsLimit == 122880)
         #expect(
-            CIWorker.publishedFlowsWarning(healthz)
-                == "published ports refused 31 connection(s) since the machine started: "
+            CIWorker.publishedFlowsWarning(healthz, now: now)
+                == "published ports refused 31 connection(s) since the machine started, the latest 5 min ago: "
                 + "a port held its share of the flow table (31); top port 54321 held 4096")
 
         let oomKernel = CIWorker.KernelHealthSummary(
