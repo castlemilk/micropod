@@ -182,7 +182,8 @@ class Homes:
         """(env for one test process, its home or None)."""
         if self.real:
             return env, None
-        home = tempfile.mkdtemp(prefix="mphome.", dir="/private/tmp")
+        # /private/tmp, not TMPDIR (a rig's is deep in its runner's tree).
+        home = tempfile.mkdtemp(prefix="mphome.", dir="/private/tmp" if os.path.isdir("/private/tmp") else None)
         with self.lock:
             self.live.add(home)
         return hermetic(env, home), home
