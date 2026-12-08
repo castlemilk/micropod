@@ -913,6 +913,10 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.CacheHolderContainer"><span class="badge">M</span>CacheHolderContainer</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.CacheJanitor"><span class="badge">M</span>CacheJanitor</a>
                 </li>
               
@@ -1002,6 +1006,10 @@
               
                 <li>
                   <a href="#micropod.v1.CacheUnitExplain"><span class="badge">M</span>CacheUnitExplain</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheUnitHolders"><span class="badge">M</span>CacheUnitHolders</a>
                 </li>
               
                 <li>
@@ -9249,6 +9257,51 @@ before its cap evicts it on a pass with no space to free (21600). </p></td>
 
         
       
+        <h3 id="micropod.v1.CacheHolderContainer">CacheHolderContainer</h3>
+        <p>A container holding a pinned unit: its short ID, name, creation time and</p><p>the family it counts under (empty for the host's own).</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>name</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>created_unix</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>owner</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.CacheJanitor">CacheJanitor</h3>
         <p>The janitor: its schedule, when it runs next, its latest passes and the</p><p>latest reclaim.</p>
 
@@ -9730,6 +9783,30 @@ ran. </p></td>
                 <tr>
                   <td>why</td>
                   <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>For a person; a program reads holders and containers. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>holders</td>
+                  <td><a href="#micropod.v1.CacheUnitHolders">CacheUnitHolders</a></td>
+                  <td></td>
+                  <td><p>Who holds the unit when it is in use (the guest&#39;s pinned-holders
+feature), as ExplainCacheUnit&#39;s live_trim gate counts them. Unset when
+nothing holds it, and from guests before the feature. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers</td>
+                  <td><a href="#micropod.v1.CacheHolderContainer">CacheHolderContainer</a></td>
+                  <td>repeated</td>
+                  <td><p>The holding containers the guest knows, oldest first, at most 16;
+more_containers counts the rest. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>more_containers</td>
+                  <td><a href="#uint32">uint32</a></td>
                   <td></td>
                   <td><p> </p></td>
                 </tr>
@@ -10897,6 +10974,65 @@ in. </p></td>
                   <td><a href="#int32">int32</a></td>
                   <td></td>
                   <td><p>The policy&#39;s max_age_days (0: none). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheUnitHolders">CacheUnitHolders</h3>
+        <p>Who holds a unit in use: total, its lock's shared holders; foreign, those</p><p>in another process (a scheduler job); containers, the holding containers</p><p>the guest recorded (for the Go build cache; 0 for other kinds) and, of</p><p>those, direct (writers bound to the store), views (copy-on-write views)</p><p>and read_only (bound read-only).</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>total</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>containers</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>views</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>direct</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>read_only</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>foreign</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
                 </tr>
               
             </tbody>

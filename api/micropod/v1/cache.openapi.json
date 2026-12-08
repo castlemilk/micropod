@@ -1398,6 +1398,34 @@
         "title": "ByReasonEntry",
         "additionalProperties": false
       },
+      "micropod.v1.CacheHolderContainer": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id"
+          },
+          "name": {
+            "type": "string",
+            "title": "name"
+          },
+          "createdUnix": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "created_unix",
+            "format": "int64"
+          },
+          "owner": {
+            "type": "string",
+            "title": "owner"
+          }
+        },
+        "title": "CacheHolderContainer",
+        "additionalProperties": false,
+        "description": "A container holding a pinned unit: its short ID, name, creation time and\n the family it counts under (empty for the host's own)."
+      },
       "micropod.v1.CacheJanitor": {
         "type": "object",
         "properties": {
@@ -1803,7 +1831,25 @@
           },
           "why": {
             "type": "string",
-            "title": "why"
+            "title": "why",
+            "description": "For a person; a program reads holders and containers."
+          },
+          "holders": {
+            "title": "holders",
+            "description": "Who holds the unit when it is in use (the guest's pinned-holders\n feature), as ExplainCacheUnit's live_trim gate counts them. Unset when\n nothing holds it, and from guests before the feature.",
+            "$ref": "#/components/schemas/micropod.v1.CacheUnitHolders"
+          },
+          "containers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.CacheHolderContainer"
+            },
+            "title": "containers",
+            "description": "The holding containers the guest knows, oldest first, at most 16;\n more_containers counts the rest."
+          },
+          "moreContainers": {
+            "type": "integer",
+            "title": "more_containers"
           }
         },
         "title": "CachePinnedUnit",
@@ -2792,6 +2838,38 @@
         "title": "CacheUnitExplain",
         "additionalProperties": false,
         "description": "Why one unit is or is not evictable now."
+      },
+      "micropod.v1.CacheUnitHolders": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "total"
+          },
+          "containers": {
+            "type": "integer",
+            "title": "containers"
+          },
+          "views": {
+            "type": "integer",
+            "title": "views"
+          },
+          "direct": {
+            "type": "integer",
+            "title": "direct"
+          },
+          "readOnly": {
+            "type": "integer",
+            "title": "read_only"
+          },
+          "foreign": {
+            "type": "integer",
+            "title": "foreign"
+          }
+        },
+        "title": "CacheUnitHolders",
+        "additionalProperties": false,
+        "description": "Who holds a unit in use: total, its lock's shared holders; foreign, those\n in another process (a scheduler job); containers, the holding containers\n the guest recorded (for the Go build cache; 0 for other kinds) and, of\n those, direct (writers bound to the store), views (copy-on-write views)\n and read_only (bound read-only)."
       },
       "micropod.v1.ContainerCacheExplain": {
         "type": "object",
