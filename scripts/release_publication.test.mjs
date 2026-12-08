@@ -311,6 +311,21 @@ function workflowStep(job, name) {
     return next < 0 ? job.slice(start) : job.slice(start, start + 1 + next);
 }
 
+test("both publication jobs use the dispatch commit even after approval waits", () => {
+    const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+    for (const name of ["qualified-payload", "publish-qualified"]) {
+        const job = workflowJob(workflow, name);
+        const checkout = job.slice(job.indexOf("- uses: actions/checkout@"), job.indexOf("\n      - name:"));
+        assert.ok(checkout.startsWith("- uses: actions/checkout@"), `${name}: checkout not found`);
+        assert.match(checkout, /^\s+ref: \$\{\{ github\.sha \}\}$/m, name);
+        assert.match(job, /"\$\(git rev-parse HEAD\)" (?:=|!=) "\$GITHUB_SHA"/, name);
+    }
+    const publisher = workflowJob(workflow, "publish-qualified");
+    assert.match(publisher, /^    environment: release-publication$/m);
+    assert.match(publisher, /^    needs: \[publication-inputs, qualified-payload\]$/m);
+    assert.match(publisher, /git fetch origin master\n\s+git reset --hard origin\/master/);
+});
+
 test("qualification reserves vX at master's head and returns unused reservations", () => {
     const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
     const release = workflowJob(workflow, "release");
