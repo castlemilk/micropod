@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "source": "94002ef2b19c6afd8b2c100b69cafac67de651a6",
+  "targetVersion": "0.19.0",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-09",
+  "host": "a 64 GB Apple silicon Mac (Micropod engine only, Cuttlefish rig)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.19.0 CHANNEL=qualification: release assets present, release-manifest.json Ed25519 signature valid, qualification feed item matches the signed manifest (signature and length), feed served 200.",
+    "upgradePassed": "cuttle micropod upgrade --channel qualification --version 0.19.0 --yes from 0.18.0 with no work in flight and every GitHub runner idle: downloaded and verified, installed, running and verified in 1m03s; micropod update hvf status shows Current 0.19.0 (94002ef2b19c), nothing staged.",
+    "smokePassed": "on 0.19.0. The 0.16.0 suite (28 checks through the Docker socket): 27 passed and 1 reported a failure that is the check's own expectation (it looks for the text 'No such' where the client prints 'no such object'). The 0.18.0 additions: 18 passed, 0 failed. New in 0.19.0, published ports (8 checks, all passed, run twice): the engine's metrics carry published_flows (max 16384, port_share 4096, refusals by reason); a connection left idle for 35 s is answered when it then sends; an idle connection the client closes ends with EOF, not a reset; 60,000 connections churned through one published port at 5,887/s with 0 failures while a second container's port, polled five times a second, answered every time; then 1,500,000 connections at 6,221/s with 0 failures while the second port answered 1,157 of 1,157 polls; after 1,561,217 connections the table's high-water mark was 26 flows, 0 in use, 0 quarantined, and refusals read no_slot 0, port_share 0, retransmit_giveup 0, syn_timeout 0; a container started after the churn answered on its published port. The client reports 27.5.1+micropod.0.19.0, API 1.47.",
+    "rollbackPassed": "micropod update hvf rollback --previous --force: the 0.18.0 payload booted, passed the health probes and activated (switchover 480 ms); a container ran on it. Returning with cuttle micropod upgrade --channel qualification --version 0.19.0 --yes brought the engine back to 0.19.0; a container ran; the rig reported the engine healthy within a minute."
+  },
+  "notCovered": [
+    "a second rig: the upgrade was applied on one Mac only",
+    "the leak this release fixes was not reproduced on hardware: a guest that stops acknowledging one flow cannot be induced from outside the machine, so retransmit_giveup stayed 0; that path is covered by the vmm-net unit tests (a silent guest's flow is reset and released after about 10 s; 100,000 connections with 1% silent while a second port answers)",
+    "a starved guest and a frozen VM monitor process: covered by unit tests only",
+    "the per-port share and a full table refusing connections: the churn never held more than 26 flows, so neither limit was reached on hardware",
+    "published ports over many hours of real CI load"
+  ]
+}
