@@ -41,6 +41,28 @@ class HomeTest(unittest.TestCase):
         self.assertEqual(env["PATH"], "/usr/bin")
 
 
+class HomesTest(unittest.TestCase):
+    def test_each_process_gets_its_own_home_and_a_stop_removes_every_one(self):
+        homes = runner.Homes(real=False)
+        env_a, a = homes.env({"HOME": "/the/real/home"})
+        env_b, b = homes.env({"HOME": "/the/real/home"})
+        self.assertNotEqual(a, b)
+        self.assertEqual((env_a["HOME"], env_a["CFFIXED_USER_HOME"]), (a, a))
+        self.assertTrue(os.path.isdir(a) and os.path.isdir(b))
+        homes.done(a)
+        self.assertFalse(os.path.exists(a))
+        homes.remove_all()
+        self.assertFalse(os.path.exists(b))
+
+    def test_real_home_keeps_the_users_and_opt_ins_say_what_they_miss(self):
+        env, home = runner.Homes(real=True).env({"HOME": "/the/real/home"})
+        self.assertEqual((env["HOME"], home), ("/the/real/home", None))
+        self.assertIn("MICROPOD_KEYCHAIN_TESTS", runner.opt_in_notice({"MICROPOD_KEYCHAIN_TESTS": "1"}, False))
+        self.assertIn("--real-home", runner.opt_in_notice({"MICROPOD_RIG_LIVE_OUT": "/x"}, False))
+        self.assertEqual(runner.opt_in_notice({"MICROPOD_KEYCHAIN_TESTS": "1"}, True), "")
+        self.assertEqual(runner.opt_in_notice({}, False), "")
+
+
 class CountTest(unittest.TestCase):
     def test_counts_come_from_the_last_summary(self):
         output = ("\t Executed 2 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"
