@@ -14,6 +14,11 @@ prints one line; one that fails prints all its output.
 --only runs the classes of those test targets and --skip every other one, so
 a run with --only X and a run with --skip X together run the suite once.
 
+Every test process gets a throwaway home (HOME and CFFIXED_USER_HOME, which
+Foundation's home directory follows), removed afterwards: a test that reads
+~/.micropod or ~/Library sees an empty home, never the developer's, so a
+run on a Mac with a machine, a sandbox or settings tests the same as CI.
+
 Every test the bundle lists must run: the exit status is 1 if a class or
 Swift Testing failed, crashed or outlived --timeout (which kills the
 process's whole group); if a class ran a different number of tests than
@@ -28,6 +33,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -149,6 +155,11 @@ def tools():
     return xcrun("--find", "xctest"), helpers, env
 
 
+def hermetic(env: dict, home: str) -> dict:
+    """env with home as the user's home directory, for Foundation too."""
+    return dict(env, HOME=home, CFFIXED_USER_HOME=home)
+
+
 def list_classes(helpers: str, bundle: str, env: dict) -> dict:
     """{"Module.Class": test count} for every XCTest class in the bundle."""
     with tempfile.TemporaryDirectory() as scratch:
@@ -187,6 +198,14 @@ def main(argv) -> int:
     bundle = bundles[0]
     binary = os.path.join(bundle, "Contents", "MacOS", os.path.basename(bundle)[: -len(".xctest")])
     xctest, helpers, env = tools()
+    home = tempfile.mkdtemp(prefix="mphome.", dir="/private/tmp")
+    try:
+        return run_all(args, only, skip, bundle, binary, xctest, helpers, hermetic(env, home))
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def run_all(args, only: list, skip: list, bundle: str, binary: str, xctest: str, helpers: str, env: dict) -> int:
     classes = list_classes(helpers, bundle, env)
     missing = sorted(set(only) - {name.split(".")[0] for name in classes})
     if missing:

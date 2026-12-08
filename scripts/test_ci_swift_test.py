@@ -33,6 +33,14 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(runner.swift_testing_ids(listing), ["ToyTests.Grouped/inner()", "ToyTests.nulArgument(path:)"])
 
 
+class HomeTest(unittest.TestCase):
+    def test_tests_get_the_throwaway_home_foundation_follows_too(self):
+        env = runner.hermetic({"HOME": "/the/real/home", "PATH": "/usr/bin"}, "/private/tmp/mphome.x")
+        self.assertEqual(env["HOME"], "/private/tmp/mphome.x")
+        self.assertEqual(env["CFFIXED_USER_HOME"], "/private/tmp/mphome.x")
+        self.assertEqual(env["PATH"], "/usr/bin")
+
+
 class CountTest(unittest.TestCase):
     def test_counts_come_from_the_last_summary(self):
         output = ("\t Executed 2 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"
