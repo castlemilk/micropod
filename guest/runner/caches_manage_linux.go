@@ -746,6 +746,10 @@ type cachePruneResult struct {
 	// what Held holds: time-budget (eviction.passBudgetSeconds), canceled
 	// (the requester went away) or max-units.
 	StoppedBy string `json:"stoppedBy,omitempty"`
+	// TargetReached: the pass ended with nothing it set out to free left
+	// (ShortBytes 0); false names what held the rest (Skipped, Held) or
+	// what stopped it (StoppedBy).
+	TargetReached bool `json:"targetReached"`
 	// after is the measurement the pass leaves (what it took subtracted).
 	after *cacheInspection
 }
@@ -853,11 +857,11 @@ func (s *dockerEngine) handleCachePrune(w http.ResponseWriter, r *http.Request) 
 // sends a request that needs one only when the engine names it, and never
 // infers it from a version.
 var cacheFeatures = []string{
-	"trim",            // POST /micropod/caches/trim
-	"pressure",        // GET /micropod/caches/pressure
+	"cache-pressure",  // GET /micropod/caches/pressure
+	"cache-trim",      // POST /micropod/caches/trim (an older engine answers it 501)
 	"unit-explain",    // GET /micropod/caches/explain
 	"eviction-policy", // the policy's eviction object
-	"live-trim",       // in-use Go build caches (eviction.liveTrim)
+	"live-trim",       // in-use Go build caches (eviction.liveTrim, off by default)
 }
 
 // handleCacheTrim serves POST /micropod/caches/trim: one pass to a target, as
@@ -1688,6 +1692,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	}
 
 	res.AfterBytes = remaining
+	res.TargetReached = need <= freed
 	if need > freed {
 		res.ShortBytes = need - freed
 		for scope, b := range scopeBytes {

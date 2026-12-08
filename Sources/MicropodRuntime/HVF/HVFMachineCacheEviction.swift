@@ -397,8 +397,10 @@ public enum HVFMachineCacheEvictionText {
     }
 
     /// 6h, 90m, 45s.
+    /// Whole days from two on (`7d`); a day is `24h`, as the flags and docs
+    /// write the idle age.
     public static func duration(_ seconds: Int) -> String {
-        if seconds >= 86400, seconds % 86400 == 0 { return "\(seconds / 86400)d" }
+        if seconds >= 2 * 86400, seconds % 86400 == 0 { return "\(seconds / 86400)d" }
         if seconds >= 3600, seconds % 3600 == 0 { return "\(seconds / 3600)h" }
         if seconds >= 60, seconds % 60 == 0 { return "\(seconds / 60)m" }
         return "\(seconds)s"

@@ -627,7 +627,7 @@ func TestPressureClassification(t *testing.T) {
 		t.Fatalf("pressure route: %v %v %d", handled, err, rr.Code)
 	}
 	var got cachePressure
-	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || got.State == "" || got.MeasuredUnix == 0 || got.TotalBytes != 100*mib || !slices.Contains(got.Features, "trim") {
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || got.State == "" || got.MeasuredUnix == 0 || got.TotalBytes != 100*mib || !slices.Contains(got.Features, "cache-trim") {
 		t.Fatalf("pressure body %s: %v", rr.Body, err)
 	}
 	// And explains a unit.

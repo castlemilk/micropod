@@ -137,7 +137,8 @@ public struct HVFCacheInspection: Codable, Sendable, Equatable {
     /// predate it.
     public var janitor: HVFCacheJanitorState? = nil
     /// What the guest's cache routes do beyond the first release's
-    /// (`trim`, `pressure`, `unit-explain`, `eviction-policy`, `live-trim`).
+    /// (`cache-pressure`, `cache-trim`, `unit-explain`, `eviction-policy`,
+    /// `live-trim`).
     /// A request that needs one is sent only when the guest names it.
     public var features: [String]? = nil
 
@@ -384,7 +385,7 @@ public struct HVFCacheTrimRequest: Sendable, Equatable {
 }
 
 /// The guest cache feature a trim needs (`HVFCacheInspection.features`).
-public let hvfCacheTrimFeature = "trim"
+public let hvfCacheTrimFeature = "cache-trim"
 
 public struct HVFCachePruneAction: Codable, Sendable, Equatable {
     public let scope: String
@@ -428,6 +429,9 @@ public struct HVFCachePruneResult: Codable, Sendable, Equatable {
     /// `time-budget`, `canceled` or `max-units` when the pass ended before
     /// its target for that.
     public var stoppedBy: String? = nil
+    /// The pass ended with nothing it set out to free left (shortBytes 0).
+    /// Absent from guests that predate it.
+    public var targetReached: Bool? = nil
 }
 
 public struct HVFContainerCacheTool: Codable, Sendable, Equatable {
@@ -537,10 +541,9 @@ extension HVFMachineClient {
                 "invalidArgument: a trim names a target: maxBytes (the stores' total) or targetFreeBytes (the cache "
                     + "disk's free space)")
         }
-        let features = try await cacheInspection(includeStats: false).features ?? []
-        guard features.contains(hvfCacheTrimFeature) else {
+        guard try await cacheFeatures().contains(hvfCacheTrimFeature) else {
             throw MicropodError.message(
-                "failedPrecondition: the running engine predates cache trims (it names no `trim` feature), and an "
+                "failedPrecondition: the running engine predates cache trims (it names no `cache-trim` feature), and an "
                     + "older engine would read a narrowed request as a wider prune; nothing was sent. Update the "
                     + "engine payload (`micropod update hvf status`), or use `micropod cache prune` with --scope, "
                     + "--tool, --older-than or --max-bytes")
@@ -551,6 +554,16 @@ extension HVFMachineClient {
                 "guest cache trim failed (HTTP \(resp.status)): \(String(decoding: resp.body, as: UTF8.self))")
         }
         return try JSONDecoder().decode(HVFCachePruneResult.self, from: resp.body)
+    }
+
+    /// The guest's cache features, from its pressure answer (one statfs; a
+    /// walk only for the first since the engine started); none from a guest
+    /// that predates it (it answers 501 or 404).
+    public func cacheFeatures(timeout: Duration = .seconds(120)) async throws -> [String] {
+        try ensureSocketReachable()
+        let resp = try await docker.request("GET", "/micropod/caches/pressure", timeout: timeout)
+        guard resp.status == 200 else { return [] }
+        return (try? JSONDecoder().decode(HVFCachePressure.self, from: resp.body))?.features ?? []
     }
 
     /// The cache disk's pressure: its state now and, from the last time the

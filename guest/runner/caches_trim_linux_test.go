@@ -74,7 +74,7 @@ func TestPruneRefusesTheTrimFieldsAndATrimNeedsATarget(t *testing.T) {
 	var inv struct {
 		Features []string `json:"features"`
 	}
-	if err := json.Unmarshal(rr.Body.Bytes(), &inv); err != nil || !slices.Contains(inv.Features, "trim") {
+	if err := json.Unmarshal(rr.Body.Bytes(), &inv); err != nil || !slices.Contains(inv.Features, "cache-trim") || !slices.Contains(inv.Features, "cache-pressure") {
 		t.Fatalf("features %s: %v", rr.Body, err)
 	}
 }
@@ -233,5 +233,60 @@ func TestMeasuringPressureIsRateLimited(t *testing.T) {
 	second, _ := r.eng.cacheMeasured.lastWalk()
 	if !second.at.Equal(first.at) {
 		t.Fatalf("a second measurement %s after the first", second.at.Sub(first.at))
+	}
+}
+
+// The contract a CI agent builds against on the engine's socket: the exact
+// keys of the pressure answer and of a trim's answer, and the feature
+// names. A key added is additive; one renamed or removed breaks this test.
+func TestTheCIAgentContractShapes(t *testing.T) {
+	if !slices.Contains(cacheFeatures, "cache-pressure") || !slices.Contains(cacheFeatures, "cache-trim") {
+		t.Fatalf("features %v", cacheFeatures)
+	}
+	keys := func(v any) []string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for k := range m {
+			out = append(out, k)
+		}
+		slices.Sort(out)
+		return out
+	}
+	p := cachePressure{
+		State: pressureWarn, Reason: "r", TotalBytes: 1, FreeBytes: 1, CriticalFreeBytes: 1, WarnFreeBytes: 1,
+		StoresBytes: 1, CeilingBytes: 1, ReclaimableBytes: 1, PinnedBytes: 1, PinnedByReason: map[string]uint64{pinInUse: 1},
+		Pinned: []cachePinned{{Scope: "s", Unit: "gobuild", Bytes: 1, Reason: pinInUse, Why: "w"}}, NeedBytes: 1,
+		Stuck: true, MeasuredUnix: 1, Features: cacheFeatures,
+	}
+	want := []string{"ceilingBytes", "criticalFreeBytes", "features", "freeBytes", "measuredUnix", "needBytes", "pinned",
+		"pinnedByReason", "pinnedBytes", "reason", "reclaimableBytes", "state", "storesBytes", "stuck", "totalBytes",
+		"warnFreeBytes"}
+	if got := keys(p); !slices.Equal(got, want) {
+		t.Fatalf("pressure keys %v, want %v", got, want)
+	}
+	if got := keys(p.Pinned[0]); !slices.Equal(got, []string{"bytes", "reason", "scope", "unit", "why"}) {
+		t.Fatalf("pinned keys %v", got)
+	}
+	r := cachePruneResult{
+		DryRun: true, Reason: "trim", FreedBytes: 1, FreedFiles: 1, EvictedUnits: 1, SkippedInUse: 1, SkippedDirty: 1,
+		BeforeBytes: 2, AfterBytes: 1, Actions: []cachePruneAction{{Scope: "s", Unit: "gobuild", Action: "skipped-in-use", Bytes: 1, Pin: pinInUse, Why: "w"}},
+		NeedBytes: 2, ShortBytes: 1, Skipped: map[string]evictionCount{pinInUse: {Units: 1, Bytes: 1}}, TargetFreeBytes: 1,
+		StoppedBy: "time-budget", LiveTrimmedBytes: 1, LiveTrimmedFiles: 1, SkippedProtected: 1,
+	}
+	want = []string{"actions", "afterBytes", "beforeBytes", "dryRun", "evictedUnits", "freedBytes", "freedFiles",
+		"liveTrimmedBytes", "liveTrimmedFiles", "needBytes", "reason", "shortBytes", "skipped", "skippedDirty",
+		"skippedInUse", "skippedProtected", "stoppedBy", "targetFreeBytes", "targetReached"}
+	if got := keys(r); !slices.Equal(got, want) {
+		t.Fatalf("trim answer keys %v, want %v", got, want)
+	}
+	if got := keys(r.Actions[0]); !slices.Equal(got, []string{"action", "bytes", "pin", "scope", "unit", "why"}) {
+		t.Fatalf("action keys %v", got)
 	}
 }

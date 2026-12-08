@@ -491,10 +491,15 @@ func cachePressureRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request
 		}
 		pr, ok := s.cacheMeasured.refresh(pol)
 		if !ok {
-			// Nothing measured yet this boot: measure now, once.
-			if snap := s.inspectCaches(true); snap.Pressure != nil {
-				pr = *snap.Pressure
+			// Nothing measured yet this boot: measure now, once; a second
+			// caller waits for the first's walk instead of starting its own.
+			s.cacheMeasured.measuring.Lock()
+			if pr, ok = s.cacheMeasured.refresh(pol); !ok {
+				if snap := s.inspectCaches(true); snap.Pressure != nil {
+					pr = *snap.Pressure
+				}
 			}
+			s.cacheMeasured.measuring.Unlock()
 		}
 		pr.Features = cacheFeatures
 		writeJSON(w, 200, pr)
