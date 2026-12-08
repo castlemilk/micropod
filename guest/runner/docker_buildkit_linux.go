@@ -234,13 +234,16 @@ const buildkitRefGrace = time.Minute
 // characters), and dockerBuildRefs holds the builds that run or ended less
 // than buildkitRefGrace ago, at most buildkitRefsPerOwner of them for each
 // owner (requestOwner: a delegated socket's owner, a family a request on the
-// machine's socket names), buildkitRefsMachineShare for the machine's own
-// requests, and buildkitRefsLimit in all. A ref is a few hundred bytes.
+// machine's socket names) and buildkitJobRefs for all of them together. The
+// machine's own requests have buildkitRefsMachineShare outside the jobs', so
+// jobs that fill theirs leave the Mac's own builds theirs; the engine keeps
+// buildkitRefsLimit at most. A ref is a few hundred bytes.
 const (
 	buildkitMaxRef           = 64
 	buildkitRefsPerOwner     = 256
+	buildkitJobRefs          = 8192
 	buildkitRefsMachineShare = 2048
-	buildkitRefsLimit        = 8192
+	buildkitRefsLimit        = buildkitJobRefs + buildkitRefsMachineShare
 )
 
 // buildkitRefShare is how many refs owner may hold.
@@ -298,9 +301,9 @@ func (b *dockerBuildRefs) claim(ref, viewer, owner string) (release func(), err 
 			return nil, status.Errorf(codes.ResourceExhausted, "this job has %d builds running or ended in the last minute, "+
 				"the most one job may have; start the next once one has ended", n)
 		}
-		if len(b.refs) >= buildkitRefsLimit {
-			return nil, status.Errorf(codes.ResourceExhausted, "the engine holds %d builds running or ended in the last minute, "+
-				"the most it keeps; start the next once one has ended", len(b.refs))
+		if jobs := len(b.refs) - b.held[""]; owner != "" && jobs >= buildkitJobRefs {
+			return nil, status.Errorf(codes.ResourceExhausted, "jobs hold %d builds running or ended in the last minute, "+
+				"the most the engine keeps for them; start the next once one has ended", jobs)
 		}
 		if b.refs == nil {
 			b.refs = map[string]dockerBuildRef{}

@@ -1047,8 +1047,9 @@ func TestAnUntrustedSocketsBuildsKeepTheirCacheMountsApart(t *testing.T) {
 }
 
 // Build refs count against their owner (requestOwner), a header family's as
-// a delegated socket's, and the engine keeps at most buildkitRefsLimit; each
-// refusal names the limit it met.
+// a delegated socket's; jobs together hold at most buildkitJobRefs, and the
+// machine's own requests have their share outside the jobs'. Each refusal
+// names the limit it met.
 func TestBuildRefsAreSharedOutByOwnerAndBoundedOnTheEngine(t *testing.T) {
 	refused := func(err error, message string) {
 		t.Helper()
@@ -1068,24 +1069,28 @@ func TestBuildRefsAreSharedOutByOwnerAndBoundedOnTheEngine(t *testing.T) {
 	claim("family job-c", buildkitRefsPerOwner)
 	_, err := b.claim("one-too-many", "", "family job-c")
 	refused(err, "this job has 256 builds running or ended in the last minute, the most one job may have; start the next once one has ended")
-	claim("family job-d", 1)
+
+	for i := 0; len(b.refs) < buildkitJobRefs; i++ {
+		claim(fmt.Sprintf("viewer filler-%d", i/buildkitRefsPerOwner), 1)
+	}
+	_, err = b.claim("past-the-jobs", "", "family late")
+	refused(err, "jobs hold 8192 builds running or ended in the last minute, the most the engine keeps for them; start the next once one has ended")
+	// The machine's own builds are not the jobs': its share is all there.
 	claim("", buildkitRefsMachineShare)
 	_, err = b.claim("one-too-many", "", "")
 	refused(err, "the machine's own requests (no job's socket or family) have 2048 builds running or ended in the last minute, "+
 		"the most they may have; start the next once one has ended")
-
-	for i := 0; len(b.refs) < buildkitRefsLimit; i++ {
-		claim(fmt.Sprintf("family filler-%d", i/buildkitRefsPerOwner), 1)
+	if len(b.refs) != buildkitRefsLimit {
+		t.Fatalf("%d refs held, want the engine's %d", len(b.refs), buildkitRefsLimit)
 	}
-	_, err = b.claim("past-the-engine", "", "family late")
-	refused(err, "the engine holds 8192 builds running or ended in the last minute, the most it keeps; start the next once one has ended")
-	b.forget(func() string {
-		for ref := range b.refs {
-			return ref
+
+	for ref, held := range b.refs {
+		if held.owner != "" {
+			b.forget(ref, "")
+			break
 		}
-		return ""
-	}(), "")
-	if _, err := b.claim("past-the-engine", "", "family late"); err != nil {
+	}
+	if _, err := b.claim("past-the-jobs", "", "family late"); err != nil {
 		t.Fatalf("a build once one was forgotten: %v", err)
 	}
 }
