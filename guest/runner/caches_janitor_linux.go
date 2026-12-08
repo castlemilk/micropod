@@ -355,19 +355,43 @@ const (
 	janitorBackoffMax = 3
 )
 
-// setJanitorIOPriority puts the calling thread (the janitor's, locked to it)
-// in the idle I/O class, so its walks and removals wait for every other
-// request to the disk. mq-deadline, the default scheduler of a one-queue
-// virtio-blk disk, honours I/O priority classes (Linux 5.14 and later, with
-// aging so idle requests are not starved); with no scheduler (none) the call
-// succeeds and changes nothing. The journal's writes for the removals are
-// jbd2's, at its own priority.
-func setJanitorIOPriority() {
-	const ioprioWhoProcess, ioprioClassIdle, ioprioClassShift = 1, 3, 13
-	if _, _, errno := unix.Syscall(unix.SYS_IOPRIO_SET, ioprioWhoProcess, 0, ioprioClassIdle<<ioprioClassShift); errno != 0 {
-		log.Printf("cache janitor: idle I/O priority: %v (its walks run at the default priority)", errno)
+// withIdleIO runs walk with the calling thread in the idle I/O class, so it
+// waits for every other request to the disk. mq-deadline, the default
+// scheduler of a one-queue virtio-blk disk, honours I/O priority classes
+// (Linux 5.14 and later, with aging so idle requests are not starved); with
+// no scheduler (none) the call succeeds and changes nothing.
+//
+// Only measurement walks run this way, never with a unit lock or the
+// maintenance lock held: under build I/O an idle-class holder can be
+// delayed by seconds, while a container start gives up its cache after
+// 100 ms and a requested trim answers 503 after 10 s. The goroutine keeps
+// its thread for the walk; the thread's class is put back after, and if
+// that fails the goroutine stays locked to it, so the thread exits with the
+// goroutine instead of going back to Go's pool in the idle class.
+func withIdleIO(walk func()) {
+	runtime.LockOSThread()
+	prev, _, errno := unix.Syscall(unix.SYS_IOPRIO_GET, ioprioWhoProcess, 0, 0)
+	if errno == 0 {
+		_, _, errno = unix.Syscall(unix.SYS_IOPRIO_SET, ioprioWhoProcess, 0, ioprioClassIdle<<ioprioClassShift)
 	}
+	if errno != 0 {
+		runtime.UnlockOSThread()
+		log.Printf("cache janitor: idle I/O class: %v (the walk runs at the default class)", errno)
+		walk()
+		return
+	}
+	defer func() {
+		if _, _, errno := unix.Syscall(unix.SYS_IOPRIO_SET, ioprioWhoProcess, 0, prev); errno != 0 {
+			log.Printf("cache janitor: restore I/O class: %v (the thread ends with its goroutine)", errno)
+			return
+		}
+		runtime.UnlockOSThread()
+	}()
+	walk()
 }
+
+// ioprio_get/ioprio_set: IOPRIO_WHO_PROCESS with 0 is the calling thread.
+const ioprioWhoProcess, ioprioClassIdle, ioprioClassShift = 1, 3, 13
 
 // runCacheJanitorPass runs one janitor pass: age, caps, budget and, when the
 // cache disk is below its reserve, free space, in rounds (pruneCaches) until
@@ -592,11 +616,8 @@ func describeShortfall(short *cacheShortfall) string {
 // one every janitorPressureMinGap (after a pass that freed nothing under
 // pressure, the poll alone waits janitorFruitlessGap).
 func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
-	// The janitor's walks and removals wait for every other request to the
-	// disk: this goroutine keeps its thread, whose I/O class is idle.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	setJanitorIOPriority()
+	// Its measurement walks run in the idle I/O class (withIdleIO, before
+	// the maintenance lock); its removals at the default class.
 	interval := s.cachePolicy.get().eviction().interval()
 	timer := time.NewTimer(interval)
 	defer timer.Stop()

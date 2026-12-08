@@ -74,8 +74,12 @@ type cachePressure struct {
 	// PinnedBytes, StoresBytes); the disk's numbers are always now.
 	MeasuredUnix int64 `json:"measuredUnix"`
 	// Features is cacheFeatures, so a caller of this route alone knows
-	// whether the engine takes a trim.
+	// whether the engine takes a trim. They say what the engine can do;
+	// LiveTrim says what the policy has on.
 	Features []string `json:"features,omitempty"`
+	// LiveTrim is the policy's live-trim setting: "on" or "off" (the
+	// default).
+	LiveTrim string `json:"liveTrim"`
 }
 
 // cachePinned is one unit's bytes a pass cannot take now, and why.
@@ -104,6 +108,7 @@ func computeCachePressure(pol cachePolicy, units []cacheUnitUsage, stores, total
 		p.WarnFreeBytes = cacheTargetFree(pol, total)
 	}
 	evp := pol.eviction()
+	p.LiveTrim = evp.liveTrimState()
 	pin := func(u cacheUnitUsage, bytes uint64, reason, why string) {
 		if bytes == 0 {
 			return
@@ -132,7 +137,7 @@ func computeCachePressure(pol cachePolicy, units []cacheUnitUsage, stores, total
 					continue
 				}
 			}
-			pin(u, u.Bytes, pinInUse, why)
+			pin(u, u.Bytes, pinInUse, inUseWhy(u.Scope, u.Unit, why))
 		case u.Dirty:
 			pin(u, u.Bytes, pinDirty, "marked by the crash fence until its writers' data is synced")
 		default:
@@ -261,6 +266,7 @@ func (m *cacheMeasure) refresh(pol cachePolicy) (cachePressure, bool) {
 		p.CriticalFreeBytes, p.WarnFreeBytes = cacheDiskReserve(pol, total), cacheTargetFree(pol, total)
 	}
 	p.CeilingBytes = pol.MaxBytes
+	p.LiveTrim = pol.eviction().liveTrimState()
 	p.classify(pol)
 	return p, true
 }
@@ -428,8 +434,9 @@ func (s *dockerEngine) explainCacheUnit(scope, unit string) (cacheUnitExplain, e
 		if why == "" {
 			why = rule.why
 		}
-		out.Summary = "in use: nothing of it goes until its containers exit"
-		add("a container holds it, and it cannot be trimmed while in use: %s", why)
+		out.Summary = "in use: nothing of it goes until its containers release it"
+		add("%s; it stays whole until they release it (on a CI rig, idle runners that keep it mounted can be recycled)", holdersOf(scope, unit))
+		add("it is not trimmed while in use: %s", why)
 	case u.Dirty:
 		out.Evictable = "no"
 		out.Summary = "marked by the crash fence: it goes once its writers' data is synced"

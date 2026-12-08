@@ -136,11 +136,14 @@ public struct HVFCacheInspection: Codable, Sendable, Equatable {
     /// The janitor's schedule and latest passes. Absent from guests that
     /// predate it.
     public var janitor: HVFCacheJanitorState? = nil
-    /// What the guest's cache routes do beyond the first release's
+    /// What the guest's cache routes can do beyond the first release's
     /// (`cache-pressure`, `cache-trim`, `unit-explain`, `eviction-policy`,
-    /// `live-trim`).
+    /// `live-trim`: capabilities, not settings).
     /// A request that needs one is sent only when the guest names it.
     public var features: [String]? = nil
+    /// The policy's live-trim setting, `on` or `off` (the default). Absent
+    /// from guests that predate it.
+    public var liveTrim: String? = nil
 
     /// The reason shared caches are off this boot, or nil while they work.
     public var sharedCachesOffReason: String? {
@@ -230,6 +233,8 @@ public struct HVFCachePressure: Codable, Sendable, Equatable {
     public let stuck: Bool
     public let measuredUnix: Int64
     public var features: [String]? = nil
+    /// The policy's live-trim setting, `on` or `off`.
+    public var liveTrim: String? = nil
 }
 
 /// One janitor pass (`janitor.recent`).

@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func cacheRoute(t *testing.T, eng *dockerEngine, method, target, body string) (*httptest.ResponseRecorder, error) {
@@ -43,6 +46,14 @@ func TestPruneRefusesTheTrimFieldsAndATrimNeedsATarget(t *testing.T) {
 			t.Fatalf("prune %s: %v", body, err)
 		}
 	}
+	// Round 0's query spellings too: a prune never reads them as a wider
+	// prune.
+	for _, q := range []string{"unit=npm", "target_free_bytes=1048576", "targetFreeBytes=1", "live=false"} {
+		_, err := cacheRoute(t, r.eng, "POST", "/micropod/caches/prune?dry_run=0&"+q, "")
+		if err == nil || !strings.Contains(err.Error(), "POST /micropod/caches/trim") {
+			t.Fatalf("prune ?%s: %v", q, err)
+		}
+	}
 	if !exists(filepath.Join(cacheRoot, "scopes/a/npm/blob")) {
 		t.Fatal("a refused prune evicted a unit")
 	}
@@ -73,9 +84,78 @@ func TestPruneRefusesTheTrimFieldsAndATrimNeedsATarget(t *testing.T) {
 	}
 	var inv struct {
 		Features []string `json:"features"`
+		LiveTrim string   `json:"liveTrim"`
 	}
-	if err := json.Unmarshal(rr.Body.Bytes(), &inv); err != nil || !slices.Contains(inv.Features, "cache-trim") || !slices.Contains(inv.Features, "cache-pressure") {
+	if err := json.Unmarshal(rr.Body.Bytes(), &inv); err != nil || !slices.Contains(inv.Features, "cache-trim") || !slices.Contains(inv.Features, "cache-pressure") || inv.LiveTrim != "off" {
 		t.Fatalf("features %s: %v", rr.Body, err)
+	}
+	rr, err = cacheRoute(t, r.eng, "GET", "/micropod/caches/pressure", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pr cachePressure
+	if err := json.Unmarshal(rr.Body.Bytes(), &pr); err != nil || pr.LiveTrim != "off" || !slices.Contains(pr.Features, "live-trim") {
+		t.Fatalf("pressure %s: %v", rr.Body, err)
+	}
+}
+
+// The janitor's measurement walk runs in the idle I/O class, and the thread
+// is back in its own class afterwards (it never returns to Go's pool idle).
+func TestMeasurementWalksRunInTheIdleIOClassAndNothingElse(t *testing.T) {
+	get := func() uintptr {
+		v, _, errno := unix.Syscall(unix.SYS_IOPRIO_GET, ioprioWhoProcess, 0, 0)
+		if errno != 0 {
+			t.Skipf("ioprio_get: %v", errno)
+		}
+		return v
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		before := get()
+		var during uintptr
+		withIdleIO(func() { during = get() })
+		if during>>ioprioClassShift != ioprioClassIdle {
+			t.Errorf("class during the walk %#x, want idle", during)
+		}
+		if after := get(); after != before {
+			t.Errorf("class after the walk %#x, want %#x as before", after, before)
+		}
+	}()
+	<-done
+}
+
+// A janitor pass measures before the maintenance lock and reuses that walk
+// when no other pass took the lock in between; otherwise it walks again.
+func TestTheJanitorReusesItsEarlyWalkOnlyWhenNoPassCameBetween(t *testing.T) {
+	r := newLiveRig(t, 1<<40, 4*mib, `{"maxBytes":1048576,"eviction":{"unitCapPct":0}}`)
+	r.unit("a", "npm", 2*mib, 30*time.Hour)
+	r.unit("b", "npm", 2*mib, 30*time.Hour)
+	walks := cacheWalks.Load()
+	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 3 * mib, janitor: true, Reason: "test"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cacheWalks.Load() - walks; got != 1 || res.BeforeBytes < 4*mib || res.FreedBytes < mib {
+		t.Fatalf("janitor pass: %d walks (want its early one alone), %+v", got, res)
+	}
+	// Another pass took the lock between the early walk and this one's:
+	// what it measured may be gone, so the pass walks again under the lock.
+	r.unit("c", "npm", 2*mib, 30*time.Hour)
+	afterEarlyWalk = func() {
+		if f, err := lockCacheMaintenance(context.Background()); err == nil && f != nil {
+			f.Close()
+		}
+	}
+	defer func() { afterEarlyWalk = func() {} }()
+	walks = cacheWalks.Load()
+	if _, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 3 * mib, janitor: true, Reason: "test"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := cacheWalks.Load() - walks; got != 2 {
+		t.Fatalf("after another pass came between: %d walks, want 2", got)
 	}
 }
 
@@ -263,9 +343,9 @@ func TestTheCIAgentContractShapes(t *testing.T) {
 		State: pressureWarn, Reason: "r", TotalBytes: 1, FreeBytes: 1, CriticalFreeBytes: 1, WarnFreeBytes: 1,
 		StoresBytes: 1, CeilingBytes: 1, ReclaimableBytes: 1, PinnedBytes: 1, PinnedByReason: map[string]uint64{pinInUse: 1},
 		Pinned: []cachePinned{{Scope: "s", Unit: "gobuild", Bytes: 1, Reason: pinInUse, Why: "w"}}, NeedBytes: 1,
-		Stuck: true, MeasuredUnix: 1, Features: cacheFeatures,
+		Stuck: true, MeasuredUnix: 1, Features: cacheFeatures, LiveTrim: "off",
 	}
-	want := []string{"ceilingBytes", "criticalFreeBytes", "features", "freeBytes", "measuredUnix", "needBytes", "pinned",
+	want := []string{"ceilingBytes", "criticalFreeBytes", "features", "freeBytes", "liveTrim", "measuredUnix", "needBytes", "pinned",
 		"pinnedByReason", "pinnedBytes", "reason", "reclaimableBytes", "state", "storesBytes", "stuck", "totalBytes",
 		"warnFreeBytes"}
 	if got := keys(p); !slices.Equal(got, want) {

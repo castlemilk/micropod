@@ -196,6 +196,14 @@ type liveTrimGate struct {
 	uppers   []string
 }
 
+// liveTrimUnderViews lets a live trim run while copy-on-write views of the
+// store are mounted. It is off until the view race is closed and proven on a
+// real overlay: a view mounted mid-pass can copy up an entry's metadata only
+// (metacopy) whose data the trim then removes, and reading that entry through
+// the view fails (EIO) for as long as the view lives. The follow-up that
+// closes the race lifts it.
+var liveTrimUnderViews = false
+
 // liveTrimHolders reads who holds a unit (tests replace it).
 var liveTrimHolders = func(scope, unit string) ([]flockHolder, error) {
 	return flockHoldersOf(unitLockPath(scope, unit))
@@ -247,6 +255,8 @@ func liveTrimGateFor(pol cachePolicy, scope, unit string) liveTrimGate {
 	switch {
 	case g.Foreign > 0:
 		g.Why = fmt.Sprintf("%d holder(s) in another process (a scheduler job), whose use of entries the engine cannot see", g.Foreign)
+	case g.Views > 0 && !liveTrimUnderViews:
+		g.Why = fmt.Sprintf("%d copy-on-write view(s) of the store are mounted, and trimming a store under live views is not yet race-free (a view mounted mid-pass could keep an entry's metadata whose data the trim removed)", g.Views)
 	case g.ReadOnly > 0:
 		g.Why = fmt.Sprintf("%d container(s) read it bound read-only, where Go cannot record what it uses", g.ReadOnly)
 	case g.Holders > g.Direct+g.Views:
@@ -255,6 +265,54 @@ func liveTrimGateFor(pol cachePolicy, scope, unit string) liveTrimGate {
 		g.OK = true
 	}
 	return g
+}
+
+// holdersOf says who holds an in-use unit: the containers the engine
+// recorded, by how they see the store, and holders in other processes.
+func holdersOf(scope, unit string) string {
+	var direct, views, readOnly, foreign int
+	for _, h := range recordedTrimHolders(scope, unit) {
+		switch h.mode {
+		case trimHolderDirect:
+			direct++
+		case trimHolderView:
+			views++
+		case trimHolderReadOnly:
+			readOnly++
+		}
+	}
+	if hs, err := liveTrimHolders(scope, unit); err == nil {
+		self := os.Getpid()
+		for _, h := range hs {
+			if h.pid != self {
+				foreign++
+			}
+		}
+	}
+	var parts []string
+	if direct > 0 {
+		parts = append(parts, fmt.Sprintf("%d bound to the store", direct))
+	}
+	if views > 0 {
+		parts = append(parts, fmt.Sprintf("%d through copy-on-write views", views))
+	}
+	if readOnly > 0 {
+		parts = append(parts, fmt.Sprintf("%d bound read-only", readOnly))
+	}
+	held := "containers hold it"
+	if n := direct + views + readOnly; n > 0 {
+		held = fmt.Sprintf("%d container(s) hold it (%s)", n, strings.Join(parts, ", "))
+	}
+	if foreign > 0 {
+		held += fmt.Sprintf(", and %d holder(s) in another process (a scheduler job)", foreign)
+	}
+	return held
+}
+
+// inUseWhy is the report on an in-use unit a pass keeps whole: who holds it,
+// what lets it go, and why it is not trimmed while held.
+func inUseWhy(scope, unit, notTrimmed string) string {
+	return holdersOf(scope, unit) + "; it stays whole until they release it (on a CI rig, idle runners that keep it mounted can be recycled); " + notTrimmed
 }
 
 // liveTrimCandidate is one cold Go build-cache entry.

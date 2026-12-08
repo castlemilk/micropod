@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -180,9 +181,11 @@ type cacheInspection struct {
 	// Janitor is the janitor's schedule, its last passes and when it runs
 	// next.
 	Janitor cacheJanitorState `json:"janitor"`
-	// Features names what the cache routes do beyond the first release's
-	// (cacheFeatures).
+	// Features names what the cache routes can do beyond the first
+	// release's (cacheFeatures); LiveTrim is the policy's live-trim setting,
+	// "on" or "off" (the default).
 	Features []string `json:"features"`
+	LiveTrim string   `json:"liveTrim"`
 }
 
 // lockCacheMaintenance takes the cache maintenance lock, waiting for its
@@ -217,8 +220,22 @@ func lockCacheMaintenance(ctx context.Context) (*os.File, error) {
 		f.Close()
 		return nil, err
 	}
+	cacheMaintenanceGen.Add(1)
 	return f, nil
 }
+
+// cacheMaintenanceGen counts the times this process took the maintenance
+// lock: a measurement made before taking it is still the stores' (no pass
+// evicted anything since) when the count moved by exactly its own taking.
+var cacheMaintenanceGen atomic.Uint64
+
+// cacheWalks counts the measurement walks of every store (inspectCaches
+// with stats); afterEarlyWalk runs between a janitor's early walk and its
+// taking the maintenance lock (tests replace them).
+var (
+	cacheWalks     atomic.Uint64
+	afterEarlyWalk = func() {}
+)
 
 // cacheMaintenancePoll is how often a waiter retries the maintenance lock.
 const cacheMaintenancePoll = 20 * time.Millisecond
@@ -452,6 +469,9 @@ func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
 	evp := pol.eviction()
 	diskTotal, diskFree, diskOK := cacheDiskSpace()
 	coldCutoff := time.Now().Add(-evp.liveTrimIdle())
+	if includeStats {
+		cacheWalks.Add(1)
+	}
 	for i := range units {
 		u := &units[i]
 		u.LiveTrim, _ = evp.liveTrimFor(u.Kind)
@@ -515,6 +535,7 @@ func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
 	}
 	return cacheInspection{
 		Features:         cacheFeatures,
+		LiveTrim:         evp.liveTrimState(),
 		Pressure:         pressure,
 		Janitor:          s.janitorState(pol),
 		Sealed:           sealed,
@@ -840,6 +861,11 @@ func (s *dockerEngine) handleCachePrune(w http.ResponseWriter, r *http.Request) 
 	if req.Unit != "" || req.TargetFreeBytes > 0 || req.Live != nil {
 		return fail(400, "unit, targetFreeBytes and live are POST /micropod/caches/trim's (a pass to a target); a prune takes scope, tool, olderThanSecs and maxBytes")
 	}
+	for _, k := range []string{"unit", "target_free_bytes", "targetFreeBytes", "live"} {
+		if q.Has(k) {
+			return fail(400, "?"+k+" is POST /micropod/caches/trim's (a pass to a target); a prune takes scope, tool, older_than_secs, max_bytes and partial")
+		}
+	}
 	// A requester's pass runs to its target within the janitor's time
 	// budget, then answers with what it freed and what it left.
 	ctx, cancel := context.WithTimeout(r.Context(), s.cachePolicy.get().eviction().passBudget())
@@ -861,7 +887,7 @@ var cacheFeatures = []string{
 	"cache-trim",      // POST /micropod/caches/trim (an older engine answers it 501)
 	"unit-explain",    // GET /micropod/caches/explain
 	"eviction-policy", // the policy's eviction object
-	"live-trim",       // in-use Go build caches (eviction.liveTrim, off by default)
+	"live-trim",       // the engine can live-trim in-use Go build caches (whether it does: liveTrim)
 }
 
 // handleCacheTrim serves POST /micropod/caches/trim: one pass to a target, as
@@ -1162,6 +1188,21 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	if why := cacheDiskUnavailable(); why != "" {
 		return cachePruneResult{}, fail(http.StatusServiceUnavailable, "no shared caches this boot: "+why)
 	}
+	// The janitor measures the stores before it takes the maintenance lock,
+	// in the idle I/O class: a walk is background work, and nothing waits
+	// for the lock behind it. Under the lock (and any unit lock) the pass
+	// runs at the default class, so a container start or a requested trim is
+	// never held up behind an idle-class holder. The early walk is used only
+	// if no other pass took the lock in between; else the pass walks again.
+	var early *cacheInspection
+	gen := cacheMaintenanceGen.Load()
+	if req.janitor && req.snap == nil {
+		withIdleIO(func() {
+			w := s.inspectCaches(true)
+			early = &w
+		})
+		afterEarlyWalk()
+	}
 	// One prune or janitor pass at a time, and never while the crash fence's
 	// startup recovery runs; taken before any unit lock (lock order in
 	// caches_dirty_linux.go).
@@ -1204,9 +1245,12 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	// One measurement per janitor pass: a later round reuses what the last
 	// one left (pruneResult.after) instead of walking every store again.
 	var snap cacheInspection
-	if req.snap != nil {
+	switch {
+	case req.snap != nil:
 		snap = *req.snap
-	} else {
+	case early != nil && cacheMaintenanceGen.Load() == gen+1:
+		snap = *early
+	default:
 		snap = s.inspectCaches(true)
 	}
 	res := cachePruneResult{
@@ -1380,11 +1424,11 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		key := u.Scope + "/" + u.Unit
 		pinWhy, pin := "in use", pinInUse
 		if !liveOn {
-			pinWhy = "in use (live trim not asked for)"
+			pinWhy = inUseWhy(u.Scope, u.Unit, "the request keeps in-use units whole (live: false)")
 		} else if ok, why := evp.liveTrimFor(u.Kind); !ok {
-			pinWhy = "in use; " + why
+			pinWhy = inUseWhy(u.Scope, u.Unit, why)
 		} else if g := liveTrimGateFor(pol, u.Scope, u.Unit); !g.OK {
-			pinWhy = "in use; no live trim now: " + g.Why
+			pinWhy = inUseWhy(u.Scope, u.Unit, "no live trim now: "+g.Why)
 		} else {
 			fb, ff, err := liveTrimGoBuild(ctx, filepath.Join(cacheRoot, u.Path), g.uppers, liveCutoff, trim, req.DryRun)
 			if err != nil {

@@ -189,12 +189,17 @@ final class CacheEvictionCommandsTests: XCTestCase {
         let over = CacheCommands.overCapLines(decoded)
         XCTAssertEqual(over.count, 1)
         XCTAssertTrue(
-            over[0].contains("ci/gobuild holds 64.60 GiB") && over[0].contains("(in use: live-trimmed)"), over[0])
+            over[0].contains("ci/gobuild holds 64.60 GiB") && over[0].contains("(in use: live trim on, where"),
+            over[0])
         var pinned = decoded[0]
         pinned.liveTrim = false
+        let pinnedLine = CacheCommands.overCapLines([pinned])[0]
         XCTAssertTrue(
-            CacheCommands.overCapLines([pinned])[0].contains("live trim is off; `micropod cache policy --live-trim on`")
+            pinnedLine.contains("pinned until its containers release it") && pinnedLine.contains("recycled"), pinnedLine
         )
+        XCTAssertFalse(pinnedLine.contains("--live-trim on"), "live trim is experimental: never the advice")
+        XCTAssertTrue(CacheCommands.liveTrimLine("off").hasPrefix("off (experimental"))
+        XCTAssertTrue(CacheCommands.liveTrimLine("on").contains("copy-on-write views"))
         XCTAssertTrue(
             CacheCommands.unitState(decoded[0]).hasPrefix("in-use,over-cap(+"), CacheCommands.unitState(decoded[0]))
         XCTAssertEqual(CacheCommands.unitState(decoded[1]), "idle,protected")

@@ -141,8 +141,11 @@ func TestEveryCacheKindHasALiveTrimRule(t *testing.T) {
 // The eviction policy keeps what is in range and drops (and logs) the rest:
 // a hand-edited file never turns caches off or fails the policy closed.
 func TestEvictionPolicyParsesAndDropsWhatIsOutOfRange(t *testing.T) {
-	if ok, why := defaultCachePolicy().eviction().liveTrimFor("gobuild"); ok || !strings.Contains(why, "--live-trim on") {
-		t.Fatalf("live trim by default: %v (%q), want off with the command that turns it on", ok, why)
+	if ok, why := defaultCachePolicy().eviction().liveTrimFor("gobuild"); ok || !strings.Contains(why, "experimental") || strings.Contains(why, "--live-trim on") {
+		t.Fatalf("live trim by default: %v (%q), want off, said to be experimental, and not recommended", ok, why)
+	}
+	if got := defaultCachePolicy().eviction().liveTrimState(); got != "off" {
+		t.Fatalf("live trim state by default: %q", got)
 	}
 	pol, err := parseCachePolicy([]byte(`{"maxBytes":30064771072,"eviction":{
 		"liveTrim":true,"capIdleSeconds":60,"unitCapPct":3,"lowWaterPct":95,"liveTrimIdleSeconds":60,"intervalSeconds":600,"passBudgetSeconds":30,
@@ -341,12 +344,13 @@ func TestLiveTrimTakesOnlyEntriesOlderThanTheIdleAge(t *testing.T) {
 	r.setPolicy(`{"eviction":{"unitCapPct":0,"liveTrim":true}}`)
 	no := false
 	res, _ = r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Live: &no, Reason: "test"}, 0)
-	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "not asked for") {
+	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "live: false") {
 		t.Fatalf("live false: %+v", a)
 	}
 	r.setPolicy(`{"eviction":{"unitCapPct":0,"liveTrim":false}}`)
 	res, _ = r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0)
-	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "eviction.liveTrim") || !strings.Contains(a.Why, "--live-trim on") {
+	if a := actionOf(res, "ci", "gobuild"); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "eviction.liveTrim") ||
+		!strings.Contains(a.Why, "until they release it") || strings.Contains(a.Why, "--live-trim on") {
 		t.Fatalf("policy liveTrim off: %+v", a)
 	}
 	// A request can only make a pass more conservative: live true over a
@@ -405,6 +409,21 @@ func TestLiveTrimHonoursViewsAndHoldersItCannotSee(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteTrimHolder("v", "gobuild", lock, trimHolder{mode: trimHolderView, upper: upper})
+	// Under live views a store is not trimmed until the view race is
+	// closed: the unit stays whole and says why.
+	if a := trim(); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "copy-on-write view(s) of the store are mounted") || !strings.Contains(a.Why, "not yet race-free") {
+		t.Fatalf("view holder with views refused: %+v", a)
+	}
+	if g := liveTrimGateFor(r.eng.cachePolicy.get(), "v", "gobuild"); g.OK || g.Views != 1 {
+		t.Fatalf("gate under a view: %+v", g)
+	}
+	if p := r.eng.inspectCaches(true).Pressure; p == nil || p.PinnedByReason[pinInUse] == 0 {
+		t.Fatalf("pressure under a view: %+v", p)
+	}
+	// What the follow-up lifts it to: a view's copied-up and whited-out
+	// entries are honoured.
+	liveTrimUnderViews = true
+	defer func() { liveTrimUnderViews = false }()
 	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{MaxBytes: 1, Reason: "test"}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -591,18 +610,27 @@ func TestPressureClassification(t *testing.T) {
 	}
 
 	// An in-use Go build cache: with live trim off (the default) all of it
-	// is pinned, and says what turns live trim on; with it on, its cold
-	// entries are reclaimable.
+	// is pinned, and the report says who holds it and that they must let it
+	// go (it recommends no live trim); with it on, its cold entries are
+	// reclaimable.
 	r.hold("gb")
 	r.entry("gb", 1, mib, 30*time.Hour)
 	r.entry("gb", 2, mib, time.Hour)
 	off := r.eng.inspectCaches(true)
+	if off.LiveTrim != "off" || off.Pressure.LiveTrim != "off" {
+		t.Fatalf("live trim state: inventory %q, pressure %q", off.LiveTrim, off.Pressure.LiveTrim)
+	}
+	if p, ok := r.eng.cacheMeasured.refresh(r.eng.cachePolicy.get()); !ok || p.LiveTrim != "off" {
+		t.Fatalf("refreshed pressure: %+v", p)
+	}
 	for _, pin := range off.Pressure.Pinned {
-		if pin.Scope == "gb" && pin.Unit == "gobuild" && (pin.Reason != pinInUse || pin.Bytes != 2*mib || !strings.Contains(pin.Why, "--live-trim on")) {
+		if pin.Scope == "gb" && pin.Unit == "gobuild" && (pin.Reason != pinInUse || pin.Bytes != 2*mib ||
+			!strings.Contains(pin.Why, "hold it") || !strings.Contains(pin.Why, "recycled") || strings.Contains(pin.Why, "--live-trim on")) {
 			t.Fatalf("gb/gobuild with live trim off: %+v", pin)
 		}
 	}
-	if ex, err := r.eng.explainCacheUnit("gb", "gobuild"); err != nil || ex.Evictable != "no" || !strings.Contains(strings.Join(ex.Reasons, "; "), "--live-trim on") {
+	if ex, err := r.eng.explainCacheUnit("gb", "gobuild"); err != nil || ex.Evictable != "no" ||
+		!strings.Contains(strings.Join(ex.Reasons, "; "), "until they release it") || strings.Contains(strings.Join(ex.Reasons, "; "), "--live-trim on") {
 		t.Fatalf("explain with live trim off: %+v %v", ex, err)
 	}
 	r.setPolicy(`{"maxBytes":83886080,"eviction":{"protectedScopes":["keep"],"liveTrim":true}}`)
@@ -689,7 +717,7 @@ func TestJanitorLiveTrimsTheHeldGoBuildCacheThatFilledTheDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := actionOf(dry, "runner", "gobuild"); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "--live-trim on") {
+	if a := actionOf(dry, "runner", "gobuild"); a.Action != "skipped-in-use" || !strings.Contains(a.Why, "until they release it") || strings.Contains(a.Why, "--live-trim on") {
 		t.Fatalf("dry run with live trim off: %+v", dry.Actions)
 	}
 	// On: the dry run says what a pass would take of it.

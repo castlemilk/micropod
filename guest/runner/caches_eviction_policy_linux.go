@@ -280,14 +280,26 @@ func (e cacheEvictionPolicy) liveTrimFor(kind string) (bool, string) {
 		return false, liveTrimOffWhy
 	}
 	if o, ok := e.Tools[kind]; ok && o.LiveTrim != nil && !*o.LiveTrim {
-		return false, "live trim is off for " + kind + " (eviction.tools." + kind + ".liveTrim; `micropod cache policy --tool-live-trim " + kind + "=default` turns it back on)"
+		return false, "live trim is off for " + kind + " (eviction.tools." + kind + ".liveTrim)"
 	}
 	return true, ""
 }
 
 // liveTrimOffWhy is why an in-use Go build cache is not trimmed while live
-// trim is off (the default in this release), and what turns it on.
-const liveTrimOffWhy = "live trim is off (eviction.liveTrim, off by default): the unit keeps everything while a container holds it; `micropod cache policy --live-trim on` lets it give up entries unused for the idle age"
+// trim is off (the default in this release). It recommends nothing: live
+// trim is experimental, and under sealed-store views (every holder on a rig
+// with the sealed Go store) it does nothing yet.
+const liveTrimOffWhy = "live trim is off (eviction.liveTrim: experimental, off by default, and not yet effective under copy-on-write views of the store)"
+
+// liveTrimState is the policy's live-trim setting as reports carry it: "on"
+// or "off". On, a unit is still trimmed only when its holders allow it
+// (liveTrimGateFor).
+func (e cacheEvictionPolicy) liveTrimState() string {
+	if e.LiveTrim != nil && *e.LiveTrim {
+		return "on"
+	}
+	return "off"
+}
 
 // capIdle is how long a unit of a kind that cannot be trimmed entry by entry
 // must have gone unused before its cap evicts it on a pass with no space to

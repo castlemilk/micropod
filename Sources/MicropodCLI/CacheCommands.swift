@@ -48,11 +48,11 @@ enum CacheCommands {
                                     used next, a scope of lower priority first. With no target,
                                     evicts every unit --scope/--tool name. --target-free, --unit
                                     and --no-live make a trim, which needs a target and an
-                                    engine that takes trims. A unit in use is never evicted;
-                                    with live trim on (`cache policy --live-trim on`; off by
-                                    default) an in-use Go build cache gives up the entries
-                                    nobody used within the idle age (--no-live keeps it
-                                    whole). Never touches a protected scope or a unit the
+                                    engine that takes trims. A unit in use is never evicted
+                                    and, with live trim off (the default; it is experimental),
+                                    never trimmed: it goes once its containers release it
+                                    (--no-live keeps it whole either way). Never touches a
+                                    protected scope or a unit the
                                     crash fence has marked. --dry-run lists what would go and
                                     what stays and why
           micropod cache policy [show] [--mode auto|off] [--default-scope S|none]
@@ -82,8 +82,10 @@ enum CacheCommands {
                                     of it, an idle Go cache losing only entries unused for the
                                     idle age, another kind only once unused for --cap-idle,
                                     default 6h), --live-trim whether in-use Go build caches give
-                                    up entries unused for --live-trim-idle (off by default; idle
-                                    age 24h, at least 6h), --janitor-interval and --janitor-budget how
+                                    up entries unused for --live-trim-idle (experimental, off by
+                                    default, and not yet effective under copy-on-write views,
+                                    which every holder is on a rig with the sealed Go store;
+                                    idle age 24h, at least 6h), --janitor-interval and --janitor-budget how
                                     often a pass runs and how long it may take, --protect-scopes
                                     the scopes no pass touches, and per scope or tool kind a cap
                                     or priority. `default` restores a knob's default; `show`
@@ -229,6 +231,7 @@ enum CacheCommands {
         if let pressure = inspection.pressure {
             for line in pressureLines(pressure) { print("PRESSURE:    \(line)") }
         }
+        if let live = inspection.liveTrim { print("LIVE TRIM:   \(liveTrimLine(live))") }
         if let janitor = inspection.janitor {
             print("JANITOR:     \(janitorLine(janitor, now: Int64(Date().timeIntervalSince1970)))")
         }
@@ -365,6 +368,14 @@ enum CacheCommands {
         return line
     }
 
+    /// The policy's live-trim setting as `cache status` and `cache pressure`
+    /// print it.
+    static func liveTrimLine(_ state: String) -> String {
+        state == "on"
+            ? "on (experimental; a unit held through copy-on-write views is not trimmed yet)"
+            : "\(state) (experimental; in-use units stay whole until their containers release them)"
+    }
+
     /// One line per unit over its cap, largest excess first.
     static func overCapLines(_ units: [HVFCacheUnitUsage]) -> [String] {
         var lines: [String] = []
@@ -376,11 +387,11 @@ enum CacheCommands {
             line += "\(formatBytes(u.overCapBytes ?? 0)) over its \(formatBytes(u.capBytes ?? 0)) cap"
             if u.inUse {
                 if u.liveTrim == true {
-                    line += " (in use: live-trimmed)"
-                } else if u.kind == "gobuild" {
-                    line += " (in use, pinned: live trim is off; `micropod cache policy --live-trim on`)"
+                    line += " (in use: live trim on, where its holders allow it)"
                 } else {
-                    line += " (in use, pinned until its containers exit)"
+                    line +=
+                        " (in use, pinned until its containers release it; idle CI runners that keep it "
+                        + "mounted can be recycled)"
                 }
             }
             lines.append(line)
@@ -413,6 +424,7 @@ enum CacheCommands {
             return
         }
         for line in pressureLines(pressure) { print(line) }
+        if let live = pressure.liveTrim { print("live trim:  \(liveTrimLine(live))") }
         let age = Int64(Date().timeIntervalSince1970) - pressure.measuredUnix
         print("measured:   the stores \(formatAge(age)) (--measure measures them now)")
     }
