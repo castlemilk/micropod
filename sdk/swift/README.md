@@ -51,3 +51,17 @@ Connect-envelope framed; a trailer `error` surfaces as `ConnectError`, and
 Add `https://github.com/castlemilk/micropod` and depend on the
 `MicropodSDK` product, or use the standalone package at `sdk/swift/` as a
 local dependency. Platforms: macOS 15+ / iOS 18+.
+
+## Feature checks
+
+Check what the server can do before a call whose meaning an older one would
+change, never a version: `CacheService.GetCacheStatus` answers `features`
+(empty from a host or engine that predates them).
+
+- `eviction-policy` before `SetCachePolicy` with `eviction`: an older host
+  drops the unknown field silently, so the call would change nothing it was
+  asked to.
+- `cache-trim` before `TrimCaches` (an older host answers `unimplemented`;
+  the host itself refuses with `failed_precondition` for an older engine).
+- `live-trim` says the engine can live-trim; whether it does is the policy's
+  `live_trim` setting (`GetCacheStatus.live_trim`, `"on"` or `"off"`).

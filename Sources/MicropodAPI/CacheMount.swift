@@ -47,7 +47,22 @@ extension APIHandlers {
                 let read = try cachePolicyRead()
                 var policy = CacheProto.policy(read.policy)
                 if let applied = read.imageNamesApplied { policy.imageNamesApplied = applied.rawValue }
+                policy.evictionSettings = read.policy.evictionSettings.map(CacheProto.setting)
                 return unary(policy, binary: binary)
+
+            case "GetCachePressure":
+                let req = try decode(Micropod_V1_GetCachePressureRequest.self, body, binary: binary)
+                return unary(CacheProto.pressure(try await cachePressure(measure: req.measure)), binary: binary)
+
+            case "TrimCaches":
+                let req = try decode(Micropod_V1_TrimCachesRequest.self, body, binary: binary)
+                return unary(CacheProto.prune(try await trimCaches(body: Self.trimBody(req))), binary: binary)
+
+            case "ExplainCacheUnit":
+                let req = try decode(Micropod_V1_ExplainCacheUnitRequest.self, body, binary: binary)
+                return unary(
+                    CacheProto.unitExplain(try await explainCacheUnit(scope: req.scope, unit: req.unit)),
+                    binary: binary)
 
             case "SetCachePolicy":
                 let req = try decode(Micropod_V1_SetCachePolicyRequest.self, body, binary: binary)
@@ -79,10 +94,29 @@ extension APIHandlers {
     }
 
     /// `POST /v1/caches/prune`'s body, validated (`cachePruneRequest`), then
-    /// sent to the guest.
+    /// sent to the guest, waited for as long as a pass may run.
     func pruneCaches(body: Data) async throws -> HVFCachePruneResult {
         let request = try Self.cachePruneRequest(body)
-        return try await hvfMachineClient().cachePrune(request)
+        return try await hvfMachineClient().cachePrune(request, timeout: passWait())
+    }
+
+    /// `POST /v1/caches/trim`'s body, validated (`cacheTrimRequest`), then
+    /// sent to a guest that names the `cache-trim` feature (`cacheTrim` refuses
+    /// otherwise, sending nothing).
+    func trimCaches(body: Data) async throws -> HVFCachePruneResult {
+        let request = try Self.cacheTrimRequest(body)
+        // A guest without the feature is failedPrecondition (its message's
+        // prefix), with nothing sent.
+        return try await hvfMachineClient().cacheTrim(request, timeout: passWait())
+    }
+
+    /// How long a prune or trim may take: the policy's pass budget (the
+    /// guest stops there and answers) and a margin.
+    func passWait() -> Duration {
+        let budget =
+            (try? cachePolicyInForce())?.effectiveEviction.effectivePassBudgetSeconds
+            ?? HVFMachineCachePolicy.Eviction.defaultPassBudgetSeconds
+        return .seconds(budget + 30)
     }
 
     /// A machine.json that does not load is an error, never the defaults
@@ -148,6 +182,14 @@ extension APIHandlers {
             var cfg = try HVFMachineConfig.load(from: layout.config)
             let before = cfg.effectiveCachePolicy
             let policy = try Self.cachePolicy(before, patchedWith: patch)
+            if !RequestOrigin.ownerSocket,
+                let (field, flag) = Self.ownerOnlyEvictionChange(
+                    from: before.effectiveEviction, to: policy.effectiveEviction)
+            {
+                throw OwnerSocketOnly(
+                    message: "cache policy: \(field) is changed only on the owner's private API socket (or with "
+                        + "`micropod cache policy \(flag)`); nothing was written")
+            }
             cfg.cache = policy
             try cfg.validate()
             try HVFMachineCachePolicy.write(policy, layout: layout)
@@ -165,6 +207,40 @@ extension APIHandlers {
         return HVFCachePolicyUpdateResponse(
             saved: saved, client: client,
             exposures: HVFMachineCachePolicy.changeNotices(from: before, to: saved.effectiveCachePolicy).warnings)
+    }
+
+    /// `GET /v1/caches/pressure`: the cache disk's state now and the stores
+    /// as last measured (or now, with `measure`).
+    func cachePressure(measure: Bool) async throws -> HVFCachePressure {
+        try await hvfMachineClient().cachePressure(measure: measure, timeout: measure ? .seconds(120) : .seconds(10))
+    }
+
+    /// `GET /v1/caches/explain?scope=S&unit=U`: why one unit is or is not
+    /// evictable now. `unit` may also be `scope/unit`.
+    func explainCacheUnit(scope: String, unit: String) async throws -> HVFCacheUnitExplain {
+        var scope = scope
+        var unit = unit
+        if scope.isEmpty, let slash = unit.firstIndex(of: "/") {
+            scope = String(unit[..<slash])
+            unit = String(unit[unit.index(after: slash)...])
+        }
+        guard HVFMachineCachePolicy.isValidScope(scope) else {
+            throw BadRequest(message: "cache explain: scope '\(scope)' must match ^[a-z0-9][a-z0-9_-]{0,62}$")
+        }
+        guard Self.isCacheUnit(unit) else {
+            throw BadRequest(
+                message: "cache explain: unit '\(unit)' must be a cache kind (gobuild) or kind.u<uid> (pip.u1000)")
+        }
+        return try await hvfMachineClient().explainCacheUnit(scope: scope, unit: unit)
+    }
+
+    /// A unit name as the guest writes them: a kind, or kind.u<uid>.
+    static func isCacheUnit(_ unit: String) -> Bool {
+        let parts = unit.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let kind = parts.first, HVFMachineCachePolicy.toolKinds.contains(String(kind)) else { return false }
+        guard parts.count == 2 else { return true }
+        let uid = parts[1]
+        return uid.hasPrefix("u") && UInt32(uid.dropFirst()) != nil
     }
 
     func explainCache(_ container: String) async throws -> HVFContainerCacheExplain {
@@ -191,6 +267,19 @@ extension APIHandlers {
         return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
     }
 
+    /// TrimCachesRequest as `POST /v1/caches/trim`'s body: `apply` false (the
+    /// default) is `"dryRun": true`; `live` only when false.
+    static func trimBody(_ req: Micropod_V1_TrimCachesRequest) -> Data {
+        var body: [String: Any] = ["dryRun": !req.apply, "reason": req.hasReason ? req.reason : "api"]
+        if req.hasScope { body["scope"] = req.scope }
+        if req.hasTool { body["tool"] = req.tool }
+        if req.hasUnit { body["unit"] = req.unit }
+        if req.hasMaxBytes { body["maxBytes"] = req.maxBytes }
+        if req.hasTargetFreeBytes { body["targetFreeBytes"] = req.targetFreeBytes }
+        if req.hasLive, !req.live { body["live"] = false }
+        return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
+    }
+
     /// SetCachePolicyRequest as `PUT /v1/caches/policy`'s body: the fields
     /// set, and nothing else ("" and 0 clear, as `null` does over REST).
     static func policyPatchBody(_ req: Micropod_V1_SetCachePolicyRequest) -> Data {
@@ -212,6 +301,7 @@ extension APIHandlers {
         if req.hasMaxBytes { body["maxBytes"] = req.maxBytes }
         if req.hasMaxAgeDays { body["maxAgeDays"] = req.maxAgeDays }
         if req.hasMinFreeBytes { body["minFreeBytes"] = req.minFreeBytes }
+        if req.hasEviction { body["eviction"] = ControlPlaneJSON.eviction(req.eviction) }
         return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
     }
 }
@@ -326,6 +416,10 @@ enum CacheProto {
                     if let v = m.pruneSkippedDirty { $0.pruneSkippedDirty = v }
                 }
             }
+            if let pressure = s.pressure { $0.pressure = Self.pressure(pressure) }
+            $0.features = s.features ?? []
+            if let v = s.liveTrim { $0.liveTrim = v }
+            if let janitor = s.janitor { $0.janitor = Self.janitor(janitor) }
             if let sealed = s.sealed {
                 $0.sealed = .with {
                     $0.mode = sealed.mode
@@ -391,6 +485,147 @@ enum CacheProto {
             $0.inUse = u.inUse
             if let dirty = u.dirty { $0.dirty = dirty }
             if let written = u.lastWrittenUnix { $0.lastWrittenUnix = written }
+            if let cold = u.coldBytes { $0.coldBytes = cold }
+            if let cap = u.capBytes { $0.capBytes = cap }
+            if let over = u.overCapBytes { $0.overCapBytes = over }
+            if let protected = u.protected { $0.protected = protected }
+            if let live = u.liveTrim { $0.liveTrim = live }
+        }
+    }
+
+    static func setting(_ s: HVFMachineCachePolicy.EvictionSetting) -> Micropod_V1_CacheEvictionSetting {
+        .with {
+            $0.key = s.key
+            $0.flag = s.flag
+            $0.value = s.value
+            $0.source = s.source
+            $0.meaning = s.meaning
+        }
+    }
+
+    static func eviction(_ e: HVFMachineCachePolicy.Eviction) -> Micropod_V1_CacheEvictionPolicy {
+        .with {
+            if let v = e.unitCapPct { $0.unitCapPct = Int32(clamping: v) }
+            if let v = e.unitCapBytes { $0.unitCapBytes = v }
+            if let v = e.lowWaterPct { $0.lowWaterPct = Int32(clamping: v) }
+            if let v = e.targetFreeBytes { $0.targetFreeBytes = v }
+            if let v = e.liveTrim { $0.liveTrim = v }
+            if let v = e.liveTrimIdleSeconds { $0.liveTrimIdleSeconds = Int64(v) }
+            if let v = e.intervalSeconds { $0.intervalSeconds = Int64(v) }
+            if let v = e.passBudgetSeconds { $0.passBudgetSeconds = Int64(v) }
+            if let v = e.capIdleSeconds { $0.capIdleSeconds = Int64(v) }
+            $0.protectedScopes = e.protectedScopes ?? []
+            $0.scopes = (e.scopes ?? [:]).mapValues { o in
+                .with {
+                    if let cap = o.capBytes { $0.capBytes = cap }
+                    if let p = o.priority { $0.priority = Int32(clamping: p) }
+                }
+            }
+            $0.tools = (e.tools ?? [:]).mapValues { o in
+                .with {
+                    if let cap = o.capBytes { $0.capBytes = cap }
+                    if let live = o.liveTrim { $0.liveTrim = live }
+                }
+            }
+            if !e.extra.isEmpty { $0.extra = ControlPlaneJSON.structValue(e.extra) }
+        }
+    }
+
+    static func pressure(_ p: HVFCachePressure) -> Micropod_V1_CachePressure {
+        .with {
+            $0.state = p.state
+            $0.reason = p.reason ?? ""
+            $0.totalBytes = p.totalBytes
+            $0.freeBytes = p.freeBytes
+            $0.criticalFreeBytes = p.criticalFreeBytes
+            $0.warnFreeBytes = p.warnFreeBytes
+            $0.storesBytes = p.storesBytes
+            if let ceiling = p.ceilingBytes { $0.ceilingBytes = ceiling }
+            $0.reclaimableBytes = p.reclaimableBytes
+            $0.pinnedBytes = p.pinnedBytes
+            $0.pinnedByReason = p.pinnedByReason ?? [:]
+            $0.pinned = (p.pinned ?? []).map { pin in
+                .with {
+                    $0.scope = pin.scope
+                    $0.unit = pin.unit
+                    $0.bytes = pin.bytes
+                    $0.reason = pin.reason
+                    $0.why = pin.why ?? ""
+                }
+            }
+            $0.needBytes = p.needBytes ?? 0
+            $0.stuck = p.stuck
+            $0.measuredUnix = p.measuredUnix
+            $0.features = p.features ?? []
+            if let v = p.liveTrim { $0.liveTrim = v }
+        }
+    }
+
+    static func janitorPass(_ r: HVFCacheJanitorPass) -> Micropod_V1_CacheJanitorPass {
+        .with {
+            $0.unix = r.unix
+            $0.trigger = r.trigger
+            $0.durationMs = r.durationMs
+            if let v = r.targetFreeBytes { $0.targetFreeBytes = v }
+            if let v = r.targetStoresBytes { $0.targetStoresBytes = v }
+            $0.freedBytes = r.freedBytes
+            $0.freedFiles = r.freedFiles
+            $0.liveTrimmedBytes = r.liveTrimmedBytes ?? 0
+            $0.units = r.units
+            $0.skipped = (r.skipped ?? [:]).mapValues(reasonCount)
+            $0.shortBytes = r.shortBytes ?? 0
+            if let v = r.stoppedBy { $0.stoppedBy = v }
+            $0.freeAfterBytes = r.freeAfterBytes
+        }
+    }
+
+    static func janitor(_ j: HVFCacheJanitorState) -> Micropod_V1_CacheJanitor {
+        .with {
+            $0.intervalSeconds = j.intervalSeconds
+            $0.passBudgetSeconds = j.passBudgetSeconds
+            if let next = j.nextRunUnix { $0.nextRunUnix = next }
+            $0.running = j.running
+            if let last = j.last { $0.last = janitorPass(last) }
+            $0.recent = (j.recent ?? []).map(janitorPass)
+        }
+    }
+
+    static func reasonCount(_ rc: HVFCacheEvictionSummary.ReasonCount) -> Micropod_V1_CacheEvictionReasonCount {
+        .with {
+            $0.units = rc.units
+            $0.files = rc.files
+            $0.bytes = rc.bytes
+        }
+    }
+
+    static func unitExplain(_ e: HVFCacheUnitExplain) -> Micropod_V1_CacheUnitExplain {
+        .with {
+            $0.usage = unit(e.usage)
+            $0.evictable = e.evictable
+            $0.summary = e.summary
+            $0.reasons = e.reasons
+            $0.liveTrimKind = e.liveTrim.kind
+            $0.liveTrimKindWhy = e.liveTrim.kindWhy
+            $0.liveTrimPolicy = e.liveTrim.policy
+            $0.liveTrimPolicyWhy = e.liveTrim.policyWhy ?? ""
+            $0.liveTrimIdleSeconds = e.liveTrim.idleSeconds
+            if let g = e.liveTrim.gate {
+                $0.liveTrimGate = .with {
+                    $0.ok = g.ok
+                    $0.why = g.why ?? ""
+                    $0.holders = Int32(clamping: g.holders)
+                    $0.direct = Int32(clamping: g.direct ?? 0)
+                    $0.views = Int32(clamping: g.views ?? 0)
+                    $0.readOnly = Int32(clamping: g.readOnly ?? 0)
+                    $0.foreign = Int32(clamping: g.foreign ?? 0)
+                }
+            }
+            $0.capFrom = e.capFrom ?? ""
+            $0.protectedBy = e.protectedBy ?? ""
+            $0.priority = Int32(clamping: e.priority)
+            if let cap = e.scopeCapBytes { $0.scopeCapBytes = cap }
+            $0.ageEvictable = e.ageEvictable ?? false
+            $0.maxAgeDays = Int32(clamping: e.maxAgeDays ?? 0)
         }
     }
 
@@ -434,6 +669,7 @@ enum CacheProto {
             }
             // Decoding keeps only the keys it does not know in `extra`.
             if !p.extra.isEmpty { $0.extra = ControlPlaneJSON.structValue(p.extra) }
+            if let e = p.eviction, !e.isEmpty { $0.eviction = eviction(e) }
         }
     }
 
@@ -466,9 +702,21 @@ enum CacheProto {
                     $0.action = a.action
                     if let files = a.files { $0.files = files }
                     $0.bytes = a.bytes
+                    if let reason = a.reason { $0.reason = reason }
+                    if let pin = a.pin { $0.pin = pin }
+                    if let why = a.why { $0.why = why }
                 }
             }
             if let dirty = r.skippedDirty { $0.skippedDirty = dirty }
+            if let v = r.liveTrimmedBytes { $0.liveTrimmedBytes = v }
+            if let v = r.liveTrimmedFiles { $0.liveTrimmedFiles = v }
+            if let v = r.skippedProtected { $0.skippedProtected = v }
+            $0.skipped = (r.skipped ?? [:]).mapValues(reasonCount)
+            if let v = r.needBytes { $0.needBytes = v }
+            if let v = r.shortBytes { $0.shortBytes = v }
+            if let v = r.targetFreeBytes { $0.targetFreeBytes = v }
+            if let v = r.stoppedBy { $0.stoppedBy = v }
+            if let v = r.targetReached { $0.targetReached = v }
         }
     }
 

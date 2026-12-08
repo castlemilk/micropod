@@ -221,9 +221,14 @@ type dockerEngine struct {
 		key string
 		at  time.Time
 	}
-	node         node
-	imageMu      sync.RWMutex
-	healthImages dockerImageHealthCache
+	// cacheMeasured is the cache disk's last measured breakdown (what a
+	// pass could free, what is pinned), and janitorClock when the janitor
+	// runs next and whether a pass runs now (caches_pressure_linux.go).
+	cacheMeasured cacheMeasure
+	janitorClock  janitorClock
+	node          node
+	imageMu       sync.RWMutex
+	healthImages  dockerImageHealthCache
 	// statsSeries: the per-container and machine resource series of GET
 	// /micropod/stats/* (stats_sampler_linux.go); nil until serveEngine
 	// starts the sampler.

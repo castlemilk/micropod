@@ -793,12 +793,12 @@ enum MachineCommands {
 
     // MARK: cache policy
 
-    static let policyValueFlags: Set<String> = [
+    static let policyValueFlags: Set<String> = Set([
         "--mode", "--default-scope", "--allow-scopes", "--tools", "--go-trimpath", "--pnpm-legacy-env",
         "--register-buildx", "--share-l0", "--go-proxy", "--npm-registry", "--max-bytes", "--max-age-days",
         "--min-free-bytes", "--default-trust", "--proxy-untrusted", "--docker-socket",
         "--default-limits", "--privileged", "--image-names", "--prune-anonymous-volumes",
-    ]
+    ]).union(evictionValueFlags)
 
     /// `machine capacity`: the report `GetMachineCapacity` answers, read
     /// from the guest in this process.
@@ -874,7 +874,11 @@ enum MachineCommands {
                     + "[--default-trust trusted|untrusted] [--proxy-untrusted on|off] "
                     + "[--docker-socket trusted|any] [--default-limits job|none] [--privileged off|host|trusted] "
                     + "[--image-names shared|family] [--prune-anonymous-volumes off|on|DURATION] "
-                    + "[--go-trimpath on|off] [--pnpm-legacy-env on|off] [--register-buildx on|off]")
+                    + "[--go-trimpath on|off] [--pnpm-legacy-env on|off] [--register-buildx on|off] "
+                    + "[--unit-cap 50%|SIZE|off] [--low-water 90%] [--target-free SIZE|auto] "
+                    + "[--live-trim on|off] [--live-trim-idle 24h] [--cap-idle 6h] [--janitor-interval 5m] [--janitor-budget 2m] "
+                    + "[--protect-scopes a,b*|none] [--scope-cap S=SIZE] [--scope-priority S=N] "
+                    + "[--tool-cap KIND=SIZE] [--tool-live-trim KIND=off] (each also takes default)")
         }
         let parsed = try parseArgs(
             Array(args.dropFirst()), boolFlags: [], valueFlags: policyValueFlags, commandName: "machine cache policy")
@@ -1046,6 +1050,7 @@ enum MachineCommands {
                 policy.maxAgeDays = days
             }
         }
+        try applyEvictionFlags(parsed, to: &policy)
         do {
             try policy.validate()
         } catch {
@@ -1148,6 +1153,9 @@ enum MachineCommands {
         /// what machine.json says that was read otherwise (`loadWarnings`);
         /// nil when nothing.
         var warnings: [String]?
+        /// Every eviction knob in force, whether it is the default or set in
+        /// machine.json, and the flag that sets it.
+        var evictionSettings: [HVFMachineCachePolicy.EvictionSetting]?
     }
 
     static func showPolicy(
@@ -1173,7 +1181,8 @@ enum MachineCommands {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             let report = PolicyReport(
                 policy: policy, file: layout.cachePolicyFile.path, applied: applied,
-                imageNamesApplied: imageNamesApplied, warnings: warnings.isEmpty ? nil : warnings)
+                imageNamesApplied: imageNamesApplied, warnings: warnings.isEmpty ? nil : warnings,
+                evictionSettings: policy.evictionSettings)
             if let data = try? encoder.encode(report) { print(String(decoding: data, as: UTF8.self)) }
             return
         }
@@ -1214,9 +1223,7 @@ enum MachineCommands {
         print(pruneAnonymousVolumesLine(policy))
         if let gp = policy.goProxy { print("go proxy (L0):   \(gp)") }
         if let nr = policy.npmRegistry { print("npm proxy (L0):  \(nr)") }
-        if let maxB = policy.maxBytes { print("budget ceiling:  \(CacheCommands.formatBytes(maxB))") }
-        if let minF = policy.minFreeBytes { print("min free floor:  \(CacheCommands.formatBytes(minF))") }
-        if let age = policy.maxAgeDays { print("max idle age:    \(age)d") }
+        for line in evictionLines(policy) { print(line) }
         print("register buildx: \(onOff(policy.buildkit.registerBuildx))")
         if !policy.extra.isEmpty { print("other keys:      \(policy.extra.keys.sorted().joined(separator: ", "))") }
         switch applied {

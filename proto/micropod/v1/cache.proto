@@ -40,6 +40,23 @@ service CacheService {
   // (PUT /v1/caches/policy). Only the fields set change; a request that
   // sets none is `invalid_argument` and writes nothing.
   rpc SetCachePolicy(SetCachePolicyRequest) returns (SetCachePolicyResponse);
+  // The cache disk's pressure (GET /v1/caches/pressure): ok, warn or
+  // critical by the policy's floor and low-water target, what a pass could
+  // free now and what is pinned and why. Cheap unless `measure`: the disk is
+  // read now, the stores as last measured. For a caller that admits work by
+  // the cache disk's free space (a CI agent's admission gate).
+  rpc GetCachePressure(GetCachePressureRequest) returns (CachePressure);
+  // Why one unit is or is not evictable now
+  // (GET /v1/caches/explain?scope=S&unit=U).
+  rpc ExplainCacheUnit(ExplainCacheUnitRequest) returns (CacheUnitExplain);
+  // One pass to a target (POST /v1/caches/trim): the stores' total or the
+  // cache disk's free space, narrowed to a scope, a tool or a unit, freeing
+  // no more than the target takes. A dry run unless `apply`. Its own RPC so
+  // that a server that predates it answers `unimplemented` instead of
+  // reading a narrowed request as a wider prune; it is sent to the guest
+  // only when the guest names the `cache-trim` feature (`failed_precondition`
+  // otherwise, with nothing sent).
+  rpc TrimCaches(TrimCachesRequest) returns (PruneCachesResponse);
 }
 
 message GetCacheStatusRequest {
@@ -71,6 +88,16 @@ message CacheUnit {
   optional bool dirty = 12;
   // Newest file/dir modification timestamp observed when measuring the unit.
   optional int64 last_written_unix = 13;
+  // What of a live-trimmable store (Go's build cache) nobody used within
+  // the live-trim idle age: what a live trim could take while it is in use.
+  optional uint64 cold_bytes = 14;
+  // The unit's cap, and what it holds above it.
+  optional uint64 cap_bytes = 15;
+  optional uint64 over_cap_bytes = 16;
+  // The policy protects the unit's scope from every eviction.
+  optional bool protected = 17;
+  // The unit's kind may lose cold entries while in use under the policy.
+  optional bool live_trim = 18;
 }
 
 message CacheTotals {
@@ -237,6 +264,78 @@ message CachePolicy {
   // machine.json says. Set only by GetCachePolicy, and only while a machine
   // runs.
   optional string image_names_applied = 21;
+  // The janitor's caps, watermarks, live trim, schedule and protected
+  // scopes as machine.json says them; unset is every default.
+  optional CacheEvictionPolicy eviction = 22;
+  // Every eviction knob in force (max_bytes, min_free_bytes and
+  // max_age_days included): its value, and whether that is the default or
+  // set in machine.json.
+  repeated CacheEvictionSetting eviction_settings = 23;
+}
+
+// machine.json `cache.eviction`. Every field is optional; unset is its
+// default (in parentheses).
+message CacheEvictionPolicy {
+  // No single unit above this share of the budget (50; 0 is no share cap):
+  // max_bytes, else the cache disk less its floor.
+  optional int32 unit_cap_pct = 1;
+  // No single unit above this many bytes (wins over unit_cap_pct).
+  optional uint64 unit_cap_bytes = 2;
+  // A pass over the ceiling trims the stores to this share of it (90).
+  optional int32 low_water_pct = 3;
+  // What a pass started below the floor frees up to (the floor again, at
+  // most a tenth of the disk, above it).
+  optional uint64 target_free_bytes = 4;
+  // In-use Go build caches give up entries nobody used within
+  // live_trim_idle_seconds (false: they stay whole while held).
+  // Experimental, and not yet effective for a unit held through
+  // copy-on-write views (every holder on a rig with the sealed Go store).
+  // Changed only on the owner's private socket, as are
+  // live_trim_idle_seconds, protected_scopes and tools' live_trim.
+  optional bool live_trim = 5;
+  // 6h to 7d (86400).
+  optional int64 live_trim_idle_seconds = 6;
+  // How often the janitor runs a pass on its own (300), and how long one
+  // pass may run (120).
+  optional int64 interval_seconds = 7;
+  optional int64 pass_budget_seconds = 8;
+  // Scopes (or name* prefixes) no pass evicts or trims.
+  repeated string protected_scopes = 9;
+  map<string, CacheScopeEviction> scopes = 10;
+  map<string, CacheToolEviction> tools = 11;
+  // Keys this server does not know, passed to the guest unchanged.
+  // SetCachePolicy refuses any (a typo is never kept).
+  google.protobuf.Struct extra = 12;
+  // How long a unit that cannot be trimmed entry by entry must be unused
+  // before its cap evicts it on a pass with no space to free (21600).
+  optional int64 cap_idle_seconds = 13;
+}
+
+message CacheScopeEviction {
+  // A standing cap on everything the scope holds.
+  optional uint64 cap_bytes = 1;
+  // Lower goes first when a pass must free space (-100 to 100; 0).
+  optional int32 priority = 2;
+}
+
+message CacheToolEviction {
+  // The cap of each unit of the kind.
+  optional uint64 cap_bytes = 1;
+  // false keeps the kind's in-use units whole (only gobuild can be
+  // live-trimmed at all).
+  optional bool live_trim = 2;
+}
+
+// One eviction knob in force.
+message CacheEvictionSetting {
+  // The machine.json key (maxBytes, eviction.unitCapPct / unitCapBytes, ...).
+  string key = 1;
+  // The `micropod cache policy` flag that sets it.
+  string flag = 2;
+  string value = 3;
+  // default or machine.json.
+  string source = 4;
+  string meaning = 5;
 }
 
 message CacheStatus {
@@ -262,6 +361,141 @@ message CacheStatus {
   optional CacheMetrics metrics = 15;
   // Sealed rig-wide Go build store status (mode, usage, generations, batches).
   optional SealedGoStatus sealed = 16;
+  // The cache disk's pressure. Absent from guests that predate it.
+  optional CachePressure pressure = 17;
+  // The janitor's schedule and latest passes. Absent from guests that
+  // predate it.
+  optional CacheJanitor janitor = 18;
+  // What the guest's cache routes can do beyond the first release's:
+  // cache-pressure, cache-trim, unit-explain, eviction-policy, live-trim.
+  // Capabilities, not settings (live_trim is the setting). Empty for a guest
+  // or host that predates them.
+  repeated string features = 19;
+  // The policy's live-trim setting: "on" or "off" (the default). Empty for
+  // a guest that predates it.
+  string live_trim = 20;
+}
+
+message GetCachePressureRequest {
+  // Measure the stores now (a walk of every store) rather than use the last
+  // measurement.
+  bool measure = 1;
+}
+
+// The cache disk's pressure by the policy's thresholds.
+message CachePressure {
+  // ok; warn (free space under the low-water target, or the stores over the
+  // ceiling); critical (free space under the floor: the janitor already
+  // runs on its own).
+  string state = 1;
+  string reason = 2;
+  uint64 total_bytes = 3;
+  uint64 free_bytes = 4;
+  // The floor and the low-water target.
+  uint64 critical_free_bytes = 5;
+  uint64 warn_free_bytes = 6;
+  // The stores as last measured, and the ceiling (unset: none).
+  uint64 stores_bytes = 7;
+  optional uint64 ceiling_bytes = 8;
+  // What a pass could free now: idle units neither protected nor marked,
+  // and the cold entries live trim could take from units in use.
+  uint64 reclaimable_bytes = 9;
+  // The rest, by why (in-use, in-use-recent, dirty, protected), and the
+  // largest pinned units.
+  uint64 pinned_bytes = 10;
+  map<string, uint64> pinned_by_reason = 11;
+  repeated CachePinnedUnit pinned = 12;
+  // What must go for the state to be ok; stuck: a pass could not free it
+  // even taking everything reclaimable.
+  uint64 need_bytes = 13;
+  bool stuck = 14;
+  // When the stores were last measured.
+  int64 measured_unix = 15;
+  // The guest's cache features (as CacheStatus.features).
+  repeated string features = 16;
+  // The policy's live-trim setting (as CacheStatus.live_trim).
+  string live_trim = 17;
+}
+
+message CachePinnedUnit {
+  string scope = 1;
+  string unit = 2;
+  uint64 bytes = 3;
+  string reason = 4;
+  string why = 5;
+}
+
+// The janitor: its schedule, when it runs next and its latest passes.
+message CacheJanitor {
+  int64 interval_seconds = 1;
+  int64 pass_budget_seconds = 2;
+  optional int64 next_run_unix = 3;
+  bool running = 4;
+  optional CacheJanitorPass last = 5;
+  repeated CacheJanitorPass recent = 6;
+}
+
+// One janitor pass.
+message CacheJanitorPass {
+  int64 unix = 1;
+  // timer, pressure, enospc or release.
+  string trigger = 2;
+  int64 duration_ms = 3;
+  optional uint64 target_free_bytes = 4;
+  optional uint64 target_stores_bytes = 5;
+  uint64 freed_bytes = 6;
+  uint64 freed_files = 7;
+  // Of freed_bytes, what live trims took from units in use.
+  uint64 live_trimmed_bytes = 8;
+  uint64 units = 9;
+  // What its last round left, by why.
+  map<string, CacheEvictionReasonCount> skipped = 10;
+  uint64 short_bytes = 11;
+  // time-budget or canceled when the pass ended before its targets.
+  optional string stopped_by = 12;
+  uint64 free_after_bytes = 13;
+}
+
+message ExplainCacheUnitRequest {
+  string scope = 1 [(buf.validate.field).string.pattern = "^[a-z0-9][a-z0-9_-]{0,62}$"];
+  // A kind (gobuild) or kind.u<uid> (pip.u1000).
+  string unit = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// Why one unit is or is not evictable now.
+message CacheUnitExplain {
+  CacheUnit usage = 1;
+  // whole (idle), trim (an idle Go build cache), live-trim (in use: its
+  // cold entries) or no.
+  string evictable = 2;
+  string summary = 3;
+  repeated string reasons = 4;
+  // The kind's live-trim rule and why, the policy's word on it, the idle
+  // age, and (in use) who holds the unit and whether that lets a live trim
+  // in.
+  bool live_trim_kind = 5;
+  string live_trim_kind_why = 6;
+  bool live_trim_policy = 7;
+  string live_trim_policy_why = 8;
+  int64 live_trim_idle_seconds = 9;
+  optional CacheLiveTrimGate live_trim_gate = 10;
+  string cap_from = 11;
+  string protected_by = 12;
+  int32 priority = 13;
+  optional uint64 scope_cap_bytes = 14;
+  bool age_evictable = 15;
+  // The policy's max_age_days (0: none).
+  int32 max_age_days = 16;
+}
+
+message CacheLiveTrimGate {
+  bool ok = 1;
+  string why = 2;
+  int32 holders = 3;
+  int32 direct = 4;
+  int32 views = 5;
+  int32 read_only = 6;
+  int32 foreign = 7;
 }
 
 message ListCacheUnitsRequest {
@@ -316,12 +550,42 @@ message PruneCachesRequest {
   optional string reason = 10;
 }
 
+message TrimCachesRequest {
+  // Free for real. The default (false) is a dry run.
+  bool apply = 1;
+  optional string scope = 2;
+  // A kind (gomod, gobuild, ...) or a group (go).
+  optional string tool = 3;
+  // One unit (gobuild, pip.u1000), of `scope` or of every scope.
+  optional string unit = 4;
+  // The target: the stores' total, or the cache disk's free space (one at
+  // least; each must be positive). The pass frees what reaching it takes,
+  // units over their cap first, and no more.
+  optional uint64 max_bytes = 5;
+  optional uint64 target_free_bytes = 6;
+  // false keeps the pass's in-use units whole. A request can only make a
+  // pass more conservative than the policy: true changes nothing.
+  optional bool live = 7;
+  // Recorded with the pass; default "api".
+  optional string reason = 8;
+}
+
 message CachePruneAction {
   string scope = 1;
   string unit = 2;
+  // evicted, partial-evicted, live-trimmed, skipped-in-use, skipped-dirty,
+  // skipped-protected; a dry run's would-evict, would-partial-evict,
+  // would-live-trim.
   string action = 3;
   optional uint64 files = 4;
   uint64 bytes = 5;
+  // Why an evicted or trimmed unit went (age, budget, cap, pressure, quota,
+  // prune).
+  optional string reason = 6;
+  // Why a skipped unit stayed (in-use, in-use-recent, dirty, protected), and
+  // the same in words.
+  optional string pin = 7;
+  optional string why = 8;
 }
 
 message PruneCachesResponse {
@@ -335,6 +599,20 @@ message PruneCachesResponse {
   uint64 after_bytes = 8;
   repeated CachePruneAction actions = 9;
   optional uint64 skipped_dirty = 10;
+  // Of freed_bytes, what live trims took from units in use.
+  optional uint64 live_trimmed_bytes = 11;
+  optional uint64 live_trimmed_files = 12;
+  optional uint64 skipped_protected = 13;
+  // What skipped units held, by why.
+  map<string, CacheEvictionReasonCount> skipped = 14;
+  optional uint64 need_bytes = 15;
+  optional uint64 short_bytes = 16;
+  optional uint64 target_free_bytes = 17;
+  // time-budget, canceled or max-units when the pass ended before its
+  // target for that.
+  optional string stopped_by = 18;
+  // The pass ended with nothing it set out to free left (short_bytes 0).
+  optional bool target_reached = 19;
 }
 
 // A list that can be set to empty, which an absent list cannot say.
@@ -374,6 +652,13 @@ message SetCachePolicyRequest {
   // shared or family. Changed only on the owner's private socket, like
   // docker_socket.
   optional string image_names = 17 [(buf.validate.field).string = {in: ["shared", "family"]}];
+  // The whole eviction object, replacing machine.json's (read it with
+  // GetCachePolicy, change what you need, send it back); an empty one
+  // restores every default. Validated as `micropod cache policy` validates
+  // it. Send it only when GetCacheStatus.features names `eviction-policy`:
+  // a host that predates it drops the unknown field silently (and answers
+  // with no features), so the call would change nothing it was asked to.
+  optional CacheEvictionPolicy eviction = 18;
 }
 
 message SetCachePolicyResponse {

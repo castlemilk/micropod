@@ -3,13 +3,16 @@
 extension RPCCatalog {
     static let services: [String: [String: RPCKind]] = [
         "micropod.v1.CacheService": [
+            "ExplainCacheUnit": .unary,
             "ExplainContainerCache": .unary,
             "GetCachePolicy": .unary,
+            "GetCachePressure": .unary,
             "GetCacheStatus": .unary,
             "ListCacheUnits": .unary,
             "PruneCaches": .unary,
             "SampleCacheDedupe": .unary,
             "SetCachePolicy": .unary,
+            "TrimCaches": .unary,
         ],
         "micropod.v1.ComposeService": [
             "ComposeDown": .unary,

@@ -657,6 +657,9 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
             }
         }
         try cache?.validate()
+        // The floor a target must clear depends on the cache disk's size.
+        try cache?.eviction?.validate(
+            maxBytes: cache?.maxBytes, minFreeBytes: cache?.minFreeBytes, cacheDiskBytes: cacheDiskBytes)
         try watchdog?.validate()
         try (volumes ?? HVFMachineVolumePolicy()).validate(shares: shares, machineRoot: machineRoot)
     }

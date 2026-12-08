@@ -330,6 +330,7 @@ func TestDelegatedRoute(t *testing.T) {
 		{"GET", "/system/df", true}, {"GET", "/v1.47/system/df", true}, {"POST", "/system/df", false}, {"GET", "/system/events", false},
 		{"GET", "/micropod/buildkit", false}, {"GET", "/v1.47/micropod/buildkit", false},
 		{"GET", "/micropod/caches", false}, {"POST", "/micropod/caches/prune", false}, {"DELETE", "/v1.47/micropod/caches", false},
+		{"GET", "/micropod/caches/pressure", false}, {"POST", "/micropod/caches/trim", false}, {"GET", "/micropod/caches/explain", false},
 		{"POST", "/micropod/caches/debug", false}, {"GET", "/micropod/containers/summary", false}, {"POST", "/micropod/traces/clear", false},
 		{"GET", "/micropod/metrics", false}, {"GET", "/micropod/storage", false}, {"POST", "/commit", false}, {"POST", "/build", true},
 		{"POST", "/v1.47/build", true}, {"GET", "/build", false},

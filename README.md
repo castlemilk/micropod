@@ -38,7 +38,7 @@ agent-driven container management.
 - **Runtime setup** — missing-runtime detection, a signed managed installer under
   qualification, opt-in automatic startup, persistent manual stops and native
   readiness diagnostics. See [dependency management](docs/runtime-dependencies.md).
-- **MCP server** — STDIO JSON-RPC 2.0 (81 tools: status, runtime_status, list_containers,
+- **MCP server** — STDIO JSON-RPC 2.0 (83 tools: status, runtime_status, list_containers,
   start/stop/kill/delete, run, pull/push, inspect, logs, df, compose_up,
   share_mount/unmount/list/sync/gc, build_cache_stats, the HVF machine's caches,
   engine_stats and rig, sandboxes, telemetry). With the API daemon running it talks to it in
@@ -1472,7 +1472,7 @@ Client rules:
 ## Agent skills
 
 The repo ships a **Claude Code plugin marketplace** — one command installs
-the plugin, which registers the `micropod` MCP server (81 tools) and adds
+the plugin, which registers the `micropod` MCP server (83 tools) and adds
 the agent skills:
 
 ```
@@ -1530,7 +1530,7 @@ portable to stock macOS (python3-based `timeout` fallback — macOS ships no
 }
 ```
 
-The server has 81 tools; [AGENTS.md](AGENTS.md) groups them by task with their
+The server has 83 tools; [AGENTS.md](AGENTS.md) groups them by task with their
 CLI equivalents. The engine, cache, volume and payload tools need the API daemon
 (`~/.micropod/api.sock`); the `update_*` tools need the app.
 

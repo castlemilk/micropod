@@ -65,3 +65,17 @@ runs both against a live API.
 `go get github.com/castlemilk/micropod/sdk/go@sdk/go/v0.7.0` — the SDK is
 tagged `sdk/go/v*` from the release workflow. Generated sources live under
 `gen/`; do not hand-edit.
+
+## Feature checks
+
+Check what the server can do before a call whose meaning an older one would
+change, never a version: `CacheService.GetCacheStatus` answers `features`
+(empty from a host or engine that predates them).
+
+- `eviction-policy` before `SetCachePolicy` with `eviction`: an older host
+  drops the unknown field silently, so the call would change nothing it was
+  asked to.
+- `cache-trim` before `TrimCaches` (an older host answers `unimplemented`;
+  the host itself refuses with `failed_precondition` for an older engine).
+- `live-trim` says the engine can live-trim; whether it does is the policy's
+  `live_trim` setting (`GetCacheStatus.live_trim`, `"on"` or `"off"`).

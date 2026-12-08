@@ -64,6 +64,11 @@ type cacheMetrics struct {
 	passes     map[string]uint64
 	shortfalls uint64
 	shortfall  *cacheShortfall
+	// janitor is the latest janitorPassesMax janitor passes, oldest first
+	// (caches_janitor_linux.go), and liveTrims, liveTrimmedFiles and
+	// liveTrimmedBytes count what live trims took from units in use.
+	janitor                                       []janitorPassRecord
+	liveTrims, liveTrimmedFiles, liveTrimmedBytes uint64
 }
 
 // evictionsRecentMax bounds evictions.recent in GET /micropod/caches.
@@ -94,6 +99,8 @@ type cacheEvictionRecord struct {
 	Files   uint64 `json:"files"`
 	Reason  string `json:"reason"`
 	Partial bool   `json:"partial,omitempty"`
+	// Live: a live trim, of a unit containers held (caches_livetrim_linux.go).
+	Live bool `json:"live,omitempty"`
 }
 
 func (m *cacheMetrics) recordSkippedDirty(units uint64) {
@@ -365,6 +372,9 @@ func (m *cacheMetrics) snapshot() map[string]any {
 		"cache_evictions_by_reason": byReason,
 		"cache_janitor_passes":      passes,
 		"cache_janitor_shortfalls":  m.shortfalls,
+		"cache_live_trims":          m.liveTrims,
+		"cache_live_trimmed_files":  m.liveTrimmedFiles,
+		"cache_live_trimmed_bytes":  m.liveTrimmedBytes,
 		"cache_last_sweep_unix":     m.lastSweepUnix,
 		"cache_prune_skipped_dirty": m.pruneSkippedDirty,
 		"cache_discarded_at_start":  uint64(len(discarded)),

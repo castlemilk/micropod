@@ -256,6 +256,9 @@ struct SettingsView: View {
                     }
                     .rigMachineConfirmation(store.rigControls)
                     .rigResizeConfirmation(store.rigControls)
+                    Section("Caches") {
+                        CacheEvictionSettingsSection(cache: store.hvfCache)
+                    }
                 }
                 Section("Agents") {
                     ForEach(store.agentSpecs, id: \.id) { spec in

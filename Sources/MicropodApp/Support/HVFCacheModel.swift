@@ -12,6 +12,7 @@ protocol HVFCacheControlling: Sendable {
     func listUnits(scope: String, layer: String, tool: String) async throws -> Micropod_V1_ListCacheUnitsResponse
     func policy() async throws -> Micropod_V1_CachePolicy
     func prune(_ request: Micropod_V1_PruneCachesRequest) async throws -> Micropod_V1_PruneCachesResponse
+    func trim(_ request: Micropod_V1_TrimCachesRequest) async throws -> Micropod_V1_PruneCachesResponse
     func dedupe(buckets: Int) async throws -> Micropod_V1_CacheDedupeSample
     func updatePolicy(_ request: Micropod_V1_SetCachePolicyRequest) async throws -> Micropod_V1_SetCachePolicyResponse
     func explain(container: String) async throws -> Micropod_V1_ContainerCacheExplain
@@ -34,6 +35,10 @@ extension HVFCacheControlling {
 
     func dedupe(buckets: Int = 32) async throws -> Micropod_V1_CacheDedupeSample {
         throw LocalAPI.RemoteError(code: "unimplemented", message: "cache dedupe sampling is not available")
+    }
+
+    func trim(_ request: Micropod_V1_TrimCachesRequest) async throws -> Micropod_V1_PruneCachesResponse {
+        throw LocalAPI.RemoteError(code: "unimplemented", message: "cache trims are not available")
     }
 
     func updatePolicy(_ request: Micropod_V1_SetCachePolicyRequest) async throws -> Micropod_V1_SetCachePolicyResponse {
@@ -77,10 +82,20 @@ struct LocalAPIHVFCacheClient: HVFCacheControlling {
             as: Micropod_V1_CachePolicy.self, timeout: 10)
     }
 
+    /// A pass may run for the policy's budget (at most an hour); the daemon
+    /// answers when it ends.
+    static let passWaitSeconds = 3660
+
     func prune(_ request: Micropod_V1_PruneCachesRequest) async throws -> Micropod_V1_PruneCachesResponse {
         try await api.unary(
             "CacheService", "PruneCaches", request,
-            as: Micropod_V1_PruneCachesResponse.self, timeout: 120)
+            as: Micropod_V1_PruneCachesResponse.self, timeout: Self.passWaitSeconds)
+    }
+
+    func trim(_ request: Micropod_V1_TrimCachesRequest) async throws -> Micropod_V1_PruneCachesResponse {
+        try await api.unary(
+            "CacheService", "TrimCaches", request,
+            as: Micropod_V1_PruneCachesResponse.self, timeout: Self.passWaitSeconds)
     }
 
     func dedupe(buckets: Int = 32) async throws -> Micropod_V1_CacheDedupeSample {
@@ -309,6 +324,63 @@ final class HVFCacheModel {
         pruneError = nil
     }
 
+    /// Settings' "Trim now": one pass to the policy's own targets, as the
+    /// janitor would run it (caps first, in-use Go build caches live-trimmed),
+    /// then a refresh.
+    func trimNow() async {
+        guard !isPruning, let request = Self.trimNowRequest(pressure: pressure, policy: effectivePolicy) else {
+            return
+        }
+        isPruning = true
+        pruneError = nil
+        defer { isPruning = false }
+        do {
+            lastPruneResult = try await client.trim(request)
+            await refresh()
+        } catch {
+            pruneError = Self.describe(error)
+        }
+    }
+
+    /// The request "Trim now" sends: the stores down to the ceiling (when
+    /// there is one) and the cache disk up to its low-water target, which
+    /// also takes every unit over its cap back to it. nil without either (a
+    /// guest that reports no pressure and a policy with no ceiling): never a
+    /// sweep of every idle unit.
+    static func trimNowRequest(pressure: Micropod_V1_CachePressure?, policy: Micropod_V1_CachePolicy?)
+        -> Micropod_V1_TrimCachesRequest?
+    {
+        var req = Micropod_V1_TrimCachesRequest()
+        req.apply = true
+        req.reason = "desktop-trim"
+        if let policy, policy.hasMaxBytes, policy.maxBytes > 0 { req.maxBytes = policy.maxBytes }
+        if let pressure, pressure.warnFreeBytes > 0 { req.targetFreeBytes = pressure.warnFreeBytes }
+        return req.hasMaxBytes || req.hasTargetFreeBytes ? req : nil
+    }
+
+    var pressure: Micropod_V1_CachePressure? {
+        guard let status, status.hasPressure else { return nil }
+        return status.pressure
+    }
+
+    var janitor: Micropod_V1_CacheJanitor? {
+        guard let status, status.hasJanitor else { return nil }
+        return status.janitor
+    }
+
+    /// Bytes per scope (largest first), and whether any unit of it is over
+    /// its cap.
+    var scopeUsage: [HVFCacheScopeUsage] {
+        var bytes: [String: UInt64] = [:]
+        var over: Set<String> = []
+        for unit in units {
+            bytes[unit.scope, default: 0] += unit.bytes
+            if unit.hasOverCapBytes, unit.overCapBytes > 0 { over.insert(unit.scope) }
+        }
+        return bytes.map { HVFCacheScopeUsage(scope: $0.key, bytes: $0.value, overCap: over.contains($0.key)) }
+            .sorted { $0.bytes != $1.bytes ? $0.bytes > $1.bytes : $0.scope < $1.scope }
+    }
+
     /// Previews and unit tests.
     func applyForPreview(
         _ status: Micropod_V1_CacheStatus?, policy: Micropod_V1_CachePolicy? = nil, error: String? = nil,
@@ -461,4 +533,13 @@ final class HVFCacheModel {
         if let remote = error as? LocalAPI.RemoteError { return remote.message }
         return error.localizedDescription
     }
+}
+
+/// One scope's bytes in the Caches settings, and whether a unit of it is
+/// over its cap.
+struct HVFCacheScopeUsage: Identifiable, Equatable {
+    let scope: String
+    let bytes: UInt64
+    let overCap: Bool
+    var id: String { scope }
 }

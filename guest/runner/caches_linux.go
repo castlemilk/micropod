@@ -905,6 +905,10 @@ type cachePolicy struct {
 	// (docker_anonymous_volumes_linux.go): 0, the shipped default, removes
 	// none, as dockerd removes none of its own accord. Host-owned.
 	PruneAnonymousVolumesAfterSeconds int64 `json:"pruneAnonymousVolumesAfterSeconds,omitempty"`
+	// Eviction is the janitor's caps, watermarks, live trim, schedule and
+	// protected scopes (caches_eviction_policy_linux.go); nil is the
+	// defaults. Host-owned.
+	Eviction *cacheEvictionPolicy `json:"eviction,omitempty"`
 }
 
 // memoryPressure is the memory-pressure rule's policy: the machine's, else
@@ -1028,10 +1032,12 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 		TrimStamp     *bool           `json:"goViewTrimStamp"`
 		Pressure      json.RawMessage `json:"memoryPressure"`
 		PruneAnon     json.RawMessage `json:"pruneAnonymousVolumesAfterSeconds"`
+		Eviction      json.RawMessage `json:"eviction"`
 	}
 	if err := json.Unmarshal(b, &wire); err != nil {
 		return pol, err
 	}
+	pol.Eviction = parseEvictionPolicy(wire.Eviction)
 	if wire.ImageNames != nil {
 		switch *wire.ImageNames {
 		case "", imageNamesShared:

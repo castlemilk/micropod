@@ -103,6 +103,12 @@ public enum ControlPlaneJSON {
         if p.hasDefaultLimits { out["defaultLimits"] = p.defaultLimits }
         if p.hasImageNames { out["imageNames"] = p.imageNames }
         if p.hasImageNamesApplied { out["imageNamesApplied"] = p.imageNamesApplied }
+        if p.hasEviction { out["eviction"] = eviction(p.eviction) }
+        if !p.evictionSettings.isEmpty {
+            out["evictionSettings"] = p.evictionSettings.map { s -> [String: Any] in
+                ["key": s.key, "flag": s.flag, "value": s.value, "source": s.source, "meaning": s.meaning]
+            }
+        }
         var buildkit: [String: Any] = [:]
         for (key, value) in p.buildkit.extra.fields { buildkit[key] = foundation(jsonValue(value)) }
         buildkit["registerBuildx"] = p.buildkit.registerBuildx
@@ -118,6 +124,11 @@ public enum ControlPlaneJSON {
         if u.hasUid { out["uid"] = u.uid }
         if u.hasDirty { out["dirty"] = u.dirty }
         if u.hasLastWrittenUnix { out["lastWrittenUnix"] = u.lastWrittenUnix }
+        if u.hasColdBytes { out["coldBytes"] = u.coldBytes }
+        if u.hasCapBytes { out["capBytes"] = u.capBytes }
+        if u.hasOverCapBytes { out["overCapBytes"] = u.overCapBytes }
+        if u.hasProtected { out["protected"] = u.protected }
+        if u.hasLiveTrim { out["liveTrim"] = u.liveTrim }
         return out
     }
 
@@ -247,6 +258,129 @@ public enum ControlPlaneJSON {
         if s.hasUnavailable { out["unavailable"] = s.unavailable }
         if s.hasMetrics { out["metrics"] = cacheMetrics(s.metrics) }
         if s.hasSealed { out["sealed"] = sealed(s.sealed) }
+        if s.hasPressure { out["pressure"] = pressure(s.pressure) }
+        if s.hasJanitor { out["janitor"] = janitor(s.janitor) }
+        if !s.features.isEmpty { out["features"] = s.features }
+        if !s.liveTrim.isEmpty { out["liveTrim"] = s.liveTrim }
+        return out
+    }
+
+    /// machine.json `cache.eviction` (`HVFMachineCachePolicy.Eviction`):
+    /// only what is set, unknown keys at the top.
+    public static func eviction(_ e: Micropod_V1_CacheEvictionPolicy) -> [String: Any] {
+        var out: [String: Any] = [:]
+        for (key, value) in e.extra.fields { out[key] = foundation(jsonValue(value)) }
+        if e.hasUnitCapPct { out["unitCapPct"] = Int(e.unitCapPct) }
+        if e.hasUnitCapBytes { out["unitCapBytes"] = e.unitCapBytes }
+        if e.hasLowWaterPct { out["lowWaterPct"] = Int(e.lowWaterPct) }
+        if e.hasTargetFreeBytes { out["targetFreeBytes"] = e.targetFreeBytes }
+        if e.hasLiveTrim { out["liveTrim"] = e.liveTrim }
+        if e.hasLiveTrimIdleSeconds { out["liveTrimIdleSeconds"] = e.liveTrimIdleSeconds }
+        if e.hasIntervalSeconds { out["intervalSeconds"] = e.intervalSeconds }
+        if e.hasPassBudgetSeconds { out["passBudgetSeconds"] = e.passBudgetSeconds }
+        if e.hasCapIdleSeconds { out["capIdleSeconds"] = e.capIdleSeconds }
+        if !e.protectedScopes.isEmpty { out["protectedScopes"] = e.protectedScopes }
+        if !e.scopes.isEmpty {
+            out["scopes"] = e.scopes.mapValues { o -> [String: Any] in
+                var scope: [String: Any] = [:]
+                if o.hasCapBytes { scope["capBytes"] = o.capBytes }
+                if o.hasPriority { scope["priority"] = Int(o.priority) }
+                return scope
+            }
+        }
+        if !e.tools.isEmpty {
+            out["tools"] = e.tools.mapValues { o -> [String: Any] in
+                var tool: [String: Any] = [:]
+                if o.hasCapBytes { tool["capBytes"] = o.capBytes }
+                if o.hasLiveTrim { tool["liveTrim"] = o.liveTrim }
+                return tool
+            }
+        }
+        return out
+    }
+
+    /// GET /v1/caches/pressure (and `pressure` in GET /v1/caches).
+    public static func pressure(_ p: Micropod_V1_CachePressure) -> [String: Any] {
+        var out: [String: Any] = [
+            "state": p.state, "totalBytes": p.totalBytes, "freeBytes": p.freeBytes,
+            "criticalFreeBytes": p.criticalFreeBytes, "warnFreeBytes": p.warnFreeBytes, "storesBytes": p.storesBytes,
+            "reclaimableBytes": p.reclaimableBytes, "pinnedBytes": p.pinnedBytes, "stuck": p.stuck,
+            "measuredUnix": p.measuredUnix,
+        ]
+        if !p.reason.isEmpty { out["reason"] = p.reason }
+        if p.hasCeilingBytes { out["ceilingBytes"] = p.ceilingBytes }
+        if !p.pinnedByReason.isEmpty { out["pinnedByReason"] = p.pinnedByReason }
+        if !p.pinned.isEmpty {
+            out["pinned"] = p.pinned.map { pin -> [String: Any] in
+                var item: [String: Any] = [
+                    "scope": pin.scope, "unit": pin.unit, "bytes": pin.bytes, "reason": pin.reason,
+                ]
+                if !pin.why.isEmpty { item["why"] = pin.why }
+                return item
+            }
+        }
+        if p.needBytes > 0 { out["needBytes"] = p.needBytes }
+        if !p.features.isEmpty { out["features"] = p.features }
+        if !p.liveTrim.isEmpty { out["liveTrim"] = p.liveTrim }
+        return out
+    }
+
+    /// One janitor pass (`janitor.recent`).
+    public static func janitorPass(_ r: Micropod_V1_CacheJanitorPass) -> [String: Any] {
+        var out: [String: Any] = [
+            "unix": r.unix, "trigger": r.trigger, "durationMs": r.durationMs, "freedBytes": r.freedBytes,
+            "freedFiles": r.freedFiles, "units": r.units, "freeAfterBytes": r.freeAfterBytes,
+        ]
+        if r.hasTargetFreeBytes { out["targetFreeBytes"] = r.targetFreeBytes }
+        if r.hasTargetStoresBytes { out["targetStoresBytes"] = r.targetStoresBytes }
+        if r.liveTrimmedBytes > 0 { out["liveTrimmedBytes"] = r.liveTrimmedBytes }
+        if !r.skipped.isEmpty { out["skipped"] = r.skipped.mapValues(reasonCount) }
+        if r.shortBytes > 0 { out["shortBytes"] = r.shortBytes }
+        if r.hasStoppedBy { out["stoppedBy"] = r.stoppedBy }
+        return out
+    }
+
+    /// `janitor` in GET /v1/caches.
+    public static func janitor(_ j: Micropod_V1_CacheJanitor) -> [String: Any] {
+        var out: [String: Any] = [
+            "intervalSeconds": j.intervalSeconds, "passBudgetSeconds": j.passBudgetSeconds, "running": j.running,
+        ]
+        if j.hasNextRunUnix { out["nextRunUnix"] = j.nextRunUnix }
+        if j.hasLast { out["last"] = janitorPass(j.last) }
+        if !j.recent.isEmpty { out["recent"] = j.recent.map(janitorPass) }
+        return out
+    }
+
+    static func reasonCount(_ rc: Micropod_V1_CacheEvictionReasonCount) -> [String: Any] {
+        ["units": rc.units, "files": rc.files, "bytes": rc.bytes]
+    }
+
+    /// GET /v1/caches/explain?scope=S&unit=U.
+    public static func unitExplain(_ e: Micropod_V1_CacheUnitExplain) -> [String: Any] {
+        var live: [String: Any] = [
+            "kind": e.liveTrimKind, "kindWhy": e.liveTrimKindWhy, "policy": e.liveTrimPolicy,
+            "idleSeconds": e.liveTrimIdleSeconds,
+        ]
+        if !e.liveTrimPolicyWhy.isEmpty { live["policyWhy"] = e.liveTrimPolicyWhy }
+        if e.hasLiveTrimGate {
+            let g = e.liveTrimGate
+            var gate: [String: Any] = ["ok": g.ok, "holders": Int(g.holders)]
+            if !g.why.isEmpty { gate["why"] = g.why }
+            if g.direct > 0 { gate["direct"] = Int(g.direct) }
+            if g.views > 0 { gate["views"] = Int(g.views) }
+            if g.readOnly > 0 { gate["readOnly"] = Int(g.readOnly) }
+            if g.foreign > 0 { gate["foreign"] = Int(g.foreign) }
+            live["gate"] = gate
+        }
+        var out: [String: Any] = [
+            "usage": unit(e.usage), "evictable": e.evictable, "summary": e.summary, "reasons": e.reasons,
+            "liveTrim": live, "priority": Int(e.priority),
+        ]
+        if !e.capFrom.isEmpty { out["capFrom"] = e.capFrom }
+        if !e.protectedBy.isEmpty { out["protectedBy"] = e.protectedBy }
+        if e.hasScopeCapBytes { out["scopeCapBytes"] = e.scopeCapBytes }
+        if e.maxAgeDays > 0 { out["maxAgeDays"] = Int(e.maxAgeDays) }
+        if e.ageEvictable { out["ageEvictable"] = true }
         return out
     }
 
@@ -269,10 +403,22 @@ public enum ControlPlaneJSON {
             "actions": r.actions.map { a -> [String: Any] in
                 var action: [String: Any] = ["scope": a.scope, "unit": a.unit, "action": a.action, "bytes": a.bytes]
                 if a.hasFiles { action["files"] = a.files }
+                if a.hasReason { action["reason"] = a.reason }
+                if a.hasPin { action["pin"] = a.pin }
+                if a.hasWhy { action["why"] = a.why }
                 return action
             },
         ]
         if r.hasSkippedDirty { out["skippedDirty"] = r.skippedDirty }
+        if r.hasLiveTrimmedBytes { out["liveTrimmedBytes"] = r.liveTrimmedBytes }
+        if r.hasLiveTrimmedFiles { out["liveTrimmedFiles"] = r.liveTrimmedFiles }
+        if r.hasSkippedProtected { out["skippedProtected"] = r.skippedProtected }
+        if !r.skipped.isEmpty { out["skipped"] = r.skipped.mapValues(reasonCount) }
+        if r.hasNeedBytes { out["needBytes"] = r.needBytes }
+        if r.hasShortBytes { out["shortBytes"] = r.shortBytes }
+        if r.hasTargetFreeBytes { out["targetFreeBytes"] = r.targetFreeBytes }
+        if r.hasStoppedBy { out["stoppedBy"] = r.stoppedBy }
+        if r.hasTargetReached { out["targetReached"] = r.targetReached }
         return out
     }
 

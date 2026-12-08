@@ -295,8 +295,23 @@ enum MCPToolCatalog {
         ),
         MCPTool(
             name: "cache_explain",
-            description: "Explain which caches attached or skipped (and why) for a container.",
-            parameters: [containerID]),
+            description: """
+                Explain which caches attached or skipped (and why) for a container, or, for id scope/unit (such \
+                as myproject/gobuild), why that cache unit is or is not evictable now: in use, live trim and its \
+                holders, dirty, protected, its cap and age.
+                """,
+            parameters: [
+                MCPParameter.string("id", "Container id or name, or scope/unit for a cache unit.", required: true)
+            ]),
+        MCPTool(
+            name: "cache_pressure",
+            description: """
+                The cache disk's pressure: ok, warn (free space under the low-water target, or the stores over the \
+                ceiling) or critical (under the floor; the janitor already runs on its own), with what a pass \
+                could free now and what is pinned and why (in-use, in-use-recent, recent, dirty, protected); stuck says \
+                nothing reclaimable covers what is needed. Cheap: the disk is read now, the stores as last measured.
+                """,
+            parameters: [.boolean("measure", "Measure every store now (a walk) rather than use the last measurement.")]),
         MCPTool(
             name: "cache_dedupe",
             description: "Sample cross-scope Go build-cache duplication to quantify reclaimable bytes.",
@@ -317,6 +332,24 @@ enum MCPToolCatalog {
                 .size("max_bytes", "Evict least recently used units until the total is at most this size."),
                 .duration("older_than_secs", "Evict units idle for longer than this (seconds, or e.g. 14d)."),
                 .boolean("partial_go_build", "Evict old Go build-cache files instead of whole units."),
+            ]),
+        MCPTool(
+            name: "cache_trim",
+            description: """
+                One pass to a target, as the janitor runs it: the cache disk's free space (target_free_bytes) or \
+                the stores' total (max_bytes), units over their cap first, then least recently used, never past \
+                the target. Narrow it with scope, tool or unit. A dry run unless apply is true. In-use caches are \
+                never evicted, and with live trim off (the default; it is experimental) never trimmed: it goes \
+                when its containers release it. Needs an engine that names the cache-trim feature.
+                """,
+            parameters: [
+                .boolean("apply", "Free for real (default false: a dry run)."),
+                .size("target_free_bytes", "Free the cache disk up to this much free space."),
+                .size("max_bytes", "Bring the stores' total down to this size."),
+                .string("scope", "Only this cache scope."),
+                .string("tool", "Only this tool's caches (e.g. go, gobuild, npm)."),
+                .string("unit", "Only this unit (gobuild, pip.u1000), of scope or of every scope."),
+                .boolean("live", "false keeps in-use units whole (a request can never turn live trim on)."),
             ]),
         MCPTool(
             name: "cache_policy",
@@ -365,6 +398,39 @@ enum MCPToolCatalog {
                         + "over the owner's API socket."),
                 .size("max_bytes", "Janitor byte ceiling, e.g. 50g; 0 clears it."),
                 .integer("max_age_days", "Janitor idle-age cap in days; 0 clears it.", in: 0...36_500),
+                .size("min_free_bytes", "The floor: below this much free the janitor starts on its own; 0 clears it."),
+                .string("unit_cap", "The most one unit may hold: a share such as 50% of the budget, a size, or off."),
+                .integer("low_water_pct", "A pass over the ceiling trims the stores to this share of it.", in: 50...99),
+                .size("target_free_bytes", "What a pass started below the floor frees up to; 0 is automatic."),
+                .boolean(
+                    "live_trim",
+                    "Experimental: let in-use Go build caches give up entries unused for the idle age (off by "
+                        + "default; not yet for a unit held through copy-on-write views, as on a rig with the sealed "
+                        + "Go store). Accepted only over the owner's API socket."),
+                .duration(
+                    "live_trim_idle_seconds",
+                    "How long an entry must be unused for a trim (6h to 7d; 24h). Accepted only over the owner's "
+                        + "API socket."),
+                .duration(
+                    "cap_idle_seconds",
+                    "How long a unit that cannot be trimmed entry by entry must be unused before its cap evicts it "
+                        + "(1h to 30d; 6h)."),
+                .duration("interval_seconds", "How often the janitor runs a pass on its own (30s to 24h)."),
+                .duration("pass_budget_seconds", "How long one janitor pass may run (5s to 1h)."),
+                .list(
+                    "protected_scopes",
+                    "Scopes (or name* prefixes) no pass evicts or trims; none clears them. Accepted only over the "
+                        + "owner's API socket."),
+                .list("scope_caps", "Per-scope caps as SCOPE=SIZE (SCOPE=off removes one)."),
+                .list("scope_priorities", "Per-scope priorities as SCOPE=N, -100 to 100; lower goes first."),
+                .list("tool_caps", "Per-kind unit caps as KIND=SIZE (KIND=off removes one)."),
+                .list(
+                    "tool_live_trim",
+                    "Live trim per kind as KIND=on|off|default (only gobuild can be on). Accepted only over the "
+                        + "owner's API socket."),
+                .list(
+                    "eviction_defaults",
+                    "Eviction settings to restore to their defaults, by these argument names (e.g. unit_cap)."),
             ]),
         MCPTool(
             name: "runtime_mode",

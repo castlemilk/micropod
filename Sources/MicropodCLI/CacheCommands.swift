@@ -15,23 +15,46 @@ enum CacheCommands {
 
         Usage:
           micropod cache status [--json]
-                                    Summary of L0/L1 disk usage, budget utilization, attach/skip
-                                    decisions, proxy wiring, bounded eviction telemetry, and the
-                                    units the crash fence discarded or kept at engine start
+                                    Summary of L0/L1 disk usage, budget utilization, the cache
+                                    disk's pressure (ok, warn, critical; what a pass could free
+                                    now and what is pinned), what the janitor last did and when
+                                    it runs next, units over their cap, eviction telemetry, and
+                                    the units the crash fence discarded or kept at engine start
+          micropod cache pressure [--measure] [--json]
+                                    The cache disk's pressure alone, cheaply: its free space now
+                                    against the floor and the low-water target, and (as last
+                                    measured, or now with --measure) what a pass could free and
+                                    what is pinned and why; stuck says nothing can free enough
           micropod cache ls [--scope S] [--json]
                                     Per-scope & per-tool sizes, file counts, layer (L0/L1),
-                                    last-used age, live lock (in-use) and crash-fence (dirty) status
-          micropod cache explain <container> [--json]
+                                    last-used age, live lock (in-use), crash-fence (dirty),
+                                    over-cap and protected status
+          micropod cache explain <container> | <scope>/<unit> [--json]
                                     Explain why each tool cache attached or skipped on a container
-                                    (with actionable hints for skips)
+                                    (with actionable hints for skips), or why a unit (such as
+                                    myproject/gobuild) is or is not evictable now: in use, live
+                                    trim and its holders, dirty, protected, its cap and age
           micropod cache dedupe [--buckets N] [--json]
                                     Sample cross-scope Go build-cache duplication (default 16/256
                                     buckets) and estimate recoverable bytes
           micropod cache prune [--scope S] [--tool T] [--older-than 14d|6h|30m]
-                               [--max-bytes 20g] [--partial on|off] [--dry-run] [--json]
-                                    Lock-safe LRU & partial mtime-ordered Go-build pruning
-                                    (never evicts in-flight locked stores or ones still marked
-                                    dirty by the crash fence)
+                               [--target 20g] [--partial on|off] [--dry-run] [--json]
+          micropod cache prune [--scope S] [--tool T] [--unit U] [--target 20g]
+                               [--target-free 12g] [--no-live] [--dry-run] [--json]
+                                    Frees space as the janitor would, to a target: --target for
+                                    the stores' total (--max-bytes is the same), --target-free
+                                    for the cache disk's free space, and never more than the
+                                    target takes; units over their cap first, least recently
+                                    used next, a scope of lower priority first. With no target,
+                                    evicts every unit --scope/--tool name. --target-free, --unit
+                                    and --no-live make a trim, which needs a target and an
+                                    engine that takes trims. A unit in use is never evicted
+                                    and, with live trim off (the default; it is experimental),
+                                    never trimmed: it goes once its containers release it
+                                    (--no-live keeps it whole either way). Never touches a
+                                    protected scope or a unit the
+                                    crash fence has marked. --dry-run lists what would go and
+                                    what stays and why
           micropod cache policy [show] [--mode auto|off] [--default-scope S|none]
                                 [--allow-scopes a,b*] [--tools go,npm,…|all]
                                 [--share-l0 on|off] [--go-proxy URL|off]
@@ -43,6 +66,32 @@ enum CacheCommands {
                                 [--prune-anonymous-volumes off|on|DURATION]
                                 [--go-trimpath on|off] [--pnpm-legacy-env on|off]
                                 [--register-buildx on|off]
+                                [--unit-cap 50%|SIZE|off|default] [--low-water 90%|default]
+                                [--target-free SIZE|auto] [--live-trim on|off|default]
+                                [--live-trim-idle 24h|default] [--cap-idle 6h|default]
+                                [--janitor-interval 5m|default]
+                                [--janitor-budget 2m|default] [--protect-scopes a,b*|none]
+                                [--scope-cap S=SIZE|S=off] [--scope-priority S=N|S=default]
+                                [--tool-cap KIND=SIZE|KIND=off] [--tool-live-trim KIND=off|KIND=default]
+                                    The janitor: --max-bytes is the ceiling on the stores'
+                                    total (a pass over it trims them to --low-water of it),
+                                    --min-free-bytes the floor on the cache disk's free space
+                                    (below it the janitor starts on its own and frees up to
+                                    --target-free), --unit-cap the most one unit may hold
+                                    (default half the budget; a unit over it is taken to 90%
+                                    of it, an idle Go cache losing only entries unused for the
+                                    idle age, another kind only once unused for --cap-idle,
+                                    default 6h), --live-trim whether in-use Go build caches give
+                                    up entries unused for --live-trim-idle (experimental, off by
+                                    default, and not yet effective under copy-on-write views,
+                                    which every holder is on a rig with the sealed Go store;
+                                    idle age 24h, at least 6h), --janitor-interval and --janitor-budget how
+                                    often a pass runs and how long it may take, --protect-scopes
+                                    the scopes no pass touches, and per scope or tool kind a cap
+                                    or priority. `default` restores a knob's default; `show`
+                                    lists each knob, its value and whether it is the default.
+                                    A change applies to the running engine within seconds,
+                                    without a restart.
                                     View or hot-update machine cache policy (L0 sharing, rig
                                     depproxy wiring, janitor budgets, tool selection, and the
                                     trust tier of containers that name none); --docker-socket any
@@ -91,6 +140,9 @@ enum CacheCommands {
             case "status":
                 _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "cache status")
                 try await handleStatus(client: client, environment: environment, json: json)
+                return ExitCode.ok
+            case "pressure":
+                try await handlePressure(rest, client: client, environment: environment, json: json)
                 return ExitCode.ok
             case "ls", "list":
                 try await handleList(rest, client: client, environment: environment, json: json)
@@ -176,6 +228,14 @@ enum CacheCommands {
             let floorStr = budget.minFreeBytes > 0 ? ", min-free=\(formatBytes(budget.minFreeBytes))" : ""
             print("BUDGET:      ceiling=\(maxStr)\(pctStr)\(ageStr)\(floorStr)")
         }
+        if let pressure = inspection.pressure {
+            for line in pressureLines(pressure) { print("PRESSURE:    \(line)") }
+        }
+        if let live = inspection.liveTrim { print("LIVE TRIM:   \(liveTrimLine(live))") }
+        if let janitor = inspection.janitor {
+            print("JANITOR:     \(janitorLine(janitor, now: Int64(Date().timeIntervalSince1970)))")
+        }
+        for line in overCapLines(inspection.units ?? []) { print("OVER CAP:    \(line)") }
         if let ev = inspection.evictions {
             let reason = ev.lastSweepReason.map { " last=\($0)" } ?? ""
             print(
@@ -251,12 +311,122 @@ enum CacheCommands {
 
     /// The STATE column of `cache ls`.
     static func unitState(_ unit: HVFCacheUnitUsage) -> String {
+        var state: String
         switch (unit.inUse, unit.dirty ?? false) {
-        case (true, true): return "in-use,dirty"
-        case (true, false): return "in-use"
-        case (false, true): return "dirty"
-        case (false, false): return "idle"
+        case (true, true): state = "in-use,dirty"
+        case (true, false): state = "in-use"
+        case (false, true): state = "dirty"
+        case (false, false): state = "idle"
         }
+        if let over = unit.overCapBytes, over > 0 { state += ",over-cap(+\(formatBytes(over)))" }
+        if unit.protected == true { state += ",protected" }
+        return state
+    }
+
+    /// `cache status`'s pressure lines: the state and why, then what a pass
+    /// could free and the largest pinned units.
+    static func pressureLines(_ p: HVFCachePressure) -> [String] {
+        var head =
+            "\(p.state)\(p.stuck ? " (stuck)" : "") — \(formatBytes(p.freeBytes)) free of "
+            + "\(formatBytes(p.totalBytes)); critical under \(formatBytes(p.criticalFreeBytes)), warn under "
+            + "\(formatBytes(p.warnFreeBytes))"
+        if let reason = p.reason, !reason.isEmpty { head += "; \(reason)" }
+        var lines = [head]
+        var split = "reclaimable now \(formatBytes(p.reclaimableBytes)), pinned \(formatBytes(p.pinnedBytes))"
+        let reasons = (p.pinnedByReason ?? [:]).sorted { $0.value > $1.value }
+        if !reasons.isEmpty {
+            split += " (" + reasons.map { "\($0.key) \(formatBytes($0.value))" }.joined(separator: ", ") + ")"
+        }
+        lines.append(split)
+        for pin in (p.pinned ?? []).prefix(3) {
+            lines.append(
+                "  \(pin.scope)/\(pin.unit) \(formatBytes(pin.bytes)) \(pin.reason)"
+                    + (pin.why.map { ": \($0)" } ?? ""))
+        }
+        return lines
+    }
+
+    /// `cache status`'s janitor line: its schedule, its last pass and when it
+    /// runs next.
+    static func janitorLine(_ j: HVFCacheJanitorState, now: Int64) -> String {
+        var line =
+            "every \(HVFMachineCacheEvictionText.duration(Int(j.intervalSeconds))), each pass at most "
+            + "\(HVFMachineCacheEvictionText.duration(Int(j.passBudgetSeconds)))"
+        if j.running { line += "; a pass runs now" }
+        if let last = j.last {
+            var pass =
+                "; last \(last.trigger) pass \(formatAge(now - last.unix)): freed \(formatBytes(last.freedBytes))"
+            if let live = last.liveTrimmedBytes, live > 0 { pass += " (\(formatBytes(live)) live-trimmed)" }
+            pass += " in \(last.durationMs) ms"
+            if let short = last.shortBytes, short > 0 { pass += ", \(formatBytes(short)) short" }
+            if let stopped = last.stoppedBy { pass += ", stopped by its \(stopped)" }
+            line += pass
+        } else {
+            line += "; no pass yet this boot"
+        }
+        if let next = j.nextRunUnix { line += "; next in \(formatDuration(max(0, next - now)))" }
+        return line
+    }
+
+    /// The policy's live-trim setting as `cache status` and `cache pressure`
+    /// print it.
+    static func liveTrimLine(_ state: String) -> String {
+        state == "on"
+            ? "on (experimental; a unit held through copy-on-write views is not trimmed yet)"
+            : "\(state) (experimental; in-use units stay whole until their containers release them)"
+    }
+
+    /// One line per unit over its cap, largest excess first.
+    static func overCapLines(_ units: [HVFCacheUnitUsage]) -> [String] {
+        var lines: [String] = []
+        let over = units.filter { ($0.overCapBytes ?? 0) > 0 }.sorted {
+            ($0.overCapBytes ?? 0) > ($1.overCapBytes ?? 0)
+        }
+        for u in over {
+            var line = "\(u.scope)/\(u.unit) holds \(formatBytes(u.bytes)), "
+            line += "\(formatBytes(u.overCapBytes ?? 0)) over its \(formatBytes(u.capBytes ?? 0)) cap"
+            if u.inUse {
+                if u.liveTrim == true {
+                    line += " (in use: live trim on, where its holders allow it)"
+                } else {
+                    line +=
+                        " (in use, pinned until its containers release it; idle CI runners that keep it "
+                        + "mounted can be recycled)"
+                }
+            }
+            lines.append(line)
+        }
+        return lines
+    }
+
+    static func formatDuration(_ secs: Int64) -> String {
+        if secs < 60 { return "\(secs)s" }
+        if secs < 3600 { return "\(secs / 60)m" }
+        if secs < 86400 {
+            let minutes = secs % 3600 / 60
+            return minutes > 0 ? "\(secs / 3600)h\(minutes)m" : "\(secs / 3600)h"
+        }
+        return "\(secs / 86400)d"
+    }
+
+    private static func handlePressure(
+        _ args: [String], client: HVFMachineClient, environment: [String: String], json: Bool
+    ) async throws {
+        let parsed = try parseArgs(args, boolFlags: ["--measure"], valueFlags: [], commandName: "cache pressure")
+        guard parsed.positionals.isEmpty else {
+            throw UsageError(message: "cache pressure takes no positional arguments")
+        }
+        let active = resolveClient(client, environment: environment)
+        let pressure = try await active.cachePressure(
+            measure: parsed.has("--measure"), timeout: parsed.has("--measure") ? .seconds(120) : .seconds(10))
+        if json {
+            try printJSON(pressure)
+            return
+        }
+        for line in pressureLines(pressure) { print(line) }
+        if let live = pressure.liveTrim { print("live trim:  \(liveTrimLine(live))") }
+        let age = Int64(Date().timeIntervalSince1970) - pressure.measuredUnix
+        print("measured:   the stores \(formatAge(age)) (--measure measures them now)")
     }
 
     private static func handleList(
@@ -304,15 +474,75 @@ enum CacheCommands {
     ) async throws {
         let parsed = try parseArgs(args, boolFlags: [], valueFlags: [], commandName: "cache explain")
         guard parsed.positionals.count == 1 else {
-            throw UsageError(message: "usage: micropod cache explain <container> [--json]")
+            throw UsageError(message: "usage: micropod cache explain <container> | <scope>/<unit> [--json]")
         }
         let active = resolveClient(client, environment: environment)
+        // A container name never has a '/': a unit is scope/unit.
+        if let (scope, unit) = unitReference(parsed.positionals[0]) {
+            let info = try await active.explainCacheUnit(scope: scope, unit: unit)
+            if json {
+                try printJSON(info)
+                return
+            }
+            unitExplainLines(info).forEach { print($0) }
+            return
+        }
         let info = try await active.explainContainerCache(parsed.positionals[0])
         if json {
             try printJSON(info)
             return
         }
         explainLines(info).forEach { print($0) }
+    }
+
+    /// `scope/unit` split, or nil for anything else (a container).
+    static func unitReference(_ arg: String) -> (String, String)? {
+        let parts = arg.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        return (String(parts[0]), String(parts[1]))
+    }
+
+    /// `cache explain <scope>/<unit>`'s text.
+    static func unitExplainLines(_ info: HVFCacheUnitExplain) -> [String] {
+        let u = info.usage
+        var out = [
+            "UNIT:      \(u.scope)/\(u.unit) (\(u.layer), \(formatBytes(u.bytes)), \(u.files) files, last used "
+                + "\(formatAge(Int64(Date().timeIntervalSince1970) - u.lastUsedUnix)))",
+            "STATE:     \(unitState(u))",
+            "EVICTABLE: \(info.evictable) — \(info.summary)",
+        ]
+        let live = info.liveTrim
+        var liveLine =
+            "LIVE TRIM: \(live.kind ? "the kind allows it" : "the kind does not allow it") — \(live.kindWhy)"
+        if live.kind {
+            liveLine +=
+                live.policy
+                ? "; on, for entries unused for \(HVFMachineCacheEvictionText.duration(Int(live.idleSeconds)))"
+                : "; off: \(live.policyWhy ?? "")"
+        }
+        out.append(liveLine)
+        if let gate = live.gate {
+            var holders = "HOLDERS:   \(gate.holders)"
+            var kinds: [String] = []
+            if let d = gate.direct, d > 0 { kinds.append("\(d) bound to the store") }
+            if let v = gate.views, v > 0 { kinds.append("\(v) copy-on-write view(s)") }
+            if let r = gate.readOnly, r > 0 { kinds.append("\(r) read-only") }
+            if let f = gate.foreign, f > 0 { kinds.append("\(f) in another process") }
+            if !kinds.isEmpty { holders += " (" + kinds.joined(separator: ", ") + ")" }
+            holders += gate.ok ? "; a live trim may run" : "; no live trim: \(gate.why ?? "")"
+            out.append(holders)
+        }
+        if let cold = u.coldBytes, live.kind {
+            out.append("COLD:      \(formatBytes(cold)) unused for the live-trim idle age")
+        }
+        if let cap = u.capBytes, cap > 0 {
+            out.append(
+                "CAP:       \(formatBytes(cap)) (\(info.capFrom ?? "policy"))"
+                    + ((u.overCapBytes ?? 0) > 0 ? ", \(formatBytes(u.overCapBytes ?? 0)) over" : ""))
+        }
+        if info.priority != 0 { out.append("PRIORITY:  \(info.priority) (lower goes first)") }
+        for reason in info.reasons { out.append("  - \(reason)") }
+        return out
     }
 
     /// `cache explain`'s text: the plan's scope, trust tier and where it came
@@ -450,14 +680,34 @@ enum CacheCommands {
     /// given, and says which on the wire every time (`dryRun` is always
     /// sent), so it never depends on what the receiving end assumes when
     /// the field is missing — the API routes assume a dry run.
-    static func pruneRequest(_ args: [String]) throws -> HVFCachePruneRequest {
+    static let pruneValueFlags: Set<String> = [
+        "--scope", "--tool", "--unit", "--older-than", "--max-bytes", "--target", "--target-free", "--partial",
+    ]
+
+    private static func parsePrune(_ args: [String]) throws -> ParsedArgs {
         let parsed = try parseArgs(
-            args, boolFlags: ["--dry-run"],
-            valueFlags: ["--scope", "--tool", "--older-than", "--max-bytes", "--partial"],
-            commandName: "cache prune")
+            args, boolFlags: ["--dry-run", "--no-live"], valueFlags: pruneValueFlags, commandName: "cache prune")
         guard parsed.positionals.isEmpty else {
             throw UsageError(message: "cache prune takes no positional arguments")
         }
+        if parsed.value("--max-bytes") != nil, parsed.value("--target") != nil {
+            throw UsageError(message: "cache prune: --target and --max-bytes are the same target; give one")
+        }
+        return parsed
+    }
+
+    private static func storesTarget(_ parsed: ParsedArgs) throws -> UInt64? {
+        guard let raw = parsed.value("--max-bytes") ?? parsed.value("--target") else { return nil }
+        return try MachineCommands.parseCacheSizeBytes(
+            raw, flag: parsed.value("--target") != nil ? "--target" : "--max-bytes")
+    }
+
+    /// `cache prune`'s request when it names none of the trim flags
+    /// (`--target-free`, `--unit`, `--no-live`): a prune, which every engine
+    /// reads alike. The command prunes unless `--dry-run` is given, and says
+    /// which on the wire every time.
+    static func pruneRequest(_ args: [String]) throws -> HVFCachePruneRequest {
+        let parsed = try parsePrune(args)
         var req = HVFCachePruneRequest(
             scope: parsed.value("--scope"),
             tool: parsed.value("--tool"),
@@ -466,9 +716,7 @@ enum CacheCommands {
         if let raw = parsed.value("--older-than") {
             req.olderThanSecs = try parseDurationSeconds(raw)
         }
-        if let raw = parsed.value("--max-bytes") {
-            req.maxBytes = try MachineCommands.parseCacheSizeBytes(raw, flag: "--max-bytes")
-        }
+        req.maxBytes = try storesTarget(parsed)
         if let raw = parsed.value("--partial") {
             switch raw.lowercased() {
             case "on", "true", "yes", "1": req.partialGoBuild = true
@@ -479,26 +727,103 @@ enum CacheCommands {
         return req
     }
 
+    /// `cache prune`'s request when it names a trim flag (`--target-free`,
+    /// `--unit`, `--no-live`): a trim (`POST /micropod/caches/trim`), which
+    /// needs a target and an engine that names the `trim` feature; nil
+    /// otherwise.
+    static func trimRequest(_ args: [String]) throws -> HVFCacheTrimRequest? {
+        let parsed = try parsePrune(args)
+        guard parsed.value("--target-free") != nil || parsed.value("--unit") != nil || parsed.has("--no-live") else {
+            return nil
+        }
+        for flag in ["--older-than", "--partial"] where parsed.value(flag) != nil {
+            throw UsageError(
+                message: "cache prune: \(flag) is a prune's; --target-free, --unit and --no-live make a trim to a "
+                    + "target, which takes --scope, --tool, --unit, --target and --target-free")
+        }
+        var req = HVFCacheTrimRequest(
+            scope: parsed.value("--scope"), tool: parsed.value("--tool"), dryRun: parsed.has("--dry-run"),
+            reason: "cli-trim")
+        if let raw = parsed.value("--unit") {
+            // scope/unit names both.
+            if let (scope, unit) = unitReference(raw) {
+                if let named = req.scope, named != scope {
+                    throw UsageError(message: "cache prune: --unit \(raw) names scope \(scope), --scope says \(named)")
+                }
+                req.scope = scope
+                req.unit = unit
+            } else {
+                req.unit = raw
+            }
+        }
+        if parsed.has("--no-live") { req.live = false }
+        req.maxBytes = try storesTarget(parsed)
+        if let raw = parsed.value("--target-free") {
+            req.targetFreeBytes = try MachineCommands.parseCacheSizeBytes(raw, flag: "--target-free")
+        }
+        guard req.maxBytes != nil || req.targetFreeBytes != nil else {
+            throw UsageError(
+                message: "cache prune: a trim (--unit, --no-live) names a target: --target 20g (the stores' total) "
+                    + "or --target-free 12g (the cache disk's free space); to evict whole units use --scope and --tool")
+        }
+        return req
+    }
+
     private static func handlePrune(
         _ args: [String], client: HVFMachineClient, environment: [String: String], json: Bool
     ) async throws {
+        let trim = try trimRequest(args)
         let req = try pruneRequest(args)
         let active = resolveClient(client, environment: environment)
-        let res = try await active.cachePrune(req)
+        // A pass runs to its target within the janitor's time budget, then
+        // answers: wait that long, and a little more.
+        let budget =
+            (try? HVFMachineConfig.load(from: client.layout.config))?.effectiveCachePolicy.effectiveEviction
+            .effectivePassBudgetSeconds ?? HVFMachineCachePolicy.Eviction.defaultPassBudgetSeconds
+        let res: HVFCachePruneResult
+        if let trim {
+            res = try await active.cacheTrim(trim, timeout: .seconds(budget + 30))
+        } else {
+            res = try await active.cachePrune(req, timeout: .seconds(budget + 30))
+        }
         if json {
             try printJSON(res)
             return
         }
+        pruneLines(res).forEach { print($0) }
+    }
+
+    /// `cache prune`'s text: what it freed (live trims of units in use
+    /// apart), what stays and why, then one line per unit.
+    static func pruneLines(_ res: HVFCachePruneResult) -> [String] {
         let verb = res.dryRun ? "WOULD FREE" : "FREED"
         let dirty = res.skippedDirty.map { ", \($0) skipped dirty" } ?? ""
-        print(
-            "\(verb): \(formatBytes(res.freedBytes)) (\(res.evictedUnits) unit(s), \(res.freedFiles) file(s), \(res.skippedInUse) skipped in-use\(dirty))"
-        )
-        print("BEFORE / AFTER: \(formatBytes(res.beforeBytes)) -> \(formatBytes(res.afterBytes))")
+        let protected = res.skippedProtected.map { ", \($0) skipped protected" } ?? ""
+        var out = [
+            "\(verb): \(formatBytes(res.freedBytes)) (\(res.evictedUnits) unit(s), \(res.freedFiles) file(s), "
+                + "\(res.skippedInUse) skipped in-use\(dirty)\(protected))"
+        ]
+        if let live = res.liveTrimmedBytes, live > 0 {
+            out.append(
+                "LIVE TRIM: \(formatBytes(live)) (\(res.liveTrimmedFiles ?? 0) entries) from units in use, "
+                    + "every one unused for the live-trim idle age")
+        }
+        out.append("BEFORE / AFTER: \(formatBytes(res.beforeBytes)) -> \(formatBytes(res.afterBytes))")
+        if let short = res.shortBytes, short > 0 {
+            var line = "SHORT:     \(formatBytes(short)) of the \(formatBytes(res.needBytes ?? 0)) the target needed"
+            if let stopped = res.stoppedBy { line += " (stopped by its \(stopped))" }
+            let pinned = (res.skipped ?? [:]).sorted { $0.value.bytes > $1.value.bytes }
+            if !pinned.isEmpty {
+                line += "; kept: " + pinned.map { "\($0.key) \(formatBytes($0.value.bytes))" }.joined(separator: ", ")
+            }
+            out.append(line)
+        }
         for a in res.actions {
             let files = a.files.map { " (\($0) files)" } ?? ""
-            print("  [\(padRight(a.action, 19))] \(a.scope)/\(a.unit): \(formatBytes(a.bytes))\(files)")
+            let why = a.why.map { " — \($0)" } ?? a.reason.map { " — \($0)" } ?? ""
+            out.append("  [\(padRight(a.action, 19))] \(a.scope)/\(a.unit): \(formatBytes(a.bytes))\(files)\(why)")
         }
+        return out
     }
 
     // MARK: Formatting & Parsing Helpers
