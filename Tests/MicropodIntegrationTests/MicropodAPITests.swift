@@ -30,6 +30,11 @@ final class MicropodAPITests: XCTestCase {
             .deletingLastPathComponent()  // repo root
         let binary = root.appendingPathComponent(".build/debug/MicropodAPI")
         guard FileManager.default.isExecutableFile(atPath: binary.path) else {
+            // CI builds it (swift build --build-tests) before any test runs:
+            // there a missing binary is a broken build, not a reason to skip.
+            if ProcessInfo.processInfo.environment["CI"] != nil {
+                throw APIServerNotBuilt(path: binary.path)
+            }
             throw XCTSkip("MicropodAPI binary not built")
         }
 
@@ -2384,4 +2389,10 @@ enum RawHTTP {
 private struct APIServerDidNotStart: Error, CustomStringConvertible {
     let port: UInt16
     var description: String { "the API server on 127.0.0.1:\(port) did not answer /health within 10 s" }
+}
+
+/// CI's build left no MicropodAPI binary for these tests to start.
+private struct APIServerNotBuilt: Error, CustomStringConvertible {
+    let path: String
+    var description: String { "\(path) is not built: CI runs swift build --build-tests before the tests" }
 }
