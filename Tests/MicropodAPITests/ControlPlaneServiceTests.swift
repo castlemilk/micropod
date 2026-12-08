@@ -32,7 +32,15 @@ final class ControlPlaneServiceTests: XCTestCase {
     private let launch = APIRecordingLaunch()
     private var agents: URL { root.appendingPathComponent("LaunchAgents") }
 
-    private func makeHandlers(environment extra: [String: String] = [:]) async -> APIHandlers {
+    private func makeHandlers(
+        environment extra: [String: String] = [:],
+        sandboxStatus: @escaping @Sendable () -> SandboxVM.AssetStatus = {
+            XCTFail("a test that reads the sandbox's status gives it a sandbox root of its own")
+            let empty = URL(fileURLWithPath: "/var/empty")
+            return SandboxVM.assetStatus(
+                environment: [:], sandboxRoot: empty, legacyAppSupport: empty, packagedExecutable: nil)
+        }
+    ) async -> APIHandlers {
         let client = ContainerCLIClient(executableURL: URL(fileURLWithPath: "/usr/bin/false"))
         let services = await RuntimeBackendResolver.resolveApple(
             client: client, environment: ["MICROPOD_RUNTIME": "cli"])
@@ -52,7 +60,8 @@ final class ControlPlaneServiceTests: XCTestCase {
                 HVFMachineAutostartAgent(
                     layout: layout, environment: ["PATH": "/usr/bin:/bin", "MICROPOD_CLI": "/bin/sh"], launch: launch,
                     launchAgentsDirectory: agents)
-            })
+            },
+            sandboxStatus: sandboxStatus)
     }
 
     private func installPlaceholders() throws {
@@ -1621,13 +1630,39 @@ final class ControlPlaneServiceTests: XCTestCase {
         }
     }
 
+    /// On a throwaway sandbox root that `sandbox setup` would leave: a
+    /// recorded standalone kernel (its source, digest and stat fields) and
+    /// two cached initfs images. Never the user's `~/.micropod/sandbox`,
+    /// whose state would decide what this compares.
     func testSandboxStatusRendersWhatTheCLIPrints() async throws {
-        let api = await makeHandlers()
+        let fm = FileManager.default
+        let sandbox = root.appendingPathComponent("sandbox")
+        let kernel = sandbox.appendingPathComponent("kernels/default.kernel-arm64")
+        try fm.createDirectory(at: kernel.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertTrue(fm.createFile(atPath: kernel.path, contents: Data("kernel".utf8)))
+        let record = SandboxVM.KernelSource.record(
+            origin: "explicit", path: "/opt/kernels/Image", sha256: String(repeating: "a", count: 64), file: kernel)
+        try JSONEncoder().encode(record).write(to: SandboxVM.kernelSourceURL(sandboxRoot: sandbox))
+        for name in ["initfs-b.ext4", "initfs-a.ext4"] {
+            XCTAssertTrue(fm.createFile(atPath: sandbox.appendingPathComponent(name).path, contents: Data()))
+        }
+        let legacy = root.appendingPathComponent("legacy")
+        let read: @Sendable () -> SandboxVM.AssetStatus = {
+            SandboxVM.assetStatus(
+                environment: [:], sandboxRoot: sandbox, legacyAppSupport: legacy, packagedExecutable: nil)
+        }
+        let expected = read()
+        XCTAssertEqual(expected.kernelOrigin, .standalone, "the recorded kernel is the one sandboxes boot")
+        XCTAssertNotNil(expected.kernelSource?.size, "with the stat fields setup records")
+        XCTAssertEqual(expected.initfsPaths.count, 2)
+        XCTAssertTrue(expected.standaloneReady)
+
+        let api = await makeHandlers(sandboxStatus: read)
         let status = try decoded(
             Micropod_V1_SandboxStatus.self,
             try await rpc(api, "SandboxService", "GetSandboxStatus", Micropod_V1_Empty()))
         let cli = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: JSONEncoder().encode(SandboxVM.assetStatus())) as? [String: Any])
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(expected)) as? [String: Any])
         assertSameData(cli, ControlPlaneJSON.sandboxStatus(status), "sandbox status --json")
     }
 

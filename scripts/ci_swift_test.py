@@ -14,6 +14,15 @@ prints one line; one that fails prints all its output.
 --only runs the classes of those test targets and --skip every other one, so
 a run with --only X and a run with --skip X together run the suite once.
 
+Every test process gets a throwaway home of its own (HOME and
+CFFIXED_USER_HOME, which Foundation's home directory follows), removed when
+it ends, or when this script is stopped: a test that reads ~/.micropod or
+~/Library sees an empty home, never the developer's, so a run on a Mac with
+a machine, a sandbox or settings tests the same as CI. --real-home keeps the
+user's own, for the opt-in live tests that read this Mac's rig, keychain or
+runtime (REAL_HOME_OPT_INS); with one of their variables set and no
+--real-home, the run says that those tests see a throwaway home.
+
 Every test the bundle lists must run: the exit status is 1 if a class or
 Swift Testing failed, crashed or outlived --timeout (which kills the
 process's whole group); if a class ran a different number of tests than
@@ -28,6 +37,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -149,6 +159,58 @@ def tools():
     return xcrun("--find", "xctest"), helpers, env
 
 
+# Opt-in tests that read this Mac's own state through the home (the live
+# rig's views, the login keychain, the real runtime).
+REAL_HOME_OPT_INS = ("MICROPOD_RIG_LIVE_OUT", "MICROPOD_RIG_LIVE_PERF", "MICROPOD_KEYCHAIN_TESTS", "MICROPOD_REAL_E2E")
+
+
+def hermetic(env: dict, home: str) -> dict:
+    """env with home as the user's home directory, for Foundation too."""
+    return dict(env, HOME=home, CFFIXED_USER_HOME=home)
+
+
+class Homes:
+    """The throwaway homes of the run's test processes: one per process,
+    removed when it ends, and every one left when the run is stopped."""
+
+    def __init__(self, real: bool):
+        self.real = real
+        self.lock = threading.Lock()
+        self.live = set()
+
+    def env(self, env: dict) -> tuple:
+        """(env for one test process, its home or None)."""
+        if self.real:
+            return env, None
+        # /private/tmp, not TMPDIR (a rig's is deep in its runner's tree).
+        home = tempfile.mkdtemp(prefix="mphome.", dir="/private/tmp" if os.path.isdir("/private/tmp") else None)
+        with self.lock:
+            self.live.add(home)
+        return hermetic(env, home), home
+
+    def done(self, home) -> None:
+        if home is None:
+            return
+        shutil.rmtree(home, ignore_errors=True)
+        with self.lock:
+            self.live.discard(home)
+
+    def remove_all(self) -> None:
+        with self.lock:
+            homes, self.live = list(self.live), set()
+        for home in homes:
+            shutil.rmtree(home, ignore_errors=True)
+
+
+def opt_in_notice(environ: dict, real_home: bool) -> str:
+    """The line a run prints when opt-in live tests will not see this Mac."""
+    wanted = [name for name in REAL_HOME_OPT_INS if environ.get(name)]
+    if not wanted or real_home:
+        return ""
+    return (f"::warning::{', '.join(wanted)} set, but every test gets a throwaway home, so the tests that read "
+            "this Mac's rig, keychain or runtime through it see none: pass --real-home to give them yours")
+
+
 def list_classes(helpers: str, bundle: str, env: dict) -> dict:
     """{"Module.Class": test count} for every XCTest class in the bundle."""
     with tempfile.TemporaryDirectory() as scratch:
@@ -176,6 +238,8 @@ def main(argv) -> int:
     parser.add_argument("--skip", default="", help="'|'-separated test targets not to run")
     parser.add_argument("--build-dir", default=".build")
     parser.add_argument("--timeout", type=float, default=900, help="seconds one class may take")
+    parser.add_argument("--real-home", action="store_true",
+                        help="keep the user's home (opt-in live tests that read this Mac's own state)")
     args = parser.parse_args(argv)
     only = [t for t in args.only.split("|") if t]
     skip = [t for t in args.skip.split("|") if t]
@@ -187,14 +251,41 @@ def main(argv) -> int:
     bundle = bundles[0]
     binary = os.path.join(bundle, "Contents", "MacOS", os.path.basename(bundle)[: -len(".xctest")])
     xctest, helpers, env = tools()
-    classes = list_classes(helpers, bundle, env)
+    notice = opt_in_notice(os.environ, args.real_home)
+    if notice:
+        print(notice)
+    homes = Homes(args.real_home)
+
+    def stopped(signum, _frame):
+        homes.remove_all()
+        sys.exit(128 + signum)
+
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, stopped)
+    try:
+        return run_all(args, only, skip, bundle, binary, xctest, helpers, env, homes)
+    finally:
+        homes.remove_all()
+
+
+def run_all(args, only: list, skip: list, bundle: str, binary: str, xctest: str, helpers: str, env: dict,
+            homes: "Homes") -> int:
+    listing_env, listing_home = homes.env(env)
+    try:
+        classes = list_classes(helpers, bundle, listing_env)
+    finally:
+        homes.done(listing_home)
     missing = sorted(set(only) - {name.split(".")[0] for name in classes})
     if missing:
         print(f"::error::no XCTest class in {', '.join(missing)}: a renamed or removed test target?")
         return 1
     order = select(classes, only, skip)
     listed_xctest = sum(classes[name] for name in order)
-    listed_swift_testing = sum(chosen(test, only, skip) for test in list_swift_testing(helpers, binary, env))
+    listing_env, listing_home = homes.env(env)
+    try:
+        listed_swift_testing = sum(chosen(test, only, skip) for test in list_swift_testing(helpers, binary, listing_env))
+    finally:
+        homes.done(listing_home)
 
     lock = threading.Lock()
     failed, took, ran, skipped = [], {}, {}, [0]
@@ -208,7 +299,11 @@ def main(argv) -> int:
             command = [xctest, "-XCTest", item, bundle]
             item_env = dict(env, SWIFT_TESTING_ENABLED="0")
         started = time.monotonic()
-        code, output = run_process(command, item_env, args.timeout)
+        item_env, home = homes.env(item_env)
+        try:
+            code, output = run_process(command, item_env, args.timeout)
+        finally:
+            homes.done(home)
         if item == SWIFT_TESTING:
             passed, count, why = judge_swift_testing(code, output, listed_swift_testing)
         else:

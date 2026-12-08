@@ -67,6 +67,9 @@ final class APIHandlers: Sendable {
     /// A machine root's autostart LaunchAgent (`SetMachineAutostart` and
     /// the machine status's `autostart`); tests give it a stand-in launchd.
     let machineAutostart: @Sendable (HVFMachineLayout) -> HVFMachineAutostartAgent
+    /// The standalone sandbox's assets (`GetSandboxStatus`): the user's
+    /// `~/.micropod/sandbox`; tests read a sandbox root of their own.
+    let sandboxStatus: @Sendable () -> SandboxVM.AssetStatus
 
     init(
         client: ContainerCLIClient,
@@ -84,9 +87,11 @@ final class APIHandlers: Sendable {
         machineAutostart: @escaping @Sendable (HVFMachineLayout) -> HVFMachineAutostartAgent = {
             HVFMachineAutostartAgent(layout: $0, environment: ProcessInfo.processInfo.environment)
         },
-        registryCredentialStore: RegistryCredentialBackend = KeychainRegistryCredentials()
+        registryCredentialStore: RegistryCredentialBackend = KeychainRegistryCredentials(),
+        sandboxStatus: @escaping @Sendable () -> SandboxVM.AssetStatus = { SandboxVM.assetStatus() }
     ) {
         self.client = client
+        self.sandboxStatus = sandboxStatus
         self.registryCredentialStore = registryCredentialStore
         self.metricsDatabase = metricsDatabase
         self.machineAutostart = machineAutostart

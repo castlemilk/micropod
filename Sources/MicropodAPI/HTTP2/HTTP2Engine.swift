@@ -139,7 +139,7 @@ final class HTTP2Engine: @unchecked Sendable {
                     try channel.pipeline.syncOperations.addHandler(
                         HTTP2BridgeHandler(
                             connection: connection, initial: initial, drain: limits.closeDrain,
-                            stall: limits.connectionWriteStall,
+                            stall: limits.connectionWriteStall, clock: limits.stallClock,
                             onStall: { server.whenSuccess { $0.close(promise: nil) } }))
                 }
             }
