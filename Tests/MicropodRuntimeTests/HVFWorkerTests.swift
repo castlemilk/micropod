@@ -1046,7 +1046,7 @@ struct HVFWorkerTests {
                        "max_wait_usec": 130000000},
                "transfer": {"acquired": 2, "waited": 0, "slow": 0, "abandoned": 0, "wait_usec_total": 0,
                             "max_wait_usec": 0},
-               "drop": {"acquired": 1, "waited": 1, "slow": 1, "abandoned": 0, "wait_usec_total": 1500000,
+               "drop": {"acquired": 1, "waited": 1, "slow": 1, "abandoned": 0, "gave_up": 2, "wait_usec_total": 1500000,
                         "max_wait_usec": 1500000,
                         "last_slow_wait": {"unix": 1799999000, "kind": "drop", "op": "rmi alpine:3.23",
                                            "waited_ms": 2500, "done": true, "held_by": null}}},
@@ -1109,6 +1109,7 @@ struct HVFWorkerTests {
             "micropod_runtime_image_lock_waits_total{worker=\"w\",kind=\"use\"} 2",
             "micropod_runtime_image_lock_slow_waits_total{worker=\"w\",kind=\"drop\"} 1",
             "micropod_runtime_image_lock_wait_microseconds_total{worker=\"w\",kind=\"use\"} 130500000",
+            "micropod_runtime_image_lock_drops_gave_up_total{worker=\"w\"} 2",
         ] {
             #expect(lines.contains(want), "missing \(want)")
         }

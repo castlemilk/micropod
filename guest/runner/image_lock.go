@@ -40,7 +40,16 @@ import (
 // transfers and waits only for the uses in flight, which are short. A drop
 // that has waited imageDropPatience without a moment free of transfers (pulls
 // that overlap with no gap) then shuts the door to new transfers, never to
-// uses, so that it gets its turn.
+// uses, so that it gets its turn. A drop that still has not run after
+// imageDropGiveUp gives up with imageStoreBusyError ("images are being
+// pulled; try again"), and its gate goes with it: no drop holds every job's
+// pulls back for longer than that.
+//
+// When a drop is done, the uses and transfers that waited for it go first,
+// as a sync.RWMutex lets in the readers that waited for its writer: the next
+// drop does not shut the door until each of them has the lock. A burst of
+// drops (one job's parallel rmi or tag) holds a create up for one drop at
+// most, not for the sum of them.
 //
 // A wait longer than imageLockSlow is logged while it lasts, naming what
 // holds the lock and for how long. It is logged again every imageLockRelog
@@ -76,6 +85,9 @@ var (
 	// imageDropPatience is how long a drop waits for a moment without
 	// transfers before it stops new transfers starting.
 	imageDropPatience = 5 * time.Minute
+	// imageDropGiveUp is how long a drop waits in all before it gives up,
+	// and with it the gate its patience put on new transfers.
+	imageDropGiveUp = 10 * time.Minute
 	// imageLockLogf is where waits are logged.
 	imageLockLogf = log.Printf
 )
@@ -92,6 +104,9 @@ type imageHold struct {
 	// waited: it did not get the lock at once; slow: its wait reached
 	// imageLockSlow and was counted.
 	waited, slow bool
+	// owed: a use or transfer that waited for a drop now done; the next
+	// drop does not shut the door until it has the lock.
+	owed bool
 }
 
 // dropPhase is how far the current drop has come.
@@ -125,6 +140,7 @@ type imageLock struct {
 	dropper   *imageHold // the drop under way: waiting, draining or holding
 	phase     dropPhase
 	gated     bool // the drop's patience ran out: no transfer starts
+	owed      int  // waiting holds owed the lock by a drop now done
 	holds     map[*imageHold]struct{}
 	kinds     [3]imageLockKindStats
 	// lastSlow is each kind's latest wait that reached imageLockSlow, and
@@ -141,7 +157,9 @@ type imageLockKindStats struct {
 	// Slow: waits of imageLockSlow or longer, counted when they reach it.
 	Slow uint64 `json:"slow"`
 	// Abandoned: waits whose request ended first.
-	Abandoned     uint64 `json:"abandoned"`
+	Abandoned uint64 `json:"abandoned"`
+	// GaveUp: drops that did not run within imageDropGiveUp.
+	GaveUp        uint64 `json:"gave_up"`
 	WaitUsecTotal int64  `json:"wait_usec_total"`
 	MaxWaitUsec   int64  `json:"max_wait_usec"`
 	// LastSlowWait: the kind's latest wait that reached imageLockSlow.
@@ -217,21 +235,6 @@ func (l *imageLock) drop(ctx context.Context, op, owner string) (release func(),
 	return l.acquire(ctx, imageDrop, op, owner)
 }
 
-// tryDrop takes the lock alone when nothing holds it or waits to drop.
-func (l *imageLock) tryDrop(op string) (release func(), ok bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.uses > 0 || l.transfers > 0 || l.dropper != nil {
-		return nil, false
-	}
-	h := &imageHold{kind: imageDrop, op: op, asked: time.Now()}
-	if !l.admitLocked(h) {
-		return nil, false // unreachable: nothing holds it
-	}
-	l.grantLocked(h)
-	return l.releaser(h), true
-}
-
 func (l *imageLock) acquire(ctx context.Context, kind imageHoldKind, op, owner string) (func(), error) {
 	h := &imageHold{kind: kind, op: op, owner: owner, asked: time.Now()}
 	l.mu.Lock()
@@ -247,12 +250,15 @@ func (l *imageLock) acquire(ctx context.Context, kind imageHoldKind, op, owner s
 	h.waited = true
 	slow := time.NewTimer(imageLockSlow)
 	defer slow.Stop()
-	var patience <-chan time.Time
+	var patience, giveUp <-chan time.Time
 	var patient *time.Timer
 	if kind == imageDrop {
 		patient = time.NewTimer(imageDropPatience)
 		defer patient.Stop()
 		patience = patient.C
+		limit := time.NewTimer(imageDropGiveUp)
+		defer limit.Stop()
+		giveUp = limit.C
 	}
 	for {
 		changed := l.changedLocked()
@@ -275,10 +281,22 @@ func (l *imageLock) acquire(ctx context.Context, kind imageHoldKind, op, owner s
 				imageLockLogf("image lock: %s has waited %s for a moment without transfers; no new transfer starts until it has run", describeHold(h), roundWait(time.Since(h.asked)))
 			}
 			l.mu.Unlock()
+		case <-giveUp:
+			l.mu.Lock()
+			waited := time.Since(h.asked)
+			ahead := describeViews(l.aheadLocked(h, time.Now()))
+			l.kinds[imageDrop].GaveUp++
+			l.abandonLocked(h)
+			l.mu.Unlock()
+			imageLockLogf("image lock: %s gave up after %s, behind %s: images are being pulled; its request was refused", describeHold(h), roundWait(waited), ahead)
+			return nil, &imageStoreBusyError{op: h.op, waited: waited}
 		case <-ctx.Done():
 			l.mu.Lock()
 			l.abandonLocked(h)
 			l.mu.Unlock()
+			if h.slow {
+				imageLockLogf("image lock: %s gave up after %s: its request ended", describeHold(h), roundWait(time.Since(h.asked)))
+			}
 			return nil, ctx.Err()
 		}
 		l.mu.Lock()
@@ -300,9 +318,9 @@ func (l *imageLock) acquire(ctx context.Context, kind imageHoldKind, op, owner s
 func (l *imageLock) admitLocked(h *imageHold) bool {
 	switch h.kind {
 	case imageUse:
-		return l.phase < dropDrainUses
+		return h.owed || l.phase < dropDrainUses
 	case imageTransfer:
-		return l.phase < dropDrainUses && !l.gated
+		return h.owed || l.phase < dropDrainUses && !l.gated
 	}
 	if l.dropper == nil {
 		l.dropper, l.phase = h, dropAwaitTransfers
@@ -310,10 +328,35 @@ func (l *imageLock) admitLocked(h *imageHold) bool {
 	if l.dropper != h {
 		return false
 	}
-	if l.phase == dropAwaitTransfers && l.transfers == 0 {
+	// The holds the last drop kept waiting go first (oweWaitersLocked).
+	if l.phase == dropAwaitTransfers && l.transfers == 0 && l.owed == 0 {
 		l.phase = dropDrainUses
 	}
 	return l.phase == dropDrainUses && l.uses == 0
+}
+
+// oweWaitersLocked marks every use and transfer waiting now as owed the
+// lock, when the drop that kept them waiting is done: the next drop shuts
+// the door only once each has had it.
+func (l *imageLock) oweWaitersLocked() {
+	for h := range l.holds {
+		if h.got.IsZero() && h.kind != imageDrop && !h.owed {
+			h.owed = true
+			l.owed++
+		}
+	}
+}
+
+// paidLocked takes h off the owed holds (it got the lock, or its request
+// ended); the last one wakes the drop waiting to shut the door.
+func (l *imageLock) paidLocked(h *imageHold) {
+	if !h.owed {
+		return
+	}
+	h.owed = false
+	if l.owed--; l.owed == 0 {
+		l.wakeLocked()
+	}
 }
 
 func (l *imageLock) grantLocked(h *imageHold) {
@@ -322,6 +365,7 @@ func (l *imageLock) grantLocked(h *imageHold) {
 	}
 	h.got = time.Now()
 	l.holds[h] = struct{}{}
+	l.paidLocked(h)
 	switch h.kind {
 	case imageUse:
 		l.uses++
@@ -367,22 +411,23 @@ func (l *imageLock) releaser(h *imageHold) func() {
 			l.transfers--
 		default:
 			l.dropper, l.phase, l.gated = nil, dropNone, false
+			l.oweWaitersLocked()
 		}
 		l.wakeLocked()
 	})
 }
 
-// abandonLocked takes h, whose request ended, off the waiters.
+// abandonLocked takes h, whose request ended or which gave up, off the
+// waiters.
 func (l *imageLock) abandonLocked(h *imageHold) {
 	delete(l.holds, h)
 	l.kinds[h.kind].Abandoned++
 	l.finishSlowLocked(h, time.Since(h.asked))
+	l.paidLocked(h)
 	if l.dropper == h {
 		l.dropper, l.phase, l.gated = nil, dropNone, false
+		l.oweWaitersLocked()
 		l.wakeLocked()
-	}
-	if h.slow {
-		imageLockLogf("image lock: %s gave up after %s: its request ended", describeHold(h), roundWait(time.Since(h.asked)))
 	}
 }
 
@@ -568,4 +613,15 @@ func roundWait(d time.Duration) time.Duration {
 		return d.Round(100 * time.Millisecond)
 	}
 	return d.Round(time.Millisecond)
+}
+
+// imageStoreBusyError is a drop that gave up: transfers held the lock for
+// imageDropGiveUp. Its request is refused; a later one may run.
+type imageStoreBusyError struct {
+	op     string
+	waited time.Duration
+}
+
+func (e *imageStoreBusyError) Error() string {
+	return fmt.Sprintf("images are being pulled on this machine: %q waited %s for them and gave up; try again", e.op, roundWait(e.waited))
 }

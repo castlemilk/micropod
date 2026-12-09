@@ -12,6 +12,22 @@ import (
 	"time"
 )
 
+// tryDrop takes the lock alone when nothing holds it or waits to drop: a
+// test's check that nothing holds the lock.
+func (l *imageLock) tryDrop(op string) (release func(), ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.uses > 0 || l.transfers > 0 || l.dropper != nil {
+		return nil, false
+	}
+	h := &imageHold{kind: imageDrop, op: op, asked: time.Now()}
+	if !l.admitLocked(h) {
+		return nil, false // unreachable: nothing holds it
+	}
+	l.grantLocked(h)
+	return l.releaser(h), true
+}
+
 // acquired runs take in a goroutine and returns its release once it has
 // the lock.
 func acquiring(take func() (func(), error)) <-chan func() {
@@ -166,6 +182,179 @@ func TestAPatientDropStopsNewTransfersButNotUses(t *testing.T) {
 	promptly(t, "the held-back pull after the drop", gated)()
 	if l.snapshot().TransfersGated {
 		t.Fatal("the gate outlived the drop")
+	}
+}
+
+// When a drop is done, the uses and transfers that waited for it go before
+// the next drop shuts the door, however the waiters wake: here the next drop
+// checks first, the order that let it shut the door at once.
+func TestTheHoldsADropKeptWaitingGoBeforeTheNextDrop(t *testing.T) {
+	var l imageLock
+	l.mu.Lock()
+	l.holds = map[*imageHold]struct{}{}
+	wait := func(h *imageHold) {
+		t.Helper()
+		if l.admitLocked(h) {
+			t.Fatalf("%s took the lock while a drop held it", h.op)
+		}
+		l.holds[h], h.waited = struct{}{}, true
+	}
+	first := &imageHold{kind: imageDrop, op: "rmi a:1", asked: time.Now()}
+	if !l.admitLocked(first) {
+		t.Fatal("the first drop did not take a free lock")
+	}
+	l.grantLocked(first)
+	create := &imageHold{kind: imageUse, op: "create b:1", asked: time.Now()}
+	pull := &imageHold{kind: imageTransfer, op: "pull c:1", asked: time.Now()}
+	next := &imageHold{kind: imageDrop, op: "rmi d:1", asked: time.Now()}
+	wait(create)
+	wait(pull)
+	wait(next)
+	l.mu.Unlock()
+	l.releaser(first)()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.admitLocked(next) || l.phase >= dropDrainUses {
+		t.Fatalf("the next drop shut the door (%s) before the create and pull that waited for the last one", l.phase)
+	}
+	for _, h := range []*imageHold{create, pull} {
+		if !l.admitLocked(h) {
+			t.Fatalf("%s, which waited for the last drop, was kept out by the next one", h.op)
+		}
+		l.grantLocked(h)
+	}
+	if l.owed != 0 {
+		t.Fatalf("%d holds still owed once each had the lock", l.owed)
+	}
+	if l.admitLocked(next) {
+		t.Fatal("the next drop took the lock while the pull ran")
+	}
+	if l.phase != dropAwaitTransfers {
+		t.Fatalf("the next drop is %q while a transfer runs, want waiting_for_transfers", l.phase)
+	}
+}
+
+// A burst of drops queued back to back (one job's parallel rmi or tag)
+// while another job creates: each create waits for one drop at most, never
+// for the burst.
+func TestABurstOfDropsHoldsEachCreateUpForOneDropAtMost(t *testing.T) {
+	const drops, creates, hold = 10, 6, 30 * time.Millisecond
+	var l imageLock
+	ctx := context.Background()
+	var mu sync.Mutex
+	var starts []time.Time
+	type wait struct{ asked, got time.Time }
+	var waits []wait
+	first, _ := l.drop(ctx, "rmi burst:0", "job a")
+	var wg sync.WaitGroup
+	for i := 1; i < drops; i++ {
+		wg.Go(func() {
+			release, err := l.drop(ctx, fmt.Sprintf("rmi burst:%d", i), "job a")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			starts = append(starts, time.Now())
+			mu.Unlock()
+			time.Sleep(hold)
+			release()
+		})
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for l.snapshot().Waiting < drops-1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the burst did not queue: %+v", l.snapshot())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for i := range creates {
+		wg.Go(func() {
+			time.Sleep(time.Duration(i) * hold / 2)
+			asked := time.Now()
+			release, err := l.use(ctx, fmt.Sprintf("create c:%d", i), "job b")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			got := time.Now()
+			mu.Lock()
+			waits = append(waits, wait{asked, got})
+			mu.Unlock()
+			release()
+		})
+	}
+	time.Sleep(hold)
+	first()
+	wg.Wait()
+	for i, w := range waits {
+		overlapped := 0
+		for _, s := range starts {
+			if s.After(w.asked) && s.Before(w.got) {
+				overlapped++
+			}
+		}
+		if overlapped > 1 {
+			t.Errorf("create %d waited %s, through %d drops of the burst; want one at most", i, w.got.Sub(w.asked), overlapped)
+		}
+	}
+}
+
+// A drop the transfers keep out for imageDropGiveUp gives up: its request
+// is refused with imageStoreBusyError, counted and logged, and the gate its
+// patience put on new transfers goes with it.
+func TestADropThatCannotRunGivesUpAndLiftsItsGate(t *testing.T) {
+	oldPatience, oldGiveUp, oldLog := imageDropPatience, imageDropGiveUp, imageLockLogf
+	imageDropPatience, imageDropGiveUp = 20*time.Millisecond, 150*time.Millisecond
+	var mu sync.Mutex
+	var lines []string
+	imageLockLogf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+	}
+	t.Cleanup(func() { imageDropPatience, imageDropGiveUp, imageLockLogf = oldPatience, oldGiveUp, oldLog })
+	var l imageLock
+	ctx := context.Background()
+	pull, _ := l.transfer(ctx, "pull gcr.io/big:1", "job a")
+	defer pull()
+	failed := make(chan error, 1)
+	go func() {
+		release, err := l.drop(ctx, "rmi alpine:3.23", "job b")
+		if release != nil {
+			release()
+		}
+		failed <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for !l.snapshot().TransfersGated {
+		if time.Now().After(deadline) {
+			t.Fatal("the drop's patience did not gate new transfers")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	gated := acquiring(func() (func(), error) { return l.transfer(ctx, "pull postgres:16", "job c") })
+	select {
+	case err := <-failed:
+		var busy *imageStoreBusyError
+		if !errors.As(err, &busy) || !strings.Contains(err.Error(), "images are being pulled") ||
+			!strings.Contains(err.Error(), `"rmi alpine:3.23"`) {
+			t.Fatalf("a drop that could not run returned %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the drop did not give up")
+	}
+	promptly(t, "a pull the drop had gated, once it gave up", gated)()
+	snap := l.snapshot()
+	if snap.Kinds.Drop.GaveUp != 1 || snap.TransfersGated || snap.Drop != "" {
+		t.Fatalf("after the drop gave up: %+v", snap)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if logged := strings.Join(lines, "\n"); !strings.Contains(logged, `"rmi alpine:3.23" (job b) gave up after`) ||
+		!strings.Contains(logged, `behind transfer "pull gcr.io/big:1" (job a) held`) {
+		t.Fatalf("no line for the drop that gave up; logged:\n%s", logged)
 	}
 }
 

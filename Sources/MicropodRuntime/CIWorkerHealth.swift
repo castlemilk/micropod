@@ -266,6 +266,8 @@ extension CIWorker {
         public let waited: UInt64
         public let slow: UInt64
         public let abandoned: UInt64
+        /// Drops that could not run within 10 minutes and were refused.
+        public let gaveUp: UInt64?
         public let waitUsecTotal: Int64
         public let maxWaitUsec: Int64
         public let lastSlowWait: ImageLockSlowWait?
@@ -1161,6 +1163,12 @@ extension CIWorker {
                     "micropod_runtime_image_lock_wait_microseconds_total{worker=\"\(workerLabel)\",kind=\"\(kind)\"} \(k.waitUsecTotal)"
                 )
             }
+            lines.append(
+                "# HELP micropod_runtime_image_lock_drops_gave_up_total Image removals refused after waiting 10 minutes for pulls."
+            )
+            lines.append("# TYPE micropod_runtime_image_lock_drops_gave_up_total counter")
+            lines.append(
+                "micropod_runtime_image_lock_drops_gave_up_total{worker=\"\(workerLabel)\"} \(kinds.drop.gaveUp ?? 0)")
         }
         return lines
     }

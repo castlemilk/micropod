@@ -241,3 +241,102 @@ func TestAnotherJobsCreateAndInspectGoOnWhileAFamilysNamesWaitForAPull(t *testin
 		t.Fatalf("remove the family's names: %v", err)
 	}
 }
+
+// gatedImageStatus is CRI's image service holding its next status lookup,
+// a create's resolve of its image, until released.
+type gatedImageStatus struct {
+	cachedCRIImage
+	mu      sync.Mutex
+	armed   bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *gatedImageStatus) ImageStatus(ctx context.Context, req *cri.ImageStatusRequest, opts ...grpc.CallOption) (*cri.ImageStatusResponse, error) {
+	f.mu.Lock()
+	armed := f.armed
+	f.armed = false
+	f.mu.Unlock()
+	if armed {
+		f.entered <- struct{}{}
+		<-f.release
+	}
+	return f.cachedCRIImage.ImageStatus(ctx, req, opts...)
+}
+
+// An rmi of an image a create is resolving waits for the create, which
+// succeeds; the rmi then finds the new container holding the image's last
+// tag and refuses (409), as it would after any create. Were the image's
+// names removed between the create's lookup and its container, the
+// container would hold an image nothing names.
+func TestAnRmiWaitsForACreateOfItsImageAndTheCreateSucceeds(t *testing.T) {
+	s, fixture := startFixture(t, 'h', "exited")
+	delete(s.containers, fixture.ID) // the create's container is the image's only holder
+	id := s.node.images.(dockerHealthTestImages).id
+	const tag = "docker.io/library/sample:latest"
+	target := &types.Descriptor{Digest: "sha256:" + strings.Repeat("2", 64)}
+	store := &fakeImageMetadata{t: t, refs: map[string]*images.Image{
+		tag: {Name: tag, Target: target}, id: {Name: id, Target: target},
+	}}
+	status := &gatedImageStatus{cachedCRIImage: cachedCRIImage{id: id}, armed: true,
+		entered: make(chan struct{}, 1), release: make(chan struct{})}
+	releaseCreate := sync.OnceFunc(func() { close(status.release) })
+	t.Cleanup(releaseCreate)
+	s.node.imageStore, s.node.images = store, status
+
+	type created struct {
+		c   *dockerContainer
+		err error
+	}
+	creating := make(chan created, 1)
+	go func() {
+		c, err := s.create(context.Background(), dockerConfig{Image: "sample", Labels: map[string]string{"io.micropod.cache": "off"},
+			HostConfig: dockerHost{NetworkMode: "bridge"}}, "")
+		creating <- created{c, err}
+	}()
+	select {
+	case <-status.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the create did not resolve its image")
+	}
+	removing := make(chan error, 1)
+	w := httptest.NewRecorder()
+	go func() {
+		removing <- s.deleteImage(w, httptest.NewRequest(http.MethodDelete, "/images/sample", nil), "sample")
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for s.imageLock.snapshot().Drop != dropDrainUses.String() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the rmi does not wait for the create: %+v", s.imageLock.snapshot())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case err := <-removing:
+		t.Fatalf("the rmi answered while a create of its image was resolving it: %v (HTTP %d %s)", err, w.Code, w.Body)
+	case <-time.After(100 * time.Millisecond):
+	}
+	releaseCreate()
+	var got created
+	select {
+	case got = <-creating:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the create did not finish once its image resolved")
+	}
+	if got.err != nil || got.c == nil || got.c.ImageID != id {
+		t.Fatalf("the create the rmi waited for: %+v, %v", got.c, got.err)
+	}
+	t.Cleanup(func() { os.RemoveAll(got.c.dir()) })
+	var err error
+	select {
+	case err = <-removing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the rmi did not answer once the create was done")
+	}
+	if apiCode(err) != http.StatusConflict {
+		t.Fatalf("rmi of the last tag of an image the new container holds: %v (HTTP %d %s), want 409", err, w.Code, w.Body)
+	}
+	if store.deleteRequested != nil || store.refs[tag] == nil {
+		t.Fatalf("the rmi removed %v; the tag is now %v", store.deleteRequested, store.refs[tag])
+	}
+}

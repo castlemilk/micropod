@@ -1,6 +1,10 @@
 package main
 
-import "context"
+import (
+	"context"
+	"errors"
+	"net/http"
+)
 
 // The engine's holds on its image lock (image_lock.go), named for the logs
 // and the metrics by what they do and whose request they serve.
@@ -29,7 +33,13 @@ func (s *dockerEngine) transferImages(ctx context.Context, op string) (func(), e
 }
 
 // dropImageNames holds the image lock alone, to remove names (rmi, a tag
-// that moves one, a prune, a family's names).
+// that moves one, a prune, a family's names). A drop that pulls kept from
+// running within imageDropGiveUp is refused with 503: the request may be
+// made again, and no job's pull waited on it for longer.
 func (s *dockerEngine) dropImageNames(ctx context.Context, op string) (func(), error) {
-	return s.imageLock.drop(ctx, op, imageLockOwner(ctx))
+	release, err := s.imageLock.drop(ctx, op, imageLockOwner(ctx))
+	if busy := (*imageStoreBusyError)(nil); errors.As(err, &busy) {
+		return nil, fail(http.StatusServiceUnavailable, busy.Error())
+	}
+	return release, err
 }
