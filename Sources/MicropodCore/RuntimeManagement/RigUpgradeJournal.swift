@@ -442,6 +442,10 @@ public struct RigUpgradeJournal: Codable, Equatable, Sendable {
     public var failure: String?
     public var reason: String?
     public var notes: [String]
+    /// The latest launch of the app, when, which release, and what it came
+    /// to ("… opened its control socket 2.4 s after its launch", "… started
+    /// and exited after 1.9 s; relaunched: …").
+    public var appLaunch: String?
 
     public init(
         operation: UUID, createdAt: Date, source: RigBundleIdentity, target: RigBundleIdentity, appPath: String,
@@ -508,6 +512,7 @@ public struct RigUpgradeJournal: Codable, Equatable, Sendable {
         failure = try c.decodeIfPresent(String.self, forKey: .failure)
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         notes = try c.decode([String].self, forKey: .notes)
+        appLaunch = try c.decodeIfPresent(String.self, forKey: .appLaunch)
     }
 
     /// The terminal record of an upgrade refused before it was prepared

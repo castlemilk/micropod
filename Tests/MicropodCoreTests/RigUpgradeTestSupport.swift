@@ -90,6 +90,11 @@ final class FakeApp: RigAppControlling, @unchecked Sendable {
     let beforeStopCompletes = Locked<(@Sendable () async throws -> Void)?>(nil)
     /// Real time each stop takes.
     let stopDelay = Locked<Duration>(.zero)
+    /// What a launch of the bundle whose bytes are given comes to when it
+    /// fails (the app exits, or never answers): nil launches it.
+    let launchFailure = Locked<(@Sendable (String) -> String?)?>(nil)
+    /// The control sockets launches waited on.
+    let controlSockets = Locked<[String]>([])
     func isRunning(_ app: URL) async -> Bool { running.get() != nil }
     func stop(_ app: URL, timeout: Duration) async throws {
         calls.update { $0.append("stop") }
@@ -116,11 +121,14 @@ final class FakeApp: RigAppControlling, @unchecked Sendable {
         }
         running.update { $0 = nil }
     }
-    func launch(_ app: URL) async throws {
+    func launch(_ app: URL, controlSocket: String) async throws -> String {
         calls.update { $0.append("launch") }
+        controlSockets.update { $0.append(controlSocket) }
         let main = app.appendingPathComponent("Contents/MacOS/Micropod")
         let bytes = try String(contentsOf: main, encoding: .utf8)
+        if let failure = launchFailure.get()?(bytes) { throw MicropodError.message(failure) }
         running.update { $0 = bytes }
+        return "Micropod.app opened its control socket 0.4 s after its launch"
     }
 }
 

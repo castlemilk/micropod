@@ -25,7 +25,17 @@ final class AppControlServer: @unchecked Sendable {
     static let shared = AppControlServer()
 
     let socketPath: String
+    private let state = NSLock()
     private var listener: NWListener?
+    private var stopped = false
+    /// Why the socket last failed to open, also written to the app's stderr
+    /// (which a rig upgrade keeps); nil while it serves.
+    private var failure: String?
+    var lastFailure: String? { state.withLock { failure } }
+    /// How many times the socket is opened before the app gives up on it,
+    /// and how long after a failure it is opened again. Variables for tests.
+    var openAttempts = 5
+    var retryDelay: @Sendable (Int) -> TimeInterval = { Double($0) }
     private let updateController: @MainActor () -> UpdateController
     private let runtimeController: @MainActor () -> ManagedRuntimeController
 
@@ -40,7 +50,21 @@ final class AppControlServer: @unchecked Sendable {
     }
 
     func start() {
-        guard listener == nil else { return }
+        guard state.withLock({ listener == nil && !stopped }) else { return }
+        open(attempt: 1)
+        // Remove the socket file on quit so clients see "app not running"
+        // instead of a stale endpoint.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in self?.stop() }
+    }
+
+    /// Opens the socket. A listener that fails (the path cannot be bound, its
+    /// directory cannot be made) says so on stderr and is opened again, a few
+    /// times: before, it failed silently and the app ran without its control
+    /// socket, which `micropod update` and a rig upgrade's health gate need.
+    private func open(attempt: Int) {
         try? FileManager.default.removeItem(atPath: socketPath)
         try? FileManager.default.createDirectory(
             at: URL(fileURLWithPath: socketPath).deletingLastPathComponent(),
@@ -50,28 +74,67 @@ final class AppControlServer: @unchecked Sendable {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .unix(path: socketPath)
         parameters.allowLocalEndpointReuse = true
-        guard let listener = try? NWListener(using: parameters) else { return }
-        listener.stateUpdateHandler = { [socketPath] state in
-            if case .ready = state {
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: parameters)
+        } catch {
+            failed("cannot listen at \(socketPath): \(error)", attempt: attempt)
+            return
+        }
+        listener.stateUpdateHandler = { [weak self, socketPath] state in
+            switch state {
+            case .ready:
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: socketPath)
+                self?.state.withLock { self?.failure = nil }
+            case .failed(let error), .waiting(let error):
+                // A Unix socket a listener cannot bind waits for ever: it
+                // fails as surely as one that reports failed.
+                listener.cancel()
+                self?.failed("\(socketPath): \(error)", attempt: attempt)
+            default:
+                break
             }
         }
         listener.newConnectionHandler = { [weak self] connection in
             self?.handle(connection)
         }
+        let started = state.withLock {
+            guard !stopped else { return false }
+            self.listener = listener
+            return true
+        }
+        guard started else { return }
         listener.start(queue: DispatchQueue(label: "app-control-server"))
-        self.listener = listener
-        // Remove the socket file on quit so clients see "app not running"
-        // instead of a stale endpoint.
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification,
-            object: nil, queue: .main
-        ) { [weak self] _ in self?.stop() }
+    }
+
+    private func failed(_ why: String, attempt: Int) {
+        let again = attempt < openAttempts
+        let stopped = state.withLock {
+            failure = why
+            listener = nil
+            return self.stopped
+        }
+        guard !stopped else { return }
+        FileHandle.standardError.write(
+            Data(
+                ("micropod: the app's control socket failed to open (attempt \(attempt) of \(openAttempts)): \(why)"
+                    + (again
+                        ? "; opening it again"
+                        : "; giving up: `micropod update` and rig upgrades cannot reach this app")
+                    + "\n").utf8))
+        guard again else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + retryDelay(attempt)) { [weak self] in
+            self?.open(attempt: attempt + 1)
+        }
     }
 
     func stop() {
+        let listener = state.withLock {
+            stopped = true
+            defer { self.listener = nil }
+            return self.listener
+        }
         listener?.cancel()
-        listener = nil
         try? FileManager.default.removeItem(atPath: socketPath)
     }
 

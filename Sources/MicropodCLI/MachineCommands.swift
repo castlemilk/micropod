@@ -108,6 +108,21 @@ enum MachineCommands {
                                                   the networks only it reaches (machine.json
                                                   `hostReach`; refuse, the default, leaves only the host
                                                   ports). Applies at the next start, like host-ports
+          micropod machine profile [show] | apply [--profile FILE|-] [--image-names shared|family]
+                                 [--require-host-ports P,…] [--host-reach refuse|allow]
+                                 [--docker-socket trusted|any] [--restart-if-needed [--if-idle]] [--json]
+                                                  a rig's profile in one command: the cache policy's
+                                                  image names and Docker socket policy, the host ports
+                                                  (only added) and host reach, each set as the commands
+                                                  above set it, in one machine.json write and only where
+                                                  it differs. Reports per setting what was asked, what
+                                                  machine.json holds, what the running machine does,
+                                                  what changed and what waits for a restart;
+                                                  --restart-if-needed restarts for it, --if-idle only
+                                                  while the machine runs nothing (its drain status).
+                                                  --profile takes {"imageNames", "requiredHostPorts",
+                                                  "hostReach", "dockerSocket"} (RigService/
+                                                  ApplyMachineProfile on the owner's API socket)
           micropod machine volume ls|share|grant|revoke|explain
                                                   attach extra macOS host directories (Virtio-FS shares,
                                                   e.g. /Volumes/…) and grant per-project or per-GitHub-
@@ -159,7 +174,7 @@ enum MachineCommands {
         "install", "start", "restart", "status", "capacity", "top", "serve", "docker-endpoint", "buildkit-endpoint",
         "link-socket",
         "help", "cache", "volume", "volumes", "builder", "autostart", "disk", "resources", "resize", "host-ports",
-        "host-reach",
+        "host-reach", "profile",
     ]
 
     /// The hvf machine command in a whole `micropod` argv, if it is one: the
@@ -259,6 +274,7 @@ enum MachineCommands {
             case "cache": try cache(rest, client: client, json: json)
             case "host-ports": try MachineHostAccessCommands.hostPorts(rest, client: client, json: json)
             case "host-reach": try MachineHostAccessCommands.hostReach(rest, client: client, json: json)
+            case "profile": try await MachineProfileCommands.run(rest, client: client, json: json)
             case "volume", "volumes": try await MachineVolumeCommands.run(rest, client: client, json: json)
             case "drain": try await drain(rest, client: client, json: json)
             case "disk": try await disk(rest, layout: client.layout, json: json)

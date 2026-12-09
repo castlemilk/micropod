@@ -105,6 +105,12 @@ const (
 	// RigServiceReleaseRigDrainProcedure is the fully-qualified name of the RigService's
 	// ReleaseRigDrain RPC.
 	RigServiceReleaseRigDrainProcedure = "/micropod.v1.RigService/ReleaseRigDrain"
+	// RigServiceGetMachineProfileProcedure is the fully-qualified name of the RigService's
+	// GetMachineProfile RPC.
+	RigServiceGetMachineProfileProcedure = "/micropod.v1.RigService/GetMachineProfile"
+	// RigServiceApplyMachineProfileProcedure is the fully-qualified name of the RigService's
+	// ApplyMachineProfile RPC.
+	RigServiceApplyMachineProfileProcedure = "/micropod.v1.RigService/ApplyMachineProfile"
 )
 
 // RigServiceClient is a client for the micropod.v1.RigService service.
@@ -235,6 +241,23 @@ type RigServiceClient interface {
 	// Clear the drain state so schedulers may resume admitting work
 	// (DELETE /v1/rig/drain).
 	ReleaseRigDrain(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error)
+	// The rig profile (GET /v1/rig/profile): the machine settings a CI
+	// coordinator keeps on a rig, each as machine.json holds it and as the
+	// running machine does it: the cache policy's image names and Docker
+	// socket policy, the host ports containers reach and host reach. Never
+	// boots anything; what `micropod machine profile show --json` prints.
+	GetMachineProfile(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineProfile], error)
+	// Apply a rig profile (POST /v1/rig/profile): each setting it names is set
+	// as its own command sets it (`micropod machine cache policy
+	// --image-names|--docker-socket`, `machine host-ports allow`, `machine
+	// host-reach`), in one machine.json write and only where it differs, so a
+	// profile applied again changes nothing. Host ports are only added. The
+	// cache policy applies at once; host ports and host reach at the next
+	// start, which `restart_if_needed` brings now, and with `if_idle` only
+	// while the machine runs nothing (its drain status). Accepted only on the
+	// owner's private API socket: host ports and host reach expose this Mac.
+	// What `micropod machine profile apply --json` prints.
+	ApplyMachineProfile(context.Context, *connect.Request[v1.ApplyMachineProfileRequest]) (*connect.Response[v1.MachineProfile], error)
 }
 
 // NewRigServiceClient constructs a client for the micropod.v1.RigService service. By default, it
@@ -404,6 +427,18 @@ func NewRigServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...
 			connect.WithSchema(rigServiceMethods.ByName("ReleaseRigDrain")),
 			connect.WithClientOptions(opts...),
 		),
+		getMachineProfile: connect.NewClient[v1.Empty, v1.MachineProfile](
+			httpClient,
+			baseURL+RigServiceGetMachineProfileProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("GetMachineProfile")),
+			connect.WithClientOptions(opts...),
+		),
+		applyMachineProfile: connect.NewClient[v1.ApplyMachineProfileRequest, v1.MachineProfile](
+			httpClient,
+			baseURL+RigServiceApplyMachineProfileProcedure,
+			connect.WithSchema(rigServiceMethods.ByName("ApplyMachineProfile")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -435,6 +470,8 @@ type rigServiceClient struct {
 	getRigDrain              *connect.Client[v1.Empty, v1.RigDrainStatus]
 	drainRig                 *connect.Client[v1.DrainRigRequest, v1.RigDrainStatus]
 	releaseRigDrain          *connect.Client[v1.Empty, v1.RigDrainStatus]
+	getMachineProfile        *connect.Client[v1.Empty, v1.MachineProfile]
+	applyMachineProfile      *connect.Client[v1.ApplyMachineProfileRequest, v1.MachineProfile]
 }
 
 // GetRigHealth calls micropod.v1.RigService.GetRigHealth.
@@ -567,6 +604,16 @@ func (c *rigServiceClient) ReleaseRigDrain(ctx context.Context, req *connect.Req
 	return c.releaseRigDrain.CallUnary(ctx, req)
 }
 
+// GetMachineProfile calls micropod.v1.RigService.GetMachineProfile.
+func (c *rigServiceClient) GetMachineProfile(ctx context.Context, req *connect.Request[v1.Empty]) (*connect.Response[v1.MachineProfile], error) {
+	return c.getMachineProfile.CallUnary(ctx, req)
+}
+
+// ApplyMachineProfile calls micropod.v1.RigService.ApplyMachineProfile.
+func (c *rigServiceClient) ApplyMachineProfile(ctx context.Context, req *connect.Request[v1.ApplyMachineProfileRequest]) (*connect.Response[v1.MachineProfile], error) {
+	return c.applyMachineProfile.CallUnary(ctx, req)
+}
+
 // RigServiceHandler is an implementation of the micropod.v1.RigService service.
 type RigServiceHandler interface {
 	// Mode, machine phase, cache disk and policy summary, staged payloads and
@@ -695,6 +742,23 @@ type RigServiceHandler interface {
 	// Clear the drain state so schedulers may resume admitting work
 	// (DELETE /v1/rig/drain).
 	ReleaseRigDrain(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error)
+	// The rig profile (GET /v1/rig/profile): the machine settings a CI
+	// coordinator keeps on a rig, each as machine.json holds it and as the
+	// running machine does it: the cache policy's image names and Docker
+	// socket policy, the host ports containers reach and host reach. Never
+	// boots anything; what `micropod machine profile show --json` prints.
+	GetMachineProfile(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineProfile], error)
+	// Apply a rig profile (POST /v1/rig/profile): each setting it names is set
+	// as its own command sets it (`micropod machine cache policy
+	// --image-names|--docker-socket`, `machine host-ports allow`, `machine
+	// host-reach`), in one machine.json write and only where it differs, so a
+	// profile applied again changes nothing. Host ports are only added. The
+	// cache policy applies at once; host ports and host reach at the next
+	// start, which `restart_if_needed` brings now, and with `if_idle` only
+	// while the machine runs nothing (its drain status). Accepted only on the
+	// owner's private API socket: host ports and host reach expose this Mac.
+	// What `micropod machine profile apply --json` prints.
+	ApplyMachineProfile(context.Context, *connect.Request[v1.ApplyMachineProfileRequest]) (*connect.Response[v1.MachineProfile], error)
 }
 
 // NewRigServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -860,6 +924,18 @@ func NewRigServiceHandler(svc RigServiceHandler, opts ...connect.HandlerOption) 
 		connect.WithSchema(rigServiceMethods.ByName("ReleaseRigDrain")),
 		connect.WithHandlerOptions(opts...),
 	)
+	rigServiceGetMachineProfileHandler := connect.NewUnaryHandler(
+		RigServiceGetMachineProfileProcedure,
+		svc.GetMachineProfile,
+		connect.WithSchema(rigServiceMethods.ByName("GetMachineProfile")),
+		connect.WithHandlerOptions(opts...),
+	)
+	rigServiceApplyMachineProfileHandler := connect.NewUnaryHandler(
+		RigServiceApplyMachineProfileProcedure,
+		svc.ApplyMachineProfile,
+		connect.WithSchema(rigServiceMethods.ByName("ApplyMachineProfile")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/micropod.v1.RigService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case RigServiceGetRigHealthProcedure:
@@ -914,6 +990,10 @@ func NewRigServiceHandler(svc RigServiceHandler, opts ...connect.HandlerOption) 
 			rigServiceDrainRigHandler.ServeHTTP(w, r)
 		case RigServiceReleaseRigDrainProcedure:
 			rigServiceReleaseRigDrainHandler.ServeHTTP(w, r)
+		case RigServiceGetMachineProfileProcedure:
+			rigServiceGetMachineProfileHandler.ServeHTTP(w, r)
+		case RigServiceApplyMachineProfileProcedure:
+			rigServiceApplyMachineProfileHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1025,4 +1105,12 @@ func (UnimplementedRigServiceHandler) DrainRig(context.Context, *connect.Request
 
 func (UnimplementedRigServiceHandler) ReleaseRigDrain(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.RigDrainStatus], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.ReleaseRigDrain is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) GetMachineProfile(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v1.MachineProfile], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.GetMachineProfile is not implemented"))
+}
+
+func (UnimplementedRigServiceHandler) ApplyMachineProfile(context.Context, *connect.Request[v1.ApplyMachineProfileRequest]) (*connect.Response[v1.MachineProfile], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.RigService.ApplyMachineProfile is not implemented"))
 }

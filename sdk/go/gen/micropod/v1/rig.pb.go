@@ -4958,6 +4958,534 @@ func (x *RigDrainStatus) GetSummary() string {
 	return ""
 }
 
+// What a rig profile sets: each field left out is left as it is.
+type MachineProfileSpec struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// shared or family (machine.json cache.imageNames).
+	ImageNames *string `protobuf:"bytes,1,opt,name=image_names,json=imageNames,proto3,oneof" json:"image_names,omitempty"`
+	// Host ports containers must reach (machine.json allowHostPorts): added,
+	// never removed.
+	RequiredHostPorts []uint32 `protobuf:"varint,2,rep,packed,name=required_host_ports,json=requiredHostPorts,proto3" json:"required_host_ports,omitempty"`
+	// refuse or allow (machine.json hostReach).
+	HostReach *string `protobuf:"bytes,3,opt,name=host_reach,json=hostReach,proto3,oneof" json:"host_reach,omitempty"`
+	// trusted or any (machine.json cache.dockerSocket).
+	DockerSocket  *string `protobuf:"bytes,4,opt,name=docker_socket,json=dockerSocket,proto3,oneof" json:"docker_socket,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MachineProfileSpec) Reset() {
+	*x = MachineProfileSpec{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MachineProfileSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MachineProfileSpec) ProtoMessage() {}
+
+func (x *MachineProfileSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MachineProfileSpec.ProtoReflect.Descriptor instead.
+func (*MachineProfileSpec) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *MachineProfileSpec) GetImageNames() string {
+	if x != nil && x.ImageNames != nil {
+		return *x.ImageNames
+	}
+	return ""
+}
+
+func (x *MachineProfileSpec) GetRequiredHostPorts() []uint32 {
+	if x != nil {
+		return x.RequiredHostPorts
+	}
+	return nil
+}
+
+func (x *MachineProfileSpec) GetHostReach() string {
+	if x != nil && x.HostReach != nil {
+		return *x.HostReach
+	}
+	return ""
+}
+
+func (x *MachineProfileSpec) GetDockerSocket() string {
+	if x != nil && x.DockerSocket != nil {
+		return *x.DockerSocket
+	}
+	return ""
+}
+
+type ApplyMachineProfileRequest struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Profile *MachineProfileSpec    `protobuf:"bytes,1,opt,name=profile,proto3" json:"profile,omitempty"`
+	// Restart a running machine whose change waits for its next start.
+	RestartIfNeeded bool `protobuf:"varint,2,opt,name=restart_if_needed,json=restartIfNeeded,proto3" json:"restart_if_needed,omitempty"`
+	// With restart_if_needed: only while the machine runs no container and no
+	// exec session (its drain status); otherwise the restart is deferred.
+	IfIdle        bool `protobuf:"varint,3,opt,name=if_idle,json=ifIdle,proto3" json:"if_idle,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApplyMachineProfileRequest) Reset() {
+	*x = ApplyMachineProfileRequest{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplyMachineProfileRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplyMachineProfileRequest) ProtoMessage() {}
+
+func (x *ApplyMachineProfileRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplyMachineProfileRequest.ProtoReflect.Descriptor instead.
+func (*ApplyMachineProfileRequest) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *ApplyMachineProfileRequest) GetProfile() *MachineProfileSpec {
+	if x != nil {
+		return x.Profile
+	}
+	return nil
+}
+
+func (x *ApplyMachineProfileRequest) GetRestartIfNeeded() bool {
+	if x != nil {
+		return x.RestartIfNeeded
+	}
+	return false
+}
+
+func (x *ApplyMachineProfileRequest) GetIfIdle() bool {
+	if x != nil {
+		return x.IfIdle
+	}
+	return false
+}
+
+// One setting of the rig profile whose value is a word.
+type MachineProfileSetting struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// What the profile asked; absent when it did not name the setting.
+	Desired *string `protobuf:"bytes,1,opt,name=desired,proto3,oneof" json:"desired,omitempty"`
+	// What machine.json holds (the default when it holds nothing).
+	Configured string `protobuf:"bytes,2,opt,name=configured,proto3" json:"configured,omitempty"`
+	// What the running machine does; absent while it is not running.
+	Applied *string `protobuf:"bytes,3,opt,name=applied,proto3,oneof" json:"applied,omitempty"`
+	// This call wrote it.
+	Changed bool `protobuf:"varint,4,opt,name=changed,proto3" json:"changed,omitempty"`
+	// The running machine does otherwise until it restarts.
+	RestartNeeded bool `protobuf:"varint,5,opt,name=restart_needed,json=restartNeeded,proto3" json:"restart_needed,omitempty"`
+	// When and how it applies, in one line.
+	Applies       string `protobuf:"bytes,6,opt,name=applies,proto3" json:"applies,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MachineProfileSetting) Reset() {
+	*x = MachineProfileSetting{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MachineProfileSetting) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MachineProfileSetting) ProtoMessage() {}
+
+func (x *MachineProfileSetting) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MachineProfileSetting.ProtoReflect.Descriptor instead.
+func (*MachineProfileSetting) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *MachineProfileSetting) GetDesired() string {
+	if x != nil && x.Desired != nil {
+		return *x.Desired
+	}
+	return ""
+}
+
+func (x *MachineProfileSetting) GetConfigured() string {
+	if x != nil {
+		return x.Configured
+	}
+	return ""
+}
+
+func (x *MachineProfileSetting) GetApplied() string {
+	if x != nil && x.Applied != nil {
+		return *x.Applied
+	}
+	return ""
+}
+
+func (x *MachineProfileSetting) GetChanged() bool {
+	if x != nil {
+		return x.Changed
+	}
+	return false
+}
+
+func (x *MachineProfileSetting) GetRestartNeeded() bool {
+	if x != nil {
+		return x.RestartNeeded
+	}
+	return false
+}
+
+func (x *MachineProfileSetting) GetApplies() string {
+	if x != nil {
+		return x.Applies
+	}
+	return ""
+}
+
+// The host ports of the rig profile.
+type MachineProfilePorts struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The ports the profile requires; none when it named none.
+	Desired []uint32 `protobuf:"varint,1,rep,packed,name=desired,proto3" json:"desired,omitempty"`
+	// machine.json allowHostPorts.
+	Configured []uint32 `protobuf:"varint,2,rep,packed,name=configured,proto3" json:"configured,omitempty"`
+	// The ports the running VMM opened, the cache policy's proxy ports among
+	// them; meaningful only when applied_known.
+	Applied []uint32 `protobuf:"varint,3,rep,packed,name=applied,proto3" json:"applied,omitempty"`
+	// A VMM runs and its supervisor recorded what it opened.
+	AppliedKnown bool `protobuf:"varint,4,opt,name=applied_known,json=appliedKnown,proto3" json:"applied_known,omitempty"`
+	// The ports this call added.
+	Added         []uint32 `protobuf:"varint,5,rep,packed,name=added,proto3" json:"added,omitempty"`
+	Changed       bool     `protobuf:"varint,6,opt,name=changed,proto3" json:"changed,omitempty"`
+	RestartNeeded bool     `protobuf:"varint,7,opt,name=restart_needed,json=restartNeeded,proto3" json:"restart_needed,omitempty"`
+	Applies       string   `protobuf:"bytes,8,opt,name=applies,proto3" json:"applies,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MachineProfilePorts) Reset() {
+	*x = MachineProfilePorts{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MachineProfilePorts) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MachineProfilePorts) ProtoMessage() {}
+
+func (x *MachineProfilePorts) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MachineProfilePorts.ProtoReflect.Descriptor instead.
+func (*MachineProfilePorts) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *MachineProfilePorts) GetDesired() []uint32 {
+	if x != nil {
+		return x.Desired
+	}
+	return nil
+}
+
+func (x *MachineProfilePorts) GetConfigured() []uint32 {
+	if x != nil {
+		return x.Configured
+	}
+	return nil
+}
+
+func (x *MachineProfilePorts) GetApplied() []uint32 {
+	if x != nil {
+		return x.Applied
+	}
+	return nil
+}
+
+func (x *MachineProfilePorts) GetAppliedKnown() bool {
+	if x != nil {
+		return x.AppliedKnown
+	}
+	return false
+}
+
+func (x *MachineProfilePorts) GetAdded() []uint32 {
+	if x != nil {
+		return x.Added
+	}
+	return nil
+}
+
+func (x *MachineProfilePorts) GetChanged() bool {
+	if x != nil {
+		return x.Changed
+	}
+	return false
+}
+
+func (x *MachineProfilePorts) GetRestartNeeded() bool {
+	if x != nil {
+		return x.RestartNeeded
+	}
+	return false
+}
+
+func (x *MachineProfilePorts) GetApplies() string {
+	if x != nil {
+		return x.Applies
+	}
+	return ""
+}
+
+// What a requested restart came to.
+type MachineProfileRestart struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Requested bool                   `protobuf:"varint,1,opt,name=requested,proto3" json:"requested,omitempty"`
+	IfIdle    bool                   `protobuf:"varint,2,opt,name=if_idle,json=ifIdle,proto3" json:"if_idle,omitempty"`
+	// The machine was restarted.
+	Performed bool `protobuf:"varint,3,opt,name=performed,proto3" json:"performed,omitempty"`
+	// Why it was not, though one was needed.
+	Deferred      *string `protobuf:"bytes,4,opt,name=deferred,proto3,oneof" json:"deferred,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MachineProfileRestart) Reset() {
+	*x = MachineProfileRestart{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MachineProfileRestart) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MachineProfileRestart) ProtoMessage() {}
+
+func (x *MachineProfileRestart) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MachineProfileRestart.ProtoReflect.Descriptor instead.
+func (*MachineProfileRestart) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *MachineProfileRestart) GetRequested() bool {
+	if x != nil {
+		return x.Requested
+	}
+	return false
+}
+
+func (x *MachineProfileRestart) GetIfIdle() bool {
+	if x != nil {
+		return x.IfIdle
+	}
+	return false
+}
+
+func (x *MachineProfileRestart) GetPerformed() bool {
+	if x != nil {
+		return x.Performed
+	}
+	return false
+}
+
+func (x *MachineProfileRestart) GetDeferred() string {
+	if x != nil && x.Deferred != nil {
+		return *x.Deferred
+	}
+	return ""
+}
+
+// The rig profile, versioned by schema_version (1).
+type MachineProfile struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SchemaVersion int32                  `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	// A VMM runs.
+	Running           bool                   `protobuf:"varint,2,opt,name=running,proto3" json:"running,omitempty"`
+	ImageNames        *MachineProfileSetting `protobuf:"bytes,3,opt,name=image_names,json=imageNames,proto3" json:"image_names,omitempty"`
+	RequiredHostPorts *MachineProfilePorts   `protobuf:"bytes,4,opt,name=required_host_ports,json=requiredHostPorts,proto3" json:"required_host_ports,omitempty"`
+	HostReach         *MachineProfileSetting `protobuf:"bytes,5,opt,name=host_reach,json=hostReach,proto3" json:"host_reach,omitempty"`
+	DockerSocket      *MachineProfileSetting `protobuf:"bytes,6,opt,name=docker_socket,json=dockerSocket,proto3" json:"docker_socket,omitempty"`
+	// This call wrote machine.json.
+	Changed bool `protobuf:"varint,7,opt,name=changed,proto3" json:"changed,omitempty"`
+	// The running machine waits for a restart to do what machine.json says.
+	RestartNeeded bool `protobuf:"varint,8,opt,name=restart_needed,json=restartNeeded,proto3" json:"restart_needed,omitempty"`
+	// Set when ApplyMachineProfile asked for restart_if_needed.
+	Restart *MachineProfileRestart `protobuf:"bytes,9,opt,name=restart,proto3" json:"restart,omitempty"`
+	// What the change exposes, in plain words.
+	Warnings      []string `protobuf:"bytes,10,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MachineProfile) Reset() {
+	*x = MachineProfile{}
+	mi := &file_micropod_v1_rig_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MachineProfile) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MachineProfile) ProtoMessage() {}
+
+func (x *MachineProfile) ProtoReflect() protoreflect.Message {
+	mi := &file_micropod_v1_rig_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MachineProfile.ProtoReflect.Descriptor instead.
+func (*MachineProfile) Descriptor() ([]byte, []int) {
+	return file_micropod_v1_rig_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *MachineProfile) GetSchemaVersion() int32 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
+func (x *MachineProfile) GetRunning() bool {
+	if x != nil {
+		return x.Running
+	}
+	return false
+}
+
+func (x *MachineProfile) GetImageNames() *MachineProfileSetting {
+	if x != nil {
+		return x.ImageNames
+	}
+	return nil
+}
+
+func (x *MachineProfile) GetRequiredHostPorts() *MachineProfilePorts {
+	if x != nil {
+		return x.RequiredHostPorts
+	}
+	return nil
+}
+
+func (x *MachineProfile) GetHostReach() *MachineProfileSetting {
+	if x != nil {
+		return x.HostReach
+	}
+	return nil
+}
+
+func (x *MachineProfile) GetDockerSocket() *MachineProfileSetting {
+	if x != nil {
+		return x.DockerSocket
+	}
+	return nil
+}
+
+func (x *MachineProfile) GetChanged() bool {
+	if x != nil {
+		return x.Changed
+	}
+	return false
+}
+
+func (x *MachineProfile) GetRestartNeeded() bool {
+	if x != nil {
+		return x.RestartNeeded
+	}
+	return false
+}
+
+func (x *MachineProfile) GetRestart() *MachineProfileRestart {
+	if x != nil {
+		return x.Restart
+	}
+	return nil
+}
+
+func (x *MachineProfile) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
+}
+
 var File_micropod_v1_rig_proto protoreflect.FileDescriptor
 
 const file_micropod_v1_rig_proto_rawDesc = "" +
@@ -5504,7 +6032,65 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\a_reasonB\x0f\n" +
 	"\r_operation_idB\r\n" +
 	"\v_started_atB\r\n" +
-	"\v_expires_at2\xdc\x11\n" +
+	"\v_expires_at\"\xe9\x01\n" +
+	"\x12MachineProfileSpec\x12$\n" +
+	"\vimage_names\x18\x01 \x01(\tH\x00R\n" +
+	"imageNames\x88\x01\x01\x12.\n" +
+	"\x13required_host_ports\x18\x02 \x03(\rR\x11requiredHostPorts\x12\"\n" +
+	"\n" +
+	"host_reach\x18\x03 \x01(\tH\x01R\thostReach\x88\x01\x01\x12(\n" +
+	"\rdocker_socket\x18\x04 \x01(\tH\x02R\fdockerSocket\x88\x01\x01B\x0e\n" +
+	"\f_image_namesB\r\n" +
+	"\v_host_reachB\x10\n" +
+	"\x0e_docker_socket\"\x9c\x01\n" +
+	"\x1aApplyMachineProfileRequest\x129\n" +
+	"\aprofile\x18\x01 \x01(\v2\x1f.micropod.v1.MachineProfileSpecR\aprofile\x12*\n" +
+	"\x11restart_if_needed\x18\x02 \x01(\bR\x0frestartIfNeeded\x12\x17\n" +
+	"\aif_idle\x18\x03 \x01(\bR\x06ifIdle\"\xe8\x01\n" +
+	"\x15MachineProfileSetting\x12\x1d\n" +
+	"\adesired\x18\x01 \x01(\tH\x00R\adesired\x88\x01\x01\x12\x1e\n" +
+	"\n" +
+	"configured\x18\x02 \x01(\tR\n" +
+	"configured\x12\x1d\n" +
+	"\aapplied\x18\x03 \x01(\tH\x01R\aapplied\x88\x01\x01\x12\x18\n" +
+	"\achanged\x18\x04 \x01(\bR\achanged\x12%\n" +
+	"\x0erestart_needed\x18\x05 \x01(\bR\rrestartNeeded\x12\x18\n" +
+	"\aapplies\x18\x06 \x01(\tR\aappliesB\n" +
+	"\n" +
+	"\b_desiredB\n" +
+	"\n" +
+	"\b_applied\"\xff\x01\n" +
+	"\x13MachineProfilePorts\x12\x18\n" +
+	"\adesired\x18\x01 \x03(\rR\adesired\x12\x1e\n" +
+	"\n" +
+	"configured\x18\x02 \x03(\rR\n" +
+	"configured\x12\x18\n" +
+	"\aapplied\x18\x03 \x03(\rR\aapplied\x12#\n" +
+	"\rapplied_known\x18\x04 \x01(\bR\fappliedKnown\x12\x14\n" +
+	"\x05added\x18\x05 \x03(\rR\x05added\x12\x18\n" +
+	"\achanged\x18\x06 \x01(\bR\achanged\x12%\n" +
+	"\x0erestart_needed\x18\a \x01(\bR\rrestartNeeded\x12\x18\n" +
+	"\aapplies\x18\b \x01(\tR\aapplies\"\x9a\x01\n" +
+	"\x15MachineProfileRestart\x12\x1c\n" +
+	"\trequested\x18\x01 \x01(\bR\trequested\x12\x17\n" +
+	"\aif_idle\x18\x02 \x01(\bR\x06ifIdle\x12\x1c\n" +
+	"\tperformed\x18\x03 \x01(\bR\tperformed\x12\x1f\n" +
+	"\bdeferred\x18\x04 \x01(\tH\x00R\bdeferred\x88\x01\x01B\v\n" +
+	"\t_deferred\"\x8f\x04\n" +
+	"\x0eMachineProfile\x12%\n" +
+	"\x0eschema_version\x18\x01 \x01(\x05R\rschemaVersion\x12\x18\n" +
+	"\arunning\x18\x02 \x01(\bR\arunning\x12C\n" +
+	"\vimage_names\x18\x03 \x01(\v2\".micropod.v1.MachineProfileSettingR\n" +
+	"imageNames\x12P\n" +
+	"\x13required_host_ports\x18\x04 \x01(\v2 .micropod.v1.MachineProfilePortsR\x11requiredHostPorts\x12A\n" +
+	"\n" +
+	"host_reach\x18\x05 \x01(\v2\".micropod.v1.MachineProfileSettingR\thostReach\x12G\n" +
+	"\rdocker_socket\x18\x06 \x01(\v2\".micropod.v1.MachineProfileSettingR\fdockerSocket\x12\x18\n" +
+	"\achanged\x18\a \x01(\bR\achanged\x12%\n" +
+	"\x0erestart_needed\x18\b \x01(\bR\rrestartNeeded\x12<\n" +
+	"\arestart\x18\t \x01(\v2\".micropod.v1.MachineProfileRestartR\arestart\x12\x1a\n" +
+	"\bwarnings\x18\n" +
+	" \x03(\tR\bwarnings2\xff\x12\n" +
 	"\n" +
 	"RigService\x12:\n" +
 	"\fGetRigHealth\x12\x12.micropod.v1.Empty\x1a\x16.micropod.v1.RigHealth\x126\n" +
@@ -5534,7 +6120,9 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\x15ExplainMachineVolumes\x12).micropod.v1.ExplainMachineVolumesRequest\x1a(.micropod.v1.ExplainMachineVolumesResult\x12>\n" +
 	"\vGetRigDrain\x12\x12.micropod.v1.Empty\x1a\x1b.micropod.v1.RigDrainStatus\x12E\n" +
 	"\bDrainRig\x12\x1c.micropod.v1.DrainRigRequest\x1a\x1b.micropod.v1.RigDrainStatus\x12B\n" +
-	"\x0fReleaseRigDrain\x12\x12.micropod.v1.Empty\x1a\x1b.micropod.v1.RigDrainStatusBBZ@github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1b\x06proto3"
+	"\x0fReleaseRigDrain\x12\x12.micropod.v1.Empty\x1a\x1b.micropod.v1.RigDrainStatus\x12D\n" +
+	"\x11GetMachineProfile\x12\x12.micropod.v1.Empty\x1a\x1b.micropod.v1.MachineProfile\x12[\n" +
+	"\x13ApplyMachineProfile\x12'.micropod.v1.ApplyMachineProfileRequest\x1a\x1b.micropod.v1.MachineProfileBBZ@github.com/castlemilk/micropod/sdk/go/gen/micropod/v1;micropodv1b\x06proto3"
 
 var (
 	file_micropod_v1_rig_proto_rawDescOnce sync.Once
@@ -5548,7 +6136,7 @@ func file_micropod_v1_rig_proto_rawDescGZIP() []byte {
 	return file_micropod_v1_rig_proto_rawDescData
 }
 
-var file_micropod_v1_rig_proto_msgTypes = make([]protoimpl.MessageInfo, 60)
+var file_micropod_v1_rig_proto_msgTypes = make([]protoimpl.MessageInfo, 66)
 var file_micropod_v1_rig_proto_goTypes = []any{
 	(*RigModeOption)(nil),                   // 0: micropod.v1.RigModeOption
 	(*RigMode)(nil),                         // 1: micropod.v1.RigMode
@@ -5604,19 +6192,25 @@ var file_micropod_v1_rig_proto_goTypes = []any{
 	(*ExplainMachineVolumesResult)(nil),     // 51: micropod.v1.ExplainMachineVolumesResult
 	(*DrainRigRequest)(nil),                 // 52: micropod.v1.DrainRigRequest
 	(*RigDrainStatus)(nil),                  // 53: micropod.v1.RigDrainStatus
-	nil,                                     // 54: micropod.v1.HVFPayloadManifest.DigestsEntry
-	nil,                                     // 55: micropod.v1.MachineVolumeMatcher.LabelsEntry
-	nil,                                     // 56: micropod.v1.MachineVolumeGrant.EnvEntry
-	nil,                                     // 57: micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry
-	nil,                                     // 58: micropod.v1.ExplainMachineVolumesRequest.LabelsEntry
-	nil,                                     // 59: micropod.v1.MatchedMachineVolumeGrant.EnvEntry
-	(*Empty)(nil),                           // 60: micropod.v1.Empty
-	(*EngineStatsQuery)(nil),                // 61: micropod.v1.EngineStatsQuery
-	(*GetEngineContainerStatsRequest)(nil),  // 62: micropod.v1.GetEngineContainerStatsRequest
-	(*EngineContainerStatsList)(nil),        // 63: micropod.v1.EngineContainerStatsList
-	(*EngineContainerStatsReply)(nil),       // 64: micropod.v1.EngineContainerStatsReply
-	(*EngineFamilyStatsList)(nil),           // 65: micropod.v1.EngineFamilyStatsList
-	(*EngineMachineStatsReply)(nil),         // 66: micropod.v1.EngineMachineStatsReply
+	(*MachineProfileSpec)(nil),              // 54: micropod.v1.MachineProfileSpec
+	(*ApplyMachineProfileRequest)(nil),      // 55: micropod.v1.ApplyMachineProfileRequest
+	(*MachineProfileSetting)(nil),           // 56: micropod.v1.MachineProfileSetting
+	(*MachineProfilePorts)(nil),             // 57: micropod.v1.MachineProfilePorts
+	(*MachineProfileRestart)(nil),           // 58: micropod.v1.MachineProfileRestart
+	(*MachineProfile)(nil),                  // 59: micropod.v1.MachineProfile
+	nil,                                     // 60: micropod.v1.HVFPayloadManifest.DigestsEntry
+	nil,                                     // 61: micropod.v1.MachineVolumeMatcher.LabelsEntry
+	nil,                                     // 62: micropod.v1.MachineVolumeGrant.EnvEntry
+	nil,                                     // 63: micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry
+	nil,                                     // 64: micropod.v1.ExplainMachineVolumesRequest.LabelsEntry
+	nil,                                     // 65: micropod.v1.MatchedMachineVolumeGrant.EnvEntry
+	(*Empty)(nil),                           // 66: micropod.v1.Empty
+	(*EngineStatsQuery)(nil),                // 67: micropod.v1.EngineStatsQuery
+	(*GetEngineContainerStatsRequest)(nil),  // 68: micropod.v1.GetEngineContainerStatsRequest
+	(*EngineContainerStatsList)(nil),        // 69: micropod.v1.EngineContainerStatsList
+	(*EngineContainerStatsReply)(nil),       // 70: micropod.v1.EngineContainerStatsReply
+	(*EngineFamilyStatsList)(nil),           // 71: micropod.v1.EngineFamilyStatsList
+	(*EngineMachineStatsReply)(nil),         // 72: micropod.v1.EngineMachineStatsReply
 }
 var file_micropod_v1_rig_proto_depIdxs = []int32{
 	0,  // 0: micropod.v1.RigMode.modes:type_name -> micropod.v1.RigModeOption
@@ -5624,7 +6218,7 @@ var file_micropod_v1_rig_proto_depIdxs = []int32{
 	4,  // 2: micropod.v1.RigHealth.hvf:type_name -> micropod.v1.RigHVFHealth
 	5,  // 3: micropod.v1.RigHealth.cache_policy:type_name -> micropod.v1.RigCachePolicySummary
 	6,  // 4: micropod.v1.RigHealth.depproxy:type_name -> micropod.v1.RigDepproxy
-	54, // 5: micropod.v1.HVFPayloadManifest.digests:type_name -> micropod.v1.HVFPayloadManifest.DigestsEntry
+	60, // 5: micropod.v1.HVFPayloadManifest.digests:type_name -> micropod.v1.HVFPayloadManifest.DigestsEntry
 	8,  // 6: micropod.v1.HVFUpdateStatus.current:type_name -> micropod.v1.HVFPayloadManifest
 	8,  // 7: micropod.v1.HVFUpdateStatus.previous:type_name -> micropod.v1.HVFPayloadManifest
 	8,  // 8: micropod.v1.HVFUpdateStatus.staged:type_name -> micropod.v1.HVFPayloadManifest
@@ -5651,76 +6245,86 @@ var file_micropod_v1_rig_proto_depIdxs = []int32{
 	30, // 29: micropod.v1.MachineResources.resources:type_name -> micropod.v1.MachineResource
 	31, // 30: micropod.v1.MachineResources.host:type_name -> micropod.v1.MachineResourcesHost
 	32, // 31: micropod.v1.SetMachineResourcesResult.resources:type_name -> micropod.v1.MachineResources
-	55, // 32: micropod.v1.MachineVolumeMatcher.labels:type_name -> micropod.v1.MachineVolumeMatcher.LabelsEntry
+	61, // 32: micropod.v1.MachineVolumeMatcher.labels:type_name -> micropod.v1.MachineVolumeMatcher.LabelsEntry
 	37, // 33: micropod.v1.MachineVolumeGrant.match:type_name -> micropod.v1.MachineVolumeMatcher
-	56, // 34: micropod.v1.MachineVolumeGrant.env:type_name -> micropod.v1.MachineVolumeGrant.EnvEntry
+	62, // 34: micropod.v1.MachineVolumeGrant.env:type_name -> micropod.v1.MachineVolumeGrant.EnvEntry
 	36, // 35: micropod.v1.MachineVolumes.shares:type_name -> micropod.v1.MachineVolumeShare
 	38, // 36: micropod.v1.MachineVolumes.grants:type_name -> micropod.v1.MachineVolumeGrant
 	39, // 37: micropod.v1.MachineVolumes.counters:type_name -> micropod.v1.MachineVolumeCounters
 	36, // 38: micropod.v1.UpsertMachineVolumeShareResult.share:type_name -> micropod.v1.MachineVolumeShare
 	37, // 39: micropod.v1.UpsertMachineVolumeGrantRequest.match:type_name -> micropod.v1.MachineVolumeMatcher
-	57, // 40: micropod.v1.UpsertMachineVolumeGrantRequest.env:type_name -> micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry
+	63, // 40: micropod.v1.UpsertMachineVolumeGrantRequest.env:type_name -> micropod.v1.UpsertMachineVolumeGrantRequest.EnvEntry
 	38, // 41: micropod.v1.UpsertMachineVolumeGrantResult.grant:type_name -> micropod.v1.MachineVolumeGrant
-	58, // 42: micropod.v1.ExplainMachineVolumesRequest.labels:type_name -> micropod.v1.ExplainMachineVolumesRequest.LabelsEntry
-	59, // 43: micropod.v1.MatchedMachineVolumeGrant.env:type_name -> micropod.v1.MatchedMachineVolumeGrant.EnvEntry
+	64, // 42: micropod.v1.ExplainMachineVolumesRequest.labels:type_name -> micropod.v1.ExplainMachineVolumesRequest.LabelsEntry
+	65, // 43: micropod.v1.MatchedMachineVolumeGrant.env:type_name -> micropod.v1.MatchedMachineVolumeGrant.EnvEntry
 	50, // 44: micropod.v1.ExplainMachineVolumesResult.matches:type_name -> micropod.v1.MatchedMachineVolumeGrant
-	60, // 45: micropod.v1.RigService.GetRigHealth:input_type -> micropod.v1.Empty
-	60, // 46: micropod.v1.RigService.GetRigMode:input_type -> micropod.v1.Empty
-	2,  // 47: micropod.v1.RigService.SetRigMode:input_type -> micropod.v1.SetRigModeRequest
-	60, // 48: micropod.v1.RigService.GetHVFUpdateStatus:input_type -> micropod.v1.Empty
-	10, // 49: micropod.v1.RigService.ApplyHVFUpdate:input_type -> micropod.v1.HVFUpdateRequest
-	10, // 50: micropod.v1.RigService.RollbackHVFUpdate:input_type -> micropod.v1.HVFUpdateRequest
-	60, // 51: micropod.v1.RigService.GetMachineStatus:input_type -> micropod.v1.Empty
-	60, // 52: micropod.v1.RigService.GetMachineCapacity:input_type -> micropod.v1.Empty
-	61, // 53: micropod.v1.RigService.ListEngineContainerStats:input_type -> micropod.v1.EngineStatsQuery
-	62, // 54: micropod.v1.RigService.GetEngineContainerStats:input_type -> micropod.v1.GetEngineContainerStatsRequest
-	61, // 55: micropod.v1.RigService.ListEngineFamilyStats:input_type -> micropod.v1.EngineStatsQuery
-	61, // 56: micropod.v1.RigService.GetEngineMachineStats:input_type -> micropod.v1.EngineStatsQuery
-	19, // 57: micropod.v1.RigService.ControlMachine:input_type -> micropod.v1.ControlMachineRequest
-	15, // 58: micropod.v1.RigService.SetMachineAutostart:input_type -> micropod.v1.SetMachineAutostartRequest
-	16, // 59: micropod.v1.RigService.SetupMachine:input_type -> micropod.v1.SetupMachineRequest
-	60, // 60: micropod.v1.RigService.GetMachineResources:input_type -> micropod.v1.Empty
-	33, // 61: micropod.v1.RigService.SetMachineResources:input_type -> micropod.v1.SetMachineResourcesRequest
-	60, // 62: micropod.v1.RigService.GetMachineVolumes:input_type -> micropod.v1.Empty
-	41, // 63: micropod.v1.RigService.UpsertMachineVolumeShare:input_type -> micropod.v1.UpsertMachineVolumeShareRequest
-	43, // 64: micropod.v1.RigService.RemoveMachineVolumeShare:input_type -> micropod.v1.RemoveMachineVolumeShareRequest
-	45, // 65: micropod.v1.RigService.UpsertMachineVolumeGrant:input_type -> micropod.v1.UpsertMachineVolumeGrantRequest
-	47, // 66: micropod.v1.RigService.RevokeMachineVolumeGrant:input_type -> micropod.v1.RevokeMachineVolumeGrantRequest
-	49, // 67: micropod.v1.RigService.ExplainMachineVolumes:input_type -> micropod.v1.ExplainMachineVolumesRequest
-	60, // 68: micropod.v1.RigService.GetRigDrain:input_type -> micropod.v1.Empty
-	52, // 69: micropod.v1.RigService.DrainRig:input_type -> micropod.v1.DrainRigRequest
-	60, // 70: micropod.v1.RigService.ReleaseRigDrain:input_type -> micropod.v1.Empty
-	7,  // 71: micropod.v1.RigService.GetRigHealth:output_type -> micropod.v1.RigHealth
-	1,  // 72: micropod.v1.RigService.GetRigMode:output_type -> micropod.v1.RigMode
-	1,  // 73: micropod.v1.RigService.SetRigMode:output_type -> micropod.v1.RigMode
-	9,  // 74: micropod.v1.RigService.GetHVFUpdateStatus:output_type -> micropod.v1.HVFUpdateStatus
-	11, // 75: micropod.v1.RigService.ApplyHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
-	11, // 76: micropod.v1.RigService.RollbackHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
-	13, // 77: micropod.v1.RigService.GetMachineStatus:output_type -> micropod.v1.HVFMachineStatus
-	20, // 78: micropod.v1.RigService.GetMachineCapacity:output_type -> micropod.v1.MachineCapacity
-	63, // 79: micropod.v1.RigService.ListEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsList
-	64, // 80: micropod.v1.RigService.GetEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsReply
-	65, // 81: micropod.v1.RigService.ListEngineFamilyStats:output_type -> micropod.v1.EngineFamilyStatsList
-	66, // 82: micropod.v1.RigService.GetEngineMachineStats:output_type -> micropod.v1.EngineMachineStatsReply
-	13, // 83: micropod.v1.RigService.ControlMachine:output_type -> micropod.v1.HVFMachineStatus
-	13, // 84: micropod.v1.RigService.SetMachineAutostart:output_type -> micropod.v1.HVFMachineStatus
-	18, // 85: micropod.v1.RigService.SetupMachine:output_type -> micropod.v1.SetupMachineResult
-	32, // 86: micropod.v1.RigService.GetMachineResources:output_type -> micropod.v1.MachineResources
-	34, // 87: micropod.v1.RigService.SetMachineResources:output_type -> micropod.v1.SetMachineResourcesResult
-	40, // 88: micropod.v1.RigService.GetMachineVolumes:output_type -> micropod.v1.MachineVolumes
-	42, // 89: micropod.v1.RigService.UpsertMachineVolumeShare:output_type -> micropod.v1.UpsertMachineVolumeShareResult
-	44, // 90: micropod.v1.RigService.RemoveMachineVolumeShare:output_type -> micropod.v1.RemoveMachineVolumeShareResult
-	46, // 91: micropod.v1.RigService.UpsertMachineVolumeGrant:output_type -> micropod.v1.UpsertMachineVolumeGrantResult
-	48, // 92: micropod.v1.RigService.RevokeMachineVolumeGrant:output_type -> micropod.v1.RevokeMachineVolumeGrantResult
-	51, // 93: micropod.v1.RigService.ExplainMachineVolumes:output_type -> micropod.v1.ExplainMachineVolumesResult
-	53, // 94: micropod.v1.RigService.GetRigDrain:output_type -> micropod.v1.RigDrainStatus
-	53, // 95: micropod.v1.RigService.DrainRig:output_type -> micropod.v1.RigDrainStatus
-	53, // 96: micropod.v1.RigService.ReleaseRigDrain:output_type -> micropod.v1.RigDrainStatus
-	71, // [71:97] is the sub-list for method output_type
-	45, // [45:71] is the sub-list for method input_type
-	45, // [45:45] is the sub-list for extension type_name
-	45, // [45:45] is the sub-list for extension extendee
-	0,  // [0:45] is the sub-list for field type_name
+	54, // 45: micropod.v1.ApplyMachineProfileRequest.profile:type_name -> micropod.v1.MachineProfileSpec
+	56, // 46: micropod.v1.MachineProfile.image_names:type_name -> micropod.v1.MachineProfileSetting
+	57, // 47: micropod.v1.MachineProfile.required_host_ports:type_name -> micropod.v1.MachineProfilePorts
+	56, // 48: micropod.v1.MachineProfile.host_reach:type_name -> micropod.v1.MachineProfileSetting
+	56, // 49: micropod.v1.MachineProfile.docker_socket:type_name -> micropod.v1.MachineProfileSetting
+	58, // 50: micropod.v1.MachineProfile.restart:type_name -> micropod.v1.MachineProfileRestart
+	66, // 51: micropod.v1.RigService.GetRigHealth:input_type -> micropod.v1.Empty
+	66, // 52: micropod.v1.RigService.GetRigMode:input_type -> micropod.v1.Empty
+	2,  // 53: micropod.v1.RigService.SetRigMode:input_type -> micropod.v1.SetRigModeRequest
+	66, // 54: micropod.v1.RigService.GetHVFUpdateStatus:input_type -> micropod.v1.Empty
+	10, // 55: micropod.v1.RigService.ApplyHVFUpdate:input_type -> micropod.v1.HVFUpdateRequest
+	10, // 56: micropod.v1.RigService.RollbackHVFUpdate:input_type -> micropod.v1.HVFUpdateRequest
+	66, // 57: micropod.v1.RigService.GetMachineStatus:input_type -> micropod.v1.Empty
+	66, // 58: micropod.v1.RigService.GetMachineCapacity:input_type -> micropod.v1.Empty
+	67, // 59: micropod.v1.RigService.ListEngineContainerStats:input_type -> micropod.v1.EngineStatsQuery
+	68, // 60: micropod.v1.RigService.GetEngineContainerStats:input_type -> micropod.v1.GetEngineContainerStatsRequest
+	67, // 61: micropod.v1.RigService.ListEngineFamilyStats:input_type -> micropod.v1.EngineStatsQuery
+	67, // 62: micropod.v1.RigService.GetEngineMachineStats:input_type -> micropod.v1.EngineStatsQuery
+	19, // 63: micropod.v1.RigService.ControlMachine:input_type -> micropod.v1.ControlMachineRequest
+	15, // 64: micropod.v1.RigService.SetMachineAutostart:input_type -> micropod.v1.SetMachineAutostartRequest
+	16, // 65: micropod.v1.RigService.SetupMachine:input_type -> micropod.v1.SetupMachineRequest
+	66, // 66: micropod.v1.RigService.GetMachineResources:input_type -> micropod.v1.Empty
+	33, // 67: micropod.v1.RigService.SetMachineResources:input_type -> micropod.v1.SetMachineResourcesRequest
+	66, // 68: micropod.v1.RigService.GetMachineVolumes:input_type -> micropod.v1.Empty
+	41, // 69: micropod.v1.RigService.UpsertMachineVolumeShare:input_type -> micropod.v1.UpsertMachineVolumeShareRequest
+	43, // 70: micropod.v1.RigService.RemoveMachineVolumeShare:input_type -> micropod.v1.RemoveMachineVolumeShareRequest
+	45, // 71: micropod.v1.RigService.UpsertMachineVolumeGrant:input_type -> micropod.v1.UpsertMachineVolumeGrantRequest
+	47, // 72: micropod.v1.RigService.RevokeMachineVolumeGrant:input_type -> micropod.v1.RevokeMachineVolumeGrantRequest
+	49, // 73: micropod.v1.RigService.ExplainMachineVolumes:input_type -> micropod.v1.ExplainMachineVolumesRequest
+	66, // 74: micropod.v1.RigService.GetRigDrain:input_type -> micropod.v1.Empty
+	52, // 75: micropod.v1.RigService.DrainRig:input_type -> micropod.v1.DrainRigRequest
+	66, // 76: micropod.v1.RigService.ReleaseRigDrain:input_type -> micropod.v1.Empty
+	66, // 77: micropod.v1.RigService.GetMachineProfile:input_type -> micropod.v1.Empty
+	55, // 78: micropod.v1.RigService.ApplyMachineProfile:input_type -> micropod.v1.ApplyMachineProfileRequest
+	7,  // 79: micropod.v1.RigService.GetRigHealth:output_type -> micropod.v1.RigHealth
+	1,  // 80: micropod.v1.RigService.GetRigMode:output_type -> micropod.v1.RigMode
+	1,  // 81: micropod.v1.RigService.SetRigMode:output_type -> micropod.v1.RigMode
+	9,  // 82: micropod.v1.RigService.GetHVFUpdateStatus:output_type -> micropod.v1.HVFUpdateStatus
+	11, // 83: micropod.v1.RigService.ApplyHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
+	11, // 84: micropod.v1.RigService.RollbackHVFUpdate:output_type -> micropod.v1.HVFUpdateResult
+	13, // 85: micropod.v1.RigService.GetMachineStatus:output_type -> micropod.v1.HVFMachineStatus
+	20, // 86: micropod.v1.RigService.GetMachineCapacity:output_type -> micropod.v1.MachineCapacity
+	69, // 87: micropod.v1.RigService.ListEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsList
+	70, // 88: micropod.v1.RigService.GetEngineContainerStats:output_type -> micropod.v1.EngineContainerStatsReply
+	71, // 89: micropod.v1.RigService.ListEngineFamilyStats:output_type -> micropod.v1.EngineFamilyStatsList
+	72, // 90: micropod.v1.RigService.GetEngineMachineStats:output_type -> micropod.v1.EngineMachineStatsReply
+	13, // 91: micropod.v1.RigService.ControlMachine:output_type -> micropod.v1.HVFMachineStatus
+	13, // 92: micropod.v1.RigService.SetMachineAutostart:output_type -> micropod.v1.HVFMachineStatus
+	18, // 93: micropod.v1.RigService.SetupMachine:output_type -> micropod.v1.SetupMachineResult
+	32, // 94: micropod.v1.RigService.GetMachineResources:output_type -> micropod.v1.MachineResources
+	34, // 95: micropod.v1.RigService.SetMachineResources:output_type -> micropod.v1.SetMachineResourcesResult
+	40, // 96: micropod.v1.RigService.GetMachineVolumes:output_type -> micropod.v1.MachineVolumes
+	42, // 97: micropod.v1.RigService.UpsertMachineVolumeShare:output_type -> micropod.v1.UpsertMachineVolumeShareResult
+	44, // 98: micropod.v1.RigService.RemoveMachineVolumeShare:output_type -> micropod.v1.RemoveMachineVolumeShareResult
+	46, // 99: micropod.v1.RigService.UpsertMachineVolumeGrant:output_type -> micropod.v1.UpsertMachineVolumeGrantResult
+	48, // 100: micropod.v1.RigService.RevokeMachineVolumeGrant:output_type -> micropod.v1.RevokeMachineVolumeGrantResult
+	51, // 101: micropod.v1.RigService.ExplainMachineVolumes:output_type -> micropod.v1.ExplainMachineVolumesResult
+	53, // 102: micropod.v1.RigService.GetRigDrain:output_type -> micropod.v1.RigDrainStatus
+	53, // 103: micropod.v1.RigService.DrainRig:output_type -> micropod.v1.RigDrainStatus
+	53, // 104: micropod.v1.RigService.ReleaseRigDrain:output_type -> micropod.v1.RigDrainStatus
+	59, // 105: micropod.v1.RigService.GetMachineProfile:output_type -> micropod.v1.MachineProfile
+	59, // 106: micropod.v1.RigService.ApplyMachineProfile:output_type -> micropod.v1.MachineProfile
+	79, // [79:107] is the sub-list for method output_type
+	51, // [51:79] is the sub-list for method input_type
+	51, // [51:51] is the sub-list for extension type_name
+	51, // [51:51] is the sub-list for extension extendee
+	0,  // [0:51] is the sub-list for field type_name
 }
 
 func init() { file_micropod_v1_rig_proto_init() }
@@ -5745,13 +6349,16 @@ func file_micropod_v1_rig_proto_init() {
 	file_micropod_v1_rig_proto_msgTypes[41].OneofWrappers = []any{}
 	file_micropod_v1_rig_proto_msgTypes[45].OneofWrappers = []any{}
 	file_micropod_v1_rig_proto_msgTypes[53].OneofWrappers = []any{}
+	file_micropod_v1_rig_proto_msgTypes[54].OneofWrappers = []any{}
+	file_micropod_v1_rig_proto_msgTypes[56].OneofWrappers = []any{}
+	file_micropod_v1_rig_proto_msgTypes[58].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_micropod_v1_rig_proto_rawDesc), len(file_micropod_v1_rig_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   60,
+			NumMessages:   66,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

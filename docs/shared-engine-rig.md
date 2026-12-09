@@ -140,6 +140,48 @@ What stays as it was: a buildx docker-container builder and tonistiigi/binfmt, w
 
 The kernel settings no namespace covers are the machine's: kubelet sets some at every start. The engine records them before the first privileged container starts (once per boot, in `/run/micropod-oci/sysctl-baseline.json`) and, when the last privileged container is gone, writes back every one that changed and logs one line (`no privileged container runs: restored the kernel settings they changed: fs.file-max 9223372036854775807->1642092, ..., kernel.panic 10->-1, ...`). Until then every job sees what the privileged container set. What kind and dind changed on the throwaway machine is listed in the [how-to](#kind-and-docker-in-docker-in-a-job).
 
+## The rig profile
+
+A CI coordinator keeps four settings on a rig. It used to set them with three
+commands and read their text. `micropod machine profile` sets and reports all
+of them in one call:
+
+| setting | values | what it sets | applies |
+|---|---|---|---|
+| `imageNames` | `shared`, `family` | the cache policy's image names (`machine cache policy --image-names`) | at once |
+| `requiredHostPorts` | TCP ports | machine.json `allowHostPorts` (`machine host-ports allow`); **only added**, never removed | at the next start |
+| `hostReach` | `refuse`, `allow` | machine.json `hostReach` (`machine host-reach`) | at the next start |
+| `dockerSocket` | `trusted`, `any` | the cache policy's Docker socket policy (`--docker-socket`) | at once |
+
+```
+micropod machine profile show --json
+micropod machine profile apply --profile rig.json --restart-if-needed --if-idle --json
+echo '{"imageNames":"family","requiredHostPorts":[8080],"hostReach":"refuse","dockerSocket":"any"}' \
+  | micropod machine profile apply --profile - --json
+```
+
+The document's keys are exactly these four, plus an optional `"schemaVersion": 1`. A key the schema does not know, or a value no setting takes, is refused before anything is written. The flags `--image-names`, `--require-host-ports P,…`, `--host-reach` and `--docker-socket` set the same values, over the document.
+
+Apply sets each named setting as its own command sets it, in one machine.json write, and only where it differs. Applying a profile again writes nothing. A setting the profile leaves out is left as it is.
+
+The answer is RigService's `MachineProfile` (`schemaVersion` 1). For each setting it gives:
+
+- `desired`: what the profile asked;
+- `configured`: what machine.json holds;
+- `applied`: what the running machine does;
+- `changed`: whether this call wrote it;
+- `restartNeeded`: whether the running machine waits for a restart to do it;
+- `applies`: one line saying when it applies.
+
+`requiredHostPorts` also gives `added`, and `appliedKnown` says whether the running VMM recorded the ports it opened. At the top level the answer gives `changed`, `restartNeeded` and `warnings`, which say what an added port or `dockerSocket: any` exposes.
+
+Host ports and host reach apply at the next start. `--restart-if-needed` restarts a running machine whose change waits for one. With `--if-idle` it restarts only while the machine runs no container and no exec session, as its own drain status (`micropod machine drain status`) counts them. Otherwise the restart is deferred, and `restart.deferred` says what still runs. Without `--if-idle` the restart stops whatever runs.
+
+The Connect API serves the same calls:
+
+- `GetMachineProfile` and `GET /v1/rig/profile`, on any of the API's sockets;
+- `ApplyMachineProfile` and `POST /v1/rig/profile`, with body `{"profile": {...}, "restartIfNeeded": true, "ifIdle": true}`, accepted only on the owner's private socket `~/.micropod/api.sock`. Host ports and host reach expose this Mac, and loopback TCP is refused with 403.
+
 ## Admission: the capacity report
 
 `RigService/GetMachineCapacity` (Connect, gRPC, `GET /v1/rig/capacity`, `micropod machine capacity [--json]`) answers in one request to the guest engine, from the engine's own counters and a once-a-second sample of the kernel's. No subprocess runs and nothing is listed; on a 16-CPU machine the guest route answers in about 0.2 ms (p95 0.3 ms), a new connection each time. It never boots a machine: `unavailable` while the machine does not serve.

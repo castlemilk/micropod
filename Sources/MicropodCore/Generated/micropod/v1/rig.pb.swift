@@ -2353,6 +2353,280 @@ public nonisolated struct Micropod_V1_RigDrainStatus: Sendable {
   fileprivate var _expiresAt: String? = nil
 }
 
+/// What a rig profile sets: each field left out is left as it is.
+public nonisolated struct Micropod_V1_MachineProfileSpec: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// shared or family (machine.json cache.imageNames).
+  public var imageNames: String {
+    get {_imageNames ?? String()}
+    set {_imageNames = newValue}
+  }
+  /// Returns true if `imageNames` has been explicitly set.
+  public var hasImageNames: Bool {self._imageNames != nil}
+  /// Clears the value of `imageNames`. Subsequent reads from it will return its default value.
+  public mutating func clearImageNames() {self._imageNames = nil}
+
+  /// Host ports containers must reach (machine.json allowHostPorts): added,
+  /// never removed.
+  public var requiredHostPorts: [UInt32] = []
+
+  /// refuse or allow (machine.json hostReach).
+  public var hostReach: String {
+    get {_hostReach ?? String()}
+    set {_hostReach = newValue}
+  }
+  /// Returns true if `hostReach` has been explicitly set.
+  public var hasHostReach: Bool {self._hostReach != nil}
+  /// Clears the value of `hostReach`. Subsequent reads from it will return its default value.
+  public mutating func clearHostReach() {self._hostReach = nil}
+
+  /// trusted or any (machine.json cache.dockerSocket).
+  public var dockerSocket: String {
+    get {_dockerSocket ?? String()}
+    set {_dockerSocket = newValue}
+  }
+  /// Returns true if `dockerSocket` has been explicitly set.
+  public var hasDockerSocket: Bool {self._dockerSocket != nil}
+  /// Clears the value of `dockerSocket`. Subsequent reads from it will return its default value.
+  public mutating func clearDockerSocket() {self._dockerSocket = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _imageNames: String? = nil
+  fileprivate var _hostReach: String? = nil
+  fileprivate var _dockerSocket: String? = nil
+}
+
+public nonisolated struct Micropod_V1_ApplyMachineProfileRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var profile: Micropod_V1_MachineProfileSpec {
+    get {_profile ?? Micropod_V1_MachineProfileSpec()}
+    set {_profile = newValue}
+  }
+  /// Returns true if `profile` has been explicitly set.
+  public var hasProfile: Bool {self._profile != nil}
+  /// Clears the value of `profile`. Subsequent reads from it will return its default value.
+  public mutating func clearProfile() {self._profile = nil}
+
+  /// Restart a running machine whose change waits for its next start.
+  public var restartIfNeeded: Bool = false
+
+  /// With restart_if_needed: only while the machine runs no container and no
+  /// exec session (its drain status); otherwise the restart is deferred.
+  public var ifIdle: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _profile: Micropod_V1_MachineProfileSpec? = nil
+}
+
+/// One setting of the rig profile whose value is a word.
+public nonisolated struct Micropod_V1_MachineProfileSetting: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// What the profile asked; absent when it did not name the setting.
+  public var desired: String {
+    get {_desired ?? String()}
+    set {_desired = newValue}
+  }
+  /// Returns true if `desired` has been explicitly set.
+  public var hasDesired: Bool {self._desired != nil}
+  /// Clears the value of `desired`. Subsequent reads from it will return its default value.
+  public mutating func clearDesired() {self._desired = nil}
+
+  /// What machine.json holds (the default when it holds nothing).
+  public var configured: String = String()
+
+  /// What the running machine does; absent while it is not running.
+  public var applied: String {
+    get {_applied ?? String()}
+    set {_applied = newValue}
+  }
+  /// Returns true if `applied` has been explicitly set.
+  public var hasApplied: Bool {self._applied != nil}
+  /// Clears the value of `applied`. Subsequent reads from it will return its default value.
+  public mutating func clearApplied() {self._applied = nil}
+
+  /// This call wrote it.
+  public var changed: Bool = false
+
+  /// The running machine does otherwise until it restarts.
+  public var restartNeeded: Bool = false
+
+  /// When and how it applies, in one line.
+  public var applies: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _desired: String? = nil
+  fileprivate var _applied: String? = nil
+}
+
+/// The host ports of the rig profile.
+public nonisolated struct Micropod_V1_MachineProfilePorts: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The ports the profile requires; none when it named none.
+  public var desired: [UInt32] = []
+
+  /// machine.json allowHostPorts.
+  public var configured: [UInt32] = []
+
+  /// The ports the running VMM opened, the cache policy's proxy ports among
+  /// them; meaningful only when applied_known.
+  public var applied: [UInt32] = []
+
+  /// A VMM runs and its supervisor recorded what it opened.
+  public var appliedKnown: Bool = false
+
+  /// The ports this call added.
+  public var added: [UInt32] = []
+
+  public var changed: Bool = false
+
+  public var restartNeeded: Bool = false
+
+  public var applies: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// What a requested restart came to.
+public nonisolated struct Micropod_V1_MachineProfileRestart: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var requested: Bool = false
+
+  public var ifIdle: Bool = false
+
+  /// The machine was restarted.
+  public var performed: Bool = false
+
+  /// Why it was not, though one was needed.
+  public var deferred: String {
+    get {_deferred ?? String()}
+    set {_deferred = newValue}
+  }
+  /// Returns true if `deferred` has been explicitly set.
+  public var hasDeferred: Bool {self._deferred != nil}
+  /// Clears the value of `deferred`. Subsequent reads from it will return its default value.
+  public mutating func clearDeferred() {self._deferred = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _deferred: String? = nil
+}
+
+/// The rig profile, versioned by schema_version (1).
+public nonisolated struct Micropod_V1_MachineProfile: @unchecked Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var schemaVersion: Int32 {
+    get {_storage._schemaVersion}
+    set {_uniqueStorage()._schemaVersion = newValue}
+  }
+
+  /// A VMM runs.
+  public var running: Bool {
+    get {_storage._running}
+    set {_uniqueStorage()._running = newValue}
+  }
+
+  public var imageNames: Micropod_V1_MachineProfileSetting {
+    get {_storage._imageNames ?? Micropod_V1_MachineProfileSetting()}
+    set {_uniqueStorage()._imageNames = newValue}
+  }
+  /// Returns true if `imageNames` has been explicitly set.
+  public var hasImageNames: Bool {_storage._imageNames != nil}
+  /// Clears the value of `imageNames`. Subsequent reads from it will return its default value.
+  public mutating func clearImageNames() {_uniqueStorage()._imageNames = nil}
+
+  public var requiredHostPorts: Micropod_V1_MachineProfilePorts {
+    get {_storage._requiredHostPorts ?? Micropod_V1_MachineProfilePorts()}
+    set {_uniqueStorage()._requiredHostPorts = newValue}
+  }
+  /// Returns true if `requiredHostPorts` has been explicitly set.
+  public var hasRequiredHostPorts: Bool {_storage._requiredHostPorts != nil}
+  /// Clears the value of `requiredHostPorts`. Subsequent reads from it will return its default value.
+  public mutating func clearRequiredHostPorts() {_uniqueStorage()._requiredHostPorts = nil}
+
+  public var hostReach: Micropod_V1_MachineProfileSetting {
+    get {_storage._hostReach ?? Micropod_V1_MachineProfileSetting()}
+    set {_uniqueStorage()._hostReach = newValue}
+  }
+  /// Returns true if `hostReach` has been explicitly set.
+  public var hasHostReach: Bool {_storage._hostReach != nil}
+  /// Clears the value of `hostReach`. Subsequent reads from it will return its default value.
+  public mutating func clearHostReach() {_uniqueStorage()._hostReach = nil}
+
+  public var dockerSocket: Micropod_V1_MachineProfileSetting {
+    get {_storage._dockerSocket ?? Micropod_V1_MachineProfileSetting()}
+    set {_uniqueStorage()._dockerSocket = newValue}
+  }
+  /// Returns true if `dockerSocket` has been explicitly set.
+  public var hasDockerSocket: Bool {_storage._dockerSocket != nil}
+  /// Clears the value of `dockerSocket`. Subsequent reads from it will return its default value.
+  public mutating func clearDockerSocket() {_uniqueStorage()._dockerSocket = nil}
+
+  /// This call wrote machine.json.
+  public var changed: Bool {
+    get {_storage._changed}
+    set {_uniqueStorage()._changed = newValue}
+  }
+
+  /// The running machine waits for a restart to do what machine.json says.
+  public var restartNeeded: Bool {
+    get {_storage._restartNeeded}
+    set {_uniqueStorage()._restartNeeded = newValue}
+  }
+
+  /// Set when ApplyMachineProfile asked for restart_if_needed.
+  public var restart: Micropod_V1_MachineProfileRestart {
+    get {_storage._restart ?? Micropod_V1_MachineProfileRestart()}
+    set {_uniqueStorage()._restart = newValue}
+  }
+  /// Returns true if `restart` has been explicitly set.
+  public var hasRestart: Bool {_storage._restart != nil}
+  /// Clears the value of `restart`. Subsequent reads from it will return its default value.
+  public mutating func clearRestart() {_uniqueStorage()._restart = nil}
+
+  /// What the change exposes, in plain words.
+  public var warnings: [String] {
+    get {_storage._warnings}
+    set {_uniqueStorage()._warnings = newValue}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "micropod.v1"
@@ -5868,6 +6142,405 @@ nonisolated extension Micropod_V1_RigDrainStatus: SwiftProtobuf.Message, SwiftPr
     if lhs.activeSessions != rhs.activeSessions {return false}
     if lhs.machineRunning != rhs.machineRunning {return false}
     if lhs.summary != rhs.summary {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineProfileSpec: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineProfileSpec"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}image_names\0\u{3}required_host_ports\0\u{3}host_reach\0\u{3}docker_socket\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self._imageNames) }()
+      case 2: try { try decoder.decodeRepeatedUInt32Field(value: &self.requiredHostPorts) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._hostReach) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._dockerSocket) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._imageNames {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 1)
+    } }()
+    if !self.requiredHostPorts.isEmpty {
+      try visitor.visitPackedUInt32Field(value: self.requiredHostPorts, fieldNumber: 2)
+    }
+    try { if let v = self._hostReach {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._dockerSocket {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineProfileSpec, rhs: Micropod_V1_MachineProfileSpec) -> Bool {
+    if lhs._imageNames != rhs._imageNames {return false}
+    if lhs.requiredHostPorts != rhs.requiredHostPorts {return false}
+    if lhs._hostReach != rhs._hostReach {return false}
+    if lhs._dockerSocket != rhs._dockerSocket {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_ApplyMachineProfileRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ApplyMachineProfileRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}profile\0\u{3}restart_if_needed\0\u{3}if_idle\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._profile) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.restartIfNeeded) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.ifIdle) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._profile {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if self.restartIfNeeded != false {
+      try visitor.visitSingularBoolField(value: self.restartIfNeeded, fieldNumber: 2)
+    }
+    if self.ifIdle != false {
+      try visitor.visitSingularBoolField(value: self.ifIdle, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_ApplyMachineProfileRequest, rhs: Micropod_V1_ApplyMachineProfileRequest) -> Bool {
+    if lhs._profile != rhs._profile {return false}
+    if lhs.restartIfNeeded != rhs.restartIfNeeded {return false}
+    if lhs.ifIdle != rhs.ifIdle {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineProfileSetting: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineProfileSetting"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}desired\0\u{1}configured\0\u{1}applied\0\u{1}changed\0\u{3}restart_needed\0\u{1}applies\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self._desired) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.configured) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._applied) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.changed) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.restartNeeded) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.applies) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._desired {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 1)
+    } }()
+    if !self.configured.isEmpty {
+      try visitor.visitSingularStringField(value: self.configured, fieldNumber: 2)
+    }
+    try { if let v = self._applied {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    if self.changed != false {
+      try visitor.visitSingularBoolField(value: self.changed, fieldNumber: 4)
+    }
+    if self.restartNeeded != false {
+      try visitor.visitSingularBoolField(value: self.restartNeeded, fieldNumber: 5)
+    }
+    if !self.applies.isEmpty {
+      try visitor.visitSingularStringField(value: self.applies, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineProfileSetting, rhs: Micropod_V1_MachineProfileSetting) -> Bool {
+    if lhs._desired != rhs._desired {return false}
+    if lhs.configured != rhs.configured {return false}
+    if lhs._applied != rhs._applied {return false}
+    if lhs.changed != rhs.changed {return false}
+    if lhs.restartNeeded != rhs.restartNeeded {return false}
+    if lhs.applies != rhs.applies {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineProfilePorts: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineProfilePorts"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}desired\0\u{1}configured\0\u{1}applied\0\u{3}applied_known\0\u{1}added\0\u{1}changed\0\u{3}restart_needed\0\u{1}applies\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedUInt32Field(value: &self.desired) }()
+      case 2: try { try decoder.decodeRepeatedUInt32Field(value: &self.configured) }()
+      case 3: try { try decoder.decodeRepeatedUInt32Field(value: &self.applied) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.appliedKnown) }()
+      case 5: try { try decoder.decodeRepeatedUInt32Field(value: &self.added) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.changed) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.restartNeeded) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.applies) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.desired.isEmpty {
+      try visitor.visitPackedUInt32Field(value: self.desired, fieldNumber: 1)
+    }
+    if !self.configured.isEmpty {
+      try visitor.visitPackedUInt32Field(value: self.configured, fieldNumber: 2)
+    }
+    if !self.applied.isEmpty {
+      try visitor.visitPackedUInt32Field(value: self.applied, fieldNumber: 3)
+    }
+    if self.appliedKnown != false {
+      try visitor.visitSingularBoolField(value: self.appliedKnown, fieldNumber: 4)
+    }
+    if !self.added.isEmpty {
+      try visitor.visitPackedUInt32Field(value: self.added, fieldNumber: 5)
+    }
+    if self.changed != false {
+      try visitor.visitSingularBoolField(value: self.changed, fieldNumber: 6)
+    }
+    if self.restartNeeded != false {
+      try visitor.visitSingularBoolField(value: self.restartNeeded, fieldNumber: 7)
+    }
+    if !self.applies.isEmpty {
+      try visitor.visitSingularStringField(value: self.applies, fieldNumber: 8)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineProfilePorts, rhs: Micropod_V1_MachineProfilePorts) -> Bool {
+    if lhs.desired != rhs.desired {return false}
+    if lhs.configured != rhs.configured {return false}
+    if lhs.applied != rhs.applied {return false}
+    if lhs.appliedKnown != rhs.appliedKnown {return false}
+    if lhs.added != rhs.added {return false}
+    if lhs.changed != rhs.changed {return false}
+    if lhs.restartNeeded != rhs.restartNeeded {return false}
+    if lhs.applies != rhs.applies {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineProfileRestart: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineProfileRestart"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}requested\0\u{3}if_idle\0\u{1}performed\0\u{1}deferred\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.requested) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.ifIdle) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.performed) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._deferred) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.requested != false {
+      try visitor.visitSingularBoolField(value: self.requested, fieldNumber: 1)
+    }
+    if self.ifIdle != false {
+      try visitor.visitSingularBoolField(value: self.ifIdle, fieldNumber: 2)
+    }
+    if self.performed != false {
+      try visitor.visitSingularBoolField(value: self.performed, fieldNumber: 3)
+    }
+    try { if let v = self._deferred {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineProfileRestart, rhs: Micropod_V1_MachineProfileRestart) -> Bool {
+    if lhs.requested != rhs.requested {return false}
+    if lhs.ifIdle != rhs.ifIdle {return false}
+    if lhs.performed != rhs.performed {return false}
+    if lhs._deferred != rhs._deferred {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Micropod_V1_MachineProfile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MachineProfile"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}schema_version\0\u{1}running\0\u{3}image_names\0\u{3}required_host_ports\0\u{3}host_reach\0\u{3}docker_socket\0\u{1}changed\0\u{3}restart_needed\0\u{1}restart\0\u{1}warnings\0")
+
+  fileprivate class _StorageClass {
+    var _schemaVersion: Int32 = 0
+    var _running: Bool = false
+    var _imageNames: Micropod_V1_MachineProfileSetting? = nil
+    var _requiredHostPorts: Micropod_V1_MachineProfilePorts? = nil
+    var _hostReach: Micropod_V1_MachineProfileSetting? = nil
+    var _dockerSocket: Micropod_V1_MachineProfileSetting? = nil
+    var _changed: Bool = false
+    var _restartNeeded: Bool = false
+    var _restart: Micropod_V1_MachineProfileRestart? = nil
+    var _warnings: [String] = []
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _schemaVersion = source._schemaVersion
+      _running = source._running
+      _imageNames = source._imageNames
+      _requiredHostPorts = source._requiredHostPorts
+      _hostReach = source._hostReach
+      _dockerSocket = source._dockerSocket
+      _changed = source._changed
+      _restartNeeded = source._restartNeeded
+      _restart = source._restart
+      _warnings = source._warnings
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularInt32Field(value: &_storage._schemaVersion) }()
+        case 2: try { try decoder.decodeSingularBoolField(value: &_storage._running) }()
+        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._imageNames) }()
+        case 4: try { try decoder.decodeSingularMessageField(value: &_storage._requiredHostPorts) }()
+        case 5: try { try decoder.decodeSingularMessageField(value: &_storage._hostReach) }()
+        case 6: try { try decoder.decodeSingularMessageField(value: &_storage._dockerSocket) }()
+        case 7: try { try decoder.decodeSingularBoolField(value: &_storage._changed) }()
+        case 8: try { try decoder.decodeSingularBoolField(value: &_storage._restartNeeded) }()
+        case 9: try { try decoder.decodeSingularMessageField(value: &_storage._restart) }()
+        case 10: try { try decoder.decodeRepeatedStringField(value: &_storage._warnings) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if _storage._schemaVersion != 0 {
+        try visitor.visitSingularInt32Field(value: _storage._schemaVersion, fieldNumber: 1)
+      }
+      if _storage._running != false {
+        try visitor.visitSingularBoolField(value: _storage._running, fieldNumber: 2)
+      }
+      try { if let v = _storage._imageNames {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      } }()
+      try { if let v = _storage._requiredHostPorts {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+      } }()
+      try { if let v = _storage._hostReach {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+      } }()
+      try { if let v = _storage._dockerSocket {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+      } }()
+      if _storage._changed != false {
+        try visitor.visitSingularBoolField(value: _storage._changed, fieldNumber: 7)
+      }
+      if _storage._restartNeeded != false {
+        try visitor.visitSingularBoolField(value: _storage._restartNeeded, fieldNumber: 8)
+      }
+      try { if let v = _storage._restart {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+      } }()
+      if !_storage._warnings.isEmpty {
+        try visitor.visitRepeatedStringField(value: _storage._warnings, fieldNumber: 10)
+      }
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Micropod_V1_MachineProfile, rhs: Micropod_V1_MachineProfile) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._schemaVersion != rhs_storage._schemaVersion {return false}
+        if _storage._running != rhs_storage._running {return false}
+        if _storage._imageNames != rhs_storage._imageNames {return false}
+        if _storage._requiredHostPorts != rhs_storage._requiredHostPorts {return false}
+        if _storage._hostReach != rhs_storage._hostReach {return false}
+        if _storage._dockerSocket != rhs_storage._dockerSocket {return false}
+        if _storage._changed != rhs_storage._changed {return false}
+        if _storage._restartNeeded != rhs_storage._restartNeeded {return false}
+        if _storage._restart != rhs_storage._restart {return false}
+        if _storage._warnings != rhs_storage._warnings {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

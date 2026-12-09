@@ -163,48 +163,62 @@ public enum UpdateStateResolver {
             state.currentVersion = installedVersion ?? ComponentProbe.unknown
             return state
         }
-        if let journal, active || ![.prepared, .draining].contains(journal.phase) {
-            var result = state(.current)
-            result.operationID = journal.operation.uuidString
-            result.updatedAt = ISO8601DateFormatter().string(from: journal.updatedAt)
-            result.targetVersion = journal.target.version
-            let dedicated = journal.dedicatedRuntime ? " " + RigUpgradeEngine.dedicatedNote : ""
-            switch journal.phase {
-            case .prepared, .draining, .stopping, .swapping, .starting, .verifying, .completing:
-                result.kind = .upgrading
-                result.phase = "rig-" + journal.phase.rawValue
-                result.currentVersion = journal.source.version
-                result.reason =
-                    "Disruptive upgrade \(journal.source.version) → \(journal.target.version); jobs may be "
-                    + "interrupted." + dedicated
-                return result
-            case .rollingBack:
-                result.kind = .upgrading
-                result.phase = "rig-rolling-back"
-                result.currentVersion = journal.source.version
-                result.reason = "Restoring \(journal.source.version): \(journal.failure ?? "the upgrade failed")"
-                return result
-            case .recoveryRequired:
-                result.kind = .recoveryRequired
-                result.reason = journal.reason ?? "The rig upgrade could not finish its rollback"
-                return result
-            case .rolledBack, .refused:
-                // A release staged after the outcome replaces it.
-                if let staged, staged.stagedAt > journal.updatedAt, staged.isNewer(than: installedVersion ?? "") {
-                    break
-                }
-                result.kind = journal.phase == .refused ? .blocked : .rolledBack
-                result.reason = journal.reason ?? ""
-                return result
-            case .completed:
-                break
-            }
+        if let journal, active || ![.prepared, .draining].contains(journal.phase),
+            var result = journalState(journal, staged: staged, installedVersion: installedVersion, state: state)
+        {
+            // Relayed beyond this Mac: one line, the home directory as `~`,
+            // bounded (RigReportText).
+            result.reason = RigReportText.report(result.reason)
+            return result
         }
         guard let staged, let installedVersion, staged.isNewer(than: installedVersion) else { return nil }
         var result = state(.staged)
         result.targetVersion = staged.identity.version
         result.updatedAt = ISO8601DateFormatter().string(from: staged.stagedAt)
         return result
+    }
+
+    /// The state a journal describes; nil when a newer staged release
+    /// replaces its outcome or it completed.
+    private static func journalState(
+        _ journal: RigUpgradeJournal, staged: RigStagedRelease?, installedVersion: String?,
+        state: (Micropod_V1_UpdateState.Kind) -> Micropod_V1_UpdateState
+    ) -> Micropod_V1_UpdateState? {
+        var result = state(.current)
+        result.operationID = journal.operation.uuidString
+        result.updatedAt = ISO8601DateFormatter().string(from: journal.updatedAt)
+        result.targetVersion = journal.target.version
+        let dedicated = journal.dedicatedRuntime ? " " + RigUpgradeEngine.dedicatedNote : ""
+        switch journal.phase {
+        case .prepared, .draining, .stopping, .swapping, .starting, .verifying, .completing:
+            result.kind = .upgrading
+            result.phase = "rig-" + journal.phase.rawValue
+            result.currentVersion = journal.source.version
+            result.reason =
+                "Disruptive upgrade \(journal.source.version) → \(journal.target.version); jobs may be "
+                + "interrupted." + dedicated
+            return result
+        case .rollingBack:
+            result.kind = .upgrading
+            result.phase = "rig-rolling-back"
+            result.currentVersion = journal.source.version
+            result.reason = "Restoring \(journal.source.version): \(journal.failure ?? "the upgrade failed")"
+            return result
+        case .recoveryRequired:
+            result.kind = .recoveryRequired
+            result.reason = journal.reason ?? "The rig upgrade could not finish its rollback"
+            return result
+        case .rolledBack, .refused:
+            // A release staged after the outcome replaces it.
+            if let staged, staged.stagedAt > journal.updatedAt, staged.isNewer(than: installedVersion ?? "") {
+                return nil
+            }
+            result.kind = journal.phase == .refused ? .blocked : .rolledBack
+            result.reason = journal.reason ?? ""
+            return result
+        case .completed:
+            return nil
+        }
     }
 
     /// The rig upgrade state this account's files (and launchd) describe.

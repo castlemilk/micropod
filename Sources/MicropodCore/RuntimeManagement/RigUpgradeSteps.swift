@@ -250,13 +250,27 @@ extension RigUpgradeEngine {
         }
     }
 
-    func startAll(_ journal: RigUpgradeJournal) async throws {
+    func startAll(_ journal: inout RigUpgradeJournal) async throws {
         for service in journal.services where service.wasLoaded {
             try await environment.launch.bootstrap(URL(fileURLWithPath: service.plist), label: service.label)
             try checkpoint(journal, "bootstrap:" + service.id)
         }
         if journal.appWasRunning {
-            try await environment.app.launch(URL(fileURLWithPath: journal.appPath))
+            // What the launch came to, with times, is kept whatever it was:
+            // `update status` reports it (RigUpgradeJournal.appLaunch).
+            let started = environment.now()
+            do {
+                let happened = try await environment.app.launch(
+                    URL(fileURLWithPath: journal.appPath), controlSocket: journal.options.appControlSocket)
+                journal.appLaunch = Self.appLaunchRecord(journal.target.version, at: started, happened)
+                try save(&journal)
+            } catch let interruption as RigUpgradeInterruption {
+                throw interruption
+            } catch {
+                journal.appLaunch = Self.appLaunchRecord(journal.target.version, at: started, Self.describe(error))
+                try? save(&journal)
+                throw error
+            }
             try checkpoint(journal, "launched-app")
         }
         if journal.hvfInstalled {
@@ -265,6 +279,11 @@ extension RigUpgradeEngine {
                 drainTimeout: journal.options.drainTimeout)
             try checkpoint(journal, "activated-hvf")
         }
+    }
+
+    /// `2026-12-09T10:23:24Z 0.19.0: <what happened>`.
+    static func appLaunchRecord(_ version: String, at date: Date, _ happened: String) -> String {
+        ISO8601DateFormatter().string(from: date) + " " + version + ": " + happened
     }
 
     func verify(_ journal: inout RigUpgradeJournal) async throws {
@@ -459,7 +478,8 @@ extension RigUpgradeEngine {
         }
         if journal.appWasRunning {
             do {
-                try await environment.app.launch(URL(fileURLWithPath: journal.appPath))
+                _ = try await environment.app.launch(
+                    URL(fileURLWithPath: journal.appPath), controlSocket: journal.options.appControlSocket)
                 try checkpoint(journal, "launched-app")
             } catch let interruption as RigUpgradeInterruption {
                 throw interruption

@@ -24,8 +24,10 @@ public protocol RigAppControlling: Sendable {
     /// Ends the app and the agents it spawned from its bundle, without
     /// running the app's quit path (Sparkle installs a staged update on quit).
     func stop(_ app: URL, timeout: Duration) async throws
-    /// Launches the app when it is not running.
-    func launch(_ app: URL) async throws
+    /// Launches the app when it is not running and waits until it accepts on
+    /// `controlSocket`; returns what happened, with times, for the journal,
+    /// and throws with the same when the app does not answer.
+    func launch(_ app: URL, controlSocket: String) async throws -> String
 }
 
 /// A component as the Connect API's Ping reports it.
@@ -659,7 +661,7 @@ public struct RigUpgradeEngine: Sendable {
             // launchd reloaded and whatever app was launched since: stop it
             // all again, or start it all again, before going on.
             if [.swapping, .starting].contains(entry) { try await stopAll(journal) }
-            if entry == .verifying { try await startAll(journal) }
+            if entry == .verifying { try await startAll(&journal) }
             if journal.phase == .stopping {
                 try await stopAll(journal)
                 try transition(&journal, to: .swapping)
@@ -670,7 +672,7 @@ public struct RigUpgradeEngine: Sendable {
                 try transition(&journal, to: .starting)
             }
             if journal.phase == .starting {
-                try await startAll(journal)
+                try await startAll(&journal)
                 try transition(&journal, to: .verifying)
             }
             if journal.phase == .verifying {
@@ -680,7 +682,7 @@ public struct RigUpgradeEngine: Sendable {
         }
         if journal.phase == .completing {
             // Verified before a crash or reboot; whatever went down since comes back.
-            if entry == .completing { try await startAll(journal) }
+            if entry == .completing { try await startAll(&journal) }
             try await complete(&journal)
         }
     }

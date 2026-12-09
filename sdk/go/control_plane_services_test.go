@@ -209,6 +209,21 @@ func (c *controlPlane) ReleaseRigDrain(_ context.Context, r *connect.Request[mic
 	return connect.NewResponse(&micropodv1.RigDrainStatus{Draining: false, Drained: true, Summary: "active"}), nil
 }
 
+func (c *controlPlane) GetMachineProfile(_ context.Context, r *connect.Request[micropodv1.Empty]) (*connect.Response[micropodv1.MachineProfile], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.MachineProfile{SchemaVersion: 1, RequiredHostPorts: &micropodv1.MachineProfilePorts{Configured: []uint32{7000}}}), nil
+}
+
+func (c *controlPlane) ApplyMachineProfile(_ context.Context, r *connect.Request[micropodv1.ApplyMachineProfileRequest]) (*connect.Response[micropodv1.MachineProfile], error) {
+	c.saw(r.Spec().Procedure)
+	names := r.Msg.GetProfile().GetImageNames()
+	return connect.NewResponse(&micropodv1.MachineProfile{
+		SchemaVersion: 1, Changed: true,
+		ImageNames: &micropodv1.MachineProfileSetting{Desired: &names, Configured: names, Changed: true},
+		Restart:    &micropodv1.MachineProfileRestart{Requested: r.Msg.GetRestartIfNeeded(), IfIdle: r.Msg.GetIfIdle()},
+	}), nil
+}
+
 func (c *controlPlane) ListEngineContainerStats(_ context.Context, r *connect.Request[micropodv1.EngineStatsQuery]) (*connect.Response[micropodv1.EngineContainerStatsList], error) {
 	c.saw(r.Spec().Procedure)
 	return connect.NewResponse(&micropodv1.EngineContainerStatsList{Containers: []*micropodv1.EngineContainerStats{{Id: "c1", Family: r.Msg.GetFamily()}}}), nil
@@ -441,6 +456,20 @@ func TestClientReachesEveryControlPlaneRPC(t *testing.T) {
 			must(err)
 			if drRel.Msg.GetDraining() {
 				t.Fatalf("ReleaseRigDrain: %v", drRel.Msg)
+			}
+
+			profile, err := c.GetMachineProfile(ctx, connect.NewRequest(&micropodv1.Empty{}))
+			must(err)
+			if profile.Msg.GetSchemaVersion() != 1 || len(profile.Msg.GetRequiredHostPorts().GetConfigured()) != 1 {
+				t.Fatalf("GetMachineProfile: %v", profile.Msg)
+			}
+			family := "family"
+			applied, err := c.ApplyMachineProfile(ctx, connect.NewRequest(&micropodv1.ApplyMachineProfileRequest{
+				Profile: &micropodv1.MachineProfileSpec{ImageNames: &family, RequiredHostPorts: []uint32{8080}}, RestartIfNeeded: true, IfIdle: true,
+			}))
+			must(err)
+			if !applied.Msg.GetChanged() || applied.Msg.GetImageNames().GetConfigured() != "family" || !applied.Msg.GetRestart().GetIfIdle() {
+				t.Fatalf("ApplyMachineProfile: %v", applied.Msg)
 			}
 
 			list, err := c.ListEngineContainerStats(ctx, connect.NewRequest(&micropodv1.EngineStatsQuery{Family: "job-1"}))

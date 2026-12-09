@@ -63,6 +63,8 @@ REST_DESCRIPTIONS = {
     ("GET", "/v1/rig/drain"): "Query whether this rig is currently draining and how many active workloads remain.",
     ("POST", "/v1/rig/drain"): "Mark this rig as draining (opt-in API; optionally waits for workloads or stops remaining containers).",
     ("DELETE", "/v1/rig/drain"): "Release the rig drain flag so schedulers may resume admitting work.",
+    ("GET", "/v1/rig/profile"): "The rig profile (image names, required host ports, host reach, Docker socket policy): per setting desired, configured, applied, changed and restart needed.",
+    ("POST", "/v1/rig/profile"): "Apply a rig profile idempotently (host ports add-only; restart_if_needed, if_idle by the machine's drain status; owner API socket only).",
     ("GET", "/v1/system"): "Runtime status, versions, backend.",
     ("GET", "/v1/system/runtime"): "Current managed runtime lifecycle operation status.",
     ("POST", "/v1/system/runtime/{arg}"): "Run a managed runtime operation (install, repair, start, stop, restart, cancel, recover).",

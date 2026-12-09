@@ -82,7 +82,7 @@ before every step) under a kernel lock that only a running engine holds.
 | `draining` | Verifies the staged bundle, payload and replacements again, and that this process is signed by Micropod's team. With `--drain` (or `--drain-timeout`, `--drain-socket`), asks Cuttlefish to drain (see [The drain](#the-drain)). | nothing |
 | `stopping` | Freezes the app (SIGSTOP), so it neither respawns agents nor runs its quit path. Ends the agents it spawned from its bundle gracefully (SIGTERM, then SIGKILL after 10 s), so the API's in-process VMs, docker-shim and shared-fs tear down. Then SIGKILLs the app, and runs `launchctl bootout` for each retained service and for `dev.micropod.api`. The app never quits normally: its quit path is where Sparkle installs an update it staged for quit. | services stopped |
 | `swapping` | `renamex_np(RENAME_SWAP)` exchanges the staged bundle with `/Applications/Micropod.app`. Records, launch agents, `connect/bin/MicropodAPI`, `micropod-guest` and `connect/VERSION` are each replaced atomically. An app that is neither release (replaced by something else since prepare) is never swapped. | app and files |
-| `starting` | Bootstraps each job that was loaded. A job still loaded with another program is booted out and loaded again. Relaunches the app if it was running. Activates the staged HVF payload when the machine is installed; with `--already-drained` (the default) or `--force-undrained` it restarts the machine even while containers run. | |
+| `starting` | Bootstraps each job that was loaded. A job still loaded with another program is booted out and loaded again. Relaunches the app if it was running, and waits until it accepts on its control socket (see [Launching the app](#launching-the-app)). Activates the staged HVF payload when the machine is installed; with `--already-drained` (the default) or `--force-undrained` it restarts the machine even while containers run. | |
 | `verifying` | Runs the health gate (see [Health gate](#health-gate)) within `--health-timeout` (120 s). | |
 | `completing` | Keeps the swapped-out app as `releases/<previous>/`, releases the drain, garbage-collects. | |
 | `completed` | Terminal. | |
@@ -244,6 +244,31 @@ definition and boots itself out. `apply` follows the journal and exits 0 only
 on `completed`. `--detach` returns after the handoff, and `--foreground` runs
 the engine in the calling process instead.
 
+### Launching the app
+
+A relaunched app that shows up in the process table once may still exit, or
+hang before it opens its control socket. Before, the launcher returned at
+the first sight of the process. The health gate then failed with only `no
+control socket at ~/.micropod/app-control.sock`, and with the app's
+agents down, `~/micropod/share-cache/socket does not accept connections`.
+Neither line said what the app did. The launcher now:
+
+- waits up to 30 s for the app's single-instance lock (`~/Library/Application Support/micropod/app-instance.lock`) to be free. An app launched while the stopped one still holds it shows that one and exits at once. If the lock stays held, the launch fails, naming the PID and program that hold it;
+- launches with `open -g -n --stdout --stderr` to `~/.micropod/rig-upgrade/app.log`, so what the app writes before it exits is kept. `-n` starts an instance even while LaunchServices still counts the one just stopped;
+- waits up to 90 s for the app to accept on its control socket. An app that exits, or that is never seen running, is launched once more;
+- records what happened, with times, in the journal's `appLaunch`, for example `2026-12-09T10:23:24Z 0.19.0: ~/Applications/Micropod.app started and exited after 1.9 s; it wrote: micropod: another Micropod app is running for this user (pid 812); showing it instead; relaunched: opened its control socket 2.4 s after its launch`. An app that runs without opening its socket is recorded as `runs, no control socket after 90.0 s`.
+
+A launch that fails stops the upgrade there and rolls it back. The failure is
+what happened, not a missing socket. `micropod update status` shows the
+latest launch (`rig.appLaunch` with `--json`, the `app launch:` line
+without).
+
+The app itself now says when its control socket cannot open. A Unix socket
+listener that cannot bind its path waits for ever instead of failing, so the
+app ran without the socket and said nothing. It now writes the reason to
+its stderr, which the launcher keeps, and opens the socket again up to five
+times.
+
 ## UpdateState
 
 The Connect API (Ping, GetSystem, GetUpdateState) and `micropod update
@@ -258,6 +283,11 @@ of these are scope `desktop`:
 
 An upgrade in flight outranks every other state. Its outcome, or a staged
 release, outranks a desktop that is merely current or unobservable.
+
+A rig coordinator relays these reasons beyond the Mac and withholds a detail
+that names a home directory or runs long. So the reason is reported on one
+line, with the account's home directory written as `~`, and at most 480
+bytes, cut with `…`.
 
 ## Retention
 
