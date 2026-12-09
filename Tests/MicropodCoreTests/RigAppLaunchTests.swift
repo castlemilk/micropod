@@ -156,6 +156,18 @@ final class RigAppLaunchTests: XCTestCase {
         }
     }
 
+    /// The seconds `pattern`'s one group reads in `text`.
+    private func seconds(in text: String, _ pattern: String, file: StaticString = #filePath, line: UInt = #line)
+        throws -> Double
+    {
+        let expression = try NSRegularExpression(pattern: pattern)
+        let match = try XCTUnwrap(
+            expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), text, file: file,
+            line: line)
+        let group = try XCTUnwrap(Range(match.range(at: 1), in: text), file: file, line: line)
+        return try XCTUnwrap(Double(text[group]), file: file, line: line)
+    }
+
     /// What is reported beyond the Mac is in closed words: no output of the
     /// app, no path, no "; ".
     private func assertReportable(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -196,7 +208,9 @@ final class RigAppLaunchTests: XCTestCase {
         let start = ContinuousClock.now
         let failureFound = await failure { try await processes.launch(app, controlSocket: socket, budget: .seconds(5)) }
         let failure = try XCTUnwrap(failureFound)
-        XCTAssertTrue(failure.reported.contains("ran 0.6 s without opening its control socket"), failure.reported)
+        // At least readyTimeout (0.6 s); a busy runner polls a little past it.
+        XCTAssertGreaterThanOrEqual(
+            try seconds(in: failure.reported, #"ran (\d+\.\d) s without opening its control socket"#), 0.6)
         assertReportable(failure.reported)
         XCTAssertTrue(failure.detail.contains("it wrote: micropod: waiting for the store"), failure.detail)
         XCTAssertFalse(failure.reported.contains("Launched again"), failure.reported)
@@ -323,7 +337,8 @@ final class RigAppLaunchTests: XCTestCase {
         let (processes, scripted) = launcher([.neverRuns, .neverRuns])
         let failureFound = await failure { try await processes.launch(app, controlSocket: socket, budget: .seconds(5)) }
         let failure = try XCTUnwrap(failureFound)
-        XCTAssertTrue(failure.reported.contains("was not seen running within 0.3 s of its launch"), failure.reported)
+        XCTAssertGreaterThanOrEqual(
+            try seconds(in: failure.reported, #"was not seen running within (\d+\.\d) s of its launch"#), 0.3)
         XCTAssertEqual(scripted.opens, 2)
     }
 
