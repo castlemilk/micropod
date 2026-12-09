@@ -27,6 +27,17 @@ type slowPullImages struct {
 	release chan struct{}
 }
 
+// absentImage is an image CRI does not have: an inspect of it answers 404
+// from CRI's status alone.
+const absentImage = "absent:1"
+
+func (f slowPullImages) ImageStatus(ctx context.Context, req *cri.ImageStatusRequest, opts ...grpc.CallOption) (*cri.ImageStatusResponse, error) {
+	if req.GetImage().GetImage() == absentImage {
+		return &cri.ImageStatusResponse{}, nil
+	}
+	return f.dockerHealthTestImages.ImageStatus(ctx, req, opts...)
+}
+
 func (f slowPullImages) PullImage(ctx context.Context, req *cri.PullImageRequest, _ ...grpc.CallOption) (*cri.PullImageResponse, error) {
 	f.started <- req.GetImage().GetImage()
 	select {
@@ -213,8 +224,11 @@ func TestAnotherJobsCreateAndInspectGoOnWhileAFamilysNamesWaitForAPull(t *testin
 	t.Cleanup(func() { os.RemoveAll(other.dir()) })
 	within(t, "an image inspect while a family's names wait for a pull", func() {
 		w := httptest.NewRecorder()
-		_ = f.s.images(w, httptest.NewRequest(http.MethodGet, "/images/alpine:3.23/json", nil), "alpine:3.23/json")
+		err = f.s.images(w, httptest.NewRequest(http.MethodGet, "/images/"+absentImage+"/json", nil), absentImage+"/json")
 	})
+	if apiCode(err) != http.StatusNotFound {
+		t.Fatalf("inspect of an absent image while a family's names wait for a pull: %v, want 404", err)
+	}
 	select {
 	case err := <-removed:
 		t.Fatalf("the family's names went while the pull ran: %v", err)
