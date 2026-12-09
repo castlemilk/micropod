@@ -952,7 +952,6 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	imageCtx, imageSpan := lifecycleStep(ctx, "image.resolve")
 	img, err := s.createImage(imageCtx, spec.Image, platform)
 	endStep(imageSpan, err)
-	releaseImage() // DO NOT MERGE: the create no longer holds its image until its container is the engine's
 	if err != nil {
 		return nil, err
 	}
