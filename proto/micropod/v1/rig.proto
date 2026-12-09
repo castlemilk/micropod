@@ -144,6 +144,8 @@ service RigService {
   // running machine does it: the cache policy's image names and Docker
   // socket policy, the host ports containers reach and host reach. Never
   // boots anything; what `micropod machine profile show --json` prints.
+  // Accepted only on the owner's private API socket: it says what this Mac
+  // exposes to its containers.
   rpc GetMachineProfile(Empty) returns (MachineProfile);
   // Apply a rig profile (POST /v1/rig/profile): each setting it names is set
   // as its own command sets it (`micropod machine cache policy
@@ -152,8 +154,11 @@ service RigService {
   // profile applied again changes nothing. Host ports are only added. The
   // cache policy applies at once; host ports and host reach at the next
   // start, which `restart_if_needed` brings now, and with `if_idle` only
-  // while the machine runs nothing (its drain status). Accepted only on the
-  // owner's private API socket: host ports and host reach expose this Mac.
+  // while the machine runs nothing: a drain closes admission, the engine is
+  // asked what runs (no answer is busy), it restarts and the drain is
+  // released. A change that loosens what containers reach must be named in
+  // `allow_loosen`, and is logged. Accepted only on the owner's private API
+  // socket: host ports and host reach expose this Mac.
   // What `micropod machine profile apply --json` prints.
   rpc ApplyMachineProfile(ApplyMachineProfileRequest) returns (MachineProfile);
 }
@@ -890,7 +895,9 @@ message DrainRigRequest {
 
 message RigDrainStatus {
   bool draining = 1;
-  // True when the machine is stopped or has zero active containers and sessions.
+  // True when the machine is stopped, or its engine answered that nothing
+  // runs: no container, reaper session, image pull, load or create, and no
+  // build. An engine that does not answer is never drained (probe_error).
   bool drained = 2;
   optional string reason = 3;
   optional string operation_id = 4;
@@ -902,6 +909,14 @@ message RigDrainStatus {
   int32 active_sessions = 8;
   bool machine_running = 9;
   string summary = 10;
+  // Why the engine could not say what runs (it did not answer in time, or
+  // answered an error); drained is false then.
+  optional string probe_error = 11;
+  // Image pulls, loads and creates in flight or waiting on the engine's
+  // image lock.
+  int32 active_image_operations = 12;
+  // Builds solving through the engine's Docker socket.
+  int32 active_builds = 13;
 }
 
 // What a rig profile sets: each field left out is left as it is.
@@ -915,6 +930,11 @@ message MachineProfileSpec {
   optional string host_reach = 3;
   // trusted or any (machine.json cache.dockerSocket).
   optional string docker_socket = 4;
+  // The settings this profile may loosen: required_host_ports (a port not
+  // yet allowed), host_reach (to allow), docker_socket (to any), each by its
+  // JSON name (requiredHostPorts, hostReach, dockerSocket). A change that
+  // loosens a setting not named here is refused (failed_precondition).
+  repeated string allow_loosen = 5;
 }
 
 message ApplyMachineProfileRequest {
@@ -940,6 +960,9 @@ message MachineProfileSetting {
   bool restart_needed = 5;
   // When and how it applies, in one line.
   string applies = 6;
+  // The running machine reported `applied`: its engine for image names and
+  // the Docker socket, its VMM's supervisor for host reach.
+  bool applied_known = 7;
 }
 
 // The host ports of the rig profile.
@@ -987,4 +1010,6 @@ message MachineProfile {
   MachineProfileRestart restart = 9;
   // What the change exposes, in plain words.
   repeated string warnings = 10;
+  // The settings this call loosened (each named in allow_loosen).
+  repeated string loosened = 11;
 }

@@ -311,7 +311,7 @@ enum HardReplaceUpgrade {
                     restarted.append("Micropod.app")
                 } else if isRealHome {
                     _ = try? await RigAppProcesses().launch(
-                        installedBundle, controlSocket: AppControlClient.defaultSocketPath)
+                        installedBundle, controlSocket: AppControlClient.defaultSocketPath, budget: .seconds(120))
                     restarted.append("Micropod.app")
                 }
             }

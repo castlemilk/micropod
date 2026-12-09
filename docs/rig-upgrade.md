@@ -254,20 +254,38 @@ agents down, `~/micropod/share-cache/socket does not accept connections`.
 Neither line said what the app did. The launcher now:
 
 - waits up to 30 s for the app's single-instance lock (`~/Library/Application Support/micropod/app-instance.lock`) to be free. An app launched while the stopped one still holds it shows that one and exits at once. If the lock stays held, the launch fails, naming the PID and program that hold it;
-- launches with `open -g -n --stdout --stderr` to `~/.micropod/rig-upgrade/app.log`, so what the app writes before it exits is kept. `-n` starts an instance even while LaunchServices still counts the one just stopped;
-- waits up to 90 s for the app to accept on its control socket. An app that exits, or that is never seen running, is launched once more;
-- records what happened, with times, in the journal's `appLaunch`, for example `2026-12-09T10:23:24Z 0.19.0: ~/Applications/Micropod.app started and exited after 1.9 s; it wrote: micropod: another Micropod app is running for this user (pid 812); showing it instead; relaunched: opened its control socket 2.4 s after its launch`. An app that runs without opening its socket is recorded as `runs, no control socket after 90.0 s`.
+- launches with `open -g -n`. `-n` starts an instance even while LaunchServices still counts the one just stopped. When the bundle declares `MicropodLaunchOutputUntilReady` in its Info.plist (releases from this one on), its stdout and stderr are appended to `~/.micropod/rig-upgrade/app.log`, with `MICROPOD_APP_OUTPUT=until-control-socket` in its environment. Once its control socket is up, the app points both at `/dev/null`, so the log holds what it wrote while starting and does not grow while it runs. An older bundle is launched without the log;
+- waits up to 90 s for the app to accept on its control socket. An app that exits, or that is never seen running within 15 s, is launched once more;
+- before it calls a launch failed, checks whether any instance of the bundle holds the single-instance lock and accepts on the control socket. A first launch slow to appear can take the lock while the second exits; the app is up, and the launch succeeds;
+- records what happened, with times, in the journal's `appLaunch`, for example `2026-12-09T10:23:24Z 0.19.0: ~/Applications/Micropod.app exited 1.9 s after its launch; it wrote: micropod: another Micropod app is running for this user (pid 812); showing it instead; relaunched: opened its control socket 2.4 s after its launch`.
 
-A launch that fails stops the upgrade there and rolls it back. The failure is
-what happened, not a missing socket. `micropod update status` shows the
-latest launch (`rig.appLaunch` with `--json`, the `app launch:` line
-without).
+What the app wrote stays on the Mac: in the journal's `appLaunch`, which `micropod update status` shows (`rig.appLaunch` with `--json`, the `app launch:` line without). A launch that fails stops the upgrade there and rolls it back. The failure the journal records, and that `GetUpdateState` reports as the rollback reason, holds only what happened and when, in fixed words, for example `The app exited 1.9 s after its launch. Launched again, it was not seen running within 15.0 s of its launch. What it wrote is kept on the rig: micropod update status shows it.` It holds no output of the app, no path and no `; `.
+
+#### How long a launch can take
+
+One launch, all its waits together, is bounded by the upgrade's `--health-timeout` (120 s by default, at least 10 s), and the relaunch of the old app during a rollback by the same timeout, at most 60 s. Within that bound:
+
+| What the app does | The launcher waits |
+|---|---|
+| opens its control socket | until it does |
+| runs and never opens its control socket | 90 s, then fails (the health gate waited 120 s for it before) |
+| exits at launch, twice | a few seconds each, then fails |
+| is not seen running | 15 s, launches again, at most 15 s more, then fails |
+| finds the single-instance lock held | up to 30 s, then fails |
+
+The longest a failed upgrade keeps the app and engine out of service, counting only these waits, is 7 minutes: the launch (120 s) and the health gate (120 s) of the upgrade, then the relaunch of the old app (60 s) and the health gate of the rollback (120 s). The usual failure, an app that never opens its control socket, waits 90 s, and the rollback then waits only for the old app to come back. Before the launcher waited, the same waits came to 4 minutes (the two health gates), but the usual failure waited the whole 120 s of the first gate.
 
 The app itself now says when its control socket cannot open. A Unix socket
 listener that cannot bind its path waits for ever instead of failing, so the
-app ran without the socket and said nothing. It now writes the reason to
-its stderr, which the launcher keeps, and opens the socket again up to five
-times.
+app ran without the socket and said nothing. It now retries for as long as
+it runs, 1 s after the first failure and doubling to at most 60 s between
+attempts, and logs the first five failures and every tenth after. Each
+failure is written to `~/.micropod/app-control.sock.failure.json` (since
+when, how many attempts, the error, when it tries next), and removed once
+the socket opens. `micropod status` shows it on its `app:` line
+(`app.controlSocketFailure` with `--json`), and `micropod doctor` as the
+`app-control-socket` check: neither can ask the app over the socket that
+failed.
 
 ## UpdateState
 

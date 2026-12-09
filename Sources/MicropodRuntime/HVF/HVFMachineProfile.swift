@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import MicropodCore
 
@@ -19,15 +20,23 @@ import MicropodCore
 ///
 /// Each setting is set as its own command sets it, all in one machine.json
 /// write, and only when it differs: applying a profile again changes nothing.
-/// The report says, per setting, what the profile asked (`desired`), what
-/// machine.json holds (`configured`), what the running machine does
-/// (`applied`), whether this call wrote it (`changed`), and whether the
-/// running machine waits for a restart to do it (`restartNeeded`). With
+/// A change that loosens what containers reach (a new host port, host reach
+/// `allow`, Docker socket `any`) is made only when the profile names that
+/// setting in `allowLoosen`, and is logged. The report says, per setting,
+/// what the profile asked (`desired`), what machine.json holds
+/// (`configured`), what the running machine does (`applied`, from the
+/// engine, or unknown), whether this call wrote it (`changed`), and whether
+/// the running machine waits for a restart to do it (`restartNeeded`). With
 /// `restartIfNeeded` the machine restarts when one is needed, and with
-/// `ifIdle` only while it runs nothing, by its own drain status.
+/// `ifIdle` only while nothing runs: a drain closes admission, the engine is
+/// asked what runs (no answer counts as busy), then it restarts and the drain
+/// is released.
 public enum HVFMachineProfile {
     /// The schema of the report and of a profile document.
     public static let schemaVersion = 1
+    /// The settings a profile can loosen, which it must name in `allowLoosen`
+    /// to do so.
+    public static let loosenable = ["requiredHostPorts", "hostReach", "dockerSocket"]
 
     /// A profile: what each setting should be; nil leaves it as it is.
     public struct Spec: Codable, Sendable, Equatable {
@@ -35,25 +44,31 @@ public enum HVFMachineProfile {
         public var requiredHostPorts: [UInt16]?
         public var hostReach: String?
         public var dockerSocket: String?
+        /// The settings this profile may loosen (`loosenable`).
+        public var allowLoosen: [String]?
 
         public init(
             imageNames: String? = nil, requiredHostPorts: [UInt16]? = nil, hostReach: String? = nil,
-            dockerSocket: String? = nil
+            dockerSocket: String? = nil, allowLoosen: [String]? = nil
         ) {
             self.imageNames = imageNames
             self.requiredHostPorts = requiredHostPorts
             self.hostReach = hostReach
             self.dockerSocket = dockerSocket
+            self.allowLoosen = allowLoosen
         }
 
-        public var isEmpty: Bool { self == Spec() }
+        /// It names no setting (`allowLoosen` alone sets nothing).
+        public var isEmpty: Bool {
+            imageNames == nil && requiredHostPorts == nil && hostReach == nil && dockerSocket == nil
+        }
 
         static let keys: Set<String> = [
-            "schemaVersion", "imageNames", "requiredHostPorts", "hostReach", "dockerSocket",
+            "schemaVersion", "imageNames", "requiredHostPorts", "hostReach", "dockerSocket", "allowLoosen",
         ]
 
         /// A profile document: a JSON object with these keys and no others,
-        /// `schemaVersion` 1 when present.
+        /// `schemaVersion` 1 when present, every port in 1…65535.
         public static func decode(_ data: Data) throws -> Spec {
             guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw MicropodError.message("invalidArgument: a machine profile is a JSON object")
@@ -68,6 +83,9 @@ public enum HVFMachineProfile {
                 throw MicropodError.message(
                     "invalidArgument: this Micropod reads machine profile schemaVersion \(schemaVersion), not \(version)"
                 )
+            }
+            if let ports = object["requiredHostPorts"] as? [Any] {
+                _ = try HVFMachineProfile.ports(ports.map { ($0 as? NSNumber)?.int64Value ?? -1 })
             }
             do {
                 return try JSONDecoder().decode(Spec.self, from: data)
@@ -87,6 +105,27 @@ public enum HVFMachineProfile {
             try check(imageNames, "imageNames", HVFMachineCachePolicy.ImageNames.allCases.map(\.rawValue))
             try check(hostReach, "hostReach", HVFHostReachPlan.settings)
             try check(dockerSocket, "dockerSocket", HVFMachineCachePolicy.DockerSocket.allCases.map(\.rawValue))
+            for name in allowLoosen ?? [] where !loosenable.contains(name) {
+                throw MicropodError.message(
+                    "invalidArgument: allowLoosen names \(loosenable.joined(separator: ", ")), not '\(name)'; "
+                        + "nothing was written")
+            }
+            if let ports = requiredHostPorts, ports.contains(0) {
+                throw MicropodError.message(
+                    "invalidArgument: requiredHostPorts: 0 is not a TCP port; nothing was written")
+            }
+        }
+    }
+
+    /// Ports as TCP ports: each in 1…65535, refused otherwise (never clamped:
+    /// 70000 is not 65535).
+    public static func ports(_ values: [Int64]) throws -> [UInt16] {
+        try values.map { value in
+            guard value >= 1, value <= 65535 else {
+                throw MicropodError.message(
+                    "invalidArgument: requiredHostPorts: \(value) is not a TCP port (1-65535); nothing was written")
+            }
+            return UInt16(value)
         }
     }
 
@@ -96,8 +135,12 @@ public enum HVFMachineProfile {
         public var desired: String?
         /// What machine.json holds (its default when absent).
         public var configured: String
-        /// What the running machine does; nil while it is not running.
+        /// What the running machine does, as the engine (or the VMM's
+        /// supervisor) reports it; nil while it is not running or when it
+        /// did not say.
         public var applied: String?
+        /// The running machine reported `applied`.
+        public var appliedKnown: Bool
         /// This call wrote it.
         public var changed: Bool
         /// The running machine does otherwise until it restarts.
@@ -130,7 +173,8 @@ public enum HVFMachineProfile {
         public var ifIdle: Bool
         /// The machine was restarted.
         public var performed: Bool
-        /// Why it was not, though one was needed (the machine runs work).
+        /// Why it was not, though one was needed (the machine runs work, or
+        /// the engine could not say what runs).
         public var deferred: String?
     }
 
@@ -147,6 +191,8 @@ public enum HVFMachineProfile {
         /// The running machine waits for a restart to do what machine.json says.
         public var restartNeeded: Bool
         public var restart: Restart?
+        /// What this call loosened (each named in `allowLoosen`).
+        public var loosened: [String]
         /// What the change opened, in plain words.
         public var warnings: [String]
     }
@@ -154,10 +200,13 @@ public enum HVFMachineProfile {
     // MARK: Read
 
     /// The profile as machine.json and the running machine hold it, `spec`
-    /// as desired. `changed` names what this call wrote.
+    /// as desired. `enginePolicy`: the cache policy the running engine
+    /// reports it applies (`enginePolicy(client:)`); without it the image
+    /// names and Docker socket the machine applies are unknown.
     public static func report(
         layout: HVFMachineLayout, config: HVFMachineConfig, status: HVFMachineStatus, spec: Spec = Spec(),
-        changed: Set<String> = [], added: [UInt16] = [], warnings: [String] = [],
+        changed: Set<String> = [], added: [UInt16] = [], loosened: [String] = [], warnings: [String] = [],
+        enginePolicy: HVFMachineCachePolicy? = nil,
         hostReachSupport: (URL) -> HVFVMMFlagSupport = { HVFVMMFeatures.hostReach(vmm: $0) }
     ) -> Report {
         let alive = status.supervisorAlive
@@ -167,18 +216,17 @@ public enum HVFMachineProfile {
             running
             ? "applied at once: the running engine reads the policy as it changes"
             : "the machine is not running: its next start applies it"
+        let engine = running ? enginePolicy : nil
 
-        let imageApplied = HVFMachineCachePolicy.appliedImageNames(layout: layout)
         let images = Setting(
             desired: spec.imageNames, configured: policy.effectiveImageNames.rawValue,
-            applied: running ? imageApplied?.rawValue : nil, changed: changed.contains("imageNames"),
-            restartNeeded: false, applies: atOnce)
+            applied: engine?.effectiveImageNames.rawValue, appliedKnown: engine != nil,
+            changed: changed.contains("imageNames"), restartNeeded: false, applies: atOnce)
 
-        let socketApplied = HVFMachineCachePolicy.appliedDockerSocket(layout: layout)
         let socket = Setting(
             desired: spec.dockerSocket, configured: policy.effectiveDockerSocket.rawValue,
-            applied: running ? socketApplied?.rawValue : nil, changed: changed.contains("dockerSocket"),
-            restartNeeded: false, applies: atOnce)
+            applied: engine?.effectiveDockerSocket.rawValue, appliedKnown: engine != nil,
+            changed: changed.contains("dockerSocket"), restartNeeded: false, applies: atOnce)
 
         let portsReport = HVFHostPortsReport(
             config: config, state: status.state, supervisorAlive: alive, file: layout.config, added: added,
@@ -191,15 +239,35 @@ public enum HVFMachineProfile {
         let reachReport = HVFHostReachReport(
             layout: layout, config: config, state: status.state, supervisorAlive: alive,
             changed: changed.contains("hostReach"), support: hostReachSupport)
+        let reachApplied = reachReport.now.map(Self.reachWord)
         let reach = Setting(
-            desired: spec.hostReach, configured: reachReport.setting, applied: reachReport.now.map(Self.reachWord),
-            changed: changed.contains("hostReach"), restartNeeded: reachReport.restartPending,
-            applies: reachReport.applies)
+            desired: spec.hostReach, configured: reachReport.setting, applied: reachApplied,
+            appliedKnown: reachApplied != nil && reachApplied != "unknown", changed: changed.contains("hostReach"),
+            restartNeeded: reachReport.restartPending, applies: reachReport.applies)
 
         return Report(
             schemaVersion: schemaVersion, running: running, imageNames: images, requiredHostPorts: ports,
             hostReach: reach, dockerSocket: socket, changed: !changed.isEmpty,
-            restartNeeded: ports.restartNeeded || reach.restartNeeded, restart: nil, warnings: warnings)
+            restartNeeded: ports.restartNeeded || reach.restartNeeded, restart: nil, loosened: loosened,
+            warnings: warnings)
+    }
+
+    /// `report` with what the running engine says it applies.
+    public static func withEngine(_ report: Report, policy: HVFMachineCachePolicy?) -> Report {
+        var result = report
+        guard report.running, let policy else { return result }
+        result.imageNames.applied = policy.effectiveImageNames.rawValue
+        result.imageNames.appliedKnown = true
+        result.dockerSocket.applied = policy.effectiveDockerSocket.rawValue
+        result.dockerSocket.appliedKnown = true
+        return result
+    }
+
+    /// The cache policy the running engine reports it applies (its
+    /// `/micropod/caches`), nil when it does not answer.
+    public static func enginePolicy(client: HVFMachineClient) async -> HVFMachineCachePolicy? {
+        guard HVFFileLock.isHeld(client.layout.supervisorLock) else { return nil }
+        return try? await client.cacheInspection(includeStats: false, timeout: .seconds(3)).policy
     }
 
     /// `refuse`, `allow` or `unknown`, from the `host reach:` line the
@@ -213,35 +281,50 @@ public enum HVFMachineProfile {
     // MARK: Apply
 
     /// Writes what `spec` changes, in one machine.json write under its
-    /// writer lock, and returns the report. The cache policy's guest copy is
-    /// rendered first when a supervisor holds the machine (the running
-    /// engine reads it at once), and put back if machine.json cannot be
-    /// saved. Nothing is restarted here (`restartIfNeeded`).
+    /// writer lock, and returns the report. A change that loosens a setting
+    /// the profile does not name in `allowLoosen` is refused, naming what
+    /// would loosen, and nothing is written; each loosening made is logged
+    /// (`<root>/logs/machine-profile.log`, with `origin`). The cache policy's
+    /// guest copy is rendered first when a supervisor holds the machine (the
+    /// running engine reads it at once), and put back if machine.json cannot
+    /// be saved. Nothing is restarted here (`restartIfNeeded`).
     public static func apply(
         _ spec: Spec, layout: HVFMachineLayout, status: @escaping () -> HVFMachineStatus,
+        origin: String = "machine profile",
         hostReachSupport: @escaping (URL) -> HVFVMMFlagSupport = { HVFVMMFeatures.hostReach(vmm: $0) }
     ) throws -> Report {
         try spec.validate()
         if layout.installInProgress { throw layout.installInProgressError() }
         let alive = status().supervisorAlive
+        let permitted = Set(spec.allowLoosen ?? [])
         var changed: Set<String> = []
         var added: [UInt16] = []
+        var loosened: [String] = []
         var warnings: [String] = []
         let config: HVFMachineConfig = try HVFMachineConfig.withConfigLock(layout) {
             let before = try HVFMachineConfig.load(from: layout.config)
             var config = before
+            var loosening: [(setting: String, what: String)] = []
             if let ports = spec.requiredHostPorts, !ports.isEmpty {
                 (config, added) = try HVFMachineHostAccess.allowing(ports, in: config)
                 if !added.isEmpty {
                     changed.insert("requiredHostPorts")
                     warnings += added.map(HVFMachineHostAccess.portExposure)
+                    loosening.append(
+                        (
+                            "requiredHostPorts",
+                            "host ports " + added.map(String.init).joined(separator: ", ") + " opened"
+                        ))
                 }
             }
             if let reach = spec.hostReach, reach != (config.hostReach ?? "refuse") || config.hostReach == nil {
-                let loosened = reach == "allow" && config.hostReach != "allow"
+                let loosens = reach == "allow" && config.hostReach != "allow"
                 config = try HVFMachineHostAccess.settingHostReach(reach, in: config)
                 if config.hostReach != before.hostReach { changed.insert("hostReach") }
-                if loosened { warnings.append(HVFMachineHostAccess.hostReachAllowExposure) }
+                if loosens {
+                    warnings.append(HVFMachineHostAccess.hostReachAllowExposure)
+                    loosening.append(("hostReach", "host reach \(before.hostReach ?? "refuse") → allow"))
+                }
             }
             let policyBefore = config.effectiveCachePolicy
             var policy = policyBefore
@@ -256,6 +339,18 @@ public enum HVFMachineProfile {
             {
                 policy.dockerSocket = socket
                 changed.insert("dockerSocket")
+                if socket == .any {
+                    loosening.append(
+                        ("dockerSocket", "Docker socket \(policyBefore.effectiveDockerSocket.rawValue) → any"))
+                }
+            }
+            let refused = loosening.filter { !permitted.contains($0.setting) }
+            guard refused.isEmpty else {
+                throw MicropodError.message(
+                    "failedPrecondition: the profile would loosen what containers reach ("
+                        + refused.map(\.what).joined(separator: ", ") + "): name "
+                        + Array(Set(refused.map(\.setting))).sorted().joined(separator: ", ")
+                        + " in allowLoosen to allow it; nothing was written")
             }
             let policyChanged = policy != policyBefore
             if policyChanged {
@@ -272,35 +367,108 @@ public enum HVFMachineProfile {
                 if policyChanged, alive { try? HVFMachineCachePolicy.write(policyBefore, layout: layout) }
                 throw error
             }
+            loosened = loosening.map(\.setting)
+            for change in loosening { log("\(origin): loosened \(change.what)", layout: layout) }
             return config
         }
         return report(
             layout: layout, config: config, status: status(), spec: spec, changed: changed, added: added,
-            warnings: warnings, hostReachSupport: hostReachSupport)
+            loosened: loosened, warnings: warnings, hostReachSupport: hostReachSupport)
     }
 
-    /// With `report` needing a restart, restarts the machine (`restart`);
-    /// with `ifIdle`, only when `busy` (the machine's own drain status: the
-    /// containers and exec sessions it runs) says nothing runs. Returns the
-    /// report the machine gives after, with `restart` filled in.
+    /// Where loosenings are logged.
+    public static func logURL(_ layout: HVFMachineLayout) -> URL {
+        layout.logsDirectory.appendingPathComponent("machine-profile.log")
+    }
+
+    static func log(_ line: String, layout: HVFMachineLayout) {
+        let url = logURL(layout)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = Darwin.open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        HVFFiles.writeBestEffort(Data("\(ISO8601DateFormatter().string(from: Date())) \(line)\n".utf8), to: fd)
+    }
+
+    // MARK: Restart
+
+    /// How a restart that waits for an idle machine keeps it idle: `close`
+    /// closes admission (a drain), `busy` says what runs (nil when nothing
+    /// does; any failure to tell is busy), `release` opens admission again.
+    public struct Admission: Sendable {
+        public var close: @Sendable () async throws -> Void
+        public var busy: @Sendable () async -> String?
+        public var release: @Sendable () async -> Void
+
+        public init(
+            close: @escaping @Sendable () async throws -> Void, busy: @escaping @Sendable () async -> String?,
+            release: @escaping @Sendable () async -> Void
+        ) {
+            self.close = close
+            self.busy = busy
+            self.release = release
+        }
+
+        /// Through the machine's own drain: one this call sets is released
+        /// after, and only it; a drain already in place is left as it is.
+        /// What runs is asked of the engine directly, and an engine that does
+        /// not answer is busy.
+        public static func drain(client: HVFMachineClient) -> Admission {
+            let layout = client.layout
+            let operation = "machine-profile-" + UUID().uuidString.prefix(8).lowercased()
+            let owned = LockedFlag()
+            return Admission(
+                close: {
+                    guard !HVFMachineDrain.isDraining(layout: layout) else { return }
+                    _ = try await HVFMachineDrain.drain(
+                        layout: layout, reason: "machine profile: restarting to apply host ports or host reach",
+                        operationID: operation, ttl: .seconds(600), client: client)
+                    owned.set()
+                },
+                busy: { await HVFMachineProfile.busy(client: client) },
+                release: {
+                    if owned.value { HVFMachineDrain.releaseIfOwned(layout: layout, operationID: operation) }
+                })
+        }
+    }
+
+    /// With `report` needing a restart, restarts the machine (`restart`).
+    /// With `ifIdle`, admission is closed first, then the machine is asked
+    /// what runs: anything (containers, exec sessions, image pulls, loads and
+    /// creates in flight, builds), or no answer, defers the restart; admission
+    /// is opened again after. Returns the report the machine gives after,
+    /// with `restart` filled in.
     public static func restartIfNeeded(
-        _ report: Report, ifIdle: Bool, busy: () async -> String?, restart: () async throws -> Void,
-        reread: () -> Report
+        _ report: Report, ifIdle: Bool, admission: Admission, restart: () async throws -> Void,
+        reread: () async -> Report
     ) async throws -> Report {
         var result = report
         guard report.running, report.restartNeeded else {
             result.restart = Restart(requested: true, ifIdle: ifIdle, performed: false, deferred: nil)
             return result
         }
-        if ifIdle, let busy = await busy() {
-            result.restart = Restart(
-                requested: true, ifIdle: true, performed: false,
-                deferred: "the machine is not idle (\(busy)); the change waits for its next restart")
-            return result
+        if ifIdle {
+            try await admission.close()
+            if let busy = await admission.busy() {
+                await admission.release()
+                result.restart = Restart(
+                    requested: true, ifIdle: true, performed: false,
+                    deferred: "the machine is not idle (\(busy)); the change waits for its next restart")
+                return result
+            }
+            do {
+                try await restart()
+            } catch {
+                await admission.release()
+                throw error
+            }
+            await admission.release()
+        } else {
+            try await restart()
         }
-        try await restart()
-        result = reread()
+        result = await reread()
         result.changed = report.changed
+        result.loosened = report.loosened
         result.requiredHostPorts.changed = report.requiredHostPorts.changed
         result.requiredHostPorts.added = report.requiredHostPorts.added
         result.requiredHostPorts.desired = report.requiredHostPorts.desired
@@ -313,43 +481,41 @@ public enum HVFMachineProfile {
         return result
     }
 
-    /// Whether the machine runs anything, by its own drain status: nil when
-    /// idle (or stopped), what runs otherwise.
-    public static func busy(layout: HVFMachineLayout, client: HVFMachineClient, hook: HVFMachineDrain.WorkloadsHook?)
-        async -> String?
-    {
-        let status = await HVFMachineDrain.status(layout: layout, client: client, hook: hook)
-        guard status.machineRunning, !status.drained else { return nil }
-        return status.summary
+    /// What the running machine runs, asked of its engine (`HVFGuestWorkloadDrain`):
+    /// nil when it runs nothing or is not running; what runs otherwise, and
+    /// "could not tell" when the engine does not answer (a busy or stalled
+    /// engine answers late, and is not idle).
+    public static func busy(client: HVFMachineClient, probe: (any HVFDrainCoordinating)? = nil) async -> String? {
+        guard HVFFileLock.isHeld(client.layout.supervisorLock) else { return nil }
+        do {
+            let workloads = try await (probe ?? HVFGuestWorkloadDrain(client: client)).activeWorkloads()
+            return workloads.total > 0 ? workloads.summary : nil
+        } catch {
+            return "could not tell what runs: \(error.localizedDescription)"
+        }
     }
 }
 
-extension HVFMachineCachePolicy {
-    /// The Docker socket policy the running machine's guest applies, read
-    /// from the policy file it reads as the guest reads it: absent means
-    /// `trusted`, and so does a file it cannot read (it fails closed). nil
-    /// while no supervisor holds the machine.
-    public static func appliedDockerSocket(layout: HVFMachineLayout) -> DockerSocket? {
-        guard HVFFileLock.isHeld(layout.supervisorLock) else { return nil }
-        guard let data = try? Data(contentsOf: layout.cachePolicyFile),
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let raw = object["dockerSocket"] as? String
-        else { return .trusted }
-        return DockerSocket(rawValue: raw) ?? .trusted
-    }
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    func set() { lock.withLock { flag = true } }
+    var value: Bool { lock.withLock { flag } }
 }
 
 // MARK: - RigService messages
 
 extension HVFMachineProfile.Spec {
-    /// A profile as `ApplyMachineProfile` names it.
-    public init(_ message: Micropod_V1_MachineProfileSpec) {
+    /// A profile as `ApplyMachineProfile` names it; a port out of range is
+    /// refused, never clamped.
+    public init(_ message: Micropod_V1_MachineProfileSpec) throws {
         self.init(
             imageNames: message.hasImageNames ? message.imageNames : nil,
             requiredHostPorts: message.requiredHostPorts.isEmpty
-                ? nil : message.requiredHostPorts.map { UInt16(clamping: $0) },
+                ? nil : try HVFMachineProfile.ports(message.requiredHostPorts.map { Int64($0) }),
             hostReach: message.hasHostReach ? message.hostReach : nil,
-            dockerSocket: message.hasDockerSocket ? message.dockerSocket : nil)
+            dockerSocket: message.hasDockerSocket ? message.dockerSocket : nil,
+            allowLoosen: message.allowLoosen.isEmpty ? nil : message.allowLoosen)
     }
 }
 
@@ -362,6 +528,7 @@ extension HVFMachineProfile.Report {
                 if let desired = s.desired { $0.desired = desired }
                 $0.configured = s.configured
                 if let applied = s.applied { $0.applied = applied }
+                $0.appliedKnown = s.appliedKnown
                 $0.changed = s.changed
                 $0.restartNeeded = s.restartNeeded
                 $0.applies = s.applies
@@ -393,6 +560,7 @@ extension HVFMachineProfile.Report {
                     if let deferred = restart.deferred { $0.deferred = deferred }
                 }
             }
+            $0.loosened = loosened
             $0.warnings = warnings
         }
     }

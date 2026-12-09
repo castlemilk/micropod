@@ -8,6 +8,15 @@ enum DebugCommands {
         var detail: String
     }
 
+    /// The app's control socket failing to open, as the app records it
+    /// beside the socket (AppControlFailure): the CLI cannot ask the app
+    /// over the socket that failed. nil when nothing is recorded.
+    static func appControlCheck(_ environment: [String: String]) -> Check? {
+        AppControlFailure.read(socketPath: StatusCommand.appControlSocket(environment)).map {
+            Check(name: "app-control-socket", ok: false, detail: $0.summary)
+        }
+    }
+
     static func doctor(_ args: [String], _ services: Services) async throws {
         let parsed = try parseArgs(
             args,
@@ -23,6 +32,8 @@ enum DebugCommands {
             checks.append(
                 Check(name: "container-cli", ok: false, detail: "not found at \(cliURL.path)"))
         }
+
+        if let check = appControlCheck(ProcessInfo.processInfo.environment) { checks.append(check) }
 
         var status: Micropod_V1_SystemStatus?
         var probeElapsed: TimeInterval?

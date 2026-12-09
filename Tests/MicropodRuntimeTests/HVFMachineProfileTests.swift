@@ -37,7 +37,8 @@ final class HVFMachineProfileTests: XCTestCase {
     }
 
     private let rig = HVFMachineProfile.Spec(
-        imageNames: "family", requiredHostPorts: [9090, 8080, 8080], hostReach: "refuse", dockerSocket: "any")
+        imageNames: "family", requiredHostPorts: [9090, 8080, 8080], hostReach: "refuse", dockerSocket: "any",
+        allowLoosen: ["requiredHostPorts", "dockerSocket"])
 
     func testAProfileIsAppliedInOneWriteAndReportedPerSetting() throws {
         let report = try HVFMachineProfile.apply(
@@ -65,6 +66,7 @@ final class HVFMachineProfileTests: XCTestCase {
         XCTAssertTrue(report.dockerSocket.changed)
         XCTAssertFalse(report.restartNeeded, "a stopped machine applies it at its next start")
         XCTAssertTrue(report.warnings.contains(HVFMachineHostAccess.portExposure(8080)), "\(report.warnings)")
+        XCTAssertEqual(report.loosened, ["requiredHostPorts", "dockerSocket"])
 
         // The same profile again changes nothing and writes nothing: the
         // file is not even replaced (a save writes a new one and renames it).
@@ -85,11 +87,11 @@ final class HVFMachineProfileTests: XCTestCase {
 
     func testASettingTheProfileLeavesOutIsLeftAsItIs() throws {
         _ = try HVFMachineProfile.apply(
-            HVFMachineProfile.Spec(hostReach: "allow"), layout: layout, status: { self.status() },
-            hostReachSupport: { _ in .supported })
+            HVFMachineProfile.Spec(hostReach: "allow", allowLoosen: ["hostReach"]), layout: layout,
+            status: { self.status() }, hostReachSupport: { _ in .supported })
         let report = try HVFMachineProfile.apply(
-            HVFMachineProfile.Spec(requiredHostPorts: [8080]), layout: layout, status: { self.status() },
-            hostReachSupport: { _ in .supported })
+            HVFMachineProfile.Spec(requiredHostPorts: [8080], allowLoosen: ["requiredHostPorts"]), layout: layout,
+            status: { self.status() }, hostReachSupport: { _ in .supported })
         XCTAssertNil(report.hostReach.desired)
         XCTAssertEqual(report.hostReach.configured, "allow")
         XCTAssertFalse(report.hostReach.changed)
@@ -103,7 +105,10 @@ final class HVFMachineProfileTests: XCTestCase {
         for spec in [
             HVFMachineProfile.Spec(imageNames: "mine"), HVFMachineProfile.Spec(hostReach: "maybe"),
             HVFMachineProfile.Spec(dockerSocket: "everyone"),
-            HVFMachineProfile.Spec(imageNames: "family", requiredHostPorts: [22]),
+            HVFMachineProfile.Spec(
+                imageNames: "family", requiredHostPorts: [22], allowLoosen: ["requiredHostPorts"]),
+            HVFMachineProfile.Spec(requiredHostPorts: [0], allowLoosen: ["requiredHostPorts"]),
+            HVFMachineProfile.Spec(imageNames: "family", allowLoosen: ["everything"]),
         ] {
             XCTAssertThrowsError(try HVFMachineProfile.apply(spec, layout: layout, status: { self.status() }))
             XCTAssertEqual(try Data(contentsOf: layout.config), before, "\(spec) wrote machine.json")
@@ -115,8 +120,8 @@ final class HVFMachineProfileTests: XCTestCase {
     func testARunningMachineReportsWhatWaitsForARestart() throws {
         let state = running(ports: [7000], reach: "refuse")
         let report = try HVFMachineProfile.apply(
-            HVFMachineProfile.Spec(requiredHostPorts: [8080], hostReach: "refuse"), layout: layout,
-            status: { self.status(state) }, hostReachSupport: { _ in .supported })
+            HVFMachineProfile.Spec(requiredHostPorts: [8080], hostReach: "refuse", allowLoosen: ["requiredHostPorts"]),
+            layout: layout, status: { self.status(state) }, hostReachSupport: { _ in .supported })
         XCTAssertTrue(report.running)
         XCTAssertEqual(report.requiredHostPorts.applied, [7000])
         XCTAssertTrue(report.requiredHostPorts.restartNeeded)
@@ -125,38 +130,226 @@ final class HVFMachineProfileTests: XCTestCase {
         XCTAssertTrue(report.restartNeeded)
     }
 
-    func testARestartIsDeferredWhileTheMachineRunsWorkAndDoneWhenIdle() async throws {
+    /// A loosening (a new host port, host reach allow, the Docker socket
+    /// to any) is refused unless the profile names it in allowLoosen, naming
+    /// what would loosen, and writes nothing; named, it is made and logged.
+    /// A tightening, and a port already allowed, needs no opt-in.
+    func testALooseningIsMadeOnlyWhenTheProfileNamesIt() throws {
+        let before = try Data(contentsOf: layout.config)
+        for (spec, named) in [
+            (HVFMachineProfile.Spec(requiredHostPorts: [8080, 7000]), "host ports 8080 opened"),
+            (HVFMachineProfile.Spec(hostReach: "allow"), "host reach refuse → allow"),
+            (HVFMachineProfile.Spec(dockerSocket: "any"), "Docker socket trusted → any"),
+            (
+                HVFMachineProfile.Spec(
+                    requiredHostPorts: [8080], dockerSocket: "any", allowLoosen: ["requiredHostPorts"]),
+                "Docker socket trusted → any"
+            ),
+        ] {
+            XCTAssertThrowsError(
+                try HVFMachineProfile.apply(
+                    spec, layout: layout, status: { self.status() }, hostReachSupport: { _ in .supported })
+            ) { error in
+                let message = error.localizedDescription
+                XCTAssertTrue(message.hasPrefix("failedPrecondition: "), message)
+                XCTAssertTrue(message.contains(named), message)
+                XCTAssertTrue(message.contains("in allowLoosen"), message)
+            }
+            XCTAssertEqual(try Data(contentsOf: layout.config), before, "\(spec) wrote machine.json")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: HVFMachineProfile.logURL(layout).path))
+
+        // Not loosening: a port already allowed, refuse, trusted.
+        let tight = try HVFMachineProfile.apply(
+            HVFMachineProfile.Spec(requiredHostPorts: [7000], hostReach: "refuse", dockerSocket: "trusted"),
+            layout: layout, status: { self.status() }, hostReachSupport: { _ in .supported })
+        XCTAssertEqual(tight.loosened, [])
+
+        let loose = try HVFMachineProfile.apply(
+            HVFMachineProfile.Spec(
+                requiredHostPorts: [8080], hostReach: "allow", dockerSocket: "any",
+                allowLoosen: ["requiredHostPorts", "hostReach", "dockerSocket"]),
+            layout: layout, status: { self.status() }, origin: "a test", hostReachSupport: { _ in .supported })
+        XCTAssertEqual(loose.loosened, ["requiredHostPorts", "hostReach", "dockerSocket"])
+        let config = try HVFMachineConfig.load(from: layout.config)
+        XCTAssertEqual(config.allowHostPorts, [7000, 8080])
+        XCTAssertEqual(config.hostReach, "allow")
+        XCTAssertEqual(config.effectiveCachePolicy.effectiveDockerSocket, .any)
+        let log = try String(contentsOf: HVFMachineProfile.logURL(layout), encoding: .utf8)
+        for line in [
+            "a test: loosened host ports 8080 opened", "a test: loosened host reach refuse → allow",
+            "a test: loosened Docker socket trusted → any",
+        ] {
+            XCTAssertTrue(log.contains(line), log)
+        }
+    }
+
+    /// Records what a restart's admission and restart did, in order.
+    private final class Steps: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [String] = []
+        func append(_ step: String) { lock.withLock { list.append(step) } }
+        var all: [String] { lock.withLock { list } }
+    }
+
+    private func admission(_ steps: Steps, busy: String?, closeFails: Bool = false) -> HVFMachineProfile.Admission {
+        HVFMachineProfile.Admission(
+            close: {
+                steps.append("close")
+                if closeFails { throw MicropodError.message("unavailable: drain.json could not be written") }
+            },
+            busy: {
+                steps.append("check")
+                return busy
+            },
+            release: { steps.append("release") })
+    }
+
+    /// With ifIdle, admission is closed before the machine is asked what
+    /// runs, the restart happens only while nothing does, and admission
+    /// opens again after: nothing created between the check and the restart
+    /// is killed.
+    func testARestartIfIdleClosesAdmissionChecksRestartsAndReleases() async throws {
         let state = running(ports: [7000], reach: "refuse")
         let report = try HVFMachineProfile.apply(
-            HVFMachineProfile.Spec(requiredHostPorts: [8080]), layout: layout, status: { self.status(state) },
-            hostReachSupport: { _ in .supported })
-        var restarts = 0
-        let deferred = try await HVFMachineProfile.restartIfNeeded(
-            report, ifIdle: true, busy: { "draining (2 containers)" }, restart: { restarts += 1 }, reread: { report })
-        XCTAssertEqual(restarts, 0)
-        XCTAssertEqual(deferred.restart?.performed, false)
-        XCTAssertTrue(deferred.restart?.deferred?.contains("draining (2 containers)") == true)
+            HVFMachineProfile.Spec(requiredHostPorts: [8080], allowLoosen: ["requiredHostPorts"]), layout: layout,
+            status: { self.status(state) }, hostReachSupport: { _ in .supported })
 
+        let busySteps = Steps()
+        let deferred = try await HVFMachineProfile.restartIfNeeded(
+            report, ifIdle: true, admission: admission(busySteps, busy: "2 running container(s)"),
+            restart: { busySteps.append("restart") }, reread: { report })
+        XCTAssertEqual(busySteps.all, ["close", "check", "release"])
+        XCTAssertEqual(deferred.restart?.performed, false)
+        XCTAssertTrue(deferred.restart?.deferred?.contains("2 running container(s)") == true)
+
+        let idleSteps = Steps()
         let after = running(ports: [7000, 8080], reach: "refuse")
         let done = try await HVFMachineProfile.restartIfNeeded(
-            report, ifIdle: true, busy: { nil }, restart: { restarts += 1 },
+            report, ifIdle: true, admission: admission(idleSteps, busy: nil),
+            restart: { idleSteps.append("restart") },
             reread: {
                 HVFMachineProfile.report(
                     layout: self.layout, config: (try? HVFMachineConfig.load(from: self.layout.config)) ?? .init(),
                     status: self.status(after), hostReachSupport: { _ in .supported })
             })
-        XCTAssertEqual(restarts, 1)
+        XCTAssertEqual(idleSteps.all, ["close", "check", "restart", "release"])
         XCTAssertEqual(done.restart?.performed, true)
         XCTAssertFalse(done.restartNeeded)
         XCTAssertEqual(done.requiredHostPorts.applied, [7000, 8080])
         XCTAssertTrue(done.requiredHostPorts.changed, "what this call wrote survives the re-read")
         XCTAssertEqual(done.requiredHostPorts.desired, [8080])
+        XCTAssertEqual(done.loosened, ["requiredHostPorts"])
 
+        // Admission that cannot be closed: no restart.
+        let failing = Steps()
+        do {
+            _ = try await HVFMachineProfile.restartIfNeeded(
+                report, ifIdle: true, admission: admission(failing, busy: nil, closeFails: true),
+                restart: { failing.append("restart") }, reread: { report })
+            XCTFail("a restart without closed admission")
+        } catch {}
+        XCTAssertEqual(failing.all, ["close"])
+
+        // A failed restart still opens admission again.
+        let broken = Steps()
+        do {
+            _ = try await HVFMachineProfile.restartIfNeeded(
+                report, ifIdle: true, admission: admission(broken, busy: nil),
+                restart: {
+                    broken.append("restart")
+                    throw MicropodError.message("internal: the machine did not stop")
+                }, reread: { report })
+            XCTFail("the restart's error was swallowed")
+        } catch {}
+        XCTAssertEqual(broken.all, ["close", "check", "restart", "release"])
+
+        let none = Steps()
         let nothing = try await HVFMachineProfile.restartIfNeeded(
-            done, ifIdle: false, busy: { "busy" }, restart: { restarts += 1 }, reread: { done })
-        XCTAssertEqual(restarts, 1, "no restart when nothing waits for one")
+            done, ifIdle: false, admission: admission(none, busy: "busy"), restart: { none.append("restart") },
+            reread: { done })
+        XCTAssertEqual(none.all, [], "no restart when nothing waits for one")
         XCTAssertEqual(nothing.restart?.performed, false)
         XCTAssertNil(nothing.restart?.deferred)
+    }
+
+    private struct Probe: HVFDrainCoordinating {
+        var answer: Result<HVFWorkloads, any Error>
+        func activeWorkloads() async throws -> HVFWorkloads { try answer.get() }
+    }
+
+    /// What runs is asked of the engine itself: any failure to answer is
+    /// busy, and so is image work or a build with no container to show.
+    func testBusyIsAskedOfTheEngineAndAnUnansweredProbeIsBusy() async throws {
+        let client = HVFMachineClient(layout: layout)
+        struct Stalled: LocalizedError { var errorDescription: String? { "timed out after 2s" } }
+        let stopped = await HVFMachineProfile.busy(client: client, probe: Probe(answer: .failure(Stalled())))
+        XCTAssertNil(stopped, "a machine that is not running runs nothing")
+
+        let held = try XCTUnwrap(try HVFFileLock.acquire(layout.supervisorLock, wait: .zero))
+        defer { held.release() }
+        let unanswered = await HVFMachineProfile.busy(client: client, probe: Probe(answer: .failure(Stalled())))
+        XCTAssertEqual(unanswered, "could not tell what runs: timed out after 2s")
+        let idle = await HVFMachineProfile.busy(
+            client: client, probe: Probe(answer: .success(HVFWorkloads(containers: 0, sessions: 0))))
+        XCTAssertNil(idle)
+        let pulling = await HVFMachineProfile.busy(
+            client: client, probe: Probe(answer: .success(HVFWorkloads(containers: 0, imageOperations: 1))))
+        XCTAssertNotNil(pulling, "an image pull in flight is work")
+        let building = await HVFMachineProfile.busy(
+            client: client, probe: Probe(answer: .success(HVFWorkloads(containers: 0, builds: 1))))
+        XCTAssertNotNil(building, "a build is work")
+    }
+
+    /// The profile's drain: one it sets is released after, and only it; a
+    /// drain another caller set stays.
+    func testTheProfilesDrainReleasesOnlyItsOwn() throws {
+        try HVFMachineDrainState(draining: true, reason: "someone else's", operationID: "theirs", startedAt: Date())
+            .save(to: layout.drainState)
+        HVFMachineDrain.releaseIfOwned(layout: layout, operationID: "machine-profile-1")
+        XCTAssertTrue(HVFMachineDrain.isDraining(layout: layout))
+        HVFMachineDrain.releaseIfOwned(layout: layout, operationID: "theirs")
+        XCTAssertFalse(HVFMachineDrain.isDraining(layout: layout))
+    }
+
+    /// imageNames and dockerSocket are reported applied as the running
+    /// engine says it applies them, never from the host's copy of its
+    /// policy file; without the engine's word they are unknown.
+    func testAppliedIsWhatTheEngineReports() throws {
+        let state = running(ports: [7000], reach: "refuse")
+        var config = try HVFMachineConfig.load(from: layout.config)
+        config.cache = HVFMachineCachePolicy(dockerSocket: .any, imageNames: .family)
+        // The host's copy says family and any: the engine has not taken it.
+        let held = try XCTUnwrap(try HVFFileLock.acquire(layout.supervisorLock, wait: .zero))
+        defer { held.release() }
+        try HVFMachineCachePolicy.write(config.effectiveCachePolicy, layout: layout)
+
+        let unknown = HVFMachineProfile.report(
+            layout: layout, config: config, status: status(state), hostReachSupport: { _ in .supported })
+        XCTAssertNil(unknown.imageNames.applied)
+        XCTAssertFalse(unknown.imageNames.appliedKnown)
+        XCTAssertNil(unknown.dockerSocket.applied)
+        XCTAssertFalse(unknown.dockerSocket.appliedKnown)
+        XCTAssertFalse(unknown.message.dockerSocket.appliedKnown)
+        XCTAssertTrue(unknown.hostReach.appliedKnown, "host reach is the VMM supervisor's record")
+
+        let engine = HVFMachineCachePolicy(dockerSocket: .trusted, imageNames: .shared)
+        let known = HVFMachineProfile.report(
+            layout: layout, config: config, status: status(state), enginePolicy: engine,
+            hostReachSupport: { _ in .supported })
+        XCTAssertEqual(known.imageNames.configured, "family")
+        XCTAssertEqual(known.imageNames.applied, "shared")
+        XCTAssertTrue(known.imageNames.appliedKnown)
+        XCTAssertEqual(known.dockerSocket.configured, "any")
+        XCTAssertEqual(known.dockerSocket.applied, "trusted")
+        XCTAssertTrue(known.message.dockerSocket.appliedKnown)
+        XCTAssertEqual(HVFMachineProfile.withEngine(unknown, policy: engine), known)
+
+        let stopped = HVFMachineProfile.report(
+            layout: layout, config: config, status: status(), enginePolicy: engine,
+            hostReachSupport: { _ in .supported })
+        XCTAssertNil(stopped.dockerSocket.applied, "a stopped machine applies nothing")
+        XCTAssertFalse(stopped.dockerSocket.appliedKnown)
     }
 
     func testAProfileDocumentIsReadStrictly() throws {
@@ -166,6 +359,17 @@ final class HVFMachineProfileTests: XCTestCase {
         XCTAssertThrowsError(try HVFMachineProfile.Spec.decode(Data(#"{"imageName": "family"}"#.utf8)))
         XCTAssertThrowsError(try HVFMachineProfile.Spec.decode(Data(#"{"schemaVersion": 2}"#.utf8)))
         XCTAssertThrowsError(try HVFMachineProfile.Spec.decode(Data("[]".utf8)))
+        XCTAssertEqual(
+            try HVFMachineProfile.Spec.decode(Data(#"{"dockerSocket": "any", "allowLoosen": ["dockerSocket"]}"#.utf8)),
+            HVFMachineProfile.Spec(dockerSocket: "any", allowLoosen: ["dockerSocket"]))
+        // A port out of range is refused, never clamped into range.
+        for ports in ["[70000]", "[65536]", "[0]", "[-1]", "[8080, 70000]"] {
+            XCTAssertThrowsError(
+                try HVFMachineProfile.Spec.decode(Data(#"{"requiredHostPorts": \#(ports)}"#.utf8)), ports
+            ) { error in
+                XCTAssertTrue(error.localizedDescription.contains("is not a TCP port"), "\(error)")
+            }
+        }
     }
 
     /// The report as RigService answers it.
@@ -176,18 +380,34 @@ final class HVFMachineProfileTests: XCTestCase {
         let message = report.message
         XCTAssertEqual(message.schemaVersion, 1)
         XCTAssertEqual(message.imageNames.desired, "family")
-        XCTAssertFalse(message.imageNames.hasApplied, "no supervisor lock in the test: nothing read")
+        XCTAssertFalse(message.imageNames.hasApplied, "no engine asked: unknown")
+        XCTAssertFalse(message.imageNames.appliedKnown)
+        XCTAssertEqual(message.loosened, ["requiredHostPorts", "dockerSocket"])
         XCTAssertEqual(message.requiredHostPorts.configured, [7000, 8080, 9090])
         XCTAssertEqual(message.requiredHostPorts.applied, [7000])
         XCTAssertTrue(message.requiredHostPorts.appliedKnown)
         XCTAssertTrue(message.requiredHostPorts.restartNeeded)
         XCTAssertEqual(message.hostReach.applied, "refuse")
         XCTAssertTrue(message.restartNeeded)
-        let spec = HVFMachineProfile.Spec(
+        let spec = try HVFMachineProfile.Spec(
             Micropod_V1_MachineProfileSpec.with {
                 $0.imageNames = "family"
                 $0.requiredHostPorts = [8080]
+                $0.allowLoosen = ["requiredHostPorts"]
             })
-        XCTAssertEqual(spec, HVFMachineProfile.Spec(imageNames: "family", requiredHostPorts: [8080]))
+        XCTAssertEqual(
+            spec,
+            HVFMachineProfile.Spec(
+                imageNames: "family", requiredHostPorts: [8080], allowLoosen: ["requiredHostPorts"]))
+        // 70000 is not clamped to 65535: it is refused.
+        for port: UInt32 in [70000, 65536, 0] {
+            XCTAssertThrowsError(
+                try HVFMachineProfile.Spec(
+                    Micropod_V1_MachineProfileSpec.with { $0.requiredHostPorts = [8080, port] }),
+                "\(port)")
+        }
+        XCTAssertEqual(
+            try HVFMachineProfile.Spec(Micropod_V1_MachineProfileSpec.with { $0.requiredHostPorts = [65535, 1] })
+                .requiredHostPorts, [65535, 1])
     }
 }

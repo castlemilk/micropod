@@ -74,6 +74,37 @@ final class StatusCommandTests: XCTestCase {
         return Dictionary(StatusCommand.lines(report), uniquingKeysWith: { $1 })
     }
 
+    /// The app's control socket failing is shown from its record: the CLI
+    /// cannot ask the app over the socket that failed.
+    func testAControlSocketTheAppCannotOpenIsShown() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "mp-status-" + UUID().uuidString.prefix(8))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let socket = root.appendingPathComponent("app-control.sock").path
+        XCTAssertNil(AppControlFailure.read(socketPath: socket))
+        let since = Date(timeIntervalSince1970: 1_800_000_000)
+        try AppControlFailure(
+            since: since, at: since.addingTimeInterval(90), attempts: 7, failure: "\(socket): Address already in use",
+            retryInSeconds: 60
+        ).write(socketPath: socket)
+        let failure = try XCTUnwrap(AppControlFailure.read(socketPath: socket))
+        XCTAssertEqual(
+            StatusCommand.appControlSocket(["MICROPOD_APP_CONTROL_SOCKET": socket]), socket)
+        let report = StatusCommand.Report(
+            defaultRuntime: "hvf", enabledRuntimes: ["hvf"], machine: machine { $0.readiness = "running" },
+            source: .disk, docker: nil, context: .init(host: nil, pointsHere: false, current: "default"),
+            appleShown: false, appControlFailure: failure)
+        let shown = Dictionary(StatusCommand.lines(report), uniquingKeysWith: { $1 })["app:"] ?? ""
+        XCTAssertTrue(
+            shown.hasPrefix("control socket failing since 2027-01-15T08:00:00Z (7 attempt(s), next in 60 s)"), shown)
+        let json = StatusCommand.jsonObject(report, apple: nil)
+        XCTAssertEqual(
+            ((json["app"] as? [String: Any])?["controlSocketFailure"] as? [String: Any])?["attempts"] as? Int, 7)
+        AppControlFailure.remove(socketPath: socket)
+        XCTAssertNil(AppControlFailure.read(socketPath: socket))
+    }
+
     func testARunningMachine() {
         let m = machine {
             $0.readiness = "running"
@@ -180,6 +211,27 @@ final class StatusCommandTests: XCTestCase {
         XCTAssertEqual(report.machine.readiness, "not-installed")
         XCTAssertFalse(report.appleShown, "Apple is disabled and not the default: never asked")
         XCTAssertEqual(report.defaultRuntime, "hvf")
+    }
+
+    /// `micropod status` and `micropod doctor` read the failure the app
+    /// records beside its control socket, from the socket the app takes.
+    func testStatusAndDoctorReadTheAppsControlSocketFailure() async throws {
+        var environment = environment
+        let socket = root.appendingPathComponent("app-control.sock").path
+        environment["MICROPOD_APP_CONTROL_SOCKET"] = socket
+        let clear = await StatusCommand.gather(environment: environment)
+        XCTAssertNil(clear.appControlFailure)
+        XCTAssertNil(DebugCommands.appControlCheck(environment))
+        let since = Date(timeIntervalSince1970: 1_800_000_000)
+        try AppControlFailure(
+            since: since, at: since, attempts: 3, failure: "Address already in use", retryInSeconds: 4
+        ).write(socketPath: socket)
+        let failing = await StatusCommand.gather(environment: environment)
+        XCTAssertEqual(failing.appControlFailure?.attempts, 3)
+        let check = try XCTUnwrap(DebugCommands.appControlCheck(environment))
+        XCTAssertEqual(check.name, "app-control-socket")
+        XCTAssertFalse(check.ok)
+        XCTAssertTrue(check.detail.contains("Address already in use"), check.detail)
     }
 
     func testAnAPIForThisRootIsBelievedAndOneForAnotherIsNot() async throws {

@@ -28,14 +28,19 @@ final class AppControlServer: @unchecked Sendable {
     private let state = NSLock()
     private var listener: NWListener?
     private var stopped = false
-    /// Why the socket last failed to open, also written to the app's stderr
-    /// (which a rig upgrade keeps); nil while it serves.
-    private var failure: String?
-    var lastFailure: String? { state.withLock { failure } }
-    /// How many times the socket is opened before the app gives up on it,
-    /// and how long after a failure it is opened again. Variables for tests.
-    var openAttempts = 5
-    var retryDelay: @Sendable (Int) -> TimeInterval = { Double($0) }
+    /// The current run of failures to open the socket, also in
+    /// `AppControlFailure`'s file (which `micropod status` and `doctor`
+    /// read) and on stderr; nil while it serves.
+    private var failure: AppControlFailure?
+    var lastFailure: String? { state.withLock { failure?.failure } }
+    /// How long after the attempt-th failure the socket is opened again: 1,
+    /// 2, 4 … seconds, at most 60. It is opened again for as long as the app
+    /// runs. A variable for tests.
+    var retryDelay: @Sendable (Int) -> TimeInterval = { attempt in min(60, pow(2, Double(min(attempt, 7) - 1))) }
+    /// Runs once, the first time the socket is up: the app lets go of a
+    /// launch log (`LaunchOutput`). A variable for tests.
+    var onFirstReady: @Sendable () -> Void = { LaunchOutput.release() }
+    private var wasReady = false
     private let updateController: @MainActor () -> UpdateController
     private let runtimeController: @MainActor () -> ManagedRuntimeController
 
@@ -85,7 +90,7 @@ final class AppControlServer: @unchecked Sendable {
             switch state {
             case .ready:
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: socketPath)
-                self?.state.withLock { self?.failure = nil }
+                self?.ready()
             case .failed(let error), .waiting(let error):
                 // A Unix socket a listener cannot bind waits for ever: it
                 // fails as surely as one that reports failed.
@@ -107,23 +112,36 @@ final class AppControlServer: @unchecked Sendable {
         listener.start(queue: DispatchQueue(label: "app-control-server"))
     }
 
+    private func ready() {
+        let first = state.withLock {
+            failure = nil
+            defer { wasReady = true }
+            return !wasReady
+        }
+        AppControlFailure.remove(socketPath: socketPath)
+        if first { onFirstReady() }
+    }
+
     private func failed(_ why: String, attempt: Int) {
-        let again = attempt < openAttempts
-        let stopped = state.withLock {
-            failure = why
+        let delay = retryDelay(attempt)
+        let now = Date()
+        let (stopped, record) = state.withLock {
+            let record = AppControlFailure(
+                since: failure?.since ?? now, at: now, attempts: attempt, failure: why, retryInSeconds: delay)
+            failure = record
             listener = nil
-            return self.stopped
+            return (self.stopped, record)
         }
         guard !stopped else { return }
-        FileHandle.standardError.write(
-            Data(
-                ("micropod: the app's control socket failed to open (attempt \(attempt) of \(openAttempts)): \(why)"
-                    + (again
-                        ? "; opening it again"
-                        : "; giving up: `micropod update` and rig upgrades cannot reach this app")
-                    + "\n").utf8))
-        guard again else { return }
-        DispatchQueue.global().asyncAfter(deadline: .now() + retryDelay(attempt)) { [weak self] in
+        try? record.write(socketPath: socketPath)
+        // Every attempt while they are few, then one line in ten.
+        if attempt <= 5 || attempt % 10 == 0 {
+            FileHandle.standardError.write(
+                Data(
+                    ("micropod: the app's control socket failed to open (attempt \(attempt)): \(why); "
+                        + "opening it again in \(Int(delay.rounded())) s\n").utf8))
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.open(attempt: attempt + 1)
         }
     }
@@ -136,6 +154,7 @@ final class AppControlServer: @unchecked Sendable {
         }
         listener?.cancel()
         try? FileManager.default.removeItem(atPath: socketPath)
+        AppControlFailure.remove(socketPath: socketPath)
     }
 
     private func handle(_ connection: NWConnection) {

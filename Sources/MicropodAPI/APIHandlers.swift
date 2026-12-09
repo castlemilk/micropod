@@ -602,7 +602,7 @@ final class APIHandlers: Sendable {
                 }
 
             case ("rig", .get) where segments == ["v1", "rig", "profile"]:
-                return try await restVolumeCall { try machineProfile() }
+                return try await restVolumeCall { try await machineProfile() }
 
             case ("rig", .post) where segments == ["v1", "rig", "profile"]:
                 return try await restVolumeCall {

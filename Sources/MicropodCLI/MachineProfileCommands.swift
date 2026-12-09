@@ -11,7 +11,7 @@ enum MachineProfileCommands {
     static let usage =
         "machine profile [show] | apply [--profile FILE|-] [--image-names shared|family] "
         + "[--require-host-ports P,…] [--host-reach refuse|allow] [--docker-socket trusted|any] "
-        + "[--restart-if-needed [--if-idle]] [--json]"
+        + "[--allow-loosen requiredHostPorts,hostReach,dockerSocket] [--restart-if-needed [--if-idle]] [--json]"
 
     static func run(_ args: [String], client: HVFMachineClient, json: Bool) async throws {
         let action = args.first ?? "show"
@@ -21,11 +21,16 @@ enum MachineProfileCommands {
             _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "machine profile show")
             let config = try HVFMachineConfig.load(from: client.layout.config)
             try print(
-                HVFMachineProfile.report(layout: client.layout, config: config, status: client.status()), json: json)
+                HVFMachineProfile.report(
+                    layout: client.layout, config: config, status: client.status(),
+                    enginePolicy: await HVFMachineProfile.enginePolicy(client: client)), json: json)
         case "apply":
             let parsed = try parseArgs(
                 rest, boolFlags: ["--restart-if-needed", "--if-idle"],
-                valueFlags: ["--profile", "--image-names", "--require-host-ports", "--host-reach", "--docker-socket"],
+                valueFlags: [
+                    "--profile", "--image-names", "--require-host-ports", "--host-reach", "--docker-socket",
+                    "--allow-loosen",
+                ],
                 commandName: "machine profile apply")
             guard parsed.positionals.isEmpty else { throw UsageError(message: usage) }
             if parsed.has("--if-idle"), !parsed.has("--restart-if-needed") {
@@ -37,12 +42,13 @@ enum MachineProfileCommands {
                     message: "machine profile apply: name a setting (--profile, --image-names, --require-host-ports, "
                         + "--host-reach, --docker-socket) or --restart-if-needed; nothing was written")
             }
-            var report = try HVFMachineProfile.apply(spec, layout: client.layout, status: { client.status() })
+            var report = try HVFMachineProfile.apply(
+                spec, layout: client.layout, status: { client.status() }, origin: "micropod machine profile apply")
+            report = HVFMachineProfile.withEngine(report, policy: await HVFMachineProfile.enginePolicy(client: client))
             if parsed.has("--restart-if-needed") {
                 let applied = report
                 report = try await HVFMachineProfile.restartIfNeeded(
-                    report, ifIdle: parsed.has("--if-idle"),
-                    busy: { await HVFMachineProfile.busy(layout: client.layout, client: client, hook: nil) },
+                    report, ifIdle: parsed.has("--if-idle"), admission: .drain(client: client),
                     restart: {
                         if !json { Swift.print("restarting the machine to apply it…") }
                         try await client.restart()
@@ -53,7 +59,8 @@ enum MachineProfileCommands {
                             return applied
                         }
                         return HVFMachineProfile.report(
-                            layout: client.layout, config: config, status: client.status(), spec: spec)
+                            layout: client.layout, config: config, status: client.status(), spec: spec,
+                            enginePolicy: await HVFMachineProfile.enginePolicy(client: client))
                     })
             }
             for warning in report.warnings { FileHandle.standardError.write(Data("warning: \(warning)\n".utf8)) }
@@ -94,6 +101,11 @@ enum MachineProfileCommands {
         }
         if let value = parsed.value("--host-reach") { spec.hostReach = value.lowercased() }
         if let value = parsed.value("--docker-socket") { spec.dockerSocket = value.lowercased() }
+        if !parsed.values("--allow-loosen").isEmpty {
+            let named = parsed.values("--allow-loosen").flatMap { $0.split(separator: ",") }
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            spec.allowLoosen = Array(Set((spec.allowLoosen ?? []) + named)).sorted()
+        }
         do {
             try spec.validate()
         } catch {
@@ -128,10 +140,16 @@ enum MachineProfileCommands {
             if restart { line += ", restart needed" }
             return line
         }
+        // What the running engine applies, as it says; "unknown" when it did
+        // not answer.
+        func applied(_ s: HVFMachineProfile.Setting) -> String? {
+            guard r.running else { return nil }
+            return s.appliedKnown ? s.applied : "unknown"
+        }
         let p = r.requiredHostPorts
         var out = [
             row(
-                "image names:", r.imageNames.desired, r.imageNames.configured, r.imageNames.applied,
+                "image names:", r.imageNames.desired, r.imageNames.configured, applied(r.imageNames),
                 r.imageNames.changed, false),
             row(
                 "host ports:", p.desired.map { ports($0) }, ports(p.configured), r.running ? ports(p.applied) : nil,
@@ -140,10 +158,13 @@ enum MachineProfileCommands {
                 "host reach:", r.hostReach.desired, r.hostReach.configured, r.hostReach.applied, r.hostReach.changed,
                 r.hostReach.restartNeeded),
             row(
-                "docker socket:", r.dockerSocket.desired, r.dockerSocket.configured, r.dockerSocket.applied,
+                "docker socket:", r.dockerSocket.desired, r.dockerSocket.configured, applied(r.dockerSocket),
                 r.dockerSocket.changed, false),
         ]
         if !p.added.isEmpty { out.append("added host ports: \(ports(p.added))") }
+        if !r.loosened.isEmpty {
+            out.append("loosened (named in --allow-loosen, logged): \(r.loosened.joined(separator: ", "))")
+        }
         if !r.running {
             out.append("the machine is not running: its next start applies machine.json")
         } else if r.restartNeeded {

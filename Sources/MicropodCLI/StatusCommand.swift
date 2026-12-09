@@ -49,6 +49,9 @@ enum StatusCommand {
         /// `docker context rm` the user ran since.
         var context: HVFDockerWiring.StoredContext
         var appleShown: Bool
+        /// Why the app's control socket is not open, while the app keeps
+        /// trying (AppControlFailure); nil when it is open or no app runs.
+        var appControlFailure: AppControlFailure? = nil
     }
 
     static func main(_ args: [String], json: Bool, cliPath: String?) async -> Int32 {
@@ -137,7 +140,14 @@ enum StatusCommand {
         return Report(
             defaultRuntime: registry.defaultName, enabledRuntimes: enabled, machine: facts, source: source,
             docker: docker, context: wiring.storedContext(),
-            appleShown: registry.defaultName == "apple" || registry.isEnabled("apple"))
+            appleShown: registry.defaultName == "apple" || registry.isEnabled("apple"),
+            appControlFailure: AppControlFailure.read(socketPath: appControlSocket(environment)))
+    }
+
+    /// The app's control socket as the app takes it: MICROPOD_APP_CONTROL_SOCKET,
+    /// else ~/.micropod/app-control.sock.
+    static func appControlSocket(_ environment: [String: String]) -> String {
+        environment["MICROPOD_APP_CONTROL_SOCKET"] ?? NSHomeDirectory() + "/.micropod/app-control.sock"
     }
 
     // MARK: Lines
@@ -170,6 +180,7 @@ enum StatusCommand {
         out.append(("update:", updateLine(m)))
         out.append(("autostart:", autostartLine(m.autostart)))
         out.append(("api:", apiLine(report.source)))
+        if let failure = report.appControlFailure { out.append(("app:", failure.summary)) }
         if !report.appleShown { out.append(("apple:", "not enabled")) }
         return out
     }
@@ -256,6 +267,15 @@ enum StatusCommand {
             out["appleError"] = error
         }
         out["runtime"] = ["default": report.defaultRuntime, "enabled": report.enabledRuntimes] as [String: Any]
+        if let failure = report.appControlFailure {
+            out["app"] = [
+                "controlSocketFailure": [
+                    "since": ISO8601DateFormatter().string(from: failure.since),
+                    "attempts": failure.attempts, "failure": failure.failure,
+                    "retryInSeconds": failure.retryInSeconds,
+                ] as [String: Any]
+            ]
+        }
         var machine = ControlPlaneJSON.machineStatus(report.machine)
         machine["line"] = machineLine(report.machine)
         out["machine"] = machine

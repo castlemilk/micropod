@@ -277,6 +277,10 @@ type dockerBuildRefs struct {
 	held map[string]int
 	// claimed is closed and dropped when a build is recorded, for waiters.
 	claimed chan struct{}
+	// running counts the Solves that run now (claimed, not yet released):
+	// /micropod/metrics "builds", which the Mac reads before a restart it
+	// would otherwise make while a build runs with no container to show.
+	running int
 }
 
 type dockerBuildRef struct{ viewer, owner string }
@@ -318,7 +322,23 @@ func (b *dockerBuildRefs) claim(ref, viewer, owner string) (release func(), err 
 			b.claimed = nil
 		}
 	}
-	return func() { time.AfterFunc(buildkitRefGrace, func() { b.forget(ref, viewer) }) }, nil
+	b.running++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			b.running--
+			b.mu.Unlock()
+			time.AfterFunc(buildkitRefGrace, func() { b.forget(ref, viewer) })
+		})
+	}, nil
+}
+
+// runningBuilds is how many Solves run now.
+func (b *dockerBuildRefs) runningBuilds() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.running
 }
 
 // forget drops ref, when it is still viewer's build.

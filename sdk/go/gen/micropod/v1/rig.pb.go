@@ -4842,7 +4842,9 @@ func (x *DrainRigRequest) GetTtlSeconds() uint32 {
 type RigDrainStatus struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Draining bool                   `protobuf:"varint,1,opt,name=draining,proto3" json:"draining,omitempty"`
-	// True when the machine is stopped or has zero active containers and sessions.
+	// True when the machine is stopped, or its engine answered that nothing
+	// runs: no container, reaper session, image pull, load or create, and no
+	// build. An engine that does not answer is never drained (probe_error).
 	Drained     bool    `protobuf:"varint,2,opt,name=drained,proto3" json:"drained,omitempty"`
 	Reason      *string `protobuf:"bytes,3,opt,name=reason,proto3,oneof" json:"reason,omitempty"`
 	OperationId *string `protobuf:"bytes,4,opt,name=operation_id,json=operationId,proto3,oneof" json:"operation_id,omitempty"`
@@ -4854,8 +4856,16 @@ type RigDrainStatus struct {
 	ActiveSessions   int32   `protobuf:"varint,8,opt,name=active_sessions,json=activeSessions,proto3" json:"active_sessions,omitempty"`
 	MachineRunning   bool    `protobuf:"varint,9,opt,name=machine_running,json=machineRunning,proto3" json:"machine_running,omitempty"`
 	Summary          string  `protobuf:"bytes,10,opt,name=summary,proto3" json:"summary,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Why the engine could not say what runs (it did not answer in time, or
+	// answered an error); drained is false then.
+	ProbeError *string `protobuf:"bytes,11,opt,name=probe_error,json=probeError,proto3,oneof" json:"probe_error,omitempty"`
+	// Image pulls, loads and creates in flight or waiting on the engine's
+	// image lock.
+	ActiveImageOperations int32 `protobuf:"varint,12,opt,name=active_image_operations,json=activeImageOperations,proto3" json:"active_image_operations,omitempty"`
+	// Builds solving through the engine's Docker socket.
+	ActiveBuilds  int32 `protobuf:"varint,13,opt,name=active_builds,json=activeBuilds,proto3" json:"active_builds,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RigDrainStatus) Reset() {
@@ -4958,6 +4968,27 @@ func (x *RigDrainStatus) GetSummary() string {
 	return ""
 }
 
+func (x *RigDrainStatus) GetProbeError() string {
+	if x != nil && x.ProbeError != nil {
+		return *x.ProbeError
+	}
+	return ""
+}
+
+func (x *RigDrainStatus) GetActiveImageOperations() int32 {
+	if x != nil {
+		return x.ActiveImageOperations
+	}
+	return 0
+}
+
+func (x *RigDrainStatus) GetActiveBuilds() int32 {
+	if x != nil {
+		return x.ActiveBuilds
+	}
+	return 0
+}
+
 // What a rig profile sets: each field left out is left as it is.
 type MachineProfileSpec struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -4969,7 +5000,12 @@ type MachineProfileSpec struct {
 	// refuse or allow (machine.json hostReach).
 	HostReach *string `protobuf:"bytes,3,opt,name=host_reach,json=hostReach,proto3,oneof" json:"host_reach,omitempty"`
 	// trusted or any (machine.json cache.dockerSocket).
-	DockerSocket  *string `protobuf:"bytes,4,opt,name=docker_socket,json=dockerSocket,proto3,oneof" json:"docker_socket,omitempty"`
+	DockerSocket *string `protobuf:"bytes,4,opt,name=docker_socket,json=dockerSocket,proto3,oneof" json:"docker_socket,omitempty"`
+	// The settings this profile may loosen: required_host_ports (a port not
+	// yet allowed), host_reach (to allow), docker_socket (to any), each by its
+	// JSON name (requiredHostPorts, hostReach, dockerSocket). A change that
+	// loosens a setting not named here is refused (failed_precondition).
+	AllowLoosen   []string `protobuf:"bytes,5,rep,name=allow_loosen,json=allowLoosen,proto3" json:"allow_loosen,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5030,6 +5066,13 @@ func (x *MachineProfileSpec) GetDockerSocket() string {
 		return *x.DockerSocket
 	}
 	return ""
+}
+
+func (x *MachineProfileSpec) GetAllowLoosen() []string {
+	if x != nil {
+		return x.AllowLoosen
+	}
+	return nil
 }
 
 type ApplyMachineProfileRequest struct {
@@ -5109,7 +5152,10 @@ type MachineProfileSetting struct {
 	// The running machine does otherwise until it restarts.
 	RestartNeeded bool `protobuf:"varint,5,opt,name=restart_needed,json=restartNeeded,proto3" json:"restart_needed,omitempty"`
 	// When and how it applies, in one line.
-	Applies       string `protobuf:"bytes,6,opt,name=applies,proto3" json:"applies,omitempty"`
+	Applies string `protobuf:"bytes,6,opt,name=applies,proto3" json:"applies,omitempty"`
+	// The running machine reported `applied`: its engine for image names and
+	// the Docker socket, its VMM's supervisor for host reach.
+	AppliedKnown  bool `protobuf:"varint,7,opt,name=applied_known,json=appliedKnown,proto3" json:"applied_known,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5184,6 +5230,13 @@ func (x *MachineProfileSetting) GetApplies() string {
 		return x.Applies
 	}
 	return ""
+}
+
+func (x *MachineProfileSetting) GetAppliedKnown() bool {
+	if x != nil {
+		return x.AppliedKnown
+	}
+	return false
 }
 
 // The host ports of the rig profile.
@@ -5381,7 +5434,9 @@ type MachineProfile struct {
 	// Set when ApplyMachineProfile asked for restart_if_needed.
 	Restart *MachineProfileRestart `protobuf:"bytes,9,opt,name=restart,proto3" json:"restart,omitempty"`
 	// What the change exposes, in plain words.
-	Warnings      []string `protobuf:"bytes,10,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	Warnings []string `protobuf:"bytes,10,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	// The settings this call loosened (each named in allow_loosen).
+	Loosened      []string `protobuf:"bytes,11,rep,name=loosened,proto3" json:"loosened,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5482,6 +5537,13 @@ func (x *MachineProfile) GetRestart() *MachineProfileRestart {
 func (x *MachineProfile) GetWarnings() []string {
 	if x != nil {
 		return x.Warnings
+	}
+	return nil
+}
+
+func (x *MachineProfile) GetLoosened() []string {
+	if x != nil {
+		return x.Loosened
 	}
 	return nil
 }
@@ -6014,7 +6076,7 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\x0ftimeout_seconds\x18\x03 \x01(\rR\x0etimeoutSeconds\x12'\n" +
 	"\x0fstop_containers\x18\x04 \x01(\bR\x0estopContainers\x12\x1f\n" +
 	"\vttl_seconds\x18\x05 \x01(\rR\n" +
-	"ttlSeconds\"\xa6\x03\n" +
+	"ttlSeconds\"\xb9\x04\n" +
 	"\x0eRigDrainStatus\x12\x1a\n" +
 	"\bdraining\x18\x01 \x01(\bR\bdraining\x12\x18\n" +
 	"\adrained\x18\x02 \x01(\bR\adrained\x12\x1b\n" +
@@ -6028,25 +6090,31 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\x0factive_sessions\x18\b \x01(\x05R\x0eactiveSessions\x12'\n" +
 	"\x0fmachine_running\x18\t \x01(\bR\x0emachineRunning\x12\x18\n" +
 	"\asummary\x18\n" +
-	" \x01(\tR\asummaryB\t\n" +
+	" \x01(\tR\asummary\x12$\n" +
+	"\vprobe_error\x18\v \x01(\tH\x04R\n" +
+	"probeError\x88\x01\x01\x126\n" +
+	"\x17active_image_operations\x18\f \x01(\x05R\x15activeImageOperations\x12#\n" +
+	"\ractive_builds\x18\r \x01(\x05R\factiveBuildsB\t\n" +
 	"\a_reasonB\x0f\n" +
 	"\r_operation_idB\r\n" +
 	"\v_started_atB\r\n" +
-	"\v_expires_at\"\xe9\x01\n" +
+	"\v_expires_atB\x0e\n" +
+	"\f_probe_error\"\x8c\x02\n" +
 	"\x12MachineProfileSpec\x12$\n" +
 	"\vimage_names\x18\x01 \x01(\tH\x00R\n" +
 	"imageNames\x88\x01\x01\x12.\n" +
 	"\x13required_host_ports\x18\x02 \x03(\rR\x11requiredHostPorts\x12\"\n" +
 	"\n" +
 	"host_reach\x18\x03 \x01(\tH\x01R\thostReach\x88\x01\x01\x12(\n" +
-	"\rdocker_socket\x18\x04 \x01(\tH\x02R\fdockerSocket\x88\x01\x01B\x0e\n" +
+	"\rdocker_socket\x18\x04 \x01(\tH\x02R\fdockerSocket\x88\x01\x01\x12!\n" +
+	"\fallow_loosen\x18\x05 \x03(\tR\vallowLoosenB\x0e\n" +
 	"\f_image_namesB\r\n" +
 	"\v_host_reachB\x10\n" +
 	"\x0e_docker_socket\"\x9c\x01\n" +
 	"\x1aApplyMachineProfileRequest\x129\n" +
 	"\aprofile\x18\x01 \x01(\v2\x1f.micropod.v1.MachineProfileSpecR\aprofile\x12*\n" +
 	"\x11restart_if_needed\x18\x02 \x01(\bR\x0frestartIfNeeded\x12\x17\n" +
-	"\aif_idle\x18\x03 \x01(\bR\x06ifIdle\"\xe8\x01\n" +
+	"\aif_idle\x18\x03 \x01(\bR\x06ifIdle\"\x8d\x02\n" +
 	"\x15MachineProfileSetting\x12\x1d\n" +
 	"\adesired\x18\x01 \x01(\tH\x00R\adesired\x88\x01\x01\x12\x1e\n" +
 	"\n" +
@@ -6055,7 +6123,8 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\aapplied\x18\x03 \x01(\tH\x01R\aapplied\x88\x01\x01\x12\x18\n" +
 	"\achanged\x18\x04 \x01(\bR\achanged\x12%\n" +
 	"\x0erestart_needed\x18\x05 \x01(\bR\rrestartNeeded\x12\x18\n" +
-	"\aapplies\x18\x06 \x01(\tR\aappliesB\n" +
+	"\aapplies\x18\x06 \x01(\tR\aapplies\x12#\n" +
+	"\rapplied_known\x18\a \x01(\bR\fappliedKnownB\n" +
 	"\n" +
 	"\b_desiredB\n" +
 	"\n" +
@@ -6076,7 +6145,7 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\aif_idle\x18\x02 \x01(\bR\x06ifIdle\x12\x1c\n" +
 	"\tperformed\x18\x03 \x01(\bR\tperformed\x12\x1f\n" +
 	"\bdeferred\x18\x04 \x01(\tH\x00R\bdeferred\x88\x01\x01B\v\n" +
-	"\t_deferred\"\x8f\x04\n" +
+	"\t_deferred\"\xab\x04\n" +
 	"\x0eMachineProfile\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\x05R\rschemaVersion\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12C\n" +
@@ -6090,7 +6159,8 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\x0erestart_needed\x18\b \x01(\bR\rrestartNeeded\x12<\n" +
 	"\arestart\x18\t \x01(\v2\".micropod.v1.MachineProfileRestartR\arestart\x12\x1a\n" +
 	"\bwarnings\x18\n" +
-	" \x03(\tR\bwarnings2\xff\x12\n" +
+	" \x03(\tR\bwarnings\x12\x1a\n" +
+	"\bloosened\x18\v \x03(\tR\bloosened2\xff\x12\n" +
 	"\n" +
 	"RigService\x12:\n" +
 	"\fGetRigHealth\x12\x12.micropod.v1.Empty\x1a\x16.micropod.v1.RigHealth\x126\n" +

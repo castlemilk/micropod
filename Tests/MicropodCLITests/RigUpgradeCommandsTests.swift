@@ -257,7 +257,7 @@ final class RigUpgradeHelperTests: XCTestCase {
     private struct Quiet: RigAppControlling, RigDrainCoordinating, RigHealthProbing, RigBundleVerifying {
         func isRunning(_ app: URL) async -> Bool { false }
         func stop(_ app: URL, timeout: Duration) async throws {}
-        func launch(_ app: URL, controlSocket: String) async throws -> String { "" }
+        func launch(_ app: URL, controlSocket: String, budget: Duration) async throws -> String { "" }
         func isConfigured() -> Bool { false }
         func drain(_ spec: RigDrainSpec) async -> RigDrainReply { RigDrainReply(.drained) }
         func release(_ spec: RigDrainSpec) async throws -> RigDrainRelease { .released }

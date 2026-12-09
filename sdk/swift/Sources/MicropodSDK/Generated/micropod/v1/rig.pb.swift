@@ -2294,7 +2294,9 @@ public nonisolated struct Micropod_V1_RigDrainStatus: Sendable {
 
   public var draining: Bool = false
 
-  /// True when the machine is stopped or has zero active containers and sessions.
+  /// True when the machine is stopped, or its engine answered that nothing
+  /// runs: no container, reaper session, image pull, load or create, and no
+  /// build. An engine that does not answer is never drained (probe_error).
   public var drained: Bool = false
 
   public var reason: String {
@@ -2343,6 +2345,24 @@ public nonisolated struct Micropod_V1_RigDrainStatus: Sendable {
 
   public var summary: String = String()
 
+  /// Why the engine could not say what runs (it did not answer in time, or
+  /// answered an error); drained is false then.
+  public var probeError: String {
+    get {_probeError ?? String()}
+    set {_probeError = newValue}
+  }
+  /// Returns true if `probeError` has been explicitly set.
+  public var hasProbeError: Bool {self._probeError != nil}
+  /// Clears the value of `probeError`. Subsequent reads from it will return its default value.
+  public mutating func clearProbeError() {self._probeError = nil}
+
+  /// Image pulls, loads and creates in flight or waiting on the engine's
+  /// image lock.
+  public var activeImageOperations: Int32 = 0
+
+  /// Builds solving through the engine's Docker socket.
+  public var activeBuilds: Int32 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2351,6 +2371,7 @@ public nonisolated struct Micropod_V1_RigDrainStatus: Sendable {
   fileprivate var _operationID: String? = nil
   fileprivate var _startedAt: String? = nil
   fileprivate var _expiresAt: String? = nil
+  fileprivate var _probeError: String? = nil
 }
 
 /// What a rig profile sets: each field left out is left as it is.
@@ -2392,6 +2413,12 @@ public nonisolated struct Micropod_V1_MachineProfileSpec: Sendable {
   public var hasDockerSocket: Bool {self._dockerSocket != nil}
   /// Clears the value of `dockerSocket`. Subsequent reads from it will return its default value.
   public mutating func clearDockerSocket() {self._dockerSocket = nil}
+
+  /// The settings this profile may loosen: required_host_ports (a port not
+  /// yet allowed), host_reach (to allow), docker_socket (to any), each by its
+  /// JSON name (requiredHostPorts, hostReach, dockerSocket). A change that
+  /// loosens a setting not named here is refused (failed_precondition).
+  public var allowLoosen: [String] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2467,6 +2494,10 @@ public nonisolated struct Micropod_V1_MachineProfileSetting: Sendable {
 
   /// When and how it applies, in one line.
   public var applies: String = String()
+
+  /// The running machine reported `applied`: its engine for image names and
+  /// the Docker socket, its VMM's supervisor for host reach.
+  public var appliedKnown: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2618,6 +2649,12 @@ public nonisolated struct Micropod_V1_MachineProfile: @unchecked Sendable {
   public var warnings: [String] {
     get {_storage._warnings}
     set {_uniqueStorage()._warnings = newValue}
+  }
+
+  /// The settings this call loosened (each named in allow_loosen).
+  public var loosened: [String] {
+    get {_storage._loosened}
+    set {_uniqueStorage()._loosened = newValue}
   }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -6070,7 +6107,7 @@ nonisolated extension Micropod_V1_DrainRigRequest: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Micropod_V1_RigDrainStatus: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RigDrainStatus"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}draining\0\u{1}drained\0\u{1}reason\0\u{3}operation_id\0\u{3}started_at\0\u{3}expires_at\0\u{3}active_containers\0\u{3}active_sessions\0\u{3}machine_running\0\u{1}summary\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}draining\0\u{1}drained\0\u{1}reason\0\u{3}operation_id\0\u{3}started_at\0\u{3}expires_at\0\u{3}active_containers\0\u{3}active_sessions\0\u{3}machine_running\0\u{1}summary\0\u{3}probe_error\0\u{3}active_image_operations\0\u{3}active_builds\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6088,6 +6125,9 @@ nonisolated extension Micropod_V1_RigDrainStatus: SwiftProtobuf.Message, SwiftPr
       case 8: try { try decoder.decodeSingularInt32Field(value: &self.activeSessions) }()
       case 9: try { try decoder.decodeSingularBoolField(value: &self.machineRunning) }()
       case 10: try { try decoder.decodeSingularStringField(value: &self.summary) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self._probeError) }()
+      case 12: try { try decoder.decodeSingularInt32Field(value: &self.activeImageOperations) }()
+      case 13: try { try decoder.decodeSingularInt32Field(value: &self.activeBuilds) }()
       default: break
       }
     }
@@ -6128,6 +6168,15 @@ nonisolated extension Micropod_V1_RigDrainStatus: SwiftProtobuf.Message, SwiftPr
     if !self.summary.isEmpty {
       try visitor.visitSingularStringField(value: self.summary, fieldNumber: 10)
     }
+    try { if let v = self._probeError {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 11)
+    } }()
+    if self.activeImageOperations != 0 {
+      try visitor.visitSingularInt32Field(value: self.activeImageOperations, fieldNumber: 12)
+    }
+    if self.activeBuilds != 0 {
+      try visitor.visitSingularInt32Field(value: self.activeBuilds, fieldNumber: 13)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -6142,6 +6191,9 @@ nonisolated extension Micropod_V1_RigDrainStatus: SwiftProtobuf.Message, SwiftPr
     if lhs.activeSessions != rhs.activeSessions {return false}
     if lhs.machineRunning != rhs.machineRunning {return false}
     if lhs.summary != rhs.summary {return false}
+    if lhs._probeError != rhs._probeError {return false}
+    if lhs.activeImageOperations != rhs.activeImageOperations {return false}
+    if lhs.activeBuilds != rhs.activeBuilds {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -6149,7 +6201,7 @@ nonisolated extension Micropod_V1_RigDrainStatus: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension Micropod_V1_MachineProfileSpec: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MachineProfileSpec"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}image_names\0\u{3}required_host_ports\0\u{3}host_reach\0\u{3}docker_socket\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}image_names\0\u{3}required_host_ports\0\u{3}host_reach\0\u{3}docker_socket\0\u{3}allow_loosen\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6161,6 +6213,7 @@ nonisolated extension Micropod_V1_MachineProfileSpec: SwiftProtobuf.Message, Swi
       case 2: try { try decoder.decodeRepeatedUInt32Field(value: &self.requiredHostPorts) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self._hostReach) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self._dockerSocket) }()
+      case 5: try { try decoder.decodeRepeatedStringField(value: &self.allowLoosen) }()
       default: break
       }
     }
@@ -6183,6 +6236,9 @@ nonisolated extension Micropod_V1_MachineProfileSpec: SwiftProtobuf.Message, Swi
     try { if let v = self._dockerSocket {
       try visitor.visitSingularStringField(value: v, fieldNumber: 4)
     } }()
+    if !self.allowLoosen.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.allowLoosen, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -6191,6 +6247,7 @@ nonisolated extension Micropod_V1_MachineProfileSpec: SwiftProtobuf.Message, Swi
     if lhs.requiredHostPorts != rhs.requiredHostPorts {return false}
     if lhs._hostReach != rhs._hostReach {return false}
     if lhs._dockerSocket != rhs._dockerSocket {return false}
+    if lhs.allowLoosen != rhs.allowLoosen {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -6242,7 +6299,7 @@ nonisolated extension Micropod_V1_ApplyMachineProfileRequest: SwiftProtobuf.Mess
 
 nonisolated extension Micropod_V1_MachineProfileSetting: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MachineProfileSetting"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}desired\0\u{1}configured\0\u{1}applied\0\u{1}changed\0\u{3}restart_needed\0\u{1}applies\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}desired\0\u{1}configured\0\u{1}applied\0\u{1}changed\0\u{3}restart_needed\0\u{1}applies\0\u{3}applied_known\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6256,6 +6313,7 @@ nonisolated extension Micropod_V1_MachineProfileSetting: SwiftProtobuf.Message, 
       case 4: try { try decoder.decodeSingularBoolField(value: &self.changed) }()
       case 5: try { try decoder.decodeSingularBoolField(value: &self.restartNeeded) }()
       case 6: try { try decoder.decodeSingularStringField(value: &self.applies) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.appliedKnown) }()
       default: break
       }
     }
@@ -6284,6 +6342,9 @@ nonisolated extension Micropod_V1_MachineProfileSetting: SwiftProtobuf.Message, 
     if !self.applies.isEmpty {
       try visitor.visitSingularStringField(value: self.applies, fieldNumber: 6)
     }
+    if self.appliedKnown != false {
+      try visitor.visitSingularBoolField(value: self.appliedKnown, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -6294,6 +6355,7 @@ nonisolated extension Micropod_V1_MachineProfileSetting: SwiftProtobuf.Message, 
     if lhs.changed != rhs.changed {return false}
     if lhs.restartNeeded != rhs.restartNeeded {return false}
     if lhs.applies != rhs.applies {return false}
+    if lhs.appliedKnown != rhs.appliedKnown {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -6415,7 +6477,7 @@ nonisolated extension Micropod_V1_MachineProfileRestart: SwiftProtobuf.Message, 
 
 nonisolated extension Micropod_V1_MachineProfile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MachineProfile"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}schema_version\0\u{1}running\0\u{3}image_names\0\u{3}required_host_ports\0\u{3}host_reach\0\u{3}docker_socket\0\u{1}changed\0\u{3}restart_needed\0\u{1}restart\0\u{1}warnings\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}schema_version\0\u{1}running\0\u{3}image_names\0\u{3}required_host_ports\0\u{3}host_reach\0\u{3}docker_socket\0\u{1}changed\0\u{3}restart_needed\0\u{1}restart\0\u{1}warnings\0\u{1}loosened\0")
 
   fileprivate class _StorageClass {
     var _schemaVersion: Int32 = 0
@@ -6428,6 +6490,7 @@ nonisolated extension Micropod_V1_MachineProfile: SwiftProtobuf.Message, SwiftPr
     var _restartNeeded: Bool = false
     var _restart: Micropod_V1_MachineProfileRestart? = nil
     var _warnings: [String] = []
+    var _loosened: [String] = []
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -6448,6 +6511,7 @@ nonisolated extension Micropod_V1_MachineProfile: SwiftProtobuf.Message, SwiftPr
       _restartNeeded = source._restartNeeded
       _restart = source._restart
       _warnings = source._warnings
+      _loosened = source._loosened
     }
   }
 
@@ -6476,6 +6540,7 @@ nonisolated extension Micropod_V1_MachineProfile: SwiftProtobuf.Message, SwiftPr
         case 8: try { try decoder.decodeSingularBoolField(value: &_storage._restartNeeded) }()
         case 9: try { try decoder.decodeSingularMessageField(value: &_storage._restart) }()
         case 10: try { try decoder.decodeRepeatedStringField(value: &_storage._warnings) }()
+        case 11: try { try decoder.decodeRepeatedStringField(value: &_storage._loosened) }()
         default: break
         }
       }
@@ -6518,6 +6583,9 @@ nonisolated extension Micropod_V1_MachineProfile: SwiftProtobuf.Message, SwiftPr
       if !_storage._warnings.isEmpty {
         try visitor.visitRepeatedStringField(value: _storage._warnings, fieldNumber: 10)
       }
+      if !_storage._loosened.isEmpty {
+        try visitor.visitRepeatedStringField(value: _storage._loosened, fieldNumber: 11)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -6537,6 +6605,7 @@ nonisolated extension Micropod_V1_MachineProfile: SwiftProtobuf.Message, SwiftPr
         if _storage._restartNeeded != rhs_storage._restartNeeded {return false}
         if _storage._restart != rhs_storage._restart {return false}
         if _storage._warnings != rhs_storage._warnings {return false}
+        if _storage._loosened != rhs_storage._loosened {return false}
         return true
       }
       if !storagesAreEqual {return false}

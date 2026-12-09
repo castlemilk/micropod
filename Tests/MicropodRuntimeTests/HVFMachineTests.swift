@@ -1328,6 +1328,31 @@ final class HVFMachineTests: XCTestCase {
         XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).memoryMiB, 2048)
     }
 
+    /// An install reads machine.json when it starts and saves it when it
+    /// ends: a change another writer saved in between (a host port, the
+    /// cache policy) is kept, and the install's own change is saved over it.
+    func testAnInstallKeepsAChangeSavedWhileItCopied() async throws {
+        let request = try sources()
+        let layout = layout
+        let changed = LogRecorder()
+        try await HVFMachineInstaller.install(request, layout: layout) { line in
+            guard changed.lines.isEmpty else { return }
+            changed.append(line)
+            try? HVFMachineConfig.withConfigLock(layout) {
+                var config = try HVFMachineConfig.load(from: layout.config)
+                config.allowHostPorts = [9999]
+                config.cache = HVFMachineCachePolicy(imageNames: .family)
+                try config.save(to: layout.config)
+            }
+        }
+        XCTAssertFalse(changed.lines.isEmpty, "the install said nothing to change machine.json under")
+        let config = try HVFMachineConfig.load(from: layout.config)
+        XCTAssertEqual(config.cpus, 2)
+        XCTAssertEqual(config.memoryMiB, 1024)
+        XCTAssertEqual(config.allowHostPorts, [9999], "a host port saved during the install was undone")
+        XCTAssertEqual(config.cache?.effectiveImageNames, .family, "the cache policy saved during it was undone")
+    }
+
     private func packageAssets(_ request: HVFInstallRequest, inApp: Bool) throws -> (cli: URL, resources: URL) {
         let fm = FileManager.default
         let distribution = root.appendingPathComponent("distribution")

@@ -1095,6 +1095,36 @@ func TestBuildRefsAreSharedOutByOwnerAndBoundedOnTheEngine(t *testing.T) {
 	}
 }
 
+// A build counts as running from its claim until its release, once however
+// often the release is called, and a claim refused counts nothing: the
+// Mac's restart-if-idle reads it (/micropod/metrics "builds").
+func TestBuildRefsCountTheBuildsThatRun(t *testing.T) {
+	var b dockerBuildRefs
+	first, err := b.claim("build-1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := b.claim("build-2", "viewer a", "viewer a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.claim("build-2", "viewer b", "viewer b"); err == nil {
+		t.Fatal("another socket's ref was claimed")
+	}
+	if got := b.runningBuilds(); got != 2 {
+		t.Fatalf("%d builds running, want 2", got)
+	}
+	first()
+	first()
+	if got := b.runningBuilds(); got != 1 {
+		t.Fatalf("%d builds running after one ended (its release called twice), want 1", got)
+	}
+	second()
+	if got := b.runningBuilds(); got != 0 {
+		t.Fatalf("%d builds running after both ended, want 0", got)
+	}
+}
+
 // A Solve on the machine's socket that names a family (X-Micropod-Family)
 // counts against that family, as a delegated socket's does against its
 // owner: its 257th build in a minute is refused, while the machine's own

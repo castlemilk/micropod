@@ -57,8 +57,21 @@ final class MachineProfileCommandsTests: XCTestCase {
     }
 
     func testApplyWritesOnceAndAgainChangesNothing() async throws {
+        // A new host port loosens what containers reach: refused unless named.
+        do {
+            try await MachineProfileCommands.run(
+                ["apply", "--image-names", "family", "--require-host-ports", "8080", "--host-reach", "refuse"],
+                client: client, json: true)
+            XCTFail("a new host port was opened without --allow-loosen")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("host ports 8080 opened"), "\(error)")
+        }
+        XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).allowHostPorts, [7000], "nothing was written")
         try await MachineProfileCommands.run(
-            ["apply", "--image-names", "family", "--require-host-ports", "8080", "--host-reach", "refuse"],
+            [
+                "apply", "--image-names", "family", "--require-host-ports", "8080", "--host-reach", "refuse",
+                "--allow-loosen", "requiredHostPorts",
+            ],
             client: client, json: true)
         let config = try HVFMachineConfig.load(from: layout.config)
         XCTAssertEqual(config.allowHostPorts, [7000, 8080])
@@ -86,9 +99,10 @@ final class MachineProfileCommandsTests: XCTestCase {
 
     func testTheTextSaysWhatChangedAndWhatWaits() throws {
         let report = try HVFMachineProfile.apply(
-            HVFMachineProfile.Spec(imageNames: "family", requiredHostPorts: [8080]), layout: layout,
-            status: { self.client.status() }, hostReachSupport: { _ in .supported })
+            HVFMachineProfile.Spec(imageNames: "family", requiredHostPorts: [8080], allowLoosen: ["requiredHostPorts"]),
+            layout: layout, status: { self.client.status() }, hostReachSupport: { _ in .supported })
         let lines = MachineProfileCommands.lines(report)
+        XCTAssertTrue(lines.contains("loosened (named in --allow-loosen, logged): requiredHostPorts"), "\(lines)")
         XCTAssertTrue(lines.contains { $0.hasPrefix("image names:") && $0.contains("family, changed") }, "\(lines)")
         XCTAssertTrue(lines.contains { $0.hasPrefix("host ports:") && $0.contains("7000, 8080") }, "\(lines)")
         XCTAssertTrue(lines.contains("added host ports: 8080"), "\(lines)")

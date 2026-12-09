@@ -108,6 +108,9 @@ enum MachineVolumeCommands {
 
         let layout = client.layout
         if layout.installInProgress { throw layout.installInProgressError() }
+        // Load, change and save under machine.json's writer lock.
+        let writing = try HVFMachineConfig.lockConfig(layout)
+        defer { writing.release() }
         var config = try loadConfigOrDefault(layout: layout)
         let share = HVFMachineShare(
             name: name,
@@ -178,6 +181,9 @@ enum MachineVolumeCommands {
         }
         let layout = client.layout
         if layout.installInProgress { throw layout.installInProgressError() }
+        // Load, change and save under machine.json's writer lock.
+        let writing = try HVFMachineConfig.lockConfig(layout)
+        defer { writing.release() }
         var config = try loadConfigOrDefault(layout: layout)
         guard config.shares.contains(where: { $0.name == name }) else {
             throw MicropodError.message("share '\(name)' is not configured")
@@ -325,6 +331,9 @@ enum MachineVolumeCommands {
 
         let layout = client.layout
         if layout.installInProgress { throw layout.installInProgressError() }
+        // Load, change and save under machine.json's writer lock.
+        let writing = try HVFMachineConfig.lockConfig(layout)
+        defer { writing.release() }
         var config = try loadConfigOrDefault(layout: layout)
         let normalizedSource = try normalizeGrantSource(rawSource, shares: config.shares)
         let target = parsed.value("--target").map { HVFMachineLayout.canonicalPath($0) }
@@ -386,6 +395,9 @@ enum MachineVolumeCommands {
         }
         let layout = client.layout
         if layout.installInProgress { throw layout.installInProgressError() }
+        // Load, change and save under machine.json's writer lock.
+        let writing = try HVFMachineConfig.lockConfig(layout)
+        defer { writing.release() }
         var config = try loadConfigOrDefault(layout: layout)
         var policy = config.volumes ?? HVFMachineVolumePolicy()
         guard policy.grants.contains(where: { $0.id == id }) else {

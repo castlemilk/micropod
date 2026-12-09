@@ -6,8 +6,8 @@ import XCTest
 @testable import MicropodAPI
 @testable import MicropodRuntime
 
-/// The rig profile over RigService and `/v1/rig/profile`: read on any of
-/// the API's sockets, applied only on the owner's.
+/// The rig profile over RigService and `/v1/rig/profile`: read and applied
+/// only on the owner's socket.
 final class MachineProfileAPITests: XCTestCase {
     private var root: URL!
     private var layout: HVFMachineLayout!
@@ -56,14 +56,30 @@ final class MachineProfileAPITests: XCTestCase {
             $0.requiredHostPorts = [8080]
             $0.hostReach = "refuse"
             $0.dockerSocket = "any"
+            $0.allowLoosen = ["requiredHostPorts", "dockerSocket"]
         }
     }
 
-    func testAProfileIsReadAnywhereAndAppliedOnlyOnTheOwnersSocket() async throws {
+    func testAProfileIsReadAndAppliedOnlyOnTheOwnersSocket() async throws {
         try HVFMachineConfig(allowHostPorts: [7000]).save(to: layout.config)
         let handlers = await makeHandlers()
 
-        let readResponse = try await handlers.rigRPC("GetMachineProfile", Data("{}".utf8), binary: false)
+        // Loopback TCP (no owner socket): the profile says what this Mac
+        // exposes to its containers, and is not read there.
+        do {
+            _ = try await handlers.rigRPC("GetMachineProfile", Data("{}".utf8), binary: false)
+            XCTFail("the profile was read off the owner's socket")
+        } catch let error as ConnectDecodeError {
+            XCTAssertEqual(error.code, .permissionDenied)
+        }
+        let restRefused = unpack(
+            await handlers.handle(
+                HTTPRequest(method: .get, path: "/v1/rig/profile", query: [:], body: Data(), headers: [:])))
+        XCTAssertEqual(restRefused.status, 403)
+
+        let readResponse = try await RequestOrigin.$ownerSocket.withValue(true) {
+            try await handlers.rigRPC("GetMachineProfile", Data("{}".utf8), binary: false)
+        }
         let read = unpack(try XCTUnwrap(readResponse))
         XCTAssertEqual(read.status, 200)
         let initial = try Micropod_V1_MachineProfile(jsonUTF8Data: read.body)
@@ -100,6 +116,8 @@ final class MachineProfileAPITests: XCTestCase {
         XCTAssertEqual(profile.requiredHostPorts.added, [8080])
         XCTAssertEqual(profile.imageNames.configured, "family")
         XCTAssertEqual(profile.dockerSocket.configured, "any")
+        XCTAssertFalse(profile.dockerSocket.appliedKnown, "no engine runs: what it applies is unknown")
+        XCTAssertEqual(profile.loosened, ["requiredHostPorts", "dockerSocket"])
         let again = await RequestOrigin.$ownerSocket.withValue(true) {
             unpack(
                 await handlers.handle(
@@ -111,9 +129,11 @@ final class MachineProfileAPITests: XCTestCase {
         XCTAssertEqual(again.status, 200)
         XCTAssertFalse(try Micropod_V1_MachineProfile(jsonUTF8Data: again.body).changed)
 
-        let restRead = unpack(
-            await handlers.handle(
-                HTTPRequest(method: .get, path: "/v1/rig/profile", query: [:], body: Data(), headers: [:])))
+        let restRead = await RequestOrigin.$ownerSocket.withValue(true) {
+            unpack(
+                await handlers.handle(
+                    HTTPRequest(method: .get, path: "/v1/rig/profile", query: [:], body: Data(), headers: [:])))
+        }
         XCTAssertEqual(restRead.status, 200)
         XCTAssertEqual(try Micropod_V1_MachineProfile(jsonUTF8Data: restRead.body).hostReach.configured, "refuse")
     }
@@ -130,6 +150,47 @@ final class MachineProfileAPITests: XCTestCase {
             XCTFail("an unknown image names value was applied")
         } catch let error as ConnectDecodeError {
             XCTAssertEqual(error.code, .invalidArgument, error.message)
+        }
+        XCTAssertEqual(try Data(contentsOf: layout.config), before)
+    }
+
+    /// A loosening the request does not name is refused, naming it; a port
+    /// out of range is refused, never clamped.
+    func testALooseningMustBeNamedAndAPortMustBeAPort() async throws {
+        try HVFMachineConfig(allowHostPorts: [7000]).save(to: layout.config)
+        let handlers = await makeHandlers()
+        let before = try Data(contentsOf: layout.config)
+        let unnamed = Micropod_V1_ApplyMachineProfileRequest.with {
+            $0.profile = .with {
+                $0.requiredHostPorts = [8080]
+                $0.dockerSocket = "any"
+                $0.allowLoosen = ["requiredHostPorts"]
+            }
+        }
+        do {
+            _ = try await RequestOrigin.$ownerSocket.withValue(true) {
+                try await handlers.rigRPC("ApplyMachineProfile", try unnamed.jsonUTF8Data(), binary: false)
+            }
+            XCTFail("dockerSocket any was applied unnamed")
+        } catch let error as ConnectDecodeError {
+            XCTAssertEqual(error.code, .failedPrecondition, error.message)
+            XCTAssertTrue(error.message.contains("Docker socket trusted → any"), error.message)
+            XCTAssertTrue(error.message.contains("dockerSocket in allowLoosen"), error.message)
+        }
+        let outOfRange = Micropod_V1_ApplyMachineProfileRequest.with {
+            $0.profile = .with {
+                $0.requiredHostPorts = [70000]
+                $0.allowLoosen = ["requiredHostPorts"]
+            }
+        }
+        do {
+            _ = try await RequestOrigin.$ownerSocket.withValue(true) {
+                try await handlers.rigRPC("ApplyMachineProfile", try outOfRange.jsonUTF8Data(), binary: false)
+            }
+            XCTFail("port 70000 was applied")
+        } catch let error as ConnectDecodeError {
+            XCTAssertEqual(error.code, .invalidArgument, error.message)
+            XCTAssertTrue(error.message.contains("70000 is not a TCP port"), error.message)
         }
         XCTAssertEqual(try Data(contentsOf: layout.config), before)
     }

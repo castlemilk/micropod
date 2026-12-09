@@ -71,6 +71,72 @@ final class HVFMachineDrainTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: layout.drainState.path))
     }
 
+    /// An engine that does not answer (a lock-stalled one answers late) is
+    /// not idle: the drain never reads it as drained, waits its whole
+    /// timeout, and stops containers when told to though it could not count
+    /// them; once the engine answers with nothing running, it is drained.
+    func testAnEngineThatCannotSayWhatRunsIsNeverDrained() async throws {
+        final class Engine: @unchecked Sendable {
+            let lock = NSLock()
+            var answers = false
+            var probes = 0
+            var stopped = false
+            var clock = Date(timeIntervalSince1970: 1_700_000_000)
+        }
+        let engine = Engine()
+        struct Stalled: LocalizedError { var errorDescription: String? { "the engine did not answer in 2s" } }
+        let hook = HVFMachineDrain.WorkloadsHook(
+            isRunning: { true },
+            activeWorkloads: {
+                try engine.lock.withLock {
+                    engine.probes += 1
+                    guard engine.answers else { throw Stalled() }
+                    return HVFWorkloads(containers: 0, sessions: 0)
+                }
+            },
+            stopAllContainers: {
+                engine.lock.withLock {
+                    engine.stopped = true
+                    engine.answers = true
+                }
+            },
+            now: { engine.lock.withLock { engine.clock } },
+            sleep: { _ in engine.lock.withLock { engine.clock = engine.clock.addingTimeInterval(1) } })
+
+        let status = await HVFMachineDrain.status(layout: layout, hook: hook)
+        XCTAssertFalse(status.drained)
+        XCTAssertEqual(status.probeError, "the engine did not answer in 2s")
+        XCTAssertTrue(status.summary.contains("could not tell what runs"), status.summary)
+
+        let waited = try await HVFMachineDrain.drain(
+            layout: layout, reason: "upgrade", timeout: .seconds(5), hook: hook)
+        XCTAssertTrue(waited.draining)
+        XCTAssertFalse(waited.drained, "a drain whose engine never answered is not drained")
+        XCTAssertNotNil(waited.probeError)
+        XCTAssertGreaterThanOrEqual(engine.lock.withLock { engine.probes }, 6, "it kept asking for its whole timeout")
+        XCTAssertTrue(waited.summary.hasPrefix("draining (could not tell what runs"), waited.summary)
+
+        let stopped = try await HVFMachineDrain.drain(
+            layout: layout, reason: "upgrade", stopContainers: true, hook: hook)
+        XCTAssertTrue(engine.lock.withLock { engine.stopped }, "containers it could not count are stopped as told")
+        XCTAssertTrue(stopped.drained)
+        XCTAssertNil(stopped.probeError)
+    }
+
+    /// An image pull or a build runs with no container to show: not drained.
+    func testImageWorkAndBuildsAreNotDrained() async throws {
+        for workloads in [
+            HVFWorkloads(containers: 0, imageOperations: 1), HVFWorkloads(containers: 0, builds: 2),
+        ] {
+            let hook = HVFMachineDrain.WorkloadsHook(isRunning: { true }, activeWorkloads: { workloads })
+            let status = await HVFMachineDrain.status(layout: layout, hook: hook)
+            XCTAssertFalse(status.drained, "\(workloads)")
+            XCTAssertEqual(status.activeImageOperations, workloads.imageOperations)
+            XCTAssertEqual(status.activeBuilds, workloads.builds)
+            XCTAssertEqual(status.activeContainers, 0)
+        }
+    }
+
     func testExpiredDrainAutoClearsOnStatus() async throws {
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         let expired = HVFMachineDrainState(

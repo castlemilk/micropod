@@ -156,31 +156,50 @@ of them in one call:
 ```
 micropod machine profile show --json
 micropod machine profile apply --profile rig.json --restart-if-needed --if-idle --json
-echo '{"imageNames":"family","requiredHostPorts":[8080],"hostReach":"refuse","dockerSocket":"any"}' \
+echo '{"imageNames":"family","requiredHostPorts":[8080],"hostReach":"refuse","dockerSocket":"any",
+       "allowLoosen":["requiredHostPorts","dockerSocket"]}' \
   | micropod machine profile apply --profile - --json
 ```
 
-The document's keys are exactly these four, plus an optional `"schemaVersion": 1`. A key the schema does not know, or a value no setting takes, is refused before anything is written. The flags `--image-names`, `--require-host-ports P,…`, `--host-reach` and `--docker-socket` set the same values, over the document.
+The document's keys are these four settings, `allowLoosen`, and an optional `"schemaVersion": 1`. A key the schema does not know, a value no setting takes, or a port outside 1–65535 is refused before anything is written (a port is never clamped: 70000 is not 65535). The flags `--image-names`, `--require-host-ports P,…`, `--host-reach`, `--docker-socket` and `--allow-loosen S,…` set the same values, over the document.
 
-Apply sets each named setting as its own command sets it, in one machine.json write, and only where it differs. Applying a profile again writes nothing. A setting the profile leaves out is left as it is.
+Apply sets each named setting as its own command sets it, in one machine.json write under its writer lock, and only where it differs. Applying a profile again writes nothing. A setting the profile leaves out is left as it is.
+
+A change that loosens what containers reach is made only when the profile names its setting in `allowLoosen`:
+
+- `requiredHostPorts`: a port machine.json does not allow yet, the ports a rig's jobs need among them;
+- `hostReach`: to `allow`;
+- `dockerSocket`: to `any`.
+
+Without it, apply is refused (`failedPrecondition`), naming each change that would loosen and the setting to name, and nothing is written. Each loosening made is logged, with who asked, to `<hvf root>/logs/machine-profile.log`, and listed in the answer's `loosened`. Tightening (`refuse`, `trusted`) and a port already allowed need no opt-in.
 
 The answer is RigService's `MachineProfile` (`schemaVersion` 1). For each setting it gives:
 
 - `desired`: what the profile asked;
 - `configured`: what machine.json holds;
-- `applied`: what the running machine does;
+- `applied`: what the running machine does: for `imageNames` and `dockerSocket` as the running engine reports the policy it applies (`/micropod/caches`), for `hostReach` as its VMM's supervisor recorded it;
+- `appliedKnown`: whether the running machine said; while it is stopped, or its engine does not answer, `applied` is absent and `appliedKnown` false;
 - `changed`: whether this call wrote it;
 - `restartNeeded`: whether the running machine waits for a restart to do it;
 - `applies`: one line saying when it applies.
 
-`requiredHostPorts` also gives `added`, and `appliedKnown` says whether the running VMM recorded the ports it opened. At the top level the answer gives `changed`, `restartNeeded` and `warnings`, which say what an added port or `dockerSocket: any` exposes.
+`requiredHostPorts` also gives `added`, and `appliedKnown` says whether the running VMM recorded the ports it opened. At the top level the answer gives `changed`, `restartNeeded`, `loosened` and `warnings`, which say what an added port or `dockerSocket: any` exposes.
 
-Host ports and host reach apply at the next start. `--restart-if-needed` restarts a running machine whose change waits for one. With `--if-idle` it restarts only while the machine runs no container and no exec session, as its own drain status (`micropod machine drain status`) counts them. Otherwise the restart is deferred, and `restart.deferred` says what still runs. Without `--if-idle` the restart stops whatever runs.
+Host ports and host reach apply at the next start. `--restart-if-needed` restarts a running machine whose change waits for one. With `--if-idle` it restarts through the machine's drain, so nothing admitted between the check and the restart is killed:
+
+1. it drains the machine (`drain.json`, as `micropod machine drain` does), unless a drain is already in place;
+2. it asks the engine what runs: containers, live reaper sessions, image pulls, loads and creates in flight or waiting on the image lock, and builds solving through the Docker socket. Any of these, or an engine that does not answer, defers the restart, and `restart.deferred` says why (`could not tell what runs: …` for no answer);
+3. it restarts the machine;
+4. it releases the drain it set, and only that one.
+
+Without `--if-idle` the restart stops whatever runs.
 
 The Connect API serves the same calls:
 
-- `GetMachineProfile` and `GET /v1/rig/profile`, on any of the API's sockets;
-- `ApplyMachineProfile` and `POST /v1/rig/profile`, with body `{"profile": {...}, "restartIfNeeded": true, "ifIdle": true}`, accepted only on the owner's private socket `~/.micropod/api.sock`. Host ports and host reach expose this Mac, and loopback TCP is refused with 403.
+- `GetMachineProfile` and `GET /v1/rig/profile`;
+- `ApplyMachineProfile` and `POST /v1/rig/profile`, with body `{"profile": {..., "allowLoosen": [...]}, "restartIfNeeded": true, "ifIdle": true}`.
+
+Both are accepted only on the owner's private socket `~/.micropod/api.sock`: the profile says which host ports, host reach and Docker socket policy this Mac gives its containers, and applying it can widen them. Loopback TCP is refused with 403 (`permission_denied`).
 
 ## Admission: the capacity report
 

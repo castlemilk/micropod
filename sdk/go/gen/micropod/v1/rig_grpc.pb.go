@@ -189,6 +189,8 @@ type RigServiceClient interface {
 	// running machine does it: the cache policy's image names and Docker
 	// socket policy, the host ports containers reach and host reach. Never
 	// boots anything; what `micropod machine profile show --json` prints.
+	// Accepted only on the owner's private API socket: it says what this Mac
+	// exposes to its containers.
 	GetMachineProfile(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*MachineProfile, error)
 	// Apply a rig profile (POST /v1/rig/profile): each setting it names is set
 	// as its own command sets it (`micropod machine cache policy
@@ -197,8 +199,11 @@ type RigServiceClient interface {
 	// profile applied again changes nothing. Host ports are only added. The
 	// cache policy applies at once; host ports and host reach at the next
 	// start, which `restart_if_needed` brings now, and with `if_idle` only
-	// while the machine runs nothing (its drain status). Accepted only on the
-	// owner's private API socket: host ports and host reach expose this Mac.
+	// while the machine runs nothing: a drain closes admission, the engine is
+	// asked what runs (no answer is busy), it restarts and the drain is
+	// released. A change that loosens what containers reach must be named in
+	// `allow_loosen`, and is logged. Accepted only on the owner's private API
+	// socket: host ports and host reach expose this Mac.
 	// What `micropod machine profile apply --json` prints.
 	ApplyMachineProfile(ctx context.Context, in *ApplyMachineProfileRequest, opts ...grpc.CallOption) (*MachineProfile, error)
 }
@@ -631,6 +636,8 @@ type RigServiceServer interface {
 	// running machine does it: the cache policy's image names and Docker
 	// socket policy, the host ports containers reach and host reach. Never
 	// boots anything; what `micropod machine profile show --json` prints.
+	// Accepted only on the owner's private API socket: it says what this Mac
+	// exposes to its containers.
 	GetMachineProfile(context.Context, *Empty) (*MachineProfile, error)
 	// Apply a rig profile (POST /v1/rig/profile): each setting it names is set
 	// as its own command sets it (`micropod machine cache policy
@@ -639,8 +646,11 @@ type RigServiceServer interface {
 	// profile applied again changes nothing. Host ports are only added. The
 	// cache policy applies at once; host ports and host reach at the next
 	// start, which `restart_if_needed` brings now, and with `if_idle` only
-	// while the machine runs nothing (its drain status). Accepted only on the
-	// owner's private API socket: host ports and host reach expose this Mac.
+	// while the machine runs nothing: a drain closes admission, the engine is
+	// asked what runs (no answer is busy), it restarts and the drain is
+	// released. A change that loosens what containers reach must be named in
+	// `allow_loosen`, and is logged. Accepted only on the owner's private API
+	// socket: host ports and host reach expose this Mac.
 	// What `micropod machine profile apply --json` prints.
 	ApplyMachineProfile(context.Context, *ApplyMachineProfileRequest) (*MachineProfile, error)
 	mustEmbedUnimplementedRigServiceServer()

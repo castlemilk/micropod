@@ -2,9 +2,10 @@ import Foundation
 
 /// Text a rig reports beyond this Mac: `micropod update status`, the Connect
 /// API's update state, which a rig coordinator relays to its operator. One
-/// line, the account's home directory as `~`, and bounded: a coordinator
-/// withholds a detail that names a home directory or runs long, and the
-/// operator then sees no reason at all.
+/// line, the account's home directory as `~`, clauses joined with ". ", never
+/// starting with a path, and bounded. A coordinator withholds a detail that
+/// names a home directory, reads like a command line (`; `), starts with a
+/// path or runs long, and the operator then sees no reason at all.
 public enum RigReportText {
     /// The most bytes a reported text keeps.
     public static let limit = 480
@@ -30,10 +31,12 @@ public enum RigReportText {
         homeRelative(text, home: home).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    /// `text` as a rig reports it: one line, home-relative, at most `limit`
+    /// `text` as a rig reports it: one line, home-relative, clauses joined
+    /// with ". " in place of "; ", not starting with a path, at most `limit`
     /// bytes (cut at a character, with `…`).
     public static func report(_ text: String, home: String = NSHomeDirectory(), limit: Int = Self.limit) -> String {
-        let line = oneLine(text, home: home)
+        var line = oneLine(text, home: home).replacingOccurrences(of: "; ", with: ". ")
+        if line.hasPrefix("~/") || line.hasPrefix("/") { line = "At " + line }
         guard line.utf8.count > limit else { return line }
         var cut = ""
         for character in line {

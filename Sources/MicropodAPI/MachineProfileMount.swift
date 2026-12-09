@@ -3,17 +3,25 @@ import MicropodCore
 import MicropodRuntime
 
 /// RigService's rig profile (`GetMachineProfile`, `ApplyMachineProfile`) and
-/// their `/v1/rig/profile` REST twins (HVFMachineProfile).
+/// their `/v1/rig/profile` REST twins (HVFMachineProfile). Both on the
+/// owner's private API socket only: the profile says what this Mac exposes
+/// to its containers, and applying it can loosen that.
 extension APIHandlers {
     static let machineProfileOwnerOnly =
-        "machine profile: a profile is applied only on the owner's private API socket (or with `micropod machine "
-        + "profile apply`): its host ports and host reach expose this Mac; nothing was written"
+        "machine profile: read and applied only on the owner's private API socket (or with `micropod machine "
+        + "profile`): it says what this Mac exposes to its containers; nothing was read or written"
 
-    /// The machine's profile as machine.json holds it and the running
-    /// machine does it, `spec` as desired.
+    private static func requireOwnerSocketForProfile() throws {
+        guard RequestOrigin.ownerSocket else {
+            throw ConnectDecodeError(code: .permissionDenied, message: machineProfileOwnerOnly)
+        }
+    }
+
+    /// The machine's profile as machine.json holds it, and as the running
+    /// machine does it (its engine's policy), `spec` as desired.
     private func machineProfileReport(
         _ client: HVFMachineClient, spec: HVFMachineProfile.Spec = .init()
-    ) throws -> HVFMachineProfile.Report {
+    ) async throws -> HVFMachineProfile.Report {
         let config: HVFMachineConfig
         do {
             config = try HVFMachineConfig.load(from: client.layout.config)
@@ -21,37 +29,38 @@ extension APIHandlers {
             throw ConnectDecodeError(
                 code: .failedPrecondition, message: "machine profile: machine.json does not read: \(error)")
         }
-        return HVFMachineProfile.report(layout: client.layout, config: config, status: client.status(), spec: spec)
+        return HVFMachineProfile.report(
+            layout: client.layout, config: config, status: client.status(), spec: spec,
+            enginePolicy: await HVFMachineProfile.enginePolicy(client: client))
     }
 
     /// `GetMachineProfile` and `GET /v1/rig/profile`.
-    func machineProfile() throws -> Micropod_V1_MachineProfile {
-        try machineProfileReport(hvfMachineClient()).message
+    func machineProfile() async throws -> Micropod_V1_MachineProfile {
+        try Self.requireOwnerSocketForProfile()
+        return try await machineProfileReport(hvfMachineClient()).message
     }
 
-    /// `ApplyMachineProfile` and `POST /v1/rig/profile`: the owner's socket
-    /// only.
+    /// `ApplyMachineProfile` and `POST /v1/rig/profile`.
     func applyMachineProfile(_ req: Micropod_V1_ApplyMachineProfileRequest) async throws -> Micropod_V1_MachineProfile {
-        guard RequestOrigin.ownerSocket else {
-            throw ConnectDecodeError(code: .permissionDenied, message: Self.machineProfileOwnerOnly)
-        }
-        let spec = HVFMachineProfile.Spec(req.profile)
-        guard !spec.isEmpty || req.restartIfNeeded else {
-            throw ConnectDecodeError(
-                code: .invalidArgument,
-                message: "machine profile: name a setting (image_names, required_host_ports, host_reach, "
-                    + "docker_socket) or restart_if_needed; nothing was written")
-        }
+        try Self.requireOwnerSocketForProfile()
         let client = hvfMachineClient()
         do {
-            var report = try HVFMachineProfile.apply(spec, layout: client.layout, status: { client.status() })
+            let spec = try HVFMachineProfile.Spec(req.profile)
+            guard !spec.isEmpty || req.restartIfNeeded else {
+                throw ConnectDecodeError(
+                    code: .invalidArgument,
+                    message: "machine profile: name a setting (image_names, required_host_ports, host_reach, "
+                        + "docker_socket) or restart_if_needed; nothing was written")
+            }
+            var report = try HVFMachineProfile.apply(
+                spec, layout: client.layout, status: { client.status() }, origin: "the owner's API socket")
+            report = HVFMachineProfile.withEngine(report, policy: await HVFMachineProfile.enginePolicy(client: client))
             if req.restartIfNeeded {
                 let applied = report
                 report = try await HVFMachineProfile.restartIfNeeded(
-                    report, ifIdle: req.ifIdle,
-                    busy: { await HVFMachineProfile.busy(layout: client.layout, client: client, hook: nil) },
+                    report, ifIdle: req.ifIdle, admission: .drain(client: client),
                     restart: { try await client.restart() },
-                    reread: { (try? self.machineProfileReport(client, spec: spec)) ?? applied })
+                    reread: { (try? await self.machineProfileReport(client, spec: spec)) ?? applied })
             }
             return report.message
         } catch let error as ConnectDecodeError {
