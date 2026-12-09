@@ -213,16 +213,29 @@ public struct HVFWorkloads: Sendable, Equatable {
     public var containers: Int
     /// Live Testcontainers reaper sessions.
     public var sessions: Int
+    /// Image work in flight on the engine's image lock: pulls and loads
+    /// (its transfers), creates, inspects and copies (its uses), and those
+    /// waiting for it, which a restart cuts off though no container runs for
+    /// them yet.
+    public var imageOperations: Int
+    /// Builds solving through the engine's Docker socket.
+    public var builds: Int
 
-    public init(containers: Int, sessions: Int = 0) {
+    public init(containers: Int, sessions: Int = 0, imageOperations: Int = 0, builds: Int = 0) {
         self.containers = containers
         self.sessions = sessions
+        self.imageOperations = imageOperations
+        self.builds = builds
     }
 
-    public var total: Int { containers + sessions }
+    public var total: Int { containers + sessions + imageOperations + builds }
 
     public var summary: String {
-        "\(containers) running container(s)" + (sessions > 0 ? " and \(sessions) live reaper session(s)" : "")
+        var parts = ["\(containers) running container(s)"]
+        if sessions > 0 { parts.append("\(sessions) live reaper session(s)") }
+        if imageOperations > 0 { parts.append("\(imageOperations) image pull(s), load(s) or create(s) in flight") }
+        if builds > 0 { parts.append("\(builds) build(s) running") }
+        return parts.count == 1 ? parts[0] : parts.dropLast().joined(separator: ", ") + " and " + parts.last!
     }
 }
 
@@ -313,8 +326,15 @@ public struct HVFGuestWorkloadDrain: HVFDrainCoordinating {
             throw MicropodError.message(
                 "unavailable: hvf: GET /micropod/metrics answered HTTP \(metrics.status): \(metrics.message)")
         }
-        let sessions = ((object["reaper"] as? [String: Any])?["active_sessions"] as? NSNumber)?.intValue ?? 0
-        return HVFWorkloads(containers: containers.count, sessions: max(sessions, 0))
+        func count(_ section: String, _ key: String) -> Int {
+            max(((object[section] as? [String: Any])?[key] as? NSNumber)?.intValue ?? 0, 0)
+        }
+        // An engine that predates a count reports none of it: zero.
+        return HVFWorkloads(
+            containers: containers.count, sessions: count("reaper", "active_sessions"),
+            imageOperations: count("image_lock", "transfers") + count("image_lock", "uses")
+                + count("image_lock", "waiting"),
+            builds: count("builds", "running"))
     }
 }
 

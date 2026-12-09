@@ -170,7 +170,45 @@ public enum RigProcessTable {
 public struct RigAppProcesses: RigAppControlling {
     /// Agents an app outside the dedicated runtime runs as its children.
     static let agents = ["MicropodAPI", "micropod-docker-shim", "micropod-sharedfs"]
-    public init() {}
+
+    /// Where a launched app's stdout and stderr go until its control socket
+    /// is up, so that what it says before it exits is kept (`open` discards
+    /// both by default); nil discards them. Only for a bundle that stops
+    /// writing there once it is up (`boundsItsOutput`).
+    public var outputLog: URL?
+    /// The account whose app this is: its single-instance lock, and the
+    /// directory reports name as `~`.
+    public var home: URL
+    /// How long one launch of the app has to open its control socket; a
+    /// launch as a whole has the budget it is given.
+    public var readyTimeout: Duration = .seconds(90)
+    /// How long a launch waits for the single-instance lock the stopped app
+    /// held, before it launches anything.
+    public var lockTimeout: Duration = .seconds(30)
+    /// How long a launched app has to appear in the process table.
+    public var appearTimeout: Duration = .seconds(15)
+    var poll: Duration = .milliseconds(250)
+    /// `open` (openInBackground); the process table; whether a socket
+    /// accepts; the single-instance lock. Variables for tests.
+    var open: @Sendable (_ app: URL, _ log: URL?) async -> (status: Int32, output: String) = Self.openInBackground
+    var processTable: @Sendable () -> [(pid: Int32, path: String)] = RigProcessTable.processes
+    var socketAccepts: @Sendable (String) -> Bool = {
+        ComponentProbe.observeSocket($0, followingLinks: true) == .accepting
+    }
+    var instanceLock: @Sendable (URL) -> AppInstanceLock.State = {
+        AppInstanceLock.state(at: AppInstanceLock.url(home: $0))
+    }
+    /// Whether the bundle carries `com.apple.quarantine`: LaunchServices
+    /// then holds its first launch until someone confirms it, which nobody
+    /// does on a rig.
+    var quarantined: @Sendable (URL) -> Bool = {
+        getxattr($0.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0
+    }
+
+    public init(outputLog: URL? = nil, home: URL = URL(fileURLWithPath: NSHomeDirectory())) {
+        self.outputLog = outputLog
+        self.home = home
+    }
 
     /// The path as the process table reports it. realpath(3), not
     /// `resolvingSymlinksInPath`, which strips /private and so never matches
@@ -193,7 +231,7 @@ public struct RigAppProcesses: RigAppControlling {
     }
 
     private func pids(_ paths: Set<String>) -> [Int32] {
-        RigProcessTable.processes().filter { paths.contains($0.path) }.map(\.pid)
+        processTable().filter { paths.contains($0.path) }.map(\.pid)
     }
 
     public func isRunning(_ app: URL) async -> Bool { !pids([Self.mainExecutable(app)]).isEmpty }
@@ -234,18 +272,265 @@ public struct RigAppProcesses: RigAppControlling {
         }
     }
 
-    public func launch(_ app: URL) async throws {
-        if await isRunning(app) { return }
-        let result = await RigProcess.run("/usr/bin/open", ["-g", app.path])
-        guard result.status == 0 else {
-            throw MicropodError.message("Could not launch \(app.path): \(result.output)")
-        }
-        for _ in 0..<150 {
-            if await isRunning(app) { return }
-            try await Task.sleep(for: .milliseconds(200))
-        }
-        throw MicropodError.message("\(app.lastPathComponent) did not start")
+    /// The bundle stops writing to a launch log once its control socket is
+    /// up (`MicropodLaunchOutputUntilReady` in its Info.plist, read with
+    /// `LaunchOutput`). Only such an app's output is kept: an older release
+    /// would write to the log for as long as it runs.
+    static func boundsItsOutput(_ app: URL) -> Bool {
+        let plist = real(app).appendingPathComponent("Contents/Info.plist")
+        guard let data = FileManager.default.contents(atPath: plist.path),
+            let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return false }
+        return info[LaunchOutput.infoKey] as? Bool == true
     }
+
+    /// `open -g -n`. With `log`: the app's stdout and stderr appended to it,
+    /// and `LaunchOutput`'s variable in its environment, so that it stops
+    /// writing there once its control socket is up. `-n` starts an instance
+    /// even while LaunchServices still counts the one just stopped as
+    /// running (it would only activate that one).
+    static func openArguments(_ app: URL, log: URL?) -> [String] {
+        var arguments = ["-g", "-n"]
+        if let log {
+            arguments += [
+                "--stdout", log.path, "--stderr", log.path,
+                "--env", LaunchOutput.environmentKey + "=" + LaunchOutput.untilControlSocket,
+            ]
+        }
+        return arguments + [app.path]
+    }
+
+    @Sendable static func openInBackground(_ app: URL, log: URL?) async -> (status: Int32, output: String) {
+        await RigProcess.run("/usr/bin/open", openArguments(app, log: log))
+    }
+
+    /// What one launch came to, and when.
+    enum Outcome: Equatable {
+        /// It answered on its control socket this long after its launch.
+        case ready(Duration)
+        /// It was seen running, then exited this long after its launch.
+        case exited(Duration)
+        /// It was never seen running within appearTimeout: it exited at once,
+        /// or never started.
+        case unseen(Duration)
+        /// It ran this long without opening its control socket.
+        case noSocket(Duration)
+
+        /// In the closed words a rig reports beyond this Mac.
+        var reported: String {
+            switch self {
+            case .ready(let after): "opened its control socket \(RigAppProcesses.seconds(after)) after its launch"
+            case .exited(let after): "exited \(RigAppProcesses.seconds(after)) after its launch"
+            case .unseen(let after): "was not seen running within \(RigAppProcesses.seconds(after)) of its launch"
+            case .noSocket(let after):
+                "ran \(RigAppProcesses.seconds(after)) without opening its control socket"
+            }
+        }
+
+        /// A launch worth one more try: the process is gone.
+        var gone: Bool {
+            switch self {
+            case .exited, .unseen: true
+            case .ready, .noSocket: false
+            }
+        }
+    }
+
+    static func seconds(_ duration: Duration) -> String {
+        let value = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+        return String(format: "%.1f s", value)
+    }
+
+    /// Launches the app when it is not running, and waits until it accepts
+    /// on its control socket: an app seen in the process table once may
+    /// still exit (its single-instance lock taken) or hang before it opens
+    /// the socket. Before it launches it waits for the single-instance lock
+    /// the stopped app held. An app that exits is launched once more. All of
+    /// it within `budget`.
+    ///
+    /// Returns what happened, for this Mac's journal. Throws
+    /// `RigAppLaunchFailure`: its `reported` text, the error's description,
+    /// is in closed words with times (it becomes the rollback's reason, which
+    /// leaves the Mac); its `detail`, with what the app wrote and the paths
+    /// involved, stays in the journal (`appLaunch`).
+    public func launch(_ app: URL, controlSocket: String, budget: Duration) async throws -> String {
+        let main = Self.mainExecutable(app)
+        let name = RigReportText.homeRelative(app.path, home: home.path)
+        if !pids([main]).isEmpty, socketAccepts(controlSocket) {
+            return "\(name) was running and accepting on its control socket"
+        }
+        let deadline = ContinuousClock.now + budget
+        let log = outputLog.flatMap { Self.boundsItsOutput(app) ? $0 : nil }
+        var local: [String] = []
+        var reported: [String] = []
+        for attempt in 1...2 {
+            let again = attempt == 1 ? "" : "Launched again, it "
+            var running: Int32?
+            switch try await awaitInstanceLock(main: main, deadline: deadline) {
+            case .free(let waited):
+                if let waited {
+                    local.append("waited \(Self.seconds(waited)) for the stopped app's single-instance lock")
+                }
+            case .running(let pid):
+                // An instance of the bundle holds the lock: the first
+                // launch's, slow to appear. Another would only show it and
+                // exit: wait for that one.
+                local.append("an instance of the app (pid \(pid)) holds its single-instance lock: waiting for it")
+                running = pid
+            case .held(let holder, let waited):
+                local.append("the single-instance lock stayed held by \(holder) for \(Self.seconds(waited))")
+                reported.append(
+                    "\(again)found the app's single-instance lock held by another process for "
+                        + Self.seconds(waited))
+                throw failure(app, name: name, local: local, reported: reported)
+            }
+            let logStart = log.map(Self.size) ?? 0
+            let outcome = try await launchOnce(
+                app, main: main, controlSocket: controlSocket, log: log, deadline: deadline, waitingOn: running)
+            local.append((attempt == 1 ? "" : "relaunched: ") + outcome.reported)
+            if case .ready = outcome { return name + " " + local.joined(separator: "; ") }
+            reported.append(again + outcome.reported)
+            if let log, let said = Self.output(of: log, since: logStart, home: home.path) {
+                local.append("it wrote: " + said)
+            }
+            guard outcome.gone, attempt == 1, ContinuousClock.now < deadline else { break }
+        }
+        // An instance this launch did not see start may have come up after
+        // all: the first launch's, slow to appear, which took the lock while
+        // the second exited.
+        if answeringInstance(main: main, controlSocket: controlSocket) {
+            local.append("an instance of the app answers on its control socket after all")
+            return name + " " + local.joined(separator: "; ")
+        }
+        throw failure(app, name: name, local: local, reported: reported)
+    }
+
+    private func failure(_ app: URL, name: String, local: [String], reported: [String]) -> RigAppLaunchFailure {
+        var local = local
+        var sentences = ["The app " + reported.joined(separator: ". ") + "."]
+        if quarantined(app) {
+            local.append(
+                "the bundle carries com.apple.quarantine: LaunchServices may hold its first launch for someone to "
+                    + "confirm it")
+            sentences.append("Its bundle carries com.apple.quarantine.")
+        }
+        sentences.append("What it wrote is kept on the rig: micropod update status shows it.")
+        return RigAppLaunchFailure(
+            reported: sentences.joined(separator: " "), detail: name + " " + local.joined(separator: "; "))
+    }
+
+    /// Whether an instance of the bundle holds the single-instance lock and
+    /// accepts on the control socket: the app is up, whichever launch
+    /// started it.
+    func answeringInstance(main: String, controlSocket: String) -> Bool {
+        let running = pids([main])
+        guard !running.isEmpty, socketAccepts(controlSocket) else { return false }
+        if case .held(let pid?) = instanceLock(home) { return running.contains(pid) }
+        return true
+    }
+
+    func launchOnce(
+        _ app: URL, main: String, controlSocket: String, log: URL?, deadline: ContinuousClock.Instant,
+        waitingOn running: Int32? = nil
+    ) async throws -> Outcome {
+        let before = Set(pids([main]))
+        if before.isEmpty {
+            let result = await open(app, log)
+            guard result.status == 0 else {
+                throw RigAppLaunchFailure(
+                    reported: "The app could not be opened (open exited \(result.status)).",
+                    detail: "Could not launch \(RigReportText.homeRelative(app.path, home: home.path)): "
+                        + RigReportText.homeRelative(result.output, home: home.path))
+            }
+        }
+        let start = ContinuousClock.now
+        let until = min(start + readyTimeout, deadline)
+        var pid = running.flatMap { before.contains($0) ? $0 : nil } ?? before.first
+        while ContinuousClock.now < until {
+            if socketAccepts(controlSocket) { return .ready(ContinuousClock.now - start) }
+            let running = pids([main])
+            if let seen = pid {
+                if !running.contains(seen) {
+                    // Another instance of the bundle (an earlier launch's,
+                    // slow to appear) holds the single-instance lock: this
+                    // one only showed it and exited. That one is the app:
+                    // wait for it.
+                    if case .held(let holder?) = instanceLock(home), holder != seen, running.contains(holder) {
+                        pid = holder
+                        continue
+                    }
+                    return .exited(ContinuousClock.now - start)
+                }
+            } else if let first = running.first {
+                pid = first
+            } else if ContinuousClock.now - start >= appearTimeout {
+                return .unseen(ContinuousClock.now - start)
+            }
+            try await Task.sleep(for: poll)
+        }
+        return pid == nil ? .unseen(ContinuousClock.now - start) : .noSocket(ContinuousClock.now - start)
+    }
+
+    enum LockWait {
+        case free(waited: Duration?)
+        /// A running instance of this bundle holds it.
+        case running(pid: Int32)
+        case held(holder: String, waited: Duration)
+    }
+
+    /// Waits for the single-instance lock: the app stopped last may not have
+    /// let go of it yet, and an app launched meanwhile exits at once.
+    /// A running instance of the bundle (`main`) that holds it ends the wait:
+    /// the app runs, and launching another would only show it.
+    func awaitInstanceLock(main: String, deadline: ContinuousClock.Instant) async throws -> LockWait {
+        let start = ContinuousClock.now
+        var state = instanceLock(home)
+        func ours() -> Int32? {
+            guard case .held(let pid?) = state, pids([main]).contains(pid) else { return nil }
+            return pid
+        }
+        if let pid = ours() { return .running(pid: pid) }
+        guard state != .free else { return .free(waited: nil) }
+        let until = min(start + lockTimeout, deadline)
+        while state != .free, ContinuousClock.now < until {
+            try await Task.sleep(for: poll)
+            state = instanceLock(home)
+            if let pid = ours() { return .running(pid: pid) }
+        }
+        guard case .held(let pid) = state else { return .free(waited: ContinuousClock.now - start) }
+        var holder = pid.map { "pid \($0)" } ?? "a process"
+        if let pid, let path = UpdateServiceWitness.processPath(pid) {
+            holder += " (" + RigReportText.homeRelative(path, home: home.path) + ")"
+        }
+        return .held(holder: holder, waited: ContinuousClock.now - start)
+    }
+
+    static func size(_ log: URL) -> UInt64 {
+        (try? FileManager.default.attributesOfItem(atPath: log.path))?[.size] as? UInt64 ?? 0
+    }
+
+    /// The last of what the app wrote to `log` since `offset`, on one line,
+    /// home as `~`.
+    static func output(of log: URL, since offset: UInt64, home: String) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: log) else { return nil }
+        defer { try? handle.close() }
+        guard let end = try? handle.seekToEnd(), end > offset else { return nil }
+        let start = max(offset, end > 600 ? end - 600 : 0)
+        try? handle.seek(toOffset: start)
+        guard let data = try? handle.readToEnd(), !data.isEmpty else { return nil }
+        let text = RigReportText.oneLine(String(decoding: data, as: UTF8.self), home: home)
+        return text.isEmpty ? nil : text
+    }
+}
+
+/// A launch of the app that did not come up. Its description is `reported`:
+/// closed words and times, which a rig reports beyond this Mac (the
+/// rollback's reason). `detail` (what the app wrote, the paths, the lock's
+/// holder) stays on this Mac, in the journal's `appLaunch`.
+public struct RigAppLaunchFailure: LocalizedError, Sendable, Equatable {
+    public let reported: String
+    public let detail: String
+    public var errorDescription: String? { reported }
 }
 
 /// Health gate probes: sockets accept, the Connect API answers Ping with the
@@ -578,7 +863,8 @@ extension RigUpgradeEnvironment {
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) -> Self {
         Self(
-            launch: RigLaunchctl(), app: RigAppProcesses(),
+            launch: RigLaunchctl(),
+            app: RigAppProcesses(outputLog: layout.root.appendingPathComponent("app.log"), home: layout.home),
             drain: RigCuttlefishDrain(home: layout.home, socketPath: drainSocket),
             health: RigHealthProbe(), verifier: RigCodeSignatureVerifier(), hvf: hvf,
             dedicatedRuntime: { (try? IsolatedRuntimeIdentity.readRootOwned())?.ownerUID == getuid() },

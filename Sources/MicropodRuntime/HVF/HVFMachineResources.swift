@@ -605,6 +605,11 @@ public enum HVFMachineResources {
             guard problems.isEmpty else {
                 throw MicropodError.message("invalidArgument: \(problems.joined(separator: "; ")); nothing was changed")
             }
+            // machine.json is loaded, changed and saved under its writer
+            // lock: a change saved meanwhile (a host port, the cache policy)
+            // is not undone.
+            let writing = dryRun ? nil : try HVFMachineConfig.lockConfig(layout)
+            defer { writing?.release() }
             var config = try HVFMachineConfig.load(from: layout.config)
             let original = config
             var record = try loadRecord(layout)
@@ -685,6 +690,7 @@ public enum HVFMachineResources {
                     try HVFMachineCachePolicy.write(policy, layout: layout)
                 }
             }
+            writing?.release()
             try saveRecord(record, layout: layout)
             let after = report(layout: layout, capacity: capacity, inspector: inspector, host: host)
             return Applied(report: after, changes: changes, warnings: warnings, dryRun: false)
@@ -726,6 +732,8 @@ public enum HVFMachineResources {
             if let error = before.configError {
                 throw MicropodError.message("failedPrecondition: \(error); nothing was changed")
             }
+            let writing = dryRun ? nil : try HVFMachineConfig.lockConfig(layout)
+            defer { writing?.release() }
             var config = try HVFMachineConfig.load(from: layout.config)
             let original = config
             var record = try loadRecord(layout)
@@ -755,6 +763,7 @@ public enum HVFMachineResources {
                 try keepBeforeResize(layout)
                 try config.save(to: layout.config)
             }
+            writing?.release()
             try saveRecord(record, layout: layout)
             let after = report(layout: layout, capacity: capacity, inspector: inspector, host: host)
             return Applied(report: after, changes: changes, warnings: [], dryRun: false)
@@ -859,10 +868,12 @@ public enum HVFMachineResources {
         let detail =
             "the first boot with \(tried.summary) failed (\(reason)), so the machine went back to \(Size(fallback).summary). "
             + "To try again: `micropod machine resize --cpus \(tried.cpus) --memory \(tried.memoryMiB)m`"
-        if var config = try? HVFMachineConfig.load(from: layout.config), Size(config) == tried {
-            config.cpus = fallback.cpus
-            config.memoryMiB = fallback.memoryMiB
-            try config.save(to: layout.config)
+        try HVFMachineConfig.withConfigLock(layout) {
+            if var config = try? HVFMachineConfig.load(from: layout.config), Size(config) == tried {
+                config.cpus = fallback.cpus
+                config.memoryMiB = fallback.memoryMiB
+                try config.save(to: layout.config)
+            }
         }
         try update(layout) { record in
             record.previous = nil

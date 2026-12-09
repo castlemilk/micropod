@@ -8,8 +8,9 @@ import MicropodCore
 ///
 /// Both are the machine owner's alone. A port opened here is reached by every
 /// container in the machine, whatever its trust tier, as a local client of
-/// whatever listens there, so no API route writes either: they change only
-/// from the owner's shell. Both apply when a supervisor launches the VMM
+/// whatever listens there, so they change only from the owner's shell or the
+/// owner's private API socket (`ApplyMachineProfile`, HVFMachineProfile), never
+/// over loopback TCP. Both apply when a supervisor launches the VMM
 /// (`micropod machine restart`); nothing here restarts the machine, and every
 /// report says whether the running machine differs from its next start.
 public enum HVFMachineHostAccess {

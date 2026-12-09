@@ -137,6 +137,10 @@ extension APIHandlers {
             required: req.required)
         let updated: Bool
         do {
+            // Load, change and save under machine.json's writer lock: two
+            // changes at once each keep the other's.
+            let writing = try HVFMachineConfig.lockConfig(layout)
+            defer { writing.release() }
             var config = try Self.loadMachineConfigOrDefault(layout)
             updated = config.shares.contains { $0.name == share.name }
             if let idx = config.shares.firstIndex(where: { $0.name == share.name }) {
@@ -199,6 +203,10 @@ extension APIHandlers {
         }
         var removedGrants: [String] = []
         do {
+            // Load, change and save under machine.json's writer lock: two
+            // changes at once each keep the other's.
+            let writing = try HVFMachineConfig.lockConfig(layout)
+            defer { writing.release() }
             var config = try Self.loadMachineConfigOrDefault(layout)
             guard config.shares.contains(where: { $0.name == req.name }) else {
                 throw ConnectDecodeError(code: .notFound, message: "share '\(req.name)' is not configured")
@@ -264,6 +272,10 @@ extension APIHandlers {
         let updated: Bool
         var hotReloaded = false
         do {
+            // Load, change and save under machine.json's writer lock: two
+            // changes at once each keep the other's.
+            let writing = try HVFMachineConfig.lockConfig(layout)
+            defer { writing.release() }
             var config = try Self.loadMachineConfigOrDefault(layout)
             let normalizedSource = try HVFMachineVolumePolicy.normalizeGrantSource(req.source, shares: config.shares)
             let target: String? =
@@ -325,6 +337,10 @@ extension APIHandlers {
         }
         var hotReloaded = false
         do {
+            // Load, change and save under machine.json's writer lock: two
+            // changes at once each keep the other's.
+            let writing = try HVFMachineConfig.lockConfig(layout)
+            defer { writing.release() }
             var config = try Self.loadMachineConfigOrDefault(layout)
             var policy = config.volumes ?? HVFMachineVolumePolicy()
             guard policy.grants.contains(where: { $0.id == req.id }) else {

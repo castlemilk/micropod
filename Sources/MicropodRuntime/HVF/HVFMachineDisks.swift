@@ -201,9 +201,7 @@ public enum HVFMachineDisks {
                 Grown(disk: step.disk, before: step.before, after: Self.sizes(step.disk, layout: layout) ?? after))
         }
         if grown.contains(where: { $0.disk == .cache }), let size = layout.cacheDiskBytes() {
-            var updated = try HVFMachineConfig.load(from: layout.config)
-            updated.cacheDiskBytes = size
-            try updated.save(to: layout.config)
+            try HVFMachineConfig.update(layout) { $0.cacheDiskBytes = size }
         }
         return grown
     }

@@ -68,12 +68,22 @@ public struct HVFMachineDrainStatus: Codable, Sendable, Equatable {
     public var activeSessions: Int
     public var machineRunning: Bool
     public var summary: String
+    /// Why the engine could not say what runs; never `drained` then.
+    public var probeError: String?
+    /// Image pulls, loads and creates in flight or waiting, and builds
+    /// running: work with no container to show for it.
+    public var activeImageOperations: Int
+    public var activeBuilds: Int
 
     public init(
         draining: Bool, drained: Bool, reason: String? = nil, operationID: String? = nil,
         startedAt: Date? = nil, expiresAt: Date? = nil, activeContainers: Int = 0, activeSessions: Int = 0,
-        machineRunning: Bool = false, summary: String = ""
+        machineRunning: Bool = false, summary: String = "", probeError: String? = nil,
+        activeImageOperations: Int = 0, activeBuilds: Int = 0
     ) {
+        self.probeError = probeError
+        self.activeImageOperations = activeImageOperations
+        self.activeBuilds = activeBuilds
         self.draining = draining
         self.drained = drained
         self.reason = reason
@@ -93,14 +103,16 @@ public enum HVFMachineDrain {
     /// Seam for inspecting and optionally stopping active workloads (replaced in unit tests).
     public struct WorkloadsHook: Sendable {
         public var isRunning: @Sendable () -> Bool
-        public var activeWorkloads: @Sendable () async -> HVFWorkloads
+        /// What runs; throws when the engine cannot say (it did not answer
+        /// in time, it answered an error). A drain never reads that as idle.
+        public var activeWorkloads: @Sendable () async throws -> HVFWorkloads
         public var stopAllContainers: @Sendable () async -> Void
         public var now: @Sendable () -> Date
         public var sleep: @Sendable (Duration) async throws -> Void
 
         public init(
             isRunning: @escaping @Sendable () -> Bool,
-            activeWorkloads: @escaping @Sendable () async -> HVFWorkloads,
+            activeWorkloads: @escaping @Sendable () async throws -> HVFWorkloads,
             stopAllContainers: @escaping @Sendable () async -> Void = {},
             now: @escaping @Sendable () -> Date = { Date() },
             sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -116,9 +128,7 @@ public enum HVFMachineDrain {
             let drainProbe = HVFGuestWorkloadDrain(client: client, timeout: .seconds(2))
             return WorkloadsHook(
                 isRunning: { HVFFileLock.isHeld(client.layout.supervisorLock) },
-                activeWorkloads: {
-                    (try? await drainProbe.activeWorkloads()) ?? HVFWorkloads(containers: 0, sessions: 0)
-                },
+                activeWorkloads: { try await drainProbe.activeWorkloads() },
                 stopAllContainers: {
                     guard
                         let listed = try? await client.docker.request("GET", "/containers/json", timeout: .seconds(3)),
@@ -138,10 +148,55 @@ public enum HVFMachineDrain {
     public static func isDraining(layout: HVFMachineLayout, now: Date = Date()) -> Bool {
         guard let state = HVFMachineDrainState.load(from: layout.drainState) else { return false }
         if state.isExpired(at: now) {
-            try? FileManager.default.removeItem(at: layout.drainState)
+            clearIfExpired(layout: layout, now: now)
             return false
         }
         return state.draining
+    }
+
+    /// `body`, a read and write of drain.json, under its lock: another
+    /// caller's change lands before or after it, never between its read and
+    /// its write.
+    static func withDrainLock<T>(_ layout: HVFMachineLayout, _ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
+        guard let lock = try HVFFileLock.acquire(layout.drainLock, wait: .seconds(5)) else {
+            throw MicropodError.message("unavailable: another change of the rig's drain is being saved; retry")
+        }
+        defer { lock.release() }
+        return try body()
+    }
+
+    /// Removes drain.json when it is still the expired drain it was.
+    static func clearIfExpired(layout: HVFMachineLayout, now: Date) {
+        try? withDrainLock(layout) {
+            guard let state = HVFMachineDrainState.load(from: layout.drainState), state.isExpired(at: now) else {
+                return
+            }
+            try? FileManager.default.removeItem(at: layout.drainState)
+        }
+    }
+
+    /// Sets a drain as `operationID`, only when none is in place (an expired
+    /// one does not count), atomically under the drain lock: a drain another
+    /// caller sets is never replaced. Returns whether it set it. `checked`
+    /// runs between the check and the write (a test's seam).
+    public static func setIfAbsent(
+        layout: HVFMachineLayout, reason: String, operationID: String, ttl: Duration, now: Date = Date(),
+        checked: () -> Void = {}
+    ) throws -> Bool {
+        try withDrainLock(layout) {
+            if let current = HVFMachineDrainState.load(from: layout.drainState), current.draining,
+                !current.isExpired(at: now)
+            {
+                return false
+            }
+            checked()
+            try HVFMachineDrainState(
+                draining: true, reason: reason, operationID: operationID, startedAt: now,
+                expiresAt: ttl > .zero ? now.addingTimeInterval(seconds(of: ttl)) : nil
+            ).save(to: layout.drainState)
+            return true
+        }
     }
 
     /// Returns the live drain status without changing anything (auto-clears an expired drain).
@@ -152,12 +207,12 @@ public enum HVFMachineDrain {
         let now = resolvedHook.now()
         var state = HVFMachineDrainState.load(from: layout.drainState)
         if let current = state, current.isExpired(at: now) {
-            try? FileManager.default.removeItem(at: layout.drainState)
+            clearIfExpired(layout: layout, now: now)
             state = nil
         }
         let running = resolvedHook.isRunning()
-        let workloads = running ? await resolvedHook.activeWorkloads() : HVFWorkloads(containers: 0, sessions: 0)
-        return buildStatus(state: state, running: running, workloads: workloads)
+        let observed = await observe(resolvedHook, running: running)
+        return buildStatus(state: state, running: running, observed: observed)
     }
 
     /// Marks the rig as draining, optionally waits up to `timeout` for active workloads
@@ -183,33 +238,65 @@ public enum HVFMachineDrain {
             operationID: (trimmedOp?.isEmpty == false) ? trimmedOp : nil,
             startedAt: now,
             expiresAt: expiresAt)
-        try state.save(to: layout.drainState)
+        try withDrainLock(layout) { try state.save(to: layout.drainState) }
 
         var running = resolvedHook.isRunning()
-        var workloads = running ? await resolvedHook.activeWorkloads() : HVFWorkloads(containers: 0, sessions: 0)
-        if running, workloads.total > 0, timeout > .zero {
-            let deadline = now.addingTimeInterval(seconds(of: timeout))
-            while running, workloads.total > 0, resolvedHook.now() < deadline {
-                try? await resolvedHook.sleep(.milliseconds(500))
-                running = resolvedHook.isRunning()
-                workloads = running ? await resolvedHook.activeWorkloads() : HVFWorkloads(containers: 0, sessions: 0)
+        var observed = await observe(resolvedHook, running: running)
+        // Work that may still run: counted, or not countable (the engine did
+        // not answer), which is never idle.
+        func busy(_ observed: Observed) -> Bool {
+            switch observed {
+            case .counted(let workloads): workloads.total > 0
+            case .unknown: true
             }
         }
-        if running, workloads.containers > 0, stopContainers {
-            await resolvedHook.stopAllContainers()
-            running = resolvedHook.isRunning()
-            workloads = running ? await resolvedHook.activeWorkloads() : HVFWorkloads(containers: 0, sessions: 0)
+        if running, busy(observed), timeout > .zero {
+            let deadline = now.addingTimeInterval(seconds(of: timeout))
+            while running, busy(observed), resolvedHook.now() < deadline {
+                try? await resolvedHook.sleep(.milliseconds(500))
+                running = resolvedHook.isRunning()
+                observed = await observe(resolvedHook, running: running)
+            }
         }
-        return buildStatus(state: state, running: running, workloads: workloads)
+        if running, stopContainers {
+            let containers: Bool
+            switch observed {
+            case .counted(let workloads): containers = workloads.containers > 0
+            case .unknown: containers = true
+            }
+            if containers {
+                await resolvedHook.stopAllContainers()
+                running = resolvedHook.isRunning()
+                observed = await observe(resolvedHook, running: running)
+            }
+        }
+        return buildStatus(state: state, running: running, observed: observed)
+    }
+
+    /// Releases the drain `operationID` set, and only it: a drain another
+    /// caller set since (or before) stays.
+    /// Compare-and-delete under the drain lock. `checked` runs between the
+    /// compare and the delete (a test's seam).
+    public static func releaseIfOwned(layout: HVFMachineLayout, operationID: String, checked: () -> Void = {}) {
+        try? withDrainLock(layout) {
+            guard let state = HVFMachineDrainState.load(from: layout.drainState), state.operationID == operationID
+            else {
+                return
+            }
+            checked()
+            try? FileManager.default.removeItem(at: layout.drainState)
+        }
     }
 
     /// Releases the drain flag so schedulers may resume admitting work.
     public static func release(
         layout: HVFMachineLayout, client: HVFMachineClient? = nil, hook: WorkloadsHook? = nil
     ) async throws -> HVFMachineDrainStatus {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: layout.drainState.path) {
-            try fm.removeItem(at: layout.drainState)
+        try withDrainLock(layout) {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: layout.drainState.path) {
+                try fm.removeItem(at: layout.drainState)
+            }
         }
         return await status(layout: layout, client: client, hook: hook)
     }
@@ -219,18 +306,49 @@ public enum HVFMachineDrain {
         return TimeInterval(sec) + TimeInterval(atto) / 1e18
     }
 
+    /// What a probe of the running machine found: counted workloads, or
+    /// that the engine could not say what runs.
+    enum Observed {
+        case counted(HVFWorkloads)
+        case unknown(String)
+    }
+
+    static func observe(_ hook: WorkloadsHook, running: Bool) async -> Observed {
+        guard running else { return .counted(HVFWorkloads(containers: 0, sessions: 0)) }
+        do {
+            return .counted(try await hook.activeWorkloads())
+        } catch {
+            return .unknown(error.localizedDescription)
+        }
+    }
+
     private static func buildStatus(
-        state: HVFMachineDrainState?, running: Bool, workloads: HVFWorkloads
+        state: HVFMachineDrainState?, running: Bool, observed: Observed
     ) -> HVFMachineDrainStatus {
         let draining = state?.draining ?? false
-        let drained = !running || workloads.total == 0
+        let workloads: HVFWorkloads
+        let what: String
+        let probeError: String?
+        switch observed {
+        case .counted(let counted):
+            workloads = counted
+            what = counted.summary
+            probeError = nil
+        case .unknown(let error):
+            // Not drained: a machine whose engine does not answer in time is
+            // as likely busy (a lock-stalled engine) as idle.
+            workloads = HVFWorkloads(containers: 0, sessions: 0)
+            what = "could not tell what runs: \(error)"
+            probeError = error
+        }
+        let drained = !running || (probeError == nil && workloads.total == 0)
         let summary: String
         if !draining {
-            summary = running ? "active (\(workloads.summary))" : "active (machine stopped)"
+            summary = running ? "active (\(what))" : "active (machine stopped)"
         } else if drained {
             summary = "drained (0 active workloads)" + (state?.reason.map { " — \($0)" } ?? "")
         } else {
-            summary = "draining (\(workloads.summary))" + (state?.reason.map { " — \($0)" } ?? "")
+            summary = "draining (\(what))" + (state?.reason.map { " — \($0)" } ?? "")
         }
         return HVFMachineDrainStatus(
             draining: draining,
@@ -242,6 +360,9 @@ public enum HVFMachineDrain {
             activeContainers: workloads.containers,
             activeSessions: workloads.sessions,
             machineRunning: running,
-            summary: summary)
+            summary: summary,
+            probeError: probeError,
+            activeImageOperations: workloads.imageOperations,
+            activeBuilds: workloads.builds)
     }
 }

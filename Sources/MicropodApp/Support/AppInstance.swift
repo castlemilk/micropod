@@ -2,6 +2,7 @@ import AppKit
 import CryptoKit
 import Darwin
 import Foundation
+import MicropodCore
 import MicropodRuntime
 
 /// One Micropod app per user on a Mac, whatever its bundle identifier, name
@@ -69,16 +70,16 @@ enum AppInstance {
         return "Micropod — TEST (\(root))"
     }
 
-    /// The lock's directory: `~/Library/Application Support/micropod`.
-    static func lockDirectory(home: URL) -> URL {
-        home.appendingPathComponent("Library/Application Support/micropod", isDirectory: true)
-    }
+    /// The lock's directory: `~/Library/Application Support/micropod`. A rig
+    /// upgrade reads the same lock before it launches the app
+    /// (AppInstanceLock).
+    static func lockDirectory(home: URL) -> URL { AppInstanceLock.directory(home: home) }
 
     /// The lock a mode takes: one per user, or one per verified machine.
     static func lockURL(for mode: Mode, home: URL) -> URL {
         let directory = lockDirectory(home: home)
         switch mode {
-        case .normal: return directory.appendingPathComponent("app-instance.lock")
+        case .normal: return AppInstanceLock.url(home: home)
         case .verification(let root):
             return directory.appendingPathComponent("app-instance-verify-\(key(root)).lock")
         }

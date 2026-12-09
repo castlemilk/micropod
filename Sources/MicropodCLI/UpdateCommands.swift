@@ -232,10 +232,12 @@ enum UpdateCommands {
                 out["dockerCommand"] = docker
             }
             if let rig {
-                out["rig"] = [
+                var report: [String: Any] = [
                     "kind": "\(rig.kind)", "phase": rig.phase, "operation": rig.operationID,
                     "currentVersion": rig.currentVersion, "targetVersion": rig.targetVersion, "reason": rig.reason,
                 ]
+                if let launch = rigAppLaunch(rig, layout: rigLayout) { report["appLaunch"] = launch }
+                out["rig"] = report
             }
             let data = try JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])
             print(String(decoding: data, as: UTF8.self))
@@ -250,6 +252,16 @@ enum UpdateCommands {
         if let hvfLine = hvfStatusLine(hvfStatus) { print(hvfLine) }
         print(dockerCommandLine(dockerCommand))
         if let line = RigUpgradeCommands.statusLine(rig, policy: policy) { print(line) }
+        if let rig, let launch = rigAppLaunch(rig, layout: rigLayout) { print("  app launch: " + launch) }
+    }
+
+    /// The reported upgrade's latest app launch (RigUpgradeJournal.appLaunch):
+    /// when, which release, and what it came to, as a rig reports text.
+    static func rigAppLaunch(_ rig: Micropod_V1_UpdateState, layout: RigUpgradeLayout) -> String? {
+        guard let journal = try? RigUpgradeStore(layout: layout).read(),
+            journal.operation.uuidString == rig.operationID, let launch = journal.appLaunch
+        else { return nil }
+        return RigReportText.report(launch, home: layout.home.path)
     }
 
     /// `Docker command — …`: Micropod's docker command and its version,

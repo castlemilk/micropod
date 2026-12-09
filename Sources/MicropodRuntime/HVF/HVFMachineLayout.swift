@@ -93,6 +93,9 @@ public struct HVFMachineLayout: Sendable, Equatable {
     public var activationFailureRecord: URL { root.appendingPathComponent("activation-failure.json") }
     /// Persistent rig drain state (`HVFMachineDrain`), decoupled from upgrades.
     public var drainState: URL { root.appendingPathComponent("drain.json") }
+    /// Held (flock) across every read-and-write of `drainState`: a set, a
+    /// set-if-absent, a release, a compare-and-delete.
+    public var drainLock: URL { root.appendingPathComponent("drain.lock") }
 
     /// The payload a supervisor started now would boot, resolved once: the
     /// trial of a live activation, else `current`, else the legacy flat
@@ -555,14 +558,104 @@ public struct HVFMachineConfig: Codable, Sendable, Equatable {
     public static func withConfigLock<T>(
         _ layout: HVFMachineLayout, wait: Duration = .seconds(10), _ body: () throws -> T
     ) throws -> T {
+        let lock = try lockConfig(layout, wait: wait)
+        defer { lock.release() }
+        return try body()
+    }
+
+    /// machine.json's writer lock (`withConfigLock`), held until `release()`
+    /// (or deinit): for a load, change and save that spans a function's
+    /// branches rather than one closure.
+    public final class ConfigWriteLock {
+        private var lock: HVFFileLock?
+        private var writing: StorageLocation.RelocationHold?
+
+        fileprivate init(lock: HVFFileLock, writing: StorageLocation.RelocationHold?) {
+            self.lock = lock
+            self.writing = writing
+        }
+
+        public func release() {
+            lock?.release()
+            lock = nil
+            writing?.release()
+            writing = nil
+        }
+
+        deinit { release() }
+    }
+
+    public static func lockConfig(_ layout: HVFMachineLayout, wait: Duration = .seconds(10)) throws
+        -> ConfigWriteLock
+    {
         let writing = try layout.holdAgainstRelocation("a machine.json change")
-        defer { writing?.release() }
         guard let lock = try HVFFileLock.acquire(layout.configLock, wait: wait) else {
+            writing?.release()
             throw MicropodError.message(
                 "unavailable: another change of \(layout.config.path) is being saved; nothing was written, retry")
         }
-        defer { lock.release() }
-        return try body()
+        return ConfigWriteLock(lock: lock, writing: writing)
+    }
+
+    /// machine.json as it is now, changed by `change`, under its writer lock
+    /// (`withConfigLock`), and saved when `change` changed it. For a quick
+    /// edit: nothing slow happens inside `change`.
+    @discardableResult
+    public static func update<T>(
+        _ layout: HVFMachineLayout, _ change: (inout HVFMachineConfig) throws -> T
+    ) throws -> T {
+        try withConfigLock(layout) {
+            let before = try load(from: layout.config)
+            var config = before
+            let result = try change(&config)
+            if config != before {
+                try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
+                try config.save(to: layout.config)
+            }
+            return result
+        }
+    }
+
+    /// Saves `config`, a change of `base` (machine.json as it was read before
+    /// a long step: an install, a resize), under the writer lock: the keys
+    /// this change did not touch keep what machine.json holds now, so a
+    /// change another writer saved meanwhile (a host port, the cache policy)
+    /// is not undone.
+    public static func save(_ config: HVFMachineConfig, changing base: HVFMachineConfig, layout: HVFMachineLayout)
+        throws
+    {
+        try withConfigLock(layout) {
+            let current = try load(from: layout.config)
+            let merged = try merge(base: base, mine: config, theirs: current)
+            try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
+            try merged.save(to: layout.config)
+        }
+    }
+
+    /// `theirs` with every top-level key `mine` changed from `base` set to
+    /// `mine`'s value (or removed, when `mine` removed it).
+    static func merge(base: HVFMachineConfig, mine: HVFMachineConfig, theirs: HVFMachineConfig) throws
+        -> HVFMachineConfig
+    {
+        func object(_ config: HVFMachineConfig) throws -> [String: Any] {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any] ?? [:]
+        }
+        func same(_ a: Any?, _ b: Any?) -> Bool {
+            switch (a, b) {
+            case (nil, nil): return true
+            case (let a?, let b?):
+                let options: JSONSerialization.WritingOptions = [.sortedKeys, .fragmentsAllowed]
+                return (try? JSONSerialization.data(withJSONObject: a, options: options))
+                    == (try? JSONSerialization.data(withJSONObject: b, options: options))
+            default: return false
+            }
+        }
+        let (b, m) = (try object(base), try object(mine))
+        var merged = try object(theirs)
+        for key in Set(b.keys).union(m.keys) where !same(b[key], m[key]) {
+            merged[key] = m[key]
+        }
+        return try JSONDecoder().decode(HVFMachineConfig.self, from: JSONSerialization.data(withJSONObject: merged))
     }
 
     public func save(to url: URL) throws {

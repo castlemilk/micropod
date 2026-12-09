@@ -146,6 +146,9 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		// Who holds the image lock, who waits, and the latest wait that
 		// reached imageLockSlow (image_lock.go).
 		metrics["image_lock"] = s.imageLock.snapshot()
+		// Builds solving through the Docker socket now: work a restart
+		// would cut off though no container runs for it.
+		metrics["builds"] = map[string]int{"running": s.builds.runningBuilds()}
 		// The Mac's side of the published ports: the VMM's flow table and
 		// the connections it refused or reset (absent from a VMM before it).
 		flows, err := vmmPublishedFlows(r.Context())

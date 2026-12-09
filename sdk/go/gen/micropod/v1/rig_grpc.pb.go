@@ -45,6 +45,8 @@ const (
 	RigService_GetRigDrain_FullMethodName              = "/micropod.v1.RigService/GetRigDrain"
 	RigService_DrainRig_FullMethodName                 = "/micropod.v1.RigService/DrainRig"
 	RigService_ReleaseRigDrain_FullMethodName          = "/micropod.v1.RigService/ReleaseRigDrain"
+	RigService_GetMachineProfile_FullMethodName        = "/micropod.v1.RigService/GetMachineProfile"
+	RigService_ApplyMachineProfile_FullMethodName      = "/micropod.v1.RigService/ApplyMachineProfile"
 )
 
 // RigServiceClient is the client API for RigService service.
@@ -182,6 +184,28 @@ type RigServiceClient interface {
 	// Clear the drain state so schedulers may resume admitting work
 	// (DELETE /v1/rig/drain).
 	ReleaseRigDrain(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*RigDrainStatus, error)
+	// The rig profile (GET /v1/rig/profile): the machine settings a CI
+	// coordinator keeps on a rig, each as machine.json holds it and as the
+	// running machine does it: the cache policy's image names and Docker
+	// socket policy, the host ports containers reach and host reach. Never
+	// boots anything; what `micropod machine profile show --json` prints.
+	// Accepted only on the owner's private API socket: it says what this Mac
+	// exposes to its containers.
+	GetMachineProfile(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*MachineProfile, error)
+	// Apply a rig profile (POST /v1/rig/profile): each setting it names is set
+	// as its own command sets it (`micropod machine cache policy
+	// --image-names|--docker-socket`, `machine host-ports allow`, `machine
+	// host-reach`), in one machine.json write and only where it differs, so a
+	// profile applied again changes nothing. Host ports are only added. The
+	// cache policy applies at once; host ports and host reach at the next
+	// start, which `restart_if_needed` brings now, and with `if_idle` only
+	// while the machine runs nothing: a drain closes admission, the engine is
+	// asked what runs (no answer is busy), it restarts and the drain is
+	// released. A change that loosens what containers reach must be named in
+	// `allow_loosen`, and is logged. Accepted only on the owner's private API
+	// socket: host ports and host reach expose this Mac.
+	// What `micropod machine profile apply --json` prints.
+	ApplyMachineProfile(ctx context.Context, in *ApplyMachineProfileRequest, opts ...grpc.CallOption) (*MachineProfile, error)
 }
 
 type rigServiceClient struct {
@@ -452,6 +476,26 @@ func (c *rigServiceClient) ReleaseRigDrain(ctx context.Context, in *Empty, opts 
 	return out, nil
 }
 
+func (c *rigServiceClient) GetMachineProfile(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*MachineProfile, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MachineProfile)
+	err := c.cc.Invoke(ctx, RigService_GetMachineProfile_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rigServiceClient) ApplyMachineProfile(ctx context.Context, in *ApplyMachineProfileRequest, opts ...grpc.CallOption) (*MachineProfile, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MachineProfile)
+	err := c.cc.Invoke(ctx, RigService_ApplyMachineProfile_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // RigServiceServer is the server API for RigService service.
 // All implementations must embed UnimplementedRigServiceServer
 // for forward compatibility.
@@ -587,6 +631,28 @@ type RigServiceServer interface {
 	// Clear the drain state so schedulers may resume admitting work
 	// (DELETE /v1/rig/drain).
 	ReleaseRigDrain(context.Context, *Empty) (*RigDrainStatus, error)
+	// The rig profile (GET /v1/rig/profile): the machine settings a CI
+	// coordinator keeps on a rig, each as machine.json holds it and as the
+	// running machine does it: the cache policy's image names and Docker
+	// socket policy, the host ports containers reach and host reach. Never
+	// boots anything; what `micropod machine profile show --json` prints.
+	// Accepted only on the owner's private API socket: it says what this Mac
+	// exposes to its containers.
+	GetMachineProfile(context.Context, *Empty) (*MachineProfile, error)
+	// Apply a rig profile (POST /v1/rig/profile): each setting it names is set
+	// as its own command sets it (`micropod machine cache policy
+	// --image-names|--docker-socket`, `machine host-ports allow`, `machine
+	// host-reach`), in one machine.json write and only where it differs, so a
+	// profile applied again changes nothing. Host ports are only added. The
+	// cache policy applies at once; host ports and host reach at the next
+	// start, which `restart_if_needed` brings now, and with `if_idle` only
+	// while the machine runs nothing: a drain closes admission, the engine is
+	// asked what runs (no answer is busy), it restarts and the drain is
+	// released. A change that loosens what containers reach must be named in
+	// `allow_loosen`, and is logged. Accepted only on the owner's private API
+	// socket: host ports and host reach expose this Mac.
+	// What `micropod machine profile apply --json` prints.
+	ApplyMachineProfile(context.Context, *ApplyMachineProfileRequest) (*MachineProfile, error)
 	mustEmbedUnimplementedRigServiceServer()
 }
 
@@ -674,6 +740,12 @@ func (UnimplementedRigServiceServer) DrainRig(context.Context, *DrainRigRequest)
 }
 func (UnimplementedRigServiceServer) ReleaseRigDrain(context.Context, *Empty) (*RigDrainStatus, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReleaseRigDrain not implemented")
+}
+func (UnimplementedRigServiceServer) GetMachineProfile(context.Context, *Empty) (*MachineProfile, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetMachineProfile not implemented")
+}
+func (UnimplementedRigServiceServer) ApplyMachineProfile(context.Context, *ApplyMachineProfileRequest) (*MachineProfile, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplyMachineProfile not implemented")
 }
 func (UnimplementedRigServiceServer) mustEmbedUnimplementedRigServiceServer() {}
 func (UnimplementedRigServiceServer) testEmbeddedByValue()                    {}
@@ -1164,6 +1236,42 @@ func _RigService_ReleaseRigDrain_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RigService_GetMachineProfile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).GetMachineProfile(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_GetMachineProfile_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).GetMachineProfile(ctx, req.(*Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RigService_ApplyMachineProfile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyMachineProfileRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RigServiceServer).ApplyMachineProfile(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RigService_ApplyMachineProfile_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RigServiceServer).ApplyMachineProfile(ctx, req.(*ApplyMachineProfileRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // RigService_ServiceDesc is the grpc.ServiceDesc for RigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1274,6 +1382,14 @@ var RigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReleaseRigDrain",
 			Handler:    _RigService_ReleaseRigDrain_Handler,
+		},
+		{
+			MethodName: "GetMachineProfile",
+			Handler:    _RigService_GetMachineProfile_Handler,
+		},
+		{
+			MethodName: "ApplyMachineProfile",
+			Handler:    _RigService_ApplyMachineProfile_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

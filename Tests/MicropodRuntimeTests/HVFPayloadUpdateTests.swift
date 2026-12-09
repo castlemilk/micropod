@@ -524,14 +524,25 @@ final class HVFPayloadUpdateTests: XCTestCase {
             case "/micropod/metrics":
                 return failMetrics.value
                     ? (500, Data(#"{"message":"boom"}"#.utf8))
-                    : (200, Data(#"{"reaper":{"active_sessions":1}}"#.utf8))
+                    : (
+                        200,
+                        Data(
+                            (#"{"reaper":{"active_sessions":1},"image_lock":{"uses":1,"transfers":1,"waiting":1},"#
+                                + #""builds":{"running":2}}"#).utf8)
+                    )
             default: return (404, Data())
             }
         }
         let drain = HVFGuestWorkloadDrain(client: HVFMachineClient(layout: layout), timeout: .seconds(2))
         let workloads = try await drain.activeWorkloads()
-        XCTAssertEqual(workloads, HVFWorkloads(containers: 2, sessions: 1))
-        XCTAssertEqual(workloads.total, 3)
+        // Image work and builds run with no container to show for them: a
+        // restart would cut them off all the same.
+        XCTAssertEqual(workloads, HVFWorkloads(containers: 2, sessions: 1, imageOperations: 3, builds: 2))
+        XCTAssertEqual(workloads.total, 8)
+        XCTAssertEqual(
+            workloads.summary,
+            "2 running container(s), 1 live reaper session(s), 3 image pull(s), load(s) or create(s) in flight "
+                + "and 2 build(s) running")
         failMetrics.value = true
         do {
             _ = try await drain.activeWorkloads()

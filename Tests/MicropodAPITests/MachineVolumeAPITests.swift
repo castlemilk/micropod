@@ -218,4 +218,69 @@ final class MachineVolumeAPITests: XCTestCase {
             XCTAssertFalse(IsolatedRuntimeRequestPolicy.allows(path), path)
         }
     }
+
+    /// Each share and grant change loads, changes and saves machine.json
+    /// under its writer lock: one saved while it waited (here a host port,
+    /// saved by a writer that loaded the file before it began) is kept.
+    func testAVolumeChangeKeepsAChangeSavedWhileItWaited() async throws {
+        let api = await makeHandlers()
+        let layout = layout!
+        let calls: [(String, any Message, (HVFMachineConfig) -> Bool)] = [
+            (
+                "UpsertMachineVolumeShare",
+                Micropod_V1_UpsertMachineVolumeShareRequest.with {
+                    $0.name = "data"
+                    $0.hostPath = hostShareDir.path
+                },
+                { $0.shares.map(\.name) == ["data"] }
+            ),
+            (
+                "UpsertMachineVolumeGrant",
+                Micropod_V1_UpsertMachineVolumeGrantRequest.with {
+                    $0.id = "g1"
+                    $0.source = "volume:shared"
+                    $0.target = "/data"
+                    $0.match = .with { $0.projects = ["p"] }
+                },
+                { $0.volumes?.grants.map(\.id) == ["g1"] }
+            ),
+            (
+                "RevokeMachineVolumeGrant", Micropod_V1_RevokeMachineVolumeGrantRequest.with { $0.id = "g1" },
+                { ($0.volumes?.grants ?? []).isEmpty }
+            ),
+            (
+                "RemoveMachineVolumeShare", Micropod_V1_RemoveMachineVolumeShareRequest.with { $0.name = "data" },
+                { $0.shares.isEmpty }
+            ),
+        ]
+        for (index, (method, message, wrote)) in calls.enumerated() {
+            let port = UInt16(9000 + index)
+            let lock = try HVFMachineConfig.lockConfig(layout)
+            var theirs = try HVFMachineConfig.load(from: layout.config)
+            let body = try message.serializedData()
+            let call = Task.detached { () -> (status: Int, body: Data) in
+                let response = await RequestOrigin.$ownerSocket.withValue(true) {
+                    await api.handle(
+                        HTTPRequest(
+                            method: .post, path: "/api/micropod.v1.RigService/\(method)", query: [:], body: body,
+                            headers: ["content-type": "application/proto"]))
+                }
+                switch response {
+                case .data(let status, _, let data): return (status, data)
+                case .json(let status, let object):
+                    return (status, (try? JSONSerialization.data(withJSONObject: object)) ?? Data())
+                default: return (-1, Data())
+                }
+            }
+            try await Task.sleep(for: .milliseconds(500))
+            theirs.allowHostPorts.append(port)
+            try theirs.save(to: layout.config)
+            lock.release()
+            let result = await call.value
+            XCTAssertEqual(result.status, 200, "\(method): \(String(decoding: result.body, as: UTF8.self))")
+            let config = try HVFMachineConfig.load(from: layout.config)
+            XCTAssertTrue(config.allowHostPorts.contains(port), "\(method) undid a change saved while it waited")
+            XCTAssertTrue(wrote(config), "\(method)'s own change was lost")
+        }
+    }
 }

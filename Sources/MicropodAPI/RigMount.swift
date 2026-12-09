@@ -154,6 +154,13 @@ extension APIHandlers {
             case "ReleaseRigDrain":
                 return unary(try await releaseRigDrain(), binary: binary)
 
+            case "GetMachineProfile":
+                return unary(try await machineProfile(), binary: binary)
+
+            case "ApplyMachineProfile":
+                let req = try decode(Micropod_V1_ApplyMachineProfileRequest.self, body, binary: binary)
+                return unary(try await applyMachineProfile(req), binary: binary)
+
             case "GetTelemetryHealth":
                 return unary(RigProto.telemetryHealth(try await ciHealth()), binary: binary)
 

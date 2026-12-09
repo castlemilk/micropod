@@ -98,6 +98,10 @@ metadata = {
     "MicropodWorkloadProtocol": policy["workloadProtocol"],
     "MicropodMinimumUpdateVersion": policy["minimumUpdateVersion"],
     "MicropodSourceRevision": source,
+    # The app lets go of the launch log of a rig upgrade once its control
+    # socket is up (LaunchOutput), so the launcher may keep what it writes
+    # before.
+    "MicropodLaunchOutputUntilReady": True,
     "SUScheduledCheckInterval": "3600",
     "NSHumanReadableCopyright": "© 2026 skunkworq",
 }

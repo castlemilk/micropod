@@ -61,6 +61,7 @@ extension RPCCatalog {
         ],
         "micropod.v1.RigService": [
             "ApplyHVFUpdate": .unary,
+            "ApplyMachineProfile": .unary,
             "ControlMachine": .unary,
             "DrainRig": .unary,
             "ExplainMachineVolumes": .unary,
@@ -68,6 +69,7 @@ extension RPCCatalog {
             "GetEngineMachineStats": .unary,
             "GetHVFUpdateStatus": .unary,
             "GetMachineCapacity": .unary,
+            "GetMachineProfile": .unary,
             "GetMachineResources": .unary,
             "GetMachineStatus": .unary,
             "GetMachineVolumes": .unary,

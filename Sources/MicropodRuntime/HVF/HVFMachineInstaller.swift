@@ -142,7 +142,11 @@ public enum HVFMachineInstaller {
             }
         }
 
-        var config = try HVFMachineConfig.load(from: layout.config)
+        // machine.json as the install found it: what the install changes is
+        // saved over what machine.json holds at the end, so a change another
+        // writer saved during the copy (a host port, the cache policy) stays.
+        let loaded = try HVFMachineConfig.load(from: layout.config)
+        var config = loaded
         if let cpus = request.cpus { config.cpus = cpus }
         if let memoryMiB = request.memoryMiB { config.memoryMiB = memoryMiB }
         // "auto" is the default: saved as absent, as a machine.json without the key reads.
@@ -339,7 +343,7 @@ public enum HVFMachineInstaller {
             config.cacheDiskBytes = size
         }
         let warnings = [layout.missingCacheDisk(config: config)].compactMap { $0 }
-        try config.save(to: layout.config)
+        try HVFMachineConfig.save(config, changing: loaded, layout: layout)
         progress("wrote \(layout.config.path) (\(config.cpus) vCPU, \(config.memoryMiB) MiB)")
         progress(buildKitReport(layout.missingBuildKitFiles()))
         return warnings

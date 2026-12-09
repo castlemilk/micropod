@@ -601,6 +601,16 @@ final class APIHandlers: Sendable {
                     try await releaseRigDrain()
                 }
 
+            case ("rig", .get) where segments == ["v1", "rig", "profile"]:
+                return try await restVolumeCall { try await machineProfile() }
+
+            case ("rig", .post) where segments == ["v1", "rig", "profile"]:
+                return try await restVolumeCall {
+                    let payload = request.body.isEmpty ? Data("{}".utf8) : request.body
+                    let req = try decode(Micropod_V1_ApplyMachineProfileRequest.self, payload, binary: false)
+                    return try await applyMachineProfile(req)
+                }
+
             case ("rig", .get) where segments == ["v1", "rig", "capacity"]:
                 do {
                     return unary(try await machineCapacity())

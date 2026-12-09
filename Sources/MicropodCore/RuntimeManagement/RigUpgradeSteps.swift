@@ -250,13 +250,32 @@ extension RigUpgradeEngine {
         }
     }
 
-    func startAll(_ journal: RigUpgradeJournal) async throws {
+    func startAll(_ journal: inout RigUpgradeJournal) async throws {
         for service in journal.services where service.wasLoaded {
             try await environment.launch.bootstrap(URL(fileURLWithPath: service.plist), label: service.label)
             try checkpoint(journal, "bootstrap:" + service.id)
         }
         if journal.appWasRunning {
-            try await environment.app.launch(URL(fileURLWithPath: journal.appPath))
+            // What the launch came to, with times, is kept whatever it was:
+            // `update status` reports it (RigUpgradeJournal.appLaunch).
+            let started = environment.now()
+            do {
+                let happened = try await environment.app.launch(
+                    URL(fileURLWithPath: journal.appPath), controlSocket: journal.options.appControlSocket,
+                    budget: Self.launchBudget(journal, restoring: false))
+                journal.appLaunch = Self.appLaunchRecord(journal.target.version, at: started, happened)
+                try save(&journal)
+            } catch let interruption as RigUpgradeInterruption {
+                throw interruption
+            } catch {
+                // The detail (what the app wrote, the paths) stays in the
+                // journal; the error, reported beyond this Mac, is the
+                // failure's closed words.
+                let detail = (error as? RigAppLaunchFailure)?.detail ?? Self.describe(error)
+                journal.appLaunch = Self.appLaunchRecord(journal.target.version, at: started, detail)
+                try? save(&journal)
+                throw error
+            }
             try checkpoint(journal, "launched-app")
         }
         if journal.hvfInstalled {
@@ -265,6 +284,19 @@ extension RigUpgradeEngine {
                 drainTimeout: journal.options.drainTimeout)
             try checkpoint(journal, "activated-hvf")
         }
+    }
+
+    /// How long a launch of the app may take in all: the health gate's
+    /// timeout (120 s by default), and at most 60 s when a rollback
+    /// restores the release that ran before, as its own gate.
+    static func launchBudget(_ journal: RigUpgradeJournal, restoring: Bool) -> Duration {
+        let seconds = max(10, journal.options.healthTimeout)
+        return .milliseconds(Int64((restoring ? min(seconds, 60) : seconds) * 1000))
+    }
+
+    /// `2026-12-09T10:23:24Z 0.19.0: <what happened>`.
+    static func appLaunchRecord(_ version: String, at date: Date, _ happened: String) -> String {
+        ISO8601DateFormatter().string(from: date) + " " + version + ": " + happened
     }
 
     func verify(_ journal: inout RigUpgradeJournal) async throws {
@@ -459,7 +491,9 @@ extension RigUpgradeEngine {
         }
         if journal.appWasRunning {
             do {
-                try await environment.app.launch(URL(fileURLWithPath: journal.appPath))
+                _ = try await environment.app.launch(
+                    URL(fileURLWithPath: journal.appPath), controlSocket: journal.options.appControlSocket,
+                    budget: Self.launchBudget(journal, restoring: true))
                 try checkpoint(journal, "launched-app")
             } catch let interruption as RigUpgradeInterruption {
                 throw interruption

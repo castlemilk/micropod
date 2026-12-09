@@ -95,6 +95,66 @@ final class AgentSupervisorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: pidFile.path))
     }
 
+    /// While the app's stdout and stderr are a rig upgrade's launch log, an
+    /// agent it spawns writes its own log, not the launch log, and is not
+    /// told to let go of one (MICROPOD_APP_OUTPUT is not passed on).
+    func testAnAgentDoesNotWriteToTheAppsLaunchLog() async throws {
+        let launchLog = runDirectory.appendingPathComponent("app.log")
+        FileManager.default.createFile(atPath: launchLog.path, contents: nil)
+        let spec = AgentSpec(
+            id: "talker", displayName: "Talker", binaryName: "sh",
+            arguments: ["-c", "echo \"out[$MICROPOD_APP_OUTPUT]\"; echo err >&2; exec sleep 30"],
+            probe: .custom { false },
+            enabledDefaultsKey: "test.talker.enabled", endpoint: "n/a",
+            binaryPathOverride: "/bin/sh", reapsForeignCopies: false)
+        let supervisor = AgentSupervisor(
+            specs: [spec], runDirectory: runDirectory, isEnabled: { _ in true }, onStatus: { _ in })
+        let agentLog = runDirectory.appendingPathComponent("talker.log")
+
+        // This process's stdout and stderr on the launch log, as `open
+        // --stdout --stderr` leaves the app's, for the spawn.
+        fflush(stdout)
+        fflush(stderr)
+        let savedOut = dup(STDOUT_FILENO)
+        let savedErr = dup(STDERR_FILENO)
+        let log = open(launchLog.path, O_WRONLY | O_APPEND)
+        XCTAssertGreaterThanOrEqual(log, 0)
+        dup2(log, STDOUT_FILENO)
+        dup2(log, STDERR_FILENO)
+        close(log)
+        setenv(LaunchOutput.environmentKey, LaunchOutput.untilControlSocket, 1)
+        await supervisor.tick()
+        await supervisor.tick()
+        let written = await waitFor(seconds: 5) {
+            let text = (try? String(contentsOf: agentLog, encoding: .utf8)) ?? ""
+            return text.contains("out[") && text.contains("err")
+        }
+        unsetenv(LaunchOutput.environmentKey)
+        fflush(stdout)
+        fflush(stderr)
+        dup2(savedOut, STDOUT_FILENO)
+        dup2(savedErr, STDERR_FILENO)
+        close(savedOut)
+        close(savedErr)
+        defer { supervisor.terminateOwnedSync() }
+
+        XCTAssertTrue(written, "the agent wrote nothing to its own log")
+        let own = try String(contentsOf: agentLog, encoding: .utf8)
+        XCTAssertTrue(own.contains("out[]"), "the agent was told to let go of a launch log: \(own)")
+        let launch = try String(contentsOf: launchLog, encoding: .utf8)
+        XCTAssertFalse(launch.contains("out["), "the agent wrote to the app's launch log: \(launch)")
+        XCTAssertFalse(launch.contains("err\n"), "the agent wrote to the app's launch log: \(launch)")
+    }
+
+    private func waitFor(seconds: Double, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
     func testDisabledAgentIsNotSpawned() async throws {
         let spec = AgentSpec(
             id: "off", displayName: "Off", binaryName: "sleep",

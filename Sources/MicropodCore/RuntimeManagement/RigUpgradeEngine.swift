@@ -24,8 +24,11 @@ public protocol RigAppControlling: Sendable {
     /// Ends the app and the agents it spawned from its bundle, without
     /// running the app's quit path (Sparkle installs a staged update on quit).
     func stop(_ app: URL, timeout: Duration) async throws
-    /// Launches the app when it is not running.
-    func launch(_ app: URL) async throws
+    /// Launches the app when it is not running and waits, within `budget`,
+    /// until it accepts on `controlSocket`; returns what happened, with
+    /// times, for the journal. Throws `RigAppLaunchFailure` (closed words for
+    /// the reported reason, the detail for this Mac) when it does not answer.
+    func launch(_ app: URL, controlSocket: String, budget: Duration) async throws -> String
 }
 
 /// A component as the Connect API's Ping reports it.
@@ -221,8 +224,8 @@ public struct RigUpgradeEngine: Sendable {
     /// Heartbeat while the rig is held: Cuttlefish lets go after two minutes.
     public static let heartbeatInterval: Duration = .seconds(20)
     public static let dedicatedNote =
-        "The dedicated runtime (setup helper, dedicated API and Apple engine) is not replaced by this upgrade; "
-        + "it follows in its own coordinated runtime component update once the app is verified."
+        "The dedicated runtime (setup helper, dedicated API and Apple engine) is not replaced by this upgrade. "
+        + "It follows in its own coordinated runtime component update once the app is verified."
 
     public let layout: RigUpgradeLayout
     public let environment: RigUpgradeEnvironment
@@ -659,7 +662,7 @@ public struct RigUpgradeEngine: Sendable {
             // launchd reloaded and whatever app was launched since: stop it
             // all again, or start it all again, before going on.
             if [.swapping, .starting].contains(entry) { try await stopAll(journal) }
-            if entry == .verifying { try await startAll(journal) }
+            if entry == .verifying { try await startAll(&journal) }
             if journal.phase == .stopping {
                 try await stopAll(journal)
                 try transition(&journal, to: .swapping)
@@ -670,7 +673,7 @@ public struct RigUpgradeEngine: Sendable {
                 try transition(&journal, to: .starting)
             }
             if journal.phase == .starting {
-                try await startAll(journal)
+                try await startAll(&journal)
                 try transition(&journal, to: .verifying)
             }
             if journal.phase == .verifying {
@@ -680,7 +683,7 @@ public struct RigUpgradeEngine: Sendable {
         }
         if journal.phase == .completing {
             // Verified before a crash or reboot; whatever went down since comes back.
-            if entry == .completing { try await startAll(journal) }
+            if entry == .completing { try await startAll(&journal) }
             try await complete(&journal)
         }
     }

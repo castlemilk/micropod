@@ -122,16 +122,16 @@ extension HVFMachineLayout {
     /// expect yet (`cacheDiskBytes`, by its size): a machine installed before
     /// machine.json recorded it then has its disk's loss reported like any
     /// other's, without a reinstall. Returns the size it recorded, or nil
-    /// when there was nothing to record. Re-reads machine.json right before
-    /// it writes, so a concurrent edit is only lost in that instant.
+    /// when there was nothing to record. Reads and writes machine.json under
+    /// its writer lock, so a concurrent edit is never lost.
     @discardableResult
     public func recordCacheDiskExpectation() throws -> UInt64? {
         guard let size = cacheDiskBytes() else { return nil }
-        var config = try HVFMachineConfig.load(from: self.config)
-        guard config.cacheDiskBytes == nil else { return nil }
-        config.cacheDiskBytes = size
-        try config.save(to: self.config)
-        return size
+        return try HVFMachineConfig.update(self) { config -> UInt64? in
+            guard config.cacheDiskBytes == nil else { return nil }
+            config.cacheDiskBytes = size
+            return size
+        }
     }
 }
 

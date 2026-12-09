@@ -24,6 +24,9 @@ extension APIHandlers {
             $0.activeSessions = Int32(clamping: status.activeSessions)
             $0.machineRunning = status.machineRunning
             $0.summary = status.summary
+            if let error = status.probeError { $0.probeError = error }
+            $0.activeImageOperations = Int32(clamping: status.activeImageOperations)
+            $0.activeBuilds = Int32(clamping: status.activeBuilds)
         }
     }
 

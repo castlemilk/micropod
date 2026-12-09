@@ -15,7 +15,7 @@ enum IsolatedRuntimeRequestPolicy {
             "SetMachineAutostart", "SetupMachine", "GetMachineResources", "SetMachineResources",
             "GetMachineVolumes", "UpsertMachineVolumeShare", "RemoveMachineVolumeShare", "UpsertMachineVolumeGrant",
             "RevokeMachineVolumeGrant", "ExplainMachineVolumes",
-            "GetRigDrain", "DrainRig", "ReleaseRigDrain",
+            "GetRigDrain", "DrainRig", "ReleaseRigDrain", "GetMachineProfile", "ApplyMachineProfile",
         ]
         // Connect dispatch selects procedures by their last path component.
         // Refuse aliases through any service name as well as the canonical one.
@@ -26,7 +26,7 @@ enum IsolatedRuntimeRequestPolicy {
         }
         return ![
             "/v1/runtimes", "/v1/system/runtime", "/v1/system/update", "/v1/rig/mode", "/v1/rig/hvf",
-            "/v1/rig/resources", "/v1/rig/volumes", "/v1/rig/drain",
+            "/v1/rig/resources", "/v1/rig/volumes", "/v1/rig/drain", "/v1/rig/profile",
         ].contains {
             path == $0 || path.hasPrefix($0 + "/")
         }

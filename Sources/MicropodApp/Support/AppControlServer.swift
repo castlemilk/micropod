@@ -25,7 +25,22 @@ final class AppControlServer: @unchecked Sendable {
     static let shared = AppControlServer()
 
     let socketPath: String
+    private let state = NSLock()
     private var listener: NWListener?
+    private var stopped = false
+    /// The current run of failures to open the socket, also in
+    /// `AppControlFailure`'s file (which `micropod status` and `doctor`
+    /// read) and on stderr; nil while it serves.
+    private var failure: AppControlFailure?
+    var lastFailure: String? { state.withLock { failure?.failure } }
+    /// How long after the attempt-th failure the socket is opened again: 1,
+    /// 2, 4 … seconds, at most 60. It is opened again for as long as the app
+    /// runs. A variable for tests.
+    var retryDelay: @Sendable (Int) -> TimeInterval = { attempt in min(60, pow(2, Double(min(attempt, 7) - 1))) }
+    /// Runs once, the first time the socket is up: the app lets go of a
+    /// launch log (`LaunchOutput`). A variable for tests.
+    var onFirstReady: @Sendable () -> Void = { LaunchOutput.release() }
+    private var wasReady = false
     private let updateController: @MainActor () -> UpdateController
     private let runtimeController: @MainActor () -> ManagedRuntimeController
 
@@ -40,7 +55,21 @@ final class AppControlServer: @unchecked Sendable {
     }
 
     func start() {
-        guard listener == nil else { return }
+        guard state.withLock({ listener == nil && !stopped }) else { return }
+        open(attempt: 1)
+        // Remove the socket file on quit so clients see "app not running"
+        // instead of a stale endpoint.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in self?.stop() }
+    }
+
+    /// Opens the socket. A listener that fails (the path cannot be bound, its
+    /// directory cannot be made) says so on stderr and is opened again, a few
+    /// times: before, it failed silently and the app ran without its control
+    /// socket, which `micropod update` and a rig upgrade's health gate need.
+    private func open(attempt: Int) {
         try? FileManager.default.removeItem(atPath: socketPath)
         try? FileManager.default.createDirectory(
             at: URL(fileURLWithPath: socketPath).deletingLastPathComponent(),
@@ -50,29 +79,82 @@ final class AppControlServer: @unchecked Sendable {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .unix(path: socketPath)
         parameters.allowLocalEndpointReuse = true
-        guard let listener = try? NWListener(using: parameters) else { return }
-        listener.stateUpdateHandler = { [socketPath] state in
-            if case .ready = state {
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: parameters)
+        } catch {
+            failed("cannot listen at \(socketPath): \(error)", attempt: attempt)
+            return
+        }
+        listener.stateUpdateHandler = { [weak self, socketPath] state in
+            switch state {
+            case .ready:
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: socketPath)
+                self?.ready()
+            case .failed(let error), .waiting(let error):
+                // A Unix socket a listener cannot bind waits for ever: it
+                // fails as surely as one that reports failed.
+                listener.cancel()
+                self?.failed("\(socketPath): \(error)", attempt: attempt)
+            default:
+                break
             }
         }
         listener.newConnectionHandler = { [weak self] connection in
             self?.handle(connection)
         }
+        let started = state.withLock {
+            guard !stopped else { return false }
+            self.listener = listener
+            return true
+        }
+        guard started else { return }
         listener.start(queue: DispatchQueue(label: "app-control-server"))
-        self.listener = listener
-        // Remove the socket file on quit so clients see "app not running"
-        // instead of a stale endpoint.
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification,
-            object: nil, queue: .main
-        ) { [weak self] _ in self?.stop() }
+    }
+
+    private func ready() {
+        let first = state.withLock {
+            failure = nil
+            defer { wasReady = true }
+            return !wasReady
+        }
+        AppControlFailure.remove(socketPath: socketPath)
+        if first { onFirstReady() }
+    }
+
+    private func failed(_ why: String, attempt: Int) {
+        let delay = retryDelay(attempt)
+        let now = Date()
+        let (stopped, record) = state.withLock {
+            let record = AppControlFailure(
+                since: failure?.since ?? now, at: now, attempts: attempt, failure: why, retryInSeconds: delay)
+            failure = record
+            listener = nil
+            return (self.stopped, record)
+        }
+        guard !stopped else { return }
+        try? record.write(socketPath: socketPath)
+        // Every attempt while they are few, then one line in ten.
+        if attempt <= 5 || attempt % 10 == 0 {
+            FileHandle.standardError.write(
+                Data(
+                    ("micropod: the app's control socket failed to open (attempt \(attempt)): \(why); "
+                        + "opening it again in \(Int(delay.rounded())) s\n").utf8))
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.open(attempt: attempt + 1)
+        }
     }
 
     func stop() {
+        let listener = state.withLock {
+            stopped = true
+            defer { self.listener = nil }
+            return self.listener
+        }
         listener?.cancel()
-        listener = nil
         try? FileManager.default.removeItem(atPath: socketPath)
+        AppControlFailure.remove(socketPath: socketPath)
     }
 
     private func handle(_ connection: NWConnection) {
