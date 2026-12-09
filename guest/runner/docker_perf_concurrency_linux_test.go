@@ -14,15 +14,17 @@ import (
 	images "github.com/containerd/containerd/api/services/images/v1"
 )
 
-// Holding imageMu.RLock (e.g. an in-flight pull or push) must not block
-// removeScopeImages for a job family with zero private image records, nor
-// queue a writer that starves concurrent GET /images/{id}/json probes.
+// An in-flight pull must not hold up removeScopeImages for a job family with
+// zero private image records: such a family takes no drop at all.
 func TestRemoveScopeImagesEmptyScopeNeverAcquiresWriteLock(t *testing.T) {
 	catalog := &imageListTestCatalog{t: t, rows: map[string]*images.Image{}}
 	s := &dockerEngine{node: node{imageStore: catalog}}
 
-	s.imageMu.RLock()
-	defer s.imageMu.RUnlock()
+	pull, err := s.imageLock.transfer(context.Background(), "pull a:1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pull()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -34,11 +36,9 @@ func TestRemoveScopeImagesEmptyScopeNeverAcquiresWriteLock(t *testing.T) {
 		t.Fatalf("removed = %v, want empty", removed)
 	}
 
-	// Verify another reader can still acquire imageMu.RLock immediately.
-	if !s.imageMu.TryRLock() {
-		t.Fatal("imageMu.TryRLock failed after empty removeScopeImages")
+	if snap := s.imageLock.snapshot(); snap.Drop != "" || snap.Kinds.Drop.Acquired != 0 {
+		t.Fatalf("an empty family's removal took a drop: %+v", snap)
 	}
-	s.imageMu.RUnlock()
 }
 
 // POST /volumes/create, DELETE /volumes/{id}, and POST /volumes/prune must

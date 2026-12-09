@@ -55,7 +55,11 @@ func newDockerRegistryPusher(conn grpc.ClientConnInterface) dockerRegistryPusher
 
 type pushSourcePreparer func(ctx context.Context, source string) (string, func(), error)
 
-func (p dockerRegistryPusher) push(ctx context.Context, target imagePushTarget, auth registryPushCredentials, imageMu *sync.RWMutex, prepare pushSourcePreparer, report func(*transfer.Progress) error) (*dockerPushResult, error) {
+// pushSourceHold holds the engine's image lock while a push selects and
+// leases what it sends (a use, image_lock.go); release gives it back.
+type pushSourceHold func(ctx context.Context) (release func(), err error)
+
+func (p dockerRegistryPusher) push(ctx context.Context, target imagePushTarget, auth registryPushCredentials, hold pushSourceHold, prepare pushSourcePreparer, report func(*transfer.Progress) error) (*dockerPushResult, error) {
 	if p.transfer == nil || p.streams == nil || p.leases == nil {
 		return nil, status.Error(codes.Unavailable, "containerd image transfer is unavailable")
 	}
@@ -98,8 +102,11 @@ func (p dockerRegistryPusher) push(ctx context.Context, target imagePushTarget, 
 
 	// Keep this engine's tag and ID writers out until the selected content
 	// graph is leased. Only local selection and lease attachment hold the lock.
-	imageMu.RLock()
-	releaseSource := sync.OnceFunc(imageMu.RUnlock)
+	release, err := hold(ctx)
+	if err != nil {
+		return nil, err
+	}
+	releaseSource := sync.OnceFunc(release)
 	defer releaseSource()
 	if prepare != nil {
 		prepared, cleanupSource, err := prepare(ctx, target.source)

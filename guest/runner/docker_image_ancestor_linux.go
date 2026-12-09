@@ -23,8 +23,11 @@ func (s *dockerEngine) matchContainerAncestorImages(ctx context.Context, refs []
 	}
 	// Tag replacement waits for the CRI index while holding the write lock.
 	// Keep image lookup out of the container catalog lock.
-	s.imageMu.RLock()
-	defer s.imageMu.RUnlock()
+	release, err := s.useImages(ctx, "ancestor filter")
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	storeCtx := imageMetadataContext(ctx)
 	roots := make(map[string]bool)
 	slices.Sort(refs)

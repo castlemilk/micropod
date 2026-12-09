@@ -501,8 +501,11 @@ func (s *dockerEngine) openStoppedArchiveRoot(ctx context.Context, c *dockerCont
 	if record != nil {
 		root = *record
 	} else {
-		s.imageMu.RLock()
-		defer s.imageMu.RUnlock()
+		release, err := s.useImages(ctx, "archive of container "+c.ID[:min(len(c.ID), 12)])
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 		root.Parent, err = s.node.archiveImageParent(ctx, c.ImageID)
 		if err != nil {
 			return nil, err

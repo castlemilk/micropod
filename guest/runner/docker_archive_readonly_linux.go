@@ -47,17 +47,33 @@ type archiveImageView struct {
 	pending       bool
 }
 
+// prepareImageView finds imageID's snapshot parent and prepares a view of it
+// for containerID, holding the image lock as a use (op) and releasing it
+// however that ends, a panic included: a use left held would keep the next
+// drop draining, and with it every create. err is the lock's (the request
+// ended); viewErr is the view's.
+func (s *dockerEngine) prepareImageView(ctx context.Context, op, containerID, imageID string) (
+	parent string, view archiveImageView, mounts []*mounttypes.Mount, viewErr, err error,
+) {
+	release, err := s.useImages(ctx, op)
+	if err != nil {
+		return "", archiveImageView{}, nil, nil, err
+	}
+	defer release()
+	if parent, viewErr = s.node.archiveImageParent(ctx, imageID); viewErr != nil {
+		return "", archiveImageView{}, nil, viewErr, nil
+	}
+	view, mounts, viewErr = s.node.prepareArchiveImageView(ctx, containerID, parent)
+	return parent, view, mounts, viewErr, nil
+}
+
 func (s *dockerEngine) openReadOnlyArchive(ctx context.Context, c *dockerContainer, view dockerArchiveView) (dockerArchiveView, func(), error) {
 	ctx, cancel := context.WithTimeout(dockerRootFSContext(ctx), archiveViewLifetime)
-	s.imageMu.RLock()
-	parent, err := s.node.archiveImageParent(ctx, c.ImageID)
-	if err != nil {
-		s.imageMu.RUnlock()
-		cancel()
-		return dockerArchiveView{}, nil, err
+	parent, snapshot, mounts, viewErr, err := s.prepareImageView(
+		ctx, "image view of container "+c.ID[:min(len(c.ID), 12)], c.ID, c.ImageID)
+	if err == nil {
+		err = viewErr
 	}
-	snapshot, mounts, err := s.node.prepareArchiveImageView(ctx, c.ID, parent)
-	s.imageMu.RUnlock()
 	if err != nil {
 		cancel()
 		return dockerArchiveView{}, nil, err

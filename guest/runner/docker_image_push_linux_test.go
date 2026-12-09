@@ -331,8 +331,12 @@ func TestDockerImagePushLeasesSelectedContentBeforeReleasingImageWrites(t *testi
 	}
 	retained := make(chan string, 1)
 	go func() {
-		engine.imageMu.Lock()
-		defer engine.imageMu.Unlock()
+		release, err := engine.imageLock.drop(context.Background(), "test", "")
+		if err != nil {
+			retained <- ""
+			return
+		}
+		defer release()
 		fixture.mu.Lock()
 		defer fixture.mu.Unlock()
 		for _, digest := range fixture.leases {
@@ -390,10 +394,11 @@ func TestDockerImagePushRequiresMatchingSourceAndCompletion(t *testing.T) {
 			if err := engine.images(w, r, ref+"/push"); err != nil || !strings.Contains(w.Body.String(), `"error":"image push failed"`) || strings.Contains(w.Body.String(), `"aux":`) {
 				t.Fatalf("push without confirmed completion returned %v, body %s", err, w.Body)
 			}
-			if !engine.imageMu.TryLock() {
+			release, ok := engine.imageLock.tryDrop("test")
+			if !ok {
 				t.Fatal("push without confirmed completion blocked image writes")
 			}
-			engine.imageMu.Unlock()
+			release()
 		})
 	}
 }
@@ -454,10 +459,11 @@ func TestDockerImagePushCancelsTransfer(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("push handler did not stop after cancellation")
 	}
-	if !engine.imageMu.TryLock() {
+	release, ok := engine.imageLock.tryDrop("test")
+	if !ok {
 		t.Fatal("canceled push blocked image writes")
 	}
-	engine.imageMu.Unlock()
+	release()
 }
 
 func TestDockerImagePushRejectsInvalidRequests(t *testing.T) {

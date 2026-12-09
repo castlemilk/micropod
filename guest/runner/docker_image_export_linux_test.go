@@ -123,11 +123,12 @@ func TestDockerImageDigestSaveLeasesExactContentAndStripsNamedAnnotations(t *tes
 		if !slices.Equal(leases.roots, []string{manifest.Digest.String()}) || leases.deleted {
 			t.Fatalf("archive read started without the exact live content lease: %v", leases.roots)
 		}
-		if !f.imageMu.TryLock() {
+		release, ok := f.imageLock.tryDrop("test")
+		if !ok {
 			t.Fatal("streaming image data still holds the image mutation lock")
 		}
 		f.store.refs[tag].Target = &types.Descriptor{Digest: "sha256:" + strings.Repeat("d", 64)}
-		f.imageMu.Unlock()
+		release()
 	}
 	w := httptest.NewRecorder()
 	args := url.Values{"names": {"team/archive@" + manifest.Digest.String()}}

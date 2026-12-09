@@ -234,6 +234,72 @@ extension CIWorker {
         public let lastReapUnixSecs: Int64
     }
 
+    /// One holder of the guest engine's image lock, or one waiting for it
+    /// (guest/runner/image_lock.go): a use (a create, an inspect), a
+    /// transfer (a pull, a load) or a drop (rmi, tag, prune, a family's
+    /// image names).
+    public struct ImageLockHolder: Codable, Sendable, Equatable {
+        public let kind: String
+        public let op: String
+        public let owner: String?
+        public let heldMs: Int64?
+        public let waitingMs: Int64?
+        public let phase: String?
+    }
+
+    /// A wait for the image lock that reached its slow mark (2 s).
+    public struct ImageLockSlowWait: Codable, Sendable, Equatable {
+        /// When the wait began.
+        public let unix: Int64
+        public let kind: String
+        public let op: String
+        public let owner: String?
+        public let waitedMs: Int64
+        /// The lock was taken, or the request ended: `waitedMs` is final.
+        public let done: Bool
+        /// What held the lock, and waited ahead, when the wait reached 2 s.
+        public let heldBy: [ImageLockHolder]?
+    }
+
+    public struct ImageLockKind: Codable, Sendable, Equatable {
+        public let acquired: UInt64
+        public let waited: UInt64
+        public let slow: UInt64
+        public let abandoned: UInt64
+        /// Drops that could not run within 10 minutes and were refused.
+        public let gaveUp: UInt64?
+        public let waitUsecTotal: Int64
+        public let maxWaitUsec: Int64
+        public let lastSlowWait: ImageLockSlowWait?
+    }
+
+    public struct ImageLockKinds: Codable, Sendable, Equatable {
+        public let use: ImageLockKind
+        public let transfer: ImageLockKind
+        public let drop: ImageLockKind
+    }
+
+    /// The guest engine's image lock: who holds it and waits now, the waits
+    /// so far, and the latest job request it held up for 2 s or more.
+    public struct ImageLockMetrics: Codable, Sendable, Equatable {
+        public let uses: Int
+        public let transfers: Int
+        /// The drop under way: waiting_for_transfers, draining_uses, held.
+        public let drop: String?
+        public let transfersGated: Bool?
+        public let waiting: Int
+        public let waitsTotal: UInt64
+        public let slowWaitsTotal: UInt64
+        public let waitUsecTotal: Int64
+        public let maxWaitUsec: Int64
+        public let slowAfterMs: Int64?
+        public let kinds: ImageLockKinds?
+        public let holders: [ImageLockHolder]?
+        /// The latest create, inspect or pull (a use or a transfer) that
+        /// waited 2 s or more; a drop's wait holds up no one else.
+        public let lastSlowWait: ImageLockSlowWait?
+    }
+
     public struct RuntimeIssue: Codable, Sendable, Equatable {
         public let tsUnixNs: Int64
         public let kind: String
@@ -272,6 +338,7 @@ extension CIWorker {
         public let cacheEvictedFiles: UInt64?
         public let cacheEvictedBytes: UInt64?
         public let cacheLastSweepUnix: Int64?
+        public let imageLock: ImageLockMetrics?
 
         public init(
             containersCreated: UInt64, runsFinished: UInt64, runtimeFailures: UInt64,
@@ -284,7 +351,7 @@ extension CIWorker {
             cacheProbes: UInt64? = nil, cacheProbeFailures: UInt64? = nil, cacheProbeMs: Int64? = nil,
             cacheEvictions: UInt64? = nil, cacheEvictedUnits: UInt64? = nil,
             cacheEvictedFiles: UInt64? = nil, cacheEvictedBytes: UInt64? = nil,
-            cacheLastSweepUnix: Int64? = nil
+            cacheLastSweepUnix: Int64? = nil, imageLock: ImageLockMetrics? = nil
         ) {
             self.containersCreated = containersCreated
             self.runsFinished = runsFinished
@@ -312,6 +379,7 @@ extension CIWorker {
             self.cacheEvictedFiles = cacheEvictedFiles
             self.cacheEvictedBytes = cacheEvictedBytes
             self.cacheLastSweepUnix = cacheLastSweepUnix
+            self.imageLock = imageLock
         }
     }
 
@@ -601,6 +669,41 @@ extension CIWorker {
         return line
     }
 
+    /// How long a job request the guest engine's image lock held up keeps
+    /// the health degraded once its wait is over.
+    static let imageLockSlowRecent: TimeInterval = 10 * 60
+
+    /// The image lock's latest slow wait of a job request (a create, an
+    /// inspect, a pull), in one line, while it lasts or when it ended within
+    /// `imageLockSlowRecent` of `now`: what waited, how long, and what held
+    /// the lock ahead of it; nil otherwise.
+    static func imageLockWarning(_ lock: ImageLockMetrics, now: Date = Date()) -> String? {
+        guard let last = lock.lastSlowWait else { return nil }
+        let waited = Double(last.waitedMs) / 1000
+        let ago = max(0, now.timeIntervalSince1970 - (TimeInterval(last.unix) + waited))
+        if last.done && ago > imageLockSlowRecent { return nil }
+        func named(_ op: String, _ owner: String?) -> String {
+            guard let owner, !owner.isEmpty else { return op }
+            return "\(op) (\(owner))"
+        }
+        var line = "Guest engine image lock: " + named(last.op, last.owner)
+        line +=
+            last.done
+            ? " waited \(String(format: "%.1f", waited)) s, \(Int(ago / 60)) min ago"
+            : " has waited \(String(format: "%.1f", waited)) s"
+        if let ahead = last.heldBy?.first {
+            line += ", behind \(ahead.kind) " + named(ahead.op, ahead.owner)
+            if let held = ahead.heldMs {
+                line += " held \(held / 1000) s"
+            } else if let waiting = ahead.waitingMs {
+                line += " waiting \(waiting / 1000) s"
+            }
+        }
+        let heldUp = lock.kinds.map { $0.use.slow + $0.transfer.slow } ?? lock.slowWaitsTotal
+        line += "; \(heldUp) request(s) held up 2 s or more since the engine started"
+        return line
+    }
+
     static func evaluateHealth(
         vmm: CIWorkerVMM,
         hypervisor: HypervisorTelemetry?,
@@ -670,6 +773,9 @@ extension CIWorker {
             }
             if let reaper = re.reaper, reaper.reapErrors > 0 {
                 escalate(.degraded, "Ryuk session reaper recorded \(reaper.reapErrors) cleanup error(s)")
+            }
+            if let lock = re.imageLock, let line = imageLockWarning(lock) {
+                escalate(.degraded, line)
             }
             if let net = re.network {
                 if let quarantined = net.macvlanQuarantinedPorts, quarantined > 0 {
@@ -1013,6 +1119,60 @@ extension CIWorker {
             nativeOCI: oci)
     }
 
+    /// The guest engine's image lock as Prometheus series: holders by kind,
+    /// requests waiting, and waits, slow waits and time waited by kind.
+    static func imageLockPrometheusLines(_ lock: ImageLockMetrics, workerLabel: String) -> [String] {
+        var lines: [String] = []
+        lines.append(
+            "# HELP micropod_runtime_image_lock_holders Holders of the guest engine's image lock by kind.")
+        lines.append("# TYPE micropod_runtime_image_lock_holders gauge")
+        lines.append(
+            "micropod_runtime_image_lock_holders{worker=\"\(workerLabel)\",kind=\"use\"} \(lock.uses)")
+        lines.append(
+            "micropod_runtime_image_lock_holders{worker=\"\(workerLabel)\",kind=\"transfer\"} \(lock.transfers)")
+        lines.append(
+            "micropod_runtime_image_lock_holders{worker=\"\(workerLabel)\",kind=\"drop\"} \(lock.drop == "held" ? 1 : 0)"
+        )
+        lines.append("# HELP micropod_runtime_image_lock_waiting Requests waiting for the guest engine's image lock.")
+        lines.append("# TYPE micropod_runtime_image_lock_waiting gauge")
+        lines.append("micropod_runtime_image_lock_waiting{worker=\"\(workerLabel)\"} \(lock.waiting)")
+        if let kinds = lock.kinds {
+            let byKind = [("use", kinds.use), ("transfer", kinds.transfer), ("drop", kinds.drop)]
+            lines.append(
+                "# HELP micropod_runtime_image_lock_waits_total Waits for the guest engine's image lock by kind.")
+            lines.append("# TYPE micropod_runtime_image_lock_waits_total counter")
+            for (kind, k) in byKind {
+                lines.append(
+                    "micropod_runtime_image_lock_waits_total{worker=\"\(workerLabel)\",kind=\"\(kind)\"} \(k.waited)")
+            }
+            lines.append(
+                "# HELP micropod_runtime_image_lock_slow_waits_total Waits for the guest engine's image lock of 2 s or more by kind."
+            )
+            lines.append("# TYPE micropod_runtime_image_lock_slow_waits_total counter")
+            for (kind, k) in byKind {
+                lines.append(
+                    "micropod_runtime_image_lock_slow_waits_total{worker=\"\(workerLabel)\",kind=\"\(kind)\"} \(k.slow)"
+                )
+            }
+            lines.append(
+                "# HELP micropod_runtime_image_lock_wait_microseconds_total Time spent waiting for the guest engine's image lock by kind."
+            )
+            lines.append("# TYPE micropod_runtime_image_lock_wait_microseconds_total counter")
+            for (kind, k) in byKind {
+                lines.append(
+                    "micropod_runtime_image_lock_wait_microseconds_total{worker=\"\(workerLabel)\",kind=\"\(kind)\"} \(k.waitUsecTotal)"
+                )
+            }
+            lines.append(
+                "# HELP micropod_runtime_image_lock_drops_gave_up_total Image removals refused after waiting 10 minutes for pulls."
+            )
+            lines.append("# TYPE micropod_runtime_image_lock_drops_gave_up_total counter")
+            lines.append(
+                "micropod_runtime_image_lock_drops_gave_up_total{worker=\"\(workerLabel)\"} \(kinds.drop.gaveUp ?? 0)")
+        }
+        return lines
+    }
+
     private static func promEscape(_ value: String) -> String {
         value.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -1267,6 +1427,9 @@ extension CIWorker {
             lines.append("# TYPE micropod_runtime_setup_wait_microseconds_total counter")
             lines.append(
                 "micropod_runtime_setup_wait_microseconds_total{worker=\"\(workerLabel)\"} \(re.setupWaitUsecTotal)")
+            if let lock = re.imageLock {
+                lines.append(contentsOf: Self.imageLockPrometheusLines(lock, workerLabel: workerLabel))
+            }
             if let net = re.network {
                 lines.append("# HELP micropod_runtime_dns_queries_total Guest embedded DNS queries by outcome.")
                 lines.append("# TYPE micropod_runtime_dns_queries_total counter")

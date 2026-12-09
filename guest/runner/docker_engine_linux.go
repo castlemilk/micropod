@@ -227,8 +227,10 @@ type dockerEngine struct {
 	cacheMeasured cacheMeasure
 	janitorClock  janitorClock
 	node          node
-	imageMu       sync.RWMutex
-	healthImages  dockerImageHealthCache
+	// imageLock guards the engine's image names: uses and transfers share
+	// it, a drop holds it alone (image_lock.go).
+	imageLock    imageLock
+	healthImages dockerImageHealthCache
 	// statsSeries: the per-container and machine resource series of GET
 	// /micropod/stats/* (stats_sampler_linux.go); nil until serveEngine
 	// starts the sampler.
@@ -940,8 +942,13 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		}
 	}
 	spec.HostConfig.applyDefaultLimits(s.cachePolicy.get())
-	s.imageMu.RLock()
-	defer s.imageMu.RUnlock()
+	// Held until the container that names its image is the engine's: rmi
+	// and a family's reap then see that it holds the image.
+	releaseImage, err := s.useImages(ctx, "create "+spec.Image)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseImage()
 	imageCtx, imageSpan := lifecycleStep(ctx, "image.resolve")
 	img, err := s.createImage(imageCtx, spec.Image, platform)
 	endStep(imageSpan, err)
@@ -2282,11 +2289,14 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 		// What its socket created goes with it (docker_family_linux.go). A
 		// removal on exit does not wait for it; every answer that c is
 		// removed (remove, a wait for removal) does (awaitFamily), for the
-		// first reaping only: what that leaves is retried in the background.
+		// first reaping of the containers, networks and volumes only. The
+		// family's image names go after it, and what that leaves is retried,
+		// in the background.
 		c.reaped = make(chan struct{})
 		go func() {
-			err := s.reapFamily(context.Background(), c.ID)
+			err := s.reapFamilyResources(context.Background(), c.ID)
 			close(c.reaped)
+			err = errors.Join(err, s.reapFamilyImages(context.Background(), c.ID))
 			s.retryReap(context.Background(), c.ID, err)
 		}()
 	}
@@ -2404,9 +2414,11 @@ func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContai
 
 // awaitFamily waits, once c is removed, until its removal is on the disk
 // (c.finalized), so that a crash after the answer never brings back the
-// volumes it took, and until what its delegated socket created is gone too
-// (c.reaped), so that the next job of the same compose project finds the
-// names free when it learns c is gone; false when ctx ends first. Every
+// volumes it took, and until the containers, networks and volumes its
+// delegated socket created are gone too (c.reaped), so that the next job of
+// the same compose project finds the names free when it learns c is gone;
+// false when ctx ends first. The family's image names go afterwards: no
+// other job sees them (reapFamilyImages). Every
 // answer that c is removed waits here: the remove that removed it, one that
 // found it removed by its exit or another request, and a wait for removal
 // (`docker run --rm`). It takes s.mu only to read the channels.

@@ -1024,6 +1024,97 @@ struct HVFWorkerTests {
         #expect(String(decoding: unchunked, as: UTF8.self) == "hello world")
     }
 
+    @Test("A job request the engine's image lock held up degrades health while it waits and for ten minutes after")
+    func imageLockSlowWaitDegradesHealth() throws {
+        func engine(_ imageLock: String) throws -> CIWorker.RuntimeEngineMetrics {
+            try CIWorker.makeRuntimeMetricsDecoder().decode(
+                CIWorker.RuntimeEngineMetrics.self,
+                from: Data(
+                    """
+                    {"containers_created": 1, "runs_finished": 1, "runtime_failures": 0, "image_cache_hits": 0,
+                     "prepared_pods_used": 0, "shared_cache_attachments": 0, "pod_ms_total": 0, "create_ms_total": 0,
+                     "start_ms_total": 0, "start_parallelism_limit": 8, "setup_slots_in_use": 0,
+                     "setup_wait_usec_total": 0, "image_lock": \(imageLock)}
+                    """.utf8))
+        }
+        let waiting = """
+            {"uses": 1, "transfers": 0, "drop": "draining_uses", "transfers_gated": false, "waiting": 1,
+             "waits_total": 3, "slow_waits_total": 2, "wait_usec_total": 132000000, "max_wait_usec": 130000000,
+             "slow_after_ms": 2000,
+             "kinds": {
+               "use": {"acquired": 10, "waited": 2, "slow": 1, "abandoned": 0, "wait_usec_total": 130500000,
+                       "max_wait_usec": 130000000},
+               "transfer": {"acquired": 2, "waited": 0, "slow": 0, "abandoned": 0, "wait_usec_total": 0,
+                            "max_wait_usec": 0},
+               "drop": {"acquired": 1, "waited": 1, "slow": 1, "abandoned": 0, "gave_up": 2, "wait_usec_total": 1500000,
+                        "max_wait_usec": 1500000,
+                        "last_slow_wait": {"unix": 1799999000, "kind": "drop", "op": "rmi alpine:3.23",
+                                           "waited_ms": 2500, "done": true, "held_by": null}}},
+             "holders": [
+               {"kind": "drop", "op": "rmi alpine:3.23", "owner": "job dddddddddddd", "waiting_ms": 3000,
+                "phase": "draining_uses"},
+               {"kind": "use", "op": "archive of container cccccccccccc", "owner": "machine", "held_ms": 9000}],
+             "last_slow_wait": {"unix": 1799999870, "kind": "use", "op": "create alpine:3.23",
+               "owner": "job eeeeeeeeeeee", "waited_ms": 130000, "done": false,
+               "held_by": [
+                 {"kind": "drop", "op": "rmi alpine:3.23", "owner": "job dddddddddddd", "waiting_ms": 2000,
+                  "phase": "draining_uses"},
+                 {"kind": "use", "op": "archive of container cccccccccccc", "owner": "machine", "held_ms": 8000}]}}
+            """
+        let held = try engine(waiting)
+        let lock = try #require(held.imageLock)
+        #expect(lock.kinds?.drop.lastSlowWait?.op == "rmi alpine:3.23")
+        #expect(lock.holders?.first?.phase == "draining_uses")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(
+            CIWorker.imageLockWarning(lock, now: now)
+                == "Guest engine image lock: create alpine:3.23 (job eeeeeeeeeeee) has waited 130.0 s, "
+                + "behind drop rmi alpine:3.23 (job dddddddddddd) waiting 2 s; "
+                + "1 request(s) held up 2 s or more since the engine started")
+        let evalWaiting = CIWorker.evaluateHealth(
+            vmm: .vz, hypervisor: nil, kernel: nil, nativeOCI: nil, runtimeEngine: held)
+        #expect(evalWaiting.verdict == .degraded)
+        #expect(evalWaiting.warnings.count == 1 && evalWaiting.warnings[0].hasPrefix("Guest engine image lock: create"))
+
+        // Over three minutes ago, it is still recent; over ten, history.
+        let done = waiting.replacingOccurrences(
+            of: "\"waited_ms\": 130000, \"done\": false", with: "\"waited_ms\": 130000, \"done\": true")
+        let doneLock = try #require(
+            try engine(done.replacingOccurrences(of: "1799999870", with: "1799999690")).imageLock)
+        #expect(
+            CIWorker.imageLockWarning(doneLock, now: now)
+                == "Guest engine image lock: create alpine:3.23 (job eeeeeeeeeeee) waited 130.0 s, 3 min ago, "
+                + "behind drop rmi alpine:3.23 (job dddddddddddd) waiting 2 s; "
+                + "1 request(s) held up 2 s or more since the engine started")
+        let oldLock = try #require(
+            try engine(done.replacingOccurrences(of: "1799999870", with: "1799999210")).imageLock)
+        #expect(CIWorker.imageLockWarning(oldLock, now: now) == nil, "a wait that ended 11 minutes ago still degrades")
+
+        // A drop that waited for a pull held up no one else: no warning.
+        let dropOnly = try engine(
+            """
+            {"uses": 0, "transfers": 1, "drop": "waiting_for_transfers", "waiting": 1, "waits_total": 1,
+             "slow_waits_total": 1, "wait_usec_total": 0, "max_wait_usec": 0}
+            """)
+        #expect(dropOnly.imageLock.flatMap { CIWorker.imageLockWarning($0, now: now) } == nil)
+        let evalDrop = CIWorker.evaluateHealth(
+            vmm: .vz, hypervisor: nil, kernel: nil, nativeOCI: nil, runtimeEngine: dropOnly)
+        #expect(evalDrop.verdict == .healthy)
+
+        let lines = CIWorker.imageLockPrometheusLines(lock, workerLabel: "w")
+        for want in [
+            "micropod_runtime_image_lock_holders{worker=\"w\",kind=\"use\"} 1",
+            "micropod_runtime_image_lock_holders{worker=\"w\",kind=\"drop\"} 0",
+            "micropod_runtime_image_lock_waiting{worker=\"w\"} 1",
+            "micropod_runtime_image_lock_waits_total{worker=\"w\",kind=\"use\"} 2",
+            "micropod_runtime_image_lock_slow_waits_total{worker=\"w\",kind=\"drop\"} 1",
+            "micropod_runtime_image_lock_wait_microseconds_total{worker=\"w\",kind=\"use\"} 130500000",
+            "micropod_runtime_image_lock_drops_gave_up_total{worker=\"w\"} 2",
+        ] {
+            #expect(lines.contains(want), "missing \(want)")
+        }
+    }
+
     @Test("A cache disk that did not mount degrades health: shared caches are off for the boot")
     func cacheDiskUnavailableDegradesHealth() throws {
         let off = try JSONDecoder().decode(

@@ -32,7 +32,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	mounttypes "github.com/containerd/containerd/api/types"
 	"golang.org/x/sys/unix"
 )
 
@@ -134,16 +133,11 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 func (s *dockerEngine) openCopyUpRoot(ctx context.Context, containerID, image, platform string) (int, func(), error) {
 	if s.node.snapshots != nil && s.node.leases != nil && s.node.images != nil && fullContainerID.MatchString(containerID) {
 		viewCtx := dockerRootFSContext(ctx)
-		s.imageMu.RLock()
-		parent, pErr := s.node.archiveImageParent(viewCtx, image)
-		var snapshot archiveImageView
-		var mounts []*mounttypes.Mount
-		var vErr error
-		if pErr == nil {
-			snapshot, mounts, vErr = s.node.prepareArchiveImageView(viewCtx, containerID, parent)
+		parent, snapshot, mounts, vErr, err := s.prepareImageView(viewCtx, "copy-up view of "+image, containerID, image)
+		if err != nil {
+			return -1, nil, err
 		}
-		s.imageMu.RUnlock()
-		if pErr == nil && vErr == nil {
+		if vErr == nil {
 			rootFile, mErr := mountArchiveSnapshot(mounts, true)
 			if mErr == nil {
 				if parent != "" {

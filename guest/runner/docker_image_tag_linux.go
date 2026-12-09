@@ -45,10 +45,13 @@ func (s *dockerEngine) tagImage(w http.ResponseWriter, r *http.Request, source s
 	if err != nil {
 		return err
 	}
-	s.imageMu.Lock()
-	defer s.imageMu.Unlock()
-
 	ctx := r.Context()
+	release, err := s.dropImageNames(ctx, "tag "+source+" as "+dest.String())
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	// A job family tags its own names, from the image its own name of the
 	// source means (docker_image_scope_linux.go).
 	source, sc, err := s.resolveImageRef(ctx, source)
