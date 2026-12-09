@@ -11,8 +11,9 @@ import (
 	"github.com/distribution/reference"
 )
 
-// The caller holds imageMu. Independent containerd writers are guarded by
-// each target-specific delete, while the config record stays until the end.
+// The caller holds the image lock alone (a drop, image_lock.go). Independent
+// containerd writers are guarded by each target-specific delete, while the
+// config record stays until the end.
 //
 // A job family matches ref against the names it has (sc.publicImageName):
 // its own records under the names it gave, never another family's, and,

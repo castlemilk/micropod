@@ -317,8 +317,11 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 		writeJSON(w, http.StatusOK, map[string]any{"ImagesDeleted": []any{}, "SpaceReclaimed": 0})
 		return nil
 	}
-	s.imageMu.Lock()
-	defer s.imageMu.Unlock()
+	release, err := s.dropImageNames(ctx, "prune images")
+	if err != nil {
+		return err
+	}
+	defer release()
 	// Every unused image includes what families pulled and the engine keeps
 	// for their next pull (docker_image_retain_linux.go), as far as the
 	// filters take it: released before the collection below, so its space

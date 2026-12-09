@@ -136,8 +136,11 @@ func (s *dockerEngine) imageExportOptions(ctx context.Context, refs []string, le
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	storeCtx := imageMetadataContext(ctx)
-	s.imageMu.RLock()
-	defer s.imageMu.RUnlock()
+	release, err := s.useImages(ctx, "export")
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	options := make([]archive.ExportOpt, 0, len(refs))
 	leased := make(map[string]bool)

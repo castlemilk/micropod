@@ -143,6 +143,9 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		metrics["setup_wait_usec_total"] = s.metrics.setupWaitUS.Load()
 		metrics["exec_records"] = s.execRecordMetrics()
 		metrics["event_streams"] = s.events.streamMetrics()
+		// Who holds the image lock, who waits, and the latest wait that
+		// reached imageLockSlow (image_lock.go).
+		metrics["image_lock"] = s.imageLock.snapshot()
 		// The Mac's side of the published ports: the VMM's flow table and
 		// the connections it refused or reset (absent from a VMM before it).
 		flows, err := vmmPublishedFlows(r.Context())
@@ -715,8 +718,11 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 	case path == "json" && r.Method == "GET":
 		return s.listDockerImages(w, r, imgMap)
 	case strings.HasSuffix(path, "/json") && r.Method == "GET":
-		s.imageMu.RLock()
-		defer s.imageMu.RUnlock()
+		release, err := s.useImages(r.Context(), "inspect "+strings.TrimSuffix(path, "/json"))
+		if err != nil {
+			return err
+		}
+		defer release()
 		ref, sc, err := s.resolveImageRef(r.Context(), strings.TrimSuffix(path, "/json"))
 		if err != nil {
 			return err
@@ -824,14 +830,24 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 				}
 			}
 		}
-		// An explicit Docker pull refreshes a tag. Credentials are scoped to this call.
-		s.imageMu.RLock()
-		releaseImage := sync.OnceFunc(s.imageMu.RUnlock)
+		// An explicit Docker pull refreshes a tag. Credentials are scoped to
+		// this call. The pull fetches and unpacks under the image lock as a
+		// transfer: other jobs' creates, inspects and pulls go on meanwhile,
+		// and a drop waits for it without stopping them (image_lock.go).
+		release, err := s.transferImages(r.Context(), "pull "+ref)
+		if err != nil {
+			return err
+		}
+		releaseImage := sync.OnceFunc(release)
 		defer releaseImage()
+		started := time.Now()
 		_, err = s.node.images.PullImage(r.Context(), &cri.PullImageRequest{Image: &cri.ImageSpec{Image: ref}, Auth: auth})
 		if err != nil {
 			return pullPlatformError(ref, err)
 		}
+		// As the transfer service's pulls are (pullPlatform): what came in,
+		// and how long it took.
+		log.Printf("pulled %s in %s", ref, time.Since(started).Round(time.Millisecond))
 		// A tag the reference named with its digest is kept beside it
 		// (pulledTagLabel); without it the image is still whole and usable.
 		if err := s.node.rememberPulledTag(r.Context(), ref); err != nil {
@@ -839,8 +855,8 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		}
 		releaseImage()
 		// The unpacked files are on the disk before the pull answers
-		// (image_durability_linux.go). Release imageMu.RLock before the
-		// multi-second syncfs so writers and subsequent readers do not stall.
+		// (image_durability_linux.go). Release the image lock before the
+		// multi-second syncfs so that drops do not wait for it.
 		if err := imageSync.Sync(); err != nil {
 			return err
 		}

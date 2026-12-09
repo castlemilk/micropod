@@ -316,10 +316,13 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 		}
 		labels[emulatedTagLabel(localTag)] = localTag
 	}
-	// The same lock a native pull holds: a pull may store while other pulls
-	// store, never while a tag or an ID is being removed.
-	s.imageMu.RLock()
-	releaseImage := sync.OnceFunc(s.imageMu.RUnlock)
+	// The same hold a native pull takes: a pull may store while other pulls
+	// store, never while a tag or an ID is being removed (image_lock.go).
+	release, err := s.transferImages(ctx, "pull "+ref+" for "+platforms.Format(want))
+	if err != nil {
+		return err
+	}
+	releaseImage := sync.OnceFunc(release)
 	defer releaseImage()
 	// The transfer replaces a record that exists: keep its labels (CRI's,
 	// and the tags other pulls left on this image).

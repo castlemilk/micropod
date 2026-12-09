@@ -174,8 +174,9 @@ func (n node) dockerConfigRecordForTarget(ctx context.Context, digest string) (*
 }
 
 // removeUnusedImageID operates only on an ID and its immutable aliases with
-// the same verified manifest. The caller holds imageMu across the checks and
-// mutations; independent containerd clients are guarded only per record.
+// the same verified manifest. The caller holds the image lock alone (a drop)
+// across the checks and mutations; independent containerd clients are
+// guarded only per record.
 func (s *dockerEngine) removeUnusedImageID(ctx context.Context, raw string, force bool) ([]map[string]string, error) {
 	storeCtx := imageMetadataContext(ctx)
 	if err := s.node.checkBareHexDeleteFallback(storeCtx, raw); err != nil {

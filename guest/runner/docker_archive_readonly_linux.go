@@ -49,15 +49,19 @@ type archiveImageView struct {
 
 func (s *dockerEngine) openReadOnlyArchive(ctx context.Context, c *dockerContainer, view dockerArchiveView) (dockerArchiveView, func(), error) {
 	ctx, cancel := context.WithTimeout(dockerRootFSContext(ctx), archiveViewLifetime)
-	s.imageMu.RLock()
+	release, err := s.useImages(ctx, "image view of container "+c.ID[:min(len(c.ID), 12)])
+	if err != nil {
+		cancel()
+		return dockerArchiveView{}, nil, err
+	}
 	parent, err := s.node.archiveImageParent(ctx, c.ImageID)
 	if err != nil {
-		s.imageMu.RUnlock()
+		release()
 		cancel()
 		return dockerArchiveView{}, nil, err
 	}
 	snapshot, mounts, err := s.node.prepareArchiveImageView(ctx, c.ID, parent)
-	s.imageMu.RUnlock()
+	release()
 	if err != nil {
 		cancel()
 		return dockerArchiveView{}, nil, err

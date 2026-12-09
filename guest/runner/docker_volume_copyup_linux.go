@@ -134,7 +134,10 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 func (s *dockerEngine) openCopyUpRoot(ctx context.Context, containerID, image, platform string) (int, func(), error) {
 	if s.node.snapshots != nil && s.node.leases != nil && s.node.images != nil && fullContainerID.MatchString(containerID) {
 		viewCtx := dockerRootFSContext(ctx)
-		s.imageMu.RLock()
+		release, err := s.useImages(viewCtx, "copy-up view of "+image)
+		if err != nil {
+			return -1, nil, err
+		}
 		parent, pErr := s.node.archiveImageParent(viewCtx, image)
 		var snapshot archiveImageView
 		var mounts []*mounttypes.Mount
@@ -142,7 +145,7 @@ func (s *dockerEngine) openCopyUpRoot(ctx context.Context, containerID, image, p
 		if pErr == nil {
 			snapshot, mounts, vErr = s.node.prepareArchiveImageView(viewCtx, containerID, parent)
 		}
-		s.imageMu.RUnlock()
+		release()
 		if pErr == nil && vErr == nil {
 			rootFile, mErr := mountArchiveSnapshot(mounts, true)
 			if mErr == nil {

@@ -722,8 +722,14 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 		return err
 	}
 	source := tag.Name() + "@" + root.Digest.String()
-	s.imageMu.RLock()
-	releaseImage := sync.OnceFunc(s.imageMu.RUnlock)
+	// A transfer: other jobs' creates, inspects and pulls go on while it
+	// fetches and unpacks, and a drop waits for it without stopping them
+	// (image_lock.go).
+	release, err := s.transferImages(ctx, "pull "+familiar)
+	if err != nil {
+		return err
+	}
+	releaseImage := sync.OnceFunc(release)
 	defer releaseImage()
 	// The record is stored without CRI's managed label, as a build's or a
 	// load's is, so CRI indexes it: it writes the image's config-ID record
@@ -747,8 +753,9 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 	}
 	// What an anonymous pull stored outlives the family's names, so the next
 	// job's pull of the tag fetches nothing (docker_image_retain_linux.go).
-	// Attach the retention lease while imageMu is still held so a concurrent
-	// delete/prune cannot collect the layers before the lease lands.
+	// Attach the retention lease while the image lock is still held so a
+	// concurrent delete/prune cannot collect the layers before the lease
+	// lands.
 	if auth == nil {
 		if err := s.node.retainPulled(ctx, familiar, root, manifest, s.node.storedFirst(fetch)); err != nil {
 			log.Printf("pull %s: keep its content for the next job: %v", familiar, err)
@@ -757,8 +764,8 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 	releaseImage()
 	// The unpacked files are on the disk before the pull answers
 	// (image_durability_linux.go). imageSync.Sync only flushes the OS
-	// filesystem and updates image-sync, so it must not hold imageMu.RLock
-	// across a multi-second syncfs and stall writers/readers behind it.
+	// filesystem and updates image-sync, so it must not hold the image lock
+	// across a multi-second syncfs and keep drops waiting for it.
 	if err := imageSync.Sync(); err != nil {
 		return err
 	}
@@ -789,11 +796,10 @@ func (s *dockerEngine) removeScopeImages(ctx context.Context, key string, dryRun
 	if key == "" || s.node.imageStore == nil {
 		return nil, nil
 	}
-	// Check whether this scope has any records before acquiring imageMu.Lock().
-	// Most job families create zero private image records; taking an exclusive
-	// write lock on Go's writer-preferring RWMutex during every family reap
-	// blocks every concurrent image inspect and container create behind any
-	// in-flight pull or push.
+	// Most job families create no image records of their own: they take no
+	// drop at all. A family that has some waits, as any drop, for the pulls
+	// in flight without stopping anyone else's create, inspect or pull
+	// (image_lock.go).
 	records, err := s.node.scopeImageRecords(ctx, key)
 	if err != nil {
 		return nil, err
@@ -809,8 +815,11 @@ func (s *dockerEngine) removeScopeImages(ctx context.Context, key string, dryRun
 		slices.Sort(removed)
 		return removed, nil
 	}
-	s.imageMu.Lock()
-	defer s.imageMu.Unlock()
+	release, err := s.dropImageNames(ctx, "remove the image names of family "+key[:min(len(key), 13)])
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	records, err = s.node.scopeImageRecords(ctx, key)
 	if err != nil {
 		return nil, err
@@ -874,9 +883,9 @@ func goneImageNames(record *images.Image) []string {
 // name, and no container holds it. CRI writes that record for a family's
 // pull, build and load as for any image it indexes; left behind, it kept the
 // image as an untagged one, on the disk and listed on the machine's socket,
-// until a machine-wide image prune. The caller holds imageMu, so no write of
-// the engine's names the image meanwhile. Whatever cannot be checked keeps
-// the record (false).
+// until a machine-wide image prune. The caller holds the image lock alone (a
+// drop), so no write of the engine's names the image meanwhile. Whatever
+// cannot be checked keeps the record (false).
 func (s *dockerEngine) dropUnnamedImageID(ctx context.Context, id string, gone []string) (bool, error) {
 	if !fullDockerImageID(id) || s.node.imageStore == nil || s.node.images == nil || s.node.runtime == nil {
 		return false, nil
