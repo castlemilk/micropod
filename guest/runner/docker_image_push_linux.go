@@ -105,7 +105,8 @@ func (s *dockerEngine) pushImage(w http.ResponseWriter, r *http.Request, raw str
 		return nil
 	}
 	for _, target := range targets {
-		result, err := s.node.imagePush.push(r.Context(), target, credentials, &s.imageMu, s.node.preparePartialIndexPushSource, func(progress *transfer.Progress) error {
+		hold := func(ctx context.Context) (func(), error) { return s.useImages(ctx, "push "+target.ref.String()) }
+		result, err := s.node.imagePush.push(r.Context(), target, credentials, hold, s.node.preparePartialIndexPushSource, func(progress *transfer.Progress) error {
 			msg, ok := imagePushProgress(progress)
 			if !ok {
 				return nil

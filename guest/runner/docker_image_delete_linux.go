@@ -119,8 +119,11 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 			return fail(400, "invalid image force flag")
 		}
 	}
-	s.imageMu.Lock()
-	defer s.imageMu.Unlock()
+	release, err := s.dropImageNames(r.Context(), "rmi "+name)
+	if err != nil {
+		return err
+	}
+	defer release()
 	// A job family removes its own name of a tag when it has one; another
 	// family's names are not there for it (docker_image_scope_linux.go).
 	name, sc, err := s.resolveImageRef(r.Context(), name)
@@ -350,7 +353,8 @@ func (s *dockerEngine) refuseForeignImageIDRemoval(ctx context.Context, sc image
 	return nil
 }
 
-// The caller holds imageMu while selecting between a named tag and an ID.
+// The caller holds the image lock alone (a drop) while selecting between a
+// named tag and an ID.
 func (s *dockerEngine) removeImageTag(ctx context.Context, raw string, force bool) (string, error) {
 	return s.removeImageTagAs(ctx, raw, "", force)
 }

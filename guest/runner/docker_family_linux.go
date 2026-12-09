@@ -22,7 +22,8 @@ import (
 // and a child still running keeps its binds below the owner's workspace. So
 // a family goes with its owner: when the owner is removed its containers are
 // stopped and removed, then the networks and volumes it created that nothing
-// uses any more. An engine start does the same for every family whose owner
+// uses any more, and last, after the owner's removal is answered, the image
+// names it gave. An engine start does the same for every family whose owner
 // it does not find (removed by an engine that stopped before it reaped).
 // What a reaping cannot remove yet (a child a host's long docker cp holds, a
 // stop or rootfs reclaim that failed, a network or volume such a child still
@@ -58,6 +59,14 @@ func (c *dockerContainer) ownsFamily() bool { return c.CreatedBy == "" && c.Engi
 
 // reapFamily removes what owner's delegated socket created, owner being gone.
 func (s *dockerEngine) reapFamily(ctx context.Context, owner string) error {
+	return errors.Join(s.reapFamilyResources(ctx, owner), s.reapFamilyImages(ctx, owner))
+}
+
+// reapFamilyResources removes what of owner's family holds a name another
+// job of the same project would take: its containers, then the networks and
+// volumes it created that nothing uses any more. An owner's removal answers
+// once this is over (awaitFamily).
+func (s *dockerEngine) reapFamilyResources(ctx context.Context, owner string) error {
 	s.mu.Lock()
 	var children []*dockerContainer
 	for _, c := range s.containers {
@@ -114,11 +123,18 @@ func (s *dockerEngine) reapFamily(ctx context.Context, owner string) error {
 			errs = append(errs, fmt.Errorf("volume %s: %w", v.name, v.err))
 		}
 	}
-	// And the image names the family gave (docker_image_scope_linux.go).
-	if _, err := s.removeScopeImages(ctx, socketImageKey(owner), false); err != nil {
-		errs = append(errs, err)
-	}
 	return errors.Join(errs...)
+}
+
+// reapFamilyImages removes the image names owner's family gave
+// (docker_image_scope_linux.go), and the images only they named, once its
+// containers are gone. No other job sees those names: they are keyed by the
+// owner's ID. So an owner's removal does not wait for them. Their drop waits
+// for the pulls in flight on the machine, minutes for a large image, and an
+// owner's removal that waited with it timed out (2026-12-09).
+func (s *dockerEngine) reapFamilyImages(ctx context.Context, owner string) error {
+	_, err := s.removeScopeImages(ctx, socketImageKey(owner), false)
+	return err
 }
 
 // retryReap reaps owner's family again while its last reaping failed with

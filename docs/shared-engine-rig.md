@@ -1013,7 +1013,7 @@ Pin the new digest beside the old one; its std batches seed at the next idle win
 
 A family is the unit the report counts by and cleanup works on.
 
-- A container the host gives a Docker socket owns a family: itself and everything created on that socket. It is counted under the owner's `io.micropod.family` label, or its name. When the owner is removed, the engine stops and removes the rest: containers, then the networks and volumes they made. A runner that dies mid-job leaves nothing once its container is removed, and an engine start reaps any family whose owner is gone. A Linux GitHub Actions runner that runs in a container, and a Cuttlefish attempt with a Docker socket, are both this kind.
+- A container the host gives a Docker socket owns a family: itself and everything created on that socket. It is counted under the owner's `io.micropod.family` label, or its name. When the owner is removed, the engine stops and removes the rest: containers, then the networks and volumes they made. The owner's removal is answered once those are gone. The image names the family wrote as its own (`imageNames: family`) go after the answer: no other job sees them, and their removal waits for the pulls in flight on the machine. A runner that dies mid-job leaves nothing once its container is removed, and an engine start reaps any family whose owner is gone. A Linux GitHub Actions runner that runs in a container, and a Cuttlefish attempt with a Docker socket, are both this kind.
 - A job that runs as a process on the Mac has no owner container. Give what it creates the label `io.micropod.family=<name>`, or send the `X-Micropod-Family: <name>` request header and the engine stamps the label on every container, network and volume the request creates. The docker CLI, compose and buildx send the `HttpHeaders` of the client's `config.json` on every request, so a per-job `DOCKER_CONFIG` attributes everything a job's docker commands make:
 
   ```
@@ -1337,6 +1337,26 @@ A record of a typical exec is about 570 bytes (16384 of them about 9 MiB); a cre
 `docker events` streams (compose, Testcontainers and other watchers hold one open) are bounded for each owner as exec records are: 16 open at once for a job and 256 for all jobs together. Requests on the machine's socket that name no family have 64 of their own (what the whole engine allowed before) outside the jobs', so jobs that fill theirs never refuse the Mac's own tools; the engine serves 320 at most. A refusal names the limit: `too many active Docker event streams: this job has 16 open, the most one job may have`, or `…: jobs hold 256 open, the most the engine serves them`. `GET /micropod/metrics` reports them as `event_streams`: `open`, `jobs_open`, `owners`, the limits and `refused` by the limit met (`owner`, `jobs`).
 
 The engine remembers whose each build solved through its socket is, while it runs and for a minute after, so that only that job can follow it. Each job, a delegated socket's owner or a header family, may have 256 such builds, and all jobs together 8192; the machine's own requests have 2048 outside the jobs' (10240 on the engine). A build past one is refused (`ResourceExhausted`) with the limit named: `this job has 256 builds running or ended in the last minute, the most one job may have; …`, or `jobs hold 8192 builds …`. Before, only a delegated socket was counted, and the engine had no bound.
+
+### Image pulls, removals and creates
+
+Every job's creates, image inspects, pulls, loads, pushes, tags and image removals share one lock on the engine's image names. It has three kinds of holder:
+
+- A use reads an image: a create (from the lookup of its image until the container is the engine's), an inspect, `docker cp`'s view of an image, a push's or an export's selection of what it sends. Uses take milliseconds.
+- A transfer writes names while it fetches and unpacks what they name: a pull, a load. A large image over a slow link holds it for minutes.
+- A drop removes names: `docker rmi`, a tag that moves a name, an image prune, and the image names of a family whose owner went. A drop holds the lock alone.
+
+Uses and transfers share the lock. A drop waits for the transfers in flight without stopping anything else: every job's creates, inspects and pulls go on. Only once no transfer runs does it stop new ones and wait for the uses in flight, which are short, and then it runs. When a drop is done, the creates, inspects and pulls that waited for it go before the next drop stops anything, so a burst of drops (one job's parallel `docker rmi` or `docker tag`) holds another job's create up for one of them at most. Before this, a family's names waiting for another job's four-minute pull stopped every create and inspect on the machine for the rest of that pull.
+
+Pulls that overlap without a gap would keep a drop out for ever. A drop that has waited 5 minutes stops new transfers, never uses, until it has run. One that has still not run after 10 minutes gives up. `docker rmi`, `docker tag` and an image prune then answer 503 `images are being pulled on this machine: "rmi …" waited 10m0s for them and gave up; try again`, and a family's image names are tried again later. That is the trade: under pulls that never pause, an image removal can fail and be retried. In exchange, no drop holds every job's new pulls back for more than 5 minutes (from its fifth minute to its tenth).
+
+A wait of 2 s or more is logged in the engine's console log while it lasts, again every 30 s, and once more when the lock is taken:
+
+```
+image lock: "create alpine:3.23" (job 0123456789ab) has waited 2s to read the image store, behind drop "rmi postgres:16" (machine) waiting 2.1s for the uses to end; use "archive of container 89abcdef0123" (machine) held 6.3s
+```
+
+`GET /micropod/metrics` reports the lock as `image_lock`: `uses` and `transfers` holding it now, the `drop` under way (`waiting_for_transfers`, `draining_uses`, `held`), `transfers_gated`, `waiting`, the `holders` (oldest first, with `kind`, `op`, `owner`, `held_ms` or `waiting_ms`), `waits_total`, `slow_waits_total`, `wait_usec_total` and `max_wait_usec`, and `kinds` (`use`, `transfer`, `drop`) with each kind's counts (`acquired`, `waited`, `slow`, `abandoned`, `gave_up`, `wait_usec_total`, `max_wait_usec`) and its latest slow wait. `last_slow_wait` is the latest use or transfer, a job's create, inspect or pull, that waited 2 s or more, with what held the lock then (`held_by`). `micropod telemetry health` turns degraded while such a wait lasts and for 10 minutes after it ends, and names it. A drop's own wait holds up no one else, so it is counted but does not degrade the health. `micropod telemetry metrics` exports `micropod_runtime_image_lock_holders`, `_waiting`, `_waits_total`, `_slow_waits_total` and `_wait_microseconds_total`.
 
 ## A container that thrashes at its memory limit
 

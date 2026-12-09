@@ -93,10 +93,13 @@ func (s *dockerEngine) importImages(w http.ResponseWriter, r *http.Request, sc i
 	// gigabyte): the server's 30-second read limit is for request headers
 	// and small bodies, not this one.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
-	s.imageMu.RLock()
-	releaseImage := sync.OnceFunc(s.imageMu.RUnlock)
-	defer releaseImage()
 	ctx := r.Context()
+	release, err := s.transferImages(ctx, "load")
+	if err != nil {
+		return err
+	}
+	releaseImage := sync.OnceFunc(release)
+	defer releaseImage()
 	var body io.Reader = r.Body
 	var spool *loadSpool
 	if currentEmulation().available() {
