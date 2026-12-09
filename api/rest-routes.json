@@ -171,6 +171,16 @@
   },
   {
     "method": "GET",
+    "path": "/v1/rig/profile",
+    "description": "The rig profile (image names, required host ports, host reach, Docker socket policy): per setting desired, configured, applied, changed and restart needed."
+  },
+  {
+    "method": "POST",
+    "path": "/v1/rig/profile",
+    "description": "Apply a rig profile idempotently (host ports add-only; restart_if_needed, if_idle by the machine's drain status; owner API socket only)."
+  },
+  {
+    "method": "GET",
     "path": "/v1/rig/capacity",
     "description": "Live HVF guest CPU, memory, and container capacity (0.2 ms RPC)."
   },

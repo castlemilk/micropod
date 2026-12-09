@@ -1391,6 +1391,10 @@
             <ul>
               
                 <li>
+                  <a href="#micropod.v1.ApplyMachineProfileRequest"><span class="badge">M</span>ApplyMachineProfileRequest</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.ControlMachineRequest"><span class="badge">M</span>ControlMachineRequest</a>
                 </li>
               
@@ -1472,6 +1476,26 @@
               
                 <li>
                   <a href="#micropod.v1.MachinePressure"><span class="badge">M</span>MachinePressure</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineProfile"><span class="badge">M</span>MachineProfile</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineProfilePorts"><span class="badge">M</span>MachineProfilePorts</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineProfileRestart"><span class="badge">M</span>MachineProfileRestart</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineProfileSetting"><span class="badge">M</span>MachineProfileSetting</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.MachineProfileSpec"><span class="badge">M</span>MachineProfileSpec</a>
                 </li>
               
                 <li>
@@ -16161,6 +16185,49 @@ to stop), or a unique ID prefix of at least 4 characters. </p></td>
       <p></p>
 
       
+        <h3 id="micropod.v1.ApplyMachineProfileRequest">ApplyMachineProfileRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>profile</td>
+                  <td><a href="#micropod.v1.MachineProfileSpec">MachineProfileSpec</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>restart_if_needed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Restart a running machine whose change waits for its next start. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>if_idle</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>A restart (restart_if_needed), and a docker_socket tightening (any to
+trusted) on a running machine, happen only while the machine is idle:
+a drain closes admission (set only when no drain is in place), the
+engine is asked what runs (no answer is busy), the change is made or
+deferred, and the drain is released. Without it, a docker_socket
+tightening is deferred while anything runs, and made at once otherwise. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.ControlMachineRequest">ControlMachineRequest</h3>
         <p></p>
 
@@ -17557,6 +17624,358 @@ when it could not be read. </p></td>
 
         
       
+        <h3 id="micropod.v1.MachineProfile">MachineProfile</h3>
+        <p>The rig profile, versioned by schema_version (1).</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>schema_version</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>running</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>A VMM runs. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>image_names</td>
+                  <td><a href="#micropod.v1.MachineProfileSetting">MachineProfileSetting</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>required_host_ports</td>
+                  <td><a href="#micropod.v1.MachineProfilePorts">MachineProfilePorts</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>host_reach</td>
+                  <td><a href="#micropod.v1.MachineProfileSetting">MachineProfileSetting</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>docker_socket</td>
+                  <td><a href="#micropod.v1.MachineProfileSetting">MachineProfileSetting</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>changed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>This call wrote machine.json. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>restart_needed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>The running machine waits for a restart to do what machine.json says. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>restart</td>
+                  <td><a href="#micropod.v1.MachineProfileRestart">MachineProfileRestart</a></td>
+                  <td></td>
+                  <td><p>Set when ApplyMachineProfile asked for restart_if_needed. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>warnings</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>What the change exposes, in plain words. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>loosened</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>The settings this call loosened (each named in allow_loosen). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>tightened</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>The settings this call tightened: docker_socket to trusted, host_reach
+to refuse. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineProfilePorts">MachineProfilePorts</h3>
+        <p>The host ports of the rig profile.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>desired</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td>repeated</td>
+                  <td><p>The ports the profile requires; none when it named none. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>configured</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td>repeated</td>
+                  <td><p>machine.json allowHostPorts. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>applied</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td>repeated</td>
+                  <td><p>The ports the running VMM opened, the cache policy&#39;s proxy ports among
+them; meaningful only when applied_known. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>applied_known</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>A VMM runs and its supervisor recorded what it opened. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>added</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td>repeated</td>
+                  <td><p>The ports this call added. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>changed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>restart_needed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>applies</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineProfileRestart">MachineProfileRestart</h3>
+        <p>What a requested restart came to.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>requested</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>if_idle</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>performed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>The machine was restarted. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>deferred</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Why it was not, though one was needed. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineProfileSetting">MachineProfileSetting</h3>
+        <p>One setting of the rig profile whose value is a word.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>desired</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>What the profile asked; absent when it did not name the setting. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>configured</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>What machine.json holds (the default when it holds nothing). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>applied</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>What the running machine does; absent while it is not running. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>changed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>This call wrote it. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>restart_needed</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>The running machine does otherwise until it restarts. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>applies</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>When and how it applies, in one line. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>applied_known</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>The running machine reported `applied`: its engine for image names and
+the Docker socket, its VMM&#39;s supervisor for host reach. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>deferred</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Why the change the profile asked was not made now (a docker_socket
+tightening while the machine runs work): nothing was written for it. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.MachineProfileSpec">MachineProfileSpec</h3>
+        <p>What a rig profile sets: each field left out is left as it is.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>image_names</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>shared or family (machine.json cache.imageNames). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>required_host_ports</td>
+                  <td><a href="#uint32">uint32</a></td>
+                  <td>repeated</td>
+                  <td><p>Host ports containers must reach (machine.json allowHostPorts): added,
+never removed. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>host_reach</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>refuse or allow (machine.json hostReach). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>docker_socket</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>trusted or any (machine.json cache.dockerSocket). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>allow_loosen</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>The settings this profile may loosen: required_host_ports (a port not
+yet allowed), host_reach (to allow), docker_socket (to any), each by its
+JSON name (requiredHostPorts, hostReach, dockerSocket). A change that
+loosens a setting not named here is refused (failed_precondition). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.MachineResource">MachineResource</h3>
         <p>One resource of the machine's size (GetMachineResources). Every value is</p><p>in `unit`.</p>
 
@@ -18843,7 +19262,9 @@ Virtio-FS device detaches on the next machine restart). </p></td>
                   <td>drained</td>
                   <td><a href="#bool">bool</a></td>
                   <td></td>
-                  <td><p>True when the machine is stopped or has zero active containers and sessions. </p></td>
+                  <td><p>True when the machine is stopped, or its engine answered that nothing
+runs: no container, reaper session, image pull, load or create, and no
+build. An engine that does not answer is never drained (probe_error). </p></td>
                 </tr>
               
                 <tr>
@@ -18900,6 +19321,29 @@ Virtio-FS device detaches on the next machine restart). </p></td>
                   <td><a href="#string">string</a></td>
                   <td></td>
                   <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>probe_error</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Why the engine could not say what runs (it did not answer in time, or
+answered an error); drained is false then. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>active_image_operations</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p>Image pulls, loads and creates in flight or waiting on the engine&#39;s
+image lock. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>active_builds</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p>Builds solving through the engine&#39;s Docker socket. </p></td>
                 </tr>
               
             </tbody>
@@ -19990,6 +20434,38 @@ and optionally stopping remaining containers (POST /v1/rig/drain).</p></td>
                 <td><a href="#micropod.v1.RigDrainStatus">RigDrainStatus</a></td>
                 <td><p>Clear the drain state so schedulers may resume admitting work
 (DELETE /v1/rig/drain).</p></td>
+              </tr>
+            
+              <tr>
+                <td>GetMachineProfile</td>
+                <td><a href="#micropod.v1.Empty">Empty</a></td>
+                <td><a href="#micropod.v1.MachineProfile">MachineProfile</a></td>
+                <td><p>The rig profile (GET /v1/rig/profile): the machine settings a CI
+coordinator keeps on a rig, each as machine.json holds it and as the
+running machine does it: the cache policy&#39;s image names and Docker
+socket policy, the host ports containers reach and host reach. Never
+boots anything; what `micropod machine profile show --json` prints.
+Accepted only on the owner&#39;s private API socket: it says what this Mac
+exposes to its containers.</p></td>
+              </tr>
+            
+              <tr>
+                <td>ApplyMachineProfile</td>
+                <td><a href="#micropod.v1.ApplyMachineProfileRequest">ApplyMachineProfileRequest</a></td>
+                <td><a href="#micropod.v1.MachineProfile">MachineProfile</a></td>
+                <td><p>Apply a rig profile (POST /v1/rig/profile): each setting it names is set
+as its own command sets it (`micropod machine cache policy
+--image-names|--docker-socket`, `machine host-ports allow`, `machine
+host-reach`), in one machine.json write and only where it differs, so a
+profile applied again changes nothing. Host ports are only added. The
+cache policy applies at once; host ports and host reach at the next
+start, which `restart_if_needed` brings now, and with `if_idle` only
+while the machine runs nothing: a drain closes admission, the engine is
+asked what runs (no answer is busy), it restarts and the drain is
+released. A change that loosens what containers reach must be named in
+`allow_loosen`, and is logged. Accepted only on the owner&#39;s private API
+socket: host ports and host reach expose this Mac.
+What `micropod machine profile apply --json` prints.</p></td>
               </tr>
             
           </tbody>

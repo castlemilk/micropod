@@ -73,6 +73,65 @@
         }
       }
     },
+    "/api/micropod.v1.RigService/ApplyMachineProfile": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "ApplyMachineProfile",
+        "description": "Apply a rig profile (POST /v1/rig/profile): each setting it names is set\n as its own command sets it (`micropod machine cache policy\n --image-names|--docker-socket`, `machine host-ports allow`, `machine\n host-reach`), in one machine.json write and only where it differs, so a\n profile applied again changes nothing. Host ports are only added. The\n cache policy applies at once; host ports and host reach at the next\n start, which `restart_if_needed` brings now, and with `if_idle` only\n while the machine runs nothing: a drain closes admission, the engine is\n asked what runs (no answer is busy), it restarts and the drain is\n released. A change that loosens what containers reach must be named in\n `allow_loosen`, and is logged. Accepted only on the owner's private API\n socket: host ports and host reach expose this Mac.\n What `micropod machine profile apply --json` prints.",
+        "operationId": "micropod.v1.RigService.ApplyMachineProfile",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.ApplyMachineProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.MachineProfile"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/micropod.v1.RigService/ControlMachine": {
       "post": {
         "tags": [
@@ -479,6 +538,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.MachineCapacity"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.RigService/GetMachineProfile": {
+      "post": {
+        "tags": [
+          "micropod.v1.RigService"
+        ],
+        "summary": "GetMachineProfile",
+        "description": "The rig profile (GET /v1/rig/profile): the machine settings a CI\n coordinator keeps on a rig, each as machine.json holds it and as the\n running machine does it: the cache policy's image names and Docker\n socket policy, the host ports containers reach and host reach. Never\n boots anything; what `micropod machine profile show --json` prints.\n Accepted only on the owner's private API socket: it says what this Mac\n exposes to its containers.",
+        "operationId": "micropod.v1.RigService.GetMachineProfile",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.MachineProfile"
                 }
               }
             }
@@ -1639,6 +1757,27 @@
         },
         "additionalProperties": true,
         "description": "Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details."
+      },
+      "micropod.v1.ApplyMachineProfileRequest": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "title": "profile",
+            "$ref": "#/components/schemas/micropod.v1.MachineProfileSpec"
+          },
+          "restartIfNeeded": {
+            "type": "boolean",
+            "title": "restart_if_needed",
+            "description": "Restart a running machine whose change waits for its next start."
+          },
+          "ifIdle": {
+            "type": "boolean",
+            "title": "if_idle",
+            "description": "A restart (restart_if_needed), and a docker_socket tightening (any to\n trusted) on a running machine, happen only while the machine is idle:\n a drain closes admission (set only when no drain is in place), the\n engine is asked what runs (no answer is busy), the change is made or\n deferred, and the drain is released. Without it, a docker_socket\n tightening is deferred while anything runs, and made at once otherwise."
+          }
+        },
+        "title": "ApplyMachineProfileRequest",
+        "additionalProperties": false
       },
       "micropod.v1.ControlMachineRequest": {
         "type": "object",
@@ -4152,6 +4291,270 @@
         "additionalProperties": false,
         "description": "The guest kernel's pressure stall information: the percentage of the last\n 10, 60 and 300 seconds in which some, or all, tasks were stalled on a\n resource. available is false on a kernel without it."
       },
+      "micropod.v1.MachineProfile": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "title": "schema_version",
+            "format": "int32"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "running",
+            "description": "A VMM runs."
+          },
+          "imageNames": {
+            "title": "image_names",
+            "$ref": "#/components/schemas/micropod.v1.MachineProfileSetting"
+          },
+          "requiredHostPorts": {
+            "title": "required_host_ports",
+            "$ref": "#/components/schemas/micropod.v1.MachineProfilePorts"
+          },
+          "hostReach": {
+            "title": "host_reach",
+            "$ref": "#/components/schemas/micropod.v1.MachineProfileSetting"
+          },
+          "dockerSocket": {
+            "title": "docker_socket",
+            "$ref": "#/components/schemas/micropod.v1.MachineProfileSetting"
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "changed",
+            "description": "This call wrote machine.json."
+          },
+          "restartNeeded": {
+            "type": "boolean",
+            "title": "restart_needed",
+            "description": "The running machine waits for a restart to do what machine.json says."
+          },
+          "restart": {
+            "title": "restart",
+            "description": "Set when ApplyMachineProfile asked for restart_if_needed.",
+            "$ref": "#/components/schemas/micropod.v1.MachineProfileRestart"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "warnings",
+            "description": "What the change exposes, in plain words."
+          },
+          "loosened": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "loosened",
+            "description": "The settings this call loosened (each named in allow_loosen)."
+          },
+          "tightened": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "tightened",
+            "description": "The settings this call tightened: docker_socket to trusted, host_reach\n to refuse."
+          }
+        },
+        "title": "MachineProfile",
+        "additionalProperties": false,
+        "description": "The rig profile, versioned by schema_version (1)."
+      },
+      "micropod.v1.MachineProfilePorts": {
+        "type": "object",
+        "properties": {
+          "desired": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "title": "desired",
+            "description": "The ports the profile requires; none when it named none."
+          },
+          "configured": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "title": "configured",
+            "description": "machine.json allowHostPorts."
+          },
+          "applied": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "title": "applied",
+            "description": "The ports the running VMM opened, the cache policy's proxy ports among\n them; meaningful only when applied_known."
+          },
+          "appliedKnown": {
+            "type": "boolean",
+            "title": "applied_known",
+            "description": "A VMM runs and its supervisor recorded what it opened."
+          },
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "title": "added",
+            "description": "The ports this call added."
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "changed"
+          },
+          "restartNeeded": {
+            "type": "boolean",
+            "title": "restart_needed"
+          },
+          "applies": {
+            "type": "string",
+            "title": "applies"
+          }
+        },
+        "title": "MachineProfilePorts",
+        "additionalProperties": false,
+        "description": "The host ports of the rig profile."
+      },
+      "micropod.v1.MachineProfileRestart": {
+        "type": "object",
+        "properties": {
+          "requested": {
+            "type": "boolean",
+            "title": "requested"
+          },
+          "ifIdle": {
+            "type": "boolean",
+            "title": "if_idle"
+          },
+          "performed": {
+            "type": "boolean",
+            "title": "performed",
+            "description": "The machine was restarted."
+          },
+          "deferred": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "deferred",
+            "description": "Why it was not, though one was needed."
+          }
+        },
+        "title": "MachineProfileRestart",
+        "additionalProperties": false,
+        "description": "What a requested restart came to."
+      },
+      "micropod.v1.MachineProfileSetting": {
+        "type": "object",
+        "properties": {
+          "desired": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "desired",
+            "description": "What the profile asked; absent when it did not name the setting."
+          },
+          "configured": {
+            "type": "string",
+            "title": "configured",
+            "description": "What machine.json holds (the default when it holds nothing)."
+          },
+          "applied": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "applied",
+            "description": "What the running machine does; absent while it is not running."
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "changed",
+            "description": "This call wrote it."
+          },
+          "restartNeeded": {
+            "type": "boolean",
+            "title": "restart_needed",
+            "description": "The running machine does otherwise until it restarts."
+          },
+          "applies": {
+            "type": "string",
+            "title": "applies",
+            "description": "When and how it applies, in one line."
+          },
+          "appliedKnown": {
+            "type": "boolean",
+            "title": "applied_known",
+            "description": "The running machine reported `applied`: its engine for image names and\n the Docker socket, its VMM's supervisor for host reach."
+          },
+          "deferred": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "deferred",
+            "description": "Why the change the profile asked was not made now (a docker_socket\n tightening while the machine runs work): nothing was written for it."
+          }
+        },
+        "title": "MachineProfileSetting",
+        "additionalProperties": false,
+        "description": "One setting of the rig profile whose value is a word."
+      },
+      "micropod.v1.MachineProfileSpec": {
+        "type": "object",
+        "properties": {
+          "imageNames": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "image_names",
+            "description": "shared or family (machine.json cache.imageNames)."
+          },
+          "requiredHostPorts": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "title": "required_host_ports",
+            "description": "Host ports containers must reach (machine.json allowHostPorts): added,\n never removed."
+          },
+          "hostReach": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "host_reach",
+            "description": "refuse or allow (machine.json hostReach)."
+          },
+          "dockerSocket": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "docker_socket",
+            "description": "trusted or any (machine.json cache.dockerSocket)."
+          },
+          "allowLoosen": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "allow_loosen",
+            "description": "The settings this profile may loosen: required_host_ports (a port not\n yet allowed), host_reach (to allow), docker_socket (to any), each by its\n JSON name (requiredHostPorts, hostReach, dockerSocket). A change that\n loosens a setting not named here is refused (failed_precondition)."
+          }
+        },
+        "title": "MachineProfileSpec",
+        "additionalProperties": false,
+        "description": "What a rig profile sets: each field left out is left as it is."
+      },
       "micropod.v1.MachineResource": {
         "type": "object",
         "properties": {
@@ -5057,7 +5460,7 @@
           "drained": {
             "type": "boolean",
             "title": "drained",
-            "description": "True when the machine is stopped or has zero active containers and sessions."
+            "description": "True when the machine is stopped, or its engine answered that nothing\n runs: no container, reaper session, image pull, load or create, and no\n build. An engine that does not answer is never drained (probe_error)."
           },
           "reason": {
             "type": [
@@ -5106,6 +5509,26 @@
           "summary": {
             "type": "string",
             "title": "summary"
+          },
+          "probeError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "probe_error",
+            "description": "Why the engine could not say what runs (it did not answer in time, or\n answered an error); drained is false then."
+          },
+          "activeImageOperations": {
+            "type": "integer",
+            "title": "active_image_operations",
+            "format": "int32",
+            "description": "Image pulls, loads and creates in flight or waiting on the engine's\n image lock."
+          },
+          "activeBuilds": {
+            "type": "integer",
+            "title": "active_builds",
+            "format": "int32",
+            "description": "Builds solving through the engine's Docker socket."
           }
         },
         "title": "RigDrainStatus",
