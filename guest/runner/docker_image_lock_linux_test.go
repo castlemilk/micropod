@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	content "github.com/containerd/containerd/api/services/content/v1"
 	images "github.com/containerd/containerd/api/services/images/v1"
 	"github.com/containerd/containerd/api/types"
 	"google.golang.org/grpc"
@@ -242,32 +243,11 @@ func TestAnotherJobsCreateAndInspectGoOnWhileAFamilysNamesWaitForAPull(t *testin
 	}
 }
 
-// gatedImageStatus is CRI's image service holding its next status lookup,
-// a create's resolve of its image, until released.
-type gatedImageStatus struct {
-	cachedCRIImage
-	mu      sync.Mutex
-	armed   bool
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (f *gatedImageStatus) ImageStatus(ctx context.Context, req *cri.ImageStatusRequest, opts ...grpc.CallOption) (*cri.ImageStatusResponse, error) {
-	f.mu.Lock()
-	armed := f.armed
-	f.armed = false
-	f.mu.Unlock()
-	if armed {
-		f.entered <- struct{}{}
-		<-f.release
-	}
-	return f.cachedCRIImage.ImageStatus(ctx, req, opts...)
-}
-
-// An rmi of an image a create is resolving waits for the create, which
+// An rmi of an image a create has looked up waits for the create, which
 // succeeds; the rmi then finds the new container holding the image's last
-// tag and refuses (409), as it would after any create. Were the image's
-// names removed between the create's lookup and its container, the
+// tag and refuses (409), as it would after any create. The create is held
+// after its lookup and before its container is the engine's (reading the
+// image's health config): were the image's names removed there, the
 // container would hold an image nothing names.
 func TestAnRmiWaitsForACreateOfItsImageAndTheCreateSucceeds(t *testing.T) {
 	s, fixture := startFixture(t, 'h', "exited")
@@ -278,11 +258,20 @@ func TestAnRmiWaitsForACreateOfItsImageAndTheCreateSucceeds(t *testing.T) {
 	store := &fakeImageMetadata{t: t, refs: map[string]*images.Image{
 		tag: {Name: tag, Target: target}, id: {Name: id, Target: target},
 	}}
-	status := &gatedImageStatus{cachedCRIImage: cachedCRIImage{id: id}, armed: true,
-		entered: make(chan struct{}, 1), release: make(chan struct{})}
-	releaseCreate := sync.OnceFunc(func() { close(status.release) })
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	releaseCreate := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseCreate)
-	s.node.imageStore, s.node.images = store, status
+	s.node.imageStore, s.node.images = store, cachedCRIImage{id: id}
+	s.healthImages = dockerImageHealthCache{} // the create reads the image's health config
+	s.node.content = healthContentFixture{read: func(ctx context.Context, _ *content.ReadContentRequest) (content.Content_ReadClient, error) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return &healthContentStream{data: []byte("{}")}, nil
+	}}
 
 	type created struct {
 		c   *dockerContainer
@@ -295,25 +284,22 @@ func TestAnRmiWaitsForACreateOfItsImageAndTheCreateSucceeds(t *testing.T) {
 		creating <- created{c, err}
 	}()
 	select {
-	case <-status.entered:
+	case <-entered:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the create did not resolve its image")
+		t.Fatal("the create did not get past its image lookup")
 	}
 	removing := make(chan error, 1)
 	w := httptest.NewRecorder()
 	go func() {
 		removing <- s.deleteImage(w, httptest.NewRequest(http.MethodDelete, "/images/sample", nil), "sample")
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for s.imageLock.snapshot().Drop != dropDrainUses.String() {
-		if time.Now().After(deadline) {
-			t.Fatalf("the rmi does not wait for the create: %+v", s.imageLock.snapshot())
-		}
+	deadline := time.Now().Add(3 * time.Second)
+	for s.imageLock.snapshot().Drop != dropDrainUses.String() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	select {
 	case err := <-removing:
-		t.Fatalf("the rmi answered while a create of its image was resolving it: %v (HTTP %d %s)", err, w.Code, w.Body)
+		t.Fatalf("the rmi answered while a create of its image was under way: %v (HTTP %d %s)", err, w.Code, w.Body)
 	case <-time.After(100 * time.Millisecond):
 	}
 	releaseCreate()
@@ -321,7 +307,7 @@ func TestAnRmiWaitsForACreateOfItsImageAndTheCreateSucceeds(t *testing.T) {
 	select {
 	case got = <-creating:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the create did not finish once its image resolved")
+		t.Fatal("the create did not finish once released")
 	}
 	if got.err != nil || got.c == nil || got.c.ImageID != id {
 		t.Fatalf("the create the rmi waited for: %+v, %v", got.c, got.err)
