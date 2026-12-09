@@ -941,8 +941,12 @@ message ApplyMachineProfileRequest {
   MachineProfileSpec profile = 1;
   // Restart a running machine whose change waits for its next start.
   bool restart_if_needed = 2;
-  // With restart_if_needed: only while the machine runs no container and no
-  // exec session (its drain status); otherwise the restart is deferred.
+  // A restart (restart_if_needed), and a docker_socket tightening (any to
+  // trusted) on a running machine, happen only while the machine is idle:
+  // a drain closes admission (set only when no drain is in place), the
+  // engine is asked what runs (no answer is busy), the change is made or
+  // deferred, and the drain is released. Without it, a docker_socket
+  // tightening is deferred while anything runs, and made at once otherwise.
   bool if_idle = 3;
 }
 
@@ -963,6 +967,9 @@ message MachineProfileSetting {
   // The running machine reported `applied`: its engine for image names and
   // the Docker socket, its VMM's supervisor for host reach.
   bool applied_known = 7;
+  // Why the change the profile asked was not made now (a docker_socket
+  // tightening while the machine runs work): nothing was written for it.
+  optional string deferred = 8;
 }
 
 // The host ports of the rig profile.
@@ -1012,4 +1019,7 @@ message MachineProfile {
   repeated string warnings = 10;
   // The settings this call loosened (each named in allow_loosen).
   repeated string loosened = 11;
+  // The settings this call tightened: docker_socket to trusted, host_reach
+  // to refuse.
+  repeated string tightened = 12;
 }

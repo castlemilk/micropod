@@ -148,10 +148,55 @@ public enum HVFMachineDrain {
     public static func isDraining(layout: HVFMachineLayout, now: Date = Date()) -> Bool {
         guard let state = HVFMachineDrainState.load(from: layout.drainState) else { return false }
         if state.isExpired(at: now) {
-            try? FileManager.default.removeItem(at: layout.drainState)
+            clearIfExpired(layout: layout, now: now)
             return false
         }
         return state.draining
+    }
+
+    /// `body`, a read and write of drain.json, under its lock: another
+    /// caller's change lands before or after it, never between its read and
+    /// its write.
+    static func withDrainLock<T>(_ layout: HVFMachineLayout, _ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
+        guard let lock = try HVFFileLock.acquire(layout.drainLock, wait: .seconds(5)) else {
+            throw MicropodError.message("unavailable: another change of the rig's drain is being saved; retry")
+        }
+        defer { lock.release() }
+        return try body()
+    }
+
+    /// Removes drain.json when it is still the expired drain it was.
+    static func clearIfExpired(layout: HVFMachineLayout, now: Date) {
+        try? withDrainLock(layout) {
+            guard let state = HVFMachineDrainState.load(from: layout.drainState), state.isExpired(at: now) else {
+                return
+            }
+            try? FileManager.default.removeItem(at: layout.drainState)
+        }
+    }
+
+    /// Sets a drain as `operationID`, only when none is in place (an expired
+    /// one does not count), atomically under the drain lock: a drain another
+    /// caller sets is never replaced. Returns whether it set it. `checked`
+    /// runs between the check and the write (a test's seam).
+    public static func setIfAbsent(
+        layout: HVFMachineLayout, reason: String, operationID: String, ttl: Duration, now: Date = Date(),
+        checked: () -> Void = {}
+    ) throws -> Bool {
+        try withDrainLock(layout) {
+            if let current = HVFMachineDrainState.load(from: layout.drainState), current.draining,
+                !current.isExpired(at: now)
+            {
+                return false
+            }
+            checked()
+            try HVFMachineDrainState(
+                draining: true, reason: reason, operationID: operationID, startedAt: now,
+                expiresAt: ttl > .zero ? now.addingTimeInterval(seconds(of: ttl)) : nil
+            ).save(to: layout.drainState)
+            return true
+        }
     }
 
     /// Returns the live drain status without changing anything (auto-clears an expired drain).
@@ -162,7 +207,7 @@ public enum HVFMachineDrain {
         let now = resolvedHook.now()
         var state = HVFMachineDrainState.load(from: layout.drainState)
         if let current = state, current.isExpired(at: now) {
-            try? FileManager.default.removeItem(at: layout.drainState)
+            clearIfExpired(layout: layout, now: now)
             state = nil
         }
         let running = resolvedHook.isRunning()
@@ -193,7 +238,7 @@ public enum HVFMachineDrain {
             operationID: (trimmedOp?.isEmpty == false) ? trimmedOp : nil,
             startedAt: now,
             expiresAt: expiresAt)
-        try state.save(to: layout.drainState)
+        try withDrainLock(layout) { try state.save(to: layout.drainState) }
 
         var running = resolvedHook.isRunning()
         var observed = await observe(resolvedHook, running: running)
@@ -230,20 +275,28 @@ public enum HVFMachineDrain {
 
     /// Releases the drain `operationID` set, and only it: a drain another
     /// caller set since (or before) stays.
-    public static func releaseIfOwned(layout: HVFMachineLayout, operationID: String) {
-        guard let state = HVFMachineDrainState.load(from: layout.drainState), state.operationID == operationID else {
-            return
+    /// Compare-and-delete under the drain lock. `checked` runs between the
+    /// compare and the delete (a test's seam).
+    public static func releaseIfOwned(layout: HVFMachineLayout, operationID: String, checked: () -> Void = {}) {
+        try? withDrainLock(layout) {
+            guard let state = HVFMachineDrainState.load(from: layout.drainState), state.operationID == operationID
+            else {
+                return
+            }
+            checked()
+            try? FileManager.default.removeItem(at: layout.drainState)
         }
-        try? FileManager.default.removeItem(at: layout.drainState)
     }
 
     /// Releases the drain flag so schedulers may resume admitting work.
     public static func release(
         layout: HVFMachineLayout, client: HVFMachineClient? = nil, hook: WorkloadsHook? = nil
     ) async throws -> HVFMachineDrainStatus {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: layout.drainState.path) {
-            try fm.removeItem(at: layout.drainState)
+        try withDrainLock(layout) {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: layout.drainState.path) {
+                try fm.removeItem(at: layout.drainState)
+            }
         }
         return await status(layout: layout, client: client, hook: hook)
     }

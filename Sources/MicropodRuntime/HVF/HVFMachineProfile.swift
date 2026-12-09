@@ -147,6 +147,9 @@ public enum HVFMachineProfile {
         public var restartNeeded: Bool
         /// When and how it applies, in one line.
         public var applies: String
+        /// Why the change the profile asked was not made now; nothing was
+        /// written for it.
+        public var deferred: String? = nil
     }
 
     /// The host ports: machine.json `allowHostPorts` and what the VMM opened.
@@ -193,6 +196,9 @@ public enum HVFMachineProfile {
         public var restart: Restart?
         /// What this call loosened (each named in `allowLoosen`).
         public var loosened: [String]
+        /// What this call tightened (`dockerSocket` to trusted, `hostReach`
+        /// to refuse).
+        public var tightened: [String] = []
         /// What the change opened, in plain words.
         public var warnings: [String]
     }
@@ -205,8 +211,8 @@ public enum HVFMachineProfile {
     /// names and Docker socket the machine applies are unknown.
     public static func report(
         layout: HVFMachineLayout, config: HVFMachineConfig, status: HVFMachineStatus, spec: Spec = Spec(),
-        changed: Set<String> = [], added: [UInt16] = [], loosened: [String] = [], warnings: [String] = [],
-        enginePolicy: HVFMachineCachePolicy? = nil,
+        changed: Set<String> = [], added: [UInt16] = [], loosened: [String] = [], tightened: [String] = [],
+        warnings: [String] = [], enginePolicy: HVFMachineCachePolicy? = nil,
         hostReachSupport: (URL) -> HVFVMMFlagSupport = { HVFVMMFeatures.hostReach(vmm: $0) }
     ) -> Report {
         let alive = status.supervisorAlive
@@ -249,7 +255,7 @@ public enum HVFMachineProfile {
             schemaVersion: schemaVersion, running: running, imageNames: images, requiredHostPorts: ports,
             hostReach: reach, dockerSocket: socket, changed: !changed.isEmpty,
             restartNeeded: ports.restartNeeded || reach.restartNeeded, restart: nil, loosened: loosened,
-            warnings: warnings)
+            tightened: tightened, warnings: warnings)
     }
 
     /// `report` with what the running engine says it applies.
@@ -300,11 +306,13 @@ public enum HVFMachineProfile {
         var changed: Set<String> = []
         var added: [UInt16] = []
         var loosened: [String] = []
+        var tightened: [String] = []
         var warnings: [String] = []
         let config: HVFMachineConfig = try HVFMachineConfig.withConfigLock(layout) {
             let before = try HVFMachineConfig.load(from: layout.config)
             var config = before
             var loosening: [(setting: String, what: String)] = []
+            var tightening: [(setting: String, what: String)] = []
             if let ports = spec.requiredHostPorts, !ports.isEmpty {
                 (config, added) = try HVFMachineHostAccess.allowing(ports, in: config)
                 if !added.isEmpty {
@@ -324,6 +332,8 @@ public enum HVFMachineProfile {
                 if loosens {
                     warnings.append(HVFMachineHostAccess.hostReachAllowExposure)
                     loosening.append(("hostReach", "host reach \(before.hostReach ?? "refuse") → allow"))
+                } else if reach == "refuse", before.hostReach == "allow" {
+                    tightening.append(("hostReach", "host reach allow → refuse"))
                 }
             }
             let policyBefore = config.effectiveCachePolicy
@@ -342,6 +352,9 @@ public enum HVFMachineProfile {
                 if socket == .any {
                     loosening.append(
                         ("dockerSocket", "Docker socket \(policyBefore.effectiveDockerSocket.rawValue) → any"))
+                } else {
+                    let from = policyBefore.effectiveDockerSocket.rawValue
+                    tightening.append(("dockerSocket", "Docker socket \(from) → \(socket.rawValue)"))
                 }
             }
             let refused = loosening.filter { !permitted.contains($0.setting) }
@@ -368,12 +381,84 @@ public enum HVFMachineProfile {
                 throw error
             }
             loosened = loosening.map(\.setting)
+            tightened = tightening.map(\.setting)
             for change in loosening { log("\(origin): loosened \(change.what)", layout: layout) }
+            for change in tightening { log("\(origin): tightened \(change.what)", layout: layout) }
             return config
         }
         return report(
             layout: layout, config: config, status: status(), spec: spec, changed: changed, added: added,
-            loosened: loosened, warnings: warnings, hostReachSupport: hostReachSupport)
+            loosened: loosened, tightened: tightened, warnings: warnings, hostReachSupport: hostReachSupport)
+    }
+
+    /// Whether `spec` takes the Docker socket from `any` to `trusted`: jobs
+    /// on the shared engine that use the family-scoped Docker API lose it at
+    /// once.
+    public static func tightensDockerSocket(_ spec: Spec, layout: HVFMachineLayout) -> Bool {
+        guard spec.dockerSocket == HVFMachineCachePolicy.DockerSocket.trusted.rawValue,
+            let config = try? HVFMachineConfig.load(from: layout.config)
+        else { return false }
+        return config.effectiveCachePolicy.effectiveDockerSocket == .any
+    }
+
+    /// The whole of `ApplyMachineProfile` and `machine profile apply`:
+    ///
+    /// - a Docker socket tightening on a running machine is made only while
+    ///   nothing runs. With `ifIdle`, admission is closed first (the drain,
+    ///   set only when none is in place) and stays closed through the restart;
+    ///   without it, the engine is asked what runs and a busy (or silent)
+    ///   machine defers it: `dockerSocket.deferred` says why, and nothing is
+    ///   written for it;
+    /// - the rest is applied (`apply`), and `applied` read back from the
+    ///   engine (`enginePolicy`);
+    /// - with `restartIfNeeded`, the machine restarts (`restartIfNeeded`).
+    public static func apply(
+        _ spec: Spec, layout: HVFMachineLayout, status: @escaping () -> HVFMachineStatus, origin: String,
+        ifIdle: Bool, restartIfNeeded: Bool, admission: Admission,
+        enginePolicy: () async -> HVFMachineCachePolicy?, restart: () async throws -> Void,
+        reread: () async -> Report,
+        hostReachSupport: @escaping (URL) -> HVFVMMFlagSupport = { HVFVMMFeatures.hostReach(vmm: $0) }
+    ) async throws -> Report {
+        try spec.validate()
+        var applying = spec
+        var socketDeferred: String?
+        var closed = false
+        let now = status()
+        let running = now.supervisorAlive && now.state?.vmmPID != nil
+        if running, tightensDockerSocket(spec, layout: layout) {
+            if ifIdle {
+                try await admission.close()
+                closed = true
+            }
+            if let busy = await admission.busy() {
+                applying.dockerSocket = nil
+                socketDeferred =
+                    "the machine is not idle (\(busy)): its jobs would lose the family-scoped Docker API mid-job; "
+                    + (ifIdle ? "apply it again once nothing runs" : "apply it again with ifIdle, or once nothing runs")
+            }
+        }
+        do {
+            var report = try apply(
+                applying, layout: layout, status: status, origin: origin, hostReachSupport: hostReachSupport)
+            report = withEngine(report, policy: await enginePolicy())
+            if let socketDeferred {
+                report.dockerSocket.desired = spec.dockerSocket
+                report.dockerSocket.deferred = socketDeferred
+            }
+            if restartIfNeeded {
+                // Admission already closed stays closed through the restart,
+                // and is released once, below.
+                let restartAdmission =
+                    closed ? Admission(close: {}, busy: admission.busy, release: {}) : admission
+                report = try await Self.restartIfNeeded(
+                    report, ifIdle: ifIdle, admission: restartAdmission, restart: restart, reread: reread)
+            }
+            if closed { await admission.release() }
+            return report
+        } catch {
+            if closed { await admission.release() }
+            throw error
+        }
     }
 
     /// Where loosenings are logged.
@@ -419,11 +504,15 @@ public enum HVFMachineProfile {
             let owned = LockedFlag()
             return Admission(
                 close: {
-                    guard !HVFMachineDrain.isDraining(layout: layout) else { return }
-                    _ = try await HVFMachineDrain.drain(
-                        layout: layout, reason: "machine profile: restarting to apply host ports or host reach",
-                        operationID: operation, ttl: .seconds(600), client: client)
-                    owned.set()
+                    // Set only when no drain is in place, atomically: a
+                    // coordinator's drain is never replaced, and so never
+                    // released here.
+                    if try HVFMachineDrain.setIfAbsent(
+                        layout: layout, reason: "machine profile: applying a change while the machine is idle",
+                        operationID: operation, ttl: .seconds(600))
+                    {
+                        owned.set()
+                    }
                 },
                 busy: { await HVFMachineProfile.busy(client: client) },
                 release: {
@@ -469,12 +558,14 @@ public enum HVFMachineProfile {
         result = await reread()
         result.changed = report.changed
         result.loosened = report.loosened
+        result.tightened = report.tightened
         result.requiredHostPorts.changed = report.requiredHostPorts.changed
         result.requiredHostPorts.added = report.requiredHostPorts.added
         result.requiredHostPorts.desired = report.requiredHostPorts.desired
         for keyPath in [\Report.imageNames, \.hostReach, \.dockerSocket] {
             result[keyPath: keyPath].changed = report[keyPath: keyPath].changed
             result[keyPath: keyPath].desired = report[keyPath: keyPath].desired
+            result[keyPath: keyPath].deferred = report[keyPath: keyPath].deferred
         }
         result.warnings = report.warnings
         result.restart = Restart(requested: true, ifIdle: ifIdle, performed: true, deferred: nil)
@@ -529,6 +620,7 @@ extension HVFMachineProfile.Report {
                 $0.configured = s.configured
                 if let applied = s.applied { $0.applied = applied }
                 $0.appliedKnown = s.appliedKnown
+                if let deferred = s.deferred { $0.deferred = deferred }
                 $0.changed = s.changed
                 $0.restartNeeded = s.restartNeeded
                 $0.applies = s.applies
@@ -561,6 +653,7 @@ extension HVFMachineProfile.Report {
                 }
             }
             $0.loosened = loosened
+            $0.tightened = tightened
             $0.warnings = warnings
         }
     }

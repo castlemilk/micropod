@@ -234,6 +234,36 @@ final class StatusCommandTests: XCTestCase {
         XCTAssertTrue(check.detail.contains("Address already in use"), check.detail)
     }
 
+    /// A drain in place (a coordinator's, or the one `machine profile` sets
+    /// around a change it makes only while idle) is shown, with its reason
+    /// and operation.
+    func testADrainInPlaceIsShown() async throws {
+        let hvf = HVFMachineLayout(root: root.appendingPathComponent("hvf"))
+        let none = await StatusCommand.gather(environment: environment)
+        XCTAssertNil(none.drain)
+        let since = Date(timeIntervalSince1970: 1_800_000_000)
+        try HVFMachineDrainState(
+            draining: true, reason: "machine profile: applying a change while the machine is idle",
+            operationID: "machine-profile-1a2b", startedAt: since, expiresAt: Date().addingTimeInterval(600)
+        ).save(to: hvf.drainState)
+        let report = await StatusCommand.gather(environment: environment)
+        XCTAssertEqual(report.drain?.operationID, "machine-profile-1a2b")
+        let line = Dictionary(StatusCommand.lines(report), uniquingKeysWith: { $1 })["drain:"] ?? ""
+        XCTAssertTrue(
+            line.hasPrefix(
+                "draining since 2027-01-15T08:00:00Z (machine profile: applying a change while the machine is idle, "
+                    + "operation machine-profile-1a2b)"), line)
+        let json = StatusCommand.jsonObject(report, apple: nil)
+        XCTAssertEqual((json["drain"] as? [String: Any])?["operationId"] as? String, "machine-profile-1a2b")
+
+        // An expired drain admits work again: not shown.
+        try HVFMachineDrainState(
+            draining: true, startedAt: Date().addingTimeInterval(-120), expiresAt: Date().addingTimeInterval(-60)
+        ).save(to: hvf.drainState)
+        let expired = await StatusCommand.gather(environment: environment)
+        XCTAssertNil(expired.drain)
+    }
+
     func testAnAPIForThisRootIsBelievedAndOneForAnotherIsNot() async throws {
         let environment = environment
         let hvf = root.appendingPathComponent("hvf").path

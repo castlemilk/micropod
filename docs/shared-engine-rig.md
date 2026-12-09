@@ -171,7 +171,14 @@ A change that loosens what containers reach is made only when the profile names 
 - `hostReach`: to `allow`;
 - `dockerSocket`: to `any`.
 
-Without it, apply is refused (`failedPrecondition`), naming each change that would loosen and the setting to name, and nothing is written. Each loosening made is logged, with who asked, to `<hvf root>/logs/machine-profile.log`, and listed in the answer's `loosened`. Tightening (`refuse`, `trusted`) and a port already allowed need no opt-in.
+Without it, apply is refused (`failedPrecondition`), naming each change that would loosen and the setting to name, and nothing is written. Each loosening made is logged, with who asked, to `<hvf root>/logs/machine-profile.log`, and listed in the answer's `loosened`. A port already allowed needs no opt-in.
+
+A tightening (`hostReach` to `refuse`, `dockerSocket` to `trusted`) needs no opt-in either. Each one is logged and listed in `tightened`. `dockerSocket` from `any` to `trusted` applies at once: jobs on the shared engine that use the family-scoped Docker API lose it mid-job. On a running machine it is therefore made only while nothing runs:
+
+- without `--if-idle`, the engine is asked what runs. A busy machine, or one that does not answer, defers it: `dockerSocket.deferred` says why, `changed` is false, and nothing is written for it. An idle machine has it made at once; a job admitted in the instant between the check and the write sees the change;
+- with `--if-idle`, it goes through the drain described below. Admission is closed, the engine is asked, it is made or deferred, and the drain is released.
+
+`--if-idle` no longer needs `--restart-if-needed`.
 
 The answer is RigService's `MachineProfile` (`schemaVersion` 1). For each setting it gives:
 
@@ -187,10 +194,12 @@ The answer is RigService's `MachineProfile` (`schemaVersion` 1). For each settin
 
 Host ports and host reach apply at the next start. `--restart-if-needed` restarts a running machine whose change waits for one. With `--if-idle` it restarts through the machine's drain, so nothing admitted between the check and the restart is killed:
 
-1. it drains the machine (`drain.json`, as `micropod machine drain` does), unless a drain is already in place;
+1. it drains the machine (`drain.json`, as `micropod machine drain` does), only when no drain is in place. The check and the write are one step under the drain's lock (`drain.lock`), which every set, release and expiry of `drain.json` takes, so a coordinator's drain (an upgrade's) is never replaced;
 2. it asks the engine what runs: containers, live reaper sessions, image pulls, loads and creates in flight or waiting on the image lock, and builds solving through the Docker socket. Any of these, or an engine that does not answer, defers the restart, and `restart.deferred` says why (`could not tell what runs: …` for no answer);
 3. it restarts the machine;
-4. it releases the drain it set, and only that one.
+4. it releases the drain it set, and only that one: compare-and-delete under the same lock, so a drain another caller set meanwhile stays.
+
+A Docker socket tightening and a restart in the same call share one drain. While a drain is in place, `micropod status` shows it on its `drain:` line (reason, operation, expiry; `drain` with `--json`).
 
 Without `--if-idle` the restart stops whatever runs.
 

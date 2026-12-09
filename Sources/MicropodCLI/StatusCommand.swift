@@ -52,6 +52,10 @@ enum StatusCommand {
         /// Why the app's control socket is not open, while the app keeps
         /// trying (AppControlFailure); nil when it is open or no app runs.
         var appControlFailure: AppControlFailure? = nil
+        /// The rig's drain (drain.json) while one is in place: a
+        /// coordinator's, or the one `machine profile` sets around a change
+        /// it makes only while the machine is idle.
+        var drain: HVFMachineDrainState? = nil
     }
 
     static func main(_ args: [String], json: Bool, cliPath: String?) async -> Int32 {
@@ -141,7 +145,10 @@ enum StatusCommand {
             defaultRuntime: registry.defaultName, enabledRuntimes: enabled, machine: facts, source: source,
             docker: docker, context: wiring.storedContext(),
             appleShown: registry.defaultName == "apple" || registry.isEnabled("apple"),
-            appControlFailure: AppControlFailure.read(socketPath: appControlSocket(environment)))
+            appControlFailure: AppControlFailure.read(socketPath: appControlSocket(environment)),
+            drain: HVFMachineDrainState.load(from: client.layout.drainState).flatMap {
+                $0.draining && !$0.isExpired(at: Date()) ? $0 : nil
+            })
     }
 
     /// The app's control socket as the app takes it: MICROPOD_APP_CONTROL_SOCKET,
@@ -151,6 +158,18 @@ enum StatusCommand {
     }
 
     // MARK: Lines
+
+    /// `draining since <time> (<reason>, operation <id>), expires <time>`.
+    static func drainLine(_ drain: HVFMachineDrainState) -> String {
+        let time = ISO8601DateFormatter()
+        var details: [String] = []
+        if let reason = drain.reason { details.append(reason) }
+        if let operation = drain.operationID { details.append("operation \(operation)") }
+        var line = "draining since \(time.string(from: drain.startedAt))"
+        if !details.isEmpty { line += " (" + details.joined(separator: ", ") + ")" }
+        if let expires = drain.expiresAt { line += ", expires \(time.string(from: expires))" }
+        return line + ": no new work is admitted"
+    }
 
     static func lines(_ report: Report) -> [(String, String)] {
         let m = report.machine
@@ -181,6 +200,7 @@ enum StatusCommand {
         out.append(("autostart:", autostartLine(m.autostart)))
         out.append(("api:", apiLine(report.source)))
         if let failure = report.appControlFailure { out.append(("app:", failure.summary)) }
+        if let drain = report.drain { out.append(("drain:", drainLine(drain))) }
         if !report.appleShown { out.append(("apple:", "not enabled")) }
         return out
     }
@@ -275,6 +295,15 @@ enum StatusCommand {
                     "retryInSeconds": failure.retryInSeconds,
                 ] as [String: Any]
             ]
+        }
+        if let drain = report.drain {
+            var object: [String: Any] = [
+                "since": ISO8601DateFormatter().string(from: drain.startedAt), "line": drainLine(drain),
+            ]
+            if let reason = drain.reason { object["reason"] = reason }
+            if let operation = drain.operationID { object["operationId"] = operation }
+            if let expires = drain.expiresAt { object["expiresAt"] = ISO8601DateFormatter().string(from: expires) }
+            out["drain"] = object
         }
         var machine = ControlPlaneJSON.machineStatus(report.machine)
         machine["line"] = machineLine(report.machine)

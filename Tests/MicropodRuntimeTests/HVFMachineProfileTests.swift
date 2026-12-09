@@ -301,6 +301,163 @@ final class HVFMachineProfileTests: XCTestCase {
         XCTAssertNotNil(building, "a build is work")
     }
 
+    /// A coordinator's drain (an upgrade's) set between the profile's check
+    /// and its write is never replaced, and so never released by the
+    /// profile: the set-if-absent is atomic under the drain lock, and the
+    /// coordinator's drain lands after it.
+    func testTheProfilesDrainNeverReplacesACoordinatorsDrain() async throws {
+        let layout = layout!
+        let idle = HVFMachineDrain.WorkloadsHook(
+            isRunning: { false }, activeWorkloads: { HVFWorkloads(containers: 0, sessions: 0) })
+        let coordinatorDone = DispatchSemaphore(value: 0)
+        let owned = try HVFMachineDrain.setIfAbsent(
+            layout: layout, reason: "machine profile", operationID: "machine-profile-1", ttl: .seconds(600),
+            checked: {
+                Task.detached {
+                    _ = try? await HVFMachineDrain.drain(
+                        layout: layout, reason: "upgrade", operationID: "upgrade-1", hook: idle)
+                    coordinatorDone.signal()
+                }
+                Thread.sleep(forTimeInterval: 0.3)
+            })
+        XCTAssertTrue(owned)
+        XCTAssertEqual(coordinatorDone.wait(timeout: .now() + 10), .success)
+        HVFMachineDrain.releaseIfOwned(layout: layout, operationID: "machine-profile-1")
+        XCTAssertTrue(HVFMachineDrain.isDraining(layout: layout), "the coordinator's drain was lifted")
+        XCTAssertEqual(HVFMachineDrainState.load(from: layout.drainState)?.operationID, "upgrade-1")
+
+        // A drain already in place: not set, so not the profile's to release.
+        XCTAssertFalse(
+            try HVFMachineDrain.setIfAbsent(
+                layout: layout, reason: "machine profile", operationID: "machine-profile-2", ttl: .seconds(600)))
+        HVFMachineDrain.releaseIfOwned(layout: layout, operationID: "machine-profile-2")
+        XCTAssertEqual(HVFMachineDrainState.load(from: layout.drainState)?.operationID, "upgrade-1")
+    }
+
+    /// The release is compare-and-delete under the same lock: a coordinator's
+    /// drain set between the compare and the delete stays.
+    func testTheProfilesReleaseNeverDeletesADrainSetMeanwhile() async throws {
+        let layout = layout!
+        let idle = HVFMachineDrain.WorkloadsHook(
+            isRunning: { false }, activeWorkloads: { HVFWorkloads(containers: 0, sessions: 0) })
+        XCTAssertTrue(
+            try HVFMachineDrain.setIfAbsent(
+                layout: layout, reason: "machine profile", operationID: "machine-profile-1", ttl: .seconds(600)))
+        let coordinatorDone = DispatchSemaphore(value: 0)
+        HVFMachineDrain.releaseIfOwned(
+            layout: layout, operationID: "machine-profile-1",
+            checked: {
+                Task.detached {
+                    _ = try? await HVFMachineDrain.drain(
+                        layout: layout, reason: "upgrade", operationID: "upgrade-1", hook: idle)
+                    coordinatorDone.signal()
+                }
+                Thread.sleep(forTimeInterval: 0.3)
+            })
+        XCTAssertEqual(coordinatorDone.wait(timeout: .now() + 10), .success)
+        XCTAssertTrue(HVFMachineDrain.isDraining(layout: layout), "the coordinator's drain was deleted")
+        XCTAssertEqual(HVFMachineDrainState.load(from: layout.drainState)?.operationID, "upgrade-1")
+    }
+
+    private func socketAny() throws {
+        var config = try HVFMachineConfig.load(from: layout.config)
+        config.cache = HVFMachineCachePolicy(dockerSocket: .any)
+        try config.save(to: layout.config)
+    }
+
+    private func applyTrusted(
+        _ steps: Steps, busy: String?, ifIdle: Bool, running: Bool = true, restartIfNeeded: Bool = false,
+        spec: HVFMachineProfile.Spec = HVFMachineProfile.Spec(dockerSocket: "trusted")
+    ) async throws -> HVFMachineProfile.Report {
+        let state = running ? self.running(ports: [7000], reach: "refuse") : nil
+        return try await HVFMachineProfile.apply(
+            spec, layout: layout, status: { self.status(state) }, origin: "a test", ifIdle: ifIdle,
+            restartIfNeeded: restartIfNeeded, admission: admission(steps, busy: busy), enginePolicy: { nil },
+            restart: { steps.append("restart") },
+            reread: {
+                HVFMachineProfile.report(
+                    layout: self.layout, config: (try? HVFMachineConfig.load(from: self.layout.config)) ?? .init(),
+                    status: self.status(self.running(ports: [7000, 8080], reach: "refuse")),
+                    hostReachSupport: { _ in .supported })
+            }, hostReachSupport: { _ in .supported })
+    }
+
+    /// dockerSocket any → trusted takes the family-scoped Docker API from
+    /// running jobs: on a running machine it is made only while nothing runs.
+    /// Without ifIdle a busy machine defers it (nothing written); with ifIdle
+    /// it goes through the drain. It is reported as tightened.
+    func testADockerSocketTighteningWaitsForAnIdleMachine() async throws {
+        try socketAny()
+        let busy = Steps()
+        let deferred = try await applyTrusted(busy, busy: "2 running container(s)", ifIdle: false)
+        XCTAssertEqual(busy.all, ["check"])
+        XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.effectiveDockerSocket, .any)
+        XCTAssertEqual(deferred.dockerSocket.desired, "trusted")
+        XCTAssertFalse(deferred.dockerSocket.changed)
+        XCTAssertTrue(deferred.dockerSocket.deferred?.contains("2 running container(s)") == true)
+        XCTAssertTrue(deferred.dockerSocket.deferred?.contains("with ifIdle") == true)
+        XCTAssertEqual(deferred.tightened, [])
+        XCTAssertTrue(deferred.message.dockerSocket.hasDeferred)
+
+        let drained = Steps()
+        let stillBusy = try await applyTrusted(drained, busy: "1 build(s) running", ifIdle: true)
+        XCTAssertEqual(drained.all, ["close", "check", "release"])
+        XCTAssertNotNil(stillBusy.dockerSocket.deferred)
+        XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.effectiveDockerSocket, .any)
+
+        let idle = Steps()
+        let made = try await applyTrusted(idle, busy: nil, ifIdle: true)
+        XCTAssertEqual(idle.all, ["close", "check", "release"])
+        XCTAssertNil(made.dockerSocket.deferred)
+        XCTAssertTrue(made.dockerSocket.changed)
+        XCTAssertEqual(made.tightened, ["dockerSocket"])
+        XCTAssertEqual(made.message.tightened, ["dockerSocket"])
+        XCTAssertEqual(
+            try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.effectiveDockerSocket, .trusted)
+        XCTAssertTrue(
+            try String(contentsOf: HVFMachineProfile.logURL(layout), encoding: .utf8).contains(
+                "a test: tightened Docker socket any → trusted"))
+
+        // Idle without ifIdle: made at once after the check.
+        try socketAny()
+        let quick = Steps()
+        let atOnce = try await applyTrusted(quick, busy: nil, ifIdle: false)
+        XCTAssertEqual(quick.all, ["check"])
+        XCTAssertEqual(atOnce.tightened, ["dockerSocket"])
+
+        // A stopped machine runs no job: made, no check.
+        try socketAny()
+        let stopped = Steps()
+        let next = try await applyTrusted(stopped, busy: "busy", ifIdle: false, running: false)
+        XCTAssertEqual(stopped.all, [])
+        XCTAssertEqual(next.tightened, ["dockerSocket"])
+    }
+
+    /// With ifIdle and a restart needed too, admission is closed once and
+    /// released once, after the restart.
+    func testATighteningAndARestartShareOneDrain() async throws {
+        try socketAny()
+        let steps = Steps()
+        let report = try await applyTrusted(
+            steps, busy: nil, ifIdle: true, restartIfNeeded: true,
+            spec: HVFMachineProfile.Spec(
+                requiredHostPorts: [8080], dockerSocket: "trusted", allowLoosen: ["requiredHostPorts"]))
+        XCTAssertEqual(steps.all, ["close", "check", "check", "restart", "release"])
+        XCTAssertEqual(report.restart?.performed, true)
+        XCTAssertEqual(report.tightened, ["dockerSocket"], "kept across the re-read")
+    }
+
+    func testHostReachToRefuseIsATightening() throws {
+        _ = try HVFMachineProfile.apply(
+            HVFMachineProfile.Spec(hostReach: "allow", allowLoosen: ["hostReach"]), layout: layout,
+            status: { self.status() }, hostReachSupport: { _ in .supported })
+        let report = try HVFMachineProfile.apply(
+            HVFMachineProfile.Spec(hostReach: "refuse"), layout: layout, status: { self.status() },
+            hostReachSupport: { _ in .supported })
+        XCTAssertEqual(report.tightened, ["hostReach"])
+        XCTAssertEqual(report.loosened, [])
+    }
+
     /// The profile's drain: one it sets is released after, and only it; a
     /// drain another caller set stays.
     func testTheProfilesDrainReleasesOnlyItsOwn() throws {

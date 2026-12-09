@@ -52,16 +52,16 @@ extension APIHandlers {
                     message: "machine profile: name a setting (image_names, required_host_ports, host_reach, "
                         + "docker_socket) or restart_if_needed; nothing was written")
             }
-            var report = try HVFMachineProfile.apply(
-                spec, layout: client.layout, status: { client.status() }, origin: "the owner's API socket")
-            report = HVFMachineProfile.withEngine(report, policy: await HVFMachineProfile.enginePolicy(client: client))
-            if req.restartIfNeeded {
-                let applied = report
-                report = try await HVFMachineProfile.restartIfNeeded(
-                    report, ifIdle: req.ifIdle, admission: .drain(client: client),
-                    restart: { try await client.restart() },
-                    reread: { (try? await self.machineProfileReport(client, spec: spec)) ?? applied })
-            }
+            let report = try await HVFMachineProfile.apply(
+                spec, layout: client.layout, status: { client.status() }, origin: "the owner's API socket",
+                ifIdle: req.ifIdle, restartIfNeeded: req.restartIfNeeded, admission: .drain(client: client),
+                enginePolicy: { await HVFMachineProfile.enginePolicy(client: client) },
+                restart: { try await client.restart() },
+                reread: {
+                    (try? await self.machineProfileReport(client, spec: spec))
+                        ?? HVFMachineProfile.report(
+                            layout: client.layout, config: HVFMachineConfig(), status: client.status(), spec: spec)
+                })
             return report.message
         } catch let error as ConnectDecodeError {
             throw error

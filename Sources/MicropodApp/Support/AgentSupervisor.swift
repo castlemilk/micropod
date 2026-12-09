@@ -486,10 +486,16 @@ actor AgentSupervisor {
         // Arms the child's ParentDeathWatch: if this app dies without a clean
         // quit, the agent exits on its own within ~2s.
         environment[ParentDeathWatch.parentPIDEnv] = "\(ProcessInfo.processInfo.processIdentifier)"
+        // The launch log is the app's alone (LaunchOutput): an agent writes
+        // its own log, and is not told to let go of one.
+        environment[LaunchOutput.environmentKey] = nil
         process.environment = environment
+        process.standardInput = FileHandle.nullDevice
 
         // Agent output goes to ~/.micropod/run/<id>.log — a real debug
-        // surface instead of /dev/null.
+        // surface instead of /dev/null — never to the app's own stdout and
+        // stderr, which a rig upgrade points at its launch log until the
+        // app's control socket is up: an agent outlives that by far.
         let logURL = runDirectory.appendingPathComponent("\(spec.id).log")
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
         if let logHandle = try? FileHandle(forWritingTo: logURL) {

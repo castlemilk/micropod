@@ -5080,8 +5080,12 @@ type ApplyMachineProfileRequest struct {
 	Profile *MachineProfileSpec    `protobuf:"bytes,1,opt,name=profile,proto3" json:"profile,omitempty"`
 	// Restart a running machine whose change waits for its next start.
 	RestartIfNeeded bool `protobuf:"varint,2,opt,name=restart_if_needed,json=restartIfNeeded,proto3" json:"restart_if_needed,omitempty"`
-	// With restart_if_needed: only while the machine runs no container and no
-	// exec session (its drain status); otherwise the restart is deferred.
+	// A restart (restart_if_needed), and a docker_socket tightening (any to
+	// trusted) on a running machine, happen only while the machine is idle:
+	// a drain closes admission (set only when no drain is in place), the
+	// engine is asked what runs (no answer is busy), the change is made or
+	// deferred, and the drain is released. Without it, a docker_socket
+	// tightening is deferred while anything runs, and made at once otherwise.
 	IfIdle        bool `protobuf:"varint,3,opt,name=if_idle,json=ifIdle,proto3" json:"if_idle,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5155,7 +5159,10 @@ type MachineProfileSetting struct {
 	Applies string `protobuf:"bytes,6,opt,name=applies,proto3" json:"applies,omitempty"`
 	// The running machine reported `applied`: its engine for image names and
 	// the Docker socket, its VMM's supervisor for host reach.
-	AppliedKnown  bool `protobuf:"varint,7,opt,name=applied_known,json=appliedKnown,proto3" json:"applied_known,omitempty"`
+	AppliedKnown bool `protobuf:"varint,7,opt,name=applied_known,json=appliedKnown,proto3" json:"applied_known,omitempty"`
+	// Why the change the profile asked was not made now (a docker_socket
+	// tightening while the machine runs work): nothing was written for it.
+	Deferred      *string `protobuf:"bytes,8,opt,name=deferred,proto3,oneof" json:"deferred,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5237,6 +5244,13 @@ func (x *MachineProfileSetting) GetAppliedKnown() bool {
 		return x.AppliedKnown
 	}
 	return false
+}
+
+func (x *MachineProfileSetting) GetDeferred() string {
+	if x != nil && x.Deferred != nil {
+		return *x.Deferred
+	}
+	return ""
 }
 
 // The host ports of the rig profile.
@@ -5436,7 +5450,10 @@ type MachineProfile struct {
 	// What the change exposes, in plain words.
 	Warnings []string `protobuf:"bytes,10,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	// The settings this call loosened (each named in allow_loosen).
-	Loosened      []string `protobuf:"bytes,11,rep,name=loosened,proto3" json:"loosened,omitempty"`
+	Loosened []string `protobuf:"bytes,11,rep,name=loosened,proto3" json:"loosened,omitempty"`
+	// The settings this call tightened: docker_socket to trusted, host_reach
+	// to refuse.
+	Tightened     []string `protobuf:"bytes,12,rep,name=tightened,proto3" json:"tightened,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5544,6 +5561,13 @@ func (x *MachineProfile) GetWarnings() []string {
 func (x *MachineProfile) GetLoosened() []string {
 	if x != nil {
 		return x.Loosened
+	}
+	return nil
+}
+
+func (x *MachineProfile) GetTightened() []string {
+	if x != nil {
+		return x.Tightened
 	}
 	return nil
 }
@@ -6114,7 +6138,7 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\x1aApplyMachineProfileRequest\x129\n" +
 	"\aprofile\x18\x01 \x01(\v2\x1f.micropod.v1.MachineProfileSpecR\aprofile\x12*\n" +
 	"\x11restart_if_needed\x18\x02 \x01(\bR\x0frestartIfNeeded\x12\x17\n" +
-	"\aif_idle\x18\x03 \x01(\bR\x06ifIdle\"\x8d\x02\n" +
+	"\aif_idle\x18\x03 \x01(\bR\x06ifIdle\"\xbb\x02\n" +
 	"\x15MachineProfileSetting\x12\x1d\n" +
 	"\adesired\x18\x01 \x01(\tH\x00R\adesired\x88\x01\x01\x12\x1e\n" +
 	"\n" +
@@ -6124,11 +6148,13 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\achanged\x18\x04 \x01(\bR\achanged\x12%\n" +
 	"\x0erestart_needed\x18\x05 \x01(\bR\rrestartNeeded\x12\x18\n" +
 	"\aapplies\x18\x06 \x01(\tR\aapplies\x12#\n" +
-	"\rapplied_known\x18\a \x01(\bR\fappliedKnownB\n" +
+	"\rapplied_known\x18\a \x01(\bR\fappliedKnown\x12\x1f\n" +
+	"\bdeferred\x18\b \x01(\tH\x02R\bdeferred\x88\x01\x01B\n" +
 	"\n" +
 	"\b_desiredB\n" +
 	"\n" +
-	"\b_applied\"\xff\x01\n" +
+	"\b_appliedB\v\n" +
+	"\t_deferred\"\xff\x01\n" +
 	"\x13MachineProfilePorts\x12\x18\n" +
 	"\adesired\x18\x01 \x03(\rR\adesired\x12\x1e\n" +
 	"\n" +
@@ -6145,7 +6171,7 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\aif_idle\x18\x02 \x01(\bR\x06ifIdle\x12\x1c\n" +
 	"\tperformed\x18\x03 \x01(\bR\tperformed\x12\x1f\n" +
 	"\bdeferred\x18\x04 \x01(\tH\x00R\bdeferred\x88\x01\x01B\v\n" +
-	"\t_deferred\"\xab\x04\n" +
+	"\t_deferred\"\xc9\x04\n" +
 	"\x0eMachineProfile\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\x05R\rschemaVersion\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12C\n" +
@@ -6160,7 +6186,8 @@ const file_micropod_v1_rig_proto_rawDesc = "" +
 	"\arestart\x18\t \x01(\v2\".micropod.v1.MachineProfileRestartR\arestart\x12\x1a\n" +
 	"\bwarnings\x18\n" +
 	" \x03(\tR\bwarnings\x12\x1a\n" +
-	"\bloosened\x18\v \x03(\tR\bloosened2\xff\x12\n" +
+	"\bloosened\x18\v \x03(\tR\bloosened\x12\x1c\n" +
+	"\ttightened\x18\f \x03(\tR\ttightened2\xff\x12\n" +
 	"\n" +
 	"RigService\x12:\n" +
 	"\fGetRigHealth\x12\x12.micropod.v1.Empty\x1a\x16.micropod.v1.RigHealth\x126\n" +

@@ -93,6 +93,9 @@ public struct HVFMachineLayout: Sendable, Equatable {
     public var activationFailureRecord: URL { root.appendingPathComponent("activation-failure.json") }
     /// Persistent rig drain state (`HVFMachineDrain`), decoupled from upgrades.
     public var drainState: URL { root.appendingPathComponent("drain.json") }
+    /// Held (flock) across every read-and-write of `drainState`: a set, a
+    /// set-if-absent, a release, a compare-and-delete.
+    public var drainLock: URL { root.appendingPathComponent("drain.lock") }
 
     /// The payload a supervisor started now would boot, resolved once: the
     /// trial of a live activation, else `current`, else the legacy flat

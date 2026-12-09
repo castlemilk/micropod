@@ -84,17 +84,21 @@ final class MachineProfileCommandsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: layout.config), written)
     }
 
-    func testApplyNeedsASettingAndIfIdleNeedsARestart() async {
+    func testApplyNeedsASetting() async throws {
         do {
             try await MachineProfileCommands.run(["apply"], client: client, json: false)
             XCTFail("an empty apply was accepted")
         } catch {}
         do {
-            try await MachineProfileCommands.run(
-                ["apply", "--image-names", "family", "--if-idle"], client: client, json: false)
-            XCTFail("--if-idle was accepted without --restart-if-needed")
+            try await MachineProfileCommands.run(["apply", "--if-idle"], client: client, json: false)
+            XCTFail("--if-idle alone was accepted")
         } catch {}
         XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).cache, nil, "nothing was written")
+        // --if-idle also governs a Docker socket tightening: it no longer
+        // needs --restart-if-needed.
+        try await MachineProfileCommands.run(
+            ["apply", "--image-names", "family", "--if-idle"], client: client, json: true)
+        XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.effectiveImageNames, .family)
     }
 
     func testTheTextSaysWhatChangedAndWhatWaits() throws {
