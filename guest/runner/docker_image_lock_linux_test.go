@@ -99,6 +99,8 @@ type pullHoldsUpAFamily struct {
 	name   string // the family's own name of the image it pulled
 	pull   slowPullImages
 	pulled chan error
+	// release lets the pull finish; it may be called more than once.
+	release func()
 }
 
 func newPullHoldsUpAFamily(t *testing.T, id byte) *pullHoldsUpAFamily {
@@ -123,8 +125,8 @@ func newPullHoldsUpAFamily(t *testing.T, id byte) *pullHoldsUpAFamily {
 		f.name: {Name: f.name, Target: &types.Descriptor{MediaType: "application/vnd.oci.image.index.v1+json", Digest: imageID, Size: 1}},
 	}}
 	f.pull = slowPullImages{dockerHealthTestImages: s.node.images.(dockerHealthTestImages), started: make(chan string, 1), release: make(chan struct{})}
-	var once sync.Once
-	t.Cleanup(func() { once.Do(func() { close(f.pull.release) }) })
+	f.release = sync.OnceFunc(func() { close(f.pull.release) })
+	t.Cleanup(f.release)
 	s.node.images, s.node.imageStore = f.pull, f.store
 
 	go func() {
@@ -163,7 +165,7 @@ func (f *pullHoldsUpAFamily) dropWaitsForThePull(t *testing.T) {
 // endPull lets the pull finish; the family's names then go.
 func (f *pullHoldsUpAFamily) endPull(t *testing.T) {
 	t.Helper()
-	close(f.pull.release)
+	f.release()
 	select {
 	case err := <-f.pulled:
 		if err != nil {
