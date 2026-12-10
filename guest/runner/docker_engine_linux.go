@@ -248,6 +248,7 @@ type dockerEngine struct {
 	events        dockerEventLog
 	mu            sync.Mutex
 	containers    map[string]*dockerContainer
+	creating      map[string]*dockerContainer
 	execs         map[string]*dockerExec
 	execTable     execRecords
 	execPipeDir   string
@@ -434,7 +435,7 @@ func (c *dockerContainer) saveVisible() error {
 // crash loses a start nobody was told about. Any other container saves it as
 // save does (an AutoRemove one is never durable: recovery removes it).
 func (c *dockerContainer) saveStartIntent() error {
-	if c.retainsRootFS() {
+	if c.usesPreparedRootFS() {
 		return c.saveVisible()
 	}
 	return c.save()
@@ -555,9 +556,13 @@ func (s *dockerEngine) recover(ctx context.Context) error {
 		}
 		if c.Phase == "removing" || (c.Config.HostConfig.AutoRemove && c.Phase != "created") {
 			if c.RootFS != nil {
-				return errors.New("retired rootfs record remains in the active Docker catalog")
-			}
-			if err := os.RemoveAll(p); err != nil {
+				if c.Phase == "removing" {
+					return errors.New("retired rootfs record remains in the active Docker catalog")
+				}
+				if err := s.reclaimDockerRootFS(ctx, c, p); err != nil {
+					return err
+				}
+			} else if err := os.RemoveAll(p); err != nil {
 				return err
 			}
 			if c.Phase != "removing" {
@@ -1002,16 +1007,33 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		createdBy = viewer
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, c := range s.containers {
-		if c.Name != name || builderOfAnotherSocket(spec.standIn, createdBy, c) {
-			continue
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.Unlock()
 		}
-		if !seesContainer(viewerOf(ctx), c) {
+	}
+	defer unlock()
+	checkNameConflict := func(existing *dockerContainer) error {
+		if existing.Name != name || builderOfAnotherSocket(spec.standIn, createdBy, existing) {
+			return nil
+		}
+		if !seesContainer(viewerOf(ctx), existing) {
 			// Names are the machine's; another job's container is not there.
-			return nil, fail(http.StatusConflict, fmt.Sprintf("Conflict. The container name %q is already in use by another job's container. %s", "/"+c.Name, ownNamesAdvice))
+			return fail(http.StatusConflict, fmt.Sprintf("Conflict. The container name %q is already in use by another job's container. %s", "/"+existing.Name, ownNamesAdvice))
 		}
-		return nil, fail(http.StatusConflict, fmt.Sprintf("Conflict. The container name %q is already in use by container %q. You have to remove (or rename) that container to be able to reuse that name.", "/"+c.Name, c.ID))
+		return fail(http.StatusConflict, fmt.Sprintf("Conflict. The container name %q is already in use by container %q. You have to remove (or rename) that container to be able to reuse that name.", "/"+existing.Name, existing.ID))
+	}
+	for _, c := range s.containers {
+		if err := checkNameConflict(c); err != nil {
+			return nil, err
+		}
+	}
+	for _, c := range s.creating {
+		if err := checkNameConflict(c); err != nil {
+			return nil, err
+		}
 	}
 	network, ip, endpoints, err := s.selectNetworkFor(&spec, viewerOf(ctx))
 	if err != nil {
@@ -1030,10 +1052,15 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err := inheritedVolumesGone(spec); err != nil {
 		return nil, err
 	}
-	anonymous, err := s.makeAnonymousVolumesLocked(ctx, spec)
+	anonymous, anonCreated, err := s.makeAnonymousVolumesNoSyncLocked(ctx, spec)
 	created := false
 	defer func() {
 		if !created {
+			if !locked {
+				s.mu.Lock()
+				locked = true
+			}
+			delete(s.creating, id)
 			s.discardAnonymousVolumesLocked(anonymous)
 		}
 	}()
@@ -1066,8 +1093,9 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err != nil {
 		return nil, err
 	}
+	needVolumeSync := anonCreated
 	_, mountSpan := lifecycleStep(ctx, "container.open_mounts")
-	files, _, _, err := s.openMountsWith(spec, containerVolumeRules(s.cachePolicy.get(), spec, plan, createdBy), true, mountSockets{bindRoots: bindRoots, extraBindRoots: extraBindRoots, creator: creator}, "")
+	files, _, _, err := s.openMountsWith(spec, containerVolumeRules(s.cachePolicy.get(), spec, plan, createdBy), true, mountSockets{bindRoots: bindRoots, extraBindRoots: extraBindRoots, creator: creator, deferVolumeSync: &needVolumeSync}, "")
 	endStep(mountSpan, err)
 	if err != nil {
 		var api apiError
@@ -1078,22 +1106,40 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	}
 	closeMounts(files)
 	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imageEnv(img.GetInfo()["info"]), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, ExtraBindRoots: extraBindRoots, GrantedVolumes: grantedVolumes, StandIn: spec.standIn}, changed: make(chan struct{})}
-	if err := os.Mkdir(c.dir(), 0700); err != nil {
-		return nil, err
+	if s.creating == nil {
+		s.creating = make(map[string]*dockerContainer)
 	}
-	f, err := os.OpenFile(c.logPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err == nil {
-		err = f.Close()
+	s.creating[id] = c
+	// Release s.mu before container directory creation, state persistence and
+	// journaled ext4 fsyncs so concurrent API calls and creates scale across vCPUs.
+	unlock()
+
+	var diskErr error
+	if diskErr = os.Mkdir(c.dir(), 0700); diskErr == nil {
+		var f *os.File
+		f, diskErr = os.OpenFile(c.logPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if diskErr == nil {
+			diskErr = f.Close()
+		}
+		if diskErr == nil {
+			diskErr = c.save()
+		}
+		if diskErr == nil && !c.Config.HostConfig.AutoRemove {
+			diskErr = syncDir(filepath.Dir(c.dir()))
+		}
+		if diskErr == nil && needVolumeSync {
+			diskErr = syncVolumeNames()
+		}
+		if diskErr != nil {
+			os.RemoveAll(c.dir())
+		}
 	}
-	if err == nil {
-		err = c.save()
-	}
-	if err == nil && !c.Config.HostConfig.AutoRemove {
-		err = syncDir(filepath.Dir(c.dir()))
-	}
-	if err != nil {
-		os.RemoveAll(c.dir())
-		return nil, err
+
+	s.mu.Lock()
+	locked = true
+	delete(s.creating, id)
+	if diskErr != nil {
+		return nil, diskErr
 	}
 	s.containers[id] = c
 	s.containerEvent(c, "create", nil)
@@ -1622,7 +1668,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 				if err := c.Config.configure(cfg, mounts, containerExtras{Env: caches.env, RunAs: c.RunAs}); err != nil {
 					return err
 				}
-				if !c.retainsRootFS() && !writesLayerFilesystem(mounts) {
+				if !c.usesPreparedRootFS() && !writesLayerFilesystem(mounts) {
 					// CRI's scratch snapshot is this container's rootfs, and it
 					// goes when the container does. One that writes a volume
 					// keeps the sync its exit gives that volume
@@ -1687,7 +1733,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			c.taskEnded = true
 			s.mu.Unlock()
 		}
-		if c.retainsRootFS() {
+		if c.usesPreparedRootFS() {
 			hooks.bindRootFS = func(ctx context.Context, pod ownedPod, id string) (*dockerRootFSBinding, error) {
 				return s.bindDockerRootFS(ctx, c, pod, id)
 			}
@@ -1820,6 +1866,14 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		if finalizeRemove != nil {
 			if err := finalizeRemove(); err != nil {
 				log.Printf("remove Docker container %s after exit %d: %v", c.ID, c.Exit, err)
+			} else if c.RootFS != nil {
+				if rerr := s.reclaimDockerRootFS(context.Background(), c, filepath.Join(dockerStateRoot, "retired", c.ID)); rerr != nil {
+					log.Printf("reclaim rootfs for Docker container %s after exit %d: %v", c.ID, c.Exit, rerr)
+				} else {
+					s.mu.Lock()
+					s.containerEvent(c, "destroy", nil)
+					s.mu.Unlock()
+				}
 			}
 		}
 	}()
@@ -2307,7 +2361,7 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 	autoRemove := c.Config.HostConfig.AutoRemove
 	hasRootFS := c.RootFS != nil
 	finish := func() error {
-		if autoRemove {
+		if autoRemove && !hasRootFS {
 			return os.RemoveAll(retired)
 		}
 		if hasRootFS {

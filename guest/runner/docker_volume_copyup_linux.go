@@ -36,8 +36,12 @@ import (
 )
 
 // copyUpLocks serialises the copy-ups of one container: a second start of
-// it waits, then finds the volumes filled.
-var copyUpLocks sync.Map // container ID -> *sync.Mutex
+// it waits, then finds the volumes filled. volumeCopyUpLocks serialises
+// concurrent first-start copy-ups targeting the same empty named volume.
+var (
+	copyUpLocks       sync.Map // container ID -> *sync.Mutex
+	volumeCopyUpLocks sync.Map // volume name -> *sync.Mutex
+)
 
 // copyUpFileSlots caps total concurrent file copies across all simultaneous
 // volume copy-ups (e.g. a 3-node kind cluster starting 3 nodes at once) so
@@ -66,7 +70,11 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 	s.mu.Lock()
 	spec, image, platform, filled := c.Config, c.ImageID, c.ImagePlatform, c.VolumesFilled
 	s.mu.Unlock()
-	if filled || len(spec.AnonymousVolumes) == 0 || image == "" {
+	if filled || image == "" {
+		return nil
+	}
+	mounts, mErr := spec.mounts()
+	if mErr != nil || len(mounts) == 0 {
 		return nil
 	}
 	lock, _ := copyUpLocks.LoadOrStore(c.ID, &sync.Mutex{})
@@ -80,8 +88,19 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 	}
 	type fill struct{ volume, target string }
 	var fills []fill
-	for _, m := range spec.HostConfig.Mounts {
-		if m.Type != "volume" || !slices.Contains(spec.AnonymousVolumes, m.Source) || !anonymousVolumeName(m.Source) {
+	for _, m := range mounts {
+		if m.Type != "volume" || m.ReadOnly || m.NoCopy || m.subpath() != "" || m.copiedFrom != "" {
+			continue
+		}
+		if _, _, shared := legacyCacheVolume(m.Source); shared {
+			continue
+		}
+		if _, shared := sharedCachePath(m.Source); shared {
+			continue
+		}
+		// Anonymous volumes are copied up only for the container that created them;
+		// named volumes are copied up whenever still empty (matching dockerd unless nocopy).
+		if anonymousVolumeName(m.Source) && !slices.Contains(spec.AnonymousVolumes, m.Source) {
 			continue
 		}
 		if entries, err := os.ReadDir(volumePath(m.Source)); err == nil && len(entries) == 0 {
@@ -112,10 +131,19 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 	defer cleanup()
 
 	for _, f := range fills {
+		vlock, _ := volumeCopyUpLocks.LoadOrStore(f.volume, &sync.Mutex{})
+		vlock.(*sync.Mutex).Lock()
+		// Re-check emptiness under per-volume lock in case another container populated it first.
+		entries, rerr := os.ReadDir(volumePath(f.volume))
+		if rerr != nil || len(entries) > 0 {
+			vlock.(*sync.Mutex).Unlock()
+			continue
+		}
 		begin := time.Now()
-		files, bytes, err := copyImagePathFD(rootFD, f.target, volumePath(f.volume))
-		if err != nil {
-			return fmt.Errorf("volume copy-up of the image's %s: %w", f.target, err)
+		files, bytes, cerr := copyImagePathFD(rootFD, f.target, volumePath(f.volume))
+		vlock.(*sync.Mutex).Unlock()
+		if cerr != nil {
+			return fmt.Errorf("volume copy-up of the image's %s: %w", f.target, cerr)
 		}
 		if files > 0 {
 			log.Printf("volume copy-up: container %.12s: the image's %s into volume %.12s: %d files, %d MiB in %s", c.ID, f.target, f.volume, files, bytes>>20, time.Since(begin).Round(time.Millisecond))
