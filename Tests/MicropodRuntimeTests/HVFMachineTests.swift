@@ -208,6 +208,10 @@ final class HVFMachineTests: XCTestCase {
                 "--cpus", "4", "--memory-mib", "4096", "--cmdline-append", "mp.config=1",
                 "--cmdline-append", "loglevel=6",
                 "--cmdline-append", "psi=1",
+                "--cmdline-append", "micropod.ci_sysctls=perf",
+                "--cmdline-append", "swiotlb=noforce",
+                "--cmdline-append", "workqueue.power_efficient=1",
+                "--cmdline-append", "rcupdate.rcu_expedited=1",
                 "--telemetry-socket", "\(root.path)/run/vmm-telemetry.sock",
                 "--shutdown-timeout", "10", "--json-summary", "--parent-pid", "4242",
             ])
@@ -272,6 +276,8 @@ final class HVFMachineTests: XCTestCase {
         XCTAssertTrue(joined.contains("--disk|\(root.path)/disk.ext4|--cache-disk|\(root.path)/caches.ext4|"))
         let appended =
             "--cmdline-append|mp.config=1|--cmdline-append|mp.cache_disk=1|--cmdline-append|loglevel=6|--cmdline-append|psi=1|"
+            + "--cmdline-append|micropod.ci_sysctls=perf|--cmdline-append|swiotlb=noforce|"
+            + "--cmdline-append|workqueue.power_efficient=1|--cmdline-append|rcupdate.rcu_expedited=1|"
             + "--cmdline-append|loglevel=4"
         XCTAssertTrue(
             joined.contains(appended),
@@ -287,9 +293,15 @@ final class HVFMachineTests: XCTestCase {
             let args = try HVFVMMCommand.arguments(layout: self.layout, config: config, parentPID: 1)
             return args.indices.filter { args[$0] == "--cmdline-append" }.map { args[$0 + 1] }
         }
-        XCTAssertEqual(try appended(HVFMachineConfig(workspace: nil)), ["mp.config=1", "loglevel=6", "psi=1"])
+        XCTAssertEqual(
+            try appended(HVFMachineConfig(workspace: nil)),
+            [
+                "mp.config=1", "loglevel=6", "psi=1", "micropod.ci_sysctls=perf",
+                "swiotlb=noforce", "workqueue.power_efficient=1", "rcupdate.rcu_expedited=1",
+            ])
         let verbose = try appended(HVFMachineConfig(workspace: nil, kernelArguments: ["loglevel=8"]))
-        XCTAssertEqual(verbose.suffix(3), ["loglevel=6", "psi=1", "loglevel=8"], "the kernel takes the last loglevel")
+        XCTAssertEqual(
+            verbose.suffix(2), ["rcupdate.rcu_expedited=1", "loglevel=8"], "the kernel takes the last loglevel")
     }
 
     func testAmd64OffBootsTheGuestWithoutX8664Emulation() throws {
@@ -322,8 +334,10 @@ final class HVFMachineTests: XCTestCase {
         XCTAssertFalse(joined.contains("workspace:"), "no hand-built workspace share")
         XCTAssertTrue(
             joined.contains(
-                "--cmdline-append|mp.config=1|--cmdline-append|loglevel=6|--cmdline-append|psi=1|--cmdline-append|mp.mtu=1500|"
-                    + "--cmdline-append|loglevel=4"),
+                "--cmdline-append|mp.config=1|--cmdline-append|loglevel=6|--cmdline-append|psi=1|"
+                    + "--cmdline-append|micropod.ci_sysctls=perf|--cmdline-append|swiotlb=noforce|"
+                    + "--cmdline-append|workqueue.power_efficient=1|--cmdline-append|rcupdate.rcu_expedited=1|"
+                    + "--cmdline-append|mp.mtu=1500|--cmdline-append|loglevel=4"),
             "the config share's boot argument comes first, so a configured one can override it")
         XCTAssertTrue(joined.contains("--shutdown-timeout|30|"))
         XCTAssertFalse(args.contains("--published-net"))
@@ -1828,7 +1842,13 @@ extension HVFMachineTests {
             shares[1].hasSuffix(":ro"),
             "micropod-vmm caches a :ro share as immutable: the guest would never see a rewritten policy")
         let appended = args.indices.filter { args[$0] == "--cmdline-append" }.map { args[$0 + 1] }
-        XCTAssertEqual(appended, ["mp.config=1", "loglevel=6", "psi=1"])
+        XCTAssertEqual(
+            appended,
+            [
+                "mp.config=1", "loglevel=6", "psi=1",
+                "micropod.ci_sysctls=perf", "swiotlb=noforce",
+                "workqueue.power_efficient=1", "rcupdate.rcu_expedited=1",
+            ])
     }
 
     func testTheSupervisorRendersThePolicyBeforeEveryLaunch() async throws {

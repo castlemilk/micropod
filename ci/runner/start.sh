@@ -14,11 +14,35 @@ on_exit() {
     [ "$status" = 0 ] || echo "start.sh: exited with status $status while $step" >&2
 }
 trap on_exit EXIT
+# Read /proc/cmdline once in pure POSIX shell instead of spawning tr|sed pipelines per key.
+_cmdline_raw=
+[ -r /proc/cmdline ] && read -r _cmdline_raw </proc/cmdline || true
+cmdline_get_all() {
+    _key="$1"
+    _out=
+    for _tok in $_cmdline_raw; do
+        case "$_tok" in
+            "${_key}="*) _out="${_out}${_out:+
+}$_tok" ;;
+        esac
+    done
+    printf '%s' "$_out"
+}
+cmdline_get_last_val() {
+    _key="$1"
+    _val=
+    for _tok in $_cmdline_raw; do
+        case "$_tok" in
+            "${_key}="*) _val="${_tok#"${_key}="}" ;;
+        esac
+    done
+    printf '%s' "$_val"
+}
 step="configuring the CI scheduler"
 # The trusted worker supervisor supplies this optional kernel command-line setting.
 configure_scheduler() (
-    selection=$(tr ' ' '\n' </proc/cmdline | sed -n '/^micropod\.ci_sched=/p')
-    wakeup=$(tr ' ' '\n' </proc/cmdline | sed -n '/^micropod\.ci_wakeup=/p')
+    selection=$(cmdline_get_all micropod.ci_sched)
+    wakeup=$(cmdline_get_all micropod.ci_wakeup)
     [ -n "$selection$wakeup" ] || exit 0
     case "$selection" in
         ''|micropod.ci_sched=hrtick) slice= ;;
@@ -96,7 +120,7 @@ configure_scheduler() (
 configure_scheduler
 step="applying the CI sysctl profile"
 configure_sysctls() (
-    selection=$(tr ' ' '\n' </proc/cmdline | sed -n '/^micropod\.ci_sysctls=/p')
+    selection=$(cmdline_get_all micropod.ci_sysctls)
     [ -n "$selection" ] || exit 0
     case "$selection" in
         micropod.ci_sysctls=perf) ;;
@@ -120,7 +144,7 @@ configure_sysctls() (
     apply_sysctl net/core/rmem_max 7500000
     apply_sysctl net/core/wmem_max 7500000
     apply_sysctl net/netfilter/nf_conntrack_max 327680
-    cc=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^micropod\.ci_cc=//p')
+    cc=$(cmdline_get_last_val micropod.ci_cc)
     case "$cc" in
         '') ;;
         cubic)
@@ -271,7 +295,7 @@ step="starting containerd and the engine"
 # the engine's start boost on for a measurement; it is off without it
 # (guest/runner/docker_start_boost_linux.go). The engine refuses a value it
 # cannot use.
-start_boost=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^micropod\.start_boost_ms=//p' | tail -n 1)
+start_boost=$(cmdline_get_last_val micropod.start_boost_ms)
 if [ -n "$start_boost" ]; then export MICROPOD_START_BOOST_MS="$start_boost"; fi
 # containerd, its shims and so every container inherit this open-file limit
 # (init's is 1024, 4096 at most): containerd itself holds descriptors for
@@ -292,7 +316,7 @@ trap 'exit 0' TERM INT
 rm -f /var/lib/micropod/docker.sock
 # A collector address is operator boot configuration. Scope the exporter to
 # the runner process so containers and other guest services do not inherit it.
-trace_endpoint=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^micropod\.otlp_traces_endpoint=//p' | tail -n 1)
+trace_endpoint=$(cmdline_get_last_val micropod.otlp_traces_endpoint)
 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${trace_endpoint:-${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}}" "$tools/runner/bin/job" engine &
 api=$!
 # The OCI service runs a scheduler job as soon as it is asked to, and the
@@ -325,8 +349,17 @@ service=$!
 # sleep reaps any child that died meanwhile, after which kill -0 fails, and a
 # stop's SIGTERM still interrupts the wait at once.
 step="serving (containerd, the engine or the OCI service exited)"
-while kill -0 "$engine" 2>/dev/null && kill -0 "$service" 2>/dev/null && kill -0 "$api" 2>/dev/null; do
-    sleep 1 &
-    wait $!
-done
+if [ -x /run/mp-hvf-init ]; then
+    # Event-driven pidfd_open + ppoll: zero idle wakeups, zero 1 Hz forks,
+    # immediate microsecond exit detection (including SIGKILL/OOM).
+    /run/mp-hvf-init --watch-pids "$engine" "$service" "$api" &
+    watcher=$!
+    cleanup='kill "$watcher" "$engine" ${service:+"$service"} ${api:+"$api"} 2>/dev/null'
+    wait "$watcher" || true
+else
+    while kill -0 "$engine" 2>/dev/null && kill -0 "$service" 2>/dev/null && kill -0 "$api" 2>/dev/null; do
+        sleep 5 &
+        wait $!
+    done
+fi
 exit 1

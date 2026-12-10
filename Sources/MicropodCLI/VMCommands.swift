@@ -1,0 +1,242 @@
+import Darwin
+import Foundation
+import MicropodCore
+import MicropodRuntime
+
+/// `micropod vm` — first-class persistent Linux ARM64 VMs on `micropod-vmm` (HVF).
+/// Dispatched before `Services` resolution so commands never wait on Apple's daemon.
+enum VMCommands {
+    static let helpText = """
+        micropod vm — fast Hypervisor.framework Linux VMs (~100 ms boot, ~5 ms exec, APFS CoW clone)
+
+        Usage:
+          micropod vm create <name> [distro|image] [flags]   create a Linux VM (default: ubuntu:24.04)
+          micropod vm ls [--json]                            list all Linux VMs
+          micropod vm start <name>                           start a stopped VM
+          micropod vm stop <name> [--force]                  gracefully power off a VM
+          micropod vm shell <name>                           open an interactive login shell (auto-starts)
+          micropod vm exec <name> [-it] [-e K=V] [-w dir] -- <cmd…>
+          micropod vm snapshot <name> <snap>                 create an instant APFS CoW snapshot
+          micropod vm clone <src> <dst> [--snapshot <snap>]  clone a VM via APFS CoW
+          micropod vm logs <name> [-n N]                     show VM console log
+          micropod vm rm <name…> [--force]                   delete VM(s)
+
+        Distro shortcuts: ubuntu, debian, alpine, fedora, arch (or any OCI Linux ARM64 image).
+
+        Create flags:
+          -c, --cpus <n>             vCPUs (default 4)
+          -m, --memory <MiB>         RAM in MiB (default 2048)
+          --disk <GiB>               sparse ext4 disk size in GiB (default 16)
+          -v, --mount <host:/guest[:ro|rw]>  share a macOS directory via Virtio-FS (repeatable)
+          --no-home                  do not share macOS $HOME into the VM
+          --no-net                   disable outbound networking
+          --expose-host <port>       allow guest access to host 127.0.0.1:<port> via host.micropod.internal
+          --no-start                 create disk and config without booting
+        """
+
+    static func main(_ args: [String]) async -> Int32 {
+        let mgr = HVFLinuxVMManager()
+        do {
+            guard let sub = args.first else {
+                try list(mgr, [])
+                return ExitCode.ok
+            }
+            let rest = Array(args.dropFirst())
+            switch sub {
+            case "ls", "list":
+                try list(mgr, rest)
+                return ExitCode.ok
+            case "create":
+                try await create(mgr, rest)
+                return ExitCode.ok
+            case "start":
+                guard let name = rest.first, !name.hasPrefix("-") else {
+                    throw UsageError(message: "vm start <name>")
+                }
+                let t0 = ContinuousClock.now
+                try await mgr.start(name)
+                let ms = elapsedMs(since: t0)
+                print("Started VM \(name) (\(ms) ms)")
+                return ExitCode.ok
+            case "stop":
+                let parsed = try parseArgs(
+                    rest, boolFlags: ["--force"], valueFlags: [], aliases: ["-f": "--force"], commandName: "vm stop")
+                guard let name = parsed.positionals.first else {
+                    throw UsageError(message: "vm stop <name> [--force]")
+                }
+                try await mgr.stop(name, force: parsed.has("--force"))
+                print("Stopped VM \(name)")
+                return ExitCode.ok
+            case "shell", "ssh":
+                guard let name = rest.first, !name.hasPrefix("-") else {
+                    throw UsageError(message: "vm shell <name>")
+                }
+                let onTTY = isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1
+                return try await mgr.exec(name, argv: [], tty: onTTY, interactive: true, autoStart: true)
+            case "exec", "run":
+                return try await execCmd(mgr, rest)
+            case "snapshot", "snap":
+                guard rest.count >= 2 else {
+                    throw UsageError(message: "vm snapshot <name> <snapshot>")
+                }
+                try await mgr.snapshot(rest[0], as: rest[1])
+                print("Saved snapshot \(rest[0])@\(rest[1])")
+                return ExitCode.ok
+            case "clone":
+                let parsed = try parseArgs(
+                    rest, boolFlags: ["--no-start"], valueFlags: ["--snapshot"], commandName: "vm clone")
+                guard parsed.positionals.count >= 2 else {
+                    throw UsageError(message: "vm clone <src> <dst> [--snapshot <snap>] [--no-start]")
+                }
+                let t0 = ContinuousClock.now
+                let st = try await mgr.clone(
+                    from: parsed.positionals[0],
+                    snapshot: parsed.value("--snapshot"),
+                    to: parsed.positionals[1],
+                    startNow: !parsed.has("--no-start")
+                )
+                print("Cloned VM \(st.name) (\(st.state), \(elapsedMs(since: t0)) ms)")
+                return ExitCode.ok
+            case "logs":
+                let parsed = try parseArgs(
+                    rest, boolFlags: [], valueFlags: ["--tail"], aliases: ["-n": "--tail"], commandName: "vm logs")
+                guard let name = parsed.positionals.first else {
+                    throw UsageError(message: "vm logs <name> [-n N]")
+                }
+                let out = try mgr.logs(name, tail: parsed.intValue("--tail", default: 100))
+                if !out.isEmpty { print(out) }
+                return ExitCode.ok
+            case "rm", "delete":
+                let parsed = try parseArgs(
+                    rest, boolFlags: ["--force"], valueFlags: [], aliases: ["-f": "--force"], commandName: "vm rm")
+                guard !parsed.positionals.isEmpty else {
+                    throw UsageError(message: "vm rm <name…> [--force]")
+                }
+                for name in parsed.positionals {
+                    try await mgr.remove(name, force: parsed.has("--force"))
+                    print("Removed VM \(name)")
+                }
+                return ExitCode.ok
+            case "help", "--help", "-h":
+                print(helpText)
+                return ExitCode.ok
+            default:
+                if sub.hasPrefix("-") {
+                    try list(mgr, args)
+                    return ExitCode.ok
+                }
+                throw UsageError(message: "unknown vm subcommand '\(sub)' — run `micropod vm help`")
+            }
+        } catch let error as UsageError {
+            FileHandle.standardError.write(Data("usage: \(error.message)\n".utf8))
+            return ExitCode.usage
+        } catch {
+            FileHandle.standardError.write(Data("error: \(errorMessage(error))\n".utf8))
+            return ExitCode.failure
+        }
+    }
+
+    private static func list(_ mgr: HVFLinuxVMManager, _ args: [String]) throws {
+        let parsed = try parseArgs(args, boolFlags: ["--json"], valueFlags: [], commandName: "vm ls")
+        let items = mgr.list()
+        if parsed.has("--json") || MicropodCLI.jsonOutput {
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try enc.encode(items)
+            print(String(decoding: data, as: UTF8.self))
+            return
+        }
+        if items.isEmpty {
+            print("No Linux VMs. Create one with: micropod vm create dev ubuntu")
+            return
+        }
+        let rows = items.map { vm in
+            [
+                vm.name,
+                vm.state,
+                vm.image,
+                "\(vm.cpus)",
+                "\(vm.memoryMiB) MiB",
+                "\(vm.diskBytes >> 30) GiB",
+                vm.pid.map(String.init) ?? "—",
+            ]
+        }
+        print(renderTable(headers: ["NAME", "STATE", "IMAGE", "CPUS", "MEMORY", "DISK", "PID"], rows: rows))
+    }
+
+    private static func create(_ mgr: HVFLinuxVMManager, _ args: [String]) async throws {
+        let parsed = try parseArgs(
+            args,
+            boolFlags: ["--no-home", "--no-net", "--no-start"],
+            valueFlags: ["--cpus", "--memory", "--disk", "--mount", "--expose-host"],
+            aliases: ["-c": "--cpus", "-m": "--memory", "-v": "--mount"],
+            commandName: "vm create"
+        )
+        guard let name = parsed.positionals.first else {
+            throw UsageError(message: "vm create <name> [distro|image] [--cpus N] [--memory MiB] [--disk GiB]")
+        }
+        let image = parsed.positionals.count > 1 ? parsed.positionals[1] : "ubuntu"
+        let cpus = parsed.value("--cpus").flatMap(Int.init) ?? 4
+        let memoryMiB = parsed.value("--memory").flatMap(UInt64.init) ?? 2048
+        let diskGiB = parsed.value("--disk").flatMap(UInt64.init) ?? 16
+        let hostPorts = try parsed.values("--expose-host").map { raw -> UInt16 in
+            guard let p = UInt16(raw), p > 0 else {
+                throw UsageError(message: "--expose-host wants a valid port, got '\(raw)'")
+            }
+            return p
+        }
+        let cfg = HVFLinuxVMManager.Config(
+            name: name,
+            image: image,
+            cpus: cpus,
+            memoryMiB: memoryMiB,
+            diskBytes: diskGiB << 30,
+            mounts: parsed.values("--mount"),
+            shareHome: !parsed.has("--no-home"),
+            network: !parsed.has("--no-net"),
+            allowHostPorts: hostPorts
+        )
+        let t0 = ContinuousClock.now
+        let status = try await mgr.create(cfg, startNow: !parsed.has("--no-start")) { msg in
+            FileHandle.standardError.write(Data("vm: \(msg)\n".utf8))
+        }
+        print("Created VM \(status.name) (\(status.image), \(status.state), \(elapsedMs(since: t0)) ms)")
+    }
+
+    private static func execCmd(_ mgr: HVFLinuxVMManager, _ args: [String]) async throws -> Int32 {
+        let split = args.firstIndex(of: "--")
+        let head = split.map { Array(args[..<$0]) } ?? args
+        let trailing = split.map { Array(args[($0 + 1)...]) } ?? []
+        let parsed = try parseArgs(
+            head.flatMap { ["-it", "-ti"].contains($0) ? ["-i", "-t"] : [$0] },
+            boolFlags: ["--interactive", "--tty"],
+            valueFlags: ["--env", "--workdir"],
+            aliases: ["-i": "--interactive", "-t": "--tty", "-e": "--env", "-w": "--workdir"],
+            commandName: "vm exec"
+        )
+        guard let name = parsed.positionals.first else {
+            throw UsageError(message: "vm exec <name> [-it] [-e K=V] [-w dir] -- <cmd…>")
+        }
+        let argv = !trailing.isEmpty ? trailing : Array(parsed.positionals.dropFirst())
+        guard !argv.isEmpty else {
+            throw UsageError(message: "vm exec <name> -- <cmd…>")
+        }
+        let tty = parsed.has("--tty")
+        let interactive = parsed.has("--interactive") || tty
+        return try await mgr.exec(
+            name,
+            argv: argv,
+            env: parsed.values("--env"),
+            workdir: parsed.value("--workdir"),
+            tty: tty,
+            interactive: interactive,
+            autoStart: true
+        )
+    }
+
+    private static func elapsedMs(since start: ContinuousClock.Instant) -> Int {
+        let d = ContinuousClock.now - start
+        return Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
+    }
+}

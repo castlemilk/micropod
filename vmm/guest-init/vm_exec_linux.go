@@ -1,0 +1,428 @@
+//go:build linux
+
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+const (
+	ioctlTIOCSPTLCK = 0x40045431
+	ioctlTIOCGPTN   = 0x80045430
+	ioctlTIOCSWINSZ = 0x5414
+	ioctlTIOCSCTTY  = 0x540E
+)
+
+type linuxWinsize struct {
+	Rows   uint16
+	Cols   uint16
+	Xpixel uint16
+	Ypixel uint16
+}
+
+func openLinuxPTY(cols, rows uint16) (master *os.File, slave *os.File, err error) {
+	mfd, err := syscall.Open("/dev/ptmx", syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open /dev/ptmx: %w", err)
+	}
+	unlock := int32(0)
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(mfd), ioctlTIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); errno != 0 {
+		_ = syscall.Close(mfd)
+		return nil, nil, fmt.Errorf("TIOCSPTLCK: %w", errno)
+	}
+	var ptn uint32
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(mfd), ioctlTIOCGPTN, uintptr(unsafe.Pointer(&ptn))); errno != 0 {
+		_ = syscall.Close(mfd)
+		return nil, nil, fmt.Errorf("TIOCGPTN: %w", errno)
+	}
+	if cols > 0 && rows > 0 {
+		setPTYSize(mfd, cols, rows)
+	}
+	slavePath := fmt.Sprintf("/dev/pts/%d", ptn)
+	sfd, err := syscall.Open(slavePath, syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		_ = syscall.Close(mfd)
+		return nil, nil, fmt.Errorf("open %s: %w", slavePath, err)
+	}
+	return os.NewFile(uintptr(mfd), "/dev/ptmx"), os.NewFile(uintptr(sfd), slavePath), nil
+}
+
+func setPTYSize(fd int, cols, rows uint16) {
+	if cols == 0 || rows == 0 {
+		return
+	}
+	ws := linuxWinsize{Rows: rows, Cols: cols}
+	_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), ioctlTIOCSWINSZ, uintptr(unsafe.Pointer(&ws)))
+}
+
+type syncedFrameWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncedFrameWriter) write(typ byte, payload []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return writeExecFrame(s.w, typ, payload)
+}
+
+func defaultShellArgv() []string {
+	for _, candidate := range []string{"/bin/bash", "/usr/bin/bash", "/bin/ash", "/bin/sh"} {
+		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+			if candidate == "/bin/bash" || candidate == "/usr/bin/bash" {
+				return []string{candidate, "-l"}
+			}
+			return []string{candidate}
+		}
+	}
+	return []string{"/bin/sh"}
+}
+
+// PID-1 SIGCHLD reaper table: because guest-init is PID 1 and must call
+// wait4(-1, WNOHANG) on SIGCHLD to reap orphaned grandchildren, calling
+// cmd.Wait() directly in handleExecConn can lose a race with PID 1's wait4(-1)
+// and get ECHILD. Registering each spawned child PID under execReapMu before
+// wait4(-1) can observe it delivers the exact WaitStatus with zero races.
+var (
+	execReapMu  sync.Mutex
+	execWaiters = map[int]chan syscall.WaitStatus{}
+)
+
+func startTrackedExecCmd(cmd *exec.Cmd) (<-chan syscall.WaitStatus, error) {
+	ch := make(chan syscall.WaitStatus, 1)
+	execReapMu.Lock()
+	err := cmd.Start()
+	if err == nil {
+		execWaiters[cmd.Process.Pid] = ch
+	}
+	execReapMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return ch, nil
+}
+
+func reapTrackedChildren() {
+	execReapMu.Lock()
+	defer execReapMu.Unlock()
+	for {
+		var ws syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil)
+		if pid <= 0 || err != nil {
+			return
+		}
+		if ch, ok := execWaiters[pid]; ok {
+			delete(execWaiters, pid)
+			ch <- ws
+		}
+	}
+}
+
+func waitTrackedExecCmd(cmd *exec.Cmd, ch <-chan syscall.WaitStatus) int32 {
+	ws := <-ch
+	if cmd.Process != nil {
+		_ = cmd.Process.Release()
+	}
+	if ws.Signaled() {
+		return int32(128 + ws.Signal())
+	}
+	return int32(ws.ExitStatus())
+}
+
+func serveVsockExec(port uint32, poweroffCh chan<- struct{}) {
+	lfd, err := vsockListen(port)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[mp-hvf-init] vsock exec listen %d failed: %v\n", port, err)
+		return
+	}
+	for {
+		cfd, err := vsockAccept(lfd)
+		if err != nil {
+			if err == syscall.EINTR {
+				continue
+			}
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		go handleExecConn(cfd, poweroffCh)
+	}
+}
+
+func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
+	defer syscall.Close(cfd)
+	conn := fdRW{fd: cfd}
+	fw := &syncedFrameWriter{w: conn}
+
+	typ, payload, err := readExecFrame(conn)
+	if err != nil {
+		return
+	}
+	if typ != frameExecReq {
+		_ = fw.write(frameError, []byte(fmt.Sprintf("expected EXEC_REQ (0x01), got 0x%02x", typ)))
+		return
+	}
+	req, err := decodeExecRequest(payload)
+	if err != nil {
+		_ = fw.write(frameError, []byte(fmt.Sprintf("decode EXEC_REQ: %v", err)))
+		return
+	}
+	if err := fw.write(frameExecAck, nil); err != nil {
+		return
+	}
+
+	argv := req.Argv
+	if len(argv) == 0 {
+		argv = defaultShellArgv()
+	}
+
+	env := make([]string, 0, len(req.Env)+4)
+	hasPath := false
+	hasTerm := false
+	hasHome := false
+	for _, kv := range req.Env {
+		if len(kv) >= 5 && kv[:5] == "PATH=" {
+			hasPath = true
+		} else if len(kv) >= 5 && kv[:5] == "TERM=" {
+			hasTerm = true
+		} else if len(kv) >= 5 && kv[:5] == "HOME=" {
+			hasHome = true
+		}
+		env = append(env, kv)
+	}
+	if !hasPath {
+		env = append(env, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	}
+	if !hasTerm && req.TTY {
+		env = append(env, "TERM=xterm-256color")
+	}
+	if !hasHome {
+		env = append(env, "HOME=/root")
+	}
+
+	exePath := argv[0]
+	if resolved, lerr := lookupPathWithEnv(exePath, env); lerr == nil {
+		exePath = resolved
+	}
+	cmd := exec.Command(exePath, argv[1:]...)
+	cmd.Args = argv
+	cmd.Env = env
+	if req.Workdir != "" {
+		cmd.Dir = req.Workdir
+	} else {
+		cmd.Dir = "/"
+	}
+
+	var sysAttr syscall.SysProcAttr
+	if req.UID != 0 || req.GID != 0 {
+		sysAttr.Credential = &syscall.Credential{Uid: req.UID, Gid: req.GID}
+	}
+
+	if req.TTY {
+		master, slave, err := openLinuxPTY(req.Cols, req.Rows)
+		if err != nil {
+			_ = fw.write(frameError, []byte(err.Error()))
+			return
+		}
+		defer master.Close()
+		sysAttr.Setsid = true
+		sysAttr.Setctty = true
+		sysAttr.Ctty = 0
+		cmd.SysProcAttr = &sysAttr
+		cmd.Stdin = slave
+		cmd.Stdout = slave
+		cmd.Stderr = slave
+		waitCh, err := startTrackedExecCmd(cmd)
+		if err != nil {
+			_ = slave.Close()
+			_ = fw.write(frameError, []byte(fmt.Sprintf("start %s: %v", argv[0], err)))
+			return
+		}
+		_ = slave.Close()
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, 32*1024)
+			for {
+				n, rerr := master.Read(buf)
+				if n > 0 {
+					if fw.write(frameStdout, buf[:n]) != nil {
+						return
+					}
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+
+		go func() {
+			for {
+				ft, fp, rerr := readExecFrame(conn)
+				if rerr != nil {
+					// Client disconnected: hang up session group.
+					if cmd.Process != nil {
+						_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP)
+					}
+					return
+				}
+				switch ft {
+				case frameStdin:
+					if len(fp) > 0 {
+						_, _ = master.Write(fp)
+					}
+				case frameStdinEOF:
+					// Send Ctrl-D on PTY when requested.
+					_, _ = master.Write([]byte{0x04})
+				case frameResize:
+					if c, r, ok := decodeResizePayload(fp); ok {
+						setPTYSize(int(master.Fd()), c, r)
+					}
+				case frameSignal:
+					if sig, ok := decodeSignalPayload(fp); ok && cmd.Process != nil {
+						_ = syscall.Kill(-cmd.Process.Pid, syscall.Signal(sig))
+					}
+				}
+			}
+		}()
+
+		exitCode := waitTrackedExecCmd(cmd, waitCh)
+		// Drain remaining PTY bytes before closing.
+		_ = master.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		wg.Wait()
+		codeBytes := encodeExitPayload(exitCode)
+		_ = fw.write(frameExit, codeBytes[:])
+	} else {
+		sysAttr.Setpgid = true
+		cmd.SysProcAttr = &sysAttr
+		stdinPipe, err := cmd.StdinPipe()
+		if err != nil {
+			_ = fw.write(frameError, []byte(err.Error()))
+			return
+		}
+		stdoutPipe, err := cmd.StdoutPipe()
+		if err != nil {
+			_ = stdinPipe.Close()
+			_ = fw.write(frameError, []byte(err.Error()))
+			return
+		}
+		stderrPipe, err := cmd.StderrPipe()
+		if err != nil {
+			_ = stdinPipe.Close()
+			_ = stdoutPipe.Close()
+			_ = fw.write(frameError, []byte(err.Error()))
+			return
+		}
+		waitCh, err := startTrackedExecCmd(cmd)
+		if err != nil {
+			_ = stdinPipe.Close()
+			_ = stdoutPipe.Close()
+			_ = stderrPipe.Close()
+			_ = fw.write(frameError, []byte(fmt.Sprintf("start %s: %v", argv[0], err)))
+			return
+		}
+
+		var outWG sync.WaitGroup
+		pump := func(r io.Reader, frameType byte) {
+			defer outWG.Done()
+			buf := make([]byte, 64*1024)
+			for {
+				n, rerr := r.Read(buf)
+				if n > 0 {
+					if fw.write(frameType, buf[:n]) != nil {
+						return
+					}
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}
+		outWG.Add(2)
+		go pump(stdoutPipe, frameStdout)
+		go pump(stderrPipe, frameStderr)
+
+		go func() {
+			defer stdinPipe.Close()
+			for {
+				ft, fp, rerr := readExecFrame(conn)
+				if rerr != nil {
+					return
+				}
+				switch ft {
+				case frameStdin:
+					if len(fp) > 0 {
+						if _, werr := stdinPipe.Write(fp); werr != nil {
+							return
+						}
+					}
+				case frameStdinEOF:
+					return
+				case frameSignal:
+					if sig, ok := decodeSignalPayload(fp); ok && cmd.Process != nil {
+						_ = syscall.Kill(-cmd.Process.Pid, syscall.Signal(sig))
+					}
+				}
+			}
+		}()
+
+		outWG.Wait()
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		exitCode := waitTrackedExecCmd(cmd, waitCh)
+		codeBytes := encodeExitPayload(exitCode)
+		_ = fw.write(frameExit, codeBytes[:])
+	}
+
+	if req.PoweroffOnExit {
+		// Wait briefly for the host client to read frameExit and close the vsock
+		// stream (typically < 0.2 ms) so PSCI_SYSTEM_OFF never races delivery.
+		_ = syscall.Shutdown(cfd, syscall.SHUT_WR)
+		deadline := time.Now().Add(50 * time.Millisecond)
+		for !vsockPeerClosedBoth(cfd) && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		select {
+		case poweroffCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func lookupPathWithEnv(file string, env []string) (string, error) {
+	for _, b := range file {
+		if b == '/' {
+			return file, nil
+		}
+	}
+	pathVal := "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	for _, kv := range env {
+		if len(kv) >= 5 && kv[:5] == "PATH=" {
+			pathVal = kv[5:]
+			break
+		}
+	}
+	start := 0
+	for i := 0; i <= len(pathVal); i++ {
+		if i == len(pathVal) || pathVal[i] == ':' {
+			dir := pathVal[start:i]
+			start = i + 1
+			if dir == "" {
+				dir = "."
+			}
+			cand := dir + "/" + file
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+				return cand, nil
+			}
+		}
+	}
+	return file, exec.ErrNotFound
+}
