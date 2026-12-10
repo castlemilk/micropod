@@ -575,8 +575,10 @@ func TestEmulatedImagesAreNamedByTheTagTheyWerePulledBy(t *testing.T) {
 		t.Fatalf("pulled as %v, want %v", got, []string{named})
 	}
 
-	older := "docker.io/library/alpine@" + digest.FromString("older amd64").String()
-	f.store.refs[older] = &images.Image{Name: older, Labels: map[string]string{emulatedTagLabel(tag): tag}}
+	olderDigest := digest.FromString("older amd64").String()
+	older := "docker.io/library/alpine@" + olderDigest
+	f.store.refs[older] = &images.Image{Name: older, Labels: map[string]string{emulatedTagLabel(tag): tag},
+		Target: &types.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: olderDigest, Size: 10}}
 	if err := f.s.node.moveEmulatedTagLabel(context.Background(), tag, pinned); err != nil {
 		t.Fatal(err)
 	}

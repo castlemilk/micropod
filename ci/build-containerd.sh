@@ -21,6 +21,12 @@
 #        CPU shares in place of CRI's minimum of 2 (cgroup v2 weight 1), in
 #        which crun's init sets the pod up (guest/runner
 #        sandbox_shares_linux.go says which pods ask and for what).
+#   0004 the image service answers a create or an update whose image or
+#        target is nil with InvalidArgument; the release dereferences the
+#        target whatever the update mask names, and a nil one panicked the
+#        daemon and stopped every container (guest/runner
+#        image_store_guard_linux.go refuses such a request before it is
+#        sent; this covers any other client of the socket).
 #
 # Environment: MICROPOD_CONTAINERD_GOTOOLCHAIN (default the release's
 # go1.26.10) for a toolchain that is already installed.

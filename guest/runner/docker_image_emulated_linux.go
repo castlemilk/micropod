@@ -426,8 +426,12 @@ func (n node) moveEmulatedTagLabel(ctx context.Context, tag, pinned string) erro
 		if row.GetName() == pinned {
 			continue
 		}
+		// The row's own target goes with the mask, as in labelEmulatedImage.
+		// Without it containerd 2 panicked at the second build or pull of a
+		// tag for linux/amd64 whose image had changed (the first one's record
+		// still carries the tag's label), and every container went with it.
 		_, err := n.imageStore.Update(storeCtx, &images.UpdateImageRequest{
-			Image:      &images.Image{Name: row.GetName()},
+			Image:      &images.Image{Name: row.GetName(), Target: row.GetTarget()},
 			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels." + key}},
 		})
 		if err != nil && status.Code(err) != codes.NotFound {

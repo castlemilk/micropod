@@ -1,0 +1,126 @@
+diff --git a/plugins/services/images/local.go b/plugins/services/images/local.go
+index 50f2835..9a6cbea 100644
+--- a/plugins/services/images/local.go
++++ b/plugins/services/images/local.go
+@@ -109,7 +109,24 @@ func (l *local) List(ctx context.Context, req *imagesapi.ListImagesRequest, _ ..
+ 	}, nil
+ }
+ 
++// requireImageTarget is Micropod's: a create or an update whose image or
++// target is nil is the caller's InvalidArgument. imageFromProto (and Create's
++// log line) dereference the target whatever the update mask names, and a nil
++// one panicked the daemon, stopping every container it ran.
++func requireImageTarget(imagepb *imagesapi.Image) error {
++	if imagepb == nil {
++		return status.Errorf(codes.InvalidArgument, "Image required")
++	}
++	if imagepb.Target == nil {
++		return status.Errorf(codes.InvalidArgument, "Image.Target required")
++	}
++	return nil
++}
++
+ func (l *local) Create(ctx context.Context, req *imagesapi.CreateImageRequest, _ ...grpc.CallOption) (*imagesapi.CreateImageResponse, error) {
++	if err := requireImageTarget(req.Image); err != nil {
++		return nil, err
++	}
+ 	log.G(ctx).WithField("name", req.Image.Name).WithField("target", req.Image.Target.Digest).Debugf("create image")
+ 	if req.Image.Name == "" {
+ 		return nil, status.Errorf(codes.InvalidArgument, "Image.Name required")
+@@ -134,6 +151,9 @@ func (l *local) Create(ctx context.Context, req *imagesapi.CreateImageRequest, _
+ }
+ 
+ func (l *local) Update(ctx context.Context, req *imagesapi.UpdateImageRequest, _ ...grpc.CallOption) (*imagesapi.UpdateImageResponse, error) {
++	if err := requireImageTarget(req.Image); err != nil {
++		return nil, err
++	}
+ 	if req.Image.Name == "" {
+ 		return nil, status.Errorf(codes.InvalidArgument, "Image.Name required")
+ 	}
+diff --git a/plugins/services/images/local_micropod_test.go b/plugins/services/images/local_micropod_test.go
+new file mode 100644
+index 0000000..899c7e6
+--- /dev/null
++++ b/plugins/services/images/local_micropod_test.go
+@@ -0,0 +1,81 @@
++package images
++
++import (
++	"context"
++	"testing"
++
++	imagesapi "github.com/containerd/containerd/api/services/images/v1"
++	"github.com/containerd/containerd/api/types"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"google.golang.org/protobuf/types/known/fieldmaskpb"
++
++	"github.com/containerd/containerd/v2/core/images"
++)
++
++// storeCalls is an images.Store that records the calls that reach it.
++type storeCalls struct {
++	images.Store
++	calls []string
++}
++
++func (s *storeCalls) Create(_ context.Context, image images.Image) (images.Image, error) {
++	s.calls = append(s.calls, "create "+image.Name)
++	return image, nil
++}
++
++func (s *storeCalls) Update(_ context.Context, image images.Image, _ ...string) (images.Image, error) {
++	s.calls = append(s.calls, "update "+image.Name)
++	return image, nil
++}
++
++// A create or an update whose image or target is nil is InvalidArgument (it
++// was a nil dereference that panicked the daemon); one with a target, an
++// update of labels alone included, reaches the store.
++func TestMicropodImageWithoutTargetIsInvalidArgument(t *testing.T) {
++	store := &storeCalls{}
++	l := &local{store: store}
++	ctx := context.Background()
++	labelsOnly := &fieldmaskpb.FieldMask{Paths: []string{"labels.k"}}
++	for what, call := range map[string]func() error{
++		"create with no image": func() error {
++			_, err := l.Create(ctx, &imagesapi.CreateImageRequest{})
++			return err
++		},
++		"create with no target": func() error {
++			_, err := l.Create(ctx, &imagesapi.CreateImageRequest{Image: &imagesapi.Image{Name: "docker.io/library/a:1"}})
++			return err
++		},
++		"update with no image": func() error {
++			_, err := l.Update(ctx, &imagesapi.UpdateImageRequest{UpdateMask: labelsOnly})
++			return err
++		},
++		"label update with no target": func() error {
++			_, err := l.Update(ctx, &imagesapi.UpdateImageRequest{
++				Image:      &imagesapi.Image{Name: "docker.io/library/a:1", Labels: map[string]string{"k": "v"}},
++				UpdateMask: labelsOnly,
++			})
++			return err
++		},
++	} {
++		if err := call(); status.Code(err) != codes.InvalidArgument {
++			t.Errorf("%s: %v, want InvalidArgument", what, err)
++		}
++	}
++	if len(store.calls) != 0 {
++		t.Fatalf("reached the store: %q", store.calls)
++	}
++	target := &types.Descriptor{MediaType: "application/vnd.oci.image.manifest.v1+json", Digest: "sha256:0123", Size: 10}
++	if _, err := l.Create(ctx, &imagesapi.CreateImageRequest{Image: &imagesapi.Image{Name: "docker.io/library/a:1", Target: target}}); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := l.Update(ctx, &imagesapi.UpdateImageRequest{
++		Image:      &imagesapi.Image{Name: "docker.io/library/a:1", Target: target, Labels: map[string]string{"k": "v"}},
++		UpdateMask: labelsOnly,
++	}); err != nil {
++		t.Fatal(err)
++	}
++	if len(store.calls) != 2 {
++		t.Fatalf("store calls %q, want the create and the update", store.calls)
++	}
++}
