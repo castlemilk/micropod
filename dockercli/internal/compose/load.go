@@ -61,7 +61,8 @@ type Options struct {
 // COMPOSE_PROJECT_NAME, the top-level name:, the directory, normalised).
 // services selects services (with what they depend on); extra are the
 // command's own loader options.
-func Load(ctx context.Context, o Options, services []string, extra ...cli.ProjectOptionsFn) (*types.Project, error) {
+func Load(ctx context.Context, o Options, services []string, extra ...cli.ProjectOptionsFn) (_ *types.Project, err error) {
+	defer func() { err = withoutEnvFileText(err) }()
 	po, err := o.projectOptions(extra...)
 	if err != nil {
 		return nil, err
@@ -104,7 +105,8 @@ func Load(ctx context.Context, o Options, services []string, extra ...cli.Projec
 
 // LoadModel is the project's model before it is read into compose-go's
 // types (config --no-interpolate, --variables).
-func LoadModel(ctx context.Context, o Options, extra ...cli.ProjectOptionsFn) (map[string]any, error) {
+func LoadModel(ctx context.Context, o Options, extra ...cli.ProjectOptionsFn) (_ map[string]any, err error) {
+	defer func() { err = withoutEnvFileText(err) }()
 	po, err := o.projectOptions(extra...)
 	if err != nil {
 		return nil, err

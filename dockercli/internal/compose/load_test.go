@@ -111,3 +111,135 @@ func TestComposeRefusesRemoteIncludesAndExtends(t *testing.T) {
 		})
 	}
 }
+
+// env_file's long syntax with `format: raw` loads as docker compose loads
+// it: raw values verbatim, a later file over an earlier one, a missing
+// optional file skipped, and environment over all of them.
+func TestComposeEnvFileRawFormat(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"compose.yaml": "services:\n" +
+			"  web:\n" +
+			"    image: busybox:1.36.1\n" +
+			"    env_file:\n" +
+			"      - path: raw.env\n" +
+			"        format: raw\n" +
+			"      - path: missing.env\n" +
+			"        required: false\n" +
+			"      - default.env\n" +
+			"    environment:\n" +
+			"      OVERRIDE: from-environment\n",
+		"raw.env":     "QUOTED=\"a b\"\nDOLLAR=$HOME\\x\nOVERRIDE=raw\nLATER=raw\n  # comment\nINHERITED\nUNSET\n",
+		"default.env": "LATER=\"default\"\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := Load(context.Background(), Options{
+		Files: []string{filepath.Join(dir, "compose.yaml")},
+		Env:   []string{"HOME=/home/test", "INHERITED=from-host"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"QUOTED":    `"a b"`,
+		"DOLLAR":    `$HOME\x`,
+		"OVERRIDE":  "from-environment",
+		"LATER":     "default",
+		"INHERITED": "from-host",
+	}
+	env := p.Services["web"].Environment
+	for key, value := range want {
+		if got := env[key]; got == nil || *got != value {
+			t.Errorf("%s = %v, want %q (environment %v)", key, got, value, envList(env))
+		}
+	}
+	if _, ok := env["UNSET"]; ok {
+		t.Errorf("UNSET is set (%v): a bare key with no value is left out", envList(env))
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"),
+		[]byte("services:\n  web:\n    image: busybox:1.36.1\n    env_file:\n      - path: raw.env\n        format: yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(context.Background(), Options{Files: []string{filepath.Join(dir, "compose.yaml")}, Env: []string{}}, nil); err == nil ||
+		!strings.Contains(err.Error(), `unsupported env_file format "yaml"`) {
+		t.Fatalf("load with format yaml: %v, want unsupported env_file format", err)
+	}
+}
+
+// Exactly `env_file: [{path: x, required: false, format: raw}]`: read when
+// the file is there, skipped when it is not.
+func TestComposeEnvFileOptionalRaw(t *testing.T) {
+	const yaml = "services:\n  web:\n    image: busybox:1.36.1\n    env_file: [{path: x, required: false, format: raw}]\n"
+	for _, present := range []bool{true, false} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if present {
+			if err := os.WriteFile(filepath.Join(dir, "x"), []byte("RAW=\"kept\" $NOT\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p, err := Load(context.Background(), Options{Files: []string{filepath.Join(dir, "compose.yaml")}, Env: []string{}}, nil)
+		if err != nil {
+			t.Fatalf("present %v: %v", present, err)
+		}
+		got, set := p.Services["web"].Environment["RAW"]
+		switch {
+		case present && (!set || got == nil || *got != `"kept" $NOT`):
+			t.Errorf("present: RAW = %v, want %q", envList(p.Services["web"].Environment), `"kept" $NOT`)
+		case !present && set:
+			t.Errorf("absent: RAW is set: %v", envList(p.Services["web"].Environment))
+		}
+	}
+}
+
+// A malformed env file (or .env) fails to load with its path and line
+// number, and never with a value: env files hold secrets, and the error
+// reaches CI logs.
+func TestComposeEnvFileErrorsCarryNoValues(t *testing.T) {
+	const secret = "hunter2-s3cret"
+	for _, tc := range []struct {
+		name, format, content, want string
+	}{
+		{"unexpected character", "", "OK=1\nBAD!KEY=" + secret + "\n", `line 2: unexpected character "!" in a variable name`},
+		// compose-go counts the line the file ends on.
+		{"unterminated quote", "", "OK=1\nKEY=\"" + secret + "\n", "line 3: unterminated quoted value"},
+		{"invalid template", "", "KEY=" + secret + "${\n", "Invalid template"},
+		{"raw without a name", "raw", "OK=1\n=" + secret + "\n", "line 2: no variable name"},
+		{"raw key with whitespace", "raw", secret + " " + secret + "\n", "line 1: variable name contains whitespace"},
+		{"raw invalid utf-8", "raw", "KEY=" + secret + "\xff\n", "line 1: invalid UTF-8"},
+		{".env", ".env", "BAD!KEY=" + secret + "\n", `line 1: unexpected character "!" in a variable name`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			file, yaml := "app.env", "services:\n  web:\n    image: busybox:1.36.1\n    env_file: [{path: app.env, format: "+tc.format+"}]\n"
+			switch tc.format {
+			case "":
+				yaml = "services:\n  web:\n    image: busybox:1.36.1\n    env_file: app.env\n"
+			case ".env":
+				file, yaml = ".env", "services:\n  web:\n    image: busybox:1.36.1\n"
+			}
+			for name, content := range map[string]string{"compose.yaml": yaml, file: tc.content} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := Load(context.Background(), Options{Files: []string{filepath.Join(dir, "compose.yaml")}, Env: []string{}}, nil)
+			if err == nil {
+				t.Fatal("loaded a malformed env file")
+			}
+			if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "s3cret") {
+				t.Errorf("the error quotes the file's value: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), filepath.Join(dir, file)) {
+				t.Errorf("error %q, want the path and %q", err, tc.want)
+			}
+		})
+	}
+}

@@ -209,8 +209,11 @@ Micropod translates `docker-compose.yml` onto the Apple runtime:
 
 - services: image / build (context, dockerfile, args, target, platform),
   depends_on (ordering + `condition: service_healthy` readiness probes),
-  ports (short + long syntax, host_ip), environment + env_file + `.env`
-  interpolation (`${VAR}`, `${VAR:-default}`, `$VAR`), volumes (short + long
+  ports (short + long syntax, host_ip), environment + env_file (short + long
+  syntax: `path`, `required`, `format: raw`; a later file overrides an
+  earlier one and `environment` overrides both) + `.env` interpolation
+  (`${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `$VAR`,
+  `$$`; in env files also `${VAR:?err}`), volumes (short + long
   syntax: named, bind, tmpfs, read_only), entrypoint, command, user, labels,
   dns/dns_search, cap_add/cap_drop, ulimits, tmpfs, shm_size, read_only, init,
   tty/stdin_open, cpus/mem_limit + deploy.resources.limits, healthcheck

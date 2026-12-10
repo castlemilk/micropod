@@ -391,3 +391,417 @@ extension ComposeServiceTests {
         XCTAssertEqual(db?.dependsOnConditions["web"], "service_healthy")
     }
 }
+
+// MARK: - env_file
+
+extension ComposeServiceTests {
+    /// A compose file in a fresh temp directory, with `files` beside it.
+    private func envFileFixture(_ yaml: String, files: [String: String]) throws -> URL {
+        let url = composeFixture(yaml)
+        let dir = url.deletingLastPathComponent()
+        for (name, contents) in files {
+            try contents.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        return url
+    }
+
+    private func environment(_ yaml: String, files: [String: String], service: String = "web") async throws
+        -> [String]
+    {
+        let spec = try await makeService().parse(url: try envFileFixture(yaml, files: files))
+        return try XCTUnwrap(spec.services.first { $0.name == service }).environment
+    }
+
+    private func parseError(_ yaml: String, files: [String: String]) async throws -> String {
+        let url = try envFileFixture(yaml, files: files)
+        do {
+            _ = try await makeService().parse(url: url)
+        } catch {
+            return error.localizedDescription
+        }
+        XCTFail("parse succeeded, expected an error")
+        return ""
+    }
+
+    func testEnvFileShortFormString() async throws {
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file: app.env
+            """, files: ["app.env": "A=1\nB=2\n"])
+        XCTAssertEqual(env, ["A=1", "B=2"])
+    }
+
+    func testEnvFileShortFormList() async throws {
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file: [one.env, two.env]
+            """, files: ["one.env": "A=1\n", "two.env": "B=2\n"])
+        XCTAssertEqual(env, ["A=1", "B=2"])
+    }
+
+    func testEnvFileLongFormPathOnly() async throws {
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file:
+                  - path: app.env
+            """, files: ["app.env": "A=1\n"])
+        XCTAssertEqual(env, ["A=1"])
+    }
+
+    func testEnvFileNotRequiredMissingIsSkipped() async throws {
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file:
+                  - path: missing.env
+                    required: false
+                  - path: app.env
+            """, files: ["app.env": "A=1\n"])
+        XCTAssertEqual(env, ["A=1"])
+    }
+
+    func testEnvFileRequiredMissingNamesServiceAndPath() async throws {
+        for envFile in ["missing.env", "[{path: missing.env, required: true}]", "[{path: missing.env}]"] {
+            let message = try await parseError(
+                """
+                services:
+                  web:
+                    image: nginx
+                    env_file: \(envFile)
+                """, files: [:])
+            XCTAssertTrue(message.contains("\"web\""), "names the service: \(message)")
+            XCTAssertTrue(message.contains("/missing.env not found"), "names the path: \(message)")
+        }
+    }
+
+    func testEnvFileRawFormatKeepsValuesVerbatim() async throws {
+        setenv("MICROPOD_ENVFILE_RAW_HOST", "from-host", 1)
+        defer { unsetenv("MICROPOD_ENVFILE_RAW_HOST") }
+        let raw =
+            #"QUOTED="a b""# + "\n"
+            + "SINGLE='c d'\n"
+            + "  # a comment\n"
+            + "DOLLAR=$HOME/${USER}/$$\n"
+            + #"BACKSLASH=a\nb\\c"# + "\n"
+            + "INLINE=v # kept\n"
+            + "TRAILING=x  \r\n"
+            + "EMPTY=\n"
+            + "MICROPOD_ENVFILE_RAW_HOST\n"
+            + "MICROPOD_ENVFILE_RAW_UNSET\n"
+            + "\n"
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file:
+                  - path: raw.env
+                    format: raw
+            """, files: ["raw.env": raw])
+        XCTAssertEqual(
+            env,
+            [
+                #"QUOTED="a b""#, "SINGLE='c d'", "DOLLAR=$HOME/${USER}/$$", #"BACKSLASH=a\nb\\c"#,
+                "INLINE=v # kept", "TRAILING=x  ", "EMPTY=", "MICROPOD_ENVFILE_RAW_HOST=from-host",
+            ])
+    }
+
+    func testEnvFileDefaultFormatSyntax() async throws {
+        setenv("MICROPOD_ENVFILE_HOST", "from-host", 1)
+        defer { unsetenv("MICROPOD_ENVFILE_HOST") }
+        let contents =
+            "PLAIN=value\r\n"
+            + "DOUBLE=\"a b\\tc\\n\\\"q\\\" \\$NOPE $$ ${MICROPOD_ENVFILE_HOST}\"\r\n"
+            + "SINGLE='a b\\n $MICROPOD_ENVFILE_HOST'\r\n"
+            + "export EXPORTED=yes\r\n"
+            + "  YAML_STYLE: colon\r\n"
+            + "UNQUOTED=$MICROPOD_ENVFILE_HOST-${PLAIN}\r\n"
+            + "COMMENTED=value # comment\r\n"
+            + "HASH=value#not-a-comment\r\n"
+            + "QUOTED_COMMENT=\"x\" # comment\r\n"
+            + "# a comment line\r\n"
+            + "MICROPOD_ENVFILE_HOST\r\n"
+            + "MICROPOD_ENVFILE_UNSET\r\n"
+            + "EMPTY=\r\n"
+            + "MULTI=\"line one\r\nline two\"\r\n"
+            + "DEFAULTED=${MICROPOD_ENVFILE_UNSET:-fallback}\r\n"
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file: app.env
+            """, files: ["app.env": contents])
+        XCTAssertEqual(
+            env,
+            [
+                "PLAIN=value",
+                "DOUBLE=a b\tc\n\"q\" $NOPE $ from-host",
+                #"SINGLE=a b\n $MICROPOD_ENVFILE_HOST"#,
+                "EXPORTED=yes",
+                "YAML_STYLE=colon",
+                "UNQUOTED=from-host-value",
+                "COMMENTED=value",
+                "HASH=value#not-a-comment",
+                "QUOTED_COMMENT=x",
+                "MICROPOD_ENVFILE_HOST=from-host",
+                "EMPTY=",
+                "MULTI=line one\r\nline two",
+                "DEFAULTED=fallback",
+            ])
+    }
+
+    func testLaterEnvFileOverridesEarlier() async throws {
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file: [first.env, second.env]
+            """, files: ["first.env": "SHARED=first\nONLY_FIRST=1\n", "second.env": "SHARED=second\n"])
+        XCTAssertEqual(env, ["SHARED=second", "ONLY_FIRST=1"])
+    }
+
+    func testEnvironmentMapOverridesEnvFileKeepingOtherKeys() async throws {
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file: app.env
+                environment:
+                  SHARED: compose-wins
+                  EXTRA: added
+            """, files: ["app.env": "FROM_FILE=file\nSHARED=file\n"])
+        XCTAssertEqual(env, ["FROM_FILE=file", "SHARED=compose-wins", "EXTRA=added"])
+    }
+
+    func testEnvironmentListOverridesEnvFileKeepingOtherKeys() async throws {
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file: app.env
+                environment:
+                  - SHARED=compose-wins
+                  - EXTRA=added
+            """, files: ["app.env": "FROM_FILE=file\nSHARED=file\n"])
+        XCTAssertEqual(env, ["FROM_FILE=file", "SHARED=compose-wins", "EXTRA=added"])
+    }
+
+    func testEnvFileMixedStringsAndMappings() async throws {
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file:
+                  - plain.env
+                  - path: raw.env
+                    format: raw
+                  - path: optional.env
+                    required: false
+            """, files: ["plain.env": "A=\"quoted\"\n", "raw.env": "B=\"quoted\"\n"])
+        XCTAssertEqual(env, ["A=quoted", #"B="quoted""#])
+    }
+
+    func testEnvFileUnknownFormatIsAnErrorNamingIt() async throws {
+        let message = try await parseError(
+            """
+            services:
+              web:
+                image: nginx
+                env_file:
+                  - path: app.env
+                    format: yaml
+            """, files: ["app.env": "A=1\n"])
+        XCTAssertTrue(message.contains("unsupported env_file format \"yaml\""), message)
+        XCTAssertTrue(message.contains("\"web\""), message)
+    }
+
+    func testEnvFileValuesReachTheRunRequestAndRoundTrip() async throws {
+        let url = try envFileFixture(
+            """
+            services:
+              web:
+                image: nginx
+                env_file:
+                  - path: raw.env
+                    format: raw
+                environment:
+                  PRICE: $$5
+            """, files: ["raw.env": "TEMPLATE=${NOT_INTERPOLATED} $HOME\n"])
+        let spec = try await makeService().parse(url: url)
+        let expected = ["TEMPLATE=${NOT_INTERPOLATED} $HOME", "PRICE=$5"]
+        XCTAssertEqual(spec.services[0].environment, expected)
+
+        // The resolved environment is what the service carries: the run
+        // request gets it, and no env files for the runtime to read again.
+        let plan = try makeService().plan(spec: spec)
+        let runStep = plan.steps.first {
+            if case .run = $0 { return true }
+            return false
+        }
+        guard case .run(let request)? = runStep else { return XCTFail("expected run step") }
+        XCTAssertEqual(request.env, expected)
+        XCTAssertEqual(request.envFiles, [])
+
+        // Serialized and parsed again, the literal `$`s stay literal.
+        let reparseURL = url.deletingLastPathComponent().appendingPathComponent("roundtrip.yml")
+        try composeYAML(from: spec).write(to: reparseURL, atomically: true, encoding: .utf8)
+        let reparsed = try await makeService().parse(url: reparseURL)
+        XCTAssertEqual(reparsed.services[0].environment, expected)
+    }
+
+    func testDotEnvUsesEnvFileSyntaxAndTheShellWins() async throws {
+        setenv("MICROPOD_DOTENV_SHELL", "from-shell", 1)
+        defer { unsetenv("MICROPOD_DOTENV_SHELL") }
+        let spec = try await makeService().parse(
+            url: try envFileFixture(
+                """
+                services:
+                  web:
+                    image: "nginx:${TAG}"
+                    environment:
+                      SHELL_VALUE: ${MICROPOD_DOTENV_SHELL}
+                """,
+                files: [".env": "TAG=\"1.27\" # pinned\nMICROPOD_DOTENV_SHELL=from-dotenv\n"]))
+        XCTAssertEqual(spec.services[0].image, "nginx:1.27")
+        XCTAssertEqual(spec.services[0].environment, ["SHELL_VALUE=from-shell"])
+    }
+}
+
+// MARK: - env_file errors and warnings
+
+extension ComposeServiceTests {
+    /// A malformed env file fails with its path and line number, never with
+    /// a value: env files hold secrets, and the error reaches CI logs.
+    func testEnvFileErrorsCarryNoValues() async throws {
+        let secret = "hunter2-s3cret"
+        let cases: [(name: String, format: String, contents: String, want: String)] = [
+            (
+                "unexpected character", "", "OK=1\nBAD!KEY=\(secret)\n",
+                "line 2: unexpected character \"!\" in a variable name"
+            ),
+            (
+                "unterminated quote", "", "OK=1\nKEY=\"\(secret)\nMORE=\(secret)\n",
+                "line 2: unterminated quoted value of KEY"
+            ),
+            ("raw without a name", "raw", "OK=1\n=\(secret)\n", "line 2: no variable name"),
+            ("raw key with whitespace", "raw", "\(secret) \(secret)=x\n", "line 1: variable name contains whitespace"),
+            ("raw line without =", "raw", "OK=1\n\n\(secret) \(secret)\n", "line 3: variable name contains whitespace"),
+        ]
+        for testCase in cases {
+            let format = testCase.format.isEmpty ? "" : ", format: \(testCase.format)"
+            let message = try await parseError(
+                """
+                services:
+                  web:
+                    image: nginx
+                    env_file: [{path: app.env\(format)}]
+                """, files: ["app.env": testCase.contents])
+            XCTAssertFalse(
+                message.contains("hunter2") || message.contains("s3cret"),
+                "\(testCase.name): the error quotes the file's value: \(message)")
+            XCTAssertTrue(message.contains(testCase.want), "\(testCase.name): \(message)")
+            XCTAssertTrue(message.contains("/app.env"), "\(testCase.name): names the path: \(message)")
+        }
+    }
+
+    /// In single quotes `\'` is an escaped quote and other backslashes stay:
+    /// compose-go v2.17.0 and Compose's documentation (`VAR='Let\'s go!'` is
+    /// `Let's go!`).
+    func testSingleQuotedEscapedQuote() async throws {
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file: app.env
+            """, files: ["app.env": #"QUOTE='it\'s'"# + "\n" + #"BACKSLASH='a\b\n'"# + "\n"])
+        XCTAssertEqual(env, ["QUOTE=it's", #"BACKSLASH=a\b\n"#])
+    }
+
+    /// Exactly `env_file: [{path: x, required: false, format: raw}]`: read
+    /// when the file is there, skipped when it is not.
+    func testEnvFileOptionalRawExactForm() async throws {
+        let yaml = """
+            services:
+              web:
+                image: nginx
+                env_file: [{path: x, required: false, format: raw}]
+            """
+        let present = try await environment(yaml, files: ["x": "RAW=\"kept\" $NOT\n"])
+        XCTAssertEqual(present, [#"RAW="kept" $NOT"#])
+        let absent = try await environment(yaml, files: [:])
+        XCTAssertEqual(absent, [])
+    }
+
+    /// A plain `$VAR` or `${VAR}` nothing sets is docker compose's warning,
+    /// once per name and naming the variable only; a default is not warned.
+    func testUnsetVariablesAreWarnings() async throws {
+        let url = try envFileFixture(
+            """
+            services:
+              web:
+                image: nginx:${MICROPOD_TEST_UNSET_TAG}
+                env_file: app.env
+                environment:
+                  AGAIN: $MICROPOD_TEST_UNSET_TAG
+                  DEFAULTED: ${MICROPOD_TEST_UNSET_DEFAULTED:-fallback}
+            """,
+            files: ["app.env": "FROM_FILE=\"$MICROPOD_TEST_UNSET_IN_FILE\"\nALT=${MICROPOD_TEST_UNSET_ALT:+x}\n"])
+        let parsed = try await makeService().parseWithWarnings(url: url)
+        XCTAssertEqual(
+            parsed.warnings,
+            [
+                "The \"MICROPOD_TEST_UNSET_TAG\" variable is not set. Defaulting to a blank string.",
+                "The \"MICROPOD_TEST_UNSET_IN_FILE\" variable is not set. Defaulting to a blank string.",
+            ])
+        XCTAssertEqual(parsed.spec.services[0].image, "nginx:")
+    }
+
+    /// For this release a `.env` the env-file syntax rejects is a warning
+    /// (path and line number, no value) and is read line by line as before;
+    /// an `env_file` entry with the same text is an error.
+    func testMalformedDotEnvIsAWarningReadAsBefore() async throws {
+        let dotEnv = "TAG=1.27\nBAD!KEY=hunter2-s3cret\nAFTER=\"yes\"\n"
+        let url = try envFileFixture(
+            """
+            services:
+              web:
+                image: nginx:${TAG}
+                environment:
+                  AFTER: ${AFTER}
+            """, files: [".env": dotEnv])
+        let parsed = try await makeService().parseWithWarnings(url: url)
+        XCTAssertEqual(parsed.spec.services[0].image, "nginx:1.27")
+        XCTAssertEqual(parsed.spec.services[0].environment, [#"AFTER="yes""#], "read as before: quotes kept")
+        XCTAssertEqual(parsed.warnings.count, 1, "\(parsed.warnings)")
+        let warning = parsed.warnings.first ?? ""
+        XCTAssertTrue(warning.contains("/.env: line 2: unexpected character \"!\" in a variable name"), warning)
+        XCTAssertTrue(warning.contains("a later release"), warning)
+        XCTAssertFalse(warning.contains("hunter2") || warning.contains("s3cret"), warning)
+
+        let message = try await parseError(
+            """
+            services:
+              web:
+                image: nginx
+                env_file: app.env
+            """, files: ["app.env": dotEnv])
+        XCTAssertTrue(message.contains("line 2: unexpected character"), message)
+    }
+}
