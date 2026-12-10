@@ -217,6 +217,447 @@
       .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
     }
 
+    /* Bklit-inspired SVG chart components (.bc-*) */
+    .bc {
+      overflow: visible;
+    }
+    .bc-head {
+      padding: var(--space-sm) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-sm) var(--space-md);
+      flex-wrap: wrap;
+    }
+    .bc-head-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .bc-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.3;
+    }
+    .bc-subtitle {
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      line-height: 1.35;
+    }
+    .bc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .bc-legend-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
+    }
+    .bc-legend-btn:hover,
+    .bc-legend-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .bc-legend-btn--dim {
+      opacity: 0.42;
+    }
+    .bc-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-stage {
+      position: relative;
+      padding: var(--space-sm) var(--space-sm) var(--space-xs);
+      background: var(--color-paper);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+    }
+    .bc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .bc-grid-line {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+    }
+    .bc-axis-line {
+      stroke: var(--color-rule-2);
+      stroke-width: 1;
+    }
+    .bc-row-sep {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      opacity: 0.65;
+    }
+    .bc-tick {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-unit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-cat-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-commit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-h-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-sub-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-val-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-val-lbl--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-h-val {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-h-val--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-track {
+      fill: var(--color-paper-3);
+      opacity: 0.72;
+    }
+    .bc-dumbbell-track {
+      stroke: var(--color-rule);
+      stroke-width: 1.5;
+      stroke-dasharray: 2 3;
+    }
+    .bc-hover-band {
+      fill: var(--color-accent-wash);
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out);
+    }
+    .bc-group {
+      cursor: pointer;
+      outline: none;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc[data-has-active="true"] .bc-group:not([data-active="true"]) {
+      opacity: var(--bc-faded, 0.28);
+    }
+    .bc-group[data-active="true"] .bc-hover-band,
+    .bc-group:focus-visible .bc-hover-band {
+      opacity: 0.78;
+    }
+    .bc-series-dim {
+      opacity: 0.16 !important;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc-pill {
+      stroke-width: 1;
+    }
+    .bc-pill--win {
+      fill: var(--color-accent-wash);
+      stroke: var(--color-accent-2);
+    }
+    .bc-pill--warn {
+      fill: oklch(95% 0.04 27);
+      stroke: oklch(78% 0.11 27);
+    }
+    .bc-pill--neutral {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule-2);
+    }
+    .bc-pill--muted {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule);
+    }
+    .bc-pill-txt {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-pill-txt--win { fill: var(--color-accent-deep); }
+    .bc-pill-txt--warn { fill: var(--color-error); }
+    .bc-pill-txt--neutral { fill: var(--color-ink-2); }
+    .bc-pill-txt--muted { fill: var(--color-muted); }
+
+    .bc-ref-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-crosshair {
+      stroke: var(--color-accent);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .bc-pt-dot, .bc-pt-halo {
+      transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .bc-group[data-active="true"] .bc-pt-dot {
+      transform: scale(1.25);
+    }
+    .bc-group[data-active="true"] .bc-pt-halo {
+      transform: scale(1.35);
+      opacity: 0.28;
+    }
+
+    /* Concentric Radial Ring Cards (MetricRings) */
+    .bc-ring-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-xs);
+      padding: var(--space-xs);
+    }
+    @media (max-width: 44rem) {
+      .bc-ring-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bc-ring-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: var(--space-sm) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-input);
+      background: var(--color-paper);
+      transition: opacity 150ms var(--ease-out), border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+    }
+    .bc-ring-card[data-active="true"],
+    .bc-ring-card:focus-visible {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .bc-ring-svg {
+      width: 118px;
+      height: 118px;
+      display: block;
+    }
+    .bc-ring-val {
+      font-family: var(--font-display);
+      font-size: 21px;
+      font-weight: 600;
+      fill: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-sub {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-ring-title {
+      margin-top: 6px;
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.25;
+    }
+    .bc-ring-nums {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-before { color: var(--color-muted); }
+    .bc-ring-arrow { color: var(--color-rule-2); }
+    .bc-ring-after { color: var(--color-ink); font-weight: 600; }
+
+    /* Floating Bklit-style graphite tooltip */
+    .bc-tooltip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 25;
+      pointer-events: none;
+      min-width: 196px;
+      max-width: 290px;
+      padding: 10px 12px;
+      border-radius: var(--radius-card);
+      background: var(--color-graphite);
+      color: var(--color-graphite-ink);
+      border: 1px solid var(--color-graphite-rule);
+      box-shadow: 0 10px 28px -6px oklch(15% 0.03 262 / 0.36);
+      font-size: 12px;
+      line-height: 1.4;
+      transition: transform 90ms var(--ease-out);
+    }
+    .bc-tip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .bc-tip-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      color: var(--color-graphite-ink);
+    }
+    .bc-tip-badge {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-tip-badge--win {
+      background: oklch(52% 0.19 258 / 0.28);
+      color: oklch(86% 0.09 252);
+    }
+    .bc-tip-badge--warn {
+      background: oklch(54% 0.19 27 / 0.32);
+      color: oklch(88% 0.09 27);
+    }
+    .bc-tip-badge--neutral,
+    .bc-tip-badge--muted {
+      background: oklch(100% 0 0 / 0.09);
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-sub {
+      margin-top: 2px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-rows {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--color-graphite-rule);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bc-tip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .bc-tip-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-graphite-muted);
+      font-size: 11.5px;
+    }
+    .bc-tip-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-tip-val {
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-graphite-ink);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .bc-tip-row--win .bc-tip-val {
+      font-weight: 600;
+      color: #fff;
+    }
+    .bc-tip-meta {
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-footer {
+      padding: var(--space-xs) var(--space-md);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+    }
+
+    /* Subtle calm entrance motion (respects reduced-motion) */
+    .bc--will-enter .bc-anim-v {
+      transform: scaleY(0);
+    }
+    .bc--entered .bc-anim-v {
+      transform: scaleY(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-anim-h {
+      transform: scaleX(0);
+    }
+    .bc--entered .bc-anim-h {
+      transform: scaleX(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-circ);
+    }
+    .bc--entered .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-off);
+      transition: stroke-dashoffset 520ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bc--will-enter .bc-anim-v,
+      .bc--will-enter .bc-anim-h { transform: none; }
+      .bc--will-enter .bc-ring-arc { stroke-dashoffset: var(--bc-ring-off); }
+    }
+
     .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
     .sg-item {
       padding: var(--space-md);
@@ -356,7 +797,7 @@
 <p>The big multipliers are honest but need the caveat attached: list and image reads are served from a read-through cache with a 1 s TTL bound, so they&#x27;re effectively <code>memcpy</code> of an encoded body. Docker Desktop&#x27;s <code>images/json</code> walks its storage layer every call. The cache is a real engineering choice with real guardrails (reads only; mutations always resolve fresh) — it&#x27;s covered in detail in <a href="/micropod/blog/micropod-optimizations/">the optimizations post</a>. The uncached paths matter too: <code>inspect</code> at 0.5 ms is a genuine in-process lookup, not a spawn.</p>
 <p><code>system df</code> is the outlier worth a sentence: Docker Desktop takes nine seconds because its <code>df</code> walks the overlay filesystem inside its VM; Micropod joins three cached lists in-process.</p>
 <h2>Lifecycle — split down the middle</h2>
-<figure class="fig pc"><figcaption class="fig-title pc-head"><span>lifecycle — p50 (ms), per-phase scale</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>micropod</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>docker</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">create</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:86.72566371681415%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">39.2 ms</span><span class="pc-val ">45.2 ms</span></div><span class="pc-ratio"></span></div><div class="pc-row"><span class="pc-label">start</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:13.156899810964081%"></div></div></div><div class="pc-vals"><span class="pc-val ">529 ms</span><span class="pc-val pc-win">69.6 ms</span></div><span class="pc-ratio">7.6x</span></div><div class="pc-row"><span class="pc-label">exec create</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:36%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">0.9 ms</span><span class="pc-val ">2.5 ms</span></div><span class="pc-ratio">2.8x</span></div><div class="pc-row"><span class="pc-label">exec start</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:26.81258549931601%"></div></div></div><div class="pc-vals"><span class="pc-val ">73.1 ms</span><span class="pc-val pc-win">19.6 ms</span></div><span class="pc-ratio">3.7x</span></div><div class="pc-row"><span class="pc-label">logs</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:16.25441696113074%"></div></div></div><div class="pc-vals"><span class="pc-val ">28.3 ms</span><span class="pc-val pc-win">4.6 ms</span></div><span class="pc-ratio">6.2x</span></div><div class="pc-row"><span class="pc-label">stop</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:3.466154584733557%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">72.2 ms</span><span class="pc-val ">2,083 ms</span></div><span class="pc-ratio">29x</span></div><div class="pc-row"><span class="pc-label">rm</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:38.56115107913669%"></div></div></div><div class="pc-vals"><span class="pc-val ">69.5 ms</span><span class="pc-val pc-win">26.8 ms</span></div><span class="pc-ratio">2.6x</span></div><div class="pc-row"><span class="pc-label">roundtrip</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:37.211367673179396%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">838 ms</span><span class="pc-val ">2,252 ms</span></div><span class="pc-ratio">2.7x</span></div></div></figure>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">lifecycle — p50 (ms), per-phase scale</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>micropod</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>docker</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 410" role="img" aria-label="lifecycle — p50 (ms), per-phase scale"><defs><linearGradient id="bc-bar-s9d2ux-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-s9d2ux-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient></defs><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;create&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;-13.3%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;39.2 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;docker&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;45.2 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.07512195121951219"><rect x="6" y="16" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="62" x2="726" y2="62" class="bc-row-sep"></line><text x="14" y="42" class="bc-h-lbl"><tspan x="14" dy="0">create</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="24" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,24 L511.5575221238938,24 Q515.5575221238938,24 515.5575221238938,28 L515.5575221238938,32 Q515.5575221238938,36 511.5575221238938,36 L186,36 Z" fill="url(#bc-bar-s9d2ux-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 30px;--bc-delay:0ms"></path><text x="652" y="34" text-anchor="end" class="bc-h-val bc-h-val--win">39.2 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="40" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,40 L562,40 Q566,40 566,44 L566,48 Q566,52 562,52 L186,52 Z" fill="url(#bc-bar-s9d2ux-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 46px;--bc-delay:20ms"></path><text x="652" y="50" text-anchor="end" class="bc-h-val">45.2 ms</text></g><g class="bc-delta-tag"><rect x="662" y="28" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="41.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">-13.3%</text></g><rect x="6" y="14" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;start&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;7.6x slower&quot;,&quot;badgeTone&quot;:&quot;muted&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;529 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;docker&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;69.6 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.19219512195121952"><rect x="6" y="64" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="110" x2="726" y2="110" class="bc-row-sep"></line><text x="14" y="90" class="bc-h-lbl"><tspan x="14" dy="0">start</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="72" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,72 L562,72 Q566,72 566,76 L566,80 Q566,84 562,84 L186,84 Z" fill="url(#bc-bar-s9d2ux-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 78px;--bc-delay:35ms"></path><text x="652" y="82" text-anchor="end" class="bc-h-val">529 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="88" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,88 L231.9962192816635,88 Q235.9962192816635,88 235.9962192816635,92 L235.9962192816635,96 Q235.9962192816635,100 231.9962192816635,100 L186,100 Z" fill="url(#bc-bar-s9d2ux-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 94px;--bc-delay:55ms"></path><text x="652" y="98" text-anchor="end" class="bc-h-val bc-h-val--win">69.6 ms</text></g><g class="bc-delta-tag"><rect x="662" y="76" width="64" height="20" rx="10" class="bc-pill bc-pill--muted"></rect><text x="694" y="89.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--muted">7.6x slower</text></g><rect x="6" y="62" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;exec create&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;2.78x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;0.9 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;docker&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;2.5 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.3092682926829268"><rect x="6" y="112" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="158" x2="726" y2="158" class="bc-row-sep"></line><text x="14" y="138" class="bc-h-lbl"><tspan x="14" dy="0">exec create</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="120" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,120 L318.79999999999995,120 Q322.79999999999995,120 322.79999999999995,124 L322.79999999999995,128 Q322.79999999999995,132 318.79999999999995,132 L186,132 Z" fill="url(#bc-bar-s9d2ux-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 126px;--bc-delay:70ms"></path><text x="652" y="130" text-anchor="end" class="bc-h-val bc-h-val--win">0.9 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="136" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,136 L562,136 Q566,136 566,140 L566,144 Q566,148 562,148 L186,148 Z" fill="url(#bc-bar-s9d2ux-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 142px;--bc-delay:90ms"></path><text x="652" y="146" text-anchor="end" class="bc-h-val">2.5 ms</text></g><g class="bc-delta-tag"><rect x="662" y="124" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="137.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.78x</text></g><rect x="6" y="110" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;exec start&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;3.73x slower&quot;,&quot;badgeTone&quot;:&quot;muted&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;73.1 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;docker&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;19.6 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.4263414634146342"><rect x="6" y="160" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="206" x2="726" y2="206" class="bc-row-sep"></line><text x="14" y="186" class="bc-h-lbl"><tspan x="14" dy="0">exec start</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="168" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,168 L562,168 Q566,168 566,172 L566,176 Q566,180 562,180 L186,180 Z" fill="url(#bc-bar-s9d2ux-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 174px;--bc-delay:105ms"></path><text x="652" y="178" text-anchor="end" class="bc-h-val">73.1 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="184" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,184 L283.88782489740083,184 Q287.88782489740083,184 287.88782489740083,188 L287.88782489740083,192 Q287.88782489740083,196 283.88782489740083,196 L186,196 Z" fill="url(#bc-bar-s9d2ux-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 190px;--bc-delay:125ms"></path><text x="652" y="194" text-anchor="end" class="bc-h-val bc-h-val--win">19.6 ms</text></g><g class="bc-delta-tag"><rect x="662" y="172" width="64" height="20" rx="10" class="bc-pill bc-pill--muted"></rect><text x="694" y="185.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--muted">3.73x slower</text></g><rect x="6" y="158" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="4" data-tooltip="{&quot;title&quot;:&quot;logs&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;6.15x slower&quot;,&quot;badgeTone&quot;:&quot;muted&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;28.3 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;docker&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;4.6 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.5434146341463415"><rect x="6" y="208" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="254" x2="726" y2="254" class="bc-row-sep"></line><text x="14" y="234" class="bc-h-lbl"><tspan x="14" dy="0">logs</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="216" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,216 L562,216 Q566,216 566,220 L566,224 Q566,228 562,228 L186,228 Z" fill="url(#bc-bar-s9d2ux-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 222px;--bc-delay:140ms"></path><text x="652" y="226" text-anchor="end" class="bc-h-val">28.3 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="232" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,232 L243.7667844522968,232 Q247.7667844522968,232 247.7667844522968,236 L247.7667844522968,240 Q247.7667844522968,244 243.7667844522968,244 L186,244 Z" fill="url(#bc-bar-s9d2ux-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 238px;--bc-delay:160ms"></path><text x="652" y="242" text-anchor="end" class="bc-h-val bc-h-val--win">4.6 ms</text></g><g class="bc-delta-tag"><rect x="662" y="220" width="64" height="20" rx="10" class="bc-pill bc-pill--muted"></rect><text x="694" y="233.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--muted">6.15x slower</text></g><rect x="6" y="206" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="5" data-tooltip="{&quot;title&quot;:&quot;stop&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;28.9x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;72.2 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;docker&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;2,083 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.6604878048780488"><rect x="6" y="256" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="302" x2="726" y2="302" class="bc-row-sep"></line><text x="14" y="282" class="bc-h-lbl"><tspan x="14" dy="0">stop</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="264" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,264 L195.1713874219875,264 Q199.1713874219875,264 199.1713874219875,268 L199.1713874219875,272 Q199.1713874219875,276 195.1713874219875,276 L186,276 Z" fill="url(#bc-bar-s9d2ux-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 270px;--bc-delay:175ms"></path><text x="652" y="274" text-anchor="end" class="bc-h-val bc-h-val--win">72.2 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="280" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,280 L562,280 Q566,280 566,284 L566,288 Q566,292 562,292 L186,292 Z" fill="url(#bc-bar-s9d2ux-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 286px;--bc-delay:195ms"></path><text x="652" y="290" text-anchor="end" class="bc-h-val">2,083 ms</text></g><g class="bc-delta-tag"><rect x="662" y="268" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="281.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">28.9x</text></g><rect x="6" y="254" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="6" data-tooltip="{&quot;title&quot;:&quot;rm&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;2.59x slower&quot;,&quot;badgeTone&quot;:&quot;muted&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;69.5 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;docker&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;26.8 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.7775609756097561"><rect x="6" y="304" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="350" x2="726" y2="350" class="bc-row-sep"></line><text x="14" y="330" class="bc-h-lbl"><tspan x="14" dy="0">rm</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="312" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,312 L562,312 Q566,312 566,316 L566,320 Q566,324 562,324 L186,324 Z" fill="url(#bc-bar-s9d2ux-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 318px;--bc-delay:210ms"></path><text x="652" y="322" text-anchor="end" class="bc-h-val">69.5 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="328" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,328 L328.53237410071944,328 Q332.53237410071944,328 332.53237410071944,332 L332.53237410071944,336 Q332.53237410071944,340 328.53237410071944,340 L186,340 Z" fill="url(#bc-bar-s9d2ux-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 334px;--bc-delay:230ms"></path><text x="652" y="338" text-anchor="end" class="bc-h-val bc-h-val--win">26.8 ms</text></g><g class="bc-delta-tag"><rect x="662" y="316" width="64" height="20" rx="10" class="bc-pill bc-pill--muted"></rect><text x="694" y="329.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--muted">2.59x slower</text></g><rect x="6" y="302" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="7" data-tooltip="{&quot;title&quot;:&quot;roundtrip&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;2.69x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;838 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;docker&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;2,252 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.8946341463414634"><rect x="6" y="352" width="728" height="44" rx="6" class="bc-hover-band"></rect><text x="14" y="378" class="bc-h-lbl"><tspan x="14" dy="0">roundtrip</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="360" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,360 L323.4031971580817,360 Q327.4031971580817,360 327.4031971580817,364 L327.4031971580817,368 Q327.4031971580817,372 323.4031971580817,372 L186,372 Z" fill="url(#bc-bar-s9d2ux-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 366px;--bc-delay:245ms"></path><text x="652" y="370" text-anchor="end" class="bc-h-val bc-h-val--win">838 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="376" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,376 L562,376 Q566,376 566,380 L566,384 Q566,388 562,388 L186,388 Z" fill="url(#bc-bar-s9d2ux-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 382px;--bc-delay:265ms"></path><text x="652" y="386" text-anchor="end" class="bc-h-val">2,252 ms</text></g><g class="bc-delta-tag"><rect x="662" y="364" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="377.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.69x</text></g><rect x="6" y="350" width="728" height="48" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
 <p>The headline number holds up: a complete create→start→exec→logs→stop→rm roundtrip is 2.7x faster, and it&#x27;s dominated by <code>stop</code>. Docker Desktop honors the full 2-second grace period waiting for a SIGTERM handshake that a naive <code>sleep</code>-PID-1 container will never answer. Micropod&#x27;s shim executes stop as the runtime&#x27;s atomic instant-stop — which is also the honest way to treat a runtime where SIGTERM delivery to PID 1 is unreliable anyway.</p>
 <h2>The honest losses</h2>
 <p><code>start</code> at 529 vs 70 ms is the structural gap, and it isn&#x27;t shim overhead — it&#x27;s the price of the isolation model. Docker Desktop&#x27;s <code>start</code> is a process spawn inside one warm, shared Linux VM. Micropod&#x27;s <code>start</code> is a real micro-VM: VM create, kernel boot, DHCP lease, virtiofs rootfs attach, init. That ~0.5–1.0 s is the floor of actually giving every container its own kernel.</p>
@@ -364,7 +805,7 @@
 <p><code>exec</code>, <code>logs</code>, <code>rm</code> at ~30–75 ms each pay ~1 CLI spawn (~15–80 ms measured per <code>Process</code> invocation into <code>container-apiserver</code>). That&#x27;s a structural floor unless a persistent apiserver session replaces per-call spawns — it&#x27;s on the backlog.</p>
 <p><strong>10x concurrent lifecycles: 6.5–9 s vs 2.62 s</strong> is the loss that matters most for CI fleets. Ten parallel VM boots contend for CPU — boots are compute-bound and degrade under machine load. If you&#x27;re sizing a fleet, physical cores ÷ 2 is the sane concurrency default, and pre-pulling the image matrix removes the network from the equation entirely.</p>
 <h2>Idle footprint</h2>
-<figure class="fig pc"><figcaption class="fig-title pc-head"><span>idle RSS (MB) — global scale</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>micropod</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>docker desktop</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">idle, 1 container</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:13.585209003215434%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">169 MB</span><span class="pc-val ">1,244 MB</span></div><span class="pc-ratio">7.4x</span></div></div></figure>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">idle RSS (MB) — global scale</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>micropod</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>docker desktop</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 104" role="img" aria-label="idle RSS (MB) — global scale"><defs><linearGradient id="bc-bar-12rkgqi-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-12rkgqi-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient></defs><g class="bc-grid"><g><line x1="186" y1="24" x2="186" y2="78" class="bc-axis-line"></line><text x="186" y="96" text-anchor="start" class="bc-tick">0</text></g><g><line x1="312.66666666666663" y1="24" x2="312.66666666666663" y2="78" class="bc-grid-line"></line><text x="312.66666666666663" y="96" text-anchor="middle" class="bc-tick">500</text></g><g><line x1="439.3333333333333" y1="24" x2="439.3333333333333" y2="78" class="bc-grid-line"></line><text x="439.3333333333333" y="96" text-anchor="middle" class="bc-tick">1,000</text></g><g><line x1="566" y1="24" x2="566" y2="78" class="bc-grid-line"></line><text x="566" y="96" text-anchor="end" class="bc-tick">1,500</text></g><text x="566" y="18" text-anchor="end" class="bc-unit-lbl">MB (lower wins)</text></g><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;idle, 1 container&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;7.36x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;169 MB&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;docker desktop&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;1,244 MB&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.43076923076923074"><rect x="6" y="30" width="728" height="44" rx="6" class="bc-hover-band"></rect><text x="14" y="56" class="bc-h-lbl"><tspan x="14" dy="0">idle, 1 container</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="38" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,38 L224.81333333333333,38 Q228.81333333333333,38 228.81333333333333,42 L228.81333333333333,46 Q228.81333333333333,50 224.81333333333333,50 L186,50 Z" fill="url(#bc-bar-12rkgqi-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 44px;--bc-delay:0ms"></path><text x="652" y="48" text-anchor="end" class="bc-h-val bc-h-val--win">169 MB</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="54" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,54 L497.1466666666667,54 Q501.1466666666667,54 501.1466666666667,58 L501.1466666666667,62 Q501.1466666666667,66 497.1466666666667,66 L186,66 Z" fill="url(#bc-bar-12rkgqi-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 60px;--bc-delay:20ms"></path><text x="652" y="64" text-anchor="end" class="bc-h-val">1,244 MB</text></g><g class="bc-delta-tag"><rect x="662" y="42" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="55.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">7.36x</text></g><rect x="6" y="28" width="728" height="48" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
 <p>Docker Desktop idles at 7.4x the memory — and the Micropod number is deliberately conservative: it counts the shared Apple <code>containermanagerd</code> and apiserver processes plus a running alpine VM, not just Micropod&#x27;s own ~30 MB of helpers. On a 16 GB laptop running an IDE, a browser, and a simulator, that&#x27;s a gigabyte you get back.</p>
 <h2>Where that leaves you</h2>
 <p>If your workload is API-shaped — dashboards, agents polling state, testcontainers spinning databases per suite — Micropod is strictly faster and much lighter. If your workload is many parallel cold starts, Docker&#x27;s shared-VM model wins today, and closing that gap means warm-start work (keep-alive machines already exec at ~0.1 s) rather than pretending the boot doesn&#x27;t exist.</p>
@@ -397,5 +838,6 @@ $ bash scripts/bench_runtime.sh idle    # RSS sums — intrusive, stops both run
       </div>
     </div>
   </footer>
+  <script defer src="../../blog/charts.js"></script>
 </body>
 </html>
