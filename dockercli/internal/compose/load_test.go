@@ -111,3 +111,62 @@ func TestComposeRefusesRemoteIncludesAndExtends(t *testing.T) {
 		})
 	}
 }
+
+// env_file's long syntax with `format: raw` loads as docker compose loads
+// it: raw values verbatim, a later file over an earlier one, a missing
+// optional file skipped, and environment over all of them.
+func TestComposeEnvFileRawFormat(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"compose.yaml": "services:\n" +
+			"  web:\n" +
+			"    image: busybox:1.36.1\n" +
+			"    env_file:\n" +
+			"      - path: raw.env\n" +
+			"        format: raw\n" +
+			"      - path: missing.env\n" +
+			"        required: false\n" +
+			"      - default.env\n" +
+			"    environment:\n" +
+			"      OVERRIDE: from-environment\n",
+		"raw.env":     "QUOTED=\"a b\"\nDOLLAR=$HOME\\x\nOVERRIDE=raw\nLATER=raw\n  # comment\nINHERITED\nUNSET\n",
+		"default.env": "LATER=\"default\"\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := Load(context.Background(), Options{
+		Files: []string{filepath.Join(dir, "compose.yaml")},
+		Env:   []string{"HOME=/home/test", "INHERITED=from-host"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"QUOTED":    `"a b"`,
+		"DOLLAR":    `$HOME\x`,
+		"OVERRIDE":  "from-environment",
+		"LATER":     "default",
+		"INHERITED": "from-host",
+	}
+	env := p.Services["web"].Environment
+	for key, value := range want {
+		if got := env[key]; got == nil || *got != value {
+			t.Errorf("%s = %v, want %q (environment %v)", key, got, value, envList(env))
+		}
+	}
+	if _, ok := env["UNSET"]; ok {
+		t.Errorf("UNSET is set (%v): a bare key with no value is left out", envList(env))
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"),
+		[]byte("services:\n  web:\n    image: busybox:1.36.1\n    env_file:\n      - path: raw.env\n        format: yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(context.Background(), Options{Files: []string{filepath.Join(dir, "compose.yaml")}, Env: []string{}}, nil); err == nil ||
+		!strings.Contains(err.Error(), `unsupported env_file format "yaml"`) {
+		t.Fatalf("load with format yaml: %v, want unsupported env_file format", err)
+	}
+}

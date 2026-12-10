@@ -95,7 +95,11 @@ private func serviceDict(_ service: Micropod_V1_ComposeServiceSpec) -> [String: 
             return "\(host)\(port.containerPort)\(proto)"
         }
     }
-    if !service.environment.isEmpty { dict["environment"] = service.environment }
+    if !service.environment.isEmpty {
+        // The environment is resolved (env_file values included, which may
+        // hold a literal `$`); `$$` keeps it literal when the YAML is read again.
+        dict["environment"] = service.environment.map { $0.replacingOccurrences(of: "$", with: "$$") }
+    }
     if !service.volumes.isEmpty { dict["volumes"] = service.volumes }
     if !service.commands.isEmpty {
         dict["command"] = service.commands.count == 1 ? service.commands[0] : service.commands
@@ -191,7 +195,7 @@ public struct ComposeService: @preconcurrency ComposeServing {
             throw MicropodError.message("Compose file is not a YAML mapping")
         }
         let baseURL = url.deletingLastPathComponent()
-        let env = loadEnvironment(from: baseURL)
+        let env = try loadEnvironment(from: baseURL)
 
         var spec = Micropod_V1_ComposeSpec()
         spec.path = url.path
@@ -200,7 +204,7 @@ public struct ComposeService: @preconcurrency ComposeServing {
         if let services = yaml["services"] as? [String: Any] {
             for (name, raw) in services.sorted(by: { $0.key < $1.key }) {
                 guard let raw = raw as? [String: Any] else { continue }
-                spec.services.append(parseService(name: name, raw: raw, baseURL: baseURL, env: env))
+                spec.services.append(try parseService(name: name, raw: raw, baseURL: baseURL, env: env))
             }
         }
 
@@ -259,74 +263,42 @@ public struct ComposeService: @preconcurrency ComposeServing {
         return spec
     }
 
-    /// Loads interpolation variables: process environment first, then `.env`.
-    private func loadEnvironment(from baseURL: URL) -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
-        let envURL = baseURL.appendingPathComponent(".env")
-        if let contents = try? String(contentsOf: envURL, encoding: .utf8) {
-            for line in contents.split(separator: "\n") {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-                let parts = trimmed.split(separator: "=", maxSplits: 1)
-                if parts.count == 2 {
-                    env[String(parts[0])] = String(parts[1])
-                }
-            }
+    /// Loads interpolation variables, as Compose does: the process
+    /// environment, then the project's `.env` for what the process does not
+    /// set. `.env` is read with the env-file syntax `env_file` uses.
+    private func loadEnvironment(from baseURL: URL) throws -> [String: String] {
+        let process = ProcessInfo.processInfo.environment
+        var env = process
+        let envPath = baseURL.appendingPathComponent(".env").path
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: envPath, isDirectory: &isDirectory), !isDirectory.boolValue
+        else { return env }
+        var dotEnv = ComposeEnvironment()
+        do {
+            try ComposeEnvFile.load(
+                ComposeEnvFileEntry(path: envPath, required: false), into: &dotEnv, lookup: { process[$0] })
+        } catch let error as ComposeEnvFileError {
+            throw MicropodError.message("Compose project environment: \(error.message)")
+        }
+        for (key, value) in dotEnv.pairs where process[key] == nil {
+            env[key] = value
         }
         return env
     }
 
-    /// `${VAR}`, `${VAR:-default}`, `${VAR-default}` and `$VAR` interpolation.
+    /// Compose interpolation of a Compose file value: `$VAR`, `${VAR}`,
+    /// `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}`,
+    /// `${VAR:?err}`/`${VAR?err}` (the variable, or empty) and `$$` for `$`.
     static func interpolate(_ value: String, env: [String: String]) -> String {
-        var result = ""
-        var index = value.startIndex
-        while index < value.endIndex {
-            if value[index] == "$" {
-                let next = value.index(after: index)
-                if next < value.endIndex, value[next] == "{" {
-                    if let close = value[next...].firstIndex(of: "}") {
-                        let expression = String(value[value.index(after: next)..<close])
-                        index = value.index(after: close)
-                        result += resolveExpression(expression, env: env)
-                        continue
-                    }
-                }
-                if next < value.endIndex, value[next].isLetter || value[next] == "_" {
-                    var end = next
-                    while end < value.endIndex, value[end].isLetter || value[end].isNumber || value[end] == "_" {
-                        end = value.index(after: end)
-                    }
-                    let key = String(value[next..<end])
-                    index = end
-                    result += env[key] ?? ""
-                    continue
-                }
-            }
-            result.append(value[index])
-            index = value.index(after: index)
-        }
-        return result
-    }
-
-    private static func resolveExpression(_ expression: String, env: [String: String]) -> String {
-        for separator in [":-", "-"] {
-            if let range = expression.range(of: separator) {
-                let key = String(expression[..<range.lowerBound])
-                let defaultValue = String(expression[range.upperBound...])
-                if let value = env[key], !value.isEmpty || separator == "-" {
-                    return value
-                }
-                return defaultValue
-            }
-        }
-        return env[expression] ?? ""
+        // Not strict: nothing throws.
+        (try? ComposeInterpolation.substitute(value, strict: false, lookup: { env[$0] })) ?? value
     }
 
     private func interpolate(_ value: String, env: [String: String]) -> String {
         Self.interpolate(value, env: env)
     }
 
-    private func parseService(name: String, raw: [String: Any], baseURL: URL, env: [String: String])
+    private func parseService(name: String, raw: [String: Any], baseURL: URL, env: [String: String]) throws
         -> Micropod_V1_ComposeServiceSpec
     {
         var service = Micropod_V1_ComposeServiceSpec()
@@ -397,38 +369,10 @@ public struct ComposeService: @preconcurrency ComposeServing {
             service.ports = ports.compactMap { parsePort($0) }
         }
 
-        if let envFile = raw["env_file"] {
-            let files = stringList(envFile)
-            for file in files {
-                let resolved = resolvePath(interpolate(file, env: env), relativeTo: specPath(from: baseURL))
-                guard let contents = try? String(contentsOfFile: resolved, encoding: .utf8) else { continue }
-                for line in contents.split(separator: "\n") {
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-                    let parts = trimmed.split(separator: "=", maxSplits: 1)
-                    if parts.count == 2 {
-                        let key = String(parts[0])
-                        let value = interpolate(String(parts[1]), env: env)
-                        // env_file entries come first; `environment` overrides.
-                        if !service.environment.contains(where: { $0.hasPrefix("\(key)=") }) {
-                            service.environment.append("\(key)=\(value)")
-                        }
-                    }
-                }
-            }
-        }
-
-        if let environment = raw["environment"] {
-            switch environment {
-            case let dict as [String: Any]:
-                for (key, value) in dict.sorted(by: { $0.key < $1.key }) {
-                    let interpolated = interpolate("\(value)", env: env)
-                    service.environment.append("\(key)=\(interpolated)")
-                }
-            case let list as [String]:
-                service.environment = list.map { interpolate($0, env: env) }
-            default: break
-            }
+        do {
+            service.environment = try resolveEnvironment(raw: raw, baseURL: baseURL, env: env)
+        } catch let error as ComposeEnvFileError {
+            throw MicropodError.message("Compose service \"\(name)\": \(error.message)")
         }
 
         if let volumes = raw["volumes"] as? [Any] {
@@ -518,6 +462,55 @@ public struct ComposeService: @preconcurrency ComposeServing {
             }
         }
         return service
+    }
+
+    /// The service's container environment, as Compose resolves it: the
+    /// `env_file` entries in order (a later file overrides an earlier one),
+    /// then `environment` over them. A key keeps the position it first
+    /// appeared at. A bare `KEY` in `environment` takes its value from the
+    /// project environment; with none it stays bare and still overrides the
+    /// env files, as in docker compose.
+    private func resolveEnvironment(raw: [String: Any], baseURL: URL, env: [String: String]) throws -> [String] {
+        var explicit: [(key: String, value: String?)] = []
+        switch raw["environment"] {
+        case let dict as [String: Any]:
+            // Swift Dictionaries lose YAML declaration order; sort for determinism.
+            for (key, value) in dict.sorted(by: { $0.key < $1.key }) {
+                explicit.append((key, value is NSNull ? env[key] : interpolate("\(value)", env: env)))
+            }
+        case let list as [Any]:
+            for item in list {
+                let entry = interpolate("\(item)", env: env)
+                if let equals = entry.unicodeScalars.firstIndex(of: "=") {
+                    let key = String(entry.unicodeScalars[..<equals])
+                    let value = String(entry.unicodeScalars[entry.unicodeScalars.index(after: equals)...])
+                    explicit.append((key, value))
+                } else {
+                    explicit.append((entry, env[entry]))
+                }
+            }
+        default: break
+        }
+
+        var resolved = ComposeEnvironment()
+        if let envFile = raw["env_file"] {
+            let entries = try ComposeEnvFile.entries(
+                envFile,
+                interpolate: { interpolate($0, env: env) },
+                resolvePath: { resolvePath($0, relativeTo: specPath(from: baseURL)) })
+            var explicitValues: [String: String] = [:]
+            for (key, value) in explicit { explicitValues[key] = value }
+            // What an env file's interpolation and bare `KEY` lines see first:
+            // the project environment, then the service's `environment`.
+            let lookup: (String) -> String? = { env[$0] ?? explicitValues[$0] }
+            for entry in entries {
+                try ComposeEnvFile.load(entry, into: &resolved, lookup: lookup)
+            }
+        }
+        for (key, value) in explicit {
+            resolved.set(key, value)
+        }
+        return resolved.list
     }
 
     private func specPath(from baseURL: URL) -> String {
