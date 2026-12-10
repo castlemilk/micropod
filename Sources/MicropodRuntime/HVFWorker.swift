@@ -414,7 +414,7 @@ public struct HVFWorkerLaunchSpec: Sendable, Equatable {
         let options = try HVFKernelArguments.parse(extraKernelArgs)
         var parts = [
             "quiet",
-            "console=ttyAMA0",
+            "console=hvc0",
             "rcupdate.rcu_expedited=1",
             "psi=1",
             "cgroup.memory=nokmem,nosocket",

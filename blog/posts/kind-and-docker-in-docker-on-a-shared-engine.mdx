@@ -107,6 +107,27 @@ Round 1 ran at load averages of 11 to 53 and holds every engine's slowest one-no
 
 ## Timings
 
+<BarChart
+  title="Four-engine stock kind comparison on Gamma (8 vCPU, 16 GiB, median of 11 rounds)"
+  subtitle="Seconds, lower is better. Click any engine in the legend to isolate its bars; hover any group for exact four-engine timings."
+  footer="Micropod ded6407fa vs OrbStack 2.2.5, Docker Desktop 4.101.0, and Colima 0.10.3 on Apple M5 Max running live CI."
+  unit="s"
+  orientation="vertical"
+  higherIsBetter={false}
+  series={[
+    { key: "mp", label: "Micropod" },
+    { key: "orb", label: "OrbStack 2.2.5" },
+    { key: "dd", label: "Docker Desktop" },
+    { key: "col", label: "Colima 0.10.3" },
+  ]}
+  data={[
+    { label: "1-node create", mp: 8.3, orb: 11.6, dd: 9.9, col: 9.5, badge: "Fastest 8/11" },
+    { label: "1-node Ready", mp: 25.2, orb: 29.9, dd: 25.8, col: 26.7, badge: "11/11 vs Orb" },
+    { label: "3-node create", mp: 18.8, orb: 22.5, dd: 19.9, col: 20.2, badge: "Fastest 7/11" },
+    { label: "3-node Ready", mp: 31.6, orb: 35.4, dd: 31.5, col: 32.5, badge: "10/11 vs Orb" },
+  ]}
+/>
+
 <DataTable
   title="Medians, seconds, lower is better (11 rounds; 19 for docker-in-docker)"
   columns={["Step", "Micropod", "OrbStack 2.2.5", "Docker Desktop 4.101.0", "Colima 0.10.3"]}

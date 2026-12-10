@@ -640,6 +640,9 @@ public enum SandboxVM {
         _ options: Options,
         progress: @Sendable (String) -> Void = { _ in }
     ) async throws -> Int32 {
+        if HVFSandboxVM.canRun(options), let assets = HVFSandboxVM.resolveAssets() {
+            return try await HVFSandboxVM.run(options, assets: assets, progress: progress)
+        }
         let trace = Trace()
         let id = "sbx-" + UUID().uuidString.lowercased().prefix(12)
         let runDir = runsDir.appendingPathComponent(id)

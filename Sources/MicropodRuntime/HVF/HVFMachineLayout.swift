@@ -797,6 +797,13 @@ public enum HVFVMMCommand {
     /// pressure. A configured `psi=` (machine.json `kernelArguments`) comes
     /// later and wins.
     public static let pressureBootArgument = "psi=1"
+    /// Enables the proven guest kernel & network perf sysctls (`vm.compaction_proactiveness=0`,
+    /// `vm.watermark_boost_factor=0`, `vm.overcommit_memory=1`, `sched_rt_runtime_us=1000000`,
+    /// `rmem_max`/`wmem_max=7500000`, `nf_conntrack_max=327680`) on every HVF machine.
+    public static let perfSysctlsBootArgument = "micropod.ci_sysctls=perf"
+    public static let swiotlbBootArgument = "swiotlb=noforce"
+    public static let powerEfficientWorkqueueBootArgument = "workqueue.power_efficient=1"
+    public static let rcuExpeditedBootArgument = "rcupdate.rcu_expedited=1"
     /// machine.json `amd64` "off": the guest engine registers no x86-64
     /// interpreter, and refuses linux/amd64 naming this setting
     /// (guest/runner/emulation_linux.go).
@@ -875,6 +882,10 @@ public enum HVFVMMCommand {
         }
         args += ["--cmdline-append", kernelLogLevelBootArgument]
         args += ["--cmdline-append", pressureBootArgument]
+        args += ["--cmdline-append", perfSysctlsBootArgument]
+        args += ["--cmdline-append", swiotlbBootArgument]
+        args += ["--cmdline-append", powerEfficientWorkqueueBootArgument]
+        args += ["--cmdline-append", rcuExpeditedBootArgument]
         if config.amd64 == "off" { args += ["--cmdline-append", amd64OffBootArgument] }
         for argument in config.kernelArguments { args += ["--cmdline-append", argument] }
         if osDiskFlushFlag, let osDiskFlush = config.osDiskFlush {

@@ -217,6 +217,447 @@
       .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
     }
 
+    /* Bklit-inspired SVG chart components (.bc-*) */
+    .bc {
+      overflow: visible;
+    }
+    .bc-head {
+      padding: var(--space-sm) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-sm) var(--space-md);
+      flex-wrap: wrap;
+    }
+    .bc-head-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .bc-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.3;
+    }
+    .bc-subtitle {
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      line-height: 1.35;
+    }
+    .bc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .bc-legend-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
+    }
+    .bc-legend-btn:hover,
+    .bc-legend-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .bc-legend-btn--dim {
+      opacity: 0.42;
+    }
+    .bc-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-stage {
+      position: relative;
+      padding: var(--space-sm) var(--space-sm) var(--space-xs);
+      background: var(--color-paper);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+    }
+    .bc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .bc-grid-line {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+    }
+    .bc-axis-line {
+      stroke: var(--color-rule-2);
+      stroke-width: 1;
+    }
+    .bc-row-sep {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      opacity: 0.65;
+    }
+    .bc-tick {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-unit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-cat-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-commit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-h-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-sub-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-val-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-val-lbl--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-h-val {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-h-val--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-track {
+      fill: var(--color-paper-3);
+      opacity: 0.72;
+    }
+    .bc-dumbbell-track {
+      stroke: var(--color-rule);
+      stroke-width: 1.5;
+      stroke-dasharray: 2 3;
+    }
+    .bc-hover-band {
+      fill: var(--color-accent-wash);
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out);
+    }
+    .bc-group {
+      cursor: pointer;
+      outline: none;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc[data-has-active="true"] .bc-group:not([data-active="true"]) {
+      opacity: var(--bc-faded, 0.28);
+    }
+    .bc-group[data-active="true"] .bc-hover-band,
+    .bc-group:focus-visible .bc-hover-band {
+      opacity: 0.78;
+    }
+    .bc-series-dim {
+      opacity: 0.16 !important;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc-pill {
+      stroke-width: 1;
+    }
+    .bc-pill--win {
+      fill: var(--color-accent-wash);
+      stroke: var(--color-accent-2);
+    }
+    .bc-pill--warn {
+      fill: oklch(95% 0.04 27);
+      stroke: oklch(78% 0.11 27);
+    }
+    .bc-pill--neutral {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule-2);
+    }
+    .bc-pill--muted {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule);
+    }
+    .bc-pill-txt {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-pill-txt--win { fill: var(--color-accent-deep); }
+    .bc-pill-txt--warn { fill: var(--color-error); }
+    .bc-pill-txt--neutral { fill: var(--color-ink-2); }
+    .bc-pill-txt--muted { fill: var(--color-muted); }
+
+    .bc-ref-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-crosshair {
+      stroke: var(--color-accent);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .bc-pt-dot, .bc-pt-halo {
+      transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .bc-group[data-active="true"] .bc-pt-dot {
+      transform: scale(1.25);
+    }
+    .bc-group[data-active="true"] .bc-pt-halo {
+      transform: scale(1.35);
+      opacity: 0.28;
+    }
+
+    /* Concentric Radial Ring Cards (MetricRings) */
+    .bc-ring-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-xs);
+      padding: var(--space-xs);
+    }
+    @media (max-width: 44rem) {
+      .bc-ring-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bc-ring-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: var(--space-sm) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-input);
+      background: var(--color-paper);
+      transition: opacity 150ms var(--ease-out), border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+    }
+    .bc-ring-card[data-active="true"],
+    .bc-ring-card:focus-visible {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .bc-ring-svg {
+      width: 118px;
+      height: 118px;
+      display: block;
+    }
+    .bc-ring-val {
+      font-family: var(--font-display);
+      font-size: 21px;
+      font-weight: 600;
+      fill: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-sub {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-ring-title {
+      margin-top: 6px;
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.25;
+    }
+    .bc-ring-nums {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-before { color: var(--color-muted); }
+    .bc-ring-arrow { color: var(--color-rule-2); }
+    .bc-ring-after { color: var(--color-ink); font-weight: 600; }
+
+    /* Floating Bklit-style graphite tooltip */
+    .bc-tooltip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 25;
+      pointer-events: none;
+      min-width: 196px;
+      max-width: 290px;
+      padding: 10px 12px;
+      border-radius: var(--radius-card);
+      background: var(--color-graphite);
+      color: var(--color-graphite-ink);
+      border: 1px solid var(--color-graphite-rule);
+      box-shadow: 0 10px 28px -6px oklch(15% 0.03 262 / 0.36);
+      font-size: 12px;
+      line-height: 1.4;
+      transition: transform 90ms var(--ease-out);
+    }
+    .bc-tip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .bc-tip-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      color: var(--color-graphite-ink);
+    }
+    .bc-tip-badge {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-tip-badge--win {
+      background: oklch(52% 0.19 258 / 0.28);
+      color: oklch(86% 0.09 252);
+    }
+    .bc-tip-badge--warn {
+      background: oklch(54% 0.19 27 / 0.32);
+      color: oklch(88% 0.09 27);
+    }
+    .bc-tip-badge--neutral,
+    .bc-tip-badge--muted {
+      background: oklch(100% 0 0 / 0.09);
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-sub {
+      margin-top: 2px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-rows {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--color-graphite-rule);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bc-tip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .bc-tip-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-graphite-muted);
+      font-size: 11.5px;
+    }
+    .bc-tip-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-tip-val {
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-graphite-ink);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .bc-tip-row--win .bc-tip-val {
+      font-weight: 600;
+      color: #fff;
+    }
+    .bc-tip-meta {
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-footer {
+      padding: var(--space-xs) var(--space-md);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+    }
+
+    /* Subtle calm entrance motion (respects reduced-motion) */
+    .bc--will-enter .bc-anim-v {
+      transform: scaleY(0);
+    }
+    .bc--entered .bc-anim-v {
+      transform: scaleY(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-anim-h {
+      transform: scaleX(0);
+    }
+    .bc--entered .bc-anim-h {
+      transform: scaleX(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-circ);
+    }
+    .bc--entered .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-off);
+      transition: stroke-dashoffset 520ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bc--will-enter .bc-anim-v,
+      .bc--will-enter .bc-anim-h { transform: none; }
+      .bc--will-enter .bc-ring-arc { stroke-dashoffset: var(--bc-ring-off); }
+    }
+
     .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
     .sg-item {
       padding: var(--space-md);
@@ -353,7 +794,7 @@
 <h2>The read-through cache is the whole game</h2>
 <p>The first <code>/metrics</code> dump after a bench run was unflattering: the cache was serving HTTP reads but internal service calls were bypassing it — <code>image list --verbose</code> spawned 111 times, <code>list --all</code> 118 times, one <code>container inspect</code> per inspect request. <code>info</code>, <code>system df</code>, and <code>resolveID</code> all spawned fresh CLIs to answer questions whose answers were already in memory.</p>
 <p>The fix is a two-tier read-through cache — a decoded model tier and an encoded-body tier — with synchronous invalidation on every mutation, an events-loop invalidation on state transitions, and a 1 s TTL bound for out-of-band changes.</p>
-<figure class="fig pc"><figcaption class="fig-title pc-head"><span>p50 (ms) — before / after the cache</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>before</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>after</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">list</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:6.41025641025641%"></div></div></div><div class="pc-vals"><span class="pc-val ">39 ms</span><span class="pc-val pc-win">2.5 ms</span></div><span class="pc-ratio">16x</span></div><div class="pc-row"><span class="pc-label">images</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:14.615384615384613%"></div></div></div><div class="pc-vals"><span class="pc-val ">13 ms</span><span class="pc-val pc-win">1.9 ms</span></div><span class="pc-ratio">6.8x</span></div><div class="pc-row"><span class="pc-label">info</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:2%"></div></div></div><div class="pc-vals"><span class="pc-val ">280 ms</span><span class="pc-val pc-win">0.4 ms</span></div><span class="pc-ratio">700x</span></div><div class="pc-row"><span class="pc-label">df</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:2%"></div></div></div><div class="pc-vals"><span class="pc-val ">287 ms</span><span class="pc-val pc-win">3 ms</span></div><span class="pc-ratio">96x</span></div><div class="pc-row"><span class="pc-label">inspect</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:3.125%"></div></div></div><div class="pc-vals"><span class="pc-val ">16 ms</span><span class="pc-val pc-win">0.5 ms</span></div><span class="pc-ratio">32x</span></div></div></figure>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">p50 (ms) — before / after the cache</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>before</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>after</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 266" role="img" aria-label="p50 (ms) — before / after the cache"><defs><linearGradient id="bc-bar-1169hho-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-1169hho-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient></defs><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;list&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;15.6x slower&quot;,&quot;badgeTone&quot;:&quot;muted&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;39 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;after&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;2.5 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.11578947368421051"><rect x="6" y="16" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="62" x2="726" y2="62" class="bc-row-sep"></line><text x="14" y="42" class="bc-h-lbl"><tspan x="14" dy="0">list</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="24" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,24 L562,24 Q566,24 566,28 L566,32 Q566,36 562,36 L186,36 Z" fill="url(#bc-bar-1169hho-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 30px;--bc-delay:0ms"></path><text x="652" y="34" text-anchor="end" class="bc-h-val">39 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="40" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,40 L206.35897435897436,40 Q210.35897435897436,40 210.35897435897436,44 L210.35897435897436,48 Q210.35897435897436,52 206.35897435897436,52 L186,52 Z" fill="url(#bc-bar-1169hho-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 46px;--bc-delay:20ms"></path><text x="652" y="50" text-anchor="end" class="bc-h-val bc-h-val--win">2.5 ms</text></g><g class="bc-delta-tag"><rect x="662" y="28" width="64" height="20" rx="10" class="bc-pill bc-pill--muted"></rect><text x="694" y="41.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--muted">15.6x slower</text></g><rect x="6" y="14" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;images&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;6.84x slower&quot;,&quot;badgeTone&quot;:&quot;muted&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;13 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;after&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;1.9 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.2962406015037594"><rect x="6" y="64" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="110" x2="726" y2="110" class="bc-row-sep"></line><text x="14" y="90" class="bc-h-lbl"><tspan x="14" dy="0">images</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="72" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,72 L562,72 Q566,72 566,76 L566,80 Q566,84 562,84 L186,84 Z" fill="url(#bc-bar-1169hho-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 78px;--bc-delay:35ms"></path><text x="652" y="82" text-anchor="end" class="bc-h-val">13 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="88" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,88 L237.53846153846155,88 Q241.53846153846155,88 241.53846153846155,92 L241.53846153846155,96 Q241.53846153846155,100 237.53846153846155,100 L186,100 Z" fill="url(#bc-bar-1169hho-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 94px;--bc-delay:55ms"></path><text x="652" y="98" text-anchor="end" class="bc-h-val bc-h-val--win">1.9 ms</text></g><g class="bc-delta-tag"><rect x="662" y="76" width="64" height="20" rx="10" class="bc-pill bc-pill--muted"></rect><text x="694" y="89.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--muted">6.84x slower</text></g><rect x="6" y="62" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;info&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;700x slower&quot;,&quot;badgeTone&quot;:&quot;muted&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;280 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;after&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;0.4 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.4766917293233083"><rect x="6" y="112" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="158" x2="726" y2="158" class="bc-row-sep"></line><text x="14" y="138" class="bc-h-lbl"><tspan x="14" dy="0">info</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="120" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,120 L562,120 Q566,120 566,124 L566,128 Q566,132 562,132 L186,132 Z" fill="url(#bc-bar-1169hho-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 126px;--bc-delay:70ms"></path><text x="652" y="130" text-anchor="end" class="bc-h-val">280 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="136" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,136 L186,136 Q190,136 190,140 L190,144 Q190,148 186,148 L186,148 Z" fill="url(#bc-bar-1169hho-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 142px;--bc-delay:90ms"></path><text x="652" y="146" text-anchor="end" class="bc-h-val bc-h-val--win">0.4 ms</text></g><g class="bc-delta-tag"><rect x="662" y="124" width="64" height="20" rx="10" class="bc-pill bc-pill--muted"></rect><text x="694" y="137.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--muted">700x slower</text></g><rect x="6" y="110" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;df&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;95.7x slower&quot;,&quot;badgeTone&quot;:&quot;muted&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;287 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;after&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;3 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.6571428571428571"><rect x="6" y="160" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="206" x2="726" y2="206" class="bc-row-sep"></line><text x="14" y="186" class="bc-h-lbl"><tspan x="14" dy="0">df</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="168" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,168 L562,168 Q566,168 566,172 L566,176 Q566,180 562,180 L186,180 Z" fill="url(#bc-bar-1169hho-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 174px;--bc-delay:105ms"></path><text x="652" y="178" text-anchor="end" class="bc-h-val">287 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="184" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,184 L186,184 Q190,184 190,188 L190,192 Q190,196 186,196 L186,196 Z" fill="url(#bc-bar-1169hho-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 190px;--bc-delay:125ms"></path><text x="652" y="194" text-anchor="end" class="bc-h-val bc-h-val--win">3 ms</text></g><g class="bc-delta-tag"><rect x="662" y="172" width="64" height="20" rx="10" class="bc-pill bc-pill--muted"></rect><text x="694" y="185.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--muted">95.7x slower</text></g><rect x="6" y="158" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="4" data-tooltip="{&quot;title&quot;:&quot;inspect&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;32.0x slower&quot;,&quot;badgeTone&quot;:&quot;muted&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;16 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;after&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;0.5 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.8375939849624061"><rect x="6" y="208" width="728" height="44" rx="6" class="bc-hover-band"></rect><text x="14" y="234" class="bc-h-lbl"><tspan x="14" dy="0">inspect</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="216" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,216 L562,216 Q566,216 566,220 L566,224 Q566,228 562,228 L186,228 Z" fill="url(#bc-bar-1169hho-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 222px;--bc-delay:140ms"></path><text x="652" y="226" text-anchor="end" class="bc-h-val">16 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="232" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,232 L193.875,232 Q197.875,232 197.875,236 L197.875,240 Q197.875,244 193.875,244 L186,244 Z" fill="url(#bc-bar-1169hho-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 238px;--bc-delay:160ms"></path><text x="652" y="242" text-anchor="end" class="bc-h-val bc-h-val--win">0.5 ms</text></g><g class="bc-delta-tag"><rect x="662" y="220" width="64" height="20" rx="10" class="bc-pill bc-pill--muted"></rect><text x="694" y="233.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--muted">32.0x slower</text></g><rect x="6" y="206" width="728" height="48" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
 <p>The guardrails are what make this honest rather than fast-looking: the cache only serves reads — every mutation resolves against a fresh list. <code>MICROPOD_SHIM_CACHE_DISABLE=1</code> measures the cacheless floor, and the bench&#x27;s <code>--baseline</code> flag fails on &gt;20% p50 regression so the wins can&#x27;t silently rot. After the fix: 237 hits / 38 misses (86%), <code>image list</code> spawns 111→6, <code>list --all</code> 118→8.</p>
 <h2>APFS clonefile: zero-cost copies everywhere</h2>
 <p>Apple&#x27;s filesystem does copy-on-write at the directory level, and Micropod leans on it in three places:</p>
@@ -394,5 +835,6 @@
       </div>
     </div>
   </footer>
+  <script defer src="../../blog/charts.js"></script>
 </body>
 </html>

@@ -390,6 +390,57 @@ extension ComposeServiceTests {
         XCTAssertEqual(db?.dependsOn, ["web"])
         XCTAssertEqual(db?.dependsOnConditions["web"], "service_healthy")
     }
+
+    func testStartUpBatchesImageListAndRunsPullsInParallel() async throws {
+        let logFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("compose-parallel-log-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: logFile) }
+
+        let executable = try executableFixture(
+            """
+            #!/bin/sh
+            echo "$@" >> "\(logFile.path)"
+            if [ "$1" = "image" ] && [ "$2" = "list" ]; then
+                echo '[{"id":"img1","configuration":{"name":"present:1"},"variants":[]}]'
+                exit 0
+            fi
+            if [ "$1" = "image" ] && [ "$2" = "pull" ]; then
+                sleep 0.25
+                exit 0
+            fi
+            exit 0
+            """)
+        defer { try? FileManager.default.removeItem(at: executable) }
+
+        let service = ComposeService(client: ContainerCLIClient(executableURL: executable))
+        let plan = ComposePlan(
+            steps: [
+                .pull(image: "present:1", force: false),
+                .pull(image: "missing:a", force: false),
+                .pull(image: "missing:b", force: false),
+                .pull(image: "missing:c", force: false),
+            ],
+            composeName: "parallel-stack")
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        var events: [String] = []
+        for try await event in service.up(plan: plan) {
+            events.append(event)
+        }
+        let elapsed = start.duration(to: clock.now)
+
+        XCTAssertTrue(events.contains("Image present:1 already present"))
+        XCTAssertTrue(events.contains("Pulled missing:a"))
+        XCTAssertTrue(events.contains("Pulled missing:b"))
+        XCTAssertTrue(events.contains("Pulled missing:c"))
+        // 3 × 250ms pulls running concurrently should finish well under 650ms (serial would be >750ms).
+        XCTAssertLessThan(elapsed, .milliseconds(650), "expected concurrent pulls, took \(elapsed)")
+
+        let log = try String(contentsOf: logFile, encoding: .utf8)
+        let listCalls = log.split(separator: "\n").filter { $0.contains("image list") }
+        XCTAssertEqual(listCalls.count, 1, "expected one cached image list call across 4 pull steps, got \(listCalls)")
+    }
 }
 
 // MARK: - env_file

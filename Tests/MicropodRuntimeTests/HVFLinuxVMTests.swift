@@ -1,0 +1,92 @@
+import Foundation
+import MicropodCore
+import MicropodRuntime
+import Testing
+
+@Suite("HVF Linux VM & Fast Sandbox")
+struct HVFLinuxVMTests {
+    @Test("HVFVsockExecClient encodes binary frames, resize, and signals in network byte order")
+    func execFrameEncoding() throws {
+        let payload = Data("hello".utf8)
+        let frame = HVFVsockExecClient.encodeFrame(type: 0x02, payload: payload)
+        #expect(frame.count == 10)
+        #expect(frame[0] == 0x02)
+        #expect(Array(frame[1..<5]) == [0, 0, 0, 5])
+        #expect(Data(frame[5..<10]) == payload)
+
+        let resize = HVFVsockExecClient.encodeResize(cols: 120, rows: 40)
+        #expect(resize.count == 9)
+        #expect(resize[0] == 0x04)
+        #expect(Array(resize[5..<9]) == [0, 120, 0, 40])
+
+        let sig = HVFVsockExecClient.encodeSignal(9)
+        #expect(sig.count == 9)
+        #expect(sig[0] == 0x05)
+        #expect(Array(sig[5..<9]) == [0, 0, 0, 9])
+    }
+
+    @Test("HVFSandboxVM routes compatible runs to HVF and falls back to VZ for VZ-only options")
+    func sandboxRouting() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mp-hvf-sbx-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let vmm = dir.appendingPathComponent("micropod-vmm")
+        let kernel = dir.appendingPathComponent("Image")
+        let initrd = dir.appendingPathComponent("mp-hvf-init.cpio")
+        try Data("#!/bin/sh\n".utf8).write(to: vmm)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vmm.path)
+        try Data("k".utf8).write(to: kernel)
+        try Data("i".utf8).write(to: initrd)
+
+        let env = [
+            "MICROPOD_HVF_SANDBOX_VMM": vmm.path,
+            "MICROPOD_HVF_SANDBOX_KERNEL": kernel.path,
+            "MICROPOD_HVF_SANDBOX_INITRD": initrd.path,
+        ]
+        var opts = SandboxVM.Options(base: .image("alpine:latest"))
+        #expect(HVFSandboxVM.canRun(opts, environment: env))
+
+        var vzEnv = env
+        vzEnv["MICROPOD_SANDBOX_BACKEND"] = "vz"
+        #expect(!HVFSandboxVM.canRun(opts, environment: vzEnv))
+
+        opts.rootlessDocker = true
+        #expect(!HVFSandboxVM.canRun(opts, environment: env))
+        opts.rootlessDocker = false
+
+        opts.network = true
+        opts.exposeHost = [8080]
+        #expect(HVFSandboxVM.canRun(opts, environment: env))
+
+        opts.egress = EgressPolicy(allowHosts: ["example.com"], secrets: [])
+        #expect(!HVFSandboxVM.canRun(opts, environment: env))
+    }
+
+    @Test("HVFLinuxVMManager resolves distro aliases, validates names, and persists configs")
+    func linuxVMConfigLifecycle() throws {
+        #expect(HVFLinuxVMManager.resolveDistroImage("ubuntu") == "ubuntu:24.04")
+        #expect(HVFLinuxVMManager.resolveDistroImage("debian") == "debian:bookworm")
+        #expect(HVFLinuxVMManager.resolveDistroImage("alpine") == "alpine:latest")
+        #expect(HVFLinuxVMManager.resolveDistroImage("fedora") == "fedora:41")
+        #expect(HVFLinuxVMManager.resolveDistroImage("arch") == "archlinux:latest")
+        #expect(HVFLinuxVMManager.resolveDistroImage("ghcr.io/foo/bar:1") == "ghcr.io/foo/bar:1")
+
+        try HVFLinuxVMManager.validateName("dev-box.1")
+        #expect(throws: Error.self) { try HVFLinuxVMManager.validateName("../escape") }
+        #expect(throws: Error.self) { try HVFLinuxVMManager.validateName("") }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mp-vms-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mgr = HVFLinuxVMManager(root: dir)
+        let cfg = HVFLinuxVMManager.Config(name: "ubuntu-dev", image: "ubuntu:24.04", cpus: 4, memoryMiB: 4096)
+        try mgr.saveConfig(cfg)
+        let loaded = try mgr.loadConfig("ubuntu-dev")
+        #expect(loaded.name == "ubuntu-dev")
+        #expect(loaded.cpus == 4)
+        #expect(loaded.memoryMiB == 4096)
+        let listed = mgr.list()
+        #expect(listed.count == 1)
+        #expect(listed[0].state == "stopped")
+    }
+}

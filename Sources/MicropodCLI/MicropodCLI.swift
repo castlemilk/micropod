@@ -75,6 +75,9 @@ struct MicropodCLI {
         if args.first == "sandbox" {
             exit(await SandboxCommands.main(Array(args.dropFirst())))
         }
+        if args.first == "vm" || args.first == "vms" {
+            exit(await VMCommands.main(Array(args.dropFirst())))
+        }
         // Global flags may come before the command (`micropod --json machine status`).
         if let cache = CacheCommands.route(args) {
             exit(await CacheCommands.main(cache.args, json: cache.json))
@@ -266,7 +269,9 @@ struct MicropodCLI {
           share mount|list|inspect|sync|gc   synchronized file shares
           build-cache stats|inspect        content-addressed build contexts
           machines [--json]                  runtime VMs (create/run/stop/rm for keep-alive CI)
-          sandbox run|checkpoint             ephemeral micro-VM per command (CI fast path)
+          sandbox run|checkpoint             ephemeral micro-VM per command (fast HVF path, VZ fallback)
+          vm create|ls|start|stop|shell|exec|snapshot|clone|rm
+                                             persistent fast HVF Linux VMs (ubuntu/debian/alpine/fedora/arch)
           runtime ls|use|enable|disable      execution engines: hvf (the default on a fresh install),
                                              sandbox, docker, ci, and apple (opt-in on a fresh install:
                                              `micropod runtime enable apple`)

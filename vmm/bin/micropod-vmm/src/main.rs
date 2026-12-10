@@ -22,8 +22,8 @@ Usage: micropod-vmm (--kernel <Image> | --restore-from <dir>) [--initrd <cpio>]
   [--allow-host-port PORT] [--host-reach refuse|allow]
   [--cpus N] [--memory-mib N] [--cmdline STR] [--cmdline-append STR]
   [--snapshot-trigger <path> --snapshot-out <dir> [--snapshot-and-exit]]
-  [--quiet] [--console-log <path>] [--json-summary] [--timeout S]
-  [--shutdown-timeout S] [--parent-pid PID]
+  [--interactive] [--no-console] [--quiet] [--console-log <path>] [--json-summary]
+  [--timeout S] [--shutdown-timeout S] [--parent-pid PID]
 
 --disk-flush is the host sync both disks run when the guest flushes (its ext4
 journal commits): barrier (default) F_BARRIERFSYNC, writes persist in order
@@ -224,11 +224,13 @@ fn main() {
     let mut num_vcpus: u32 = 4;
     let mut memory_mib: usize = 512;
     let mut cmdline = String::from(
-        "earlycon=pl011,mmio32,0x09000000 console=ttyAMA0 rcupdate.rcu_expedited=1 \
+        "console=hvc0 quiet rcupdate.rcu_expedited=1 \
          cgroup.memory=nokmem,nosocket slab_min_order=2 swiotlb=noforce \
          workqueue.power_efficient=1 panic=-1",
     );
     let mut enable_balloon = true;
+    let mut enable_console = true;
+    let mut interactive_console = false;
     let mut enable_net = true;
     let mut enable_published_net = false;
     let mut published_mtu: u16 = 9000;
@@ -337,6 +339,8 @@ fn main() {
                 };
             }
             "--no-balloon" => enable_balloon = false,
+            "--no-console" => enable_console = false,
+            "--interactive" | "-i" => interactive_console = true,
             "--no-net" => enable_net = false,
             "--quiet" => echo_console = false,
             "--json-summary" => json_summary = true,
@@ -503,6 +507,8 @@ fn main() {
         vsock_exposes,
         shares,
         echo_console,
+        enable_console,
+        interactive_console,
         timeout_secs,
         snapshot_trigger,
         snapshot_out,

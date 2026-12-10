@@ -51,6 +51,7 @@
         <a href="#engine">Shared HVF engine</a>
         <span class="docs-nav-group">Workloads</span>
         <a href="#sandboxes">VM sandboxes</a>
+        <a href="#linux-vms">Persistent Linux VMs</a>
         <a href="#runners">GitHub Actions runners</a>
         <a href="#caches">15-tool shared caches</a>
         <span class="docs-nav-group">Operations</span>
@@ -95,11 +96,14 @@ $ docker run --rm --platform linux/amd64 ubuntu:24.04 uname -m</pre>
           </div>
         </section>
 
-        <section class="docs-section" id="sandboxes" data-doc-topic="sandbox vm isolation egress tls secret mitm snapshot cow fork checkpoint">
+        <section class="docs-section" id="sandboxes" data-doc-topic="sandbox vm isolation egress tls secret mitm snapshot cow fork checkpoint hvf vz">
           <h2>VM sandboxes</h2>
-          <p>When workloads run untrusted code or autonomous agents, <code>micropod sandbox</code> allocates a separate micro-VM instead of sharing the container kernel. Snapshots save sparse memory via <code>mincore(2)</code> and clone over APFS copy-on-write in 10.7 ms median.</p>
+          <p>When workloads run untrusted code or autonomous agents, <code>micropod sandbox</code> allocates a separate micro-VM instead of sharing the container kernel. Ephemeral runs default to Micropod’s HVF backend (171.7 ms median on Apple M5 Max, 2.03x faster than Apple VZ) and automatically fall back to Apple VZ for host-side TLS secret substitution, <code>--allow-host</code> MITM egress, <code>-p</code> port publishing, or <code>--rootless-docker</code> (or when <code>MICROPOD_SANDBOX_BACKEND=vz</code> is set). Warm checkpoints save sparse memory via <code>mincore(2)</code> and clone over APFS copy-on-write in 10.7 ms median.</p>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Run an isolated sandbox with host-side TLS secret substitution</span>
+<pre><span class="c-dim"># Fast ephemeral HVF sandbox (defaults to HVF; 2.03x faster than Apple VZ)</span>
+$ micropod sandbox run golang:1.27.4 -- go test ./...
+
+<span class="c-dim"># Run an isolated sandbox with host-side TLS secret substitution (auto VZ fallback)</span>
 $ micropod sandbox run --allow-net \
     --allow-host api.openai.com --allow-host registry.npmjs.org \
     --secret OPENAI_API_KEY=OPENAI_API_KEY@api.openai.com \
@@ -110,6 +114,23 @@ $ micropod sandbox checkpoint create warm-node --allow-net node:22 -- npm ci
 $ micropod sandbox run --from warm-node -- node script.js</pre>
           </div>
           <p>Host-side TLS substitution injects real credentials on outbound requests matching the allowlist while exposing only placeholder tokens inside the guest, so compromised guest code cannot exfiltrate raw API keys.</p>
+        </section>
+
+        <section class="docs-section" id="linux-vms" data-doc-topic="linux vm persistent micropod vm create exec shell snapshot clone stop start rm inspect apfs hvf pl031 psci">
+          <h2>Persistent Linux VMs</h2>
+          <p><code>micropod vm</code> manages persistent, standalone Linux VMs directly on <code>micropod-vmm</code> with APFS copy-on-write sparse ext4 root disks, VirtioConsole (<code>hvc0</code>), ARM PL031 real-time clock, FDT <code>rng-seed</code>, <code>PSCI_CPU_OFF</code> hotplug, and vsock-backed <code>exec</code>/<code>shell</code>. A running 4 vCPU, 2 GiB Debian VM cold-boots in 154 to 273 ms internal, snapshots in 26.6 ms, stops gracefully via PSCI in 80.1 ms, and idles at 0.252% host CPU and 20.6 interrupt wakeups/s.</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Create and boot a persistent Debian Linux VM from any OCI image</span>
+$ micropod vm create devbox golang:1.27.4 --disk 8
+$ micropod vm exec devbox -- uname -a
+$ micropod vm shell devbox
+
+<span class="c-dim"># APFS copy-on-write snapshot, clone, and lifecycle</span>
+$ micropod vm snapshot devbox clean
+$ micropod vm clone devbox devbox2 --snapshot clean
+$ micropod vm ls --json
+$ micropod vm stop devbox &amp;&amp; micropod vm rm --force devbox devbox2</pre>
+          </div>
         </section>
 
         <section class="docs-section" id="runners" data-doc-topic="github actions runners docker socket testcontainers ryuk delegated family">

@@ -19,7 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{DescBuf, GuestMemory, IrqLine, VirtQueue, VirtioBackend};
+use crate::{
+    DescBuf, GuestMemory, IrqLine, VIRTIO_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC, VirtQueue,
+    VirtioBackend,
+};
 
 pub const HOST_CID: u64 = 2;
 pub const GUEST_CID: u64 = 3;
@@ -495,7 +498,9 @@ impl MuxInner {
         if let (Some(mem), Some(rxq)) = (self.mem.as_ref(), self.rx_queue.as_mut()) {
             loop {
                 let Some(head) = rxq.pop_into(mem, &mut self.rx_desc_scratch) else {
-                    // Guest RX ring momentarily dry -> spill remainder into rx_pending
+                    // Guest RX ring momentarily dry -> arm avail_event so refill kicks us!
+                    rxq.arm_notify(mem);
+                    // Spill remainder into rx_pending
                     hdr.len = payload.len() as u32;
                     self.rx_pending.push_back(RxPending {
                         hdr,
@@ -536,13 +541,27 @@ impl MuxInner {
     }
 
     #[inline]
-    fn raise_irq_if_wanted(&self) {
-        if let (Some(mem), Some(rxq), Some(irq)) =
-            (self.mem.as_ref(), self.rx_queue.as_ref(), self.irq.as_ref())
-            && rxq.guest_wants_irq(mem)
+    fn raise_irq_if_wanted(&mut self) {
+        if let (Some(mem), Some(rxq), Some(irq)) = (
+            self.mem.as_ref(),
+            self.rx_queue.as_mut(),
+            self.irq.as_ref(),
+        ) && rxq.guest_wants_irq_mut(mem)
         {
             irq.raise_used_buffer();
         }
+    }
+
+    /// True only when at least one stream needs periodic timeout/close sweeping.
+    /// When false (empty or only healthy connected streams with open credit),
+    /// the reactor parks in `kevent` with an infinite timeout (0 idle wakeups/s).
+    #[inline]
+    fn needs_timer_sweep(&self) -> bool {
+        self.streams.values().any(|c| {
+            !c.connected
+                || c.host_full_close_at.is_some()
+                || (!c.rst_sent && c.fd >= 0 && (c.host_send_eof || c.peer_credit() == 0))
+        })
     }
 
     /// Pump readable bytes from a non-blocking host UnixStream FD into guest RX descriptors.
@@ -838,9 +857,15 @@ fn run_vsock_io_loop(
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
+        let need_sweep = inner.lock().unwrap().needs_timer_sweep();
         let ts = libc::timespec {
             tv_sec: 0,
             tv_nsec: 50_000_000,
+        };
+        let ts_ptr = if need_sweep {
+            &ts as *const libc::timespec
+        } else {
+            std::ptr::null()
         };
         let n = unsafe {
             libc::kevent(
@@ -849,7 +874,7 @@ fn run_vsock_io_loop(
                 0,
                 events.as_mut_ptr(),
                 events.len() as libc::c_int,
-                &ts,
+                ts_ptr,
             )
         };
 
@@ -952,12 +977,12 @@ fn run_vsock_io_loop(
             }
         }
 
-        // Periodic 100ms sweep:
+        // Periodic 100ms sweep (only runs when at least one stream needs it):
         // 1. Expire stalled host-initiated handshakes (> 5s without OP_RESPONSE).
         // 2. Finalize host full-closed streams with OP_RST once guest finishes reading
         //    queued host->guest bytes (or after 100ms grace period) so idle gRPC/HTTP2
         //    daemons like buildkitd never leak FDs or drain locks after client exit.
-        if last_sweep.elapsed() >= Duration::from_millis(100) {
+        if need_sweep && last_sweep.elapsed() >= Duration::from_millis(100) {
             last_sweep = Instant::now();
             let mut g = inner.lock().unwrap();
             let expired: Vec<(u32, u32)> = g
@@ -1403,7 +1428,7 @@ impl VirtioBackend for VirtioVsock {
         19
     }
     fn features(&self) -> u64 {
-        0
+        VIRTIO_F_EVENT_IDX | VIRTIO_RING_F_INDIRECT_DESC
     }
     fn num_queues(&self) -> usize {
         3 // 0 = RX, 1 = TX, 2 = Event
@@ -1512,32 +1537,41 @@ impl VirtioBackend for VirtioVsock {
             }
             1 => {
                 // Drain entire TX batch under a single lock acquisition (0 intermediate Vecs!)
+                let old_tx_used = queues[1].next_used;
                 let mut g = self.inner.lock().unwrap();
                 let mut had_tx = false;
                 let mut pushed_rx = false;
                 let mut wake_reactor = false;
-                while let Some(head) = queues[1].pop_into(mem, &mut self.tx_desc_scratch) {
-                    let (prx, wake) = Self::handle_tx_chain(
-                        &mut g,
-                        &self.tx_desc_scratch,
-                        mem,
-                        &mut self.tx_scratch,
-                    );
-                    pushed_rx |= prx;
-                    wake_reactor |= wake;
-                    queues[1].push_used(mem, head, 0);
-                    had_tx = true;
+                loop {
+                    while let Some(head) = queues[1].pop_into(mem, &mut self.tx_desc_scratch) {
+                        let (prx, wake) = Self::handle_tx_chain(
+                            &mut g,
+                            &self.tx_desc_scratch,
+                            mem,
+                            &mut self.tx_scratch,
+                        );
+                        pushed_rx |= prx;
+                        wake_reactor |= wake;
+                        queues[1].push_used(mem, head, 0);
+                        had_tx = true;
+                    }
+                    queues[1].arm_notify(mem);
+                    if !queues[1].has_avail(mem) {
+                        break;
+                    }
                 }
                 let kq = g.kq_fd;
-                let want_rx_irq = pushed_rx
-                    && g.rx_queue
-                        .as_ref()
-                        .is_some_and(|rxq| rxq.guest_wants_irq(mem));
+                if pushed_rx {
+                    g.raise_irq_if_wanted();
+                }
+                if g.needs_timer_sweep() {
+                    wake_reactor = true;
+                }
                 drop(g);
                 if wake_reactor {
                     trigger_kq_wake(kq);
                 }
-                want_rx_irq || (had_tx && queues[1].guest_wants_irq(mem))
+                had_tx && queues[1].guest_wants_irq_since(mem, old_tx_used)
             }
             _ => false,
         }

@@ -31,7 +31,7 @@
 //!   response scratch buffer (zero heap allocations on hot paths).
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::ErrorKind;
@@ -40,8 +40,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -87,10 +87,22 @@ const FUSE_ACCESS: u32 = 34;
 const FUSE_CREATE: u32 = 35;
 const FUSE_DESTROY: u32 = 38;
 const FUSE_BATCH_FORGET: u32 = 42;
+const FUSE_FALLOCATE: u32 = 43;
 const FUSE_READDIRPLUS: u32 = 44;
 const FUSE_RENAME2: u32 = 45;
 const FUSE_LSEEK: u32 = 46;
 const FUSE_STATX: u32 = 52;
+
+const FALLOC_FL_KEEP_SIZE: u32 = 0x01;
+const FALLOC_FL_PUNCH_HOLE: u32 = 0x02;
+const FALLOC_FL_ZERO_RANGE: u32 = 0x10;
+
+const STATX_BASIC_STATS: u32 = 0x0000_07ff;
+const STATX_BTIME: u32 = 0x0000_0800;
+
+const NO_NOTIFY_VQ: usize = usize::MAX;
+const DEFAULT_RW_REQUEST_QUEUES: u16 = 1;
+const DEFAULT_RO_REQUEST_QUEUES: u16 = 1;
 
 const FUSE_ASYNC_READ: u32 = 1 << 0;
 const FUSE_ATOMIC_O_TRUNC: u32 = 1 << 3;
@@ -284,11 +296,17 @@ struct FuseStat {
     mtime_nsec: i64,
     ctime: i64,
     ctime_nsec: i64,
+    btime: i64,
+    btime_nsec: i64,
     rdev: u64,
 }
 
 impl FuseStat {
     fn from_libc(st: &libc::stat) -> Self {
+        #[cfg(target_vendor = "apple")]
+        let (btime, btime_nsec) = (st.st_birthtime, st.st_birthtime_nsec);
+        #[cfg(not(target_vendor = "apple"))]
+        let (btime, btime_nsec) = (0, 0);
         Self {
             dev: st.st_dev as u64,
             ino: st.st_ino,
@@ -302,6 +320,8 @@ impl FuseStat {
             mtime_nsec: st.st_mtime_nsec,
             ctime: st.st_ctime,
             ctime_nsec: st.st_ctime_nsec,
+            btime,
+            btime_nsec,
             rdev: st.st_rdev as u64,
         }
     }
@@ -317,6 +337,9 @@ struct OpenFile {
     file: Arc<File>,
     /// Host (dev, ino) of the open file.
     identity: (u64, u64),
+    /// Opened with `O_APPEND`: macOS `pwrite`/`pwritev` ignore `O_APPEND` when an
+    /// explicit offset is supplied, so append writes must use `write`/`writev`.
+    append: bool,
 }
 
 #[derive(Clone)]
@@ -331,7 +354,7 @@ struct BulkDirEntry {
 
 struct OpenDir {
     dir_nodeid: u64,
-    dir_fd: OwnedFd,
+    dir_fd: Arc<OwnedFd>,
     listing: DirListing,
 }
 
@@ -965,6 +988,8 @@ mod darwin_bulk {
                         mtime_nsec: mtime.tv_nsec as i64,
                         ctime: ctime.tv_sec as i64,
                         ctime_nsec: ctime.tv_nsec as i64,
+                        btime: 0,
+                        btime_nsec: 0,
                         rdev,
                     },
                 });
@@ -1049,17 +1074,31 @@ const DIR_OPEN_FLAGS: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC
 /// ignores case or Unicode normalisation, a node is keyed by the name it was
 /// first bound under, and any other spelling of the entry finds it through
 /// [`FsCore::kin`] and re-keys it to the name the host stores.
-/// Hard links are separate entries, so separate nodes, of one file:
-/// they report the same inode number and share its owner (both by host
-/// identity). A node lives while the guest references it (`lookups`) or a
-/// child is addressed through it.
+/// Non-directory hard links of one host file share ONE FUSE node ID (holding
+/// additional `(parent, name)` links in `extra_links`), so Linux maps every
+/// hard link onto a single `struct inode` with native page-cache, `mmap`,
+/// `flock`, `stat`, and `O_APPEND` coherency. A node lives while the guest
+/// references it (`lookups`) or a child is addressed through it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemoveLinkResult {
+    NotFound,
+    RemovedStillAlive,
+    RemovedLastLink,
+}
+
 struct Node {
     parent: u64,
-    /// Entry name in `parent` as the host stores it (the root is `.` in itself).
+    /// Primary entry name in `parent` as the host stores it (the root is `.` in itself).
     name: CString,
+    /// Additional `(parent, name)` hard links sharing this node ID. Always empty
+    /// for directories and single-link files (zero heap allocation in the common case).
+    extra_links: Vec<(u64, CString)>,
     /// Host (dev, ino) this node is bound to (None only for the root, and
     /// for a node restored from a snapshot until it is observed again).
     identity: Option<(u64, u64)>,
+    /// Host file type (`mode & S_IFMT`), used to prevent cross-type aliasing
+    /// and enforce that directories never share hard links.
+    ifmt: u32,
     /// Entry replies the guest has not forgotten yet (FUSE `nlookup`).
     lookups: u64,
     /// Last non-root caller that saw this node, and when (ms since the share
@@ -1076,16 +1115,94 @@ struct Node {
 }
 
 impl Node {
-    fn new(parent: u64, name: CString, identity: Option<(u64, u64)>) -> Self {
+    fn new(parent: u64, name: CString, identity: Option<(u64, u64)>, ifmt: u32) -> Self {
         Self {
             parent,
             name,
+            extra_links: Vec::new(),
             identity,
+            ifmt,
             lookups: 0,
             recent_user: None,
             recent_at_ms: 0,
             content_sig: None,
             last_guest_sig: None,
+        }
+    }
+
+    #[inline]
+    fn is_dir(&self) -> bool {
+        self.ifmt == libc::S_IFDIR as u32
+    }
+
+    fn links(&self) -> impl Iterator<Item = (u64, &CStr)> {
+        std::iter::once((self.parent, self.name.as_c_str()))
+            .chain(self.extra_links.iter().map(|(p, n)| (*p, n.as_c_str())))
+    }
+
+    fn has_link(&self, parent: u64, name: &CStr) -> bool {
+        (self.parent == parent && self.name.as_c_str() == name)
+            || self
+                .extra_links
+                .iter()
+                .any(|(p, n)| *p == parent && n.as_c_str() == name)
+    }
+
+    fn has_link_in_parent(&self, parent: u64) -> bool {
+        self.parent == parent || self.extra_links.iter().any(|(p, _)| *p == parent)
+    }
+
+    fn add_link(&mut self, parent: u64, name: CString) -> bool {
+        if self.has_link(parent, &name) {
+            return false;
+        }
+        self.extra_links.push((parent, name));
+        true
+    }
+
+    fn remove_link(&mut self, parent: u64, name: &CStr) -> RemoveLinkResult {
+        if self.parent == parent && self.name.as_c_str() == name {
+            if !self.extra_links.is_empty() {
+                let (next_p, next_n) = self.extra_links.remove(0);
+                self.parent = next_p;
+                self.name = next_n;
+                RemoveLinkResult::RemovedStillAlive
+            } else {
+                // Keep `parent`/`name` intact so `remove_node` still unindexes them.
+                RemoveLinkResult::RemovedLastLink
+            }
+        } else if let Some(pos) = self
+            .extra_links
+            .iter()
+            .position(|(p, n)| *p == parent && n.as_c_str() == name)
+        {
+            self.extra_links.remove(pos);
+            RemoveLinkResult::RemovedStillAlive
+        } else {
+            RemoveLinkResult::NotFound
+        }
+    }
+
+    fn replace_link(
+        &mut self,
+        old_parent: u64,
+        old_name: &CStr,
+        new_parent: u64,
+        new_name: CString,
+    ) -> bool {
+        if self.parent == old_parent && self.name.as_c_str() == old_name {
+            self.parent = new_parent;
+            self.name = new_name;
+            true
+        } else if let Some(entry) = self
+            .extra_links
+            .iter_mut()
+            .find(|(p, n)| *p == old_parent && n.as_c_str() == old_name)
+        {
+            *entry = (new_parent, new_name);
+            true
+        } else {
+            false
         }
     }
 }
@@ -1356,13 +1473,6 @@ struct FsCore {
     no_opendir: bool,
     direct_io_requested: bool,
     direct_io_mmap: bool,
-    /// Guest kernel negotiated `FUSE_DIRECT_IO_ALLOW_MMAP` on a writable share,
-    /// allowing selective `FOPEN_DIRECT_IO` (e.g. on hardlinked regular files)
-    /// without breaking `mmap()`.
-    direct_io_mmap_capable: bool,
-    /// Host `(dev, ino)` identities observed with `nlink > 1` on a writable share,
-    /// so `invalidate_node_content` only scans sibling nodes for hardlinked files.
-    hardlink_identities: HashSet<(u64, u64)>,
     /// Optional live kqueue vnode watcher for open regular files (set when notify is active).
     kq_watcher: Option<Arc<KqueueVnodeWatcher>>,
     /// The share root, opened once. Every host access is a `*at` call on a
@@ -1380,6 +1490,11 @@ struct FsCore {
     next_nodeid: u64,
     next_fh: u64,
     nodes: HashMap<u64, Node>,
+    /// Live non-directory node by host `(dev, ino)` so hard links share one FUSE node ID.
+    by_identity: HashMap<(u64, u64), u64>,
+    /// Sum of `node.extra_links.len()` across all nodes, enforcing `limits.nodes`
+    /// across hard-link entries as well as distinct nodes.
+    extra_link_count: usize,
     /// (parent node, stored entry name) -> node.
     children: HashMap<u64, HashMap<CString, u64>>,
     /// (parent node, host identity) -> a node `parent` has for that file, to
@@ -1424,12 +1539,12 @@ struct FsCore {
     adopt_window_ms: u64,
 }
 
-struct FsQueueState {
-    queues: Vec<Option<VirtQueue>>,
-    notify_vq_idx: Option<usize>,
+struct FsSingleQueueState {
+    queue: Option<VirtQueue>,
     mem: Option<Arc<GuestMemory>>,
     irq: Option<IrqLine>,
     kicked: bool,
+    reconfig: bool,
     worker_parked: bool,
 }
 
@@ -1509,10 +1624,13 @@ struct FsWatchers {
 
 struct FsShared {
     core: Mutex<FsCore>,
+    metrics: Arc<FsMetrics>,
     workspace_metrics: Option<Arc<FsMetrics>>,
-    state: (Mutex<FsQueueState>, Condvar),
+    queues: Vec<(Mutex<FsSingleQueueState>, Condvar)>,
+    notify_vq_idx: AtomicUsize,
     notify: Mutex<FsNotifyState>,
     watchers: Mutex<Option<FsWatchers>>,
+    ro_cache_flusher_active: AtomicBool,
     paused: AtomicBool,
     shutdown: AtomicBool,
 }
@@ -1524,14 +1642,14 @@ pub struct VirtioFs {
     offer_event_idx: bool,
     offer_notify: bool,
     shared: Arc<FsShared>,
-    worker_handle: Option<thread::JoinHandle<()>>,
+    worker_handles: Vec<Option<thread::JoinHandle<()>>>,
 }
 
 impl VirtioFs {
     fn resume_notifications(&self) {
         let ready = self.shared.notify.lock().unwrap().resume();
         if ready && let Err(err) = self.shared.start_watchers() {
-            eprintln!("[virtiofs-workspace] notifications unavailable: {err}");
+            eprintln!("[virtiofs-{}] notifications unavailable: {err}", self.tag_name);
         }
     }
 
@@ -1543,11 +1661,17 @@ impl VirtioFs {
     ) -> std::io::Result<Self> {
         let count = if tag == "workspace" && !read_only {
             std::env::var_os("MICROPOD_VIRTIOFS_WORKSPACE_QUEUES")
+                .or_else(|| std::env::var_os("MICROPOD_VIRTIOFS_QUEUES"))
         } else {
-            None
+            std::env::var_os("MICROPOD_VIRTIOFS_QUEUES")
+        };
+        let default_queues = if read_only {
+            DEFAULT_RO_REQUEST_QUEUES
+        } else {
+            DEFAULT_RW_REQUEST_QUEUES
         };
         let request_queues = match count {
-            None => 1,
+            None => default_queues,
             Some(value) => value
                 .to_str()
                 .and_then(|s| s.parse::<u16>().ok())
@@ -1559,37 +1683,63 @@ impl VirtioFs {
                     )
                 })?,
         };
-        let offer_notify = if tag == "workspace" && !read_only {
-            match std::env::var_os("MICROPOD_VIRTIOFS_WORKSPACE_NOTIFY").as_deref() {
-                None => true,
-                Some(value) if value == "0" => false,
-                Some(value) if value == "1" => true,
-                Some(_) => {
-                    return Err(std::io::Error::new(
-                        ErrorKind::InvalidInput,
-                        "MICROPOD_VIRTIOFS_WORKSPACE_NOTIFY must be 0 or 1",
-                    ));
-                }
-            }
-        } else {
-            false
-        };
-        let mut device =
-            Self::with_options(tag, root, read_only, metrics, request_queues, offer_notify)?;
-        if tag == "workspace" && !read_only {
-            device.offer_event_idx =
-                match std::env::var_os("MICROPOD_VIRTIOFS_WORKSPACE_EVENT_IDX").as_deref() {
+        let offer_notify = if !read_only {
+            if tag == "workspace" {
+                match std::env::var_os("MICROPOD_VIRTIOFS_WORKSPACE_NOTIFY").as_deref() {
                     None => true,
                     Some(value) if value == "0" => false,
                     Some(value) if value == "1" => true,
                     Some(_) => {
                         return Err(std::io::Error::new(
                             ErrorKind::InvalidInput,
-                            "MICROPOD_VIRTIOFS_WORKSPACE_EVENT_IDX must be 0 or 1",
+                            "MICROPOD_VIRTIOFS_WORKSPACE_NOTIFY must be 0 or 1",
                         ));
                     }
-                };
-        }
+                }
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+        let mut device =
+            Self::with_options(tag, root, read_only, metrics, request_queues, offer_notify)?;
+        device.offer_event_idx = if tag == "workspace" && !read_only {
+            match std::env::var_os("MICROPOD_VIRTIOFS_WORKSPACE_EVENT_IDX").as_deref() {
+                None => true,
+                Some(value) if value == "0" => false,
+                Some(value) if value == "1" => true,
+                Some(_) => {
+                    return Err(std::io::Error::new(
+                        ErrorKind::InvalidInput,
+                        "MICROPOD_VIRTIOFS_WORKSPACE_EVENT_IDX must be 0 or 1",
+                    ));
+                }
+            }
+        } else {
+            true
+        };
+        Ok(device)
+    }
+
+    /// Construct a share matching an existing snapshot's exact queue layout and
+    /// negotiated features so snapshots taken on older VMM versions restore cleanly.
+    pub fn new_for_restore(
+        tag: &str,
+        root: PathBuf,
+        read_only: bool,
+        metrics: Arc<FsMetrics>,
+        snap_queues: usize,
+        snap_driver_features: u64,
+    ) -> std::io::Result<Self> {
+        let offer_notify = (snap_driver_features & VIRTIO_FS_F_NOTIFICATION) != 0;
+        let request_queues = snap_queues
+            .saturating_sub(1 + usize::from(offer_notify))
+            .clamp(1, 16) as u16;
+        let mut device =
+            Self::with_options(tag, root, read_only, metrics, request_queues, offer_notify)?;
+        device.offer_event_idx =
+            (snap_driver_features & crate::VIRTIO_F_EVENT_IDX) != 0 || !read_only;
         Ok(device)
     }
 
@@ -1613,12 +1763,28 @@ impl VirtioFs {
         offer_notify: bool,
     ) -> std::io::Result<Self> {
         let workspace_metrics = (tag == "workspace" && !read_only).then(|| metrics.clone());
-        let core = FsCore::new(tag, &root, read_only, metrics)?;
+        let core = FsCore::new(tag, &root, read_only, metrics.clone())?;
         let mut tag_bytes = [0u8; 36];
         let src = tag.as_bytes();
         let n = src.len().min(36);
         tag_bytes[..n].copy_from_slice(&src[..n]);
         let total_queues = 1 + usize::from(offer_notify) + usize::from(request_queues);
+        let queues = (0..total_queues)
+            .map(|_| {
+                (
+                    Mutex::new(FsSingleQueueState {
+                        queue: None,
+                        mem: None,
+                        irq: None,
+                        kicked: false,
+                        reconfig: false,
+                        worker_parked: true,
+                    }),
+                    Condvar::new(),
+                )
+            })
+            .collect();
+        let worker_handles = (0..total_queues).map(|_| None).collect();
 
         Ok(Self {
             tag: tag_bytes,
@@ -1628,57 +1794,55 @@ impl VirtioFs {
             offer_notify,
             shared: Arc::new(FsShared {
                 core: Mutex::new(core),
+                metrics,
                 workspace_metrics,
-                state: (
-                    Mutex::new(FsQueueState {
-                        queues: vec![None; total_queues],
-                        notify_vq_idx: None,
-                        mem: None,
-                        irq: None,
-                        kicked: false,
-                        worker_parked: true,
-                    }),
-                    Condvar::new(),
-                ),
+                queues,
+                notify_vq_idx: AtomicUsize::new(NO_NOTIFY_VQ),
                 notify: Mutex::new(FsNotifyState::new()),
                 watchers: Mutex::new(None),
+                ro_cache_flusher_active: AtomicBool::new(false),
                 paused: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
             }),
-            worker_handle: None,
+            worker_handles,
         })
     }
 
-    fn ensure_worker_started(&mut self) {
-        if self.worker_handle.is_some() {
+    fn ensure_worker_started(&mut self, q_idx: usize) {
+        if q_idx >= self.worker_handles.len() || self.worker_handles[q_idx].is_some() {
             return;
         }
         let shared = self.shared.clone();
-        let name = format!("vmm-fs-{}", self.tag_name);
+        let name = format!("vmm-fs-{}-q{q_idx}", self.tag_name);
         let handle = thread::Builder::new()
             .name(name)
-            .spawn(move || run_fs_io_loop(shared))
+            .spawn(move || run_fs_queue_loop(shared, q_idx))
             .expect("spawn vmm-fs io worker");
-        self.worker_handle = Some(handle);
+        self.worker_handles[q_idx] = Some(handle);
     }
 
-    // Once parked, the worker has rearmed each queue and returned its live
-    // cursors. Queue configuration and snapshots can then use the same state.
-    fn park_worker(&self) -> MutexGuard<'_, FsQueueState> {
-        let (state, wake) = &self.shared.state;
-        let mut st = state.lock().unwrap();
+    fn park_all_workers(&self) {
         self.shared.paused.store(true, Ordering::Release);
-        wake.notify_all();
-        while self.worker_handle.is_some() && !st.worker_parked {
-            st = wake.wait(st).unwrap();
+        for (q_idx, (q_lock, q_cv)) in self.shared.queues.iter().enumerate() {
+            let mut st = q_lock.lock().unwrap();
+            q_cv.notify_all();
+            if self.worker_handles[q_idx].is_some() {
+                while !st.worker_parked {
+                    st = q_cv.wait(st).unwrap();
+                }
+            }
         }
-        st
     }
 
-    fn resume_worker(&self, st: &mut FsQueueState) {
+    fn resume_all_workers(&self) {
         self.shared.paused.store(false, Ordering::Release);
-        st.kicked = true;
-        self.shared.state.1.notify_all();
+        for (q_lock, q_cv) in &self.shared.queues {
+            let mut st = q_lock.lock().unwrap();
+            if st.queue.is_some() {
+                st.kicked = true;
+            }
+            q_cv.notify_all();
+        }
     }
 
     #[cfg(test)]
@@ -1695,10 +1859,7 @@ impl VirtioFs {
     fn handle_fuse_chain(&mut self, bufs: &[DescBuf], mem: &GuestMemory) -> u32 {
         let mut scratch = Vec::new();
         self.shared
-            .core
-            .lock()
-            .unwrap()
-            .handle_fuse_chain(bufs, mem, &mut scratch)
+            .handle_fuse_chain_parallel(bufs, mem, &mut scratch)
     }
 }
 
@@ -1730,7 +1891,10 @@ impl FsCore {
         #[cfg(not(target_vendor = "apple"))]
         let root_path = canon.as_os_str().as_bytes().to_vec();
         let mut nodes = HashMap::new();
-        nodes.insert(FUSE_ROOT_ID, Node::new(FUSE_ROOT_ID, c".".to_owned(), None));
+        nodes.insert(
+            FUSE_ROOT_ID,
+            Node::new(FUSE_ROOT_ID, c".".to_owned(), None, libc::S_IFDIR as u32),
+        );
         let now = metrics.nodes.fetch_add(1, Ordering::Relaxed) + 1;
         metrics.nodes_peak.fetch_max(now, Ordering::Relaxed);
         let writable_workspace = tag == "workspace" && !read_only;
@@ -1744,8 +1908,6 @@ impl FsCore {
                 && std::env::var_os("MICROPOD_VIRTIOFS_LIVE_READ")
                     .is_some_and(|value| value == "1"),
             direct_io_mmap: false,
-            direct_io_mmap_capable: false,
-            hardlink_identities: HashSet::new(),
             kq_watcher: None,
             root_fd: Arc::new(root_fd),
             root_dev,
@@ -1754,6 +1916,8 @@ impl FsCore {
             next_nodeid: 2,
             next_fh: 1,
             nodes,
+            by_identity: HashMap::new(),
+            extra_link_count: 0,
             children: HashMap::new(),
             kin: HashMap::new(),
             kin_more: HashMap::new(),
@@ -1782,40 +1946,176 @@ impl FsCore {
         self.children.get(&parent)?.get(name).copied()
     }
 
-    fn insert_child(&mut self, parent: u64, name: CString, identity: Option<(u64, u64)>) -> u64 {
+    #[inline]
+    fn total_links(&self) -> usize {
+        self.nodes.len() + self.extra_link_count
+    }
+
+    fn insert_child(
+        &mut self,
+        parent: u64,
+        name: CString,
+        identity: Option<(u64, u64)>,
+        ifmt: u32,
+    ) -> u64 {
         let id = self.next_nodeid;
         self.next_nodeid += 1;
-        self.insert_node(id, parent, name, identity);
+        self.insert_node(id, parent, name, identity, ifmt);
         id
     }
 
-    fn insert_node(&mut self, id: u64, parent: u64, name: CString, identity: Option<(u64, u64)>) {
+    fn insert_node(
+        &mut self,
+        id: u64,
+        parent: u64,
+        name: CString,
+        identity: Option<(u64, u64)>,
+        ifmt: u32,
+    ) {
         self.children
             .entry(parent)
             .or_default()
             .insert(name.clone(), id);
         if self
             .nodes
-            .insert(id, Node::new(parent, name, identity))
+            .insert(id, Node::new(parent, name, identity, ifmt))
             .is_none()
         {
             let now = self.metrics.nodes.fetch_add(1, Ordering::Relaxed) + 1;
             self.metrics.nodes_peak.fetch_max(now, Ordering::Relaxed);
         }
-        self.index_kin(id);
+        if let Some(identity) = identity {
+            if ifmt != libc::S_IFDIR as u32 {
+                self.by_identity.insert(identity, id);
+            }
+            self.index_kin_parent(id, parent, identity);
+        }
+    }
+
+    /// Attach an additional `(parent, name)` hard link onto an existing non-dir node `id`.
+    fn attach_link(&mut self, id: u64, parent: u64, name: CString) {
+        if let Some(existing) = self.child_id(parent, &name) {
+            if existing == id {
+                return;
+            }
+            self.detach_link(parent, &name);
+        }
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        let identity = node.identity;
+        if node.add_link(parent, name.clone()) {
+            self.extra_link_count += 1;
+        }
+        self.children.entry(parent).or_default().insert(name, id);
+        if let Some(identity) = identity {
+            self.index_kin_parent(id, parent, identity);
+        }
+    }
+
+    fn remove_ro_lookup_if(&mut self, parent: u64, name: &CStr, id: u64) {
+        if !self.read_only {
+            return;
+        }
+        let key = (parent, name.to_bytes().to_vec());
+        if self
+            .ro_lookup_cache
+            .get(&key)
+            .is_some_and(|(found, _)| *found == Ok(id))
+        {
+            self.ro_lookup_cache.remove(&key);
+        }
+    }
+
+    /// Detach the single link `(parent, name)` from its node. If the node still
+    /// has other hard links it stays alive (promoting a sibling link if the
+    /// primary link was removed); if it was the last link, retire the node.
+    fn detach_link(&mut self, parent: u64, name: &CStr) {
+        let Some(id) = self.child_id(parent, name) else {
+            return;
+        };
+        self.detach_link_from_node(id, parent, name);
+    }
+
+    fn detach_link_from_node(&mut self, id: u64, parent: u64, name: &CStr) {
+        let outcome = match self.nodes.get_mut(&id) {
+            Some(node) => {
+                let res = node.remove_link(parent, name);
+                let identity = node.identity;
+                let still_in_parent = node.has_link_in_parent(parent);
+                (res, identity, still_in_parent)
+            }
+            None => (RemoveLinkResult::NotFound, None, false),
+        };
+        match outcome.0 {
+            RemoveLinkResult::RemovedStillAlive => {
+                self.extra_link_count -= 1;
+                if let Some(siblings) = self.children.get_mut(&parent)
+                    && siblings.get(name) == Some(&id)
+                {
+                    siblings.remove(name);
+                    if siblings.is_empty() {
+                        self.children.remove(&parent);
+                    }
+                }
+                if let Some(identity) = outcome.1
+                    && !outcome.2
+                {
+                    self.unindex_kin_parent(id, parent, identity);
+                }
+                self.remove_ro_lookup_if(parent, name, id);
+            }
+            RemoveLinkResult::RemovedLastLink => {
+                self.retire(id);
+            }
+            RemoveLinkResult::NotFound => {
+                if let Some(siblings) = self.children.get_mut(&parent)
+                    && siblings.get(name) == Some(&id)
+                {
+                    siblings.remove(name);
+                    if siblings.is_empty() {
+                        self.children.remove(&parent);
+                    }
+                }
+            }
+        }
     }
 
     /// Drop node `id` from every table. The caller handles its children.
     fn remove_node(&mut self, id: u64) -> Option<Node> {
-        self.unindex_kin(id);
         let node = self.nodes.remove(&id)?;
         self.metrics.nodes.fetch_sub(1, Ordering::Relaxed);
-        if let Some(siblings) = self.children.get_mut(&node.parent)
-            && siblings.get(node.name.as_c_str()) == Some(&id)
-        {
-            siblings.remove(node.name.as_c_str());
-            if siblings.is_empty() {
-                self.children.remove(&node.parent);
+        self.extra_link_count = self.extra_link_count.saturating_sub(node.extra_links.len());
+        if let Some(identity) = node.identity {
+            if !node.is_dir() && self.by_identity.get(&identity) == Some(&id) {
+                self.by_identity.remove(&identity);
+            }
+            let mut seen_parents = Vec::with_capacity(1 + node.extra_links.len());
+            for (parent, _) in node.links() {
+                if !seen_parents.contains(&parent) {
+                    seen_parents.push(parent);
+                    self.unindex_kin_parent(id, parent, identity);
+                }
+            }
+        }
+        for (parent, name) in node.links() {
+            if let Some(siblings) = self.children.get_mut(&parent)
+                && siblings.get(name) == Some(&id)
+            {
+                siblings.remove(name);
+                if siblings.is_empty() {
+                    self.children.remove(&parent);
+                }
+            }
+            if self.read_only {
+                let key = (parent, name.to_bytes().to_vec());
+                if self
+                    .ro_lookup_cache
+                    .get(&key)
+                    .is_some_and(|(found, _)| *found == Ok(id))
+                {
+                    self.ro_lookup_cache.remove(&key);
+                }
             }
         }
         self.dir_fds.remove(&id);
@@ -1823,14 +2123,6 @@ impl FsCore {
         self.remove_mutable_ro_file(id);
         if self.read_only {
             self.ro_attr_cache.remove(&id);
-            let key = (node.parent, node.name.to_bytes().to_vec());
-            if self
-                .ro_lookup_cache
-                .get(&key)
-                .is_some_and(|(found, _)| *found == Ok(id))
-            {
-                self.ro_lookup_cache.remove(&key);
-            }
         }
         Some(node)
     }
@@ -1848,14 +2140,33 @@ impl FsCore {
                 continue;
             }
             if let Some(kids) = self.children.remove(&id) {
-                stack.extend(kids.into_values());
+                for (cname, child_id) in kids {
+                    // A hard link inside this retired directory must not retire a
+                    // file that still has surviving links in another directory.
+                    let last = match self.nodes.get_mut(&child_id) {
+                        Some(child) => match child.remove_link(id, &cname) {
+                            RemoveLinkResult::RemovedStillAlive => {
+                                self.extra_link_count -= 1;
+                                let identity = child.identity;
+                                let still_in_dir = child.has_link_in_parent(id);
+                                if let Some(identity) = identity
+                                    && !still_in_dir
+                                {
+                                    self.unindex_kin_parent(child_id, id, identity);
+                                }
+                                self.remove_ro_lookup_if(id, &cname, child_id);
+                                false
+                            }
+                            RemoveLinkResult::RemovedLastLink => true,
+                            RemoveLinkResult::NotFound => false,
+                        },
+                        None => false,
+                    };
+                    if last {
+                        stack.push(child_id);
+                    }
+                }
             }
-        }
-    }
-
-    fn retire_child(&mut self, parent: u64, name: &CStr) {
-        if let Some(id) = self.child_id(parent, name) {
-            self.retire(id);
         }
     }
 
@@ -1871,19 +2182,28 @@ impl FsCore {
     }
 
     /// Remove node `id` once the guest holds no reference to it and no child
-    /// is addressed through it, then its parent on the same terms.
-    fn drop_unreferenced(&mut self, mut id: u64) {
-        while id != FUSE_ROOT_ID {
-            let Some(node) = self.nodes.get(&id) else {
-                return;
-            };
-            if node.lookups != 0 || self.children.contains_key(&id) {
-                return;
+    /// is addressed through it, then its parents on the same terms.
+    fn drop_unreferenced(&mut self, id: u64) {
+        let mut stack = vec![id];
+        while let Some(cur) = stack.pop() {
+            if cur == FUSE_ROOT_ID {
+                continue;
             }
-            let parent = node.parent;
-            self.remove_node(id);
-            self.ro_file_cache.remove(&id);
-            id = parent;
+            let Some(node) = self.nodes.get(&cur) else {
+                continue;
+            };
+            if node.lookups != 0 || self.children.contains_key(&cur) {
+                continue;
+            }
+            let mut parents = Vec::with_capacity(1 + node.extra_links.len());
+            for (p, _) in node.links() {
+                if p != FUSE_ROOT_ID && !parents.contains(&p) {
+                    parents.push(p);
+                }
+            }
+            self.remove_node(cur);
+            self.ro_file_cache.remove(&cur);
+            stack.extend(parents);
         }
     }
 
@@ -1904,7 +2224,8 @@ impl FsCore {
         self.children.clear();
         self.kin.clear();
         self.kin_more.clear();
-        self.hardlink_identities.clear();
+        self.by_identity.clear();
+        self.extra_link_count = 0;
         self.dir_fds.clear();
         let handles = (self.open_files.len() + self.open_dirs.len()) as u64;
         // The watcher survives a guest remount. Unregister descriptors before
@@ -1964,10 +2285,10 @@ impl FsCore {
     }
 
     /// Before binding the stored entry `key` of `parent` to the file `st`
-    /// describes: a node `parent` already has for that file under another key
+    /// describes: a link `parent` already has for that file under another key
     /// is this entry under the name it had before the host renamed it (its
     /// old key is gone, or now another spelling of `key`), and takes `key`.
-    /// A node under a key that is still a separate entry is another hard link.
+    /// A link under a key that is still a separate entry is another hard link.
     fn adopt_renamed(&mut self, parent: u64, pfd: RawFd, key: &CStr, st: &FuseStat) {
         let identity = (st.dev, st.ino);
         if self.read_only || self.child_id(parent, key).is_some() {
@@ -1982,42 +2303,42 @@ impl FsCore {
             candidates.extend(more);
         }
         for other in candidates {
-            let Some(old) = self.nodes.get(&other).map(|n| n.name.clone()) else {
-                continue;
+            let old_names: Vec<CString> = match self.nodes.get(&other) {
+                Some(n) => n
+                    .links()
+                    .filter_map(|(p, nm)| (p == parent).then(|| nm.to_owned()))
+                    .collect(),
+                None => continue,
             };
-            let same_entry = match darwin_bulk::entry_stored(pfd, &old) {
-                Err(LINUX_ENOENT) => true,
-                Ok((stored, found)) => found == identity && stored.as_c_str() == key,
-                Err(_) => false,
-            };
-            if !same_entry {
-                continue;
+            for old in old_names {
+                let same_entry = match darwin_bulk::entry_stored(pfd, &old) {
+                    Err(LINUX_ENOENT) => true,
+                    Ok((stored, found)) => found == identity && stored.as_c_str() == key,
+                    Err(_) => false,
+                };
+                if !same_entry {
+                    continue;
+                }
+                if let Some(siblings) = self.children.get_mut(&parent)
+                    && siblings.get(old.as_c_str()) == Some(&other)
+                {
+                    siblings.remove(old.as_c_str());
+                }
+                self.children
+                    .entry(parent)
+                    .or_default()
+                    .insert(key.to_owned(), other);
+                if let Some(node) = self.nodes.get_mut(&other) {
+                    node.replace_link(parent, &old, parent, key.to_owned());
+                }
+                return;
             }
-            if let Some(siblings) = self.children.get_mut(&parent)
-                && siblings.get(old.as_c_str()) == Some(&other)
-            {
-                siblings.remove(old.as_c_str());
-            }
-            self.children
-                .entry(parent)
-                .or_default()
-                .insert(key.to_owned(), other);
-            if let Some(node) = self.nodes.get_mut(&other) {
-                node.name = key.to_owned();
-            }
-            return;
         }
     }
 
-    /// Record node `id` among `parent`'s nodes for its host file (see [`FsCore::kin`]).
-    fn index_kin(&mut self, id: u64) {
-        let Some(node) = self.nodes.get(&id) else {
-            return;
-        };
-        let Some(identity) = node.identity else {
-            return;
-        };
-        let k = (node.parent, identity);
+    /// Record node `id` among `parent`'s nodes for host file `identity` (see [`FsCore::kin`]).
+    fn index_kin_parent(&mut self, id: u64, parent: u64, identity: (u64, u64)) {
+        let k = (parent, identity);
         match self.kin.get(&k) {
             None => {
                 self.kin.insert(k, id);
@@ -2032,14 +2353,8 @@ impl FsCore {
         }
     }
 
-    fn unindex_kin(&mut self, id: u64) {
-        let Some(node) = self.nodes.get(&id) else {
-            return;
-        };
-        let Some(identity) = node.identity else {
-            return;
-        };
-        let k = (node.parent, identity);
+    fn unindex_kin_parent(&mut self, id: u64, parent: u64, identity: (u64, u64)) {
+        let k = (parent, identity);
         if self.kin.get(&k) == Some(&id) {
             match self.kin_more.get_mut(&k).and_then(|more| more.pop()) {
                 Some(next) => {
@@ -2059,7 +2374,7 @@ impl FsCore {
 
     /// The node for the entry `name` of directory node `parent` (descriptor
     /// `pfd`), which is the file `st` describes, binding one if needed. The
-    /// caller replies with an entry for it. ENFILE when a node would be
+    /// caller replies with an entry for it. ENFILE when a node or link would be
     /// needed beyond [`MAX_NODES`].
     fn bind_entry(
         &mut self,
@@ -2069,15 +2384,15 @@ impl FsCore {
         st: &FuseStat,
     ) -> Result<u64, i32> {
         let key = self.child_key(parent, pfd, name, st);
-        if self.child_id(parent, &key).is_none() && self.nodes.len() >= self.limits.nodes {
+        if self.child_id(parent, &key).is_none() && self.total_links() >= self.limits.nodes {
             return Err(LINUX_ENFILE);
         }
         Ok(self.observe_child(parent, &key, st))
     }
 
-    /// Room for another node (checked before an operation creates a host entry).
+    /// Room for another node or hard link (checked before an operation creates a host entry).
     fn node_room(&self) -> Result<(), i32> {
-        if self.nodes.len() >= self.limits.nodes {
+        if self.total_links() >= self.limits.nodes {
             Err(LINUX_ENFILE)
         } else {
             Ok(())
@@ -2090,32 +2405,60 @@ impl FsCore {
     /// An editor can atomically replace a pathname. Linux keys its page cache by
     /// FUSE node ID, so the replacement must receive a distinct ID while open
     /// handles to the old inode continue to address their original contents.
-    /// The host may do this on a read-only share too (a policy file renamed
-    /// into place): reusing the old node would show the old file's pages
-    /// under the new file's size.
+    /// Conversely, hard links (`!is_dir && nlink > 1`) to an already-live host
+    /// inode share that existing node ID so Linux maps all links onto one
+    /// `struct inode` with native page-cache, `mmap`, `flock`, `stat`, and
+    /// `O_APPEND` coherency.
     fn observe_child(&mut self, parent: u64, name: &CStr, st: &FuseStat) -> u64 {
         let identity = (st.dev, st.ino);
-        if self.is_mutable_hardlink(st) {
-            self.hardlink_identities.insert(identity);
-        }
+        let ifmt = st.mode & libc::S_IFMT as u32;
         if let Some(id) = self.child_id(parent, name) {
-            if let Some(node) = self.nodes.get_mut(&id) {
-                match node.identity {
+            let matches = match self.nodes.get_mut(&id) {
+                Some(node) => match node.identity {
                     None => {
                         node.identity = Some(identity);
-                        self.index_kin(id);
+                        node.ifmt = ifmt;
+                        if !node.is_dir() {
+                            self.by_identity.insert(identity, id);
+                        }
+                        self.index_kin_parent(id, parent, identity);
                         return id;
                     }
-                    Some(known) if known == identity => return id,
-                    Some(_) => {}
+                    Some(known) if known == identity && node.ifmt == ifmt => true,
+                    Some(_) => false,
+                },
+                None => false,
+            };
+            if matches {
+                return id;
+            }
+            self.detach_link(parent, name);
+        }
+        if !mode_is_dir(st.mode)
+            && st.nlink > 1
+            && let Some(&existing_id) = self.by_identity.get(&identity)
+            && let Some(existing) = self.nodes.get(&existing_id)
+            && !existing.is_dir()
+            && existing.ifmt == ifmt
+        {
+            match self.stat_node(existing_id) {
+                Ok(est) if (est.dev, est.ino) == identity => {
+                    self.attach_link(existing_id, parent, name.to_owned());
+                    return existing_id;
+                }
+                Err(LINUX_EACCES | LINUX_EPERM) => {
+                    self.attach_link(existing_id, parent, name.to_owned());
+                    return existing_id;
+                }
+                _ => {
+                    self.retire(existing_id);
                 }
             }
-            self.retire(id);
         }
-        self.insert_child(parent, name.to_owned(), Some(identity))
+        self.insert_child(parent, name.to_owned(), Some(identity), ifmt)
     }
 
-    /// Move the node at (`old_parent`, `old`) to (`new_parent`, `new`) after a
+    /// Move the link at (`old_parent`, `old`) to (`new_parent`, `new`) after a
     /// host rename that replaced the entry `displaced` of `new_parent` (the key
     /// the destination had; `new` itself after a rename to another spelling of
     /// it). Its descendants are addressed through it, so they move too.
@@ -2128,19 +2471,21 @@ impl FsCore {
         displaced: &CStr,
     ) {
         let moving = self.child_id(old_parent, old);
-        // The displaced destination is gone; its open handles stay valid.
+        // Detach any displaced destination link without retiring its sibling hard links.
         for key in [displaced, new.as_c_str()] {
             if let Some(dst) = self.child_id(new_parent, key)
-                && Some(dst) != moving
+                && (Some(dst) != moving || (new_parent, key) != (old_parent, old))
             {
-                self.retire(dst);
+                self.detach_link(new_parent, key);
             }
         }
         let Some(id) = moving else {
             return;
         };
-        self.unindex_kin(id);
-        if let Some(siblings) = self.children.get_mut(&old_parent) {
+        let identity = self.nodes.get(&id).and_then(|n| n.identity);
+        if let Some(siblings) = self.children.get_mut(&old_parent)
+            && siblings.get(old) == Some(&id)
+        {
             siblings.remove(old);
             if siblings.is_empty() {
                 self.children.remove(&old_parent);
@@ -2150,45 +2495,66 @@ impl FsCore {
             .entry(new_parent)
             .or_default()
             .insert(new.clone(), id);
-        if let Some(node) = self.nodes.get_mut(&id) {
-            node.parent = new_parent;
-            node.name = new;
+        let still_in_old_parent = if let Some(node) = self.nodes.get_mut(&id) {
+            node.replace_link(old_parent, old, new_parent, new);
+            node.has_link_in_parent(old_parent)
+        } else {
+            false
+        };
+        if let Some(identity) = identity {
+            if !still_in_old_parent {
+                self.unindex_kin_parent(id, old_parent, identity);
+            }
+            self.index_kin_parent(id, new_parent, identity);
         }
-        self.index_kin(id);
     }
 
     /// Swap two entries after a host `RENAME_SWAP`.
     fn exchange_children(&mut self, a_parent: u64, a: &CStr, b_parent: u64, b: &CStr) {
         let a_id = self.child_id(a_parent, a);
         let b_id = self.child_id(b_parent, b);
-        for id in [a_id, b_id].into_iter().flatten() {
-            self.unindex_kin(id);
+        if a_id == b_id {
+            return;
         }
-        for (parent, name) in [(a_parent, a), (b_parent, b)] {
-            if let Some(siblings) = self.children.get_mut(&parent) {
+        for (parent, name, expected) in [(a_parent, a, a_id), (b_parent, b, b_id)] {
+            if let Some(id) = expected
+                && let Some(siblings) = self.children.get_mut(&parent)
+                && siblings.get(name) == Some(&id)
+            {
                 siblings.remove(name);
                 if siblings.is_empty() {
                     self.children.remove(&parent);
                 }
             }
         }
-        for (id, parent, name) in [(a_id, b_parent, b), (b_id, a_parent, a)] {
-            let Some(id) = id else {
+        for (id_opt, old_p, old_n, new_p, new_n) in [
+            (a_id, a_parent, a, b_parent, b),
+            (b_id, b_parent, b, a_parent, a),
+        ] {
+            let Some(id) = id_opt else {
                 continue;
             };
+            let identity = self.nodes.get(&id).and_then(|n| n.identity);
             self.children
-                .entry(parent)
+                .entry(new_p)
                 .or_default()
-                .insert(name.to_owned(), id);
-            if let Some(node) = self.nodes.get_mut(&id) {
-                node.parent = parent;
-                node.name = name.to_owned();
+                .insert(new_n.to_owned(), id);
+            let still_in_old = if let Some(node) = self.nodes.get_mut(&id) {
+                node.replace_link(old_p, old_n, new_p, new_n.to_owned());
+                node.has_link_in_parent(old_p)
+            } else {
+                false
+            };
+            if let Some(identity) = identity {
+                if !still_in_old {
+                    self.unindex_kin_parent(id, old_p, identity);
+                }
+                self.index_kin_parent(id, new_p, identity);
             }
-            self.index_kin(id);
         }
     }
 
-    /// Path of a node relative to the share root, from its entry names.
+    /// Path of a node's primary link relative to the share root, from its entry names.
     fn node_rel_path(&self, id: u64) -> Option<Vec<u8>> {
         let mut names = Vec::new();
         let mut cur = id;
@@ -2208,6 +2574,25 @@ impl FsCore {
             rel.extend_from_slice(name);
         }
         Some(rel)
+    }
+
+    /// Relative paths for every `(parent, name)` link of node `id`.
+    fn node_rel_paths(&self, id: u64) -> Vec<Vec<u8>> {
+        let Some(node) = self.nodes.get(&id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(1 + node.extra_links.len());
+        for (parent, name) in node.links() {
+            let Some(mut rel) = self.node_rel_path(parent) else {
+                continue;
+            };
+            if !rel.is_empty() {
+                rel.push(b'/');
+            }
+            rel.extend_from_slice(name.to_bytes());
+            out.push(rel);
+        }
+        out
     }
 
     fn identity_matches(&self, nodeid: u64, st: &FuseStat) -> bool {
@@ -2386,13 +2771,53 @@ impl FsCore {
         f(pfd.as_raw_fd(), name)
     }
 
-    /// `lstat` of a node, ESTALE if its entry now names a different host file.
+    /// If node `nodeid`'s primary link was unlinked or replaced on the host while
+    /// another hard link in `extra_links` still points to the same host inode,
+    /// promote that live link to primary and detach the stale primary link.
+    fn failover_live_link(&mut self, nodeid: u64) -> Option<FuseStat> {
+        let (old_parent, old_name, extras) = {
+            let node = self.nodes.get(&nodeid)?;
+            if node.extra_links.is_empty() {
+                return None;
+            }
+            (node.parent, node.name.clone(), node.extra_links.clone())
+        };
+        for (idx, (ep, en)) in extras.iter().enumerate() {
+            let Ok(pfd) = self.dir_fd(*ep) else {
+                continue;
+            };
+            let Ok(st) = fstatat_cstr(pfd.as_raw_fd(), en) else {
+                continue;
+            };
+            if self.identity_matches(nodeid, &st) {
+                if let Some(node) = self.nodes.get_mut(&nodeid)
+                    && idx < node.extra_links.len()
+                    && node.extra_links[idx] == (*ep, en.clone())
+                {
+                    let live = std::mem::replace(
+                        &mut node.extra_links[idx],
+                        (node.parent, node.name.clone()),
+                    );
+                    node.parent = live.0;
+                    node.name = live.1;
+                }
+                self.detach_link_from_node(nodeid, old_parent, &old_name);
+                return Some(st);
+            }
+        }
+        None
+    }
+
+    /// `lstat` of a node, failing over to a live sibling hard link if the host
+    /// unlinked or replaced its primary link; ESTALE if no link names the bound host file.
     fn stat_node(&mut self, nodeid: u64) -> Result<FuseStat, i32> {
-        let st = self.at_leaf(nodeid, fstatat_cstr)?;
-        if self.identity_matches(nodeid, &st) {
-            Ok(st)
-        } else {
-            Err(LINUX_ESTALE)
+        match self.at_leaf(nodeid, fstatat_cstr) {
+            Ok(st) if self.identity_matches(nodeid, &st) => Ok(st),
+            Ok(_) => self.failover_live_link(nodeid).ok_or(LINUX_ESTALE),
+            Err(e @ (LINUX_ENOENT | LINUX_ESTALE | LINUX_ENOTDIR | LINUX_ELOOP)) => {
+                self.failover_live_link(nodeid).ok_or(e)
+            }
+            Err(e) => Err(e),
         }
     }
 
@@ -2400,12 +2825,60 @@ impl FsCore {
     /// blocking; ESTALE if its entry now names a different host file, ENXIO
     /// for a FIFO, socket or device (see [`host_handle`]).
     fn open_node(&mut self, nodeid: u64, flags: i32) -> Result<(File, FuseStat), i32> {
-        let fd = self.at_leaf(nodeid, |dfd, name| open_entry_at(dfd, name, flags, 0))?;
-        let st = fstat_fd(fd.as_raw_fd())?;
-        if !self.identity_matches(nodeid, &st) {
-            return Err(LINUX_ESTALE);
+        let try_open = |core: &mut Self| -> Result<(File, FuseStat), i32> {
+            let fd = core.at_leaf(nodeid, |dfd, name| open_entry_at(dfd, name, flags, 0))?;
+            let st = fstat_fd(fd.as_raw_fd())?;
+            if !core.identity_matches(nodeid, &st) {
+                return Err(LINUX_ESTALE);
+            }
+            Ok((host_handle(fd, &st, flags)?, st))
+        };
+        match try_open(self) {
+            Ok(res) => Ok(res),
+            Err(LINUX_ENOENT | LINUX_ESTALE | LINUX_ENOTDIR | LINUX_ELOOP)
+                if self.failover_live_link(nodeid).is_some() =>
+            {
+                try_open(self)
+            }
+            Err(e) => Err(e),
         }
-        Ok((host_handle(fd, &st, flags)?, st))
+    }
+
+    fn readlink_node(&mut self, nodeid: u64, lbuf: &mut [u8]) -> Result<usize, i32> {
+        let try_readlink = |core: &mut Self, buf: &mut [u8]| -> Result<usize, i32> {
+            core.at_leaf(nodeid, |dfd, name| {
+                let n = unsafe {
+                    libc::readlinkat(dfd, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+                };
+                if n < 0 {
+                    Err(last_os_errno_linux())
+                } else {
+                    Ok(n as usize)
+                }
+            })
+        };
+        match try_readlink(self, lbuf) {
+            Ok(n) => Ok(n),
+            Err(LINUX_ENOENT | LINUX_ESTALE | LINUX_ENOTDIR | LINUX_ELOOP)
+                if self.failover_live_link(nodeid).is_some() =>
+            {
+                try_readlink(self, lbuf)
+            }
+            Err(LINUX_EINVAL) => {
+                // If the host replaced the symlink's primary link with a regular file,
+                // `readlinkat` returns EINVAL; fail over only when primary is actually stale.
+                let primary_stale = match self.at_leaf(nodeid, fstatat_cstr) {
+                    Ok(st) => !self.identity_matches(nodeid, &st),
+                    Err(_) => true,
+                };
+                if primary_stale && self.failover_live_link(nodeid).is_some() {
+                    try_readlink(self, lbuf)
+                } else {
+                    Err(LINUX_EINVAL)
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// The errno to report for a failed open of a node: a stale positive dentry
@@ -2744,21 +3217,6 @@ impl FsCore {
         Self::encode_attr_stat(st, attr, out);
     }
 
-    fn is_mutable_hardlink(&self, st: &FuseStat) -> bool {
-        !self.read_only && mode_is_reg(st.mode) && st.nlink > 1
-    }
-
-    /// Hard links are separate FUSE nodes sharing one underlying host inode, so
-    /// another node can change `st_size` or `st_mtime` at any instant without
-    /// Linux knowing. Never cache attributes on mutable hardlinked regular files.
-    fn attr_validity(&self, st: &FuseStat, valid: (u64, u32)) -> (u64, u32) {
-        if self.is_mutable_hardlink(st) {
-            (0, 0)
-        } else {
-            valid
-        }
-    }
-
     /// How long the guest may keep an entry or attributes the host just reported.
     fn validity(&self) -> (u64, u32) {
         if self.read_only {
@@ -2786,9 +3244,8 @@ impl FsCore {
     ) -> bool {
         self.add_lookup(id);
         let attr = self.guest_attr(id, st);
-        let eff_valid = self.attr_validity(st, valid);
         self.begin_ok(unique);
-        Self::encode_entry_out_stat(id, st, eff_valid, eff_valid, attr, &mut self.resp_buf);
+        Self::encode_entry_out_stat(id, st, valid, valid, attr, &mut self.resp_buf);
         self.finish_ok()
     }
 
@@ -2815,7 +3272,7 @@ impl FsCore {
     }
 
     fn write_attr_valid(&mut self, unique: u64, id: u64, st: &FuseStat, valid: (u64, u32)) -> bool {
-        let (valid_secs, valid_nsecs) = self.attr_validity(st, valid);
+        let (valid_secs, valid_nsecs) = valid;
         let attr = self.guest_attr(id, st);
         self.begin_ok(unique);
         self.resp_buf.extend_from_slice(&valid_secs.to_le_bytes());
@@ -2980,17 +3437,26 @@ impl FsCore {
     }
 
     /// Keep an open file of node `nodeid` as a new handle.
-    fn add_open_file(&mut self, nodeid: u64, file: File, st: &FuseStat) -> u64 {
-        self.add_open_file_arc(nodeid, Arc::new(file), st)
+    fn add_open_file(&mut self, nodeid: u64, file: File, st: &FuseStat, append: bool) -> u64 {
+        self.add_open_file_arc(nodeid, Arc::new(file), st, append)
     }
 
-    fn add_open_file_arc(&mut self, nodeid: u64, file: Arc<File>, st: &FuseStat) -> u64 {
+    fn add_open_file_arc(
+        &mut self,
+        nodeid: u64,
+        file: Arc<File>,
+        st: &FuseStat,
+        append: bool,
+    ) -> u64 {
         let fh = self.next_fh;
         self.next_fh += 1;
-        if let Some(ref kq) = self.kq_watcher
+        let fd = file.as_raw_fd();
+        let already_watched = Arc::strong_count(&file) > 1;
+        if !already_watched
+            && let Some(ref kq) = self.kq_watcher
             && mode_is_reg(st.mode)
         {
-            kq.watch_fd(file.as_raw_fd(), nodeid, (st.dev, st.ino));
+            kq.watch_fd(fd, nodeid, (st.dev, st.ino));
         }
         self.open_files.insert(
             fh,
@@ -2998,6 +3464,7 @@ impl FsCore {
                 nodeid,
                 file,
                 identity: (st.dev, st.ino),
+                append,
             },
         );
         self.metrics.open_handles.fetch_add(1, Ordering::Relaxed);
@@ -3013,6 +3480,7 @@ impl FsCore {
 
     fn remove_mutable_ro_file(&mut self, nodeid: u64) {
         if let Some(cached) = self.mutable_ro_cache.remove(&nodeid)
+            && Arc::strong_count(&cached.file) == 1
             && let Some(ref kq) = self.kq_watcher
         {
             kq.unwatch_fd(cached.file.as_raw_fd());
@@ -3022,7 +3490,9 @@ impl FsCore {
     fn clear_mutable_ro_cache(&mut self) {
         if let Some(ref kq) = self.kq_watcher {
             for cached in self.mutable_ro_cache.values() {
-                kq.unwatch_fd(cached.file.as_raw_fd());
+                if Arc::strong_count(&cached.file) == 1 {
+                    kq.unwatch_fd(cached.file.as_raw_fd());
+                }
             }
         }
         self.mutable_ro_cache.clear();
@@ -3052,29 +3522,13 @@ impl FsCore {
     }
 
     fn invalidate_node_content(&mut self, nodeid: u64) {
-        let identity = if let Some(node) = self.nodes.get_mut(&nodeid) {
+        if let Some(node) = self.nodes.get_mut(&nodeid) {
             node.content_sig = None;
-            node.identity
-        } else {
-            return;
-        };
-        if let Some(identity) = identity
-            && self.hardlink_identities.contains(&identity)
-        {
-            for (&other_id, node) in self.nodes.iter_mut() {
-                if other_id != nodeid && node.identity == Some(identity) {
-                    node.content_sig = None;
-                    node.last_guest_sig = None;
-                }
-            }
         }
     }
 
     fn direct_open_flags(&self, st: &FuseStat) -> u32 {
-        if mode_is_reg(st.mode)
-            && (self.direct_io_mmap
-                || (self.direct_io_mmap_capable && self.is_mutable_hardlink(st)))
-        {
+        if self.direct_io_mmap && mode_is_reg(st.mode) {
             FOPEN_DIRECT_IO
         } else {
             0
@@ -3226,7 +3680,7 @@ impl FsCore {
                 }
                 let id = if live
                     && (self.child_id(dir_nodeid, &e.name).is_some()
-                        || self.nodes.len() < self.limits.nodes)
+                        || self.total_links() < self.limits.nodes)
                 {
                     Some(self.observe_child(dir_nodeid, &e.name, &st))
                 } else {
@@ -3239,12 +3693,11 @@ impl FsCore {
                         }
                         self.add_lookup(id);
                         let attr = self.guest_attr(id, &st);
-                        let eff_valid = self.attr_validity(&st, valid);
                         Self::encode_entry_out_stat(
                             id,
                             &st,
-                            eff_valid,
-                            eff_valid,
+                            valid,
+                            valid,
                             attr,
                             &mut self.resp_buf,
                         );
@@ -3297,28 +3750,23 @@ impl FsCore {
                     .unwrap_or(0);
                 self.reset_session();
                 self.direct_io_mmap = false;
-                self.direct_io_mmap_capable = false;
-                let guest_major = body
-                    .get(..4)
-                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                    .unwrap_or(0);
-                let guest_minor = body
-                    .get(4..8)
-                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                    .unwrap_or(0);
-                let guest_flags2 = body
-                    .get(16..20)
-                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                    .unwrap_or(0);
-                let supports_direct_io_mmap = guest_major == 7
-                    && guest_minor >= FUSE_DIRECT_IO_MMAP_MINOR
-                    && in_flags & FUSE_INIT_EXT != 0
-                    && guest_flags2 & FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2 != 0;
-                if !self.read_only && supports_direct_io_mmap {
-                    self.direct_io_mmap_capable = true;
-                }
                 if self.direct_io_requested {
-                    self.direct_io_mmap = supports_direct_io_mmap;
+                    let guest_major = body
+                        .get(..4)
+                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                        .unwrap_or(0);
+                    let guest_minor = body
+                        .get(4..8)
+                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                        .unwrap_or(0);
+                    let guest_flags2 = body
+                        .get(16..20)
+                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                        .unwrap_or(0);
+                    self.direct_io_mmap = guest_major == 7
+                        && guest_minor >= FUSE_DIRECT_IO_MMAP_MINOR
+                        && in_flags & FUSE_INIT_EXT != 0
+                        && guest_flags2 & FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2 != 0;
                     eprintln!(
                         "[virtiofs-workspace] direct_io_mmap={} guest_minor={guest_minor}",
                         self.direct_io_mmap
@@ -3327,8 +3775,7 @@ impl FsCore {
                         return self.write_err(unique, LINUX_EOPNOTSUPP);
                     }
                 }
-                let negotiate_direct_io_mmap = self.direct_io_mmap || self.direct_io_mmap_capable;
-                let (minor, flags2) = if negotiate_direct_io_mmap {
+                let (minor, flags2) = if self.direct_io_mmap {
                     (FUSE_DIRECT_IO_MMAP_MINOR, FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2)
                 } else {
                     (31, 0u32)
@@ -3347,7 +3794,7 @@ impl FsCore {
                 if (in_flags & FUSE_ATOMIC_O_TRUNC) != 0 {
                     flags |= FUSE_ATOMIC_O_TRUNC;
                 }
-                if negotiate_direct_io_mmap {
+                if self.direct_io_mmap {
                     flags |= FUSE_INIT_EXT;
                 }
                 if self.read_only {
@@ -3477,17 +3924,7 @@ impl FsCore {
             }
             FUSE_READLINK => {
                 let mut lbuf = [0u8; 4096];
-                let read = self.at_leaf(nodeid, |dfd, name| {
-                    let n = unsafe {
-                        libc::readlinkat(dfd, name.as_ptr(), lbuf.as_mut_ptr().cast(), lbuf.len())
-                    };
-                    if n < 0 {
-                        Err(last_os_errno_linux())
-                    } else {
-                        Ok(n as usize)
-                    }
-                });
-                match read {
+                match self.readlink_node(nodeid, &mut lbuf) {
                     Ok(n) => self.write_ok_slice(unique, &lbuf[..n]),
                     Err(e) => self.write_err(unique, e),
                 }
@@ -3583,10 +4020,8 @@ impl FsCore {
                     self.invalidate_node_content(nodeid);
                     self.remove_mutable_ro_file(nodeid);
                 }
-                if self.is_mutable_hardlink(&st) {
-                    self.hardlink_identities.insert((st.dev, st.ino));
-                }
-                let fh = self.add_open_file_arc(nodeid, file, &st);
+                let append = (base_darwin & libc::O_APPEND) != 0;
+                let fh = self.add_open_file_arc(nodeid, file, &st, append);
                 let mut out = [0u8; 16];
                 out[0..8].copy_from_slice(&fh.to_le_bytes());
                 // An ordinary read must go to the host descriptor in direct
@@ -3665,21 +4100,13 @@ impl FsCore {
                     Ok(id) => id,
                     Err(e) => return self.write_err(unique, e),
                 };
-                let fh = self.add_open_file(id, file, &st);
+                let append = (darwin_flags & libc::O_APPEND) != 0;
+                let fh = self.add_open_file(id, file, &st, append);
                 self.add_lookup(id);
                 let attr = self.guest_attr(id, &st);
                 let valid = self.validity();
-                // Leave `attr_valid` zero on freshly created regular files so an
-                // immediate `ln a b && write b && stat a` refreshes `i_size` and
-                // `nlink`, while keeping `entry_valid` cached for ordinary
-                // `nlink == 1` files (hardlinks drop both once `nlink > 1`).
-                let attr_valid = if mode_is_reg(st.mode) {
-                    (0, 0)
-                } else {
-                    self.attr_validity(&st, valid)
-                };
                 self.begin_ok(unique);
-                Self::encode_entry_out_stat(id, &st, valid, attr_valid, attr, &mut self.resp_buf);
+                Self::encode_entry_out_stat(id, &st, valid, valid, attr, &mut self.resp_buf);
                 self.resp_buf.extend_from_slice(&fh.to_le_bytes());
                 self.resp_buf
                     .extend_from_slice(&self.direct_open_flags(&st).to_le_bytes());
@@ -3729,7 +4156,23 @@ impl FsCore {
                 };
                 let write_nodeid = file.nodeid;
                 let write_fd = file.file.as_raw_fd();
-                match file.file.write_at(data, offset) {
+                let write_res = if file.append {
+                    if data.is_empty() {
+                        Ok(0usize)
+                    } else {
+                        let rc = unsafe { libc::write(write_fd, data.as_ptr().cast(), data.len()) };
+                        if rc < 0 {
+                            Err(last_os_errno_linux())
+                        } else {
+                            Ok(rc as usize)
+                        }
+                    }
+                } else {
+                    file.file
+                        .write_at(data, offset)
+                        .map_err(|e| io_err_to_linux(&e))
+                };
+                match write_res {
                     Ok(n) => {
                         self.invalidate_node_content(write_nodeid);
                         if self.notify_enabled
@@ -3745,7 +4188,7 @@ impl FsCore {
                         out[0..4].copy_from_slice(&(n as u32).to_le_bytes());
                         self.write_ok_slice(unique, &out)
                     }
-                    Err(e) => self.write_err(unique, io_err_to_linux(&e)),
+                    Err(e) => self.write_err(unique, e),
                 }
             }
             FUSE_FLUSH => self.write_err(unique, LINUX_ENOSYS),
@@ -3772,7 +4215,9 @@ impl FsCore {
                 if body.len() >= 8 {
                     let fh = u64::from_le_bytes(body[0..8].try_into().unwrap());
                     if let Some(open) = self.open_files.remove(&fh) {
-                        if let Some(ref kq) = self.kq_watcher {
+                        if Arc::strong_count(&open.file) == 1
+                            && let Some(ref kq) = self.kq_watcher
+                        {
                             kq.unwatch_fd(open.file.as_raw_fd());
                         }
                         self.metrics.open_handles.fetch_sub(1, Ordering::Relaxed);
@@ -3815,7 +4260,7 @@ impl FsCore {
                     fh,
                     OpenDir {
                         dir_nodeid: nodeid,
-                        dir_fd,
+                        dir_fd: Arc::new(dir_fd),
                         listing: DirListing::default(),
                     },
                 );
@@ -3918,8 +4363,9 @@ impl FsCore {
                 if unsafe { libc::unlinkat(pfd.as_raw_fd(), cname.as_ptr(), flags) } != 0 {
                     return self.write_err(unique, last_os_errno_linux());
                 }
-                // Open handles to the removed file stay valid; its node does not.
-                self.retire_child(nodeid, &key);
+                // Detach only this link so surviving hard links keep the node alive;
+                // once the last link is removed, open handles still stay valid.
+                self.detach_link(nodeid, &key);
                 if let Some(st) = before {
                     self.release_owner((st.dev, st.ino), mode_is_dir(st.mode) || st.nlink <= 1);
                 }
@@ -4057,11 +4503,26 @@ impl FsCore {
                 if let Err(e) = linked {
                     return self.write_err(unique, e);
                 }
-                if let Some(identity) = self.nodes.get(&old_id).and_then(|n| n.identity) {
-                    self.hardlink_identities.insert(identity);
-                }
-                self.invalidate_node_content(old_id);
-                self.write_new_entry(unique, nodeid, npfd.as_raw_fd(), &cname)
+                let st = match fstatat_cstr(npfd.as_raw_fd(), &cname) {
+                    Ok(st) => st,
+                    Err(e) => return self.write_err(unique, e),
+                };
+                let key = darwin_bulk::stored_name(npfd.as_raw_fd(), &cname, &st)
+                    .unwrap_or_else(|| cname.clone());
+                let id = if self
+                    .nodes
+                    .get(&old_id)
+                    .is_some_and(|n| !n.is_dir() && n.identity == Some((st.dev, st.ino)))
+                {
+                    self.attach_link(old_id, nodeid, key);
+                    old_id
+                } else {
+                    match self.bind_entry(nodeid, npfd.as_raw_fd(), &key, &st) {
+                        Ok(id) => id,
+                        Err(e) => return self.write_err(unique, e),
+                    }
+                };
+                self.write_entry(unique, id, &st)
             }
             FUSE_STATFS => {
                 let mut st: libc::statfs = unsafe { std::mem::zeroed() };
@@ -4082,31 +4543,256 @@ impl FsCore {
                 self.resp_buf.extend_from_slice(&[0u8; 28]); // padding + spare[6]
                 self.finish_ok()
             }
-            FUSE_ACCESS | FUSE_GETXATTR | FUSE_LISTXATTR | FUSE_LSEEK | FUSE_STATX => {
-                self.write_err(unique, LINUX_ENOSYS)
+            FUSE_FALLOCATE => {
+                if self.read_only {
+                    return self.write_err(unique, LINUX_EROFS);
+                }
+                if body.len() < 32 {
+                    return self.write_err(unique, LINUX_EINVAL);
+                }
+                let fh = u64::from_le_bytes(body[0..8].try_into().unwrap());
+                let offset = u64::from_le_bytes(body[8..16].try_into().unwrap());
+                let length = u64::from_le_bytes(body[16..24].try_into().unwrap());
+                let mode = u32::from_le_bytes(body[24..28].try_into().unwrap());
+                if length == 0
+                    || offset
+                        .checked_add(length)
+                        .is_none_or(|end| end > i64::MAX as u64)
+                {
+                    return self.write_err(unique, LINUX_EINVAL);
+                }
+                if mode & !(FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE) != 0
+                    || (mode & FALLOC_FL_PUNCH_HOLE != 0 && mode & FALLOC_FL_KEEP_SIZE == 0)
+                {
+                    return self.write_err(unique, LINUX_EOPNOTSUPP);
+                }
+                let Some(open) = self.open_files.get(&fh).filter(|o| o.nodeid == nodeid) else {
+                    return self.write_err(unique, LINUX_EBADF);
+                };
+                let file = open.file.clone();
+                let fd = file.as_raw_fd();
+                let keep_size = (mode & FALLOC_FL_KEEP_SIZE) != 0;
+                let res: Result<(), i32> = if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE))
+                    != 0
+                {
+                    match fstat_fd(fd) {
+                        Err(e) => Err(e),
+                        Ok(st) => {
+                            let end = offset + length;
+                            if (mode & FALLOC_FL_PUNCH_HOLE) != 0 {
+                                let eff_end = end.min(st.size);
+                                if eff_end > offset {
+                                    crate::blk_write_zeroes(
+                                        &file,
+                                        fd,
+                                        offset,
+                                        eff_end - offset,
+                                        true,
+                                    )
+                                    .map(|_| ())
+                                    .map_err(|e| io_err_to_linux(&e))
+                                } else {
+                                    Ok(())
+                                }
+                            } else {
+                                // FALLOC_FL_ZERO_RANGE
+                                let r = if end > st.size && !keep_size {
+                                    if unsafe { libc::ftruncate(fd, end as libc::off_t) } != 0 {
+                                        Err(last_os_errno_linux())
+                                    } else {
+                                        Ok(())
+                                    }
+                                } else {
+                                    Ok(())
+                                };
+                                r.and_then(|()| {
+                                    let eff_end = if keep_size { end.min(st.size) } else { end };
+                                    if eff_end > offset {
+                                        crate::blk_write_zeroes(
+                                            &file,
+                                            fd,
+                                            offset,
+                                            eff_end - offset,
+                                            true,
+                                        )
+                                        .map(|_| ())
+                                        .map_err(|e| io_err_to_linux(&e))
+                                    } else {
+                                        Ok(())
+                                    }
+                                })
+                            }
+                        }
+                    }
+                } else {
+                    #[cfg(target_vendor = "apple")]
+                    {
+                        let mut store = libc::fstore_t {
+                            fst_flags: libc::F_ALLOCATECONTIG | libc::F_ALLOCATEALL,
+                            fst_posmode: libc::F_PEOFPOSMODE,
+                            fst_offset: offset as libc::off_t,
+                            fst_length: length as libc::off_t,
+                            fst_bytesalloc: 0,
+                        };
+                        let mut rc = unsafe { libc::fcntl(fd, libc::F_PREALLOCATE, &mut store) };
+                        if rc != 0 {
+                            store.fst_flags = libc::F_ALLOCATEALL;
+                            rc = unsafe { libc::fcntl(fd, libc::F_PREALLOCATE, &mut store) };
+                        }
+                        if rc != 0 {
+                            let e = last_os_errno_linux();
+                            if e != LINUX_EOPNOTSUPP && e != LINUX_EINVAL {
+                                return self.write_err(unique, e);
+                            }
+                        }
+                    }
+                    if keep_size {
+                        Ok(())
+                    } else {
+                        match fstat_fd(fd) {
+                            Err(e) => Err(e),
+                            Ok(st) => {
+                                let end = offset + length;
+                                if end > st.size {
+                                    if unsafe { libc::ftruncate(fd, end as libc::off_t) } != 0 {
+                                        Err(last_os_errno_linux())
+                                    } else {
+                                        Ok(())
+                                    }
+                                } else {
+                                    Ok(())
+                                }
+                            }
+                        }
+                    }
+                };
+                match res {
+                    Ok(()) => {
+                        self.invalidate_node_content(nodeid);
+                        self.remove_mutable_ro_file(nodeid);
+                        if self.notify_enabled
+                            && let Ok(st) = fstat_fd(fd)
+                            && let Some(node) = self.nodes.get_mut(&nodeid)
+                        {
+                            node.last_guest_sig = Some(content_sig(&st));
+                        }
+                        self.write_ok_slice(unique, &[])
+                    }
+                    Err(e) => self.write_err(unique, e),
+                }
             }
+            FUSE_LSEEK => {
+                if body.len() < 20 {
+                    return self.write_err(unique, LINUX_EINVAL);
+                }
+                let fh = u64::from_le_bytes(body[0..8].try_into().unwrap());
+                let offset = i64::from_le_bytes(body[8..16].try_into().unwrap());
+                let linux_whence = u32::from_le_bytes(body[16..20].try_into().unwrap());
+                let host_whence = match linux_whence {
+                    0 => libc::SEEK_SET,
+                    1 => libc::SEEK_CUR,
+                    2 => libc::SEEK_END,
+                    // Linux SEEK_DATA=3, SEEK_HOLE=4; Darwin reverses them (SEEK_HOLE=3, SEEK_DATA=4).
+                    3 => libc::SEEK_DATA,
+                    4 => libc::SEEK_HOLE,
+                    _ => return self.write_err(unique, LINUX_EINVAL),
+                };
+                let file = match self.resolve_read_file(nodeid, fh) {
+                    Ok(f) => f,
+                    Err(e) => return self.write_err(unique, e),
+                };
+                let rc = unsafe { libc::lseek(file.as_raw_fd(), offset as libc::off_t, host_whence) };
+                if rc < 0 {
+                    return self.write_err(unique, last_os_errno_linux());
+                }
+                self.write_ok_slice(unique, &(rc as u64).to_le_bytes())
+            }
+            FUSE_STATX => {
+                if body.len() < 24 {
+                    return self.write_err(unique, LINUX_EINVAL);
+                }
+                let (st, valid) = if self.read_only
+                    && let Some((st, valid)) = self.ro_cached_attr(nodeid)
+                {
+                    (st, valid)
+                } else {
+                    match self.node_stat(nodeid, body) {
+                        Ok(st) => {
+                            if self.read_only && self.nodes.contains_key(&nodeid) {
+                                let now = self.clock_ms();
+                                self.ro_remember_attr(nodeid, st, now);
+                            }
+                            (st, self.validity())
+                        }
+                        Err(errno) => return self.write_err(unique, errno),
+                    }
+                };
+                let attr = self.guest_attr(nodeid, &st);
+                let mut mask = STATX_BASIC_STATS;
+                if st.btime != 0 || st.btime_nsec != 0 {
+                    mask |= STATX_BTIME;
+                }
+                self.begin_ok(unique);
+                // struct fuse_statx_out header (32 bytes):
+                // attr_valid(8), attr_valid_nsec(4), flags(4), spare[2](16)
+                self.resp_buf.extend_from_slice(&valid.0.to_le_bytes());
+                self.resp_buf.extend_from_slice(&valid.1.to_le_bytes());
+                self.resp_buf.extend_from_slice(&0u32.to_le_bytes());
+                self.resp_buf.extend_from_slice(&[0u8; 16]);
+                // struct fuse_statx (256 bytes):
+                self.resp_buf.extend_from_slice(&mask.to_le_bytes());
+                self.resp_buf.extend_from_slice(&4096u32.to_le_bytes()); // blksize
+                self.resp_buf.extend_from_slice(&0u64.to_le_bytes()); // attributes
+                self.resp_buf.extend_from_slice(&st.nlink.to_le_bytes());
+                self.resp_buf.extend_from_slice(&attr.uid.to_le_bytes());
+                self.resp_buf.extend_from_slice(&attr.gid.to_le_bytes());
+                self.resp_buf
+                    .extend_from_slice(&(attr.mode as u16).to_le_bytes());
+                self.resp_buf.extend_from_slice(&0u16.to_le_bytes()); // __spare0
+                self.resp_buf.extend_from_slice(&attr.ino.to_le_bytes());
+                self.resp_buf.extend_from_slice(&st.size.to_le_bytes());
+                self.resp_buf.extend_from_slice(&st.blocks.to_le_bytes());
+                self.resp_buf.extend_from_slice(&0u64.to_le_bytes()); // attributes_mask
+                let push_sx_time = |buf: &mut Vec<u8>, sec: i64, nsec: i64| {
+                    buf.extend_from_slice(&sec.to_le_bytes());
+                    buf.extend_from_slice(&(nsec.clamp(0, 999_999_999) as u32).to_le_bytes());
+                    buf.extend_from_slice(&0i32.to_le_bytes());
+                };
+                push_sx_time(&mut self.resp_buf, st.atime, st.atime_nsec);
+                push_sx_time(&mut self.resp_buf, st.btime, st.btime_nsec);
+                push_sx_time(&mut self.resp_buf, st.ctime, st.ctime_nsec);
+                push_sx_time(&mut self.resp_buf, st.mtime, st.mtime_nsec);
+                let rdev_major = ((st.rdev >> 24) & 0xff) as u32;
+                let rdev_minor = (st.rdev & 0x00ff_ffff) as u32;
+                self.resp_buf.extend_from_slice(&rdev_major.to_le_bytes());
+                self.resp_buf.extend_from_slice(&rdev_minor.to_le_bytes());
+                self.resp_buf.extend_from_slice(&0u32.to_le_bytes()); // dev_major
+                self.resp_buf.extend_from_slice(&0u32.to_le_bytes()); // dev_minor
+                self.resp_buf.extend_from_slice(&[0u8; 112]); // __spare2[14]
+                self.finish_ok()
+            }
+            FUSE_ACCESS | FUSE_GETXATTR | FUSE_LISTXATTR => self.write_err(unique, LINUX_ENOSYS),
             _ => self.write_err(unique, LINUX_ENOSYS),
         }
     }
 
-    fn sync_handle(
+    fn resolve_sync_target(
         &mut self,
         opcode: u32,
         nodeid: u64,
         fh: u64,
-        data_only: bool,
-    ) -> Result<(), i32> {
+    ) -> Result<SyncTarget, i32> {
         if opcode == FUSE_FSYNCDIR {
             if fh == 0 && self.notify_negotiated {
                 let dfd = self.dir_fd(nodeid)?;
-                return sync_host_fd(dfd.as_raw_fd(), false);
+                return Ok(SyncTarget::Dir(dfd));
             }
             let dir = self
                 .open_dirs
                 .get(&fh)
                 .filter(|dir| dir.dir_nodeid == nodeid)
                 .ok_or(LINUX_EBADF)?;
-            return sync_host_fd(dir.dir_fd.as_raw_fd(), false);
+            return Ok(SyncTarget::Dir(dir.dir_fd.clone()));
         }
         if fh != 0 {
             let open = self
@@ -4114,12 +4800,11 @@ impl FsCore {
                 .get(&fh)
                 .filter(|open| open.nodeid == nodeid)
                 .ok_or(LINUX_EBADF)?;
-            return sync_host_fd(open.file.as_raw_fd(), data_only);
+            return Ok(SyncTarget::File(open.file.clone()));
         }
         if !self.read_only {
             return Err(LINUX_EBADF);
         }
-
         // Read-only shares negotiate FUSE_NO_OPEN_SUPPORT. Their regular files
         // have no server-side handle, so open the known leaf only for this sync.
         if !self.nodes.contains_key(&nodeid) {
@@ -4129,7 +4814,18 @@ impl FsCore {
         if st.mode & libc::S_IFMT as u32 != libc::S_IFREG as u32 {
             return Err(LINUX_EINVAL);
         }
-        sync_host_fd(file.as_raw_fd(), data_only)
+        Ok(SyncTarget::File(Arc::new(file)))
+    }
+
+    fn sync_handle(
+        &mut self,
+        opcode: u32,
+        nodeid: u64,
+        fh: u64,
+        data_only: bool,
+    ) -> Result<(), i32> {
+        let target = self.resolve_sync_target(opcode, nodeid, fh)?;
+        sync_host_fd(target.as_raw_fd(), data_only)
     }
 
     fn resolve_read_file(&mut self, nodeid: u64, fh: u64) -> Result<Arc<File>, i32> {
@@ -4172,9 +4868,13 @@ impl FsCore {
             .nodes
             .keys()
             .filter(|&&id| id != FUSE_ROOT_ID)
-            .filter_map(|&id| Some((id, self.node_rel_path(id)?)))
+            .flat_map(|&id| {
+                self.node_rel_paths(id)
+                    .into_iter()
+                    .map(move |rel| (id, rel))
+            })
             .collect();
-        rels.sort_by_key(|(id, _)| *id);
+        rels.sort();
         blob.extend_from_slice(&(rels.len() as u32).to_le_bytes());
         for (id, rel) in &rels {
             blob.extend_from_slice(&id.to_le_bytes());
@@ -4222,8 +4922,6 @@ impl FsCore {
     fn restore_blob(&mut self, blob: &[u8]) {
         // Negotiation belongs to the captured FUSE session. Older snapshots omit the trailer.
         self.direct_io_mmap = false;
-        self.direct_io_mmap_capable = false;
-        self.hardlink_identities.clear();
         self.no_opendir_listings.clear();
         if blob.len() < 20 {
             return;
@@ -4250,7 +4948,7 @@ impl FsCore {
         records.sort_by_key(|(_, rel)| rel.iter().filter(|&&b| b == b'/').count());
         let mut by_path: HashMap<&[u8], u64> = HashMap::new();
         for (id, rel) in records {
-            if id == FUSE_ROOT_ID || self.nodes.contains_key(&id) {
+            if id == FUSE_ROOT_ID {
                 continue;
             }
             let (parent_rel, leaf) = match rel.iter().rposition(|&b| b == b'/') {
@@ -4281,7 +4979,20 @@ impl FsCore {
             let Ok(st) = fstatat_cstr(pfd.as_raw_fd(), &name) else {
                 continue;
             };
-            self.insert_node(id, parent, name, Some((st.dev, st.ino)));
+            let ifmt = st.mode & libc::S_IFMT as u32;
+            if let Some(existing) = self.nodes.get(&id) {
+                // Additional hard link of an already-restored non-directory node:
+                // only attach if the host still links it to the exact same inode.
+                if !mode_is_dir(st.mode)
+                    && !existing.is_dir()
+                    && existing.ifmt == ifmt
+                    && existing.identity == Some((st.dev, st.ino))
+                {
+                    self.attach_link(id, parent, name);
+                }
+                continue;
+            }
+            self.insert_node(id, parent, name, Some((st.dev, st.ino)), ifmt);
             // The restored guest references it; its own count is unknown, and
             // a FORGET carries the guest's whole count, so one is enough.
             self.add_lookup(id);
@@ -4341,27 +5052,41 @@ impl FsCore {
             }
             self.direct_io_mmap = self.writable_workspace
                 && blob.get(pos..) == Some(SNAPSHOT_DIRECT_IO_MMAP_TAG.as_slice());
-            self.direct_io_mmap_capable = self.direct_io_mmap;
         }
         if self.direct_io_requested && !self.direct_io_mmap {
             eprintln!("[virtiofs-workspace] direct_io_mmap=false restored_without_negotiation");
         }
     }
+}
 
-    /// Zero-copy Virtio-FS descriptor chain handler:
-    /// - `FUSE_READ`: `libc::preadv()` straight into `GuestMemory` writable descriptors (0 allocs, 0 copies).
-    /// - `FUSE_WRITE`: `libc::pwritev()` straight from `GuestMemory` readable descriptors (0 allocs, 0 copies).
-    /// - All other opcodes: reuse `req_scratch` + `self.resp_buf` (0 heap allocations after warmup).
-    fn handle_fuse_chain(
-        &mut self,
+enum SyncTarget {
+    File(Arc<File>),
+    Dir(Arc<OwnedFd>),
+}
+
+impl SyncTarget {
+    #[inline]
+    fn as_raw_fd(&self) -> RawFd {
+        match self {
+            Self::File(f) => f.as_raw_fd(),
+            Self::Dir(d) => d.as_raw_fd(),
+        }
+    }
+}
+
+impl FsShared {
+    /// Parallel zero-copy Virtio-FS descriptor chain dispatcher:
+    /// Drops `Mutex<FsCore>` around blocking `preadv`, `pwritev`/`writev`, and
+    /// `fsync`/`F_BARRIERFSYNC` syscalls so multi-queue worker threads scale across
+    /// host P-cores without contending on the inode table lock.
+    fn handle_fuse_chain_parallel(
+        &self,
         bufs: &[DescBuf],
         mem: &GuestMemory,
         req_scratch: &mut Vec<u8>,
     ) -> u32 {
         let mut hdr = [0u8; 80];
         let mut hdr_copied = 0usize;
-        // Only guest memory that exists counts: descriptor lengths are the
-        // guest's word, and the request is assembled from these bytes alone.
         let mut total_readable = 0usize;
         for b in bufs {
             if b.is_write {
@@ -4383,16 +5108,17 @@ impl FsCore {
         let opcode = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
         let unique = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
         let nodeid = u64::from_le_bytes(hdr[16..24].try_into().unwrap());
-        // No request this device accepts is larger (`max_write` is 256 KiB).
         if total_readable > MAX_FUSE_REQUEST {
             self.metrics.requests.fetch_add(1, Ordering::Relaxed);
-            self.write_err(unique, LINUX_EINVAL);
-            return scatter_writable(bufs, mem, &self.resp_buf);
+            let mut rep = [0u8; 16];
+            rep[0..4].copy_from_slice(&16u32.to_le_bytes());
+            rep[4..8].copy_from_slice(&(-LINUX_EINVAL).to_le_bytes());
+            rep[8..16].copy_from_slice(&unique.to_le_bytes());
+            return scatter_writable(bufs, mem, &rep);
         }
 
-        // Fast path 1: ZERO-COPY FUSE_READ -> libc::preadv() straight into GuestMemory!
+        // Fast path 1: LOCK-FREE ZERO-COPY FUSE_READ -> libc::preadv() into GuestMemory!
         if opcode == FUSE_READ && hdr_copied >= 64 {
-            self.metrics.requests.fetch_add(1, Ordering::Relaxed);
             let fh = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
             let offset = u64::from_le_bytes(hdr[48..56].try_into().unwrap());
             let size =
@@ -4452,7 +5178,12 @@ impl FsCore {
             }
 
             if can_zero_copy && let Some(hdr_ipa) = hdr_dst_ipa {
-                match self.resolve_read_file(nodeid, fh) {
+                self.metrics.requests.fetch_add(1, Ordering::Relaxed);
+                let resolved = {
+                    let mut core = self.core.lock().unwrap();
+                    core.resolve_read_file(nodeid, fh)
+                };
+                match resolved {
                     Ok(file) => {
                         let rc = if niov == 0 {
                             0
@@ -4497,11 +5228,10 @@ impl FsCore {
                     }
                 }
             }
-            self.metrics.requests.fetch_sub(1, Ordering::Relaxed);
         }
 
-        // Fast path 2: ZERO-COPY FUSE_WRITE -> libc::pwritev() straight from GuestMemory!
-        if opcode == FUSE_WRITE && hdr_copied >= 80 && !self.read_only {
+        // Fast path 2: LOCK-FREE ZERO-COPY FUSE_WRITE -> libc::pwritev()/writev() from GuestMemory!
+        if opcode == FUSE_WRITE && hdr_copied >= 80 {
             let fh = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
             let offset = u64::from_le_bytes(hdr[48..56].try_into().unwrap());
             let size = (u32::from_le_bytes(hdr[56..60].try_into().unwrap()) as usize)
@@ -4544,59 +5274,125 @@ impl FsCore {
                 }
             }
             if can_zero_copy && collected == size {
+                let target = {
+                    let core = self.core.lock().unwrap();
+                    if core.read_only {
+                        Err(LINUX_EROFS)
+                    } else if let Some(open) = core.open_files.get(&fh) {
+                        Ok((
+                            open.file.clone(),
+                            open.nodeid,
+                            open.append,
+                            core.notify_enabled,
+                        ))
+                    } else {
+                        Err(LINUX_EBADF)
+                    }
+                };
                 self.metrics.requests.fetch_add(1, Ordering::Relaxed);
-                let Some(open) = self.open_files.get(&fh) else {
-                    self.write_err(unique, LINUX_EBADF);
-                    return scatter_writable(bufs, mem, &self.resp_buf);
-                };
-                let write_nodeid = open.nodeid;
-                let write_fd = open.file.as_raw_fd();
-                let rc = if niov == 0 {
-                    0
-                } else {
-                    unsafe {
-                        libc::pwritev(
-                            write_fd,
-                            iovs.as_ptr(),
-                            niov as libc::c_int,
-                            offset as libc::off_t,
-                        )
+                match target {
+                    Ok((file, write_nodeid, append, notify_enabled)) => {
+                        let write_fd = file.as_raw_fd();
+                        let rc = if niov == 0 {
+                            0
+                        } else if append {
+                            unsafe { libc::writev(write_fd, iovs.as_ptr(), niov as libc::c_int) }
+                        } else {
+                            unsafe {
+                                libc::pwritev(
+                                    write_fd,
+                                    iovs.as_ptr(),
+                                    niov as libc::c_int,
+                                    offset as libc::off_t,
+                                )
+                            }
+                        };
+                        if rc >= 0 {
+                            let n = rc as usize;
+                            let sig = if notify_enabled {
+                                fstat_fd(write_fd).ok().map(|st| content_sig(&st))
+                            } else {
+                                None
+                            };
+                            {
+                                let mut core = self.core.lock().unwrap();
+                                core.invalidate_node_content(write_nodeid);
+                                if let Some(sig) = sig
+                                    && let Some(node) = core.nodes.get_mut(&write_nodeid)
+                                {
+                                    node.last_guest_sig = Some(sig);
+                                }
+                            }
+                            self.metrics
+                                .bytes_written
+                                .fetch_add(n as u64, Ordering::Relaxed);
+                            let mut rep = [0u8; 24];
+                            rep[0..4].copy_from_slice(&24u32.to_le_bytes());
+                            rep[4..8].copy_from_slice(&0i32.to_le_bytes());
+                            rep[8..16].copy_from_slice(&unique.to_le_bytes());
+                            rep[16..20].copy_from_slice(&(n as u32).to_le_bytes());
+                            return scatter_writable(bufs, mem, &rep);
+                        }
+                        let errno = last_os_errno_linux();
+                        let mut rep = [0u8; 16];
+                        rep[0..4].copy_from_slice(&16u32.to_le_bytes());
+                        rep[4..8].copy_from_slice(&(-errno).to_le_bytes());
+                        rep[8..16].copy_from_slice(&unique.to_le_bytes());
+                        return scatter_writable(bufs, mem, &rep);
                     }
-                };
-                if rc >= 0 {
-                    let n = rc as usize;
-                    self.invalidate_node_content(write_nodeid);
-                    if self.notify_enabled
-                        && let Ok(st) = fstat_fd(write_fd)
-                        && let Some(node) = self.nodes.get_mut(&write_nodeid)
-                    {
-                        node.last_guest_sig = Some(content_sig(&st));
+                    Err(errno) => {
+                        let mut rep = [0u8; 16];
+                        rep[0..4].copy_from_slice(&16u32.to_le_bytes());
+                        rep[4..8].copy_from_slice(&(-errno).to_le_bytes());
+                        rep[8..16].copy_from_slice(&unique.to_le_bytes());
+                        return scatter_writable(bufs, mem, &rep);
                     }
-                    self.metrics
-                        .bytes_written
-                        .fetch_add(n as u64, Ordering::Relaxed);
-                    let mut rep = [0u8; 24];
-                    rep[0..4].copy_from_slice(&24u32.to_le_bytes());
-                    rep[4..8].copy_from_slice(&0i32.to_le_bytes());
-                    rep[8..16].copy_from_slice(&unique.to_le_bytes());
-                    rep[16..20].copy_from_slice(&(n as u32).to_le_bytes());
-                    return scatter_writable(bufs, mem, &rep);
                 }
-                let errno = last_os_errno_linux();
-                self.write_err(unique, errno);
-                return scatter_writable(bufs, mem, &self.resp_buf);
             }
         }
 
-        // Small requests, including most metadata operations, are already assembled.
+        // Fast path 3: LOCK-FREE FUSE_FSYNC / FUSE_FSYNCDIR (never holds FsCore across fsync!)
+        if (opcode == FUSE_FSYNC || opcode == FUSE_FSYNCDIR) && total_readable == 56 && hdr_copied == 56
+        {
+            let hdr_len = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as usize;
+            let fh = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
+            let flags = u32::from_le_bytes(hdr[48..52].try_into().unwrap());
+            self.metrics.requests.fetch_add(1, Ordering::Relaxed);
+            let err = if hdr_len != 56 || flags & !FUSE_FSYNC_FDATASYNC != 0 {
+                -LINUX_EINVAL
+            } else {
+                let target = {
+                    let mut core = self.core.lock().unwrap();
+                    core.resolve_sync_target(opcode, nodeid, fh)
+                };
+                match target {
+                    Ok(t) => match sync_host_fd(
+                        t.as_raw_fd(),
+                        opcode == FUSE_FSYNC && (flags & FUSE_FSYNC_FDATASYNC != 0),
+                    ) {
+                        Ok(()) => 0,
+                        Err(LINUX_ENOSYS) => -LINUX_EOPNOTSUPP,
+                        Err(e) => -e,
+                    },
+                    Err(LINUX_ENOSYS) => -LINUX_EOPNOTSUPP,
+                    Err(e) => -e,
+                }
+            };
+            let mut rep = [0u8; 16];
+            rep[0..4].copy_from_slice(&16u32.to_le_bytes());
+            rep[4..8].copy_from_slice(&err.to_le_bytes());
+            rep[8..16].copy_from_slice(&unique.to_le_bytes());
+            return scatter_writable(bufs, mem, &rep);
+        }
+
+        // Fallback: hold FsCore for metadata/other opcodes.
         if hdr_copied == total_readable {
-            if self.handle_fuse_into(&hdr[..hdr_copied]) {
-                return scatter_writable(bufs, mem, &self.resp_buf);
+            let mut core = self.core.lock().unwrap();
+            if core.handle_fuse_into(&hdr[..hdr_copied]) {
+                return scatter_writable(bufs, mem, &core.resp_buf);
             }
             return 0;
         }
-
-        // Assemble the full request only when it did not fit in the prefix.
         req_scratch.clear();
         if req_scratch.capacity() < total_readable {
             req_scratch.reserve(total_readable);
@@ -4608,15 +5404,14 @@ impl FsCore {
                 req_scratch.extend_from_slice(s);
             }
         }
-        if self.handle_fuse_into(req_scratch) {
-            scatter_writable(bufs, mem, &self.resp_buf)
+        let mut core = self.core.lock().unwrap();
+        if core.handle_fuse_into(req_scratch) {
+            scatter_writable(bufs, mem, &core.resp_buf)
         } else {
             0
         }
     }
-}
 
-impl FsShared {
     fn push_notifications(&self, msgs: Vec<Vec<u8>>) {
         if msgs.is_empty() || self.shutdown.load(Ordering::Acquire) {
             return;
@@ -4723,18 +5518,34 @@ impl FsShared {
             let deleted_or_renamed = false;
 
             if deleted_or_renamed
-                && let Some(node) = core.nodes.get(&ev.nodeid)
-                && node.identity == Some(ev.identity)
+                && let Some(links) = core
+                    .nodes
+                    .get(&ev.nodeid)
+                    .filter(|n| n.identity == Some(ev.identity))
+                    .map(|n| {
+                        n.links()
+                            .map(|(p, nm)| (p, nm.to_owned()))
+                            .collect::<Vec<_>>()
+                    })
             {
-                let parent = node.parent;
-                let name = node.name.to_bytes().to_vec();
-                if matches!(core.stat_node(ev.nodeid), Err(LINUX_ENOENT | LINUX_ESTALE)) {
-                    core.retire(ev.nodeid);
-                    if let Some(m) = encode_notify_inval_entry(parent, &name, 0) {
-                        out.push(m);
+                let mut detached_any = false;
+                for (parent, cname) in links {
+                    let still_same = core
+                        .dir_fd(parent)
+                        .and_then(|pfd| fstatat_cstr(pfd.as_raw_fd(), &cname))
+                        .is_ok_and(|st| (st.dev, st.ino) == ev.identity);
+                    if !still_same {
+                        core.detach_link(parent, &cname);
+                        if let Some(m) = encode_notify_inval_entry(parent, cname.to_bytes(), 0) {
+                            out.push(m);
+                        }
+                        out.push(encode_notify_inval_inode(parent, 0, 0));
+                        detached_any = true;
                     }
-                    out.push(encode_notify_inval_inode(parent, 0, 0));
-                    // Update nlink/attrs on the held fd without discarding its original inode bytes.
+                }
+                if detached_any {
+                    // Update nlink/attrs on the held fd / surviving hard links without
+                    // discarding its original inode bytes.
                     out.push(encode_notify_inval_inode(ev.nodeid, -1, 0));
                     return_msgs_drop_core(out)
                 } else {
@@ -4769,23 +5580,6 @@ impl FsShared {
                 } else {
                     node.content_sig = None;
                     node.last_guest_sig = None;
-                }
-            }
-            if core.hardlink_identities.contains(&ev.identity) {
-                let siblings: Vec<u64> = core
-                    .nodes
-                    .iter()
-                    .filter_map(|(&id, node)| {
-                        (id != ev.nodeid && node.identity == Some(ev.identity)).then_some(id)
-                    })
-                    .collect();
-                for sid in siblings {
-                    if let Some(node) = core.nodes.get_mut(&sid) {
-                        node.content_sig = None;
-                        node.last_guest_sig = None;
-                    }
-                    core.remove_mutable_ro_file(sid);
-                    out.push(encode_notify_inval_inode(sid, 0, 0));
                 }
             }
             if !suppress_self {
@@ -4861,7 +5655,17 @@ impl FsShared {
                 let removed_or_renamed = false;
 
                 if let Some(cid) = core.child_id(parent_id, &leaf_cstr) {
-                    match core.stat_node(cid) {
+                    let link_stat = core
+                        .dir_fd(parent_id)
+                        .and_then(|pfd| fstatat_cstr(pfd.as_raw_fd(), &leaf_cstr))
+                        .and_then(|st| {
+                            if core.identity_matches(cid, &st) {
+                                Ok(st)
+                            } else {
+                                Err(LINUX_ESTALE)
+                            }
+                        });
+                    match link_stat {
                         Ok(st) => {
                             let sig = content_sig(&st);
                             let already_current = core.nodes.get(&cid).is_some_and(|n| {
@@ -4885,12 +5689,16 @@ impl FsShared {
                             }
                         }
                         Err(LINUX_ENOENT | LINUX_ESTALE) => {
-                            core.retire(cid);
+                            core.detach_link(parent_id, &leaf_cstr);
                             core.no_opendir_listings.remove(&parent_id);
                             if let Some(m) = encode_notify_inval_entry(parent_id, leaf, 0) {
                                 out.push(m);
                             }
                             out.push(encode_notify_inval_inode(parent_id, 0, 0));
+                            if core.nodes.contains_key(&cid) {
+                                // Surviving hard link(s): refresh nlink/attrs on the shared inode.
+                                out.push(encode_notify_inval_inode(cid, -1, 0));
+                            }
                         }
                         Err(_) => {
                             core.invalidate_node_content(cid);
@@ -4929,68 +5737,71 @@ fn return_msgs_drop_core(v: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     v
 }
 
-/// Dedicated P-core Virtio-FS async I/O worker with Virtio 1.2 `VRING_USED_F_NO_NOTIFY`
-/// kick suppression and adaptive spinning (eliminates vCPU MMIO exits & pipelines I/O).
-fn run_fs_io_loop(shared: Arc<FsShared>) {
+/// Dedicated per-queue P-core Virtio-FS async I/O worker with Virtio 1.2
+/// `VRING_USED_F_NO_NOTIFY` / `EVENT_IDX` kick suppression, adaptive spinning,
+/// and lock-free parallel `preadv`/`pwritev`/`fsync` execution.
+fn run_fs_queue_loop(shared: Arc<FsShared>, q_idx: usize) {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
-    let mut local_qs = Vec::<Option<VirtQueue>>::new();
-    let mut desc_buf = Vec::with_capacity(16);
+    let mut q_local: Option<VirtQueue> = None;
+    let mut desc_buf = Vec::with_capacity(64);
     let mut req_scratch = Vec::with_capacity(4096);
+    let (q_lock, q_cv) = &shared.queues[q_idx];
 
     loop {
         if shared.shutdown.load(Ordering::Relaxed) {
             return;
         }
         let (mem, irq) = {
-            let mut st = shared.state.0.lock().unwrap();
-            // Sync live queue indices back when pausing/sleeping so snapshots capture exact state
-            for (lq, sq) in local_qs.iter().zip(st.queues.iter_mut()) {
-                if let (Some(lq), Some(sq)) = (lq.as_ref(), sq.as_mut()) {
-                    sq.next_avail = lq.next_avail;
-                    sq.next_used = lq.next_used;
-                }
+            let mut st = q_lock.lock().unwrap();
+            // Sync live queue indices back when pausing/sleeping so snapshots capture exact state.
+            if let (Some(lq), Some(sq)) = (q_local.as_ref(), st.queue.as_mut()) {
+                sq.next_avail = lq.next_avail;
+                sq.next_used = lq.next_used;
             }
             st.worker_parked = true;
-            shared.state.1.notify_all();
-            while (shared.paused.load(Ordering::Acquire) || !st.kicked)
+            q_cv.notify_all();
+            while (shared.paused.load(Ordering::Acquire) || st.reconfig || !st.kicked)
                 && !shared.shutdown.load(Ordering::Relaxed)
             {
                 if !shared.paused.load(Ordering::Relaxed)
-                    && let Some(ref mem) = st.mem
-                    && local_qs
-                        .iter()
-                        .flatten()
-                        .any(|q| q.ready && q.has_avail(mem))
+                    && !st.reconfig
+                    && let (Some(mem), Some(q)) = (st.mem.as_ref(), q_local.as_ref())
+                    && q.ready
+                    && q.has_avail(mem)
                 {
                     break;
                 }
-                // The drain loop rearms guest notifications, fences, and rechecks
-                // the ring. QueueNotify records its kick under this same mutex.
-                let has_ro_cache = !shared.paused.load(Ordering::Relaxed)
+                let claim_ro_flush = !shared.paused.load(Ordering::Relaxed)
+                    && !st.reconfig
                     && shared
                         .core
                         .try_lock()
-                        .is_ok_and(|c| !c.mutable_ro_cache.is_empty());
-                if has_ro_cache {
-                    let (next_st, timeout) = shared
-                        .state
-                        .1
-                        .wait_timeout(st, MUTABLE_RO_IDLE_FLUSH)
-                        .unwrap();
+                        .is_ok_and(|c| !c.mutable_ro_cache.is_empty())
+                    && !shared.ro_cache_flusher_active.swap(true, Ordering::AcqRel);
+                if claim_ro_flush {
+                    let (next_st, timeout) = q_cv.wait_timeout(st, MUTABLE_RO_IDLE_FLUSH).unwrap();
                     st = next_st;
                     if timeout.timed_out()
                         && !st.kicked
+                        && !st.reconfig
                         && !shared.paused.load(Ordering::Relaxed)
                         && !shared.shutdown.load(Ordering::Relaxed)
                     {
                         drop(st);
                         shared.core.lock().unwrap().clear_mutable_ro_cache();
-                        st = shared.state.0.lock().unwrap();
+                        shared
+                            .ro_cache_flusher_active
+                            .store(false, Ordering::Release);
+                        st = q_lock.lock().unwrap();
+                    } else {
+                        shared
+                            .ro_cache_flusher_active
+                            .store(false, Ordering::Release);
                     }
                 } else {
-                    st = shared.state.1.wait(st).unwrap();
+                    st = q_cv.wait(st).unwrap();
                 }
             }
             if shared.shutdown.load(Ordering::Relaxed) {
@@ -4998,66 +5809,42 @@ fn run_fs_io_loop(shared: Arc<FsShared>) {
             }
             st.kicked = false;
             st.worker_parked = false;
-            local_qs.clone_from(&st.queues);
+            q_local = st.queue.clone();
             (st.mem.clone(), st.irq.clone())
         };
 
-        let (Some(mem), Some(irq)) = (mem, irq) else {
+        let (Some(mem), Some(irq), Some(ref mut q)) = (mem, irq, q_local.as_mut()) else {
             continue;
         };
-        if !local_qs.iter().flatten().any(|q| q.ready) {
+        if !q.ready {
             continue;
         }
 
-        for q in local_qs.iter().flatten() {
-            if q.ready {
-                q.set_no_notify(&mem, true);
-            }
-        }
+        q.set_no_notify(&mem, true);
         let mut last_activity = Instant::now();
         let adaptive_spin = Duration::from_micros(150);
         let mut spin_iters: u32 = 0;
 
         loop {
             if shared.shutdown.load(Ordering::Acquire) || shared.paused.load(Ordering::Acquire) {
-                for q in local_qs.iter().flatten() {
-                    q.set_no_notify(&mem, false);
-                }
+                q.set_no_notify(&mem, false);
                 break;
             }
-            let has_work = local_qs
-                .iter()
-                .flatten()
-                .any(|q| q.ready && q.has_avail(&mem));
-            if has_work {
+            if q.has_avail(&mem) {
+                let old_used = q.next_used;
                 let mut used_any = false;
-                let mut want_irq = false;
-                {
-                    let mut core = shared.core.lock().unwrap();
-                    for q_opt in &mut local_qs {
-                        let Some(q) = q_opt.as_mut() else {
-                            continue;
-                        };
-                        if !q.ready {
-                            continue;
-                        }
-                        let old_used = q.next_used;
-                        // A continuously refilled low-numbered queue cannot starve its
-                        // siblings, hiprio, or the handoff for a device reset.
-                        for _ in 0..32 {
-                            let Some(head) = q.pop_into(&mem, &mut desc_buf) else {
-                                break;
-                            };
-                            let written = core.handle_fuse_chain(&desc_buf, &mem, &mut req_scratch);
-                            q.push_used(&mem, head, written);
-                            used_any = true;
-                        }
-                        if q.next_used != old_used && q.guest_wants_irq_since(&mem, old_used) {
-                            want_irq = true;
-                        }
-                    }
+                for _ in 0..32 {
+                    let Some(head) = q.pop_into(&mem, &mut desc_buf) else {
+                        break;
+                    };
+                    let written =
+                        shared.handle_fuse_chain_parallel(&desc_buf, &mem, &mut req_scratch);
+                    q.push_used(&mem, head, written);
+                    used_any = true;
                 }
                 if used_any {
+                    let want_irq =
+                        q.next_used != old_used && q.guest_wants_irq_since(&mem, old_used);
                     if let Some(metrics) = &shared.workspace_metrics {
                         metrics
                             .workspace_used_batches
@@ -5083,21 +5870,9 @@ fn run_fs_io_loop(shared: Arc<FsShared>) {
                 continue;
             }
 
-            for q in local_qs.iter().flatten() {
-                if q.ready {
-                    q.set_no_notify(&mem, false);
-                }
-            }
-            if local_qs
-                .iter()
-                .flatten()
-                .any(|q| q.ready && q.has_avail(&mem))
-            {
-                for q in local_qs.iter().flatten() {
-                    if q.ready {
-                        q.set_no_notify(&mem, true);
-                    }
-                }
+            q.set_no_notify(&mem, false);
+            if q.has_avail(&mem) {
+                q.set_no_notify(&mem, true);
                 last_activity = Instant::now();
                 continue;
             }
@@ -5111,7 +5886,7 @@ impl VirtioBackend for VirtioFs {
         26
     }
     fn features(&self) -> u64 {
-        let mut f = 0u64;
+        let mut f = crate::VIRTIO_RING_F_INDIRECT_DESC;
         if self.offer_event_idx {
             f |= crate::VIRTIO_F_EVENT_IDX;
         }
@@ -5122,17 +5897,17 @@ impl VirtioBackend for VirtioFs {
     }
     fn set_features(&mut self, features: u64) {
         let notify = self.offer_notify && (features & VIRTIO_FS_F_NOTIFICATION) != 0;
-        let mut st = self.park_worker();
-        let notify_idx = notify.then_some(NOTIFY_VQ_IDX);
-        if st.notify_vq_idx == notify_idx {
-            self.resume_worker(&mut st);
+        let notify_idx = if notify { NOTIFY_VQ_IDX } else { NO_NOTIFY_VQ };
+        if self.shared.notify_vq_idx.load(Ordering::Acquire) == notify_idx {
             return;
         }
-        st.notify_vq_idx = notify_idx;
-        if notify {
-            st.queues[NOTIFY_VQ_IDX] = None;
+        self.park_all_workers();
+        self.shared
+            .notify_vq_idx
+            .store(notify_idx, Ordering::Release);
+        if notify && let Some((q_lock, _)) = self.shared.queues.get(NOTIFY_VQ_IDX) {
+            q_lock.lock().unwrap().queue = None;
         }
-        drop(st);
         self.shared.stop_watchers();
         {
             let mut core = self.shared.core.lock().unwrap();
@@ -5145,8 +5920,7 @@ impl VirtioBackend for VirtioFs {
             queue.pending.clear();
             queue.epoch_needed = false;
         }
-        let mut st = self.shared.state.0.lock().unwrap();
-        self.resume_worker(&mut st);
+        self.resume_all_workers();
     }
     fn num_queues(&self) -> usize {
         1 + usize::from(self.offer_notify) + usize::from(self.request_queues)
@@ -5167,8 +5941,8 @@ impl VirtioBackend for VirtioFs {
         }
     }
     fn attach(&mut self, mem: Arc<GuestMemory>, irq: IrqLine) {
-        {
-            let mut st = self.shared.state.0.lock().unwrap();
+        for (q_lock, _) in &self.shared.queues {
+            let mut st = q_lock.lock().unwrap();
             st.mem = Some(mem.clone());
             st.irq = Some(irq.clone());
         }
@@ -5178,37 +5952,47 @@ impl VirtioBackend for VirtioFs {
     }
     fn queue_ready(&mut self, q_idx: usize, q: &VirtQueue) {
         if q_idx < self.num_queues() {
-            let is_notify = {
-                let st = self.shared.state.0.lock().unwrap();
-                st.notify_vq_idx == Some(q_idx)
-            };
-            if is_notify {
+            if self.shared.notify_vq_idx.load(Ordering::Acquire) == q_idx {
                 self.shared.notify.lock().unwrap().vq = Some(q.clone());
                 self.resume_notifications();
                 return;
             }
-            let mut st = self.park_worker();
-            st.queues[q_idx] = Some(q.clone());
-            self.resume_worker(&mut st);
-            drop(st);
-            self.ensure_worker_started();
+            let (q_lock, q_cv) = &self.shared.queues[q_idx];
+            {
+                let mut st = q_lock.lock().unwrap();
+                st.reconfig = true;
+                q_cv.notify_all();
+                while self.worker_handles[q_idx].is_some() && !st.worker_parked {
+                    st = q_cv.wait(st).unwrap();
+                }
+                st.queue = Some(q.clone());
+                st.reconfig = false;
+                st.kicked = true;
+                q_cv.notify_all();
+            }
+            self.ensure_worker_started(q_idx);
         }
     }
     fn queue_disabled(&mut self, q_idx: usize) {
-        let is_notify = {
-            let st = self.shared.state.0.lock().unwrap();
-            st.notify_vq_idx == Some(q_idx)
-        };
-        if is_notify {
+        if self.shared.notify_vq_idx.load(Ordering::Acquire) == q_idx {
             self.shared.notify.lock().unwrap().vq = None;
             if self.shared.stop_watchers() {
                 self.shared.notify.lock().unwrap().epoch_needed = true;
             }
             return;
         }
-        let mut st = self.park_worker();
-        st.queues[q_idx] = None;
-        self.resume_worker(&mut st);
+        if let Some((q_lock, q_cv)) = self.shared.queues.get(q_idx) {
+            let mut st = q_lock.lock().unwrap();
+            st.reconfig = true;
+            q_cv.notify_all();
+            while self.worker_handles[q_idx].is_some() && !st.worker_parked {
+                st = q_cv.wait(st).unwrap();
+            }
+            st.queue = None;
+            st.reconfig = false;
+            st.kicked = false;
+            q_cv.notify_all();
+        }
     }
     fn reset(&mut self) {
         self.shared.stop_watchers();
@@ -5218,11 +6002,17 @@ impl VirtioBackend for VirtioFs {
             notify.pending.clear();
             notify.epoch_needed = false;
         }
-        let mut st = self.park_worker();
-        st.queues.fill(None);
-        st.notify_vq_idx = None;
-        self.resume_worker(&mut st);
-        drop(st);
+        self.park_all_workers();
+        self.shared
+            .notify_vq_idx
+            .store(NO_NOTIFY_VQ, Ordering::Release);
+        for (q_lock, _) in &self.shared.queues {
+            let mut st = q_lock.lock().unwrap();
+            st.queue = None;
+            st.kicked = false;
+            st.reconfig = false;
+        }
+        self.resume_all_workers();
         let mut core = self.shared.core.lock().unwrap();
         core.notify_negotiated = false;
         core.no_opendir = false;
@@ -5231,9 +6021,12 @@ impl VirtioBackend for VirtioFs {
         if self.shared.stop_watchers() {
             self.shared.notify.lock().unwrap().epoch_needed = true;
         }
-        let st = self.park_worker();
-        for (sq, q) in st.queues.iter().zip(queues.iter_mut()) {
-            if let Some(sq) = sq {
+        self.park_all_workers();
+        for (i, (q_lock, _)) in self.shared.queues.iter().enumerate() {
+            let st = q_lock.lock().unwrap();
+            if let Some(ref sq) = st.queue
+                && let Some(q) = queues.get_mut(i)
+            {
                 q.next_avail = sq.next_avail;
                 q.next_used = sq.next_used;
                 if q.ready {
@@ -5241,7 +6034,8 @@ impl VirtioBackend for VirtioFs {
                 }
             }
         }
-        if let Some(nidx) = st.notify_vq_idx
+        let nidx = self.shared.notify_vq_idx.load(Ordering::Acquire);
+        if nidx != NO_NOTIFY_VQ
             && let Some(nq) = self.shared.notify.lock().unwrap().vq.as_ref()
             && let Some(q) = queues.get_mut(nidx)
         {
@@ -5251,7 +6045,6 @@ impl VirtioBackend for VirtioFs {
                 q.set_no_notify(mem, false);
             }
         }
-        drop(st);
         let mut core = self.shared.core.lock().unwrap();
         core.clear_mutable_ro_cache();
         core.no_opendir_listings.clear();
@@ -5259,46 +6052,44 @@ impl VirtioBackend for VirtioFs {
     }
     fn snapshot_resume(&mut self) {
         self.resume_notifications();
-        let mut st = self.shared.state.0.lock().unwrap();
-        self.resume_worker(&mut st);
+        self.resume_all_workers();
     }
     fn snapshot_restore(&mut self, blob: &[u8], queues: &[VirtQueue]) {
         self.shared.stop_watchers();
-        let mut st = self.park_worker();
+        self.park_all_workers();
         {
             let mut core = self.shared.core.lock().unwrap();
             core.restore_blob(blob);
             core.no_opendir = false;
         }
-        let notify_idx = st.notify_vq_idx;
-        for (idx, (slot, q)) in st.queues.iter_mut().zip(queues).enumerate() {
-            if notify_idx == Some(idx) {
-                *slot = None;
+        let nidx = self.shared.notify_vq_idx.load(Ordering::Acquire);
+        let mut to_start = Vec::new();
+        for (idx, ((q_lock, _), q)) in self.shared.queues.iter().zip(queues).enumerate() {
+            let mut st = q_lock.lock().unwrap();
+            if nidx == idx {
+                st.queue = None;
             } else {
-                *slot = q.ready.then(|| q.clone());
+                st.queue = q.ready.then(|| q.clone());
+                if q.ready {
+                    to_start.push(idx);
+                }
             }
         }
-        drop(st);
         {
             let mut notify = self.shared.notify.lock().unwrap();
             notify.pending.clear();
-            notify.vq = notify_idx
-                .and_then(|idx| queues.get(idx))
+            notify.vq = (nidx != NO_NOTIFY_VQ)
+                .then(|| queues.get(nidx))
+                .flatten()
                 .filter(|q| q.ready)
                 .cloned();
             // Invalidate pre-snapshot dentries before re-enabling long cache lifetimes.
-            notify.epoch_needed = notify_idx.is_some();
+            notify.epoch_needed = nidx != NO_NOTIFY_VQ;
         }
         self.resume_notifications();
-        let mut st = self.shared.state.0.lock().unwrap();
-        self.resume_worker(&mut st);
-        drop(st);
-        if queues
-            .iter()
-            .enumerate()
-            .any(|(idx, q)| notify_idx != Some(idx) && q.ready)
-        {
-            self.ensure_worker_started();
+        self.resume_all_workers();
+        for idx in to_start {
+            self.ensure_worker_started(idx);
         }
     }
     fn handle_queue(
@@ -5307,18 +6098,19 @@ impl VirtioBackend for VirtioFs {
         _queues: &mut [VirtQueue],
         _mem: &GuestMemory,
     ) -> bool {
-        let mut st = self.shared.state.0.lock().unwrap();
-        if st.notify_vq_idx == Some(q_idx) {
-            drop(st);
+        if self.shared.notify_vq_idx.load(Ordering::Acquire) == q_idx {
             self.shared.notify.lock().unwrap().flush();
             return false;
         }
-        if st.queues.get(q_idx).is_some_and(Option::is_some) {
-            if let Some(metrics) = &self.shared.workspace_metrics {
-                metrics.workspace_kicks.fetch_add(1, Ordering::Relaxed);
+        if let Some((q_lock, q_cv)) = self.shared.queues.get(q_idx) {
+            let mut st = q_lock.lock().unwrap();
+            if st.queue.is_some() {
+                if let Some(metrics) = &self.shared.workspace_metrics {
+                    metrics.workspace_kicks.fetch_add(1, Ordering::Relaxed);
+                }
+                st.kicked = true;
+                q_cv.notify_one();
             }
-            st.kicked = true;
-            self.shared.state.1.notify_one();
         }
         false
     }
@@ -5340,17 +6132,14 @@ impl Drop for VirtioFs {
     fn drop(&mut self) {
         self.shared.shutdown.store(true, Ordering::SeqCst);
         self.shared.stop_watchers();
-        {
-            let _st = self
-                .shared
-                .state
-                .0
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            self.shared.state.1.notify_all();
+        for (q_lock, q_cv) in &self.shared.queues {
+            let _st = q_lock.lock().unwrap_or_else(|poison| poison.into_inner());
+            q_cv.notify_all();
         }
-        if let Some(h) = self.worker_handle.take() {
-            let _ = h.join();
+        for slot in &mut self.worker_handles {
+            if let Some(h) = slot.take() {
+                let _ = h.join();
+            }
         }
     }
 }
@@ -5509,8 +6298,8 @@ mod tests {
         let mut bytes = vec![0u8; 4096];
         let memory = Arc::new(unsafe { GuestMemory::new(bytes.as_mut_ptr(), 0, bytes.len()) });
         let worker_memory = Arc::downgrade(&memory);
-        fsys.shared.state.0.lock().unwrap().mem = Some(memory);
-        fsys.ensure_worker_started();
+        fsys.shared.queues[0].0.lock().unwrap().mem = Some(memory);
+        fsys.ensure_worker_started(0);
 
         drop(fsys);
         assert!(worker_memory.upgrade().is_none());
@@ -5547,7 +6336,10 @@ mod tests {
             VirtioMmioDevice::new(32, mem.clone(), Box::new(fs))
         };
         let mut dev = device(4, true);
-        assert_eq!(dev.mmio_read(0x010, 4), crate::VIRTIO_F_EVENT_IDX);
+        assert_eq!(
+            dev.mmio_read(0x010, 4),
+            crate::VIRTIO_F_EVENT_IDX | crate::VIRTIO_RING_F_INDIRECT_DESC
+        );
         if event_idx {
             dev.mmio_write(0x020, 4, crate::VIRTIO_F_EVENT_IDX);
         }
@@ -5770,13 +6562,14 @@ mod tests {
                     nodeid: file_id,
                     file: Arc::new(File::from(OwnedFd::from(left))),
                     identity: (0, 0),
+                    append: false,
                 },
             );
             core.open_dirs.insert(
                 2,
                 OpenDir {
                     dir_nodeid: FUSE_ROOT_ID,
-                    dir_fd: OwnedFd::from(right),
+                    dir_fd: Arc::new(OwnedFd::from(right)),
                     listing: DirListing::default(),
                 },
             );
@@ -6156,8 +6949,8 @@ mod tests {
 
         let assert_fallback = || {
             assert_eq!(
-                shared.state.0.lock().unwrap().notify_vq_idx,
-                Some(NOTIFY_VQ_IDX)
+                shared.notify_vq_idx.load(Ordering::Acquire),
+                NOTIFY_VQ_IDX
             );
             assert!(shared.watchers.lock().unwrap().is_none());
             let mut core = shared.core.lock().unwrap();
@@ -6239,7 +7032,7 @@ mod tests {
             assert_eq!(errno(&core.resp_buf), 0);
         }
         dev.mmio_write(0x070, 4, 0);
-        assert!(shared.state.0.lock().unwrap().notify_vq_idx.is_none());
+        assert_eq!(shared.notify_vq_idx.load(Ordering::Acquire), NO_NOTIFY_VQ);
         assert!(!shared.core.lock().unwrap().notify_negotiated);
         drop(dev);
         let _ = fs::remove_dir_all(base);
@@ -6256,24 +7049,14 @@ mod tests {
         init[12..16].copy_from_slice(&FUSE_INIT_EXT.to_le_bytes());
         init[16..20].copy_from_slice(&FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2.to_le_bytes());
 
-        // Without direct_io_requested, an older kernel stays on minor 31; a modern
-        // kernel negotiates FUSE_DIRECT_IO_ALLOW_MMAP for selective direct I/O
-        // (hardlinks) without turning on FOPEN_DIRECT_IO for ordinary single-link files.
-        let mut old_kernel = [0; 64];
-        old_kernel[..4].copy_from_slice(&7u32.to_le_bytes());
-        old_kernel[4..8].copy_from_slice(&31u32.to_le_bytes());
-        let legacy = request(&mut fsys, FUSE_INIT, ROOT, &old_kernel);
-        assert_eq!(u32::from_le_bytes(legacy[20..24].try_into().unwrap()), 31);
-        assert_eq!(u32::from_le_bytes(legacy[48..52].try_into().unwrap()), 0);
-
-        let modern_default = request(&mut fsys, FUSE_INIT, ROOT, &init);
+        let default_reply = request(&mut fsys, FUSE_INIT, ROOT, &init);
         assert_eq!(
-            u32::from_le_bytes(modern_default[20..24].try_into().unwrap()),
-            FUSE_DIRECT_IO_MMAP_MINOR
+            u32::from_le_bytes(default_reply[20..24].try_into().unwrap()),
+            31
         );
         assert_eq!(
-            u32::from_le_bytes(modern_default[48..52].try_into().unwrap()),
-            FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2
+            u32::from_le_bytes(default_reply[48..52].try_into().unwrap()),
+            0
         );
         let id_normal = lookup_in(&mut fsys, ROOT, b"existing").unwrap();
         let open_normal = open(&mut fsys, id_normal, 0);
@@ -6340,28 +7123,13 @@ mod tests {
     }
 
     #[test]
-    fn hardlink_coherency_uses_zero_attr_valid_and_direct_io_and_invalidates_siblings() {
-        let (base, share, _) = scratch("hardlink-coherency");
+    fn hardlinks_share_one_fuse_nodeid_and_o_append_uses_append_writes() {
+        let (base, share, _) = scratch("hardlink-shared-nodeid");
         fs::write(share.join("a.txt"), b"hi\n").unwrap();
         let mut fsys = writable(&share);
-        let mut init = [0; 64];
-        init[..4].copy_from_slice(&7u32.to_le_bytes());
-        init[4..8].copy_from_slice(&FUSE_DIRECT_IO_MMAP_MINOR.to_le_bytes());
-        init[12..16].copy_from_slice(&FUSE_INIT_EXT.to_le_bytes());
-        init[16..20].copy_from_slice(&FUSE_DIRECT_IO_ALLOW_MMAP_FLAGS2.to_le_bytes());
-        assert_eq!(errno(&request(&mut fsys, FUSE_INIT, ROOT, &init)), 0);
 
-        // Single-link open populates content_sig and stays buffered (no FOPEN_DIRECT_IO).
         let a_id = lookup_in(&mut fsys, ROOT, b"a.txt").unwrap();
-        let a_open1 = open(&mut fsys, a_id, 0);
-        assert_eq!(errno(&a_open1), 0);
-        assert_eq!(
-            u32::from_le_bytes(a_open1[24..28].try_into().unwrap()) & FOPEN_DIRECT_IO,
-            0
-        );
-        assert!(core(&fsys).nodes.get(&a_id).unwrap().content_sig.is_some());
-
-        // Create hardlink: FUSE_LINK clears sibling content_sig and reports attr_valid = (0, 0).
+        // Guest FUSE_LINK returns the exact same nodeid as the source.
         let link_reply = request(
             &mut fsys,
             FUSE_LINK,
@@ -6370,38 +7138,183 @@ mod tests {
         );
         assert_eq!(errno(&link_reply), 0);
         let hard_id = entry_id(&link_reply).unwrap();
-        assert_ne!(hard_id, a_id);
-        // fuse_entry_out starts at byte 16: nodeid(8), gen(8), entry_valid(8), attr_valid(8),
-        // entry_valid_nsec(4), attr_valid_nsec(4).
-        assert_eq!(
-            u64::from_le_bytes(link_reply[40..48].try_into().unwrap()),
-            0
-        );
-        assert_eq!(
-            u32::from_le_bytes(link_reply[52..56].try_into().unwrap()),
-            0
-        );
-        assert!(core(&fsys).nodes.get(&a_id).unwrap().content_sig.is_none());
+        assert_eq!(hard_id, a_id);
+        assert_eq!(lookup_in(&mut fsys, ROOT, b"a-hard.txt"), Ok(a_id));
 
-        // GETATTR on either hardlink reports attr_valid = (0, 0).
-        let attr_reply = request(&mut fsys, FUSE_GETATTR, a_id, &[0; 16]);
-        assert_eq!(errno(&attr_reply), 0);
+        // Host-created cross-directory hardlink also aliases to the same nodeid.
+        fs::create_dir(share.join("sub")).unwrap();
+        fs::hard_link(share.join("a.txt"), share.join("sub/c.txt")).unwrap();
+        let sub = lookup_in(&mut fsys, ROOT, b"sub").unwrap();
+        assert_eq!(lookup_in(&mut fsys, sub, b"c.txt"), Ok(a_id));
+        assert_eq!(core(&fsys).extra_link_count, 2);
+
+        // O_APPEND write via slow FUSE_WRITE ignores stale client offset 0 and appends to EOF.
+        let open_app = open(&mut fsys, a_id, 1 | 0o2000); // O_WRONLY | O_APPEND
+        assert_eq!(errno(&open_app), 0);
+        let fh_app = u64::from_le_bytes(open_app[16..24].try_into().unwrap());
+        let mut wbody = Vec::new();
+        wbody.extend_from_slice(&fh_app.to_le_bytes());
+        wbody.extend_from_slice(&0u64.to_le_bytes()); // intentionally stale offset 0!
+        wbody.extend_from_slice(&4u32.to_le_bytes());
+        wbody.extend_from_slice(&[0u8; 20]);
+        wbody.extend_from_slice(b"bye\n");
+        let wrep = request(&mut fsys, FUSE_WRITE, a_id, &wbody);
+        assert_eq!(errno(&wrep), 0);
+        assert_eq!(fs::read(share.join("a.txt")).unwrap(), b"hi\nbye\n");
+
+        // O_APPEND write via zero-copy handle_fuse_chain also appends to EOF instead of
+        // overwriting at stale offset 3.
+        let mut backing = vec![0u8; 0x10000];
+        let mem = unsafe { GuestMemory::new(backing.as_mut_ptr(), 0, backing.len()) };
+        let mut req = Vec::new();
+        let payload = b"third\n";
+        let req_len = (40 + 40 + payload.len()) as u32;
+        req.extend_from_slice(&req_len.to_le_bytes());
+        req.extend_from_slice(&FUSE_WRITE.to_le_bytes());
+        req.extend_from_slice(&99u64.to_le_bytes()); // unique
+        req.extend_from_slice(&a_id.to_le_bytes());
+        req.extend_from_slice(&[0u8; 16]); // uid/gid/pid/pad
+        req.extend_from_slice(&fh_app.to_le_bytes());
+        req.extend_from_slice(&3u64.to_le_bytes()); // intentionally stale offset 3!
+        req.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        req.extend_from_slice(&[0u8; 20]);
+        req.extend_from_slice(payload);
+        mem.write_slice(0x1000, req.len())
+            .unwrap()
+            .copy_from_slice(&req);
+        let bufs = [
+            DescBuf {
+                addr: 0x1000,
+                len: req.len() as u32,
+                is_write: false,
+            },
+            DescBuf {
+                addr: 0x2000,
+                len: 64,
+                is_write: true,
+            },
+        ];
+        let written = fsys.handle_fuse_chain(&bufs, &mem);
+        assert_eq!(written, 24);
+        assert_eq!(fs::read(share.join("a.txt")).unwrap(), b"hi\nbye\nthird\n");
         assert_eq!(
-            u64::from_le_bytes(attr_reply[16..24].try_into().unwrap()),
-            0
+            fs::read(share.join("a-hard.txt")).unwrap(),
+            b"hi\nbye\nthird\n"
         );
         assert_eq!(
-            u32::from_le_bytes(attr_reply[24..28].try_into().unwrap()),
-            0
+            fs::read(share.join("sub/c.txt")).unwrap(),
+            b"hi\nbye\nthird\n"
         );
 
-        // Opening the original hardlink after FUSE_LINK returns FOPEN_DIRECT_IO (bypassing
-        // any pre-link cached i_size in Linux) while keeping mmap working via FUSE_DIRECT_IO_ALLOW_MMAP.
-        let a_open2 = open(&mut fsys, a_id, 0);
-        assert_eq!(errno(&a_open2), 0);
-        let a_flags2 = u32::from_le_bytes(a_open2[24..28].try_into().unwrap());
-        assert_ne!(a_flags2 & FOPEN_DIRECT_IO, 0);
-        assert_eq!(a_flags2 & FOPEN_KEEP_CACHE, 0);
+        // Unlinking the primary link ("a.txt") keeps the shared node alive through siblings.
+        assert_eq!(
+            errno(&request(
+                &mut fsys,
+                FUSE_UNLINK,
+                ROOT,
+                &with_name(&[], b"a.txt")
+            )),
+            0
+        );
+        assert!(core(&fsys).nodes.contains_key(&a_id));
+        assert_eq!(core(&fsys).extra_link_count, 1);
+        assert_eq!(errno(&request(&mut fsys, FUSE_GETATTR, a_id, &[0; 16])), 0);
+
+        // Host unlinking the new primary ("a-hard.txt") fails over transparently to "sub/c.txt".
+        fs::remove_file(share.join("a-hard.txt")).unwrap();
+        assert_eq!(errno(&request(&mut fsys, FUSE_GETATTR, a_id, &[0; 16])), 0);
+        assert_eq!(core(&fsys).extra_link_count, 0);
+        let open_after_failover = open(&mut fsys, a_id, 0);
+        assert_eq!(errno(&open_after_failover), 0);
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn hardlinks_survive_dir_retire_replace_rename_exchange_and_snapshot_roundtrip() {
+        let (base, share, _) = scratch("hardlink-edge-cases");
+        fs::create_dir(share.join("d1")).unwrap();
+        fs::create_dir(share.join("d2")).unwrap();
+        fs::write(share.join("d1/x"), b"payload").unwrap();
+        fs::hard_link(share.join("d1/x"), share.join("d2/y")).unwrap();
+        fs::write(share.join("d2/other"), b"other").unwrap();
+
+        let mut fsys = writable(&share);
+        let d1 = lookup_in(&mut fsys, ROOT, b"d1").unwrap();
+        let d2 = lookup_in(&mut fsys, ROOT, b"d2").unwrap();
+        let x = lookup_in(&mut fsys, d1, b"x").unwrap();
+        let y = lookup_in(&mut fsys, d2, b"y").unwrap();
+        let other = lookup_in(&mut fsys, d2, b"other").unwrap();
+        assert_eq!(x, y);
+        assert_ne!(x, other);
+
+        // Snapshot + restore preserves both links on the same nodeid in the same workspace.
+        let snap = core(&fsys).snapshot_blob();
+        let mut restored = writable(&share);
+        core(&restored).restore_blob(&snap);
+        assert_eq!(lookup_in(&mut restored, d1, b"x"), Ok(x));
+        assert_eq!(lookup_in(&mut restored, d2, b"y"), Ok(x));
+        assert_eq!(core(&restored).extra_link_count, 1);
+
+        // Restoring the same snapshot onto a copied workspace with distinct host inodes
+        // must NOT falsely alias the separate files.
+        let fork = base.join("fork");
+        fs::create_dir_all(fork.join("d1")).unwrap();
+        fs::create_dir_all(fork.join("d2")).unwrap();
+        fs::write(fork.join("d1/x"), b"payload").unwrap();
+        fs::write(fork.join("d2/y"), b"payload").unwrap();
+        let mut forked = writable(&fork);
+        core(&forked).restore_blob(&snap);
+        let fx = lookup_in(&mut forked, d1, b"x").unwrap();
+        let fy = lookup_in(&mut forked, d2, b"y").unwrap();
+        assert_eq!(fx, x);
+        assert_ne!(fy, x);
+
+        // RENAME_EXCHANGE between two hardlinks of the same node is a clean no-op.
+        let mut ex_body = Vec::new();
+        ex_body.extend_from_slice(&d2.to_le_bytes());
+        ex_body.extend_from_slice(&LINUX_RENAME_EXCHANGE.to_le_bytes());
+        ex_body.extend_from_slice(&0u32.to_le_bytes());
+        ex_body.extend_from_slice(b"x\0y\0");
+        assert_eq!(errno(&request(&mut fsys, FUSE_RENAME2, d1, &ex_body)), 0);
+        assert_eq!(lookup_in(&mut fsys, d1, b"x"), Ok(x));
+        assert_eq!(lookup_in(&mut fsys, d2, b"y"), Ok(x));
+
+        // Moving one link onto an unrelated file detaches only the displaced file,
+        // keeping the sibling link intact.
+        assert_eq!(rename_in(&mut fsys, (d1, b"x"), (d2, b"other")), 0);
+        assert_eq!(lookup_in(&mut fsys, d2, b"other"), Ok(x));
+        assert_eq!(lookup_in(&mut fsys, d2, b"y"), Ok(x));
+        assert!(!core(&fsys).nodes.contains_key(&other));
+
+        // Host atomic replacement of one link creates a new nodeid for that path
+        // without retiring the surviving hard link.
+        fs::write(share.join("d2/tmp"), b"new-content").unwrap();
+        fs::rename(share.join("d2/tmp"), share.join("d2/other")).unwrap();
+        let replaced = lookup_in(&mut fsys, d2, b"other").unwrap();
+        assert_ne!(replaced, x);
+        assert_eq!(lookup_in(&mut fsys, d2, b"y"), Ok(x));
+        assert_eq!(errno(&request(&mut fsys, FUSE_GETATTR, x, &[0; 16])), 0);
+
+        // Retiring a directory containing one hard link must preserve sibling links
+        // in another directory.
+        let x2 = link_in(&mut fsys, x, d1, b"z").unwrap();
+        assert_eq!(x2, x);
+        core(&mut fsys).retire(d1);
+        assert!(core(&fsys).nodes.contains_key(&x));
+        assert_eq!(lookup_in(&mut fsys, d2, b"y"), Ok(x));
+        assert_eq!(core(&fsys).extra_link_count, 0);
+
+        // Hardlink creation is still bounded by `limits.nodes`.
+        let total = core(&fsys).total_links();
+        core(&fsys).limits.nodes = total;
+        let over = request(
+            &mut fsys,
+            FUSE_LINK,
+            d2,
+            &with_name(&x.to_le_bytes(), b"overflow"),
+        );
+        assert_eq!(errno(&over), LINUX_ENFILE);
 
         fs::remove_dir_all(base).unwrap();
     }
@@ -6661,7 +7574,6 @@ mod tests {
 
         let mut backing = vec![0u8; 1024];
         let mem = unsafe { GuestMemory::new(backing.as_mut_ptr(), 0, backing.len()) };
-        let mut core = fsys.shared.core.lock().unwrap();
         let mut scratch = Vec::new();
         let mut lookup = |name: &CStr| {
             let req = request_bytes(FUSE_LOOKUP, FUSE_ROOT_ID, name.to_bytes_with_nul());
@@ -6694,7 +7606,10 @@ mod tests {
                     is_write: true,
                 },
             ];
-            assert_eq!(core.handle_fuse_chain(&bufs, &mem, &mut scratch), 144);
+            assert_eq!(
+                fsys.shared.handle_fuse_chain_parallel(&bufs, &mem, &mut scratch),
+                144
+            );
             assert_eq!(errno(mem.read_slice(256, 16).unwrap()), 0);
             let entry = mem.read_slice(512, 128).unwrap();
             let nodeid = u64::from_le_bytes(entry[..8].try_into().unwrap());
@@ -7711,7 +8626,7 @@ mod tests {
         let reply = request_as(&mut fsys, FUSE_SETATTR, key, &setattr_mode(0o600), (0, 0));
         assert_eq!(errno(&reply), 0);
         let hl = link_in(&mut fsys, key, app, b"hl").unwrap();
-        assert_ne!(hl, key, "a hard link is its own entry");
+        assert_eq!(hl, key, "hard links of one file share one FUSE nodeid");
         fs::hard_link(share.join("app/secret.key"), share.join("app/mac-link")).unwrap();
         let host_ino = fs::metadata(share.join("app/secret.key")).unwrap().ino();
 
@@ -7841,14 +8756,14 @@ mod tests {
                 Some(&b"third/f"[..])
             );
         }
-        // rename(2) between two links of one file leaves both, and both nodes.
+        // rename(2) between two links of one file leaves both links on the shared node.
         fs::write(share.join("a"), b"x").unwrap();
         fs::hard_link(share.join("a"), share.join("b")).unwrap();
         let a = lookup_in(&mut fsys, ROOT, b"a").unwrap();
         let b = lookup_in(&mut fsys, ROOT, b"b").unwrap();
+        assert_eq!(a, b);
         assert_eq!(rename_in(&mut fsys, (ROOT, b"a"), (ROOT, b"b")), 0);
         assert!(share.join("a").exists() && share.join("b").exists());
-        assert_ne!(a, b);
         assert_eq!(lookup_in(&mut fsys, ROOT, b"a"), Ok(a));
         assert_eq!(lookup_in(&mut fsys, ROOT, b"b"), Ok(b));
         let fh = opendir(&mut fsys, ROOT);
@@ -8640,6 +9555,77 @@ mod tests {
         let bufs = [header, big, big, reply];
         assert_eq!(fsys.handle_fuse_chain(&bufs, &mem), 16);
         assert_eq!(errno(mem.read_slice(reply_at, 16).unwrap()), LINUX_EINVAL);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn virtiofs_fallocate_lseek_statx_and_non_workspace_notify() {
+        let (base, share, _) = scratch("ext-ops");
+        let path = share.join("sparse.bin");
+        fs::write(&path, vec![0xAAu8; 32 * 1024]).unwrap();
+
+        // Non-workspace writable share now also enables notify + event_idx + indirect_desc + 4 queues.
+        let mut fsys = VirtioFs::new("home", share.clone(), false, Arc::default()).unwrap();
+        assert_ne!(fsys.features() & VIRTIO_FS_F_NOTIFICATION, 0);
+        assert_ne!(fsys.features() & crate::VIRTIO_F_EVENT_IDX, 0);
+        assert_ne!(fsys.features() & crate::VIRTIO_RING_F_INDIRECT_DESC, 0);
+        assert_eq!(fsys.request_queues, DEFAULT_RW_REQUEST_QUEUES);
+
+        let id = lookup(&mut fsys, b"sparse.bin\0");
+        let opened = open(&mut fsys, id, 2); // O_RDWR
+        assert_eq!(errno(&opened), 0);
+        let fh = u64::from_le_bytes(opened[16..24].try_into().unwrap());
+
+        // FUSE_FALLOCATE: extend from 32 KiB to 64 KiB
+        let mut fa = [0u8; 32];
+        fa[0..8].copy_from_slice(&fh.to_le_bytes());
+        fa[8..16].copy_from_slice(&(32 * 1024u64).to_le_bytes());
+        fa[16..24].copy_from_slice(&(32 * 1024u64).to_le_bytes());
+        fa[24..28].copy_from_slice(&0u32.to_le_bytes());
+        let rep = request(&mut fsys, FUSE_FALLOCATE, id, &fa);
+        assert_eq!(errno(&rep), 0);
+        assert_eq!(fs::metadata(&path).unwrap().len(), 64 * 1024);
+
+        // FUSE_FALLOCATE: punch hole at [4096..20480) with KEEP_SIZE
+        fa[8..16].copy_from_slice(&4096u64.to_le_bytes());
+        fa[16..24].copy_from_slice(&(16 * 1024u64).to_le_bytes());
+        fa[24..28].copy_from_slice(&(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE).to_le_bytes());
+        let rep = request(&mut fsys, FUSE_FALLOCATE, id, &fa);
+        assert_eq!(errno(&rep), 0);
+        let content = fs::read(&path).unwrap();
+        assert_eq!(content.len(), 64 * 1024);
+        assert!(content[..4096].iter().all(|&b| b == 0xAA));
+        assert!(content[4096..20480].iter().all(|&b| b == 0));
+        assert!(content[20480..32768].iter().all(|&b| b == 0xAA));
+
+        // FUSE_LSEEK: SEEK_END returns 65536, SEEK_HOLE (Linux 4) finds hole at 4096 (or EOF), SEEK_DATA (Linux 3) from 4096 finds 20480
+        let mut ls = [0u8; 24];
+        ls[0..8].copy_from_slice(&fh.to_le_bytes());
+        ls[8..16].copy_from_slice(&0i64.to_le_bytes());
+        ls[16..20].copy_from_slice(&2u32.to_le_bytes()); // SEEK_END
+        let rep = request(&mut fsys, FUSE_LSEEK, id, &ls);
+        assert_eq!(errno(&rep), 0);
+        assert_eq!(u64::from_le_bytes(rep[16..24].try_into().unwrap()), 64 * 1024);
+
+        ls[8..16].copy_from_slice(&0i64.to_le_bytes());
+        ls[16..20].copy_from_slice(&4u32.to_le_bytes()); // Linux SEEK_HOLE
+        let rep = request(&mut fsys, FUSE_LSEEK, id, &ls);
+        assert_eq!(errno(&rep), 0);
+        let hole_off = u64::from_le_bytes(rep[16..24].try_into().unwrap());
+        assert!(hole_off == 4096 || hole_off == 64 * 1024, "hole_off={hole_off}");
+
+        // FUSE_STATX: returns full 288-byte fuse_statx_out with exact size 64 KiB
+        let mut sx = [0u8; 24];
+        sx[0..4].copy_from_slice(&FUSE_GETATTR_FH.to_le_bytes());
+        sx[8..16].copy_from_slice(&fh.to_le_bytes());
+        let rep = request(&mut fsys, FUSE_STATX, id, &sx);
+        assert_eq!(errno(&rep), 0);
+        assert_eq!(rep.len(), 16 + 288);
+        let mask = u32::from_le_bytes(rep[48..52].try_into().unwrap());
+        assert_ne!(mask & STATX_BASIC_STATS, 0);
+        let sx_size = u64::from_le_bytes(rep[48 + 40..48 + 48].try_into().unwrap());
+        assert_eq!(sx_size, 64 * 1024);
+
         let _ = fs::remove_dir_all(base);
     }
 }

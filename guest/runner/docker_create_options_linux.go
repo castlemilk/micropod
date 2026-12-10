@@ -482,34 +482,51 @@ func anonymousVolumeName(name string) bool { return fullContainerID.MatchString(
 // fails, for the create to discard if it does not go through. Call with s.mu
 // held.
 func (s *dockerEngine) makeAnonymousVolumesLocked(ctx context.Context, spec dockerConfig) ([]string, error) {
+	made, created, err := s.makeAnonymousVolumesNoSyncLocked(ctx, spec)
+	if err != nil || !created {
+		return made, err
+	}
+	if err := syncVolumeNames(); err != nil {
+		return made, err
+	}
+	return made, nil
+}
+
+// makeAnonymousVolumesNoSyncLocked creates every anonymous volume without
+// calling syncVolumeNames under s.mu; the caller syncs once after unlocking.
+func (s *dockerEngine) makeAnonymousVolumesNoSyncLocked(ctx context.Context, spec dockerConfig) ([]string, bool, error) {
 	createdBy := viewerOf(ctx)
 	if privateRootless() {
 		createdBy = ""
 	}
 	var made []string
+	anyCreated := false
 	for _, name := range spec.AnonymousVolumes {
 		if !anonymousVolumeName(name) {
-			return made, fmt.Errorf("invalid anonymous volume name %q", name)
+			return made, anyCreated, fmt.Errorf("invalid anonymous volume name %q", name)
 		}
 		switch _, err := os.Lstat(volumePath(name)); {
 		case err == nil:
-			return made, fmt.Errorf("anonymous volume %s already exists", name)
+			return made, anyCreated, fmt.Errorf("anonymous volume %s already exists", name)
 		case !errors.Is(err, os.ErrNotExist):
-			return made, err
+			return made, anyCreated, err
 		}
 		labels := map[string]string{dockerAnonymousVolumeLabel: ""}
 		if createdBy == "" {
 			labels = stampFamily(ctx, labels)
 		}
 		_, span := lifecycleStep(ctx, "volume.create_anonymous")
-		err := ensureVolumeBy(name, labels, createdBy)
+		created, err := ensureVolumeNoSyncLocked(name, labels, createdBy)
 		endStep(span, err)
 		if err != nil {
-			return made, err
+			return made, anyCreated, err
+		}
+		if created {
+			anyCreated = true
 		}
 		made = append(made, name)
 	}
-	return made, nil
+	return made, anyCreated, nil
 }
 
 // discardAnonymousVolumesLocked removes the anonymous volumes a create that

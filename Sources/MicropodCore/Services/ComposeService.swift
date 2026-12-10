@@ -850,51 +850,53 @@ public struct ComposeService: @preconcurrency ComposeServing {
         continuation: AsyncThrowingStream<String, Error>.Continuation
     ) async {
         do {
-            for step in plan.steps {
+            var localImagesCache: Set<String>?
+            var index = 0
+            let steps = plan.steps
+            while index < steps.count {
                 if Task.isCancelled { throw CancellationError() }
-                switch step {
-                case .network(let network):
-                    guard !network.external else { continue }
-                    _ = try await client.run(
-                        ContainerCommandFactory.createNetwork(
-                            network.name,
-                            internal: network.internal,
-                            subnet: network.subnet.isEmpty ? nil : network.subnet,
-                            subnetV6: network.subnetV6.isEmpty ? nil : network.subnetV6,
-                            driver: network.driver.isEmpty ? nil : network.driver,
-                            options: network.driverOpts,
-                            labels: network.labels),
-                        timeout: .seconds(30))
-                    continuation.yield("Network \(network.name) created")
-
-                case .volume(let volume):
-                    guard !volume.external else { continue }
-                    // driver_opts.size maps to the runtime's --size.
-                    var options = volume.driverOpts
-                    var size: String?
-                    if let index = options.firstIndex(where: { $0.hasPrefix("size=") }) {
-                        size = String(options[index].dropFirst("size=".count))
-                        options.remove(at: index)
+                switch steps[index] {
+                case .network:
+                    var batch: [Micropod_V1_ComposeNetwork] = []
+                    while index < steps.count, case .network(let network) = steps[index] {
+                        if !network.external { batch.append(network) }
+                        index += 1
                     }
-                    _ = try await client.run(
-                        ContainerCommandFactory.createVolume(
-                            volume.name, size: size, labels: volume.labels, options: options),
-                        timeout: .seconds(30))
-                    continuation.yield("Volume \(volume.name) created")
+                    try await createNetworks(batch, continuation: continuation)
 
-                case .pull(let image, let force):
-                    if !force, try await imagePresentLocally(image) {
-                        continuation.yield("Image \(image) already present")
-                        continue
+                case .volume:
+                    var batch: [Micropod_V1_ComposeVolume] = []
+                    while index < steps.count, case .volume(let volume) = steps[index] {
+                        if !volume.external { batch.append(volume) }
+                        index += 1
                     }
-                    continuation.yield("Pulling \(image)…")
-                    // ImageService.pull carries the stall watchdog +
-                    // credential-recovery retry.
-                    for try await _ in ImageService(client: client).pull(image) {}
-                    try Task.checkCancellation()
-                    continuation.yield("Pulled \(image)")
+                    try await createVolumes(batch, continuation: continuation)
+
+                case .pull:
+                    var batch: [(image: String, force: Bool)] = []
+                    while index < steps.count, case .pull(let image, let force) = steps[index] {
+                        batch.append((image, force))
+                        index += 1
+                    }
+                    if batch.contains(where: { !$0.force }), localImagesCache == nil {
+                        localImagesCache = try await fetchLocalImageNames()
+                    }
+                    let present = localImagesCache ?? []
+                    var toPull: [String] = []
+                    for item in batch {
+                        if !item.force && present.contains(item.image) {
+                            continuation.yield("Image \(item.image) already present")
+                        } else {
+                            toPull.append(item.image)
+                        }
+                    }
+                    try await pullImages(toPull, continuation: continuation)
+                    for img in toPull {
+                        localImagesCache?.insert(img)
+                    }
 
                 case .build(let request, let tag):
+                    index += 1
                     continuation.yield("Building \(tag)…")
                     let command = ContainerCommandFactory.build(request)
                     for try await _ in client.stream(command, reportExitCode: true) {}
@@ -902,12 +904,14 @@ public struct ComposeService: @preconcurrency ComposeServing {
                     continuation.yield("Built \(tag)")
 
                 case .run(let request):
+                    index += 1
                     let output = try await client.run(
                         ContainerCommandFactory.run(request), timeout: .seconds(120))
                     let id = output.trimmingCharacters(in: .whitespacesAndNewlines)
                     continuation.yield("Started \(request.name ?? id)")
 
                 case .readiness(let service):
+                    index += 1
                     continuation.yield("Waiting for \(service.containerName) to be ready…")
                     try await waitForReadiness(service: service)
                     continuation.yield("\(service.containerName) is ready")
@@ -918,6 +922,112 @@ public struct ComposeService: @preconcurrency ComposeServing {
         } catch {
             continuation.finish(throwing: error)
         }
+    }
+
+    private func createNetworks(
+        _ networks: [Micropod_V1_ComposeNetwork],
+        continuation: AsyncThrowingStream<String, Error>.Continuation
+    ) async throws {
+        guard !networks.isEmpty else { return }
+        if networks.count == 1 {
+            try await createOneNetwork(networks[0], continuation: continuation)
+            return
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for network in networks {
+                group.addTask {
+                    try await self.createOneNetwork(network, continuation: continuation)
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    private func createOneNetwork(
+        _ network: Micropod_V1_ComposeNetwork,
+        continuation: AsyncThrowingStream<String, Error>.Continuation
+    ) async throws {
+        try Task.checkCancellation()
+        _ = try await client.run(
+            ContainerCommandFactory.createNetwork(
+                network.name,
+                internal: network.internal,
+                subnet: network.subnet.isEmpty ? nil : network.subnet,
+                subnetV6: network.subnetV6.isEmpty ? nil : network.subnetV6,
+                driver: network.driver.isEmpty ? nil : network.driver,
+                options: network.driverOpts,
+                labels: network.labels),
+            timeout: .seconds(30))
+        continuation.yield("Network \(network.name) created")
+    }
+
+    private func createVolumes(
+        _ volumes: [Micropod_V1_ComposeVolume],
+        continuation: AsyncThrowingStream<String, Error>.Continuation
+    ) async throws {
+        guard !volumes.isEmpty else { return }
+        if volumes.count == 1 {
+            try await createOneVolume(volumes[0], continuation: continuation)
+            return
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for volume in volumes {
+                group.addTask {
+                    try await self.createOneVolume(volume, continuation: continuation)
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    private func createOneVolume(
+        _ volume: Micropod_V1_ComposeVolume,
+        continuation: AsyncThrowingStream<String, Error>.Continuation
+    ) async throws {
+        try Task.checkCancellation()
+        // driver_opts.size maps to the runtime's --size.
+        var options = volume.driverOpts
+        var size: String?
+        if let index = options.firstIndex(where: { $0.hasPrefix("size=") }) {
+            size = String(options[index].dropFirst("size=".count))
+            options.remove(at: index)
+        }
+        _ = try await client.run(
+            ContainerCommandFactory.createVolume(
+                volume.name, size: size, labels: volume.labels, options: options),
+            timeout: .seconds(30))
+        continuation.yield("Volume \(volume.name) created")
+    }
+
+    private func pullImages(
+        _ images: [String],
+        continuation: AsyncThrowingStream<String, Error>.Continuation
+    ) async throws {
+        guard !images.isEmpty else { return }
+        if images.count == 1 {
+            try await pullOneImage(images[0], continuation: continuation)
+            return
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for image in images {
+                group.addTask {
+                    try await self.pullOneImage(image, continuation: continuation)
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    private func pullOneImage(
+        _ image: String,
+        continuation: AsyncThrowingStream<String, Error>.Continuation
+    ) async throws {
+        try Task.checkCancellation()
+        continuation.yield("Pulling \(image)…")
+        // ImageService.pull carries the stall watchdog + credential-recovery retry.
+        for try await _ in ImageService(client: client).pull(image) {}
+        try Task.checkCancellation()
+        continuation.yield("Pulled \(image)")
     }
 
     /// Real readiness probe: run the healthcheck command via `exec` until it
@@ -958,13 +1068,13 @@ public struct ComposeService: @preconcurrency ComposeServing {
             "\(service.containerName) did not become ready after \(retries) probes (\(command))")
     }
 
-    /// Whether the image reference exists in the local store (docker's
-    /// default `pull_policy: missing` behavior).
-    private func imagePresentLocally(_ reference: String) async throws -> Bool {
+    /// Fetches all image references present in the local store once per compose up
+    /// so multi-service stacks avoid N repeated `image list` subprocess invocations.
+    private func fetchLocalImageNames() async throws -> Set<String> {
         let output = try await client.run(ContainerCommandFactory.listImages(verbose: false), timeout: .seconds(30))
         let entries = try MicropodJSON.decodeArray(
             ImageListEntry.self, from: Data(output.utf8), context: "image presence")
-        return entries.contains { $0.configuration.name == reference }
+        return Set(entries.compactMap(\.configuration.name))
     }
 
     public func down(composeName: String) async throws {
@@ -972,17 +1082,28 @@ public struct ComposeService: @preconcurrency ComposeServing {
         let output = try await client.run(ContainerCommandFactory.listContainers(all: true), timeout: .seconds(30))
         let entries = try MicropodJSON.decodeArray(
             ContainerListEntry.self, from: Data(output.utf8), context: "compose down")
-        for entry in entries {
-            guard entry.configuration.labels?["com.skunkworq.micropod.compose"] == composeName else { continue }
-            let id = entry.id
-            // Honor the per-service stop_grace_period stamped at up time.
-            let grace = Int(entry.configuration.labels?["com.skunkworq.micropod.stop-grace"] ?? "") ?? 10
-            _ = try? await client.run(
-                ContainerCommandFactory.stopContainer(id, timeout: grace), timeout: .seconds(60))
-            _ = try? await client.run(ContainerCommandFactory.deleteContainer(id, force: true), timeout: .seconds(30))
+        let matching = entries.filter {
+            $0.configuration.labels?["com.skunkworq.micropod.compose"] == composeName
         }
-        // Prune networks/volumes the plan may have created (best-effort).
-        _ = try? await client.run(ContainerCommandFactory.pruneNetworks(), timeout: .seconds(30))
-        _ = try? await client.run(ContainerCommandFactory.pruneVolumes(), timeout: .seconds(30))
+        await withTaskGroup(of: Void.self) { group in
+            for entry in matching {
+                let id = entry.id
+                let grace = Int(entry.configuration.labels?["com.skunkworq.micropod.stop-grace"] ?? "") ?? 10
+                group.addTask {
+                    _ = try? await self.client.run(
+                        ContainerCommandFactory.stopContainer(id, timeout: grace), timeout: .seconds(60))
+                    _ = try? await self.client.run(
+                        ContainerCommandFactory.deleteContainer(id, force: true), timeout: .seconds(30))
+                }
+            }
+        }
+        // Prune networks/volumes the plan may have created concurrently (best-effort).
+        async let pruneNet: Void = {
+            _ = try? await client.run(ContainerCommandFactory.pruneNetworks(), timeout: .seconds(30))
+        }()
+        async let pruneVol: Void = {
+            _ = try? await client.run(ContainerCommandFactory.pruneVolumes(), timeout: .seconds(30))
+        }()
+        _ = await (pruneNet, pruneVol)
     }
 }

@@ -22,6 +22,14 @@ func (r *dockerRecord) retainsRootFS() bool {
 	return !r.Config.HostConfig.AutoRemove && !r.Config.HostConfig.ReadonlyRootfs
 }
 
+// usesPreparedRootFS reports whether a start binds a prepared containerd
+// writable snapshot instead of CRI's disposable scratch layer: always for
+// retained containers, and also for an --rm (AutoRemove) container that
+// received a pre-start `docker cp` (e.g. `docker compose run --rm` configs).
+func (r *dockerRecord) usesPreparedRootFS() bool {
+	return r.retainsRootFS() || (!r.Config.HostConfig.ReadonlyRootfs && r.RootFS != nil)
+}
+
 func dockerRootFSContext(ctx context.Context) context.Context {
 	return metadata.AppendToOutgoingContext(ctx, "containerd-namespace", dockerRuntimeNamespace)
 }
@@ -40,7 +48,7 @@ func loadDockerRecord(directory, id string) (*dockerContainer, error) {
 	}
 	if root := c.RootFS; root != nil {
 		knownIntent := bootIDPattern.MatchString(root.PrepareBootID)
-		if !c.retainsRootFS() || (root.PrepareBootID != "" && (!knownIntent || root.Ready)) || (root.LegacyPrepare && !knownIntent) {
+		if c.Config.HostConfig.ReadonlyRootfs || (root.PrepareBootID != "" && (!knownIntent || root.Ready)) || (root.LegacyPrepare && !knownIntent) {
 			return nil, errors.New("invalid writable rootfs record")
 		}
 	}

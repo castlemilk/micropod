@@ -359,14 +359,19 @@ func (s *dockerEngine) pinArchive(ctx context.Context, c *dockerContainer, absol
 			}
 		} else if c.retainsRootFS() {
 			view.root, err = s.openStoppedArchiveRoot(ctx, c)
-		} else if c.Config.HostConfig.ReadonlyRootfs && !c.Config.HostConfig.AutoRemove {
+		} else if c.Config.HostConfig.ReadonlyRootfs {
 			return s.openReadOnlyArchive(ctx, c, view)
+		} else if c.Config.HostConfig.AutoRemove && phase == "created" {
+			// Allow pre-start `docker cp` into/out of `--rm` containers (e.g.
+			// `docker compose run --rm` injecting configs/secrets before start).
+			// Reads before any write use the read-only image view directly;
+			// writes lazily prepare c.RootFS, which start binds and exit reclaims.
+			if !write && c.RootFS == nil {
+				return s.openReadOnlyArchive(ctx, c, view)
+			}
+			view.root, err = s.openStoppedArchiveRoot(ctx, c)
 		} else {
-			// An AutoRemove container's layer is the runtime's scratch, made
-			// at its start and gone at its exit: before it runs there is
-			// none to copy into (compose run --rm of a service with configs
-			// or secrets, docker cp into a created --rm container).
-			return dockerArchiveView{}, nil, fail(http.StatusNotImplemented, "docker cp into or out of a container made with --rm (AutoRemove) is available only while it runs: its filesystem is the runtime's scratch, made at its start; copy into it once it runs, or create it without --rm")
+			return dockerArchiveView{}, nil, fail(http.StatusNotImplemented, "docker cp into or out of an exited container made with --rm (AutoRemove) is unavailable")
 		}
 		if err != nil {
 			return dockerArchiveView{}, nil, err

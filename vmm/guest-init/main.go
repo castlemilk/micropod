@@ -39,10 +39,26 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 )
+
+// Pooled 256 KiB buffers for vsock <-> Unix streaming (8x fewer read/write
+// syscalls on docker load/pull/build than io.Copy's default 32 KiB buffer).
+var vsockBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 256*1024)
+		return &b
+	},
+}
+
+func copyPooled(dst io.Writer, src io.Reader) (int64, error) {
+	bp := vsockBufPool.Get().(*[]byte)
+	defer vsockBufPool.Put(bp)
+	return io.CopyBuffer(dst, src, *bp)
+}
 
 // statfs(2) f_flags bits (Linux ST_RDONLY, ST_NOSUID, ST_NODEV, ST_NOEXEC).
 const (
@@ -210,7 +226,7 @@ func bridgeVsockToUnix(guestPort uint32, unixPath string) {
 			vs := fdRW{fd: vsockFD}
 			done := make(chan struct{})
 			go func() {
-				_, err := io.Copy(uconn, vs)
+				_, err := copyPooled(uconn, vs)
 				if err != nil || vsockPeerClosedBoth(vsockFD) {
 					_ = uconn.Close()
 				} else {
@@ -218,7 +234,7 @@ func bridgeVsockToUnix(guestPort uint32, unixPath string) {
 				}
 				close(done)
 			}()
-			_, _ = io.Copy(vs, uconn)
+			_, _ = copyPooled(vs, uconn)
 			_ = syscall.Shutdown(vsockFD, syscall.SHUT_WR)
 			<-done
 		}(cfd)
@@ -249,11 +265,11 @@ func bridgeUnixToVsockHost(unixPath string, hostPort uint32) {
 			vs := fdRW{fd: vfd}
 			done := make(chan struct{})
 			go func() {
-				_, _ = io.Copy(vs, c)
+				_, _ = copyPooled(vs, c)
 				_ = syscall.Shutdown(vfd, syscall.SHUT_WR)
 				close(done)
 			}()
-			_, _ = io.Copy(c, vs)
+			_, _ = copyPooled(c, vs)
 			_ = c.CloseWrite()
 			<-done
 		}(uconn)
@@ -562,12 +578,15 @@ func stage2Supervise() {
 	if err != nil {
 		stage2Fail(err)
 	}
+	params := cmdlineParams(fields)
+	if mode := params["mp.mode"]; mode == "vm" || mode == "sandbox" {
+		stage2VMMode(mode, params)
+		return
+	}
 	mustMount("tmpfs", "/tmp", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=1777")
 	mustMount("devpts", "/dev/pts", "devpts", 0, "gid=5,mode=620")
 	mustMount("tmpfs", "/dev/shm", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=1777")
 	mustMount("cgroup2", "/sys/fs/cgroup", "cgroup2", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "")
-
-	params := cmdlineParams(fields)
 	workerID := params["mp.worker"]
 	if workerID == "" {
 		workerID = "00000000-0000-4000-8000-000000000001"
@@ -586,6 +605,20 @@ func stage2Supervise() {
 		growDiskAndPowerOff()
 	}
 	go prefetchTools(toolsDir, bootTools)
+
+	// Run independent mounts and rtnetlink configuration concurrently to trim cold boot time.
+	var bootWG sync.WaitGroup
+	var publishedMTU int
+	bootWG.Add(1)
+	go func() {
+		defer bootWG.Done()
+		publishedMTU = setupGuestNetwork(params["mp.mtu"])
+	}()
+	bootWG.Add(1)
+	go func() {
+		defer bootWG.Done()
+		cacheDisk = mountPersistentCacheDisk(params)
+	}()
 	if workspace != "" {
 		if err := prepareWorkspaceMount(workspace); err != nil {
 			stage2Fail(fmt.Errorf("prepare workspace mount %q: %w", workspace, err))
@@ -608,12 +641,7 @@ func stage2Supervise() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[mp-hvf-init] %v; the machine directory is not protected from binds\n", err)
 	}
-	cacheDisk = mountPersistentCacheDisk(params)
-
-	// Bring up loopback, eth0 (egress 10.42.0.2/24 via 10.42.0.1) and, with
-	// --published-net, eth1 (published link 10.43.0.2/24, permanent gateway
-	// neighbour) over rtnetlink; the image's BusyBox `ip` lacks `replace`.
-	publishedMTU := setupGuestNetwork(params["mp.mtu"])
+	bootWG.Wait()
 
 	// Delegate cgroup2 root: move PID 1 to /sys/fs/cgroup/init, enable controllers on root,
 	// and create /sys/fs/cgroup/worker so start.sh runs in a clean cgroup namespace (no kthreads).
@@ -625,6 +653,7 @@ func stage2Supervise() {
 	_ = os.MkdirAll("/sys/fs/cgroup/worker", 0755)
 	configureSchedulerSlice(params)
 	startIdleTrim(params)
+	startIdleReclaim(params)
 
 	// Minimal /etc/resolv.conf & /etc/hosts for job engine DNS startup.
 	// Point host.docker.internal / host.micropod.internal at the eth0 egress
@@ -813,6 +842,8 @@ func main() {
 		case "--stage3":
 			stage3LaunchWorker()
 			return
+		case "--watch-pids":
+			os.Exit(watchPIDs(os.Args[2:]))
 		}
 	}
 	stage1SwitchRoot()

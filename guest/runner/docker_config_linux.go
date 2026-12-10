@@ -32,6 +32,10 @@ var dockerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 type dockerMount struct {
 	Type, Source, Target string
 	ReadOnly             bool
+	// NoCopy disables image-to-volume copy-up when set via VolumeOptions.NoCopy
+	// or `:nocopy` in Binds; kept out of VolumeOptions so VolumeOptions remains
+	// engine-only for Subpath.
+	NoCopy bool `json:"MicropodNoCopy,omitempty"`
 	// VolumeOptions.Subpath mounts a volume's directory or file below its
 	// root. Only the engine sets it: a child of a delegated socket that binds
 	// a path in a volume its creator mounts gets that volume's mount at the
@@ -158,6 +162,7 @@ func (c *dockerConfig) clearEngineFields() {
 	c.UnsetEnv = nil
 	for i := range c.HostConfig.Mounts {
 		c.HostConfig.Mounts[i].VolumeOptions = nil
+		c.HostConfig.Mounts[i].NoCopy = false
 	}
 }
 
@@ -304,12 +309,15 @@ func parseDockerConfigWith(body []byte, privileged bool) (dockerConfig, error) {
 			}
 		}
 		if mounts, ok := h["Mounts"].([]any); ok {
-			for _, v := range mounts {
+			for idx, v := range mounts {
 				if obj, ok := v.(map[string]any); ok {
 					if vo, ok := obj["VolumeOptions"].(map[string]any); ok && obj["Type"] == "volume" {
 						delete(vo, "Labels") // a new volume's; the engine keeps none for it
 						if err := supportedOptions(vo, "NoCopy"); err != nil {
 							return spec, err
+						}
+						if nc, _ := vo["NoCopy"].(bool); nc && idx < len(spec.HostConfig.Mounts) {
+							spec.HostConfig.Mounts[idx].NoCopy = true
 						}
 						delete(obj, "VolumeOptions")
 					}
@@ -732,12 +740,20 @@ func (c dockerConfig) mounts() ([]dockerMount, error) {
 			m.Type = "bind"
 		}
 		if len(p) == 3 {
-			switch p[2] {
-			case "ro":
-				m.ReadOnly = true
-			case "rw":
-			default:
-				return nil, errors.New("unsupported mount mode")
+			for _, tok := range strings.Split(p[2], ",") {
+				switch tok {
+				case "ro":
+					m.ReadOnly = true
+				case "rw", "cached", "delegated", "consistent", "rprivate", "private":
+					// Accepted Docker Desktop/Compose mount mode hints.
+				case "nocopy":
+					if m.Type != "volume" {
+						return nil, errors.New("unsupported mount mode")
+					}
+					m.NoCopy = true
+				default:
+					return nil, errors.New("unsupported mount mode")
+				}
 			}
 		}
 		mounts = append(mounts, m)
@@ -2159,6 +2175,7 @@ type mountSockets struct {
 	bindRoots       map[string]string
 	extraBindRoots  map[string]string
 	creator         *creatorHold
+	deferVolumeSync *bool
 }
 
 // openMountsWith is openMounts with every per-start socket. A docker.sock bind
@@ -2262,7 +2279,7 @@ func (s *dockerEngine) openMountsWith(spec dockerConfig, rules cacheVolumeRules,
 				}
 			}
 		}
-		f, mountPins, e := s.openDockerMount(m, createVolumes, access, privateRoot, sockets.creator)
+		f, mountPins, e := s.openDockerMountWithSync(m, createVolumes, access, privateRoot, sockets.creator, sockets.deferVolumeSync)
 		pins = append(pins, mountPins...)
 		if e != nil {
 			err = e
@@ -2326,6 +2343,10 @@ const (
 // creator, for a delegated child's bind, is what its running creator holds
 // (creatorHoldLocked; s.mu held), nil when it holds nothing.
 func (s *dockerEngine) openDockerMount(m dockerMount, createVolume bool, access aliasAccess, privateRoot string, creator *creatorHold) (*os.File, []cachePin, error) {
+	return s.openDockerMountWithSync(m, createVolume, access, privateRoot, creator, nil)
+}
+
+func (s *dockerEngine) openDockerMountWithSync(m dockerMount, createVolume bool, access aliasAccess, privateRoot string, creator *creatorHold, deferSync *bool) (*os.File, []cachePin, error) {
 	root, source := s.workspace, m.Source
 	if privateRootless() && m.Type == "bind" && m.Source == "/runner/externals" && m.ReadOnly {
 		root = "/runner/externals"
@@ -2340,7 +2361,15 @@ func (s *dockerEngine) openDockerMount(m dockerMount, createVolume bool, access 
 	}
 	if m.Type == "volume" {
 		if createVolume {
-			if err := ensureVolume(m.Source, nil); err != nil {
+			if deferSync != nil {
+				created, err := ensureVolumeNoSyncLocked(m.Source, nil, "")
+				if err != nil {
+					return nil, nil, err
+				}
+				if created {
+					*deferSync = true
+				}
+			} else if err := ensureVolume(m.Source, nil); err != nil {
 				return nil, nil, err
 			}
 		}

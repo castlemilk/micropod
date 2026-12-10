@@ -33,11 +33,284 @@ import (
 // imageLoadSpoolDir holds the loads being kept (a variable for tests).
 var imageLoadSpoolDir = filepath.Join(engineRoot, "load")
 
-// loadSpool keeps a load's bytes. A write to it never fails the import: a
-// spool that could not keep everything is not used.
+// loadSpool keeps a load's bytes so an archive containing only linux/amd64
+// images can be replayed if the initial linux/arm64 ctr import filters it out.
+// While bytes stream through Write, tarNativeSniffer inspects tiny top-level
+// JSON metadata entries (never buffering layer tarballs): the instant a
+// verified linux/arm64 config or OCI index entry is observed, the spool is
+// closed and unlinked so native ARM64 loads pay ~0% extra disk write overhead.
+// A write to it never fails the import: a spool that could not keep everything
+// is not used.
 type loadSpool struct {
-	f   *os.File
-	err error
+	f             *os.File
+	err           error
+	nativeSkipped bool
+	sniffer       tarNativeSniffer
+}
+
+// tarNativeSniffer incrementally scans uncompressed tar headers in a streaming
+// Write() path without allocating or copying layer payloads. Any non-tar input
+// (gzip/zstd/xz compressed archives, raw test data) disables the sniffer and
+// keeps full spooling intact.
+type tarNativeSniffer struct {
+	disabled  bool
+	sawNative bool
+	hdrBuf    [512]byte
+	hdrLen    int
+	inEntry   bool
+	entrySkip int64
+	entryWant int64
+	entryPad  int64
+	entryBuf  []byte
+	capturing bool
+	checked1  bool
+	nextName  string // GNU LongName ('L') / PAX ('x') path override
+	longBuf   []byte
+	inLong    bool
+	inPAX     bool
+}
+
+func (sn *tarNativeSniffer) feed(p []byte) bool {
+	if sn.disabled || sn.sawNative {
+		return sn.sawNative
+	}
+	for len(p) > 0 && !sn.disabled && !sn.sawNative {
+		if !sn.inEntry {
+			need := 512 - sn.hdrLen
+			n := min(need, len(p))
+			copy(sn.hdrBuf[sn.hdrLen:], p[:n])
+			sn.hdrLen += n
+			p = p[n:]
+			if sn.hdrLen < 512 {
+				break
+			}
+			sn.hdrLen = 0
+			if !sn.parseHeader() {
+				sn.disabled = true
+				break
+			}
+			continue
+		}
+		if sn.entryWant > 0 {
+			n := int(min(sn.entryWant, int64(len(p))))
+			chunk := p[:n]
+			p = p[n:]
+			sn.entryWant -= int64(n)
+			if sn.inLong || sn.inPAX {
+				sn.longBuf = append(sn.longBuf, chunk...)
+			} else if sn.capturing {
+				if !sn.checked1 {
+					sn.checked1 = true
+					if chunk[0] != '{' && chunk[0] != '[' {
+						sn.capturing = false
+						sn.entryBuf = nil
+					}
+				}
+				if sn.capturing {
+					sn.entryBuf = append(sn.entryBuf, chunk...)
+				}
+			}
+			if sn.entryWant == 0 {
+				if sn.inLong {
+					sn.nextName = strings.TrimRight(string(sn.longBuf), "\x00")
+					sn.longBuf = nil
+					sn.inLong = false
+				} else if sn.inPAX {
+					if pth := parsePAXPath(sn.longBuf); pth != "" {
+						sn.nextName = pth
+					}
+					sn.longBuf = nil
+					sn.inPAX = false
+				} else if sn.capturing && len(sn.entryBuf) > 0 {
+					if jsonDeclaresNativePlatform(sn.entryBuf) {
+						sn.sawNative = true
+					}
+					sn.entryBuf = nil
+					sn.capturing = false
+				}
+				if sn.entryPad == 0 {
+					sn.inEntry = false
+				}
+			}
+			continue
+		}
+		if sn.entrySkip > 0 {
+			n := int(min(sn.entrySkip, int64(len(p))))
+			p = p[n:]
+			sn.entrySkip -= int64(n)
+			if sn.entrySkip == 0 {
+				sn.inEntry = false
+			}
+			continue
+		}
+		if sn.entryPad > 0 {
+			n := int(min(sn.entryPad, int64(len(p))))
+			p = p[n:]
+			sn.entryPad -= int64(n)
+			if sn.entryPad == 0 {
+				sn.inEntry = false
+			}
+		}
+	}
+	return sn.sawNative
+}
+
+func (sn *tarNativeSniffer) parseHeader() bool {
+	// Zero block marks end of tar archive.
+	allZero := true
+	for _, b := range sn.hdrBuf {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
+		return true
+	}
+	// Verify standard tar header checksum (rejects compressed/non-tar streams).
+	wantSum, ok := parseTarOctal(sn.hdrBuf[148:156])
+	if !ok {
+		return false
+	}
+	var unsignedSum int64
+	for i, b := range sn.hdrBuf {
+		if i >= 148 && i < 156 {
+			unsignedSum += ' '
+		} else {
+			unsignedSum += int64(b)
+		}
+	}
+	if unsignedSum != wantSum {
+		return false
+	}
+	size, ok := parseTarSize(sn.hdrBuf[124:136])
+	if !ok || size < 0 {
+		return false
+	}
+	pad := (512 - (size % 512)) % 512
+	typ := sn.hdrBuf[156]
+	if typ == tar.TypeGNULongName && size > 0 && size <= 4096 {
+		sn.inEntry = true
+		sn.inLong = true
+		sn.entryWant = size
+		sn.entryPad = pad
+		sn.longBuf = make([]byte, 0, size)
+		return true
+	}
+	if typ == tar.TypeXHeader && size > 0 && size <= 16384 {
+		sn.inEntry = true
+		sn.inPAX = true
+		sn.entryWant = size
+		sn.entryPad = pad
+		sn.longBuf = make([]byte, 0, size)
+		return true
+	}
+	name := sn.nextName
+	sn.nextName = ""
+	if name == "" {
+		rawName := strings.TrimRight(string(sn.hdrBuf[0:100]), "\x00")
+		prefix := strings.TrimRight(string(sn.hdrBuf[345:500]), "\x00")
+		if prefix != "" {
+			name = prefix + "/" + rawName
+		} else {
+			name = rawName
+		}
+	}
+	clean := path.Clean(strings.TrimPrefix(name, "./"))
+	isReg := typ == tar.TypeReg || typ == tar.TypeRegA
+	if isReg && size > 0 && size <= 1<<20 && imageMetadataEntry(clean) {
+		sn.inEntry = true
+		sn.capturing = true
+		sn.checked1 = false
+		sn.entryWant = size
+		sn.entryPad = pad
+		sn.entryBuf = make([]byte, 0, min(size, 64<<10))
+		return true
+	}
+	totalSkip := size + pad
+	if totalSkip > 0 {
+		sn.inEntry = true
+		sn.entrySkip = totalSkip
+	}
+	return true
+}
+
+func parseTarOctal(b []byte) (int64, bool) {
+	s := strings.Trim(string(b), " \x00")
+	if s == "" {
+		return 0, true
+	}
+	var v int64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '7' {
+			return 0, false
+		}
+		v = (v << 3) | int64(c-'0')
+	}
+	return v, true
+}
+
+func parseTarSize(b []byte) (int64, bool) {
+	if len(b) > 0 && b[0]&0x80 != 0 {
+		// GNU base-256 size encoding (used for entries >= 8 GiB).
+		var v int64
+		for i := 1; i < len(b); i++ {
+			v = (v << 8) | int64(b[i])
+		}
+		return v, true
+	}
+	return parseTarOctal(b)
+}
+
+func parsePAXPath(raw []byte) string {
+	for len(raw) > 0 {
+		sp := strings.IndexByte(string(raw), ' ')
+		if sp <= 0 {
+			break
+		}
+		recLen := 0
+		for _, b := range raw[:sp] {
+			if b < '0' || b > '9' {
+				return ""
+			}
+			recLen = recLen*10 + int(b-'0')
+		}
+		if recLen <= sp+1 || recLen > len(raw) {
+			break
+		}
+		rec := strings.TrimSuffix(string(raw[sp+1:recLen]), "\n")
+		if p, ok := strings.CutPrefix(rec, "path="); ok {
+			return p
+		}
+		raw = raw[recLen:]
+	}
+	return ""
+}
+
+func jsonDeclaresNativePlatform(raw []byte) bool {
+	var cfg struct {
+		OS           string `json:"os"`
+		Architecture string `json:"architecture"`
+		Manifests    []struct {
+			Platform *struct {
+				OS           string `json:"os"`
+				Architecture string `json:"architecture"`
+			} `json:"platform"`
+		} `json:"manifests"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil {
+		return false
+	}
+	if cfg.OS+"/"+cfg.Architecture == enginePlatform {
+		return true
+	}
+	for _, m := range cfg.Manifests {
+		if m.Platform != nil && m.Platform.OS+"/"+m.Platform.Architecture == enginePlatform {
+			return true
+		}
+	}
+	return false
 }
 
 // newLoadSpool is a spool, or nil when none can be made (the load is then
@@ -62,15 +335,32 @@ func newLoadSpool() *loadSpool {
 }
 
 func (s *loadSpool) Write(p []byte) (int, error) {
-	if s.err == nil {
+	if s.nativeSkipped {
+		return len(p), nil
+	}
+	if s.sniffer.feed(p) {
+		s.nativeSkipped = true
+		if s.f != nil {
+			name := s.f.Name()
+			_ = s.f.Close()
+			_ = os.Remove(name)
+			s.f = nil
+		}
+		return len(p), nil
+	}
+	if s.err == nil && s.f != nil {
 		_, s.err = s.f.Write(p)
 	}
 	return len(p), nil
 }
 
 func (s *loadSpool) close() {
-	s.f.Close()
-	_ = os.Remove(s.f.Name())
+	if s.f != nil {
+		name := s.f.Name()
+		_ = s.f.Close()
+		_ = os.Remove(name)
+		s.f = nil
+	}
 }
 
 // filteredOutLoad reports whether ctr's import found no image of the
@@ -87,6 +377,9 @@ func filteredOutLoad(out string) bool {
 // names made runnable are the ones that import wrote: a family's own for
 // each name the archive gives, when its names are its own.
 func (s *dockerEngine) importEmulated(ctx context.Context, sc imageScope, spool *loadSpool, rest io.Reader, importFor func(platform string, archive io.Reader) (string, error)) (out string, handled bool, err error) {
+	if spool.nativeSkipped || spool.f == nil {
+		return "", false, nil
+	}
 	if _, err := io.Copy(spool, rest); err != nil {
 		return "", true, fmt.Errorf("read the image archive: %w", err)
 	}

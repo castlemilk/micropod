@@ -155,16 +155,18 @@ func (s *dockerEngine) reserveDockerAddressAt(n *workerNetwork, want string) (st
 	if !n.ownsDockerAddress(want) {
 		return "", fail(http.StatusBadRequest, fmt.Sprintf("Address %s is not in the network %s's range (%s, after its gateway)", want, n.Name, n.Subnet))
 	}
-	for _, c := range s.containers {
-		taken := c.NetworkID == n.ID && c.NetworkIP == want
-		if index := c.secondaryEndpoint(n.ID); index >= 0 && c.SecondaryNetworks[index].IP == want {
-			taken = true
-		}
-		if c.bridge != nil && c.bridge.pending != nil && c.bridge.pending.NetworkID == n.ID && c.bridge.pending.IP == want {
-			taken = true
-		}
-		if taken {
-			return "", fail(http.StatusConflict, "Address already in use: "+want+" on network "+n.Name)
+	for _, pool := range []map[string]*dockerContainer{s.containers, s.creating} {
+		for _, c := range pool {
+			taken := c.NetworkID == n.ID && c.NetworkIP == want
+			if index := c.secondaryEndpoint(n.ID); index >= 0 && c.SecondaryNetworks[index].IP == want {
+				taken = true
+			}
+			if c.bridge != nil && c.bridge.pending != nil && c.bridge.pending.NetworkID == n.ID && c.bridge.pending.IP == want {
+				taken = true
+			}
+			if taken {
+				return "", fail(http.StatusConflict, "Address already in use: "+want+" on network "+n.Name)
+			}
 		}
 	}
 	return want, nil
@@ -173,15 +175,17 @@ func (s *dockerEngine) reserveDockerAddressAt(n *workerNetwork, want string) (st
 // Called with s.mu. Pending joins hold their address across netlink and save.
 func (s *dockerEngine) reserveDockerAddress(n *workerNetwork) (string, error) {
 	used := make(map[string]bool)
-	for _, c := range s.containers {
-		if c.NetworkID == n.ID {
-			used[c.NetworkIP] = true
-		}
-		if index := c.secondaryEndpoint(n.ID); index >= 0 {
-			used[c.SecondaryNetworks[index].IP] = true
-		}
-		if c.bridge != nil && c.bridge.pending != nil && c.bridge.pending.NetworkID == n.ID {
-			used[c.bridge.pending.IP] = true
+	for _, pool := range []map[string]*dockerContainer{s.containers, s.creating} {
+		for _, c := range pool {
+			if c.NetworkID == n.ID {
+				used[c.NetworkIP] = true
+			}
+			if index := c.secondaryEndpoint(n.ID); index >= 0 {
+				used[c.SecondaryNetworks[index].IP] = true
+			}
+			if c.bridge != nil && c.bridge.pending != nil && c.bridge.pending.NetworkID == n.ID {
+				used[c.bridge.pending.IP] = true
+			}
 		}
 	}
 	for ip := n.gateway().Next(); ip.IsValid() && n.Subnet.Contains(ip.Next()); ip = ip.Next() {

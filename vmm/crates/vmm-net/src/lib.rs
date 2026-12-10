@@ -26,16 +26,17 @@ use std::time::{Duration, Instant};
 
 use vmm_virtio::vsock::HostServiceHandler;
 use vmm_virtio::{
-    DescBuf, GuestMemory, IrqLine, VirtQueue, VirtioBackend, collect_readable, scatter_writable,
+    DescBuf, GuestMemory, IrqLine, VIRTIO_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC, VirtQueue,
+    VirtioBackend, collect_readable, scatter_writable,
 };
 
 pub(crate) const VIRTIO_NET_F_CSUM: u64 = 1 << 0;
 pub(crate) const VIRTIO_NET_F_GUEST_CSUM: u64 = 1 << 1;
 pub(crate) const VIRTIO_NET_F_MTU: u64 = 1 << 3;
 pub(crate) const VIRTIO_NET_F_MAC: u64 = 1 << 5;
-const VIRTIO_NET_F_GUEST_TSO4: u64 = 1 << 7;
+pub(crate) const VIRTIO_NET_F_GUEST_TSO4: u64 = 1 << 7;
 pub(crate) const VIRTIO_NET_F_HOST_TSO4: u64 = 1 << 11;
-const VIRTIO_NET_F_MRG_RXBUF: u64 = 1 << 15;
+pub(crate) const VIRTIO_NET_F_MRG_RXBUF: u64 = 1 << 15;
 pub(crate) const VIRTIO_NET_F_STATUS: u64 = 1 << 16;
 const VIRTIO_NET_F_CTRL_VQ: u64 = 1 << 17;
 const VIRTIO_NET_F_MQ: u64 = 1 << 22;
@@ -50,9 +51,9 @@ const VIRTIO_NET_ERR: u8 = 1;
 
 const MAX_VQ_PAIRS: usize = 4;
 
-const VIRTIO_NET_HDR_F_NEEDS_CSUM: u8 = 1;
-const VIRTIO_NET_HDR_F_DATA_VALID: u8 = 2;
-const VIRTIO_NET_HDR_GSO_TCPV4: u8 = 1;
+pub(crate) const VIRTIO_NET_HDR_F_NEEDS_CSUM: u8 = 1;
+pub(crate) const VIRTIO_NET_HDR_F_DATA_VALID: u8 = 2;
+pub(crate) const VIRTIO_NET_HDR_GSO_TCPV4: u8 = 1;
 pub(crate) const VIRTIO_NET_HDR_LEN: usize = 12;
 
 pub(crate) const TCP_FIN: u8 = 0x01;
@@ -99,7 +100,7 @@ const SWEEP_EVERY: Duration = Duration::from_millis(5);
 pub(crate) const HOST_WS_SHIFT: u8 = 7; // Window scale 128x (allows up to 8 MiB advertised window)
 const DEFAULT_HOST_RCV_WND: usize = 512 * 1024; // 512 KiB backpressure buffer per flow
 const MAX_TX_INFLIGHT: usize = 512 * 1024; // 512 KiB Host->Guest pipeline (enables 60 KiB GUEST_TSO4 bursts)
-const MAX_GUEST_TSO4_PAYLOAD: usize = 60 * 1024;
+pub(crate) const MAX_GUEST_TSO4_PAYLOAD: usize = 60 * 1024;
 const FRESH_BYTE_THRESHOLD: u64 = 64 * 1024;
 const ACK_COALESCE_BYTES: usize = 128 * 1024; // 1 ACK per 128 KiB (2 TSO4 super-frames)
 
@@ -949,7 +950,7 @@ pub(crate) fn build_arp_reply_for_request(cfg: &NetConfig, req: &[u8]) -> Option
 }
 
 #[inline]
-fn tcp_ipv4_pseudo_csum(src: Ipv4Addr, dst: Ipv4Addr, tcp_len: usize) -> u16 {
+pub(crate) fn tcp_ipv4_pseudo_csum(src: Ipv4Addr, dst: Ipv4Addr, tcp_len: usize) -> u16 {
     let s = src.octets();
     let d = dst.octets();
     let mut sum: u32 = 0;
@@ -1206,6 +1207,7 @@ impl RxRingState {
                 self.mrg_rxbuf,
                 metrics,
             ) {
+                rxq.arm_notify(mem);
                 break;
             }
             if is_prio {
@@ -1236,7 +1238,8 @@ impl RxRingState {
         };
         if !queue_blocked
             && let (Some(mem), Some(rxq)) = (self.mem.as_ref(), self.rx_queue.as_mut())
-            && Self::try_push_direct(
+        {
+            if Self::try_push_direct(
                 rxq,
                 mem,
                 vhdr,
@@ -1245,9 +1248,10 @@ impl RxRingState {
                 payload_b,
                 self.mrg_rxbuf,
                 metrics,
-            )
-        {
-            return true;
+            ) {
+                return true;
+            }
+            rxq.arm_notify(mem);
         }
         // Only allocate when guest RX ring is momentarily dry
         let mut full = Vec::with_capacity(hdr.len() + payload_a.len() + payload_b.len());
@@ -1278,19 +1282,21 @@ impl RxRingState {
     }
 
     #[inline]
-    fn guest_wants_irq(&self) -> bool {
-        if let (Some(mem), Some(rxq)) = (self.mem.as_ref(), self.rx_queue.as_ref()) {
-            rxq.guest_wants_irq(mem)
+    fn guest_wants_irq(&mut self) -> bool {
+        if let (Some(mem), Some(rxq)) = (self.mem.as_ref(), self.rx_queue.as_mut()) {
+            rxq.guest_wants_irq_mut(mem)
         } else {
             false
         }
     }
 
     #[inline]
-    fn raise_irq_if_wanted(&self) -> bool {
-        if let (Some(mem), Some(rxq), Some(irq)) =
-            (self.mem.as_ref(), self.rx_queue.as_ref(), self.irq.as_ref())
-            && rxq.guest_wants_irq(mem)
+    fn raise_irq_if_wanted(&mut self) -> bool {
+        if let (Some(mem), Some(rxq), Some(irq)) = (
+            self.mem.as_ref(),
+            self.rx_queue.as_mut(),
+            self.irq.as_ref(),
+        ) && rxq.guest_wants_irq_mut(mem)
         {
             irq.raise_used_buffer();
             return true;
@@ -1299,7 +1305,7 @@ impl RxRingState {
     }
 
     #[inline]
-    pub(crate) fn raise_irq(&self) {
+    pub(crate) fn raise_irq(&mut self) {
         let _ = self.raise_irq_if_wanted();
     }
 }
@@ -1520,6 +1526,11 @@ struct NetShared {
     /// recent such address overall (the first guess for a newly bound port).
     accepted_targets: Mutex<(HashMap<u16, Ipv4Addr>, Ipv4Addr)>,
     metrics: Arc<NetMetrics>,
+    /// True while any active published flow needs the 5 ms timer sweep
+    /// (handshake, unacked/pending bytes, delayed ACK, FIN-wait). When false
+    /// and all flows are quiescent established sockets, the reactor backs off
+    /// to 500 ms (or parks infinitely when no flows exist).
+    fast_sweep_needed: AtomicBool,
     paused: AtomicBool,
     shutdown: AtomicBool,
 }
@@ -2579,6 +2590,10 @@ impl NetShared {
                 flow.is_fresh() || (flags & TCP_FIN) != 0,
                 false,
             );
+        } else if (flow.bytes_since_ack > 0 || flow.state == TcpState::FinWait)
+            && !self.fast_sweep_needed.swap(true, Ordering::AcqRel)
+        {
+            trigger_kq_wake(self.kq_fd.as_raw_fd());
         }
 
         // Clean up fully closed connection
@@ -2650,6 +2665,11 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
         udata: std::ptr::null_mut(),
     }; 128];
     let mut last_timer_sweep = Instant::now();
+    let mut ready_slots: Vec<(usize, i16)> = Vec::with_capacity(64);
+    let mut ready_reads: Vec<usize> = Vec::with_capacity(64);
+    let mut ready_writes: Vec<usize> = Vec::with_capacity(64);
+    let mut sweep_slots: Vec<usize> = Vec::with_capacity(64);
+    let mut active_fast_sweep = false;
 
     loop {
         if shared.shutdown.load(Ordering::Relaxed) {
@@ -2762,11 +2782,30 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
             }
         }
 
-        // 3. Wait for Darwin kqueue events (5 ms tick while flows active, 50 ms when idle)
+        // 3. Wait for Darwin kqueue events:
+        //    - 0 active flows & no overflow: infinite timeout (0 idle wakeups/s!)
+        //    - Active flows with pending handshake/data/ACK/FIN: 5 ms sweep
+        //    - Active flows all quiescent keep-alive sockets: 500 ms sweep (2/s vs 200/s)
         let has_active = !shared.active_slots.lock().unwrap().is_empty();
+        if has_active && shared.fast_sweep_needed.load(Ordering::Acquire) {
+            active_fast_sweep = true;
+        }
+        let sweep_interval = if active_fast_sweep {
+            SWEEP_EVERY
+        } else {
+            Duration::from_millis(500)
+        };
         let ts = libc::timespec {
             tv_sec: 0,
-            tv_nsec: if has_active { 5_000_000 } else { 50_000_000 },
+            tv_nsec: sweep_interval.as_nanos() as libc::c_long,
+        };
+        let ts_ptr = if has_active {
+            &ts as *const libc::timespec
+        } else {
+            // Reset last_sweep so waking from a long idle period is not misread
+            // as a process freeze (SWEEP_GAP_RESUME).
+            *shared.last_sweep.lock().unwrap() = None;
+            std::ptr::null()
         };
         let n = unsafe {
             libc::kevent(
@@ -2775,12 +2814,12 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
                 0,
                 events.as_mut_ptr(),
                 events.len() as libc::c_int,
-                &ts,
+                ts_ptr,
             )
         };
 
         let mut accept_triggered = false;
-        let mut ready_slots: Vec<(usize, i16)> = Vec::new();
+        ready_slots.clear();
         if n > 0 {
             for ev in &events[..n as usize] {
                 let udata = ev.udata as usize;
@@ -2845,6 +2884,8 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
                                 continue;
                             };
                             accept_mask |= mask;
+                            active_fast_sweep = true;
+                            shared.fast_sweep_needed.store(true, Ordering::Release);
                             kq_ctl(
                                 kq,
                                 cfd,
@@ -2867,9 +2908,10 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
         //    Priority lane 2: EVFILT_READ (fresh HTTP requests!) ALWAYS runs and raises IRQ
         //    BEFORE EVFILT_WRITE (bulk backpressure drains) so fresh latency stays ultra-low!
         if !ready_slots.is_empty() {
-            let mut ready_reads: Vec<usize> = Vec::new();
-            let mut ready_writes: Vec<usize> = Vec::new();
-            for (slot, filter) in ready_slots {
+            active_fast_sweep = true;
+            ready_reads.clear();
+            ready_writes.clear();
+            for &(slot, filter) in &ready_slots {
                 if filter == libc::EVFILT_READ {
                     ready_reads.push(slot);
                 } else if filter == libc::EVFILT_WRITE {
@@ -2879,7 +2921,7 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
 
             if !ready_reads.is_empty() {
                 let mut read_mask = 0u32;
-                for slot in ready_reads {
+                for &slot in &ready_reads {
                     let mut g = shared.flows[slot].lock().unwrap();
                     let Some(flow) = g.as_mut() else {
                         continue;
@@ -2900,7 +2942,7 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
 
             if !ready_writes.is_empty() {
                 let mut write_mask = 0u32;
-                for slot in ready_writes {
+                for &slot in &ready_writes {
                     let mut g = shared.flows[slot].lock().unwrap();
                     let Some(flow) = g.as_mut() else {
                         continue;
@@ -2919,12 +2961,24 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
             }
         }
 
-        // 6. Periodic timer (5ms while active): SYN/data retransmit & self-healing window updates
-        if last_timer_sweep.elapsed() >= SWEEP_EVERY {
-            last_timer_sweep = Instant::now();
-            let timer_mask = shared.sweep_timers(Instant::now(), &mut scratch);
-            if timer_mask != 0 {
-                shared.raise_rx_irqs(timer_mask);
+        // 6. Periodic timer: 5ms while flows have active timers, 500ms while all
+        //    flows are quiescent keep-alive sockets, skipped when no flows exist.
+        if has_active || accept_triggered {
+            let need_now = if active_fast_sweep {
+                last_timer_sweep.elapsed() >= SWEEP_EVERY
+            } else {
+                last_timer_sweep.elapsed() >= Duration::from_millis(500)
+                    || shared.fast_sweep_needed.load(Ordering::Acquire)
+            };
+            if need_now {
+                last_timer_sweep = Instant::now();
+                let (timer_mask, any_fast) =
+                    shared.sweep_timers_into(Instant::now(), &mut scratch, &mut sweep_slots);
+                active_fast_sweep = any_fast;
+                shared.fast_sweep_needed.store(any_fast, Ordering::Release);
+                if timer_mask != 0 {
+                    shared.raise_rx_irqs(timer_mask);
+                }
             }
         }
     }
@@ -2934,9 +2988,22 @@ impl NetShared {
     /// One pass of the published flows' timers at `now`: SYN retransmits and
     /// give-ups, data retransmits, self-healing pumps and window updates, and
     /// the FIN-wait release. Returns the RX queues to raise.
+    #[allow(dead_code)]
     fn sweep_timers(&self, now: Instant, scratch: &mut [u8]) -> u32 {
-        let slots: Vec<usize> = self.active_slots.lock().unwrap().iter().copied().collect();
+        let mut slots = Vec::new();
+        self.sweep_timers_into(now, scratch, &mut slots).0
+    }
+
+    fn sweep_timers_into(
+        &self,
+        now: Instant,
+        scratch: &mut [u8],
+        slots: &mut Vec<usize>,
+    ) -> (u32, bool) {
+        slots.clear();
+        slots.extend(self.active_slots.lock().unwrap().iter().copied());
         let mut timer_mask = 0u32;
+        let mut any_fast = false;
         let gap = self
             .last_sweep
             .lock()
@@ -2955,7 +3022,7 @@ impl NetShared {
             .filter(|at| now.saturating_duration_since(*at) < GUEST_HEARD_RECENT);
         let judge = !self.paused.load(Ordering::Acquire) && heard.is_some();
         let mut by_state = [0u64; 3];
-        for slot in slots {
+        for &slot in slots.iter() {
             let mut g = self.flows[slot].lock().unwrap();
             let Some(flow) = g.as_mut() else {
                 drop(g);
@@ -2968,6 +3035,7 @@ impl NetShared {
                 TcpState::FinWait => 2,
             }] += 1;
             if flow.state == TcpState::SynSent {
+                any_fast = true;
                 match flow.handshake.on_timer(now, flow.last_tx) {
                     SynAction::Send(target) => timer_mask |= self.send_syn(flow, target),
                     SynAction::Wait => {}
@@ -2979,6 +3047,7 @@ impl NetShared {
                     .is_some_and(|(at, since)| at > since)
                 && flow.stalled(now)
             {
+                any_fast = true;
                 // Its guest is gone and nothing answers for it: before, it
                 // retransmitted every 200 ms for good and held its slot.
                 let port = flow.host_port;
@@ -2988,6 +3057,7 @@ impl NetShared {
             } else if !flow.tx_unacked.is_empty()
                 && now.saturating_duration_since(flow.last_tx) >= Duration::from_millis(200)
             {
+                any_fast = true;
                 // Retransmit unacked Host -> Guest bytes
                 flow.tx_unsent_off = 0;
                 flow.snd_nxt = flow.snd_una;
@@ -2995,6 +3065,7 @@ impl NetShared {
             } else if flow.state == TcpState::Established {
                 // Self-healing Host->Guest pump if EVFILT_READ left readable bytes buffered
                 if flow.host_readable && flow.tx_unacked.len() < MAX_TX_INFLIGHT {
+                    any_fast = true;
                     let abort = self.pump_host_to_guest(flow, scratch, &mut timer_mask, false);
                     if abort {
                         timer_mask |= self.abort_flow(slot, g);
@@ -3003,6 +3074,7 @@ impl NetShared {
                 }
                 // Self-healing backpressure & delayed-ACK safety net (eliminates zero-window stalls)
                 if !flow.pending_to_host.is_empty() {
+                    any_fast = true;
                     flow.host_writable = true;
                     let abort = self.drain_pending_to_host(flow, &mut timer_mask, false);
                     if abort {
@@ -3012,6 +3084,7 @@ impl NetShared {
                 } else if flow.bytes_since_ack > 0
                     || flow.rcv_wnd_bytes(self.max_rcv_buf) > flow.last_adv_wnd
                 {
+                    any_fast = true;
                     flow.bytes_since_ack = 0;
                     flow.last_adv_wnd = flow.rcv_wnd_bytes(self.max_rcv_buf);
                     let wnd = flow.encoded_rcv_wnd(self.max_rcv_buf);
@@ -3028,15 +3101,26 @@ impl NetShared {
                         false,
                     );
                 }
-            } else if let Some(ft) = flow.fin_time
-                && now.saturating_duration_since(ft) >= Duration::from_secs(2)
-            {
-                // The guest has not closed its side: its source port waits.
-                self.release_flow(slot, g, false);
+                if flow.owed_since.is_some()
+                    || !flow.tx_unacked.is_empty()
+                    || !flow.pending_to_host.is_empty()
+                    || flow.host_readable
+                    || flow.bytes_since_ack > 0
+                {
+                    any_fast = true;
+                }
+            } else if let Some(ft) = flow.fin_time {
+                any_fast = true;
+                if now.saturating_duration_since(ft) >= Duration::from_secs(2) {
+                    // The guest has not closed its side: its source port waits.
+                    self.release_flow(slot, g, false);
+                }
+            } else {
+                any_fast = true;
             }
         }
         self.publish_flows(by_state);
-        timer_mask
+        (timer_mask, any_fast)
     }
 
     /// The table as this pass found it, for telemetry and the guest engine.
@@ -3084,10 +3168,7 @@ fn run_write_drain_loop(shared: Arc<NetShared>, shard: usize) {
         if shared.shutdown.load(Ordering::Relaxed) {
             break;
         }
-        let ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 50_000_000,
-        };
+        // Block infinitely until an EVFILT_WRITE fires or Drop triggers WAKE_IDENT (0 idle wakeups/s).
         let n = unsafe {
             libc::kevent(
                 kq,
@@ -3095,7 +3176,7 @@ fn run_write_drain_loop(shared: Arc<NetShared>, shard: usize) {
                 0,
                 events.as_mut_ptr(),
                 events.len() as libc::c_int,
-                &ts,
+                std::ptr::null(),
             )
         };
         if n <= 0 {
@@ -3180,24 +3261,15 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
     }
     let mut scratch = vec![0u8; 64 * 1024];
     let mut txq_local: Option<VirtQueue> = None;
-    type RxBatchItem = (u16, usize, Vec<DescBuf>, Option<u16>, bool);
-    let mut batch_buf: Vec<RxBatchItem> = Vec::with_capacity(32);
+    let mut desc_pool: Vec<Vec<DescBuf>> = (0..32).map(|_| Vec::with_capacity(8)).collect();
+    let mut batch_meta: Vec<(u16, usize, usize, bool)> = Vec::with_capacity(32);
     let mut bulk_ports = [0u16; 32];
 
     loop {
         if shared.shutdown.load(Ordering::Relaxed) {
             return;
         }
-        let (mem, irq) = (
-            shared.mem.lock().unwrap().clone(),
-            shared.irq.lock().unwrap().clone(),
-        );
-        let (Some(mem), Some(irq)) = (mem, irq) else {
-            thread::sleep(Duration::from_millis(1));
-            continue;
-        };
-
-        // Wait for kick or TX queue setup on this queue pair
+        // Wait for kick or TX queue setup on this queue pair (infinite wait: 0 idle wakeups/s).
         {
             let mut st = shared.tx_states[pair_idx].0.lock().unwrap();
             if let (Some(lq), Some(sq)) = (txq_local.as_ref(), st.tx_queue.as_mut()) {
@@ -3209,11 +3281,7 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
             while (shared.paused.load(Ordering::Acquire) || !st.kicked)
                 && !shared.shutdown.load(Ordering::Relaxed)
             {
-                let (ns, _) = shared.tx_states[pair_idx]
-                    .1
-                    .wait_timeout(st, Duration::from_millis(50))
-                    .unwrap();
-                st = ns;
+                st = shared.tx_states[pair_idx].1.wait(st).unwrap();
             }
             if shared.shutdown.load(Ordering::Relaxed) {
                 return;
@@ -3237,6 +3305,13 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                 }
             }
         }
+        let (mem, irq) = (
+            shared.mem.lock().unwrap().clone(),
+            shared.irq.lock().unwrap().clone(),
+        );
+        let (Some(mem), Some(irq)) = (mem, irq) else {
+            continue;
+        };
 
         let Some(ref mut txq) = txq_local else {
             continue;
@@ -3251,27 +3326,30 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
         let adaptive_spin = Duration::from_micros(60);
 
         loop {
+            let old_tx_used = txq.next_used;
             let mut drained_tx = false;
             let mut rx_irq_mask = 0u32;
 
-            // Pop up to 32 available TX chains so small fresh packets (SYN-ACK, HTTP 200 OK,
-            // ARP) jump straight ahead of 64 KiB bulk TSO4 frames without per-flow reordering!
+            // Pop up to 32 available TX chains (reusing pre-allocated desc_pool -> 0 heap allocs!)
+            // so small fresh packets jump straight ahead of 64 KiB bulk TSO4 frames.
             loop {
-                batch_buf.clear();
+                batch_meta.clear();
                 let mut n_bulk_ports = 0usize;
                 let mut has_jump_candidate = false;
 
-                while batch_buf.len() < 32 {
-                    let Some((head, bufs)) = txq.pop(&mem) else {
+                while batch_meta.len() < 32 {
+                    let slot_idx = batch_meta.len();
+                    let Some(head) = txq.pop_into(&mem, &mut desc_pool[slot_idx]) else {
                         break;
                     };
+                    let bufs = &desc_pool[slot_idx];
                     let total: usize = bufs
                         .iter()
                         .filter(|b| !b.is_write)
                         .map(|b| b.len as usize)
                         .sum();
                     let lport = if total > VIRTIO_NET_HDR_LEN + 38 {
-                        peek_tx_tcp_local_port(&bufs, &mem)
+                        peek_tx_tcp_local_port(bufs, &mem)
                     } else {
                         None
                     };
@@ -3293,10 +3371,10 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                     if can_jump && n_bulk_ports > 0 {
                         has_jump_candidate = true;
                     }
-                    batch_buf.push((head, total, bufs, lport, can_jump));
+                    batch_meta.push((head, total, slot_idx, can_jump));
                 }
 
-                if batch_buf.is_empty() {
+                if batch_meta.is_empty() {
                     break;
                 }
                 drained_tx = true;
@@ -3304,7 +3382,7 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                 // Pass 1 (only when small fresh packets sit behind bulk): jump fresh packets first!
                 if has_jump_candidate {
                     let mut fast_mask = 0u32;
-                    for &(head, total, ref bufs, _, can_jump) in &batch_buf {
+                    for &(head, total, slot_idx, can_jump) in &batch_meta {
                         if !can_jump {
                             continue;
                         }
@@ -3314,8 +3392,12 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                                 .metrics
                                 .tx_bytes
                                 .fetch_add((total - VIRTIO_NET_HDR_LEN) as u64, Ordering::Relaxed);
-                            fast_mask |=
-                                shared.handle_guest_tx_chain(bufs, &mem, total, &mut scratch);
+                            fast_mask |= shared.handle_guest_tx_chain(
+                                &desc_pool[slot_idx],
+                                &mem,
+                                total,
+                                &mut scratch,
+                            );
                         }
                         txq.push_used(&mem, head, 0);
                     }
@@ -3325,7 +3407,7 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                 }
 
                 // Pass 2: drain remaining packets (all packets if no jump needed, else bulk)
-                for &(head, total, ref bufs, _, can_jump) in &batch_buf {
+                for &(head, total, slot_idx, can_jump) in &batch_meta {
                     if has_jump_candidate && can_jump {
                         continue;
                     }
@@ -3335,8 +3417,12 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                             .metrics
                             .tx_bytes
                             .fetch_add((total - VIRTIO_NET_HDR_LEN) as u64, Ordering::Relaxed);
-                        rx_irq_mask |=
-                            shared.handle_guest_tx_chain(bufs, &mem, total, &mut scratch);
+                        rx_irq_mask |= shared.handle_guest_tx_chain(
+                            &desc_pool[slot_idx],
+                            &mem,
+                            total,
+                            &mut scratch,
+                        );
                     }
                     txq.push_used(&mem, head, 0);
                 }
@@ -3356,7 +3442,7 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                     }
                 }
                 let raised = shared.raise_rx_irqs(rx_irq_mask);
-                if !raised && txq.guest_wants_irq(&mem) {
+                if !raised && txq.guest_wants_irq_since(&mem, old_tx_used) {
                     irq.raise_used_buffer();
                 }
                 last_activity = Instant::now();
@@ -3472,6 +3558,7 @@ impl VirtioNetBridge {
             next_iss: AtomicU32::new(0x1020_3040),
             accepted_targets,
             metrics,
+            fast_sweep_needed: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         });
@@ -3575,7 +3662,9 @@ impl VirtioBackend for VirtioNetBridge {
             | VIRTIO_NET_F_MAC
             | VIRTIO_NET_F_STATUS
             | VIRTIO_NET_F_MTU
-            | VIRTIO_NET_F_CTRL_VQ;
+            | VIRTIO_NET_F_CTRL_VQ
+            | VIRTIO_F_EVENT_IDX
+            | VIRTIO_RING_F_INDIRECT_DESC;
         if enable_guest_tso4 {
             feats |= VIRTIO_NET_F_GUEST_TSO4;
         }
@@ -3620,6 +3709,10 @@ impl VirtioBackend for VirtioNetBridge {
             let mut rx = rx_m.lock().unwrap();
             rx.mem = Some(mem.clone());
             rx.irq = Some(irq.clone());
+        }
+        for (mu, cv) in &self.shared.tx_states {
+            let _g = mu.lock().unwrap();
+            cv.notify_all();
         }
     }
     fn set_features(&mut self, features: u64) {
@@ -3725,15 +3818,22 @@ impl VirtioBackend for VirtioNetBridge {
         let ctrl_idx = self.ctrl_vq_idx();
         if q_idx == ctrl_idx {
             let q = &mut queues[ctrl_idx];
+            let old_used = q.next_used;
             let mut used_any = false;
-            while let Some((head, bufs)) = q.pop(mem) {
-                let req = collect_readable(&bufs, mem);
-                let ack = self.process_ctrl_cmd(&req);
-                let written = scatter_writable(&bufs, mem, &[ack]);
-                q.push_used(mem, head, written);
-                used_any = true;
+            loop {
+                while let Some((head, bufs)) = q.pop(mem) {
+                    let req = collect_readable(&bufs, mem);
+                    let ack = self.process_ctrl_cmd(&req);
+                    let written = scatter_writable(&bufs, mem, &[ack]);
+                    q.push_used(mem, head, written);
+                    used_any = true;
+                }
+                q.arm_notify(mem);
+                if !q.has_avail(mem) {
+                    break;
+                }
             }
-            return used_any && q.guest_wants_irq(mem);
+            return used_any && q.guest_wants_irq_since(mem, old_used);
         }
         let pair = q_idx / 2;
         if pair >= self.shared.max_pairs {
