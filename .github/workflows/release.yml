@@ -263,7 +263,9 @@ jobs:
           fi
 
       - name: Build + package app
-        timeout-minutes: 25
+        # The hosted macOS runner took 20 minutes for v0.20.0 and reached 25 for
+        # v0.21.0, with the package finished and verified as the bound fired.
+        timeout-minutes: 45
         run: |
           # package_app.sh fails unless the app and tarball carry the HVF runtime.
           bash scripts/package_app.sh "${VERSION#v}"
